@@ -2,15 +2,23 @@
 
 use super::super::mapping::{family_names, map_family};
 use super::super::selection::Probe;
-use super::super::{BedrockChatPrepared, gateway::Carried, reply, transform::Inputs};
+use super::super::{
+    BedrockChatPrepared,
+    gateway::{Carried, unavailable},
+    reply,
+    transform::Inputs,
+};
 use super::execution::{deployment, prepare};
-use super::{Globals, Tag, call, catalog, compose};
+use super::{Globals, Tag, call, catalog, compose, service_failure};
+use crate::operation::OperationError;
 use crate::prepared::PreparedRequest;
 use betterlite_anthropic::anthropic_capability_catalog::DropParams;
 use betterlite_bedrock::model_routes::{ParamMap, ParamValue};
 use betterlite_context::chat_config_selection::facts::ModelFamilyProbe as _;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::decisions::Json;
 use http::HeaderMap;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 #[rstest]
@@ -74,14 +82,13 @@ fn family_probe() {
     assert!(!probe.azure_gpt_5("gpt-5-chat"));
 }
 
-#[tokio::test]
-async fn deepseek_invoke_reply() {
+async fn invoke_reply(model: &str, body: &[u8]) -> Result<Vec<u8>, OperationError> {
     let mut target = deployment();
-    target.model = "invoke/deepseek_r1/deepseek.r1-v1:0".to_owned();
+    model.clone_into(&mut target.model);
     let PreparedRequest::BedrockChat(BedrockChatPrepared(inner)) = prepare(&target, false) else {
-        panic!("missing Bedrock request")
+        return Err(unavailable());
     };
-    let (shared, runtime, index) = target.bedrock().unwrap();
+    let (shared, runtime, index) = target.bedrock()?;
     let inputs = Inputs {
         runtime,
         index,
@@ -92,10 +99,23 @@ async fn deepseek_invoke_reply() {
     let raw = UpstreamResponse {
         status: 200,
         headers: HeaderMap::new(),
-        body: br#"{"generation":"why</think>answer","stop_reason":"stop","prompt_token_count":1,"generation_token_count":2}"#.to_vec(),
+        body: body.to_vec(),
     };
-    let data = serde_json::from_str(r#"{"prompt":"hello<think>"}"#).unwrap();
-    let decoded = reply::decode(&inputs, shared, &raw, data, &Carried::default())
+    let data = IndexMap::from([("prompt".to_owned(), Json::Text("hello<think>".to_owned()))]);
+    reply::decode(&inputs, shared, &raw, data, &Carried::default()).await
+}
+
+#[tokio::test]
+async fn moonshot_response_error() {
+    let body = br#"{"error":{"code":429,"message":"busy"},"choices":[]}"#;
+    let error = invoke_reply("invoke/moonshot.foo", body).await.unwrap_err();
+    assert_eq!(service_failure(&error).unwrap().response().status, 429);
+}
+
+#[tokio::test]
+async fn deepseek_invoke_reply() {
+    let body = br#"{"generation":"why</think>answer","stop_reason":"stop","prompt_token_count":1,"generation_token_count":2}"#;
+    let decoded = invoke_reply("invoke/deepseek_r1/deepseek.r1-v1:0", body)
         .await
         .unwrap();
     let text = String::from_utf8(decoded).unwrap();

@@ -106,11 +106,20 @@ class Invoke(Protocol):
     ) -> BedrockError: ...
 
 
+class FunctionCall(TypedDict):
+    arguments: str
+    name: str | None
+
+
 class Message(TypedDict):
     role: str
     content: str | None
+    function_call: FunctionCall | None
     tool_calls: list[dict[str, JsonValue]] | None
     provider_specific_fields: dict[str, JsonValue] | None
+    audio: NotRequired[dict[str, JsonValue]]
+    images: NotRequired[list[dict[str, JsonValue]]]
+    thinking_blocks: NotRequired[list[JsonValue]]
     annotations: NotRequired[list[JsonValue]]
     reasoning_content: NotRequired[str | None]
     reasoning_items: NotRequired[list[JsonValue]]
@@ -123,7 +132,7 @@ class Choice(TypedDict):
     finish_reason: str
     message: Message
     provider_specific_fields: dict[str, JsonValue]
-    logprobs: NotRequired[dict[str, JsonValue]]
+    logprobs: NotRequired[JsonValue]
     flags: NotRequired[list[str]]
     finish_details: NotRequired[str]
     enhancements: NotRequired[dict[str, JsonValue]]
