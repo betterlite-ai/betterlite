@@ -40,6 +40,7 @@ scope:
   paths:
     - crates/betterlite/src/background_jobs/bodies.rs
     - crates/betterlite/src/background_jobs/bodies/**
+    - deny.toml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10563-L10992
