@@ -36,6 +36,7 @@ pub struct LiveCostSettings {
 
 impl LiveCostSettings {
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10329 builds the live cost port through its fixed constructor
     pub const fn new(inputs: LiveCostInputs) -> Self {
         Self { inputs }
     }
