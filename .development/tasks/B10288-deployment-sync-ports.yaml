@@ -58,6 +58,7 @@ scope:
     - crates/betterlite/src/deployment_sync/callback_lists/**
     - crates/betterlite/src/db_config_overlay/route_installer.rs
     - crates/betterlite/src/db_config_overlay/route_installer/**
+    - deny.toml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7443-L7544
