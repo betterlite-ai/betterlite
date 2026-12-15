@@ -178,9 +178,9 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         Box::pin(async move {
             match dispatch_own_hook(self, OwnHookCall::Pre(call)).await? {
                 OwnHookResult::Pre(result) => result,
-                OwnHookResult::Post(_) => {
-                    unreachable!("pre-call dispatch returned post-call output")
-                }
+                OwnHookResult::Post(_) => Err(GuardrailFailure::Other(
+                    "own-hook dispatcher returned post-call output for pre-call".to_owned(),
+                )),
             }
         })
     }
@@ -191,9 +191,9 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         Box::pin(async move {
             match dispatch_own_hook(self, OwnHookCall::Post(call)).await? {
                 OwnHookResult::Post(result) => result,
-                OwnHookResult::Pre(_) => {
-                    unreachable!("post-call dispatch returned pre-call output")
-                }
+                OwnHookResult::Pre(_) => Err(GuardrailFailure::Other(
+                    "own-hook dispatcher returned pre-call output for post-call".to_owned(),
+                )),
             }
         })
     }
