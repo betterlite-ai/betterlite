@@ -18,23 +18,6 @@ use betterlite_server_spend::finops::vantage::export_schedule::VantageScheduler;
 use super::super::error::JobBodyError;
 use crate::job_scheduler::BoxFuture;
 
-pub(super) trait StoreCaptured<T> {
-    fn store(&self, captured: T) -> Result<(), JobBodyError>;
-    fn take(&self) -> Option<T>;
-}
-
-impl<T> StoreCaptured<T> for Mutex<Option<T>> {
-    fn store(&self, captured: T) -> Result<(), JobBodyError> {
-        *self.lock().unwrap_or_else(PoisonError::into_inner) = Some(captured);
-        Ok(())
-    }
-
-    fn take(&self) -> Option<T> {
-        let mut guard = self.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.take()
-    }
-}
-
 pub(super) struct CloudZeroCapture(pub(super) Option<(String, i64, Arc<dyn CloudZeroExportJob>)>);
 
 impl CloudZeroScheduler for CloudZeroCapture {
@@ -48,12 +31,9 @@ impl CloudZeroScheduler for CloudZeroCapture {
     }
 }
 
-pub(super) struct CapturedFocus<F: FocusEngineFactory> {
-    pub(super) logger: Arc<FocusLogger<F>>,
-    pub(super) trigger: ScheduleTrigger,
-}
-
-pub(super) struct FocusCapture<F: FocusEngineFactory>(pub(super) Mutex<Option<CapturedFocus<F>>>);
+pub(super) struct FocusCapture<F: FocusEngineFactory>(
+    pub(super) Mutex<Option<(Arc<FocusLogger<F>>, ScheduleTrigger)>>,
+);
 
 impl<F: FocusEngineFactory> FocusScheduler<F> for FocusCapture<F> {
     type Error = JobBodyError;
@@ -63,16 +43,14 @@ impl<F: FocusEngineFactory> FocusScheduler<F> for FocusCapture<F> {
         logger: Arc<FocusLogger<F>>,
         trigger: ScheduleTrigger,
     ) -> Result<(), JobBodyError> {
-        self.0.store(CapturedFocus { logger, trigger })
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
+        Ok(())
     }
 }
 
-pub(super) struct CapturedVantage {
-    pub(super) logger: Arc<dyn VantageExportLogger>,
-    pub(super) trigger: ScheduleTrigger,
-}
-
-pub(super) struct VantageCapture(pub(super) Mutex<Option<CapturedVantage>>);
+pub(super) struct VantageCapture(
+    pub(super) Mutex<Option<(Arc<dyn VantageExportLogger>, ScheduleTrigger)>>,
+);
 
 impl VantageScheduler for VantageCapture {
     type Error = JobBodyError;
@@ -82,17 +60,13 @@ impl VantageScheduler for VantageCapture {
         logger: Arc<dyn VantageExportLogger>,
         trigger: ScheduleTrigger,
     ) -> Result<(), JobBodyError> {
-        self.0.store(CapturedVantage { logger, trigger })
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
+        Ok(())
     }
 }
 
-pub(super) struct CapturedMavvrik<F: MavvrikEngineFactory> {
-    pub(super) logger: Arc<MavvrikFocusLogger<F>>,
-    pub(super) trigger: ScheduleTrigger,
-}
-
 pub(super) struct MavvrikCapture<F: MavvrikEngineFactory>(
-    pub(super) Mutex<Option<CapturedMavvrik<F>>>,
+    pub(super) Mutex<Option<(Arc<MavvrikFocusLogger<F>>, ScheduleTrigger)>>,
 );
 
 impl<F: MavvrikEngineFactory> MavvrikScheduler<F> for MavvrikCapture<F> {
@@ -105,7 +79,8 @@ impl<F: MavvrikEngineFactory> MavvrikScheduler<F> for MavvrikCapture<F> {
         trigger: ScheduleTrigger,
         _replace_existing: bool,
     ) -> Result<(), JobBodyError> {
-        self.0.store(CapturedMavvrik { logger, trigger })
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
+        Ok(())
     }
 }
 
@@ -131,8 +106,8 @@ where
     const INIT_FAILURE: &'static str = "the FOCUS export background job could not be initialized";
 
     fn take(&self) -> Option<(Arc<Self::Logger>, ScheduleTrigger)> {
-        let captured = self.0.take()?;
-        Some((captured.logger, captured.trigger))
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.take()
     }
 
     fn run(logger: Arc<Self::Logger>) -> BoxFuture<'static, ()> {
@@ -151,8 +126,8 @@ impl ExportJobSource for VantageCapture {
     const INIT_FAILURE: &'static str = "the VANTAGE export background job could not be initialized";
 
     fn take(&self) -> Option<(Arc<Self::Logger>, ScheduleTrigger)> {
-        let captured = self.0.take()?;
-        Some((captured.logger, captured.trigger))
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.take()
     }
 
     fn run(logger: Arc<Self::Logger>) -> BoxFuture<'static, ()> {
@@ -175,8 +150,8 @@ where
         "the Mavvrik FOCUS export background job could not be initialized";
 
     fn take(&self) -> Option<(Arc<Self::Logger>, ScheduleTrigger)> {
-        let captured = self.0.take()?;
-        Some((captured.logger, captured.trigger))
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.take()
     }
 
     fn run(logger: Arc<Self::Logger>) -> BoxFuture<'static, ()> {

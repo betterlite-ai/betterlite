@@ -52,7 +52,7 @@ where
     })
 }
 
-pub(super) fn periodic_reload_job(
+pub(in crate::background_jobs::bodies) fn periodic_reload_job(
     reloads: Arc<PeriodicReloads>,
     sources: ReloadSources,
     rows: Arc<dyn ReloadRowsPort>,
@@ -77,7 +77,7 @@ pub(super) fn periodic_reload_job(
     })
 }
 
-pub(super) fn fallback_stats_factory(
+pub(in crate::background_jobs::bodies) fn fallback_stats_factory(
     source: Arc<dyn FallbackMetricPort>,
     sender: Arc<dyn ModelAlertPort>,
 ) -> LockedJobFactory {
@@ -129,7 +129,9 @@ struct RotationDeps {
     timezones: TimeZoneDatabase,
 }
 
-pub(super) fn key_rotation_factory(inputs: &JobBodyInputs) -> LockedJobFactory {
+pub(in crate::background_jobs::bodies) fn key_rotation_factory(
+    inputs: &JobBodyInputs,
+) -> LockedJobFactory {
     let factory_deps = Arc::new(RotationDeps {
         store: Arc::clone(&inputs.database.store),
         regenerator: Arc::clone(&inputs.key_regenerator),
@@ -180,7 +182,7 @@ struct UiCleanupDeps {
     lease: Arc<dyn SpendLockManager>,
 }
 
-pub(super) fn ui_cleanup_factory(
+pub(in crate::background_jobs::bodies) fn ui_cleanup_factory(
     store: Arc<PostgresStore>,
     deleter: Arc<dyn VerificationTokenDeleter>,
     hook: Arc<dyn DeletedKeyHook>,
@@ -233,7 +235,7 @@ struct CleanupJobDeps {
     timezones: TimeZoneDatabase,
 }
 
-pub(super) fn cleanup_job(inputs: &JobBodyInputs) -> JobFn {
+pub(in crate::background_jobs::bodies) fn cleanup_job(inputs: &JobBodyInputs) -> JobFn {
     let cleanup_deps = Arc::new(CleanupJobDeps {
         store: Arc::clone(&inputs.database.store),
         lock: Arc::clone(&inputs.spend_lock),

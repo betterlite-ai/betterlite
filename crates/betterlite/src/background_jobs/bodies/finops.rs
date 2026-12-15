@@ -39,12 +39,8 @@ const MAVVRIK_CALLBACK: &str = "mavvrik";
 
 pub struct FinopsExports<FocusF, MavvrikF, Sender, Time>
 where
-    FocusF: FocusEngineFactory + Clone + 'static,
-    FocusF::Engine: 'static,
-    MavvrikF: MavvrikEngineFactory + Clone + 'static,
-    MavvrikF::Engine: 'static,
-    Sender: BillingTransport + Clone + Send + Sync + 'static,
-    Time: Clock + Clone + 'static,
+    FocusF: FocusEngineFactory,
+    MavvrikF: MavvrikEngineFactory,
 {
     pub database: DatabaseHandle,
     pub cipher: Arc<DbCipher>,
@@ -124,17 +120,13 @@ where
         finish_job(&capture, init)
     }
 
-    fn mavvrik_configured(&self) -> bool {
-        self.callbacks
-            .iter()
-            .any(|callback| callback == MAVVRIK_CALLBACK)
-    }
-
     fn mavvrik_job(&self) -> Option<ExportJob> {
         let capture = MavvrikCapture::<MavvrikF>(Mutex::new(None));
         let init = init_mavvrik_background_job(
             &self.mavvrik_loggers,
-            self.mavvrik_configured(),
+            self.callbacks
+                .iter()
+                .any(|callback| callback == MAVVRIK_CALLBACK),
             self,
             &capture,
         );

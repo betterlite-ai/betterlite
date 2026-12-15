@@ -10,11 +10,8 @@ use betterlite_db::spend_flush::redis::leader::dispatch::SpendUpdateTransactionH
 use betterlite_server::spend::runtime::SpendRuntime;
 use tokio_util::task::TaskTracker;
 
-use self::other::{
-    cleanup_job, deps_job, fallback_stats_factory, key_rotation_factory, periodic_reload_job,
-    ui_cleanup_factory,
-};
-use super::super::inputs::{BackgroundJobHandles, LockedJobFactory};
+use self::other::deps_job;
+use super::super::inputs::LockedJobFactory;
 use super::super::ports::StartTask;
 use super::adapters::{FlushPassAdapter, LogsAdapter, PhasesAdapter, TagAdapter};
 use super::inputs::JobBodyInputs;
@@ -22,42 +19,9 @@ use super::locks::{SharedLockCache, shared_budget_manager};
 use super::ports::{ResetPhasePort, SpendFlushPassPort, SpendLogsPort};
 use crate::job_scheduler::{BoxFuture, JobFn};
 
-mod other;
+pub(super) mod other;
 
-pub(super) fn job_handles(inputs: JobBodyInputs) -> BackgroundJobHandles {
-    let (update_spend, update_daily_tag_spend, spend_logs_monitor) = spend_handles(&inputs);
-    let key_rotation = key_rotation_factory(&inputs);
-    let cleanup = cleanup_job(&inputs);
-    BackgroundJobHandles {
-        budget_reset: budget_reset_factory(
-            inputs.budget_reset_settings,
-            inputs.budget_phases,
-            Arc::clone(&inputs.database.store),
-            inputs.tasks.clone(),
-        ),
-        update_spend,
-        update_daily_tag_spend,
-        spend_logs_monitor,
-        periodic_reload: periodic_reload_job(
-            inputs.periodic_reloads,
-            inputs.reload_sources,
-            inputs.reload_rows,
-            Arc::clone(&inputs.current_general_settings),
-        ),
-        fallback_stats: fallback_stats_factory(inputs.fallback_metric, inputs.model_alert),
-        key_rotation,
-        ui_session_cleanup: ui_cleanup_factory(
-            Arc::clone(&inputs.database.store),
-            inputs.ui_deleter,
-            inputs.deleted_key_hook,
-            inputs.ui_cleanup_clock,
-            inputs.ui_cleanup_batch_size,
-        ),
-        cleanup,
-    }
-}
-
-fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, Option<StartTask>) {
+pub(super) fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, Option<StartTask>) {
     let runtime = inputs.spend_runtime.as_ref();
     let use_redis = runtime.is_some_and(|rt| rt.settings.use_redis_transaction_buffer);
     let logs = Arc::clone(&inputs.spend_flush.logs);
@@ -155,7 +119,7 @@ struct BudgetResetDeps {
     manager: Arc<PodLockManager<SharedLockCache>>,
 }
 
-fn budget_reset_factory(
+pub(super) fn budget_reset_factory(
     settings: BudgetResetSettings,
     phases: Arc<dyn ResetPhasePort>,
     store: Arc<PostgresStore>,

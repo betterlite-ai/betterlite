@@ -7,8 +7,8 @@
 )]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
@@ -694,7 +694,10 @@ async fn adapters_forward_every_port_method() {
 #[tokio::test]
 async fn shared_lock_cache_owns_and_deletes_keys() {
     let shared = RecordingLock::new(Some(true));
-    let cache = SharedLockCache::new(Arc::clone(&shared));
+    let cache = SharedLockCache {
+        shared: Arc::clone(&shared),
+        owners: Mutex::new(BTreeMap::new()),
+    };
     assert!(matches!(
         cache.get_owner("cronjob_lock:demo").await.unwrap(),
         None
@@ -725,7 +728,10 @@ async fn shared_lock_cache_owns_and_deletes_keys() {
         ]
     );
     let denied = RecordingLock::new(Some(false));
-    let denied_cache = SharedLockCache::new(denied);
+    let denied_cache = SharedLockCache {
+        shared: denied,
+        owners: Mutex::new(BTreeMap::new()),
+    };
     assert!(
         !denied_cache
             .set_owner_if_absent("cronjob_lock:demo", "pod-owner", 42_i64)
@@ -737,7 +743,10 @@ async fn shared_lock_cache_owns_and_deletes_keys() {
         Some(b"another_pod".to_vec())
     );
     let unavailable = RecordingLock::new(None);
-    let unavailable_cache = SharedLockCache::new(Arc::clone(&unavailable));
+    let unavailable_cache = SharedLockCache {
+        shared: Arc::clone(&unavailable),
+        owners: Mutex::new(BTreeMap::new()),
+    };
     assert!(
         unavailable_cache
             .set_owner_if_absent("demo", "owner", 5_i64)

@@ -19,17 +19,8 @@ const LOCK_KEY_PREFIX: &str = "cronjob_lock:";
 const DENIED_OWNER: &str = "another_pod";
 
 pub(super) struct SharedLockCache {
-    shared: Arc<dyn SpendLockManager>,
-    owners: Mutex<BTreeMap<String, String>>,
-}
-
-impl SharedLockCache {
-    pub(super) fn new(shared: Arc<dyn SpendLockManager>) -> Self {
-        Self {
-            shared,
-            owners: Mutex::new(BTreeMap::new()),
-        }
-    }
+    pub(super) shared: Arc<dyn SpendLockManager>,
+    pub(super) owners: Mutex<BTreeMap<String, String>>,
 }
 
 impl LockCache for SharedLockCache {
@@ -80,7 +71,10 @@ pub(super) fn shared_budget_manager(
 ) -> Option<Arc<PodLockManager<SharedLockCache>>> {
     let pod_id = PodId::try_from(Uuid::new_v4()).ok()?;
     Some(Arc::new(PodLockManager::new(
-        Some(Arc::new(SharedLockCache::new(shared))),
+        Some(Arc::new(SharedLockCache {
+            shared,
+            owners: Mutex::new(BTreeMap::new()),
+        })),
         0,
         Arc::new(NoPodLockEventSink),
         pod_id,
