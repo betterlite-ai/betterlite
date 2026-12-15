@@ -39,8 +39,7 @@ fn session_failure(
     Ok(Some(outcome))
 }
 
-// SecretStorage is implemented on the pooled client. Never recycle it with an open
-// transaction if rotation fails, exceeds its deadline or is cancelled by startup.
+// A cancelled rotation must never return a session with an open transaction to the pool.
 struct RotationSession(Option<Client>);
 
 impl Drop for RotationSession {
@@ -60,10 +59,8 @@ pub(super) async fn execute(
     let [previous, current] = secrets;
     let skip = if request.salt_key_is_set {
         Some(NothingToMigrate::SaltKeyEncryptsStoredValues)
-    } else if same_key(previous, Some(current)) {
-        Some(NothingToMigrate::NothingLeftToMigrate)
     } else {
-        None
+        same_key(previous, Some(current)).then_some(NothingToMigrate::NothingLeftToMigrate)
     };
     if let Some(reason) = skip {
         let outcome = MigrationOutcome::Nothing(reason);

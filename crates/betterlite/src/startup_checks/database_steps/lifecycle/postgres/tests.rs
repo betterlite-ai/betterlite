@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::database_steps::lifecycle::start;
 use crate::startup_checks::database_steps::tests::{lifecycle_inputs, load_config};
 use betterlite_db::database_replica::availability::Availability;
@@ -15,7 +16,10 @@ use betterlite_db::db_lifecycle::health::HealthTarget as _;
 use betterlite_db::db_lifecycle::views::ViewCatalog as _;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use tokio::time::{Instant, pause, resume, timeout};
+use deadpool_postgres::{Manager, Pool};
+use tokio::task::yield_now;
+use tokio::time::{Instant, timeout};
+use tokio_postgres::{Config as PgConfig, NoTls};
 
 use super::PostgresLifecycle;
 use crate::startup_checks::database_steps::lifecycle::LifecycleDatabaseError;
@@ -228,23 +232,29 @@ async fn routes_probes_to_the_reader_until_degraded() {
     database.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn watchdog_probes_keep_the_ten_second_timeout() {
-    let database = ConfigDatabase::open(Vec::new()).await;
-    let first = database.handle.store.session().await.unwrap();
-    let second = database.handle.store.session().await.unwrap();
+    // A pool with no checkout permits keeps both probes waiting without network time.
+    let pool = Pool::builder(Manager::new(PgConfig::new(), NoTls))
+        .max_size(0)
+        .build()
+        .unwrap();
+    let handle = DatabaseHandle {
+        store: Arc::new(PostgresStore { pool: Some(pool) }),
+        availability: Arc::new(Availability::default()),
+    };
     let config = load_config(
         "",
         &[("PRISMA_HEALTH_WATCHDOG_PROBE_TIMEOUT_SECONDS", "10")],
     );
     let mut inputs = lifecycle_inputs();
     inputs.health_check_disabled = true;
-    let (active, failure) = start(&config, inputs, &database.handle).await;
+    let (active, failure) = start(&config, inputs, &handle).await;
     assert!(failure.is_none());
     let watchdog = &active.workers.watchdog.database;
     assert_eq!(watchdog.probe_timeout, Duration::from_secs(10));
     let routed = watchdog.probe_target();
-    pause();
+    yield_now().await;
     let six_seconds = Duration::from_secs(6);
     assert!(timeout(six_seconds, routed.probe()).await.is_err());
     assert!(
@@ -256,8 +266,5 @@ async fn watchdog_probes_keep_the_ten_second_timeout() {
         active.workers.views.database.probe().await,
         Err(LifecycleDatabaseError::Timeout)
     ));
-    resume();
-    drop((first, second));
     active.stop().await;
-    database.close().await;
 }
