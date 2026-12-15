@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
+use betterlite_core::api::messages_native_execute::dispatch::MessagesExecutionContinuation;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryRequest;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_native_execute::pipeline::{MessagesEntryOutcome, execute};
@@ -34,6 +35,7 @@ use tokio::time::timeout;
 
 use super::support::{FakeRuntime, Harness, dual_cache};
 use crate::config_boot::test_support::capture_logs;
+use crate::db_object_sync::settings_reloads::websearch::WebsearchCallbacks;
 
 const ENABLED: &str = r#"{"websearch_interception_params":{"enabled":true,"max_agentic_loops":3},"mcp_semantic_tool_filter":{"enabled":true}}"#;
 const DISABLED: &str = r#"{"websearch_interception_params":{"enabled":false},"mcp_semantic_tool_filter":{"enabled":false}}"#;
@@ -238,27 +240,23 @@ fn messages_request(model: &str) -> MessagesEntryRequest {
     }
 }
 
-#[tokio::test]
-async fn messages_intercept_native_bedrock_web_search_after_deployment_selection() {
-    let harness = Harness::start(None).await;
-    harness.database().seed_litellm(WEBSEARCH_ENABLED).await;
+async fn dispatch_search(
+    harness: &Harness,
+    provider: Option<&'static str>,
+) -> Box<MessagesExecutionContinuation> {
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
     reloads.reload_websearch_interception().await;
-    let hook: Arc<dyn PreRequestHook> = Arc::clone(&harness.websearch);
+    let hook: Arc<dyn PreRequestHook> = Arc::<WebsearchCallbacks>::clone(&harness.websearch);
     let hooks = [hook];
-    let cache = MessagesCache;
-    let resolver = FixedResolver {
-        provider: Some("bedrock"),
-    };
-    let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
+    let resolver = FixedResolver { provider };
     let seams = MessagesEntrySeams {
-        cache: &cache,
+        cache: &MessagesCache,
         provider_resolution: &resolver,
         pre_request_hooks: &hooks,
         search_short_circuits: &[],
         interceptors: &[],
-        redactor,
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
     };
     let outcome = execute(messages_request("claude-search"), &seams)
         .await
@@ -266,6 +264,14 @@ async fn messages_intercept_native_bedrock_web_search_after_deployment_selection
     let MessagesEntryOutcome::Dispatch(continuation) = outcome else {
         panic!("the request did not reach dispatch");
     };
+    continuation
+}
+
+#[tokio::test]
+async fn messages_intercept_native_bedrock_web_search_after_deployment_selection() {
+    let harness = Harness::start(None).await;
+    harness.database().seed_litellm(WEBSEARCH_ENABLED).await;
+    let continuation = dispatch_search(&harness, Some("bedrock")).await;
     assert_eq!(
         continuation.dispatch.custom_llm_provider.as_deref(),
         Some("bedrock")
@@ -308,28 +314,7 @@ async fn messages_pre_request_hook_skips_unresolved_or_disabled_providers(
 ) {
     let harness = Harness::start(None).await;
     harness.database().seed_litellm(WEBSEARCH_ENABLED).await;
-    let dual = dual_cache();
-    let reloads = harness.reloads(&dual);
-    reloads.reload_websearch_interception().await;
-    let hook: Arc<dyn PreRequestHook> = Arc::clone(&harness.websearch);
-    let hooks = [hook];
-    let cache = MessagesCache;
-    let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
-    let resolver = FixedResolver { provider };
-    let seams = MessagesEntrySeams {
-        cache: &cache,
-        provider_resolution: &resolver,
-        pre_request_hooks: &hooks,
-        search_short_circuits: &[],
-        interceptors: &[],
-        redactor,
-    };
-    let outcome = execute(messages_request("claude-search"), &seams)
-        .await
-        .unwrap();
-    let MessagesEntryOutcome::Dispatch(continuation) = outcome else {
-        panic!("the request did not reach dispatch");
-    };
+    let continuation = dispatch_search(&harness, provider).await;
     assert_eq!(
         continuation.dispatch.custom_llm_provider.as_deref(),
         provider

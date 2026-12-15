@@ -42,12 +42,12 @@ impl SemanticFilterSlotReload {
 #[async_trait]
 impl SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> for SemanticFilterSlotReload {
     async fn is_ready(&self) -> bool {
-        let hook = self
+        let held = self
             .held
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let Some(hook) = hook else {
+        let Some(hook) = held else {
             return false;
         };
         hook.index.is_ready().await

@@ -93,7 +93,7 @@ impl PreRequestHook for WebsearchCallbacks {
         };
         let input: HookObject = serde_json::to_value(DecisionJson::Object(kwargs.clone()))
             .and_then(serde_json::from_value)
-            .map_err(conversion_failure)?;
+            .map_err(|source| conversion_failure(&source))?;
         let Some(output) = logger.async_pre_request_hook(&input).map_err(|source| {
             MessagesExecuteError::Raised(Box::new(RaisedException {
                 class: "BadRequestError".to_owned(),
@@ -109,12 +109,12 @@ impl PreRequestHook for WebsearchCallbacks {
         };
         let converted: IndexMap<String, DecisionJson> = serde_json::to_value(output)
             .and_then(serde_json::from_value)
-            .map_err(conversion_failure)?;
+            .map_err(|source| conversion_failure(&source))?;
         Ok(Some(converted))
     }
 }
 
-fn conversion_failure(source: serde_json::Error) -> MessagesExecuteError {
+fn conversion_failure(source: &serde_json::Error) -> MessagesExecuteError {
     MessagesExecuteError::Raised(Box::new(RaisedException {
         class: "Exception".to_owned(),
         message: source.to_string(),

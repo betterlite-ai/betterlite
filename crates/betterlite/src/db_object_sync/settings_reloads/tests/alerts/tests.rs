@@ -9,11 +9,7 @@ use super::support::{Harness, dual_cache, json, sealed};
 use crate::db_config_overlay::runtime_sink::LiveRuntimeSink;
 use crate::db_config_overlay::state::{RuntimeEffect, RuntimeSink as _};
 
-#[tokio::test]
-async fn failed_beta_header_read_alerts_the_proxy() {
-    let harness = Harness::unconnected(None);
-    let dual = dual_cache();
-    let reloads = harness.reloads(&dual);
+fn slack_sink(harness: &Harness) -> LiveRuntimeSink {
     let sink = LiveRuntimeSink {
         logging: Arc::clone(&harness.logging),
         overrides: Arc::new(RuntimeOverrides::default()),
@@ -24,6 +20,15 @@ async fn failed_beta_header_read_alerts_the_proxy() {
     sink.apply(RuntimeEffect::AlertToWebhookUrl(json(
         r#"{"db_exceptions":"https://example.test/hook"}"#,
     )));
+    sink
+}
+
+#[tokio::test]
+async fn failed_beta_header_read_alerts_the_proxy() {
+    let harness = Harness::unconnected(None);
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let sink = slack_sink(&harness);
     let alerts = harness.logging.slack_alerting();
     sink.apply(RuntimeEffect::AlertTypes(json(r#"["budget_alerts"]"#)));
     reloads.reload_beta_headers().await;
@@ -61,16 +66,7 @@ async fn recovered_override_transport_failure_does_not_alert() {
         .unwrap();
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
-    let sink = LiveRuntimeSink {
-        logging: Arc::clone(&harness.logging),
-        overrides: Arc::new(RuntimeOverrides::default()),
-    };
-    sink.apply(RuntimeEffect::Alerting(vec![JsonValue::String(
-        "slack".to_owned(),
-    )]));
-    sink.apply(RuntimeEffect::AlertToWebhookUrl(json(
-        r#"{"db_exceptions":"https://example.test/hook"}"#,
-    )));
+    let sink = slack_sink(&harness);
     let alerts = harness.logging.slack_alerting();
     sink.apply(RuntimeEffect::AlertTypes(json(r#"["db_exceptions"]"#)));
     reloads.reload_vault_config().await;

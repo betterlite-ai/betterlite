@@ -194,10 +194,16 @@ where
 fn encode_beta_headers(value: &JsonData) -> Result<String, TableOpsError<Infallible>> {
     let encoded = match value {
         JsonData::String(text) => text.clone(),
-        other => serde_json::to_string(other).map_err(|source| TableOpsError::Encode {
-            column: "param_value",
-            source,
-        })?,
+        other @ (JsonData::Null
+        | JsonData::Bool(_)
+        | JsonData::Number(_)
+        | JsonData::Array(_)
+        | JsonData::Object(_)) => {
+            serde_json::to_string(other).map_err(|source| TableOpsError::Encode {
+                column: "param_value",
+                source,
+            })?
+        }
     };
     serde_json::to_string(&JsonData::String(encoded)).map_err(|source| TableOpsError::Encode {
         column: "param_value",
