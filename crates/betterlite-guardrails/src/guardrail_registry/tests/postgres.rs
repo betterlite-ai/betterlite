@@ -17,8 +17,8 @@ use tokio_postgres::NoTls;
 use crate::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 
 use super::{
-    BEDROCK_PARAMS, ExposeSecret as _, GuardrailRegistry, GuardrailUpdate, NewGuardrailRow,
-    RegistryError, RowsError, Timestamp, handler, now, row,
+    BEDROCK_PARAMS, ExposeSecret as _, GuardrailRegistry, GuardrailRows, GuardrailUpdate,
+    NewGuardrailRow, RegistryError, RowsError, Timestamp, handler, now, row,
 };
 use crate::guardrail_startup::poll::poll_database;
 use crate::guardrail_startup::runtime::GuardrailRuntime;

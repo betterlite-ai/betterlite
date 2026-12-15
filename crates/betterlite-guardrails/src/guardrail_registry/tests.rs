@@ -26,6 +26,7 @@ use super::changed::params_changed;
 use super::error::RegistryError;
 use super::handler::{HandlerSettings, InMemoryGuardrailHandler};
 use super::integrations::{CompressionKind, compression_kind};
+use super::postgres_rows;
 use super::registry::GuardrailRegistry;
 use super::rows::{
     GuardrailRow, GuardrailRows, GuardrailUpdate, NewGuardrailRow, RowsError, guardrail_to_new_row,
