@@ -1,3 +1,4 @@
+use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use betterlite_models::price_lookup::PriceLookup as _;
 use betterlite_models::tiered_pricing::Scalar;
@@ -98,7 +99,7 @@ struct Entry {
     code_session: Cell,
 }
 
-impl ToolPriceSource for CatalogLookup {
+impl<Client: ModelInfoClient> ToolPriceSource for CatalogLookup<Client> {
     fn model_info(
         &self,
         model: &str,

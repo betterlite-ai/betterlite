@@ -1,3 +1,4 @@
+use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::resolution::{
     ProviderIdentity, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
@@ -11,7 +12,7 @@ use crate::cost::special::policy::ModelResolver;
 #[error("no provider can be inferred from the model name")]
 pub struct NoProvider;
 
-impl ModelResolver for CatalogLookup {
+impl<Client: ModelInfoClient> ModelResolver for CatalogLookup<Client> {
     type Failure = ResolutionError;
 
     fn resolve_model(&self, model: &str) -> Result<ResolvedModel, ResolutionError> {
@@ -25,7 +26,7 @@ impl ModelResolver for CatalogLookup {
     }
 }
 
-impl ProviderInference for CatalogLookup {
+impl<Client: ModelInfoClient> ProviderInference for CatalogLookup<Client> {
     type Failure = NoProvider;
 
     fn inferred_provider(&self, model: &str) -> Result<ProviderIdentity, NoProvider> {

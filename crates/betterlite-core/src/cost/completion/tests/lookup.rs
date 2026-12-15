@@ -1,4 +1,11 @@
-use std::sync::Arc;
+use std::future::{Future, pending, ready};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use betterlite_models::fetch_policy::response::FetchResponse;
+use betterlite_models::full_model_metadata::cache::ModelInfoCache;
+use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
+use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +21,7 @@ use betterlite_models::tool_fees::model_info::Rate;
 use betterlite_models::tool_fees::ports::ToolPriceSource as _;
 
 use super::rig::dec;
-use crate::cost::completion::lookup::{CatalogLookup, LookupSettings};
+use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
 use crate::cost::context::ProviderInference as _;
 use crate::cost::special::policy::ModelResolver as _;
 
@@ -74,21 +81,25 @@ fn lookup() -> CatalogLookup {
             ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Warn)
                 .expect("the fixture catalog parses"),
         ),
-        LookupSettings {
-            known_model_names: BTreeSet::new(),
-            custom_providers: BTreeSet::new(),
-            environment: BTreeMap::new(),
-            registry: JSONProviderRegistry::default(),
-            policies: ProviderPolicies::default(),
-            globals: GlobalCredentials::default(),
-            normalizers: NameNormalizers {
-                bedrock_base_model: whole,
-                bedrock_routing_prefix: whole,
-                mantle_region_split: unsplit,
-            },
-        },
+        settings(),
     )
     .expect("the fixture catalog parses")
+}
+
+fn settings() -> LookupSettings {
+    LookupSettings {
+        known_model_names: BTreeSet::new(),
+        custom_providers: BTreeSet::new(),
+        environment: BTreeMap::new(),
+        registry: JSONProviderRegistry::default(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+        normalizers: NameNormalizers {
+            bedrock_base_model: whole,
+            bedrock_routing_prefix: whole,
+            mantle_region_split: unsplit,
+        },
+    }
 }
 
 #[test]
@@ -179,4 +190,154 @@ fn a_prefixed_model_resolves_to_its_provider_and_a_blank_one_to_none() {
         Ok(ProviderIdentity::Known(_))
     ));
     let _error = lookup.inferred_provider("").unwrap_err();
+}
+
+const HF: Option<&str> = Some("huggingface");
+const MODEL: &str = "org/model";
+const CONFIG: &str = "https://huggingface.co/org/model/raw/main/config.json";
+
+struct MapHf {
+    replies: BTreeMap<String, Vec<u8>>,
+    urls: Arc<Mutex<Vec<String>>>,
+}
+
+impl ModelInfoClient for MapHf {
+    type Error = NoHfConfig;
+
+    fn get(
+        &self,
+        request: &ModelInfoRequest,
+    ) -> impl Future<Output = Result<FetchResponse, Self::Error>> + Send {
+        assert_eq!(request.timeout, Duration::from_secs(10));
+        assert!(request.headers.is_empty());
+        self.urls.lock().unwrap().push(request.url.clone());
+        ready(
+            self.replies
+                .get(&request.url)
+                .map(|body| FetchResponse::new(200, Vec::new(), body.clone()))
+                .ok_or(NoHfConfig),
+        )
+    }
+}
+
+struct PendingHf;
+
+impl ModelInfoClient for PendingHf {
+    type Error = NoHfConfig;
+
+    fn get(
+        &self,
+        _request: &ModelInfoRequest,
+    ) -> impl Future<Output = Result<FetchResponse, Self::Error>> + Send {
+        pending()
+    }
+}
+
+fn configured<Client: ModelInfoClient>(client: Client) -> CatalogLookup<Client> {
+    CatalogLookup::with_model_info(
+        CATALOG.as_bytes(),
+        settings(),
+        HfConfigClient {
+            client,
+            base_url: HF_CONFIG_BASE_URL.to_owned(),
+        },
+        ModelInfoCache::new(64),
+    )
+    .unwrap()
+}
+
+fn mapped() -> (CatalogLookup<MapHf>, Arc<Mutex<Vec<String>>>) {
+    let urls = Arc::default();
+    let client = MapHf {
+        replies: BTreeMap::from([(
+            CONFIG.to_owned(),
+            br#"{"max_position_embeddings":4096}"#.to_vec(),
+        )]),
+        urls: Arc::clone(&urls),
+    };
+    (configured(client), urls)
+}
+
+fn assert_hf(lookup: &dyn PriceLookup, expected: Option<i64>) {
+    let record = lookup.effective_model_info(MODEL, HF).unwrap();
+    assert!(
+        matches!(record.get("litellm_provider"), Some(Scalar::Text(value)) if value == "huggingface")
+    );
+    assert!(matches!(record.get("mode"), Some(Scalar::Text(value)) if value == "chat"));
+    let tokens = match record.get("max_tokens").unwrap() {
+        Scalar::Number(value) => Some(value.as_i64().unwrap()),
+        Scalar::Null => None,
+        Scalar::Bool(_) | Scalar::Text(_) | Scalar::Object(_) | Scalar::Array(_) => {
+            panic!("unexpected token limit")
+        }
+    };
+    assert_eq!(tokens, expected);
+}
+
+#[tokio::test]
+async fn prefetch_fills_hf_metadata() {
+    let (catalog, urls) = mapped();
+    catalog.prefetch_model_info(MODEL, HF, None).await;
+    assert_hf(&catalog, Some(4096));
+    let priced = catalog.effective_priced_model(MODEL, HF).unwrap();
+    assert!(
+        matches!(priced.record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
+    );
+    assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
+}
+
+#[tokio::test]
+async fn refusing_transport_stays_soft() {
+    let catalog = configured(NoHfConfig);
+    catalog.prefetch_model_info(MODEL, HF, None).await;
+    assert_hf(&catalog, None);
+}
+
+#[tokio::test]
+async fn pending_transport_answers_soft() {
+    let catalog = configured(PendingHf);
+    assert_hf(&catalog, None);
+    assert!(
+        catalog
+            .effective_model_info("unknown", Some("openai"))
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn second_prefetch_hits_cache() {
+    let (catalog, urls) = mapped();
+    catalog.prefetch_model_info(MODEL, HF, None).await;
+    assert_hf(&catalog, Some(4096));
+    catalog.prefetch_model_info(MODEL, HF, None).await;
+    assert_hf(&catalog, Some(4096));
+    assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
+}
+
+#[tokio::test]
+async fn mapped_model_needs_no_fetch() {
+    let (catalog, urls) = mapped();
+    catalog.prefetch_model_info("gpt-4o", None, None).await;
+    let record = catalog
+        .effective_model_info("gpt-4o", Some("openai"))
+        .unwrap();
+    assert!(
+        matches!(record.get("input_cost_per_token"), Some(Scalar::Number(value)) if value.to_string() == "0.001")
+    );
+    assert!(urls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn prefetch_uses_the_price_key() {
+    let (catalog, urls) = mapped();
+    catalog
+        .prefetch_model_info("huggingface/huggingface/org/model", HF, None)
+        .await;
+    catalog
+        .prefetch_model_info("huggingface/org/model", None, None)
+        .await;
+    assert_eq!(
+        urls.lock().unwrap().as_slice(),
+        ["https://huggingface.co/huggingface/org/model/raw/main/config.json"]
+    );
 }

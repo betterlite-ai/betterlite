@@ -2,13 +2,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_models::catalog::{CatalogError, ModelCatalog};
+use betterlite_models::catalog::{CatalogError, ModelCatalog, UnknownFields};
 use betterlite_models::fetch_policy::response::FetchResponse;
+use betterlite_models::full_model_metadata::cache::ModelInfoCache;
+use betterlite_models::full_model_metadata::{
+    HelperQuery, HelperSources, get_model_info_helper_cached,
+};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
+use betterlite_models::model_metadata_resolution::hf_config::{
+    HF_CONFIG_BASE_URL, HfConfigClient, huggingface_model_info,
+};
 use betterlite_models::model_metadata_resolution::names::{
     ModelCostMap, ModelCostMapError, NameNormalizers,
 };
@@ -24,7 +30,9 @@ use betterlite_models::tiered_pricing::Tier;
 use futures_util::FutureExt as _;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde_json::value::RawValue;
+use serde_json::value::{RawValue, to_raw_value};
+
+use crate::cost::call_price::model_names::names_for;
 
 const CACHE_READ_KEY: &str = "cache_read_input_token_cost";
 
@@ -36,7 +44,7 @@ pub enum LookupError {
     Catalog(#[from] CatalogError),
 }
 
-// The resolver reads no Hugging Face config here, so every fetch is refused and the metadata stays soft.
+// Catalog-only callers cannot perform HTTP during a synchronous price read.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("cost lookups fetch no Hugging Face config")]
 pub struct NoHfConfig;
@@ -64,11 +72,12 @@ pub struct LookupSettings {
 }
 
 // The B193 price map plus the B205 resolver: effective lookups resolve a name, raw lookups read one exact key.
-pub struct CatalogLookup {
+pub struct CatalogLookup<Client = NoHfConfig> {
     map: ModelCostMap,
     catalog: Arc<ModelCatalog>,
     settings: LookupSettings,
-    hf: HfConfigClient<NoHfConfig>,
+    hf: HfConfigClient<Client>,
+    cache: ModelInfoCache,
     keys: Mutex<ModelCostKeys>,
 }
 
@@ -80,21 +89,57 @@ struct Tables<'raw> {
     off_peak_pricing: Option<&'raw RawValue>,
 }
 
-impl CatalogLookup {
+impl CatalogLookup<NoHfConfig> {
     // the caller passes the parsed catalog, so the server parses the bundled one once for every service that reads it
     pub fn new(
         model_cost: &[u8],
         catalog: Arc<ModelCatalog>,
         settings: LookupSettings,
     ) -> Result<Self, LookupError> {
+        Self::from_catalog(
+            model_cost,
+            catalog,
+            settings,
+            HfConfigClient {
+                client: NoHfConfig,
+                base_url: HF_CONFIG_BASE_URL.to_owned(),
+            },
+            ModelInfoCache::new(0),
+        )
+    }
+
+    // The server shares this synchronous lookup with savings, media and model management.
+    #[must_use]
+    pub fn with_cache(mut self, cache: ModelInfoCache) -> Self {
+        self.cache = cache;
+        self
+    }
+}
+
+impl<Client: ModelInfoClient> CatalogLookup<Client> {
+    pub fn with_model_info(
+        model_cost: &[u8],
+        settings: LookupSettings,
+        hf: HfConfigClient<Client>,
+        cache: ModelInfoCache,
+    ) -> Result<Self, LookupError> {
+        let catalog = ModelCatalog::parse(model_cost, UnknownFields::Warn)?;
+        Self::from_catalog(model_cost, Arc::new(catalog), settings, hf, cache)
+    }
+
+    fn from_catalog(
+        model_cost: &[u8],
+        catalog: Arc<ModelCatalog>,
+        settings: LookupSettings,
+        hf: HfConfigClient<Client>,
+        cache: ModelInfoCache,
+    ) -> Result<Self, LookupError> {
         Ok(Self {
             map: ModelCostMap::parse(model_cost)?,
             catalog,
             settings,
-            hf: HfConfigClient {
-                client: NoHfConfig,
-                base_url: HF_CONFIG_BASE_URL.to_owned(),
-            },
+            hf,
+            cache,
             keys: Mutex::new(ModelCostKeys::default()),
         })
     }
@@ -111,16 +156,62 @@ impl CatalogLookup {
         }
     }
 
-    // The resolver is async only for its dynamic sources; with none installed it never waits.
-    pub(super) fn resolved(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
-        let resolution = self.resolution();
-        let environment = MetadataEnvironment {
+    fn environment<'env>(
+        &'env self,
+        resolution: &'env ResolutionContext<'env>,
+    ) -> MetadataEnvironment<'env> {
+        MetadataEnvironment {
             model_cost: &self.map.entries,
             vertex: &self.map.vertex,
             generalizations: &self.catalog.generalizations,
-            resolution: &resolution,
+            resolution,
             normalizers: self.settings.normalizers,
+        }
+    }
+
+    pub async fn prefetch_model_info(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+        region_name: Option<&str>,
+    ) {
+        self.prefetch_with(&self.hf, model, custom_llm_provider, region_name)
+            .await;
+    }
+
+    pub async fn prefetch_with<Transport: ModelInfoClient>(
+        &self,
+        hf: &HfConfigClient<Transport>,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+        region_name: Option<&str>,
+    ) {
+        let resolution = self.resolution();
+        let Ok(names) = names_for(model, custom_llm_provider, region_name, self, &resolution)
+        else {
+            return;
         };
+        let query = HelperQuery {
+            model: &names.model,
+            custom_llm_provider: Some(&names.provider),
+            api_base: None,
+        };
+        let sources = HelperSources {
+            environment: &self.environment(&resolution),
+            dynamic: &NoDynamicMetadata,
+            hf,
+        };
+        let mut keys = ModelCostKeys::default();
+        let _result = get_model_info_helper_cached(&query, &sources, &mut keys, &self.cache).await;
+    }
+
+    pub(super) fn resolved(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
+        if let Some(handle) = self.cache.find(model, provider, None) {
+            let info = handle.lock().unwrap_or_else(PoisonError::into_inner);
+            return to_raw_value(&*info).ok();
+        }
+        let resolution = self.resolution();
+        let environment = self.environment(&resolution);
         let request = MetadataRequest {
             model,
             custom_llm_provider: provider,
@@ -128,19 +219,23 @@ impl CatalogLookup {
             api_key: None,
         };
         let mut keys = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
-        get_model_info_helper(
+        let result = get_model_info_helper(
             &request,
             &environment,
             &mut keys,
             &NoDynamicMetadata,
             &self.hf,
         )
-        .now_or_never()?
-        .ok()
+        .now_or_never();
+        match result {
+            Some(answer) => answer.ok(),
+            None if provider == Some("huggingface") => huggingface_model_info(model, None).ok(),
+            None => None,
+        }
     }
 }
 
-impl PriceLookup for CatalogLookup {
+impl<Client: ModelInfoClient> PriceLookup for CatalogLookup<Client> {
     fn effective_model_info(
         &self,
         model: &str,

@@ -1,4 +1,5 @@
-use betterlite_models::resolution::{ResolutionRequest, resolve};
+use betterlite_models::price_lookup::PriceLookup;
+use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 
 use super::error::CallPriceError;
 use super::{CallPriceEnv, CallPriceInput};
@@ -28,17 +29,33 @@ pub fn select(
     input: &CallPriceInput<'_>,
     env: &CallPriceEnv<'_>,
 ) -> Result<ModelNames, CallPriceError> {
+    names_for(
+        model,
+        input.custom_llm_provider,
+        input.region_name,
+        env.lookup,
+        env.resolution,
+    )
+}
+
+pub fn names_for(
+    model: &str,
+    custom_llm_provider: Option<&str>,
+    region_name: Option<&str>,
+    lookup: &dyn PriceLookup,
+    resolution: &ResolutionContext<'_>,
+) -> Result<ModelNames, CallPriceError> {
     let mut current = model;
     let provider;
     let mut joined = model.to_owned();
-    if let Some(supplied) = input.custom_llm_provider {
+    if let Some(supplied) = custom_llm_provider {
         let prefix = format!("{supplied}/");
         current = collapse(model, &prefix);
         let bare = current.strip_prefix(prefix.as_str());
         joined = bare.map_or_else(|| format!("{prefix}{current}"), |_| current.to_owned());
-        if let Some(region) = input.region_name {
+        if let Some(region) = region_name {
             let regional = format!("{prefix}{region}/{}", bare.unwrap_or(current));
-            if env.lookup.raw_cost_map_entry(&regional).is_some() {
+            if lookup.raw_cost_map_entry(&regional).is_some() {
                 joined = regional;
             }
         }
@@ -51,7 +68,7 @@ pub fn select(
                 api_base: None,
                 api_key: None,
             },
-            env.resolution,
+            resolution,
         )
         .map_err(|source| CallPriceError::Resolution { source })?;
         provider = resolved.provider.slug().to_owned();
@@ -59,7 +76,7 @@ pub fn select(
     let without_prefix = current.split_once('/').map_or(current, |(_, rest)| rest);
     let chosen = [joined.as_str(), current, without_prefix]
         .into_iter()
-        .find(|name| env.lookup.raw_cost_map_entry(name).is_some())
+        .find(|name| lookup.raw_cost_map_entry(name).is_some())
         .unwrap_or(current);
     Ok(ModelNames {
         provider,
