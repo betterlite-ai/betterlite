@@ -86,9 +86,11 @@ where
     }
 
     fn runtime(&self) -> Result<Arc<Runtime>, SandboxError<LoadFailure>> {
-        let mut stored = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(runtime) = stored.as_ref() {
-            return Ok(Arc::clone(runtime));
+        {
+            let stored = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(runtime) = stored.as_ref() {
+                return Ok(Arc::clone(runtime));
+            }
         }
         let primitive_caller: Arc<dyn PrimitiveCaller> = Arc::new(PrimitivesCaller {
             primitives: Arc::clone(&self.primitives),
@@ -99,6 +101,10 @@ where
             })
             .map_err(as_load_error)?,
         );
+        let mut stored = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(runtime) = stored.as_ref() {
+            return Ok(Arc::clone(runtime));
+        }
         *stored = Some(Arc::clone(&built));
         Ok(built)
     }

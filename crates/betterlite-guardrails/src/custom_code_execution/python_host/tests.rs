@@ -268,7 +268,9 @@ fn drive(pending: &mut PendingCall) -> Result<GuardrailValue, SandboxError<Runti
         };
         return result;
     }
-    panic!("the custom code future did not finish");
+    Err(SandboxError::Failed(RuntimeFailure {
+        message: "the custom code future did not finish".to_owned(),
+    }))
 }
 
 fn pending_value(output: CallOutput) -> Result<GuardrailValue, SandboxError<RuntimeFailure>> {
