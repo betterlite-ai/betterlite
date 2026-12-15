@@ -31,10 +31,10 @@ description: >-
     payload builder, the service-event clock and the blocking executor betterlite-logging already ships.
 
   - `pub fn failure_hook(inputs: FailureHookInputs<'_>) -> Result<Arc<FailureHook>, FailurePortsError>`.
-    FailureHookInputs borrows the ServerState. alerts is the ProxyAlerts B8891's alerting::bindings::install wrote into
+    FailureHookInputs borrows the ServerState. alerts is the ProxyAlerts B8891's alerting::bindings::fill_failure_alerts last wrote (the lifespan fills it, install refills it) into
     the central checks slot (state/central_auth_checks.rs PortsInstall.alerts), read through one crate-visible method that answers the
-    installed Arc, added there if B8891 leaves none; an empty slot is an error, since app::callbacks::start runs that
-    install first. new_call_id draws a uuid4 string, and log_client_error_tracebacks
+    installed Arc, added there if B8891 leaves none; an empty slot is an error, since the lifespan fills it
+    before the server state exists. new_call_id draws a uuid4 string, and log_client_error_tracebacks
     comes from general_settings.
 
 
