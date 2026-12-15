@@ -280,3 +280,6 @@ impl ViewCatalog for PostgresLifecycle {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

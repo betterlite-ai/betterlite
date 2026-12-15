@@ -83,3 +83,6 @@ impl ProxyStateSink for ProxyState {
         self.set_proxy_state_variable(ProxyStateVariable::SpendLogsRowCount, row_count);
     }
 }
+
+#[cfg(test)]
+mod tests;
