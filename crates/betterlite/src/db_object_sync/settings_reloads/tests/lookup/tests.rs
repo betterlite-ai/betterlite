@@ -1,10 +1,11 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use axum::Router;
 use axum::routing::get;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use secrecy::ExposeSecret as _;
 use tokio::net::TcpListener;
@@ -17,47 +18,57 @@ use super::support::{Harness, dual_cache, sealed};
 fn vault_reload_changes_the_deployment_lookup() {
     let runtime = Runtime::new().unwrap();
     let harness = runtime.block_on(Harness::start(None));
+    let lookup = Arc::clone(&harness.lookup);
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
     let mut servers = JoinSet::new();
-    runtime.block_on(async {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let config = format!(
-            r#"{{"vault_addr":"http://{address}","vault_token":"{}"}}"#,
-            sealed(harness.cipher.as_ref(), "vault-token")
-        );
-        harness
-            .database()
-            .seed_override("hashicorp_vault", &config)
-            .await;
-        reloads.reload_vault_config().await;
-        let app = vault_route();
-        servers.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    });
-    check_managed_lookup(&harness);
-    runtime.block_on(servers.shutdown());
+    for secret in ["managed", "replacement"] {
+        runtime.block_on(install_vault(&harness, &mut servers, secret));
+        runtime.block_on(reloads.reload_vault_config());
+        check_managed_lookup(&lookup, secret);
+    }
     runtime.block_on(async {
         harness
             .database()
             .seed_override("hashicorp_vault", "null")
             .await;
         reloads.reload_vault_config().await;
-        assert!(
-            harness
-                .lookup
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .manager
-                .is_none()
-        );
-        harness.close().await;
     });
+    let cleared = lookup
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(cleared.manager.is_none());
+    let env = BTreeMap::from([("REMOTE".to_owned(), "fallback".to_owned())]);
+    let local = cleared
+        .get_secret_str(&env, "REMOTE", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(local.expose_secret(), "fallback");
+    runtime.block_on(servers.shutdown());
+    runtime.block_on(harness.close());
 }
 
-fn check_managed_lookup(harness: &Harness) {
-    let lookup = harness
-        .lookup
+async fn install_vault(harness: &Harness, servers: &mut JoinSet<()>, secret: &'static str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = format!(
+        r#"{{"vault_addr":"http://{address}","vault_token":"{}"}}"#,
+        sealed(harness.cipher.as_ref(), "vault-token")
+    );
+    harness
+        .database()
+        .seed_override("hashicorp_vault", &config)
+        .await;
+    let app = Router::new().route(
+        "/v1/secret/data/REMOTE",
+        get(async move || format!(r#"{{"data":{{"data":{{"key":"{secret}"}}}}}}"#)),
+    );
+    servers.spawn(async move { axum::serve(listener, app).await.unwrap() });
+}
+
+fn check_managed_lookup(shared: &RwLock<SecretLookup>, expected: &str) {
+    let lookup = shared
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
@@ -69,14 +80,7 @@ fn check_managed_lookup(harness: &Harness) {
         .get_secret_str(&env, "REMOTE", None)
         .unwrap()
         .unwrap();
-    assert_eq!(remote.expose_secret(), "managed");
+    assert_eq!(remote.expose_secret(), expected);
     let local = lookup.get_secret_str(&env, "LOCAL", None).unwrap().unwrap();
     assert_eq!(local.expose_secret(), "local");
-}
-
-fn vault_route() -> Router {
-    Router::new().route(
-        "/v1/secret/data/REMOTE",
-        get(async || r#"{"data":{"data":{"key":"managed"}}}"#),
-    )
 }
