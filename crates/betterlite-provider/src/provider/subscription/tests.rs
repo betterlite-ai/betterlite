@@ -787,7 +787,6 @@ async fn copilot_chat_marks_the_authorization_header_sensitive(#[case] experimen
         &built,
         &operation,
         None,
-        None,
     )
     .await
     .expect("the copilot headers");

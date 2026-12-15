@@ -241,11 +241,11 @@ fn header_values_never_print_in_debug_but_stay_serialized_and_readable() {
     let keyed = br#"{"model":"m","messages":[],"api_key":"caller-sentinel","extra_headers":{"Authorization":"Bearer extra-sentinel"}}"#;
     let (prepared, key) = ChatRequest::parse_with_api_key(keyed).unwrap();
     assert!(key.is_some());
-    let printed = format!("{prepared:?}");
-    assert!(!printed.contains("caller-sentinel") && !printed.contains("extra-sentinel"));
-    let written = serde_json::to_string(&prepared).unwrap();
-    assert!(!written.contains("caller-sentinel"));
-    assert!(written.contains("extra-sentinel"));
+    let shown = format!("{prepared:?}");
+    assert!(!shown.contains("caller-sentinel") && !shown.contains("extra-sentinel"));
+    let roundtrip = serde_json::to_string(&prepared).unwrap();
+    assert!(!roundtrip.contains("caller-sentinel"));
+    assert!(roundtrip.contains("extra-sentinel"));
 }
 
 #[test]

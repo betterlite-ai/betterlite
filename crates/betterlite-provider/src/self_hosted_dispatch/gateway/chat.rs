@@ -210,6 +210,7 @@ impl ChatPrepare<'_> {
         )
     }
 
+    #[rustfmt::skip]
     fn wire(&self, resolved: &Resolved) -> Result<(String, HeaderMap), OperationError> {
         let member = self.member;
         if member == SelfHosted::Oobabooga {
@@ -243,25 +244,11 @@ impl ChatPrepare<'_> {
         } else {
             endpoint::complete_url(base)
         };
-        if matches!(
-            member,
-            SelfHosted::LmStudio
-                | SelfHosted::Xinference
-                | SelfHosted::Llamafile
-                | SelfHosted::DockerModelRunner
-        ) {
-            let headers = prepared_body::headers::sdk_headers(
-                resolved.api_key.as_ref(),
-                resolved.headers.as_ref(),
-                self.stream,
-            )?;
-            return Ok((url, headers));
+        if matches!(member, SelfHosted::LmStudio | SelfHosted::Xinference | SelfHosted::Llamafile | SelfHosted::DockerModelRunner) {
+            return Ok((url, prepared_body::headers::sdk_headers(resolved.api_key.as_ref(), resolved.headers.as_ref(), self.stream)?));
         }
         let empty = OpenAiHeaders::new();
-        let headers = endpoint::validate_environment(
-            resolved.api_key.as_ref(),
-            resolved.headers.as_ref().unwrap_or(&empty),
-        );
+        let headers = endpoint::validate_environment(resolved.api_key.as_ref(), resolved.headers.as_ref().unwrap_or(&empty));
         Ok((url, self.headers(&headers)?))
     }
 

@@ -142,7 +142,7 @@ fn take_headers(
     fields: &mut IndexMap<String, JsonValue>,
     supplied: Option<&Headers>,
 ) -> BTreeMap<String, SecretString> {
-    drop(fields.shift_remove("extra_headers"));
+    fields.shift_remove("extra_headers");
     supplied
         .into_iter()
         .flatten()

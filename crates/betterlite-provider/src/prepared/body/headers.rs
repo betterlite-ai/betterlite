@@ -7,39 +7,44 @@ use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Error as JsonError;
-use std::{collections::BTreeSet, error::Error as StdError, io::Error as IoError};
+use std::{collections::HashSet, error::Error as StdError, io::Error as IoError};
 use thiserror::Error;
 #[rustfmt::skip]
 const SECRETS: [&str; 4] = ["authorization", "proxy-authorization", "x-api-key", "api-key"];
 #[derive(Debug, Error)]
-pub(crate) enum HeaderError {
-    #[error("the header name {0} is invalid: {1}")]
-    InvalidName(String, #[source] InvalidHeaderName),
+#[error("the header name {name} is invalid: {source}")]
+struct HeaderNameError {
+    name: String,
+    #[source]
+    source: InvalidHeaderName,
 }
-fn encode_error<E: StdError + Send + Sync + 'static>(error: E) -> OperationError {
+fn encode_error<E>(error: E) -> OperationError
+where
+    E: StdError + Send + Sync + 'static,
+{
     OperationError::Encode {
         source: JsonError::io(IoError::other(error)),
     }
 }
 pub(crate) fn mark_sensitive(headers: &mut HeaderMap) {
     for (name, value) in headers.iter_mut() {
-        if SECRETS.contains(&name.as_str()) {
-            value.set_sensitive(true);
-        }
+        value.set_sensitive(SECRETS.contains(&name.as_str()));
     }
 }
 pub(crate) fn insert_headers(
     headers: &mut HeaderMap,
     extra: Option<&Headers>,
 ) -> Result<(), OperationError> {
-    let mut replaced = BTreeSet::new();
+    let mut replaced = HashSet::new();
     for (name, value) in extra.into_iter().flatten() {
-        let field = HeaderName::try_from(name.as_str())
-            .map_err(|source| encode_error(HeaderError::InvalidName(name.clone(), source)))?;
+        let field = HeaderName::try_from(name.as_str()).map_err(|source| {
+            encode_error(HeaderNameError {
+                name: name.clone(),
+                source,
+            })
+        })?;
         let mut parsed = header_value(value, name)?;
-        if SECRETS.contains(&field.as_str()) {
-            parsed.set_sensitive(true);
-        }
+        parsed.set_sensitive(SECRETS.contains(&field.as_str()));
         if replaced.insert(field.clone()) {
             headers.remove(&field);
         }
@@ -53,10 +58,7 @@ pub(crate) fn supplied_error(source: JsonError) -> OperationError {
     }
 }
 pub(crate) fn supplied_headers(request: &ChatRequest) -> Result<Option<Headers>, OperationError> {
-    match request.supplied_headers() {
-        Ok(headers) => Ok(headers),
-        Err(source) => Err(supplied_error(source)),
-    }
+    request.supplied_headers().map_err(supplied_error)
 }
 fn is_experimental(deployment: &Deployment) -> bool {
     deployment
@@ -88,7 +90,8 @@ pub(crate) fn chat_headers(
             AUTHORIZATION,
             authorization_value(credential.expose_secret())?,
         );
-    } else if let Some(basic) = &deployment.authorization {
+    }
+    if !experimental && let Some(basic) = &deployment.authorization {
         headers.insert(AUTHORIZATION, authorization_value(basic.expose_secret())?);
     }
     Ok(())

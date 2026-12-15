@@ -101,6 +101,20 @@ pub(crate) struct DispatchedInput<'call> {
     pub(crate) headers: Option<&'call Headers>,
 }
 
+impl<'call> DispatchedInput<'call> {
+    pub(crate) const fn new(
+        messages: &'call [Message],
+        optional: &'call Object,
+        headers: Option<&'call Headers>,
+    ) -> Self {
+        Self {
+            messages,
+            optional,
+            headers,
+        }
+    }
+}
+
 // The chains of B8312's arm, run over the deployment's own values and the mapped options.
 pub(crate) fn dispatched(
     regional: Regional,

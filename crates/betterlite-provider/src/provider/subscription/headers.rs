@@ -26,6 +26,7 @@ use uuid::Uuid;
 use crate::openai_dispatch::error::OpenAiProviderError;
 use crate::openai_dispatch::headers::{chat_headers, present_text};
 use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body;
 use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
@@ -39,14 +40,15 @@ pub(super) struct Authenticated {
 }
 
 // ChatGPTConfig.provider_info or main.py's Copilot stanza: the member's key, base and default headers
+#[rustfmt::skip]
 pub(super) async fn chat(
     member: Subscription,
     runtime: &SubscriptionRuntime,
     deployment: &Deployment,
     operation: &ChatOperation,
     extra: Option<&Headers>,
-    supplied: Option<&Headers>,
 ) -> Result<Authenticated, OperationError> {
+    let supplied = body::headers::supplied_headers(&operation.request)?;
     match member {
         Subscription::Chatgpt => {
             let login = chatgpt_login_parts(runtime)?;
@@ -56,7 +58,7 @@ pub(super) async fn chat(
                 .await
                 .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
             // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
-            let merged = supplied.or(extra);
+            let merged = supplied.as_ref().or(extra);
             let headers = if runtime.experimental_handler {
                 chatgpt_defaults(&mut config, provider.api_key.clone(), merged)
             } else {
@@ -81,11 +83,9 @@ pub(super) async fn chat(
             let headers = if runtime.experimental_handler {
                 // validate_environment reads the roles as the request sent them, before the body transform
                 let messages: Vec<CopilotMessage> = convert(operation.request.messages.clone())?;
-                let validated = copilot_validated(&mut config, &messages, extra).await?;
-                overlaid(validated, supplied)
+                overlaid(copilot_validated(&mut config, &messages, extra).await?, supplied.as_ref())
             } else {
-                let defaults = overlaid(copilot_default_headers(&token, None), extra);
-                overlaid(defaults, supplied)
+                overlaid(overlaid(copilot_default_headers(&token, None), extra), supplied.as_ref())
             };
             authenticated(deployment, runtime, token, &headers, &provider.api_base)
         }

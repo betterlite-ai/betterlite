@@ -10,6 +10,7 @@ use crate::hosted_platform_dispatch::context::first_secret;
 use crate::operation::OperationError;
 use crate::prepared::body::headers::insert_headers;
 
+use super::HostedPlatform::{NvidiaNim, Perplexity};
 use super::{HostedPlatform, HostedSettings};
 
 mod tests;
@@ -37,6 +38,7 @@ pub(super) fn headers(
     Ok(headers)
 }
 
+#[rustfmt::skip]
 fn wire_headers(
     platform: HostedPlatform,
     call: &CompletionCall,
@@ -66,26 +68,16 @@ fn wire_headers(
         | HostedPlatform::NvidiaNim => {
             let mut wire = call.headers.clone().unwrap_or_default();
             let sdk_caller = !experimental
-                && matches!(
-                    platform,
-                    HostedPlatform::Perplexity | HostedPlatform::NvidiaNim
-                )
-                && wire
-                    .keys()
-                    .any(|hdr| hdr.eq_ignore_ascii_case("authorization"));
+                && matches!(platform, NvidiaNim | Perplexity)
+                && wire.keys().any(|hdr| hdr.eq_ignore_ascii_case("authorization"));
             if !sdk_caller {
                 wire.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
-                let bearer = format!("Bearer {}", key.expose_secret());
-                wire.insert("Authorization".to_owned(), bearer);
+                let authorization = format!("Bearer {}", key.expose_secret());
+                wire.insert(String::from("Authorization"), authorization);
             }
-            if !wire
-                .keys()
-                .any(|hdr| hdr.eq_ignore_ascii_case("content-type"))
-            {
-                wire.insert(
-                    String::from("Content-Type"),
-                    String::from("application/json"),
-                );
+            if !wire.keys().any(|hdr| hdr.eq_ignore_ascii_case("content-type")) {
+                let content_type = String::from("application/json");
+                wire.insert(String::from("Content-Type"), content_type);
             }
             wire
         }

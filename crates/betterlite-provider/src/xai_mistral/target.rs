@@ -96,7 +96,7 @@ pub(super) fn models(target: &Deployment) -> Result<PreparedRequest, OperationEr
 }
 
 use super::{ChatOperation, ProxiedClient};
-use crate::prepared::body::headers;
+use crate::prepared::body::headers as body_headers;
 use betterlite_core::xai_mistral::oauth::Account;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::openai_base_config::Headers;
@@ -107,7 +107,7 @@ pub(super) fn supplied_headers(chat: &ChatOperation) -> Result<Headers, Operatio
     chat.request
         .supplied_headers()
         .map(Option::unwrap_or_default)
-        .map_err(headers::supplied_error)
+        .map_err(body_headers::supplied_error)
 }
 
 pub(super) fn headers(

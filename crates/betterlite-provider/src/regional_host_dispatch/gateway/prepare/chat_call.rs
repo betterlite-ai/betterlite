@@ -24,16 +24,8 @@ pub(super) fn gateway_chat(
     let optional = options(regional, &fields.params, deployment, catalog, stream)?;
     let named = stream.unwrap_or(false);
     let supplied = body::headers::supplied_headers(&operation.request)?;
-    let call = dispatched(
-        regional,
-        DispatchedInput {
-            messages: &messages,
-            optional: &optional,
-            headers: supplied.as_ref(),
-        },
-        deployment,
-        named,
-    )?;
+    let input = DispatchedInput::new(&messages, &optional, supplied.as_ref());
+    let call = dispatched(regional, input, deployment, named)?;
     let prepared = if matches!(regional, Regional::Gigachat) {
         Call::Gigachat(Box::new(GigachatCall { call }))
     } else {
