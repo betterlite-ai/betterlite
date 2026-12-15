@@ -41,8 +41,6 @@ use super::support::{
 };
 use crate::background_jobs::ports::{SpendExportKind, SpendExports as _, VantageSetup};
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::scheduled_job_stagger::Trigger as _;
-
 type ObservedDestination = (Option<String>, Option<String>, Option<String>);
 
 #[derive(Clone)]
