@@ -1,20 +1,23 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
 use betterlite_server::alerting::spend_report_jobs::{
     SpendJobRunner, SpendJobSchedule, SpendJobSettings, SpendJobTarget, SpendPodLock,
 };
-use chrono::{DateTime, Datelike as _, NaiveDate, NaiveTime, Utc};
-use tokio::task::yield_now;
-use tokio::time::{Instant, sleep};
 use tokio_util::task::TaskTracker;
 
+use self::schedule::run_spend_job;
 use super::super::ports::{SpendLockManager, SpendReportSpawner};
 use crate::job_scheduler::Clock;
+use crate::job_scheduler::env::JobDefaults;
+use crate::job_scheduler::triggers::{CronTrigger, CronZone, IntervalTrigger};
+use crate::scheduled_job_stagger::Trigger;
+use crate::scheduled_job_stagger::apply::stagger_trigger;
+
+mod schedule;
 
 const SECONDS_IN_A_DAY: u64 = 86_400;
-const WAIT_STEP: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub struct SpendReportsParts {
@@ -23,6 +26,9 @@ pub struct SpendReportsParts {
     pub target: Arc<dyn SpendJobTarget>,
     pub has_database: bool,
     pub clock: Arc<dyn Clock>,
+    pub stagger: StaggerSettings,
+    pub identity: String,
+    pub defaults: JobDefaults,
 }
 
 pub struct SpendReports {
@@ -40,10 +46,50 @@ impl SpendReports {
 impl SpendReportSpawner for SpendReports {
     fn spawn(&self, job: SpendJobSettings) {
         let parts = self.parts.clone();
-        let _handle = self
-            .parts
-            .tasks
-            .spawn(async move { run_spend_job(parts, job).await });
+        let _handle = self.parts.tasks.spawn(async move {
+            let Some(trigger) = job_trigger(&parts, job) else {
+                return;
+            };
+            run_spend_job(parts, job, trigger).await;
+        });
+    }
+}
+
+fn job_trigger(parts: &SpendReportsParts, job: SpendJobSettings) -> Option<Box<dyn Trigger>> {
+    let (base, period_seconds): (Box<dyn Trigger>, Option<u32>) = match job.schedule {
+        SpendJobSchedule::EveryDays(days) => {
+            let seconds = u64::from(days).saturating_mul(SECONDS_IN_A_DAY);
+            let interval: Box<dyn Trigger> = Box::new(IntervalTrigger { seconds });
+            (interval, u32::try_from(seconds.max(1)).ok())
+        }
+        SpendJobSchedule::EverySeconds(seconds) => (
+            Box::new(IntervalTrigger {
+                seconds: u64::from(seconds),
+            }),
+            Some(seconds.max(1)),
+        ),
+        SpendJobSchedule::MonthlyOnFirstDay => {
+            let trigger = match CronTrigger::from_crontab("0 0 1 * *", CronZone::Utc) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    tracing::error!("the monthly spend report crontab is invalid: {error}");
+                    return None;
+                }
+            };
+            let monthly: Box<dyn Trigger> = Box::new(trigger);
+            (monthly, None)
+        }
+    };
+    if parts.stagger.enabled {
+        Some(stagger_trigger(
+            job.id,
+            base,
+            period_seconds,
+            &parts.stagger,
+            &parts.identity,
+        ))
+    } else {
+        Some(base)
     }
 }
 
@@ -74,80 +120,18 @@ impl SpendJobTarget for TargetAdapter {
     }
 }
 
-async fn run_spend_job(parts: SpendReportsParts, job: SpendJobSettings) {
-    let mut delay = first_delay(&parts, job);
-    loop {
-        if !wait_for_job(&parts.tasks, delay).await {
-            return;
-        }
-        let runner = SpendJobRunner {
-            lock: LockAdapter(Arc::clone(&parts.lock)),
-            target: TargetAdapter(Arc::clone(&parts.target)),
-            has_database: parts.has_database,
-        };
-        match job.schedule {
-            SpendJobSchedule::EveryDays(days) => {
-                let range = format!("{days}d");
-                runner.run_weekly(&job, &range).await;
-            }
-            SpendJobSchedule::EverySeconds(_seconds) => runner.run_user_spend(&job).await,
-            SpendJobSchedule::MonthlyOnFirstDay => runner.run_monthly(&job).await,
-        }
-        if parts.tasks.is_closed() {
-            return;
-        }
-        delay = next_delay(&parts, job);
-        yield_now().await;
-    }
-}
-
-fn first_delay(parts: &SpendReportsParts, job: SpendJobSettings) -> Duration {
-    job.first_run_delay_seconds
-        .map_or_else(|| next_delay(parts, job), Duration::from_secs)
-}
-
-fn next_delay(parts: &SpendReportsParts, job: SpendJobSettings) -> Duration {
+async fn run_report(parts: &SpendReportsParts, job: SpendJobSettings) {
+    let runner = SpendJobRunner {
+        lock: LockAdapter(Arc::clone(&parts.lock)),
+        target: TargetAdapter(Arc::clone(&parts.target)),
+        has_database: parts.has_database,
+    };
     match job.schedule {
         SpendJobSchedule::EveryDays(days) => {
-            Duration::from_secs(u64::from(days).saturating_mul(SECONDS_IN_A_DAY))
+            let range = format!("{days}d");
+            runner.run_weekly(&job, &range).await;
         }
-        SpendJobSchedule::EverySeconds(seconds) => Duration::from_secs(u64::from(seconds)),
-        SpendJobSchedule::MonthlyOnFirstDay => next_month_delay(parts.clock.now()),
-    }
-}
-
-fn next_month_delay(now: DateTime<Utc>) -> Duration {
-    let (year, month) = match now.month() {
-        12 => match now.year().checked_add(1) {
-            Some(next_year) => (next_year, 1_u32),
-            None => return Duration::ZERO,
-        },
-        current => match current.checked_add(1) {
-            Some(next_month) => (now.year(), next_month),
-            None => return Duration::ZERO,
-        },
-    };
-    let Some(first) = NaiveDate::from_ymd_opt(year, month, 1) else {
-        return Duration::ZERO;
-    };
-    let target = first.and_time(NaiveTime::MIN).and_utc();
-    target
-        .signed_duration_since(now)
-        .to_std()
-        .unwrap_or(Duration::ZERO)
-}
-
-async fn wait_for_job(tasks: &TaskTracker, delay: Duration) -> bool {
-    let start = Instant::now();
-    loop {
-        if tasks.is_closed() {
-            return false;
-        }
-        let elapsed = start.elapsed();
-        if elapsed >= delay {
-            return true;
-        }
-        let remaining = delay.saturating_sub(elapsed);
-        sleep(remaining.min(WAIT_STEP)).await;
+        SpendJobSchedule::EverySeconds(_seconds) => runner.run_user_spend(&job).await,
+        SpendJobSchedule::MonthlyOnFirstDay => runner.run_monthly(&job).await,
     }
 }

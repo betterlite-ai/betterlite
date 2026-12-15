@@ -1,18 +1,23 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
 use betterlite_server::alerting::spend_report_jobs::{
     MONTHLY_SPEND_REPORT_JOB_ID, SpendJobSchedule, SpendJobSettings, SpendJobTarget,
     USER_SPEND_ALERTS_JOB_ID, WEEKLY_SPEND_REPORT_JOB_ID,
 };
+use tokio::sync::Notify;
 use tokio::task::yield_now;
-use tokio::time::{Instant, advance};
+use tokio::time::{Instant, advance, timeout};
 use tokio_util::task::TaskTracker;
 
 use super::super::spend_reports::{SpendReports, SpendReportsParts};
 use super::support::{LockCall, RecordingSpendLock, fixed_clock, lock};
 use crate::background_jobs::ports::{SpendLockManager, SpendReportSpawner};
+use crate::config_boot::test_support::capture_logs;
+use crate::job_scheduler::env::JobDefaults;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ReportCall {
@@ -21,34 +26,70 @@ enum ReportCall {
     User(bool),
 }
 
+struct Gate {
+    started: Notify,
+    release: Notify,
+}
+
 struct RecordingTarget {
     calls: Mutex<Vec<ReportCall>>,
+    gate: Option<Arc<Gate>>,
+    delay: Option<Duration>,
 }
 
 impl RecordingTarget {
     fn new() -> Self {
         Self {
             calls: Mutex::new(Vec::new()),
+            gate: None,
+            delay: None,
+        }
+    }
+
+    fn gated(gate: Arc<Gate>) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            gate: Some(gate),
+            delay: None,
+        }
+    }
+
+    fn delayed(delay: Duration) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            gate: None,
+            delay: Some(delay),
         }
     }
 
     fn calls(&self) -> Vec<ReportCall> {
         lock(&self.calls).clone()
     }
+
+    async fn record(&self, call: ReportCall) {
+        lock(&self.calls).push(call);
+        if let Some(delay) = self.delay {
+            tokio::time::sleep(delay).await;
+        }
+        if let Some(gate) = &self.gate {
+            gate.started.notify_one();
+            gate.release.notified().await;
+        }
+    }
 }
 
 #[async_trait]
 impl SpendJobTarget for RecordingTarget {
     async fn weekly_spend_report(&self, time_range: &str) {
-        lock(&self.calls).push(ReportCall::Weekly(time_range.to_owned()));
+        self.record(ReportCall::Weekly(time_range.to_owned())).await;
     }
 
     async fn monthly_spend_report(&self) {
-        lock(&self.calls).push(ReportCall::Monthly);
+        self.record(ReportCall::Monthly).await;
     }
 
     async fn user_spend_alerts(&self, has_database: bool) {
-        lock(&self.calls).push(ReportCall::User(has_database));
+        self.record(ReportCall::User(has_database)).await;
     }
 }
 
@@ -56,18 +97,56 @@ struct Fixture {
     tasks: TaskTracker,
     target: Arc<RecordingTarget>,
     lock_port: Arc<RecordingSpendLock>,
+    gate: Option<Arc<Gate>>,
 }
 
 impl Fixture {
     fn new(lock_answer: Option<bool>) -> Self {
+        Self::with_target(lock_answer, RecordingTarget::new(), None)
+    }
+
+    fn gated(lock_answer: Option<bool>) -> Self {
+        let gate = Arc::new(Gate {
+            started: Notify::new(),
+            release: Notify::new(),
+        });
+        let target = RecordingTarget::gated(Arc::clone(&gate));
+        Self::with_target(lock_answer, target, Some(gate))
+    }
+
+    fn slowed(lock_answer: Option<bool>, delay: Duration) -> Self {
+        Self::with_target(lock_answer, RecordingTarget::delayed(delay), None)
+    }
+
+    fn with_target(
+        lock_answer: Option<bool>,
+        target: RecordingTarget,
+        gate: Option<Arc<Gate>>,
+    ) -> Self {
         Self {
             tasks: TaskTracker::new(),
-            target: Arc::new(RecordingTarget::new()),
+            target: Arc::new(target),
             lock_port: Arc::new(RecordingSpendLock::new(lock_answer)),
+            gate,
         }
     }
 
     fn reports(&self, has_database: bool, now: &str) -> SpendReports {
+        self.reports_with(
+            has_database,
+            now,
+            disabled_stagger(),
+            default_job_defaults(),
+        )
+    }
+
+    fn reports_with(
+        &self,
+        has_database: bool,
+        now: &str,
+        stagger: StaggerSettings,
+        defaults: JobDefaults,
+    ) -> SpendReports {
         let lock_manager: Arc<dyn SpendLockManager> =
             Arc::<RecordingSpendLock>::clone(&self.lock_port);
         let target: Arc<dyn SpendJobTarget> = Arc::<RecordingTarget>::clone(&self.target);
@@ -77,12 +156,32 @@ impl Fixture {
             target,
             has_database,
             clock: fixed_clock(now),
+            stagger,
+            identity: String::from("b10290-test-pod"),
+            defaults,
         })
     }
 
     async fn shutdown(self) {
         let _closed = self.tasks.close();
         self.tasks.wait().await;
+    }
+}
+
+fn disabled_stagger() -> StaggerSettings {
+    StaggerSettings {
+        enabled: false,
+        window_seconds: 300,
+        identity: None,
+        offsets: BTreeMap::new(),
+    }
+}
+
+fn default_job_defaults() -> JobDefaults {
+    JobDefaults {
+        coalesce: true,
+        misfire_grace_seconds: 3600,
+        max_instances: 1,
     }
 }
 
@@ -114,9 +213,19 @@ async fn settle() {
     }
 }
 
+fn fixture_gate(fixture: &Fixture) -> Arc<Gate> {
+    Arc::clone(
+        fixture
+            .gate
+            .as_ref()
+            .expect("the gated fixture holds a gate"),
+    )
+}
+
 #[tokio::test(start_paused = true)]
 async fn weekly_job_runs_on_the_task_tracker() {
-    let fixture = Fixture::new(Some(true));
+    let fixture = Fixture::gated(Some(true));
+    let gate = fixture_gate(&fixture);
     let reports = fixture.reports(true, "2026-11-18T00:00:00Z");
     let weekly = job(
         WEEKLY_SPEND_REPORT_JOB_ID,
@@ -130,6 +239,7 @@ async fn weekly_job_runs_on_the_task_tracker() {
     assert!(fixture.lock_port.calls().is_empty());
     advance(Duration::from_secs(1)).await;
     settle().await;
+    gate.started.notified().await;
     assert_eq!(
         fixture.target.calls(),
         vec![ReportCall::Weekly(String::from("7d"))]
@@ -138,7 +248,17 @@ async fn weekly_job_runs_on_the_task_tracker() {
         fixture.lock_port.calls(),
         vec![lock_call(WEEKLY_SPEND_REPORT_JOB_ID, 601_200)]
     );
-    fixture.shutdown().await;
+    let _closed = fixture.tasks.close();
+    advance(Duration::from_secs(2)).await;
+    settle().await;
+    let mut waiting = Box::pin(fixture.tasks.wait());
+    let pending = timeout(Duration::from_millis(10), &mut waiting).await;
+    assert!(
+        pending.is_err(),
+        "the tracker wait must stay pending while the report is blocked"
+    );
+    gate.release.notify_one();
+    waiting.await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -199,6 +319,78 @@ async fn monthly_delay_rolls_over_december_into_january() {
     SpendReportSpawner::spawn(&reports, monthly);
     settle().await;
     advance(Duration::from_secs(3_599)).await;
+    settle().await;
+    assert!(fixture.target.calls().is_empty());
+    advance(Duration::from_secs(1)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::Monthly]);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn monthly_job_applies_an_explicit_stagger_offset() {
+    let fixture = Fixture::new(Some(true));
+    let mut offsets = BTreeMap::new();
+    let _previous = offsets.insert(String::from(MONTHLY_SPEND_REPORT_JOB_ID), 60_i64);
+    let stagger = StaggerSettings {
+        enabled: true,
+        window_seconds: 300,
+        identity: None,
+        offsets,
+    };
+    let reports = fixture.reports_with(
+        true,
+        "2026-03-15T12:00:00Z",
+        stagger,
+        default_job_defaults(),
+    );
+    let monthly = job(
+        MONTHLY_SPEND_REPORT_JOB_ID,
+        SpendJobSchedule::MonthlyOnFirstDay,
+        3_600,
+        None,
+    );
+    SpendReportSpawner::spawn(&reports, monthly);
+    settle().await;
+    advance(Duration::from_secs(1_425_659)).await;
+    settle().await;
+    assert!(fixture.target.calls().is_empty());
+    advance(Duration::from_secs(1)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::Monthly]);
+    assert_eq!(
+        fixture.lock_port.calls(),
+        vec![lock_call(MONTHLY_SPEND_REPORT_JOB_ID, 3_600)]
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn monthly_job_ignores_offsets_when_staggering_is_disabled() {
+    let fixture = Fixture::new(Some(true));
+    let mut offsets = BTreeMap::new();
+    let _previous = offsets.insert(String::from(MONTHLY_SPEND_REPORT_JOB_ID), 60_i64);
+    let stagger = StaggerSettings {
+        enabled: false,
+        window_seconds: 300,
+        identity: None,
+        offsets,
+    };
+    let reports = fixture.reports_with(
+        true,
+        "2026-03-15T12:00:00Z",
+        stagger,
+        default_job_defaults(),
+    );
+    let monthly = job(
+        MONTHLY_SPEND_REPORT_JOB_ID,
+        SpendJobSchedule::MonthlyOnFirstDay,
+        3_600,
+        None,
+    );
+    SpendReportSpawner::spawn(&reports, monthly);
+    settle().await;
+    advance(Duration::from_secs(1_425_599)).await;
     settle().await;
     assert!(fixture.target.calls().is_empty());
     advance(Duration::from_secs(1)).await;
@@ -287,6 +479,183 @@ async fn first_run_delay_overrides_the_schedule() {
         fixture.lock_port.calls(),
         vec![lock_call(USER_SPEND_ALERTS_JOB_ID, 3_540)]
     );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_interval_anchors_to_the_previous_scheduled_fire() {
+    let fixture = Fixture::slowed(Some(true), Duration::from_secs(5));
+    let reports = fixture.reports(true, "2026-11-18T00:00:00Z");
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(30),
+        60,
+        Some(1),
+    );
+    SpendReportSpawner::spawn(&reports, user);
+    settle().await;
+    advance(Duration::from_secs(1)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
+    advance(Duration::from_secs(29)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
+    assert_eq!(
+        fixture.lock_port.calls(),
+        vec![lock_call(USER_SPEND_ALERTS_JOB_ID, 60)]
+    );
+    advance(Duration::from_secs(1)).await;
+    settle().await;
+    assert_eq!(
+        fixture.target.calls(),
+        vec![ReportCall::User(true), ReportCall::User(true)]
+    );
+    assert_eq!(
+        fixture.lock_port.calls(),
+        vec![
+            lock_call(USER_SPEND_ALERTS_JOB_ID, 60),
+            lock_call(USER_SPEND_ALERTS_JOB_ID, 60)
+        ]
+    );
+    advance(Duration::from_secs(5)).await;
+    settle().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_running_report_hits_the_instance_limit_on_the_next_fire() {
+    let (logs, _guard) = capture_logs();
+    let fixture = Fixture::gated(Some(true));
+    let gate = fixture_gate(&fixture);
+    let reports = fixture.reports(true, "2026-11-18T00:00:00Z");
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(30),
+        60,
+        Some(1),
+    );
+    SpendReportSpawner::spawn(&reports, user);
+    settle().await;
+    advance(Duration::from_secs(1)).await;
+    settle().await;
+    gate.started.notified().await;
+    advance(Duration::from_secs(30)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls().len(), 1);
+    assert_eq!(fixture.lock_port.calls().len(), 1);
+    assert!(
+        logs.contents().contains(
+            "Execution of job user_spend_alerts_job skipped: maximum number of running instances reached (1)"
+        )
+    );
+    gate.release.notify_one();
+    settle().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_beyond_the_misfire_grace_is_skipped() {
+    let (logs, _guard) = capture_logs();
+    let fixture = Fixture::new(Some(true));
+    let defaults = JobDefaults {
+        coalesce: true,
+        misfire_grace_seconds: 30,
+        max_instances: 1,
+    };
+    let reports = fixture.reports_with(true, "2026-11-18T00:00:00Z", disabled_stagger(), defaults);
+    let weekly = job(
+        WEEKLY_SPEND_REPORT_JOB_ID,
+        SpendJobSchedule::EveryDays(7),
+        601_200,
+        Some(1),
+    );
+    SpendReportSpawner::spawn(&reports, weekly);
+    settle().await;
+    advance(Duration::from_secs(32)).await;
+    settle().await;
+    assert!(fixture.target.calls().is_empty());
+    assert!(fixture.lock_port.calls().is_empty());
+    assert!(
+        logs.contents()
+            .contains("Run time of job weekly_spend_report_job was missed by")
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_at_the_misfire_grace_boundary_still_runs() {
+    let fixture = Fixture::new(Some(true));
+    let defaults = JobDefaults {
+        coalesce: true,
+        misfire_grace_seconds: 30,
+        max_instances: 1,
+    };
+    let reports = fixture.reports_with(true, "2026-11-18T00:00:00Z", disabled_stagger(), defaults);
+    let weekly = job(
+        WEEKLY_SPEND_REPORT_JOB_ID,
+        SpendJobSchedule::EveryDays(7),
+        601_200,
+        Some(1),
+    );
+    SpendReportSpawner::spawn(&reports, weekly);
+    settle().await;
+    advance(Duration::from_secs(31)).await;
+    settle().await;
+    assert_eq!(
+        fixture.target.calls(),
+        vec![ReportCall::Weekly(String::from("7d"))]
+    );
+    assert_eq!(fixture.lock_port.calls().len(), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn coalescing_sends_only_the_latest_missed_run() {
+    let fixture = Fixture::new(Some(true));
+    let reports = fixture.reports(true, "2026-11-18T00:00:00Z");
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(30),
+        60,
+        Some(1),
+    );
+    SpendReportSpawner::spawn(&reports, user);
+    settle().await;
+    advance(Duration::from_secs(61)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
+    assert_eq!(fixture.lock_port.calls().len(), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_coalescing_each_missed_run_runs() {
+    let fixture = Fixture::new(Some(true));
+    let defaults = JobDefaults {
+        coalesce: false,
+        misfire_grace_seconds: 3600,
+        max_instances: 1,
+    };
+    let reports = fixture.reports_with(true, "2026-11-18T00:00:00Z", disabled_stagger(), defaults);
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(30),
+        60,
+        Some(1),
+    );
+    SpendReportSpawner::spawn(&reports, user);
+    settle().await;
+    advance(Duration::from_secs(61)).await;
+    settle().await;
+    assert_eq!(
+        fixture.target.calls(),
+        vec![
+            ReportCall::User(true),
+            ReportCall::User(true),
+            ReportCall::User(true)
+        ]
+    );
+    assert_eq!(fixture.lock_port.calls().len(), 3);
     fixture.shutdown().await;
 }
 
