@@ -11,6 +11,8 @@ description: >-
 
 
   Tests go in crates/betterlite-server, module `app::inference::route_ports` (crates/betterlite-server/src/app/inference/route_ports.rs and route_ports/tests.rs), and drive the real routers through tower's oneshot against a local upstream: a /v1/responses stream from a deployment with `keepalive_seconds: 1` and an upstream that pauses 1.5 seconds gets a `: ping` frame (only the production generator has the keepalive router), and a /v1/rerank call against a model group whose first deployment answers 500 is retried on the second (only the router side does that). Two tests cover the vector routes against a config whose model_list has one deployment in group `vs-group` with `model: openai/text-embedding-3-small`, `api_key: sk-deployment` and its api_base on a mock upstream, whose `litellm_settings.api_base` points at a second mock, and whose environment lookup sets `OPENAI_API_KEY` to `sk-direct`: `vector_model_uses_deployment` sends a search and a create with `model: vs-group` and checks that the first mock gets both with `Authorization: Bearer sk-deployment` (only the router merges a deployment's litellm_params), and `vector_without_model_is_direct` sends both without a model and checks that the second mock gets each once with `Authorization: Bearer sk-direct` (the router's no-model branch). The routes' own HTTP oracle cases already cover the wire shape and keep passing, so this task lists them by folder in a check instead of adding cases.
+
+  Watsonx rerank alias cases, moved from B042. B042 wired the Watsonx rerank operation into rerank_operations/choice.rs, but its cloud-rerank alias has no provider prefix, so it resolves only through this task's router port and fails with MissingProvider without it. Add three kind: http_scenario cases under tools/oracle/cases/providers/cloud-ml-endpoints/, set up like B042's: general_settings.master_key=sk-cloud-test, no database, router_settings.num_retries=0, one deployment with model_name cloud-rerank and litellm_params.model watsonx/cross-encoder/ms-marco-minilm-l-12-v2, api_base from os.environ/CLOUD_API_BASE pointing at {{upstream}}, fixed fixture keys and a fixed x-litellm-call-id per step. watsonx-rerank-aliases sends query q, documents [a,b], top_n 1, return_documents true and max_tokens_per_doc 16 to /v2/rerank, /v1/rerank and /rerank, with a deployment project_id and WATSONX_TOKEN plus an explicit fixture API key. The provider POST is /ml/v1/text/rerank?version=2024-03-13 with inputs [{text:a},{text:b}], model_id, project_id, parameters.return_options and parameters.truncate_input_tokens; the reply has id rerank-fixed, results in index order [1,0], score and input fields, and input_token_count 7, and the case compares the preserved order, relevance_score, document and meta.tokens.input_tokens. watsonx-rerank-no-project removes project and space configuration and clears WATSONX_PROJECT_ID, WX_PROJECT_ID, PROJECT_ID, WATSONX_DEPLOYMENT_SPACE_ID, WATSONX_SPACE_ID, WX_SPACE_ID and SPACE_ID, expecting the existing 401 before provider traffic. watsonx-rerank-provider-error uses an upstream 400 with valid credentials and project and compares the proxy error envelope after dispatch.
 scope:
   paths:
   - crates/betterlite-server/src/routes/responses.rs
@@ -23,6 +25,9 @@ scope:
   - crates/betterlite-server/src/api/vector_search_routes/router_port.rs
   - crates/betterlite-server/src/api/vector_search_routes/router_port/**
   - crates/betterlite-server/src/app/inference/router_calls.rs
+  - tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-rerank-aliases.yaml
+  - tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-rerank-no-project.yaml
+  - tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-rerank-provider-error.yaml
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10082-L10096
@@ -50,6 +55,8 @@ dod:
   proof: [vector-router-tests, vector-executors, route-port-tests]
 - text: The route modules' own tests still pass, responses and rerank with only the value construction changed and vector search with only the router port added.
   proof: [route-port-tests]
+- text: The cloud-rerank alias reaches B042's Watsonx rerank operation through the router port on all three rerank paths and answers as LiteLLM does, including the missing project 401 and the upstream error envelope.
+  proof: [oracle]
 checks:
   optional: []
   commands:
@@ -62,7 +69,10 @@ checks:
   - id: vector-executors
     why: the vector store executors are not in the router's executor list, or adding them broke B8631's router calls
     run: grep -q 'vector_store_executors' crates/betterlite-server/src/app/inference/router_calls.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::/)'
-oracle_cases: []
+oracle_cases:
+- tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-rerank-aliases.yaml
+- tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-rerank-no-project.yaml
+- tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-rerank-provider-error.yaml
 deviations: []
 out_of_scope:
 - "Route behavior: B080, B085 and B1067. The cursor routes and their production generator: B940. The generator and its ports: B8604 and B8632. The router calls: B8631, with the call type table from B8354 and vector store create from B8353. The vector store SDK call: B1064."
@@ -74,5 +84,5 @@ pitfalls:
 - 'The router merges a deployment''s api_base and api_key into the executor''s arguments, so the vector executors read them from there and never run B1067''s check that refuses a caller api_base.'
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0
