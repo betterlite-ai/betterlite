@@ -91,8 +91,8 @@ fn spend_payload(value: CacheValue) -> Result<Json, FetcherCacheError> {
     if (Decimal::from(i64::MIN)..=Decimal::from(i64::MAX)).contains(&amount) {
         return Ok(Json::Number(number));
     }
-    // Exponent notation bypasses the signed integer decoder. Check the actual memory
-    // representation before publishing a number the response-cost updater can increment.
+
+    // Exponent notation lets the cache store wide totals without decoding them as integers.
     let scientific = Number::from_str(&format!("{amount:e}")).map_err(FetcherCacheError::Number)?;
     let stored = cache_from_json(&Json::Number(scientific)).map_err(AuthCacheError::from)?;
     let encoded = payload::encode(&stored).map_err(AuthCacheError::from)?;
