@@ -64,16 +64,7 @@ pub(crate) async fn http_auth_stage(
     let Some(authorization) = authorization_header(&key) else {
         return empty_forbidden();
     };
-    let custom_header = request
-        .extensions()
-        .get::<Arc<ServerState>>()
-        .and_then(|state| state.auth_headers.settings.custom_key_header_name.clone());
-    let keep_litellm_header = custom_header
-        .as_deref()
-        .is_some_and(|name| name.eq_ignore_ascii_case(LITELLM_API_KEY_HEADER));
-    if !keep_litellm_header {
-        request.headers_mut().remove(LITELLM_API_KEY_HEADER);
-    }
+    let custom_header = apply_key_header_policy(&mut request);
     let model = query_model(route.as_deref(), request.uri().query());
     let body = RealtimeRequestBodyCache::new().body(model.as_deref());
     *request.body_mut() = Body::from(body);
@@ -99,16 +90,30 @@ fn has_form_content_type(headers: &HeaderMap) -> bool {
     })
 }
 
+fn apply_key_header_policy(request: &mut Request) -> Option<String> {
+    let custom_header = request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .and_then(|state| state.auth_headers.settings.custom_key_header_name.clone());
+    let keep_litellm_header = custom_header
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case(LITELLM_API_KEY_HEADER));
+    if !keep_litellm_header {
+        request.headers_mut().remove(LITELLM_API_KEY_HEADER);
+    }
+    custom_header
+}
+
 fn query_model(route: Option<&str>, query: Option<&str>) -> Option<String> {
-    let query = query.unwrap_or_default();
+    let search = query.unwrap_or_default();
     if route.is_some_and(|path| DEEPGRAM_LISTEN_PATHS.contains(&path)) {
         return Some(
-            decode_listen_query(query.as_bytes())
+            decode_listen_query(search.as_bytes())
                 .requested_model()
                 .to_owned(),
         );
     }
-    form_urlencoded::parse(query.as_bytes())
+    form_urlencoded::parse(search.as_bytes())
         .filter(|(name, _value)| name == "model")
         .map(|(_name, value)| value.into_owned())
         .last()
