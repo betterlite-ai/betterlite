@@ -80,7 +80,7 @@ out_of_scope:
   - "The upstream_request field, SuccessCall.upstream and the prompt-cache logger: B10340. The anthropic_messages result conversion: B9840."
   - "Carrying the state through the pipeline, messages_call.rs and gateway/service.rs's dispatch_with: B10282."
   - "The prediction cases over HTTP: B9280. The compaction charge case: B072."
-  - "Logging a bridged call's inner chat reply itself, in place of the Anthropic body: the architect assigns it."
+  - "Logging a bridged call's inner chat reply itself, in place of the Anthropic body, and the compaction summary call's own log: B10352. Failure logging on this route: B10355."
 pitfalls:
   - "Record upstream_request before send_following, so a call that fails upstream still leaves it for the failure path."
   - "A bridged deployment (a non-Anthropic model through bridge.rs) gets no httpx_response, as LiteLLM's adapter path sets none."
