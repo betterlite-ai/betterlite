@@ -8,7 +8,12 @@ pub mod ports;
 mod tests;
 mod trigger;
 
-pub use error::JobBodyError;
-pub use finops::FinopsExports;
-pub use inputs::{JobBodyInputs, SpendFlushInputs};
-pub use jobs::job_handles;
+use crate::background_jobs::inputs::BackgroundJobHandles;
+
+pub type JobBodyError = error::JobBodyError;
+pub type JobBodyInputs = inputs::JobBodyInputs;
+pub type SpendFlushInputs = inputs::SpendFlushInputs;
+
+pub fn job_handles(inputs: inputs::JobBodyInputs) -> BackgroundJobHandles {
+    jobs::job_handles(inputs)
+}

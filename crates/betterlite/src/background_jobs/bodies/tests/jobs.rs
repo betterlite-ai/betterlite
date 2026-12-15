@@ -40,9 +40,8 @@ use super::super::adapters::{
 };
 use super::super::error::JobBodyError;
 use super::super::inputs::{JobBodyInputs, SpendFlushInputs};
-use super::super::jobs::job_handles;
+use super::super::job_handles;
 use super::super::locks::SharedLockCache;
-use super::super::ports::SpendLockManager;
 use super::support::{
     Case, FixedClock, QuietService, RecordingAlert, RecordingDeletedHook, RecordingDeleter,
     RecordingLock, RecordingLogs, RecordingMetric, RecordingPartitions, RecordingPass,
@@ -51,6 +50,7 @@ use super::support::{
     reset_settings, rotation_reset_settings, rotation_settings, runtime, tracker,
 };
 use crate::background_jobs::inputs::CurrentGeneralSettings;
+use crate::background_jobs::ports::SpendLockManager;
 use crate::deployment_sync::ports::DatabaseHandle;
 
 const RUNS_METRIC: &str = "litellm_spend_log_cleanup_runs_total";
@@ -251,6 +251,11 @@ async fn handles_monitor_absent_without_runtime_and_when_disabled() {
         job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&spend_runtime))));
     assert!(matches!(disabled.spend_logs_monitor, None));
     spend_runtime.shutdown(&QuietService).await.unwrap();
+    let null_switch = runtime(false, None);
+    let null_handles =
+        job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&null_switch))));
+    assert!(matches!(null_handles.spend_logs_monitor, None));
+    null_switch.shutdown(&QuietService).await.unwrap();
 }
 
 #[tokio::test]

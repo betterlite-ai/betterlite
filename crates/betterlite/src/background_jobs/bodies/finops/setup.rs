@@ -3,7 +3,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_db::finops::vantage_settings::get_vantage_settings;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
-use betterlite_server_spend::finops::cloudzero::schedule::CloudZeroLogger;
 use betterlite_server_spend::finops::cloudzero_settings::is_cloudzero_setup;
 use betterlite_server_spend::finops::focus::export::FocusEngineFactory;
 use betterlite_server_spend::finops::mavvrik::export::MavvrikEngineFactory;

@@ -26,12 +26,13 @@ use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use jiff::tz::TimeZoneDatabase;
 
-use super::super::super::inputs::{CurrentGeneralSettings, JobBodyInputs, LockedJobFactory};
+use super::super::super::inputs::{CurrentGeneralSettings, LockedJobFactory};
 use super::super::super::ports::SpendLockManager;
 use super::super::adapters::{
     AlertSenderAdapter, DurationAdapter, FallbackSourceAdapter, PartitionsAdapter, RowsAdapter,
     cleanup_general_settings,
 };
+use super::super::inputs::JobBodyInputs;
 use super::super::locks::{SharedCleanupJobLock, SharedRotationLock, SharedSessionCleanupLock};
 use super::super::ports::{FallbackMetricPort, ModelAlertPort, PartitionPort, ReloadRowsPort};
 use crate::job_scheduler::{BoxFuture, JobFn};
@@ -39,7 +40,7 @@ use crate::scheduled_job_stagger::FALLBACK_STATS_JOB_ID;
 
 const FALLBACK_LOCK_TTL_SECONDS: i64 = 3600;
 
-fn deps_job<D, F, Fut>(deps: Arc<D>, run: F) -> JobFn
+pub(super) fn deps_job<D, F, Fut>(deps: Arc<D>, run: F) -> JobFn
 where
     D: Send + Sync + 'static,
     F: Fn(Arc<D>) -> Fut + Send + Sync + 'static,
@@ -89,25 +90,33 @@ pub(super) fn fallback_stats_factory(
             let job_sender = Arc::clone(&first_sender);
             let job_lock = Arc::clone(&first_lock);
             Box::pin(async move {
-                if job_lock
-                    .acquire_lock(
-                        FALLBACK_STATS_JOB_ID,
-                        Some(FALLBACK_LOCK_TTL_SECONDS),
-                        false,
-                    )
-                    .await
-                    == Some(false)
-                {
-                    return;
-                }
-                let alerts = FallbackStatsAlerts {
-                    source: FallbackSourceAdapter(job_source),
-                    sender: AlertSenderAdapter(job_sender),
-                };
-                alerts.send_fallback_stats().await;
+                run_fallback_stats(job_source, job_sender, job_lock).await;
             })
         })
     })
+}
+
+async fn run_fallback_stats(
+    source: Arc<dyn FallbackMetricPort>,
+    sender: Arc<dyn ModelAlertPort>,
+    lock: Arc<dyn SpendLockManager>,
+) {
+    if lock
+        .acquire_lock(
+            FALLBACK_STATS_JOB_ID,
+            Some(FALLBACK_LOCK_TTL_SECONDS),
+            false,
+        )
+        .await
+        == Some(false)
+    {
+        return;
+    }
+    let alerts = FallbackStatsAlerts {
+        source: FallbackSourceAdapter(source),
+        sender: AlertSenderAdapter(sender),
+    };
+    alerts.send_fallback_stats().await;
 }
 
 struct RotationDeps {
@@ -162,6 +171,15 @@ async fn run_rotation_job(deps: &RotationDeps, lock: Arc<dyn SpendLockManager>) 
     manager.process_rotations().await;
 }
 
+struct UiCleanupDeps {
+    store: Arc<PostgresStore>,
+    deleter: Arc<dyn VerificationTokenDeleter>,
+    hook: Arc<dyn DeletedKeyHook>,
+    clock: Arc<dyn CleanupClock>,
+    batch_size: i64,
+    lease: Arc<dyn SpendLockManager>,
+}
+
 pub(super) fn ui_cleanup_factory(
     store: Arc<PostgresStore>,
     deleter: Arc<dyn VerificationTokenDeleter>,
@@ -170,36 +188,38 @@ pub(super) fn ui_cleanup_factory(
     batch_size: i64,
 ) -> LockedJobFactory {
     Arc::new(move |lock| {
-        let first_store = Arc::clone(&store);
-        let first_deleter = Arc::clone(&deleter);
-        let first_hook = Arc::clone(&hook);
-        let first_clock = Arc::clone(&clock);
-        let first_lock = Arc::clone(&lock);
-        Arc::new(move || {
-            let job_store = Arc::clone(&first_store);
-            let job_deleter = Arc::clone(&first_deleter);
-            let job_hook = Arc::clone(&first_hook);
-            let job_clock = Arc::clone(&first_clock);
-            let job_lock = Arc::clone(&first_lock);
-            Box::pin(async move {
-                let rows = PostgresExpiredSessionKeys {
-                    store: job_store.as_ref(),
-                };
-                let shared = SharedSessionCleanupLock { shared: job_lock };
-                let manager = ExpiredUiSessionCleanupManager {
-                    rows: &rows,
-                    lock: Some(&shared),
-                    deleter: job_deleter.as_ref(),
-                    hook: job_hook.as_ref(),
-                    clock: job_clock.as_ref(),
-                    batch_size,
-                };
-                if let Err(error) = manager.cleanup_expired_keys().await {
-                    tracing::error!(%error, "expired UI session key cleanup failed");
-                }
-            })
+        let deps = Arc::new(UiCleanupDeps {
+            store: Arc::clone(&store),
+            deleter: Arc::clone(&deleter),
+            hook: Arc::clone(&hook),
+            clock: Arc::clone(&clock),
+            batch_size,
+            lease: lock,
+        });
+        deps_job(deps, |state| async move {
+            run_ui_cleanup(state.as_ref()).await;
         })
     })
+}
+
+async fn run_ui_cleanup(deps: &UiCleanupDeps) {
+    let rows = PostgresExpiredSessionKeys {
+        store: deps.store.as_ref(),
+    };
+    let shared = SharedSessionCleanupLock {
+        shared: Arc::clone(&deps.lease),
+    };
+    let manager = ExpiredUiSessionCleanupManager {
+        rows: &rows,
+        lock: Some(&shared),
+        deleter: deps.deleter.as_ref(),
+        hook: deps.hook.as_ref(),
+        clock: deps.clock.as_ref(),
+        batch_size: deps.batch_size,
+    };
+    if let Err(error) = manager.cleanup_expired_keys().await {
+        tracing::error!(%error, "expired UI session key cleanup failed");
+    }
 }
 
 struct CleanupJobDeps {

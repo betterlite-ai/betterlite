@@ -4,26 +4,27 @@ use std::sync::Arc;
 use betterlite_db::budget_sweep::BudgetSweep;
 use betterlite_db::budget_sweep::settings::BudgetResetSettings;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::spend_flush::redis::jobs::{DailyTagSpendFlush, SpendUpdateJob};
 use betterlite_db::spend_flush::redis::leader::dispatch::SpendUpdateTransactionHandler;
 use betterlite_server::spend::runtime::SpendRuntime;
 use tokio_util::task::TaskTracker;
 
 use self::other::{
-    cleanup_job, fallback_stats_factory, key_rotation_factory, periodic_reload_job,
+    cleanup_job, deps_job, fallback_stats_factory, key_rotation_factory, periodic_reload_job,
     ui_cleanup_factory,
 };
 use super::super::inputs::{BackgroundJobHandles, LockedJobFactory};
 use super::super::ports::StartTask;
 use super::adapters::{FlushPassAdapter, LogsAdapter, PhasesAdapter, TagAdapter};
 use super::inputs::JobBodyInputs;
-use super::locks::shared_budget_manager;
+use super::locks::{SharedLockCache, shared_budget_manager};
 use super::ports::{ResetPhasePort, SpendFlushPassPort, SpendLogsPort};
 use crate::job_scheduler::{BoxFuture, JobFn};
 
 mod other;
 
-pub fn job_handles(inputs: JobBodyInputs) -> BackgroundJobHandles {
+pub(super) fn job_handles(inputs: JobBodyInputs) -> BackgroundJobHandles {
     let (update_spend, update_daily_tag_spend, spend_logs_monitor) = spend_handles(&inputs);
     let key_rotation = key_rotation_factory(&inputs);
     let cleanup = cleanup_job(&inputs);
@@ -92,7 +93,7 @@ fn monitor_start(
     logs: Arc<dyn SpendLogsPort>,
 ) -> Option<StartTask> {
     let runtime = slot?;
-    if runtime.settings.writer.disable_spend_logs == Some(true) {
+    if runtime.settings.writer.disable_spend_logs != Some(false) {
         return None;
     }
     let owned = Arc::clone(runtime);
@@ -146,6 +147,14 @@ fn spend_update_job(
     })
 }
 
+struct BudgetResetDeps {
+    settings: BudgetResetSettings,
+    phases: Arc<dyn ResetPhasePort>,
+    store: Arc<PostgresStore>,
+    tasks: TaskTracker,
+    manager: Arc<PodLockManager<SharedLockCache>>,
+}
+
 fn budget_reset_factory(
     settings: BudgetResetSettings,
     phases: Arc<dyn ResetPhasePort>,
@@ -153,35 +162,39 @@ fn budget_reset_factory(
     tasks: TaskTracker,
 ) -> LockedJobFactory {
     Arc::new(move |lock| {
-        let Some(manager) = shared_budget_manager(Arc::clone(&lock)) else {
-            return Arc::new(|| {
-                Box::pin(async {
-                    tracing::error!("the budget reset job could not create its pod identity");
-                })
-            });
+        let Some(manager) = shared_budget_manager(lock) else {
+            return missing_identity_job();
         };
-        let phase_port = Arc::clone(&phases);
-        let reset_settings = settings.clone();
-        let sweep_store = Arc::clone(&store);
-        let tracker = tasks.clone();
-        Arc::new(move || {
-            let job_phases = Arc::clone(&phase_port);
-            let job_settings = reset_settings.clone();
-            let job_store = Arc::clone(&sweep_store);
-            let job_manager = Arc::clone(&manager);
-            let job_tasks = tracker.clone();
-            Box::pin(async move {
-                let mut sweep = BudgetSweep {
-                    database: PostgresStore::clone(job_store.as_ref()),
-                    settings: job_settings,
-                    lock_manager: Some(job_manager),
-                    phases: PhasesAdapter(job_phases),
-                    tasks: job_tasks,
-                };
-                if let Err(error) = sweep.reset_budget().await {
-                    tracing::error!(%error, "the budget reset job failed");
-                }
-            })
+        let deps = Arc::new(BudgetResetDeps {
+            settings: settings.clone(),
+            phases: Arc::clone(&phases),
+            store: Arc::clone(&store),
+            tasks: tasks.clone(),
+            manager,
+        });
+        deps_job(deps, |state| async move {
+            run_budget_reset(state.as_ref()).await;
         })
     })
+}
+
+fn missing_identity_job() -> JobFn {
+    Arc::new(|| {
+        Box::pin(async {
+            tracing::error!("the budget reset job could not create its pod identity");
+        })
+    })
+}
+
+async fn run_budget_reset(deps: &BudgetResetDeps) {
+    let mut sweep = BudgetSweep {
+        database: PostgresStore::clone(deps.store.as_ref()),
+        settings: deps.settings.clone(),
+        lock_manager: Some(Arc::clone(&deps.manager)),
+        phases: PhasesAdapter(Arc::clone(&deps.phases)),
+        tasks: deps.tasks.clone(),
+    };
+    if let Err(error) = sweep.reset_budget().await {
+        tracing::error!(%error, "the budget reset job failed");
+    }
 }

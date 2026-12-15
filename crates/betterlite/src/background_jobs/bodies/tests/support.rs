@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -98,13 +97,13 @@ fn test_url() -> Option<SecretString> {
         .map(SecretString::from)
 }
 
-pub struct Case {
+pub(super) struct Case {
     fixture: PostgresFixture,
     store: Arc<PostgresStore>,
 }
 
 impl Case {
-    pub async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let fixture = PostgresFixture::provision_with_statements(
             test_url().as_ref(),
             catalog_statements(&PACKAGED_CATALOGS).unwrap(),
@@ -121,14 +120,14 @@ impl Case {
         }
     }
 
-    pub fn handle(&self) -> DatabaseHandle {
+    pub(super) fn handle(&self) -> DatabaseHandle {
         DatabaseHandle {
             store: Arc::clone(&self.store),
             availability: Arc::new(Availability::default()),
         }
     }
 
-    pub async fn close(self) {
+    pub(super) async fn close(self) {
         if let Some(pool) = &self.store.pool {
             pool.close();
         }
@@ -137,14 +136,14 @@ impl Case {
     }
 }
 
-pub fn handle_without_database() -> DatabaseHandle {
+pub(super) fn handle_without_database() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
     }
 }
 
-pub fn cipher() -> DbCipher {
+pub(super) fn cipher() -> DbCipher {
     DbCipher {
         settings: CipherSettings {
             signing_key: Some(SecretString::from(CIPHER_KEY.to_owned())),
@@ -155,15 +154,15 @@ pub fn cipher() -> DbCipher {
     }
 }
 
-pub fn fixed_now() -> DateTime<Utc> {
+pub(super) fn fixed_now() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 1, 15, 12, 0, 0).unwrap()
 }
 
 #[derive(Clone, Copy)]
-pub struct FixedClock(pub DateTime<Utc>);
+pub(super) struct FixedClock(pub(super) DateTime<Utc>);
 
 impl FixedClock {
-    pub fn at_fixed_now() -> Self {
+    pub(super) fn at_fixed_now() -> Self {
         Self(fixed_now())
     }
 }
@@ -200,10 +199,10 @@ impl CleanupClock for FixedClock {
 
 #[derive(Debug, Clone, Copy, Error)]
 #[error("the fake failed")]
-pub struct FakeError;
+pub(super) struct FakeError;
 
 #[derive(Clone)]
-pub struct FakeTransport;
+pub(super) struct FakeTransport;
 
 impl BillingTransport for FakeTransport {
     type Error = FakeError;
@@ -211,21 +210,21 @@ impl BillingTransport for FakeTransport {
     fn post<'request>(
         &'request self,
         _request: &'request BillingDropRequest<'request>,
-    ) -> impl std::future::Future<Output = Result<(), FakeError>> + Send + 'request {
+    ) -> impl Future<Output = Result<(), FakeError>> + Send + 'request {
         ready(Ok(()))
     }
 }
 
-pub struct RecordingLease {
-    available: AtomicBool,
-    outcome: Option<bool>,
-    pub acquired: AtomicUsize,
-    pub released: AtomicUsize,
-    pub ids: Mutex<Vec<String>>,
+pub(super) struct RecordingLease {
+    pub(super) available: AtomicBool,
+    pub(super) outcome: Option<bool>,
+    pub(super) acquired: AtomicUsize,
+    pub(super) released: AtomicUsize,
+    pub(super) ids: Mutex<Vec<String>>,
 }
 
 impl RecordingLease {
-    pub fn granting() -> Self {
+    pub(super) fn granting() -> Self {
         Self {
             available: AtomicBool::new(true),
             outcome: Some(true),
@@ -260,20 +259,20 @@ impl UsageExportLease for RecordingLease {
     }
 }
 
-pub struct RecordingLock {
-    outcome: Option<bool>,
-    pub events: Mutex<Vec<String>>,
+pub(super) struct RecordingLock {
+    pub(super) outcome: Option<bool>,
+    pub(super) events: Mutex<Vec<String>>,
 }
 
 impl RecordingLock {
-    pub fn new(outcome: Option<bool>) -> Arc<Self> {
+    pub(super) fn new(outcome: Option<bool>) -> Arc<Self> {
         Arc::new(Self {
             outcome,
             events: Mutex::new(Vec::new()),
         })
     }
 
-    pub fn events(&self) -> Vec<String> {
+    pub(super) fn events(&self) -> Vec<String> {
         self.events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -307,20 +306,20 @@ impl SpendLockManager for RecordingLock {
 }
 
 #[derive(Clone, Copy)]
-enum PassFailure {
+pub(super) enum PassFailure {
     Succeeds,
     Fails,
     Cancelled,
 }
 
-pub struct RecordingPass {
-    pub calls: AtomicUsize,
-    pub retries: Mutex<Vec<u32>>,
-    outcome: PassFailure,
+pub(super) struct RecordingPass {
+    pub(super) calls: AtomicUsize,
+    pub(super) retries: Mutex<Vec<u32>>,
+    pub(super) outcome: PassFailure,
 }
 
 impl RecordingPass {
-    pub fn succeeding() -> Arc<Self> {
+    pub(super) fn succeeding() -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
             retries: Mutex::new(Vec::new()),
@@ -328,7 +327,7 @@ impl RecordingPass {
         })
     }
 
-    pub fn failing() -> Arc<Self> {
+    pub(super) fn failing() -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
             retries: Mutex::new(Vec::new()),
@@ -336,7 +335,7 @@ impl RecordingPass {
         })
     }
 
-    pub fn cancelling() -> Arc<Self> {
+    pub(super) fn cancelling() -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
             retries: Mutex::new(Vec::new()),
@@ -375,17 +374,17 @@ impl DailyTagCommitPort for RecordingPass {
     }
 }
 
-pub type RecordingTag = RecordingPass;
+pub(super) type RecordingTag = RecordingPass;
 
-pub struct RecordingLogs {
-    pub recover: AtomicUsize,
-    pub queued: AtomicI64,
-    pub update: AtomicUsize,
-    pub run: AtomicUsize,
+pub(super) struct RecordingLogs {
+    pub(super) recover: AtomicUsize,
+    pub(super) queued: AtomicI64,
+    pub(super) update: AtomicUsize,
+    pub(super) run: AtomicUsize,
 }
 
 impl RecordingLogs {
-    pub fn with_queued(queued: i64) -> Arc<Self> {
+    pub(super) fn with_queued(queued: i64) -> Arc<Self> {
         Arc::new(Self {
             recover: AtomicUsize::new(0),
             queued: AtomicI64::new(queued),
@@ -418,18 +417,18 @@ impl SpendLogsPort for RecordingLogs {
     }
 }
 
-pub struct RecordingPhases {
-    pub calls: Mutex<Vec<&'static str>>,
+pub(super) struct RecordingPhases {
+    pub(super) calls: Mutex<Vec<&'static str>>,
 }
 
 impl RecordingPhases {
-    pub fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             calls: Mutex::new(Vec::new()),
         })
     }
 
-    pub fn calls(&self) -> Vec<&'static str> {
+    pub(super) fn calls(&self) -> Vec<&'static str> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -447,22 +446,22 @@ impl ResetPhasePort for RecordingPhases {
     }
 }
 
-pub struct RecordingRows {
-    pub schedule_reads: AtomicUsize,
-    pub recorded_runs: AtomicUsize,
-    pub beta_reads: AtomicUsize,
-    pub beta_writes: AtomicUsize,
-    pub beta_evicts: AtomicUsize,
-    schedule: Option<ReloadSchedule>,
-    beta_headers: Option<ConfigParamRow>,
+pub(super) struct RecordingRows {
+    pub(super) schedule_reads: AtomicUsize,
+    pub(super) recorded_runs: AtomicUsize,
+    pub(super) beta_reads: AtomicUsize,
+    pub(super) beta_writes: AtomicUsize,
+    pub(super) beta_evicts: AtomicUsize,
+    pub(super) schedule: Option<ReloadSchedule>,
+    pub(super) beta_headers: Option<ConfigParamRow>,
 }
 
 impl RecordingRows {
-    pub fn empty() -> Arc<Self> {
+    pub(super) fn empty() -> Arc<Self> {
         Self::with_rows(None, None)
     }
 
-    pub fn with_rows(
+    pub(super) fn with_rows(
         schedule: Option<ReloadSchedule>,
         beta_headers: Option<ConfigParamRow>,
     ) -> Arc<Self> {
@@ -506,13 +505,13 @@ impl ReloadRowsPort for RecordingRows {
     }
 }
 
-pub struct RecordingMetric {
-    pub calls: AtomicUsize,
-    fails: bool,
+pub(super) struct RecordingMetric {
+    pub(super) calls: AtomicUsize,
+    pub(super) fails: bool,
 }
 
 impl RecordingMetric {
-    pub fn succeeding() -> Arc<Self> {
+    pub(super) fn succeeding() -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
             fails: false,
@@ -534,18 +533,18 @@ impl FallbackMetricPort for RecordingMetric {
     }
 }
 
-pub struct RecordingAlert {
-    pub messages: Mutex<Vec<String>>,
+pub(super) struct RecordingAlert {
+    pub(super) messages: Mutex<Vec<String>>,
 }
 
 impl RecordingAlert {
-    pub fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             messages: Mutex::new(Vec::new()),
         })
     }
 
-    pub fn messages(&self) -> Vec<String> {
+    pub(super) fn messages(&self) -> Vec<String> {
         self.messages
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -564,15 +563,15 @@ impl ModelAlertPort for RecordingAlert {
     }
 }
 
-pub struct RecordingPartitions {
-    partitioned: bool,
-    pub probe_calls: AtomicUsize,
-    pub ensure_calls: AtomicUsize,
-    pub drop_calls: AtomicUsize,
+pub(super) struct RecordingPartitions {
+    pub(super) partitioned: bool,
+    pub(super) probe_calls: AtomicUsize,
+    pub(super) ensure_calls: AtomicUsize,
+    pub(super) drop_calls: AtomicUsize,
 }
 
 impl RecordingPartitions {
-    pub fn new(partitioned: bool) -> Arc<Self> {
+    pub(super) fn new(partitioned: bool) -> Arc<Self> {
         Arc::new(Self {
             partitioned,
             probe_calls: AtomicUsize::new(0),
@@ -582,6 +581,7 @@ impl RecordingPartitions {
     }
 }
 
+#[async_trait]
 impl PartitionPort for RecordingPartitions {
     async fn is_partitioned(&self, _client: &mut Client, _remaining: RemainingBudget<'_>) -> bool {
         self.probe_calls.fetch_add(1, Ordering::SeqCst);
@@ -603,7 +603,7 @@ impl PartitionPort for RecordingPartitions {
     }
 }
 
-pub struct RecordingRegenerator;
+pub(super) struct RecordingRegenerator;
 
 #[async_trait]
 impl KeyRegenerator for RecordingRegenerator {
@@ -621,7 +621,7 @@ impl KeyRegenerator for RecordingRegenerator {
     }
 }
 
-pub struct RecordingRotatedHook;
+pub(super) struct RecordingRotatedHook;
 
 #[async_trait]
 impl RotatedHook for RecordingRotatedHook {
@@ -639,7 +639,7 @@ impl RotatedHook for RecordingRotatedHook {
     }
 }
 
-pub struct RecordingDeleter;
+pub(super) struct RecordingDeleter;
 
 #[async_trait]
 impl VerificationTokenDeleter for RecordingDeleter {
@@ -655,7 +655,7 @@ impl VerificationTokenDeleter for RecordingDeleter {
     }
 }
 
-pub struct RecordingDeletedHook;
+pub(super) struct RecordingDeletedHook;
 
 #[async_trait]
 impl DeletedKeyHook for RecordingDeletedHook {
@@ -666,7 +666,7 @@ impl DeletedKeyHook for RecordingDeletedHook {
     }
 }
 
-pub struct FakeCostMapSource;
+pub(super) struct FakeCostMapSource;
 
 impl ModelCostMapSource for FakeCostMapSource {
     fn refetch_cost_map(&self) -> CostMapFuture<'_> {
@@ -674,7 +674,7 @@ impl ModelCostMapSource for FakeCostMapSource {
     }
 }
 
-pub struct FakeBetaHeadersSource;
+pub(super) struct FakeBetaHeadersSource;
 
 impl BetaHeadersSource for FakeBetaHeadersSource {
     fn reload(&self) -> BetaMatrixFuture<'_> {
@@ -682,7 +682,7 @@ impl BetaHeadersSource for FakeBetaHeadersSource {
     }
 }
 
-pub fn reload_sources() -> ReloadSources {
+pub(super) fn reload_sources() -> ReloadSources {
     ReloadSources {
         clock: Arc::new(FixedClock::at_fixed_now()),
         cost_map: Arc::new(FakeCostMapSource),
@@ -690,32 +690,32 @@ pub fn reload_sources() -> ReloadSources {
     }
 }
 
-pub fn catalog_provenance() -> CatalogProvenance {
+pub(super) fn catalog_provenance() -> CatalogProvenance {
     CatalogProvenance::default()
 }
 
-pub fn general_settings() -> SettingsStore {
+pub(super) fn general_settings() -> SettingsStore {
     SettingsStore::from(Section::GeneralSettings)
 }
 
-pub fn reset_settings() -> BudgetResetSettings {
+pub(super) fn reset_settings() -> BudgetResetSettings {
     BudgetResetSettings::default()
 }
 
-pub fn rotation_settings() -> KeyRotationSettings {
+pub(super) fn rotation_settings() -> KeyRotationSettings {
     KeyRotationSettings::default()
 }
 
-pub fn rotation_reset_settings() -> RotationResetSettings {
+pub(super) fn rotation_reset_settings() -> RotationResetSettings {
     RotationResetSettings::default()
 }
 
-pub struct TestPricing {
+pub(super) struct TestPricing {
     lookup: NoPrices,
     zone: TimeZoneDatabase,
 }
 
-pub struct NoPrices;
+pub(super) struct NoPrices;
 
 impl PriceLookup for NoPrices {
     fn effective_model_info(
@@ -764,7 +764,7 @@ impl SpendPricingSource for TestPricing {
     }
 }
 
-pub fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<SpendRuntime> {
+pub(super) fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<SpendRuntime> {
     let settings = SpendRuntimeSettings {
         writer: SpendWriterSettings {
             disable_spend_updates: false,
@@ -801,7 +801,7 @@ pub fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<SpendRu
     SpendRuntime::new(settings, parts).unwrap()
 }
 
-pub struct QuietService;
+pub(super) struct QuietService;
 
 impl SpendLogsService for QuietService {
     type Error = FakeError;
@@ -823,6 +823,6 @@ impl SpendLogsService for QuietService {
     }
 }
 
-pub fn tracker() -> TaskTracker {
+pub(super) fn tracker() -> TaskTracker {
     TaskTracker::new()
 }

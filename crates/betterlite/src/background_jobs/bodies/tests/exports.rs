@@ -33,7 +33,7 @@ use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 
-use super::super::FinopsExports;
+use super::super::finops::FinopsExports;
 use super::super::trigger::{interval_trigger, schedule_trigger};
 use super::support::{
     Case, FakeError, FakeTransport, FixedClock, RecordingLease, cipher, fixed_now,
