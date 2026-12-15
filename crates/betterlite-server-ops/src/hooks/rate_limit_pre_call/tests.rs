@@ -232,7 +232,7 @@ fn test_admission(
 
 fn test_adjustments() -> TokenAdjustments {
     TokenAdjustments {
-        windows: window_store(),
+        windows: Arc::new(window_store()),
         usage: Arc::new(Noop),
         post_call_batch: None,
         token_increment_script: None,

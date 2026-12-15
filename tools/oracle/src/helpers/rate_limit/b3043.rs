@@ -118,7 +118,7 @@ impl Stores {
         };
         Ok(Self {
             adjustments: TokenAdjustments {
-                windows,
+                windows: Arc::new(windows),
                 usage: Arc::<Recorder>::clone(recorder),
                 post_call_batch: None,
                 token_increment_script: None,
