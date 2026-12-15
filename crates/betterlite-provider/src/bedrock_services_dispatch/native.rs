@@ -131,31 +131,41 @@ impl<Lookup: ModelInfoLookup> Native<'_, Lookup> {
         Source: CredentialSource,
         Client: ControlPlaneTransport + ControlPlaneFactory,
     {
-        match self {
+        let batch = match self {
             Self::Metadata => match retrieve_file()? {},
             Self::Files(request, action) => {
-                files::execute(request, action, source, client)
+                return files::execute(request, action, source, client)
                     .boxed()
-                    .await
+                    .await;
             }
             Self::Upload(request, context, created) => {
-                upload(request, context, created, source, client).await
+                return upload(request, context, created, source, client).await;
             }
             Self::Create(input, original, clock) => {
-                create(input, *original, clock, source, client).await
+                return create(input, *original, clock, source, client).await;
             }
-            Self::Retrieve(input, now) => retrieve(input, now, source, client).await,
-            Self::AsyncStatus(job) => job.0.await,
+            Self::Retrieve(input, now) => {
+                let get = retrieve_signed_request(input, |settings, region| {
+                    source.resolve(settings.clone(), region.to_owned())
+                })
+                .await?;
+                let request = ControlPlaneRequest {
+                    method: get.method,
+                    url: get.url,
+                    headers: get.headers,
+                    body: get.body,
+                };
+                let reply = transfer(client, request).await?;
+                decode_batch_status(&reply.body, reply.status, now)?
+            }
+            Self::AsyncStatus(job) => return job.0.await,
             Self::Status(call, logger) => {
-                let batch = retrieve_model_job_status(call, source, client, logger).await?;
-                Ok(Output::Batch(Box::new(batch)))
+                retrieve_model_job_status(call, source, client, logger).await?
             }
-            Self::Cancel(call, logger) => {
-                let batch = cancel_batch(call, source, client, logger).await?;
-                Ok(Output::Batch(Box::new(batch)))
-            }
-            Self::ListBatches => Err(NativeError::ListUnsupported { status: 400 }),
-        }
+            Self::Cancel(call, logger) => cancel_batch(call, source, client, logger).await?,
+            Self::ListBatches => return Err(NativeError::ListUnsupported { status: 400 }),
+        };
+        Ok(Output::Batch(Box::new(batch)))
     }
 }
 
@@ -220,27 +230,4 @@ async fn upload<
     .await?;
     let file = transform_create_file_response(request.litellm_params, &reply.headers, created)?;
     Ok(Output::Uploaded(Box::new(file)))
-}
-async fn retrieve<Source: CredentialSource, Client: ControlPlaneTransport>(
-    input: RetrieveRequest<'_>,
-    now: i64,
-    source: &Source,
-    client: &Client,
-) -> Result<Output, NativeError> {
-    let get = retrieve_signed_request(input, |settings, region| {
-        source.resolve(settings.clone(), region.to_owned())
-    })
-    .await?;
-    let reply = transfer(
-        client,
-        ControlPlaneRequest {
-            method: get.method,
-            url: get.url,
-            headers: get.headers,
-            body: get.body,
-        },
-    )
-    .await?;
-    let batch = decode_batch_status(&reply.body, reply.status, now)?;
-    Ok(Output::Batch(Box::new(batch)))
 }

@@ -22,11 +22,12 @@ use betterlite_bedrock::{
 use betterlite_http::url_path::quote_segment;
 use std::num::NonZeroUsize;
 
-fn signed_request(
+async fn send<Client: ControlPlaneTransport>(
+    client: &Client,
     method: &str,
     signed: S3SignedRequest,
     params: &mut Params,
-) -> Result<ControlPlaneRequest, NativeError> {
+) -> Result<(ControlPlaneReply, String), NativeError> {
     let mut url = signed.url;
     let mut delimiter = '?';
     for (name, value) in signed.query {
@@ -43,12 +44,14 @@ fn signed_request(
         };
         headers.push((name, text));
     }
-    Ok(ControlPlaneRequest {
+    let request = ControlPlaneRequest {
         method: method.to_owned(),
-        url,
+        url: url.clone(),
         headers,
         body: Vec::new(),
-    })
+    };
+    let reply = client.send(request).await?;
+    Ok((reply, url))
 }
 
 pub(super) async fn execute<Source: CredentialSource, Client: ControlPlaneTransport>(
@@ -59,7 +62,16 @@ pub(super) async fn execute<Source: CredentialSource, Client: ControlPlaneTransp
 ) -> Result<Output, NativeError> {
     let (method, name, id) = match action {
         FileAction::List { purpose, max_pages } => {
-            return list(request, purpose, max_pages, source, client).await;
+            let first = list_files_request(
+                S3FilesRequest {
+                    litellm_params: request.litellm_params,
+                    ..request
+                },
+                purpose,
+                |settings, region| source.resolve(settings.clone(), region.to_owned()),
+            )
+            .await?;
+            return list(first, request, max_pages, source, client).await;
         }
         FileAction::Content(id) => (S3FileMethod::Content, "GET", id),
         FileAction::Delete(id) => (S3FileMethod::Delete, "DELETE", id),
@@ -74,9 +86,17 @@ pub(super) async fn execute<Source: CredentialSource, Client: ControlPlaneTransp
         |settings, region| source.resolve(settings.clone(), region.to_owned()),
     )
     .await?;
-    let wire = signed_request(name, signed, request.litellm_params)?;
-    let url = wire.url.clone();
-    let reply = client.send(wire).await?;
+    let (reply, url) = send(client, name, signed, request.litellm_params).await?;
+    object_reply(method, name, id, reply, url)
+}
+
+fn object_reply(
+    method: S3FileMethod,
+    name: &str,
+    id: &str,
+    reply: ControlPlaneReply,
+    url: String,
+) -> Result<Output, NativeError> {
     match method {
         S3FileMethod::Content => {
             let binary = transform_file_response(RawResponse {
@@ -109,26 +129,15 @@ const fn raw<'a>(reply: &'a ControlPlaneReply, method: &'a str, url: &'a str) ->
 }
 
 async fn list<Source: CredentialSource, Client: ControlPlaneTransport>(
+    mut signed: S3SignedRequest,
     request: S3FilesRequest<'_>,
-    purpose: Option<&str>,
     max_pages: NonZeroUsize,
     source: &Source,
     client: &Client,
 ) -> Result<Output, NativeError> {
-    let mut signed = list_files_request(
-        S3FilesRequest {
-            litellm_params: request.litellm_params,
-            ..request
-        },
-        purpose,
-        |settings, region| source.resolve(settings.clone(), region.to_owned()),
-    )
-    .await?;
     let mut files = Vec::new();
     for _page in 0..max_pages.get() {
-        let wire = signed_request("GET", signed, request.litellm_params)?;
-        let url = wire.url.clone();
-        let reply = client.send(wire).await?;
+        let (reply, url) = send(client, "GET", signed, request.litellm_params).await?;
         let context = S3ResponseContext {
             litellm_params: request.litellm_params,
             access: request.access,

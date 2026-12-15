@@ -3,7 +3,7 @@
 mod families;
 mod realtime;
 
-use super::fixtures::{Action, Fixture, Images, Probe, Reply};
+use super::fixtures::{Action, Fixture, Images, Job, Probe, Reply};
 use super::{
     BedrockServicesResult as Output, DispatchError, Operation, dispatch, native::NativeError,
 };
@@ -212,7 +212,11 @@ async fn lifecycle() {
     boundary::retrieve().await;
     boundary::embedding_status().await;
     let call = fixture(200, COMPLETED);
-    let Output::Batch(batch) = call.execute(&Action::Status(JOB.to_owned())).await.unwrap() else {
+    let Output::Batch(batch) = call
+        .execute(&Action::Job(Job::Status(JOB.to_owned())))
+        .await
+        .unwrap()
+    else {
         panic!("expected status")
     };
     assert_eq!(batch.status, BatchStatus::Completed);
@@ -235,7 +239,7 @@ async fn cancellation(expected: ControlPlaneRequest) {
         },
     ]);
     let Output::Batch(current) = cancel
-        .execute(&Action::Cancel(JOB.to_owned()))
+        .execute(&Action::Job(Job::Cancel(JOB.to_owned())))
         .await
         .unwrap()
     else {

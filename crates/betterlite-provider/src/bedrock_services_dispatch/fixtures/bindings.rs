@@ -15,7 +15,7 @@ use betterlite_openai::{
 };
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use std::{convert::Infallible, io};
+use std::convert::Infallible;
 
 impl Probe {
     #[must_use]
@@ -39,7 +39,7 @@ impl ModelInfoLookup for Probe {
 #[async_trait::async_trait]
 impl BatchFamilies for Probe {
     async fn anthropic_params(&self, _model: &str, _params: &Params) -> Result<Params, Failure> {
-        Err(Box::new(io::Error::other("expected embeddings")))
+        Err(Failure::from("expected embeddings"))
     }
     async fn anthropic_body(
         &self,
@@ -47,20 +47,23 @@ impl BatchFamilies for Probe {
         _messages: &[Json],
         _params: &Params,
     ) -> Result<Json, Failure> {
-        Err(Box::new(io::Error::other("unexpected Claude call")))
+        Err(Failure::from("unexpected Claude call"))
     }
     async fn nova_body(
         &self,
         _model: &str,
-        _messages: &[Json],
-        _params: &Params,
+        messages: &[Json],
+        params: &Params,
     ) -> Result<Json, Failure> {
-        Err(Box::new(io::Error::other("unexpected Nova call")))
+        let detail = format!(
+            "embedding fixture received a Nova request with {} messages and {} options",
+            messages.len(),
+            params.len()
+        );
+        Err(Failure::from(detail))
     }
     async fn responses_to_chat(&self, _body: &Json) -> Result<Json, Failure> {
-        Err(Box::new(io::Error::other(
-            "unexpected Responses conversion",
-        )))
+        Err(Failure::from("unexpected Responses conversion"))
     }
     fn is_batch_jsonl(
         &self,

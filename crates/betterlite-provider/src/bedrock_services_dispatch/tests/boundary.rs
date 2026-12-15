@@ -1,6 +1,6 @@
 #![cfg(test)]
 use super::{
-    Action, BatchStatus, COMPLETED, DispatchError, Fixture, INPUT_ID, JOB, NativeError, PAGE,
+    Action, BatchStatus, COMPLETED, DispatchError, Fixture, INPUT_ID, JOB, Job, NativeError, PAGE,
     Reply, deployment, fixture, header, invoke,
 };
 #[tokio::test]
@@ -84,7 +84,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) async fn retrieve() {
     let service = fixture(299, COMPLETED);
     let result = service
-        .execute(&Action::Retrieve(JOB.to_owned()))
+        .execute(&Action::Job(Job::Retrieve(JOB.to_owned())))
         .await
         .unwrap();
     assert_eq!(format!("{result:?}"), "BedrockServicesResult { .. }");
@@ -98,7 +98,7 @@ pub(super) async fn retrieve() {
     assert!(header(&request.headers, "authorization").is_some());
     let rejected = fixture(199, "failure");
     let error = rejected
-        .execute(&Action::Retrieve(JOB.to_owned()))
+        .execute(&Action::Job(Job::Retrieve(JOB.to_owned())))
         .await
         .unwrap_err();
     assert!(
@@ -132,7 +132,8 @@ pub(super) fn parameters() {
     let params = serde_json::from_str(r#"{"max_tokens":3,"temperature":0.2}"#).unwrap();
     let policy = ParameterPolicy {
         drop_params: true,
-        ..ParameterPolicy::default()
+        additional_drop_params: Vec::new(),
+        allowed_openai_params: Vec::new(),
     };
     let prepare = |model| {
         BedrockServicesRequest::prepare(

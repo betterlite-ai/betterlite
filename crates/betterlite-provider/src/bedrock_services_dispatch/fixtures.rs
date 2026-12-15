@@ -39,15 +39,27 @@ pub enum Action {
     Delete(String),
     List,
     Create(String),
-    Retrieve(String),
-    Status(String),
-    Cancel(String),
     ListBatches,
     Images {
         url: String,
         data: Option<String>,
         batch: bool,
     },
+    #[serde(untagged)]
+    Job(Job),
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Job {
+    Retrieve(String),
+    Status(String),
+    Cancel(String),
 }
 
 #[derive(Clone, Deserialize)]
@@ -147,25 +159,22 @@ pub struct Images {
     batch: bool,
 }
 
-impl RemoteMediaFetcher for Images {
-    async fn convert_url(&self, url: &str) -> Result<String, ImageFetchError> {
+impl Images {
+    fn lookup(&self, url: &str, batch: bool) -> Result<String, ImageFetchError> {
         self.mapped
             .get(url)
-            .filter(|_| !self.batch)
+            .filter(|_| self.batch == batch)
             .cloned()
             .ok_or_else(|| ImageFetchError::Rejected {
                 url: url.to_owned(),
             })
     }
+}
+impl RemoteMediaFetcher for Images {
+    async fn convert_url(&self, url: &str) -> Result<String, ImageFetchError> {
+        self.lookup(url, false)
+    }
     async fn convert_urls(&self, urls: &[String]) -> Result<Vec<String>, ImageFetchError> {
-        urls.iter()
-            .map(|url| {
-                self.mapped
-                    .get(url)
-                    .filter(|_| self.batch)
-                    .cloned()
-                    .ok_or_else(|| ImageFetchError::Rejected { url: url.clone() })
-            })
-            .collect()
+        urls.iter().map(|url| self.lookup(url, true)).collect()
     }
 }

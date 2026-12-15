@@ -2,7 +2,7 @@ use super::super::{
     BedrockServicesRequest, Options,
     native::{FileAction, Native},
 };
-use super::{Action, DispatchError, Fixture, Images, Operation, Output, Probe, dispatch};
+use super::{Action, DispatchError, Fixture, Images, Job, Operation, Output, Probe, dispatch};
 use betterlite_bedrock::{
     batch_call::{cancel::CancelBatchCall, status::JobStatusCall},
     batch_create::{reply::OriginalBatchRequest, request::build::CreateBatchInput},
@@ -16,6 +16,7 @@ use betterlite_bedrock::{
 };
 use betterlite_models::{
     catalog::ModelCatalog,
+    decisions::Json,
     json_provider_registry::JSONProviderRegistry,
     params::{CallType, ChatParameters, ParameterPolicy},
     provider_defaults_a::policies::ProviderPolicies,
@@ -25,7 +26,7 @@ use betterlite_models::{
 use betterlite_openai::files::records::CreatePurpose;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-
+use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::value::RawValue;
 use std::{
@@ -83,32 +84,38 @@ struct Settings {
 }
 
 impl Settings {
-    const fn retrieve<'a>(&'a self, id: &'a str) -> Native<'a, Probe> {
-        let input = RetrieveRequest {
-            batch_id: id,
-            litellm_params: &self.fields,
-            optional_params: &self.optional,
-            now: self.now,
-        };
-        Native::Retrieve(input, TIME)
-    }
-    const fn status<'a>(&'a self, id: &'a str) -> Native<'a, Probe> {
-        let call = JobStatusCall {
-            batch_id: id,
-            aws_region_name: None,
-            kwargs: &self.config,
-            now: self.now,
-        };
-        Native::Status(call, None)
-    }
-    const fn cancel<'a>(&'a self, id: &'a str) -> Native<'a, Probe> {
-        let call = CancelBatchCall {
-            batch_id: id,
-            aws_region_name: None,
-            kwargs: &self.config,
-            now: self.now,
-        };
-        Native::Cancel(call, None)
+    const fn job<'a>(&'a self, job: &'a Job) -> Native<'a, Probe> {
+        let now = self.now;
+        let kwargs = &self.config;
+        match job {
+            Job::Retrieve(batch_id) => Native::Retrieve(
+                RetrieveRequest {
+                    batch_id: batch_id.as_str(),
+                    litellm_params: &self.fields,
+                    optional_params: &self.optional,
+                    now,
+                },
+                TIME,
+            ),
+            Job::Status(batch_id) => Native::Status(
+                JobStatusCall {
+                    batch_id: batch_id.as_str(),
+                    aws_region_name: None,
+                    kwargs,
+                    now,
+                },
+                None,
+            ),
+            Job::Cancel(batch_id) => Native::Cancel(
+                CancelBatchCall {
+                    batch_id: batch_id.as_str(),
+                    aws_region_name: None,
+                    kwargs,
+                    now,
+                },
+                None,
+            ),
+        }
     }
 
     fn new(identity: &str, context: &ResolutionContext<'_>) -> Result<Self, DispatchError> {
@@ -186,7 +193,9 @@ impl Settings {
     ) -> Native<'a, Probe> {
         let original = OriginalBatchRequest {
             input_file_id: id.to_owned(),
-            ..OriginalBatchRequest::default()
+            endpoint: "/v1/chat/completions".to_owned(),
+            completion_window: "24h".to_owned(),
+            metadata: Json::Object(IndexMap::new()),
         };
         let request = CreateBatchInput {
             model: &self.model,
@@ -202,31 +211,6 @@ impl Settings {
             now: self.now,
         };
         Native::Create(request, Box::new(original), &|| TIME)
-    }
-
-    fn list<'a>(&'a mut self, environment: &'a BTreeMap<String, String>) -> Native<'a, Probe> {
-        let max_pages = NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN);
-        let action_list = FileAction::List {
-            purpose: Some("batch"),
-            max_pages,
-        };
-
-        self.files(action_list, environment)
-    }
-    fn files<'a>(
-        &'a mut self,
-        action: FileAction<'a>,
-        environment: &'a BTreeMap<String, String>,
-    ) -> Native<'a, Probe> {
-        let request = S3FilesRequest {
-            optional_params: &self.optional,
-            litellm_params: &mut self.fields,
-            access: &self.access,
-            environment,
-            region_inputs: RegionInputs::default(),
-            now: self.now,
-        };
-        Native::Files(request, action)
     }
 }
 
@@ -248,12 +232,38 @@ impl Fixture {
             globals: GlobalCredentials::default(),
         };
 
-        let mut settings = Settings::new(identity, &resolution)?;
+        let settings = Settings::new(identity, &resolution)?;
+        self.run(action, source, settings, &resolution).await
+    }
+
+    async fn run<Resolver: CredentialSource>(
+        &self,
+        action: &Action,
+        source: &Resolver,
+        mut settings: Settings,
+        resolution: &ResolutionContext<'_>,
+    ) -> Result<Output, DispatchError> {
+        let environment = resolution.environment;
+        let request = S3FilesRequest {
+            optional_params: &settings.optional,
+            litellm_params: &mut settings.fields,
+            access: &settings.access,
+            environment,
+            region_inputs: RegionInputs::default(),
+            now: settings.now,
+        };
         let file;
         let call = match action {
-            Action::Content(id) => settings.files(FileAction::Content(id), &environment),
-            Action::Delete(id) => settings.files(FileAction::Delete(id), &environment),
-            Action::List => settings.list(&environment),
+            Action::Content(id) => Native::Files(request, FileAction::Content(id)),
+            Action::Delete(id) => Native::Files(request, FileAction::Delete(id)),
+            Action::List => {
+                let max_pages = NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN);
+                let list = FileAction::List {
+                    purpose: Some("batch"),
+                    max_pages,
+                };
+                Native::Files(request, list)
+            }
             Action::Metadata => Native::Metadata,
             Action::Upload(data) => {
                 file = FileData::Tuple3 {
@@ -262,12 +272,10 @@ impl Fixture {
                     content_type: Some("application/jsonl".to_owned()),
                 };
 
-                settings.upload(&file, &resolution)
+                settings.upload(&file, resolution)
             }
-            Action::Create(id) => settings.create(id, &environment),
-            Action::Retrieve(id) => settings.retrieve(id),
-            Action::Status(id) => settings.status(id),
-            Action::Cancel(id) => settings.cancel(id),
+            Action::Create(id) => settings.create(id, environment),
+            Action::Job(job) => settings.job(job),
             Action::ListBatches => Native::ListBatches,
             Action::Images { url, data, batch } => {
                 return self.images(url, data.as_deref(), *batch).await;

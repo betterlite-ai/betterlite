@@ -193,7 +193,9 @@ async fn vector() {
         query: &SearchQuery::Text("find".to_owned()),
         optional: &SearchOptionalParams {
             max_num_results: Some(2),
-            ..SearchOptionalParams::default()
+            filters: None,
+            ranking_options: None,
+            rewrite_query: None,
         },
         litellm_params: &serde_json::from_str(r#"{"aws_region_name":"us-east-1"}"#).unwrap(),
         extra_body: None,
