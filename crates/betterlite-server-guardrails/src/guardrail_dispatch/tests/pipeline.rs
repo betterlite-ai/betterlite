@@ -91,9 +91,9 @@ fn assert_tool_blocked(failure: &GuardrailFailure) {
 #[tokio::test]
 async fn pipeline_own_hooks() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "one", PERMISSION).await;
-    let classes = GuardrailClasses::new(Arc::clone(&held), settings).unwrap();
+    let classes = GuardrailClasses::new(Arc::clone(&held), store);
     let selected = classes.pipeline().await.find("guard-one").unwrap();
     held.handler()
         .write()
@@ -133,9 +133,9 @@ async fn pipeline_own_hooks() {
 #[tokio::test]
 async fn pipeline_undecorated_hooks_leave_metadata_alone() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "policy", POLICY).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let key = BTreeMap::new();
     let mut data = message_request();
     let pre = classes
@@ -168,10 +168,10 @@ async fn pipeline_undecorated_hooks_leave_metadata_alone() {
 #[tokio::test]
 async fn pipeline_pre_call_returns_data() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     let non_raw = r#"{"guardrail":"tool_permission","mode":"pre_call","default_on":true}"#;
     install(&held, "tools", non_raw).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let registered = classes.pipeline().await;
     let callback = registered.find("guard-tools").unwrap();
     let live = classes.live("tools").await.unwrap();
@@ -230,9 +230,9 @@ async fn pipeline_post_call_records_tool_permission_success() {
     let mut settings = ports();
     let spans = Arc::new(Spans::default());
     settings.sink = Arc::<Spans>::clone(&spans);
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "one", PERMISSION).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let key = BTreeMap::new();
     let mut data = BTreeMap::new();
     let body: GuardrailValue =
@@ -258,9 +258,9 @@ async fn pipeline_post_call_records_tool_permission_failure() {
     let mut settings = ports();
     let spans = Arc::new(Spans::default());
     settings.sink = Arc::<Spans>::clone(&spans);
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "one", PERMISSION).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let key = BTreeMap::new();
     let mut data = BTreeMap::new();
     let denied = denied_response();
@@ -313,10 +313,10 @@ async fn pipeline_post_call_records_semantic_failure() {
 #[tokio::test]
 async fn pipeline_duplicate_name_skips_failed_build() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install_named(&held, "first", "shared", SEMANTIC).await;
     install_named(&held, "second", "shared", PERMISSION).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let registered = classes.pipeline().await;
     assert!(registered.find("shared").is_some());
     assert!(classes.by_name("shared").await.is_some());
@@ -341,10 +341,10 @@ async fn pipeline_duplicate_name_skips_failed_build() {
 #[tokio::test]
 async fn pipeline_duplicate_name_post_call() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install_named(&held, "first", "shared", SEMANTIC).await;
     install_named(&held, "second", "shared", PERMISSION).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let key = BTreeMap::new();
     let mut data = BTreeMap::new();
     let mut response = Some(denied_response());
@@ -364,9 +364,9 @@ async fn pipeline_duplicate_name_post_call() {
 #[tokio::test]
 async fn pipeline_own_hooks_unavailable() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "routing", SEMANTIC).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let key = BTreeMap::new();
     let mut data = BTreeMap::new();
     let pre = classes
@@ -408,9 +408,9 @@ async fn pipeline_own_hooks_unavailable() {
 #[tokio::test]
 async fn pipeline_own_hooks_deleted() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "policy", POLICY).await;
-    let classes = GuardrailClasses::new(Arc::clone(&held), settings).unwrap();
+    let classes = GuardrailClasses::new(Arc::clone(&held), store);
     let _built = classes.live("policy").await.unwrap();
     held.handler()
         .write()
@@ -446,10 +446,10 @@ async fn pipeline_own_hooks_deleted() {
 #[tokio::test]
 async fn pipeline_registered() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "tools", PERMISSION).await;
     install(&held, "policy", POLICY).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let registered = classes.pipeline().await;
     assert!(registered.find("missing").is_none());
     let tools = registered.find("guard-tools").unwrap();

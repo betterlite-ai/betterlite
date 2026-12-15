@@ -10,12 +10,8 @@ use super::rows::RowsError;
 
 #[derive(Debug, Error)]
 pub enum RegistryError {
-    #[error("guardrail {guardrail_name} failed to start: {source}")]
-    Class {
-        guardrail_name: String,
-        #[source]
-        source: Box<ClassBuildError>,
-    },
+    #[error(transparent)]
+    Class(Box<ClassBuildError>),
     #[error("Unsupported guardrail: {kind}")]
     Unsupported { kind: String },
     #[error("guardrail_type is required")]

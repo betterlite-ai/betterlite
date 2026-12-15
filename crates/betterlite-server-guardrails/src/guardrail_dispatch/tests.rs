@@ -47,7 +47,7 @@ use betterlite_semantic::{EmbedError, Vector};
 use futures_util::future::BoxFuture;
 use secrecy::SecretString;
 
-use super::classes::GuardrailClasses;
+use super::classes::{ClassStore, GuardrailClasses};
 use super::live::{ClassPorts, LiveGuardrail};
 use super::semantic::{EmbedderSlot, GuardEmbedder};
 use crate::guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies};
@@ -169,7 +169,7 @@ fn ports() -> ClassPorts {
         xecguard: xecguard_runtime::Settings::default(),
         clock: Arc::new(TestClock),
         sink: Arc::new(NoSpans),
-        embedder: EmbedderSlot::new(),
+        embedder: Arc::new(EmbedderSlot::new()),
         tool_cache: Arc::new(DualLocalCache::new(
             None,
             None,
@@ -183,7 +183,7 @@ fn ports() -> ClassPorts {
     }
 }
 
-fn runtime(ports: &ClassPorts) -> Arc<GuardrailRuntime<NoRows>> {
+fn runtime(ports: ClassPorts) -> (Arc<GuardrailRuntime<NoRows>>, Arc<ClassStore>) {
     let mut store = ToolPolicyRegistry {
         input_policies: BTreeMap::new(),
         output_policies: BTreeMap::new(),
@@ -207,15 +207,14 @@ fn runtime(ports: &ClassPorts) -> Arc<GuardrailRuntime<NoRows>> {
         registered: Arc::default(),
         client: ports.client.client.clone(),
     });
+    let classes = Arc::new(ClassStore::new(ports));
     let handler = InMemoryGuardrailHandler::new(
-        factories,
+        factories.with_classes(Arc::<ClassStore>::clone(&classes)),
         Box::new(BTreeMap::<String, String>::new()),
         HandlerSettings::default(),
     );
-    Arc::new(GuardrailRuntime::new(
-        handler,
-        GuardrailRegistry::new(NoRows),
-    ))
+    let runtime = GuardrailRuntime::new(handler, GuardrailRegistry::new(NoRows));
+    (Arc::new(runtime), classes)
 }
 
 const PERMISSION: &str = r#"{"guardrail":"tool_permission","mode":["pre_call","post_call"],"default_on":true,"run_in_parallel":true,"scan_raw_request":true}"#;
@@ -260,9 +259,9 @@ async fn loaded_classes(id: &str, params: &str) -> Arc<GuardrailClasses<NoRows>>
         presidio: false,
         vendor: true,
     });
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, id, params).await;
-    Arc::new(GuardrailClasses::new(held, settings).unwrap())
+    Arc::new(GuardrailClasses::new(held, store))
 }
 
 async fn semantic_classes(params: &str) -> Arc<GuardrailClasses<NoRows>> {
@@ -291,8 +290,8 @@ async fn vendor_classes(
     (classes, live)
 }
 
-async fn compression_live(settings: &ClassPorts) -> LiveGuardrail {
-    let held = runtime(settings);
+async fn compression_live(settings: ClassPorts) -> LiveGuardrail {
+    let (held, store) = runtime(settings);
     install(&held, "marker", POLICY).await;
     let mut callback = held
         .handler()
@@ -309,5 +308,5 @@ async fn compression_live(settings: &ClassPorts) -> LiveGuardrail {
         spec: CallbackSpec::Compression(CompressionKind::Headroom),
         scoping: CallbackScoping::default(),
     };
-    LiveGuardrail::build(&marker, settings).await.unwrap()
+    LiveGuardrail::build(&marker, &store.ports).unwrap()
 }

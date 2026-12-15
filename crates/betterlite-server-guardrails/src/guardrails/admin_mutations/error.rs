@@ -49,7 +49,7 @@ struct DetailBody {
 
 // LiteLLM's ValueError and TypeError from a guardrail constructor, and nothing else
 pub(super) const fn is_configuration_error(error: &RegistryError) -> bool {
-    if let RegistryError::Class { source, .. } = error {
+    if let RegistryError::Class(source) = error {
         return source.skips_startup();
     }
     matches!(

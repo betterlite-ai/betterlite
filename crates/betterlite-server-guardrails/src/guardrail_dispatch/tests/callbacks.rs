@@ -198,9 +198,9 @@ fn callback_event_conversion() {
 #[tokio::test]
 async fn callback_gate_and_marker() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "one", PERMISSION).await;
-    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
+    let classes = Arc::new(GuardrailClasses::new(held, store));
     let source = classes.callbacks();
     let listed = source.callbacks().await;
     let callback = &listed[0];
@@ -262,9 +262,9 @@ async fn callback_skip_flags_keep_overrides() {
 async fn callback_shared_token() {
     let settings = ports();
     let token = settings.token.clone();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "policy", POLICY).await;
-    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
+    let classes = Arc::new(GuardrailClasses::new(held, store));
     let listed = classes.callbacks().callbacks().await;
     let guard = listed[0].guardrail().unwrap();
     let mut marked = JsonMap::new();
@@ -303,9 +303,9 @@ async fn callback_shared_token() {
 #[tokio::test]
 async fn callback_live_permission() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "one", PERMISSION).await;
-    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
+    let classes = Arc::new(GuardrailClasses::new(held, store));
     let source = classes.callbacks();
     let listed = source.callbacks().await;
     let fields = BTreeMap::from([("api_key".to_owned(), JsonData::String("sk-test".to_owned()))]);
@@ -333,14 +333,14 @@ async fn callback_live_permission() {
 #[tokio::test]
 async fn callback_presidio_roundtrip() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(
         &held,
         "pii",
         r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input","default_on":true}"#,
     )
     .await;
-    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
+    let classes = Arc::new(GuardrailClasses::new(held, store));
     let listed = classes.callbacks().callbacks().await;
     let callback = &listed[0];
     assert_eq!(callback.class_name(), "_OPTIONAL_PresidioPIIMasking");
@@ -362,13 +362,13 @@ async fn callback_presidio_roundtrip() {
 #[tokio::test]
 async fn callback_presidio_updates_request_and_restores_response() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     let params = concat!(
         r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input","#,
         r#""default_on":true,"output_parse_pii":true,"mock_redacted_text":{"text":"MASKED","items":[]}}"#
     );
     install(&held, "pii", params).await;
-    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
+    let classes = Arc::new(GuardrailClasses::new(held, store));
     let callbacks = classes.callbacks().callbacks().await;
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let mut data =

@@ -1,20 +1,24 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::semantic_guard::semantic_guard_route_loading::builder::SemanticRouterBuilder;
 use betterlite_guardrails::semantic_guard::semantic_guard_route_loading::route::Route;
-use betterlite_guardrails::semantic_guard_hook::init::SemanticGuardInitError;
+use betterlite_guardrails::semantic_guard_hook::init::{SemanticGuardArgs, SemanticGuardInitError};
 use betterlite_guardrails::semantic_guard_hook::scoring::{RouteChoice, SemanticRouteScorer};
+use betterlite_guardrails::semantic_guard_hook::{SemanticGuardrail, load_routes};
 use betterlite_router::semantic_math::{MathError, cosine_similarity, mean, validate_documents};
-use betterlite_router::semantic_router::index::{RouteIndexError, parse_inline};
+use betterlite_router::semantic_router::index::{RouteIndex, parse_inline};
 use betterlite_router::semantic_router::select::{BuiltEntry, TOP_K, select};
 use betterlite_router::semantic_router::service::EMBEDDING_TIMEOUT;
 use betterlite_semantic::{EmbedError, Vector};
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use tokio::sync::OnceCell;
-use tokio::time::error::Elapsed;
 use tokio::time::timeout;
+
+use super::error::SemanticError;
 
 pub trait GuardEmbedder: Send + Sync {
     fn embed<'call>(
@@ -37,26 +41,6 @@ pub struct GuardRouter {
     embedder: Arc<dyn GuardEmbedder>,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum SemanticError {
-    #[error(transparent)]
-    Setup(#[from] SemanticGuardInitError),
-    #[error("semantic guard threshold must be finite")]
-    Threshold,
-    #[error("cannot encode semantic guard routes")]
-    Encode(#[from] serde_json::Error),
-    #[error("cannot index semantic guard routes")]
-    Index(#[from] RouteIndexError),
-    #[error("semantic guard embedding failed")]
-    Embedding(#[from] EmbedError),
-    #[error("semantic guard embedding timed out")]
-    Timeout(#[from] Elapsed),
-    #[error("expected {expected} embedding vectors but received {found}")]
-    Count { expected: usize, found: usize },
-    #[error("invalid semantic guard embedding: {0}")]
-    Vectors(#[from] MathError),
-}
-
 #[derive(Serialize)]
 struct RouteConfig {
     routes: Vec<Route>,
@@ -72,19 +56,89 @@ impl SemanticRouterBuilder for RouterSemanticBuilder<'_> {
         routes: Vec<Route>,
         global_threshold: f64,
     ) -> Result<Self::Router, Self::Error> {
+        let index = route_index(routes, global_threshold)?;
+        self.encode(&index).await
+    }
+}
+
+fn route_index(routes: Vec<Route>, global_threshold: f64) -> Result<RouteIndex, SemanticError> {
+    // Route::from_definition already applied the global fallback to every unset threshold.
+    if !global_threshold.is_finite()
+        || routes
+            .iter()
+            .any(|route| !route.score_threshold.is_finite())
+    {
+        return Err(SemanticError::Threshold);
+    }
+    Ok(parse_inline(&serde_json::to_string(&RouteConfig {
+        routes,
+    })?)?)
+}
+
+pub struct LazyRouter {
+    slot: Arc<EmbedderSlot>,
+    model: String,
+    index: RouteIndex,
+    scorer: OnceCell<GuardRouter>,
+}
+
+impl LazyRouter {
+    pub(super) fn load(
+        args: &SemanticGuardArgs,
+        base: GuardrailBase,
+        slot: Arc<EmbedderSlot>,
+    ) -> Result<SemanticGuardrail<Self>, ClassBuildError> {
+        let routes = load_routes(args)?;
+        if routes.is_empty() {
+            return Err(ClassBuildError::NoRoutes);
+        }
+        let route_count = routes.len();
+        let index = route_index(routes, args.similarity_threshold).map_err(|error| {
+            tracing::error!(%error, "cannot build semantic route index");
+            ClassBuildError::InvalidIndex
+        })?;
+        let router = Self {
+            slot,
+            model: args.embedding_model.clone(),
+            index,
+            scorer: OnceCell::new(),
+        };
+        Ok(SemanticGuardrail {
+            base,
+            router,
+            embedding_model: args.embedding_model.clone(),
+            similarity_threshold: args.similarity_threshold,
+            on_flagged_action: args.on_flagged_action.clone(),
+            route_count,
+        })
+    }
+
+    pub(super) async fn embedded(&self) -> Result<&GuardRouter, SemanticError> {
+        let builder = RouterSemanticBuilder {
+            slot: &self.slot,
+            embedding_model: &self.model,
+        };
+        self.scorer
+            .get_or_try_init(|| builder.encode(&self.index))
+            .await
+    }
+}
+
+#[async_trait]
+impl SemanticRouteScorer for LazyRouter {
+    type Error = SemanticError;
+
+    async fn score(&self, text: &str) -> Result<Vec<RouteChoice>, Self::Error> {
+        self.embedded().await?.score(text).await
+    }
+}
+
+impl RouterSemanticBuilder<'_> {
+    async fn encode(&self, index: &RouteIndex) -> Result<GuardRouter, SemanticError> {
         let embedder = self
             .slot
             .get()
             .ok_or(SemanticGuardInitError::MissingRouter)?;
-        // Route::from_definition already applied the global fallback to every unset threshold.
-        if !global_threshold.is_finite()
-            || routes
-                .iter()
-                .any(|route| !route.score_threshold.is_finite())
-        {
-            return Err(SemanticError::Threshold);
-        }
-        let index = parse_inline(&serde_json::to_string(&RouteConfig { routes })?)?;
         let mut scorer = GuardRouter {
             entries: Vec::with_capacity(index.rows.len()),
             model: self.embedding_model.to_owned(),
@@ -96,9 +150,9 @@ impl SemanticRouterBuilder for RouterSemanticBuilder<'_> {
             let texts: Vec<_> = index.rows.iter().map(|row| row.text.clone()).collect();
             let vectors = scorer.batch(&texts).await?;
             validate_documents(&vectors)?;
-            for (row, vector) in index.rows.into_iter().zip(vectors) {
+            for (row, vector) in index.rows.iter().zip(vectors) {
                 scorer.entries.push(BuiltEntry {
-                    route: row.route,
+                    route: Arc::clone(&row.route),
                     threshold: row.threshold,
                     vector,
                 });

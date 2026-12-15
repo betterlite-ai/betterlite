@@ -1,11 +1,12 @@
 use std::sync::{Arc, Mutex};
 
-use super::error::DispatchError;
-use super::live::{Build, ClassPorts, LiveGuardrail};
+use super::live::{ClassPorts, LiveGuardrail};
+use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
+use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::hook_registry::{kind::HookKind, wire};
 use betterlite_guardrails::presidio_runtime::{
     PresidioDefaults, PresidioGuard, PresidioGuardParams,
@@ -21,45 +22,32 @@ use secrecy::{ExposeSecret as _, SecretString};
 // Fail at startup for a registered spec without a runtime, before accepting requests.
 macro_rules! vendor_dispatch {
     ($($variant:ident => $wire:ident),+ $(,)?) => {
-        pub(super) fn vendor<'ports>(
-            &'ports self, kind: &HookKind, base: &GuardrailBase
-        ) -> Result<Build<'ports>, DispatchError> {
-            let pending: Build<'ports> = match kind {
+        pub(super) fn vendor(
+            &self, kind: &HookKind, base: &GuardrailBase
+        ) -> Result<LiveGuardrail, ClassBuildError> {
+            match kind {
                 HookKind::SemanticGuard(args) => {
-                    Box::pin(LiveGuardrail::semantic((**args).clone(), self))
+                    let guard = LazyRouter::load(args, base.clone(), Arc::clone(&self.embedder))?;
+                    Ok(LiveGuardrail::SemanticGuard(Box::new((guard, Arc::clone(&self.tool_cache)))))
                 }
-                HookKind::VigilGuard(args) => {
-                    let vigil = (**args).clone();
-                    Box::pin(async move { self.vigil(vigil) })
-                }
-                HookKind::Typesafe(args) => {
-                    let typesafe = (**args).clone();
-                    let settings = base.clone();
-                    Box::pin(async move { self.typesafe(&typesafe, settings) })
-                }
+                HookKind::VigilGuard(args) => self.vigil((**args).clone()),
+                HookKind::Typesafe(args) => self.typesafe(args, base.clone()),
                 HookKind::Xecguard(args) => {
-                    let xec = (**args).clone();
-                    let settings = base.clone();
-                    Box::pin(async move {
-                        let guard = XecGuardGuard::new(
-                            &xec,
-                            &self.xecguard,
-                            settings,
-                            self.client.client.clone(),
-                        )?;
-                        Ok(LiveGuardrail::Xecguard(Box::new(guard)))
-                    })
+                    let guard = XecGuardGuard::new(
+                        args,
+                        &self.xecguard,
+                        base.clone(),
+                        self.client.client.clone(),
+                    )?;
+                    Ok(LiveGuardrail::Xecguard(Box::new(guard)))
                 }
                 HookKind::Conduct(args) => {
-                    conduct::build(&**args)?;
-                    return Err(DispatchError::NotBuilt { kind: wire::CONDUCT });
+                    conduct::build(args)?;
+                    Err(ClassBuildError::NotBuilt { kind: wire::CONDUCT })
                 }
-                HookKind::Headroom(_) | HookKind::Compresr(_) => {
-                    Box::pin(async { Ok(LiveGuardrail::Compression) })
-                }
-                $(HookKind::$variant(_) => return Err(DispatchError::NotBuilt { kind: wire::$wire }),)+
-            };
-            Ok(pending)
+                HookKind::Headroom(_) | HookKind::Compresr(_) => Ok(LiveGuardrail::Compression),
+                $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
+            }
         }
     };
 }
@@ -119,7 +107,7 @@ impl ClassPorts {
         self.fallback_secret(present, key)
             .map(|value| value.expose_secret().to_owned())
     }
-    fn vigil(&self, args: VigilGuardArgs) -> Result<LiveGuardrail, DispatchError> {
+    fn vigil(&self, args: VigilGuardArgs) -> Result<LiveGuardrail, ClassBuildError> {
         let defaults = Settings {
             api_base: self.fallback_text(args.api_base.is_some(), URL_VARIABLE),
             api_key: self.fallback_secret(args.api_key.is_some(), API_KEY_VARIABLE),
@@ -137,11 +125,11 @@ impl ClassPorts {
         })?;
         Ok(LiveGuardrail::VigilGuard(Box::new(guard)))
     }
-    pub(super) fn typesafe(
+    fn typesafe(
         &self,
         args: &TypeSafeArgs,
         base: GuardrailBase,
-    ) -> Result<LiveGuardrail, DispatchError> {
+    ) -> Result<LiveGuardrail, ClassBuildError> {
         Ok(LiveGuardrail::Typesafe(Box::new(TypeSafeGuard::new(
             args,
             TypeSafeDefaults {
@@ -152,11 +140,11 @@ impl ClassPorts {
             self.client.client.clone(),
         )?)))
     }
-    pub(super) async fn presidio(
+    pub(super) fn presidio(
         &self,
-        args: PresidioArgs,
+        args: &PresidioArgs,
         base: GuardrailBase,
-    ) -> Result<LiveGuardrail, DispatchError> {
+    ) -> Result<LiveGuardrail, ClassBuildError> {
         let defaults = PresidioDefaults {
             analyzer_api_base: self.fallback_text(
                 args.presidio_analyzer_api_base.is_some(),
@@ -167,21 +155,13 @@ impl ClassPorts {
                 "PRESIDIO_ANONYMIZER_API_BASE",
             ),
         };
-        let settings = self.presidio;
-        let client = self.client.client.clone();
-        let guard = self
-            .client
-            .tracker
-            .spawn_blocking(move || {
-                let params = PresidioGuardParams {
-                    defaults,
-                    settings: &settings,
-                    logging_only: false,
-                    callback_role: Some(args.role),
-                };
-                PresidioGuard::new(&args, &params, base, client)
-            })
-            .await??;
+        let params = PresidioGuardParams {
+            defaults,
+            settings: &self.presidio,
+            logging_only: false,
+            callback_role: Some(args.role),
+        };
+        let guard = PresidioGuard::new(args, &params, base, self.client.client.clone())?;
         Ok(LiveGuardrail::Presidio(Box::new(guard)))
     }
 }

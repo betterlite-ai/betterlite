@@ -4,7 +4,8 @@ use betterlite_guardrails::semantic_guard::semantic_guard_route_loading::builder
 use betterlite_guardrails::semantic_guard::semantic_guard_route_loading::route::Route;
 use betterlite_guardrails::semantic_guard_hook::scoring::{RouteChoice, SemanticRouteScorer as _};
 
-use super::super::semantic::{EmbedderSlot, RouterSemanticBuilder, SemanticError};
+use super::super::error::SemanticError;
+use super::super::semantic::{EmbedderSlot, RouterSemanticBuilder};
 use super::Embeddings;
 
 fn route(texts: &[&str], threshold: f64) -> Route {

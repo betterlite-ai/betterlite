@@ -79,10 +79,7 @@ impl InMemoryGuardrailHandler {
         if let Some(classes) = &self.factories.classes {
             classes.build(&parsed, &callbacks).map_err(|error| {
                 tracing::error!(guardrail = %name, %error, "guardrail initialization failed");
-                RegistryError::Class {
-                    guardrail_name: name,
-                    source: Box::new(error),
-                }
+                RegistryError::Class(Box::new(error))
             })?;
         }
         // Class construction needs the original TypeSafe arguments before the registry stores its marker.

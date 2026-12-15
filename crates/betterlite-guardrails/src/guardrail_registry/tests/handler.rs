@@ -619,3 +619,9 @@ fn assert_restored_row(registry: &InMemoryGuardrailHandler) {
         "pii"
     );
 }
+
+#[test]
+fn handler_only_skips_invalid_class_configuration() {
+    assert!(ClassBuildError::NoRoutes.skips_startup());
+    assert!(!ClassBuildError::NotBuilt { kind: "bedrock" }.skips_startup());
+}

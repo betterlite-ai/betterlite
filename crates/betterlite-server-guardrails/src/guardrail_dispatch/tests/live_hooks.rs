@@ -243,9 +243,9 @@ impl StreamAssembly for NoAssembly {
 #[tokio::test]
 async fn live_policy_blocks() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "policy", POLICY).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let policy = classes.live("policy").await.unwrap();
     assert!(policy.overrides().apply_guardrail);
     assert!(!policy.overrides().request.pre_call);
@@ -265,7 +265,7 @@ async fn live_policy_blocks() {
 #[tokio::test]
 async fn live_compression_defaults() {
     let settings = ports();
-    let live = compression_live(&settings).await;
+    let live = compression_live(settings).await;
     assert_eq!(live.overrides(), HookOverrides::default());
     let inputs = serde_json::from_str::<GuardrailApiInputs>(r#"{"texts":["original"]}"#).unwrap();
     assert_eq!(
@@ -283,7 +283,7 @@ async fn live_compression_defaults() {
 
 #[tokio::test]
 async fn live_default_hooks() {
-    let live = compression_live(&ports()).await;
+    let live = compression_live(ports()).await;
     let mut data = BTreeMap::new();
     live.moderation(&mut data, "acompletion");
     assert!(data.is_empty());
@@ -296,14 +296,14 @@ async fn live_default_hooks() {
 #[tokio::test]
 async fn classes_presidio_hooks() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(
         &held,
         "pii",
         r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input","default_on":true}"#,
     )
     .await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let live = classes.live("pii").await.unwrap();
     assert_eq!(live.overrides(), PRESIDIO_HOOKS);
     let mut data = BTreeMap::new();
@@ -328,9 +328,9 @@ async fn classes_presidio_hooks() {
 #[tokio::test]
 async fn live_presidio_mixed_logging_only_masks() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "pii", PRESIDIO_MIXED).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let live = classes.live("pii").await.unwrap();
     let mut data: BTreeMap<String, GuardrailValue> =
         serde_json::from_str(r#"{"messages":[{"role":"user","content":"call me at 555-0100"}]}"#)
@@ -461,9 +461,9 @@ async fn live_xecguard_defaults() {
 #[tokio::test]
 async fn live_tool_permission_hooks() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "tools", PERMISSION).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let live = classes.live("tools").await.unwrap();
     assert_eq!(live.overrides(), PERMISSION_HOOKS);
     let mut data = BTreeMap::new();
@@ -490,9 +490,9 @@ async fn live_tool_permission_hooks() {
 #[tokio::test]
 async fn live_policy_overrides_and_defaults() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "policy", POLICY).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let live = classes.live("policy").await.unwrap();
     assert_eq!(live.overrides(), APPLY_HOOKS);
     let mut data = BTreeMap::new();
@@ -599,7 +599,7 @@ async fn live_vigil_credentials_check(id: &str, url: &str, key: &str) {
         presidio: false,
         vendor: true,
     });
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(
         &held,
         "fallback",
@@ -611,7 +611,7 @@ async fn live_vigil_credentials_check(id: &str, url: &str, key: &str) {
         r#""api_base":"https://explicit.test","api_key":"explicit-key"}"#
     );
     install(&held, "explicit", configured).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let live = classes.live(id).await.unwrap();
     let LiveGuardrail::VigilGuard(guard) = live.as_ref() else {
         panic!("expected Vigil");
@@ -677,14 +677,14 @@ async fn live_vigil_connect_timeout() {
 #[tokio::test]
 async fn live_presidio_stream() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(
         &held,
         "pii",
         r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input"}"#,
     )
     .await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let guard = classes.live("pii").await.unwrap();
     let (writer, input) = mpsc::channel(1);
     let (output, mut reader) = mpsc::channel(1);
@@ -708,7 +708,7 @@ async fn live_presidio_stream() {
 
 #[tokio::test]
 async fn live_stream_default_channels() {
-    let guard = compression_live(&ports()).await;
+    let guard = compression_live(ports()).await;
     let (writer, input) = mpsc::channel(1);
     let (output, mut reader) = mpsc::channel(1);
     let event = RawValue::from_string(r#"{"type":"response.completed"}"#.to_owned()).unwrap();
@@ -744,9 +744,9 @@ async fn live_stream_default_channels() {
 #[tokio::test]
 async fn live_tool_permission_stream_default_consumes() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "tools", PERMISSION).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let guard = classes.live("tools").await.unwrap();
     let (writer, input) = mpsc::channel(1);
     drop(writer);
@@ -765,9 +765,9 @@ async fn live_tool_permission_stream_default_consumes() {
 #[tokio::test]
 async fn live_stream_incompatible_tool_on_presidio() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "tools", PERMISSION).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let guard = classes.live("tools").await.unwrap();
     let (writer, input) = mpsc::channel(1);
     drop(writer);
@@ -788,14 +788,14 @@ async fn live_stream_incompatible_tool_on_presidio() {
 #[tokio::test]
 async fn live_stream_incompatible_presidio_on_tool() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(
         &held,
         "pii",
         r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input"}"#,
     )
     .await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, store);
     let guard = classes.live("pii").await.unwrap();
     let (writer, input) = mpsc::channel(1);
     drop(writer);

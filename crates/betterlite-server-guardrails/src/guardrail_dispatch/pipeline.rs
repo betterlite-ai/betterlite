@@ -136,8 +136,12 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         Box::pin(async move {
             let selected = selected_callback(self, call.callback, call.guardrail_name).await?;
             let callback = selected.callback();
-            let record =
-                HookRecord::begin(&self.ports, callback, GuardrailHookName::PreCall, call.data);
+            let record = HookRecord::begin(
+                &self.store.ports,
+                callback,
+                GuardrailHookName::PreCall,
+                call.data,
+            );
             let outcome = callback.live.pre_call(call.data, call.call_type).await;
             let Some(started) = record else {
                 return outcome;
@@ -171,7 +175,7 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
             let selected = selected_callback(self, call.callback, call.guardrail_name).await?;
             let callback = selected.callback();
             let record = HookRecord::begin(
-                &self.ports,
+                &self.store.ports,
                 callback,
                 GuardrailHookName::PostCallSuccess,
                 call.data,

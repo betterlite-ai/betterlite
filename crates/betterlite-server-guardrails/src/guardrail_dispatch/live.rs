@@ -11,12 +11,11 @@ use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
+use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::presidio_runtime::PresidioGuard;
 use betterlite_guardrails::presidio_streams::assembly::StreamAssembly;
-use betterlite_guardrails::semantic_guard_hook::error::SemanticGuardSetupError;
-use betterlite_guardrails::semantic_guard_hook::init::{SemanticGuardArgs, SemanticGuardInitError};
-use betterlite_guardrails::semantic_guard_hook::{SemanticGuardrail, load_routes};
+use betterlite_guardrails::semantic_guard_hook::SemanticGuardrail;
 use betterlite_guardrails::tool_permission::ToolPermissionGuardrail;
 use betterlite_guardrails::tool_permission_requests::pre_call_hook;
 use betterlite_guardrails::tool_permission_responses::streaming::streaming_iterator_hook;
@@ -28,11 +27,9 @@ use betterlite_guardrails::typesafe_runtime::TypeSafeGuard;
 use betterlite_guardrails::vigil_runtime::VigilGuard;
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
 use betterlite_http::proxy::ProxiedClient;
-use futures_util::future::BoxFuture;
 
-use super::error::DispatchError;
 use super::responses::presidio_response;
-use super::semantic::{EmbedderSlot, GuardRouter, RouterSemanticBuilder, SemanticError};
+use super::semantic::{EmbedderSlot, LazyRouter};
 use super::stream::{StreamCall, tool_failure};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::HookOverrides;
@@ -43,7 +40,7 @@ pub struct ClassPorts {
     pub tls: TlsPolicy,
     pub token: PreCallToken,
     pub secrets: Arc<dyn SecretLookup + Send + Sync>,
-    pub embedder: EmbedderSlot,
+    pub embedder: Arc<EmbedderSlot>,
     pub tool_cache: Arc<DualLocalCache>,
     pub presidio: presidio_runtime::Settings,
     pub xecguard: xecguard_runtime::Settings,
@@ -56,89 +53,36 @@ pub enum LiveGuardrail {
     ToolPolicy(Box<ToolPolicyGuardrail>),
     Compression,
     Presidio(Box<PresidioGuard>),
-    SemanticGuard(Box<(SemanticGuardrail<GuardRouter>, Arc<DualLocalCache>)>),
+    SemanticGuard(Box<(SemanticGuardrail<LazyRouter>, Arc<DualLocalCache>)>),
     VigilGuard(Box<VigilGuard>),
     Typesafe(Box<TypeSafeGuard>),
     Xecguard(Box<XecGuardGuard>),
 }
 
-pub type Build<'ports> = BoxFuture<'ports, Result<LiveGuardrail, DispatchError>>;
-
 impl LiveGuardrail {
-    #[must_use]
-    // Only owned arguments escape the handler read lock. The cache polls one constructor per slot.
-    pub fn build<'ports>(callback: &GuardrailCallback, ports: &'ports ClassPorts) -> Build<'ports> {
-        match Self::plan(callback, ports) {
-            Ok(build) => build,
-            Err(error) => Box::pin(async move { Err(error) }),
-        }
-    }
-
-    pub(super) fn plan<'ports>(
+    pub fn build(
         callback: &GuardrailCallback,
-        ports: &'ports ClassPorts,
-    ) -> Result<Build<'ports>, DispatchError> {
-        let build: Build<'ports> = match &callback.spec {
+        ports: &ClassPorts,
+    ) -> Result<Self, ClassBuildError> {
+        match &callback.spec {
             CallbackSpec::ToolPermission(args) => {
-                let permission = args.clone();
-                Box::pin(async move {
-                    Ok(Self::ToolPermission(Box::new(
-                        ToolPermissionGuardrail::new(permission)?,
-                    )))
-                })
+                let guard = ToolPermissionGuardrail::new(args.clone())?;
+                Ok(Self::ToolPermission(Box::new(guard)))
             }
             CallbackSpec::ToolPolicy(policy) => {
-                let policies = Arc::clone(&policy.policies);
-                let names = Arc::clone(&policy.names);
-                let base = policy.base.clone();
-                Box::pin(async move {
-                    Ok(Self::ToolPolicy(Box::new(ToolPolicyGuardrail {
-                        base,
-                        policies,
-                        names,
-                    })))
-                })
+                Ok(Self::ToolPolicy(Box::new(ToolPolicyGuardrail {
+                    base: policy.base.clone(),
+                    policies: Arc::clone(&policy.policies),
+                    names: Arc::clone(&policy.names),
+                })))
             }
-            CallbackSpec::Compression(_) => Box::pin(async { Ok(Self::Compression) }),
-            CallbackSpec::Presidio(args) => {
-                Box::pin(ports.presidio(args.clone(), callback.base.clone()))
-            }
-            CallbackSpec::Hook(spec) => return ports.vendor(&spec.kind, &callback.base),
-            CallbackSpec::Lakera(_) => return Err(DispatchError::NotBuilt { kind: "lakera" }),
-            CallbackSpec::LakeraV2(_) => return Err(DispatchError::NotBuilt { kind: "lakera_v2" }),
-            CallbackSpec::Bedrock(_) => return Err(DispatchError::NotBuilt { kind: "bedrock" }),
-        };
-        Ok(build)
-    }
-
-    pub(super) async fn semantic(
-        args: SemanticGuardArgs,
-        ports: &ClassPorts,
-    ) -> Result<Self, DispatchError> {
-        if ports.embedder.get().is_none() {
-            return Err(DispatchError::Router(SemanticError::Setup(
-                SemanticGuardInitError::MissingRouter,
-            )));
+            CallbackSpec::Compression(_) => Ok(Self::Compression),
+            CallbackSpec::Presidio(args) => ports.presidio(args, callback.base.clone()),
+            CallbackSpec::Hook(spec) => ports.vendor(&spec.kind, &callback.base),
+            CallbackSpec::Lakera(_) => Err(ClassBuildError::NotBuilt { kind: "lakera" }),
+            CallbackSpec::LakeraV2(_) => Err(ClassBuildError::NotBuilt { kind: "lakera_v2" }),
+            CallbackSpec::Bedrock(_) => Err(ClassBuildError::NotBuilt { kind: "bedrock" }),
         }
-        let (settings, loaded) = ports
-            .client
-            .tracker
-            .spawn_blocking(move || {
-                let routes = load_routes(&args);
-                (args, routes)
-            })
-            .await?;
-        let routes = loaded.map_err(SemanticGuardSetupError::<SemanticError>::Routes)?;
-        let model = settings.embedding_model.clone();
-        let builder = RouterSemanticBuilder {
-            slot: &ports.embedder,
-            embedding_model: &model,
-        };
-        let guard = SemanticGuardrail::new(settings, routes, &builder, false).await?;
-        Ok(Self::SemanticGuard(Box::new((
-            guard,
-            Arc::clone(&ports.tool_cache),
-        ))))
     }
 
     #[must_use]

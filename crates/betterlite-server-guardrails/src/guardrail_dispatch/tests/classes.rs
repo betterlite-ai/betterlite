@@ -1,56 +1,70 @@
 #![cfg(test)]
 
+use std::future::IntoFuture as _;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use axum::{Json, Router, body::Bytes, extract::State, routing::post};
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
+use betterlite_guardrails::guardrail_initializers::presidio::initialize_presidio;
+use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
+use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, ClassBuilder as _};
+use betterlite_guardrails::guardrail_registry::error::RegistryError;
+use betterlite_guardrails::guardrail_registry::handler::InMemoryGuardrailHandler;
+use betterlite_guardrails::guardrail_startup::reconcile::GuardrailReconcile as _;
 use rstest::rstest;
+use serde::Deserialize;
 use tempfile::tempdir;
 use tokio::fs;
-use tokio::sync::OnceCell;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 
-use super::super::classes::pending::{Pending, Slot};
-use super::super::error::DispatchError;
+use super::super::classes::{ClassStore, GuardrailClasses};
+use super::super::live::LiveGuardrail;
 use super::{PERMISSION, POLICY, install, install_named, ports, row, row_named, runtime};
-use crate::guardrail_dispatch::classes::GuardrailClasses;
 
 #[tokio::test]
 async fn classes_presidio_resolution_rolls_back_every_callback_after_one_failure() {
-    let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(ports());
     install(&held, "pii", PERMISSION).await;
-    install(&held, "other", POLICY).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(held, Arc::clone(&store));
     let previous = classes.selected("guard-pii").await.unwrap();
-    let replacement = classes.selected("guard-other").await.unwrap();
-    let slot = Arc::new(Slot {
-        current: OnceCell::new(),
-        previous: Mutex::new(vec![Arc::clone(&previous), Arc::clone(&previous)]),
-    });
-    let pending = Pending {
-        name: "guard-pii".to_owned(),
-        slot: Arc::clone(&slot),
-        builds: vec![
-            Box::pin(async move { Ok(replacement) }),
-            Box::pin(async { Err(DispatchError::NotBuilt { kind: "test" }) }),
-        ],
+    let update = row("pii", r#"{"guardrail":"presidio","mode":"pre_call"}"#);
+    let roles = initialize_presidio(&update.litellm_params, Some("guard-pii")).unwrap();
+    let mut group: Vec<_> = roles
+        .into_iter()
+        .map(|args| GuardrailCallback {
+            base: previous.base.as_ref().clone(),
+            spec: CallbackSpec::Presidio(args),
+            scoping: previous.scoping,
+        })
+        .collect();
+    let CallbackSpec::Presidio(last) = &mut group[1].spec else {
+        panic!("missing mask");
     };
-    let restored = pending.resolve().await;
-    assert_eq!(slot.current.get().unwrap().len(), 2);
-    assert_eq!(restored.len(), 2);
-    assert!(restored.iter().all(|item| Arc::ptr_eq(item, &previous)));
+    let directory = tempdir().unwrap();
+    last.presidio_ad_hoc_recognizers = Some(directory.path().join("missing").display().to_string());
+    assert!(matches!(
+        store.build(&update, &group),
+        Err(ClassBuildError::Presidio(_))
+    ));
+    assert!(Arc::ptr_eq(
+        &previous,
+        &classes.selected("guard-pii").await.unwrap()
+    ));
 }
 
 #[tokio::test]
 async fn classes_presidio_failed_input_only_update_keeps_output_hooks() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(
         &held,
         "pii",
         r#"{"guardrail":"presidio","mode":"pre_call","output_parse_pii":true}"#,
     )
     .await;
-    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), settings).unwrap());
+    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), store));
     let source = classes.callbacks();
     let initial = source.callbacks().await;
     assert_eq!(initial.len(), 3);
@@ -65,14 +79,14 @@ async fn classes_presidio_failed_input_only_update_keeps_output_hooks() {
         .write()
         .await
         .reinitialize_guardrail(&broken, GuardrailDefinitionLocation::Db)
-        .unwrap();
+        .unwrap_err();
     let restored = source.callbacks().await;
     assert_eq!(restored.len(), 3);
     fs::write(&path, "[]").await.unwrap();
     let later = source.callbacks().await;
     assert_eq!(later.len(), 3);
     assert!(
-        initial
+        restored
             .iter()
             .zip(&later)
             .all(|(old, current)| Arc::ptr_eq(old, current))
@@ -82,9 +96,9 @@ async fn classes_presidio_failed_input_only_update_keeps_output_hooks() {
 #[tokio::test]
 async fn classes_repeated_updates_release_superseded_instances() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install(&held, "tools", PERMISSION).await;
-    let classes = GuardrailClasses::new(Arc::clone(&held), settings).unwrap();
+    let classes = GuardrailClasses::new(Arc::clone(&held), store);
     let first = Arc::downgrade(&classes.live("tools").await.unwrap());
     held.handler()
         .write()
@@ -98,7 +112,6 @@ async fn classes_repeated_updates_release_superseded_instances() {
             .get_initialized_guardrail_callback(&handler, "guard-tools")
             .unwrap()
     };
-    assert_eq!(Arc::weak_count(&registered), 1);
     let old_registration = Arc::downgrade(&registered);
     drop(registered);
     held.handler()
@@ -116,10 +129,10 @@ async fn classes_repeated_updates_release_superseded_instances() {
 #[tokio::test]
 async fn classes_duplicate_replacements_keep_their_own_revisions() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     install_named(&held, "first", "shared", PERMISSION).await;
     install_named(&held, "second", "shared", PERMISSION).await;
-    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), settings).unwrap());
+    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), store));
     let first = classes.live("first").await.unwrap();
     let original = classes.live("second").await.unwrap();
     let updated = row_named(
@@ -170,11 +183,11 @@ async fn classes_credential_rotation_replaces_only_changed_instances(
     #[case] after: &str,
 ) {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     let config =
         |fields: &str| format!(r#"{{"guardrail":"tool_policy","mode":"pre_call"{fields}}}"#);
     install(&held, "guard", &config(before)).await;
-    let classes = GuardrailClasses::new(Arc::clone(&held), settings).unwrap();
+    let classes = GuardrailClasses::new(Arc::clone(&held), store);
     let previous = classes.live("guard").await.unwrap();
     held.handler()
         .write()
@@ -192,28 +205,24 @@ async fn classes_credential_rotation_replaces_only_changed_instances(
 #[tokio::test]
 async fn classes_presidio_explicit_retry_enables_output_masking() {
     let settings = ports();
-    let held = runtime(&settings);
+    let (held, store) = runtime(settings);
     let input_only =
         r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input"}"#;
     install(&held, "pii", input_only).await;
-    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), settings).unwrap());
+    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), store));
     let source = classes.callbacks();
     let initial = source.callbacks().await;
     assert_eq!(initial.len(), 1);
     let directory = tempdir().unwrap();
     let path = directory.path().join("recognizers.json");
-    let file = serde_json::to_string(&path).unwrap();
-    let params = format!(
-        r#"{{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"both","presidio_ad_hoc_recognizers":{file}}}"#
-    );
-    let update = row("pii", &params);
+    let update = row("pii", &recognizer_params(&path));
     held.handler()
         .write()
         .await
         .reinitialize_guardrail(&update, GuardrailDefinitionLocation::Db)
-        .unwrap();
+        .unwrap_err();
     let rejected = source.callbacks().await;
-    assert!(Arc::ptr_eq(&initial[0], &rejected[0]));
+    assert_eq!(rejected.len(), 1);
     fs::write(&path, "[]").await.unwrap();
     assert_eq!(source.callbacks().await.len(), 1);
     held.handler()
@@ -226,4 +235,168 @@ async fn classes_presidio_explicit_retry_enables_output_masking() {
     assert!(!Arc::ptr_eq(&initial[0], &retried[0]));
     assert!(retried[1].overrides().post_call.success);
     assert!(Arc::ptr_eq(&retried[1], &source.callbacks().await[1]));
+}
+
+fn recognizer_params(path: &Path) -> String {
+    let file = serde_json::to_string(path).unwrap();
+    format!(
+        r#"{{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"both","presidio_ad_hoc_recognizers":{file}}}"#
+    )
+}
+
+#[tokio::test]
+async fn classes_presidio_failed_update_restores_and_identical_retry_rebuilds() {
+    let (held, store) = runtime(ports());
+    let input = r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input"}"#;
+    install(&held, "pii", input).await;
+    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), store));
+    let source = classes.callbacks();
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("recognizers.json");
+    let update = row("pii", &recognizer_params(&path));
+    let failure = held
+        .handler()
+        .write()
+        .await
+        .sync_guardrail_from_db(update.clone())
+        .unwrap_err();
+    assert!(matches!(failure, RegistryError::InitFailed { .. }));
+    {
+        let handler = held.handler().read().await;
+        assert_input_only(&handler);
+    }
+    fs::write(&path, "[]").await.unwrap();
+    assert_eq!(source.callbacks().await.len(), 1);
+    held.handler()
+        .write()
+        .await
+        .sync_guardrail_from_db(update)
+        .unwrap()
+        .unwrap();
+    let retried = source.callbacks().await;
+    assert_eq!(retried.len(), 2);
+    assert!(retried[1].overrides().post_call.success);
+    assert_eq!(
+        held.handler().read().await.get_source("pii"),
+        Some(GuardrailDefinitionLocation::Db)
+    );
+}
+
+#[tokio::test]
+async fn classes_duplicate_name_identical_retry_rebuilds_second_id() {
+    let (held, store) = runtime(ports());
+    install_named(&held, "first", "shared", PERMISSION).await;
+    install_named(&held, "second", "shared", POLICY).await;
+    let classes = GuardrailClasses::new(Arc::clone(&held), store);
+    let first = classes.by_name("shared").await.unwrap();
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("recognizers.json");
+    let update = row_named("second", "shared", &recognizer_params(&path));
+    let failure = held
+        .handler()
+        .write()
+        .await
+        .sync_guardrail_from_db(update.clone())
+        .unwrap_err();
+    assert!(matches!(failure, RegistryError::InitFailed { .. }));
+    let restored = classes.live("second").await.unwrap();
+    assert!(matches!(restored.as_ref(), LiveGuardrail::ToolPolicy(_)));
+    fs::write(&path, "[]").await.unwrap();
+    held.handler()
+        .write()
+        .await
+        .sync_guardrail_from_db(update)
+        .unwrap()
+        .unwrap();
+    let retried = classes.live("second").await.unwrap();
+    assert!(matches!(retried.as_ref(), LiveGuardrail::Presidio(_)));
+    assert!(Arc::ptr_eq(
+        &first,
+        &classes.by_name("shared").await.unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+        &retried,
+        &classes.live("second").await.unwrap()
+    ));
+}
+
+#[derive(Deserialize)]
+struct Analysis {
+    ad_hoc_recognizers: Vec<Recognizer>,
+}
+
+#[derive(Deserialize)]
+struct Recognizer {
+    name: String,
+}
+
+async fn analyze(State(calls): State<Arc<Mutex<Vec<String>>>>, body: Bytes) -> Json<Vec<String>> {
+    let request: Analysis = serde_json::from_slice(&body).unwrap();
+    calls
+        .lock()
+        .unwrap()
+        .push(request.ad_hoc_recognizers[0].name.clone());
+    Json(Vec::new())
+}
+
+async fn scan(live: &LiveGuardrail) {
+    let mut data =
+        serde_json::from_str(r#"{"messages":[{"role":"user","content":"check me"}]}"#).unwrap();
+    live.pre_call(&mut data, "completion").await.unwrap();
+}
+
+#[tokio::test]
+async fn classes_presidio_reinitialize_same_config_reloads_recognizer_file() {
+    let (held, store) = runtime(ports());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let app = Router::new()
+        .route("/analyze", post(analyze))
+        .with_state(Arc::clone(&calls));
+    let mut server = JoinSet::new();
+    server.spawn(axum::serve(listener, app).into_future());
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("recognizers.json");
+    let file = serde_json::to_string(&path).unwrap();
+    let params = format!(
+        r#"{{"guardrail":"presidio","mode":"pre_call","default_on":true,"presidio_filter_scope":"input","presidio_analyzer_api_base":"http://{address}","presidio_ad_hoc_recognizers":{file}}}"#
+    );
+    fs::write(&path, r#"[{"name":"old"}]"#).await.unwrap();
+    install(&held, "pii", &params).await;
+    fs::write(&path, r#"[{"name":"new"}]"#).await.unwrap();
+    let classes = GuardrailClasses::new(Arc::clone(&held), store);
+    let original = classes.live("pii").await.unwrap();
+    scan(&original).await;
+    held.handler()
+        .write()
+        .await
+        .reinitialize_guardrail(&row("pii", &params), GuardrailDefinitionLocation::Db)
+        .unwrap();
+    fs::remove_file(&path).await.unwrap();
+    let current = classes.live("pii").await.unwrap();
+    scan(&current).await;
+    assert_eq!(*calls.lock().unwrap(), ["old", "new"]);
+    server.shutdown().await;
+}
+
+fn assert_input_only(handler: &InMemoryGuardrailHandler) {
+    let restored = handler.get_guardrail_by_id("pii").unwrap();
+    let extra = &restored.litellm_params.base.extra.0;
+    assert!(!extra.contains_key("presidio_ad_hoc_recognizers"));
+    assert_eq!(
+        handler.get_source("pii"),
+        Some(GuardrailDefinitionLocation::Config)
+    );
+}
+
+#[test]
+fn classes_require_an_assigned_id() {
+    let mut unregistered = row("tools", POLICY);
+    unregistered.guardrail_id = None;
+    let store = ClassStore::new(ports());
+    assert!(matches!(
+        store.build(&unregistered, &[]),
+        Err(ClassBuildError::MissingId)
+    ));
 }
