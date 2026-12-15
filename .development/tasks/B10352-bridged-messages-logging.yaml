@@ -86,7 +86,10 @@ checks:
       why: a bridged call logs the Anthropic body, logs twice, a bridged stream never logs, or the summary call logs nothing
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::tests::.*gateway_bridge_log_/)'
 oracle_cases: []
-deviations: []
+deviations:
+  - what: A bridged /v1/messages full reply with post-call guardrails set logs the Anthropic body turned back into a chat response, not the inner chat response LiteLLM parks.
+    why: The bridge cannot hold the inner chat response past the post-call hook, so B10347's deferred exit logs it; the content matches and only the response object's shape differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1432
 out_of_scope:
   - "Failures on bridged calls and streams, and a failed summary call: B10355."
   - "Arming and the deferred fire: B10351 and B8632. The chunk log and its assembly: B8633."
