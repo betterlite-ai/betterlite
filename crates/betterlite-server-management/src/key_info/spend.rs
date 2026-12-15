@@ -21,8 +21,6 @@ use betterlite_auth::model_budget_values::usage_report::{
 use betterlite_auth::spend_reads::batch::NoSpendBatch;
 use betterlite_auth::spend_reseed::cache::dual::ReseedCacheError;
 use betterlite_auth::spend_reseed::production::production_reseed;
-use betterlite_auth::spend_reseed::reseed::SpendCounterReseed;
-use betterlite_auth::spend_reseed::sql::SqlSpendCounterRows;
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
@@ -153,7 +151,11 @@ async fn window_spend(
     request: WindowSpendRequest<'_>,
 ) -> Result<Decimal, KeySpendError> {
     let batch = NoSpendBatch;
-    let reseed = reseed_plan(spend);
+    let reseed = production_reseed(
+        PostgresStore::clone(&spend.store),
+        Arc::clone(&spend.durations),
+        spend.tasks.clone(),
+    );
     let current = CurrentSpend {
         cache: spend.cache.as_ref(),
         batch: &batch,
@@ -177,15 +179,6 @@ async fn window_spend(
         .get_current_spend(&query)
         .await
         .map_err(KeySpendError::Current)
-}
-
-// adapts the window read's store, durations and tracker to the shared production reseed constructor
-fn reseed_plan(spend: &DatabaseSpend) -> SpendCounterReseed<SqlSpendCounterRows> {
-    production_reseed(
-        PostgresStore::clone(&spend.store),
-        Arc::clone(&spend.durations),
-        spend.tasks.clone(),
-    )
 }
 
 async fn read_model_usage(

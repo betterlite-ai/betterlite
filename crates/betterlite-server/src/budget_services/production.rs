@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_key_budgets::key_budget::BUDGET_EXCEEDED_STATUS;
@@ -18,6 +18,8 @@ use betterlite_router::routing_value_store::Clock;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
+
+use crate::routing::routing_value_store::wall_clock;
 
 use super::error::BudgetServicesError;
 use super::{BudgetServices, LimiterParts, SettlementParts};
@@ -56,7 +58,7 @@ impl BedrockCatalog for CatalogBedrock {
     }
 }
 
-// LiteLLM's one memory-only spend_counter_cache, the limiter and the settlement over the same counter store
+// the spend_counter_cache starts without Redis and stays shared by the limiter, settlement and caller so B8377's coordination Redis attachment reaches all of them
 pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError> {
     let ProductionBudget {
         db,
@@ -67,9 +69,10 @@ pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError> {
     } = inputs;
     let spend_clock = wall_clock();
     let spend_counter_cache = counter_cache(Arc::clone(&spend_clock))?;
+    let zones = TimeZoneDatabase::from_env();
     let parts = LimiterParts {
         durations: Box::new(OwnedDurations {
-            zones: TimeZoneDatabase::from_env(),
+            zones: zones.clone(),
         }),
         catalog: Box::new(CatalogBedrock { catalog }),
         clock: Box::new(SystemClock {
@@ -79,7 +82,7 @@ pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError> {
         budget_exceeded_status: BUDGET_EXCEEDED_STATUS,
         tasks: tasks.clone(),
     };
-    let settlement = db.map(|store| settlement_parts(store.as_ref(), auth_cache, tasks));
+    let settlement = db.map(|store| settlement_parts(store.as_ref(), zones, auth_cache, tasks));
     let services = BudgetServices::new(
         Arc::clone(&spend_counter_cache),
         settlement,
@@ -89,14 +92,6 @@ pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError> {
     Ok(Budget {
         spend_counter_cache,
         services: Arc::new(services),
-    })
-}
-
-fn wall_clock() -> Clock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
     })
 }
 
@@ -121,6 +116,7 @@ fn counter_cache(
 
 fn settlement_parts(
     store: &PostgresStore,
+    zones: TimeZoneDatabase,
     auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     tasks: TaskTracker,
 ) -> SettlementParts<SqlSpendCounterRows> {
@@ -129,9 +125,7 @@ fn settlement_parts(
         batch: Arc::new(SpendCounterScope::default()),
         reseed: Arc::new(production_reseed(
             PostgresStore::clone(store),
-            Arc::new(OwnedDurations {
-                zones: TimeZoneDatabase::from_env(),
-            }),
+            Arc::new(OwnedDurations { zones }),
             tasks,
         )),
         sources,
