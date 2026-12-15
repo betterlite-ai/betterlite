@@ -1,5 +1,5 @@
 use crate::worker_heartbeat::{HeartbeatDatabase, HeartbeatFuture, PostgresDatabase};
-use std::error::Error as StdError;
+use std::error::Error as _;
 use std::io::{Error as IoError, ErrorKind as Kind};
 use std::iter::successors;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

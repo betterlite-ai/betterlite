@@ -6,6 +6,7 @@ use betterlite_db::auth_reconnect::policy::AuthReconnect;
 use betterlite_db::auth_reconnect::probe::writer_is_read_only;
 use betterlite_db::auth_reconnect::request::ReconnectHistory;
 use betterlite_db::auth_reconnect::settings::ReconnectSettings;
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::postgres_store::session::PostgresStore;
 use deadpool_postgres::Client;
 use secrecy::SecretString;

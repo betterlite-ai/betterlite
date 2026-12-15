@@ -7,7 +7,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
 use crate::database_refresh::native::{NativePool, NativePoolError, NativePoolProvider};
-use crate::database_refresh::native_recreate::retirement_hook;
+use crate::database_refresh::native_recreate::{NativePoolRecreate as _, retirement_hook};
 use crate::postgres_store::session::PostgresStore;
 
 use super::support::{postgres_fixture, secret};

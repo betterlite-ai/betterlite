@@ -5,6 +5,7 @@ use std::time::Duration;
 use betterlite_config::sections::database_startup::startup::{StartupSettings, StartupSwitch};
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
 use betterlite_db::database_refresh::native::NativePoolProvider;
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::migration_deploy::catalog::Migration;
 use betterlite_db::migration_ledger::lock::JitterSource;
 use betterlite_db::request_log_index_catalog::definitions::REQUEST_LOG_INDEXES;

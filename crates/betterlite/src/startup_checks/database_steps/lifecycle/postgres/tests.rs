@@ -10,6 +10,7 @@ use crate::startup_checks::database_steps::tests::{
     lifecycle_inputs, load_config, stalled_handle, stalled_pool, unreachable_pool,
 };
 use betterlite_db::auth_reconnect::engine::{EngineState, ReconnectEngine as _};
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_views::contracts::{SupportsExecuteRaw as _, SupportsRawQueries as _};
 use betterlite_db::database_views::definitions::RUNTIME_VIEWS;

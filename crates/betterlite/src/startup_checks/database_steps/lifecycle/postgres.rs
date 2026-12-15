@@ -4,6 +4,7 @@ use betterlite_db::auth_reconnect::probe::{
 };
 use betterlite_db::database_refresh::generation::Observation;
 use betterlite_db::database_refresh::native::NativePool;
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_views::contracts::{
     ExecuteFuture, QueryFuture, SupportsExecuteRaw, SupportsRawQueries,
