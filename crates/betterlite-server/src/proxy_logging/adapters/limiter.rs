@@ -61,8 +61,8 @@ impl LimiterCallbackFactory<RateLimitPreCallHook> for V3LimiterCallbacks {
         let hook = Arc::new(V3Hook {
             shared: Arc::clone(&shared),
         });
-        let proxy_hook: Arc<dyn ProxyCallback> = hook.clone();
-        let endpoint_hook: Arc<dyn EndpointPreCallHook> = hook.clone();
+        let proxy_hook: Arc<dyn ProxyCallback> = Arc::<V3Hook>::clone(&hook);
+        let endpoint_hook: Arc<dyn EndpointPreCallHook> = hook;
         let success: Arc<dyn CallbackLogger> = Arc::new(V3SuccessLogger {
             shared: Arc::clone(&shared),
         });

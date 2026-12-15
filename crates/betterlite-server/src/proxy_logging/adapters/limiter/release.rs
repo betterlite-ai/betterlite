@@ -32,9 +32,12 @@ impl DisconnectRelease for V3Release {
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         let shared = self.shared.as_ref().map(Arc::clone);
         async move {
-            if let Some(shared) = shared {
-                let slot = shared.stashes.remove(call_id);
-                shared.settlement().release_slot_on_disconnect(&slot).await;
+            if let Some(active_shared) = shared {
+                let slot = active_shared.stashes.remove(call_id);
+                active_shared
+                    .settlement()
+                    .release_slot_on_disconnect(&slot)
+                    .await;
             }
             Ok(())
         }

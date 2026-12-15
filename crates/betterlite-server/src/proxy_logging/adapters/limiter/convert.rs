@@ -44,18 +44,15 @@ pub const fn cap_endpoint(endpoint: EndpointType) -> CapEndpoint {
 
 #[must_use]
 pub fn data_field_usage(data: &JsonMap, field: &str) -> Option<Usage> {
-    let Some(value) = data.get(field) else {
-        return None;
-    };
+    let value = data.get(field)?;
     usage_from_value(value)
 }
 
 #[must_use]
 pub fn decision_usage(value: Option<&Json>) -> Option<Usage> {
-    let value = value?;
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|encoded| usage_from_value(&encoded))
+    let decision = value?;
+    let encoded = serde_json::to_value(decision).ok()?;
+    usage_from_value(&encoded)
 }
 
 #[must_use]
@@ -66,9 +63,8 @@ pub fn response_usage(response: Option<&Json>) -> Option<Usage> {
     let Some(Json::Object(usage)) = fields.get("usage") else {
         return None;
     };
-    serde_json::to_value(Json::Object(usage.clone()))
-        .ok()
-        .and_then(|encoded| usage_from_value(&encoded))
+    let encoded = serde_json::to_value(Json::Object(usage.clone())).ok()?;
+    usage_from_value(&encoded)
 }
 
 fn usage_from_value(value: &JsonValue) -> Option<Usage> {

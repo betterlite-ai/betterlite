@@ -25,7 +25,6 @@ use betterlite_rate_limit::request_stash::RequestStashSlot;
 use indexmap::IndexMap;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook as _;
 use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;

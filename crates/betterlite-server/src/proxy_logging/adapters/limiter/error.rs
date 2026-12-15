@@ -27,7 +27,7 @@ pub fn gate_error(error: RateLimitPreCallError) -> ProxyHookError {
             let message = format!("the batch rate limiter is not registered for {call_type:?}");
             proxy_error(503, message, BTreeMap::new())
         }
-        RateLimitPreCallError::Hook(error) => hook_error(&error),
+        RateLimitPreCallError::Hook(hook) => hook_error(&hook),
     }
 }
 
@@ -63,8 +63,8 @@ fn unverifiable_error(unverifiable: &RateLimitUnverifiableError) -> ProxyHookErr
     }
 }
 
-fn rate_limit_headers(headers: Option<&HeaderMap>) -> BTreeMap<String, String> {
-    let Some(headers) = headers else {
+fn rate_limit_headers(source: Option<&HeaderMap>) -> BTreeMap<String, String> {
+    let Some(headers) = source else {
         return BTreeMap::new();
     };
     headers

@@ -49,17 +49,11 @@ impl V3SuccessLogger {
             response_usage(payload.response.as_ref()).map(ResponseObject::Mapping);
         let fallback = ResponseObject::Mapping(Usage::default());
         let io_response = response_object.as_ref().unwrap_or(&fallback);
-        let models = ModelDescriptorBuilder {
-            window_size: self.shared.window_size,
-            resolver: Box::new(SharedModelGroups(Arc::clone(
-                &self.shared.limiter.model_groups,
-            ))),
-        };
+        let models = model_descriptors(&self.shared);
         let success_event = SuccessEvent {
-            response: match &response_object {
-                Some(object) => SuccessResponse::Modelled(object),
-                None => SuccessResponse::Unmodelled,
-            },
+            response: response_object
+                .as_ref()
+                .map_or(SuccessResponse::Unmodelled, SuccessResponse::Modelled),
             combined_usage: combined_usage.as_ref(),
             rate_limit_type: TokenRateLimitType::Total,
             logging: &scope,
@@ -81,6 +75,13 @@ impl V3SuccessLogger {
         };
         self.shared.settlement().log_success_event(&callback).await;
         self.shared.stashes.finish_success(call_id, false);
+    }
+}
+
+fn model_descriptors(shared: &HookShared) -> ModelDescriptorBuilder {
+    ModelDescriptorBuilder {
+        window_size: shared.window_size,
+        resolver: Box::new(SharedModelGroups(Arc::clone(&shared.limiter.model_groups))),
     }
 }
 
@@ -135,8 +136,8 @@ impl CallbackLogger for V3FailureLogger {
 
 fn merged_metadata(event: &LoggerEvent) -> MetadataMap {
     let mut merged: MetadataMap = (*event.litellm_metadata).clone();
-    if let Ok(Json::Object(recorded)) = serde_json::to_value(&event.payload.metadata)
-        .and_then(|value| serde_json::from_value::<Json>(value))
+    if let Ok(Json::Object(recorded)) =
+        serde_json::to_value(&event.payload.metadata).and_then(serde_json::from_value::<Json>)
     {
         for (key, value) in recorded {
             if !matches!(value, Json::Null) {

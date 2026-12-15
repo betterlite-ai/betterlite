@@ -12,7 +12,7 @@ use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_rate_limit::rate_limit_window_store::WindowStore;
 use betterlite_rate_limit::token_adjustments::store::TokenAdjustments;
 use betterlite_rate_limit::windowed_admission::{SlotIdGenerator, WindowedAdmission};
-use tokio::sync::Mutex;
+use std::sync::Mutex;
 use tokio_util::task::TaskTracker;
 
 use crate::proxy_logging::adapters::limiter::testing_fakes::{FakeCache, NoBatchStore, NoPorts};
