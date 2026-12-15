@@ -13,6 +13,7 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::settings::{DbRow, JsonValue};
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::endpoints::passthrough_config_writes::initialize::InitializeError;
 use betterlite_server::server_registries::PassThroughState;
@@ -277,7 +278,7 @@ async fn install_registers_a_stored_route_the_routes_handle_serves() {
         Arc::clone(&environment),
     );
     let endpoints = [json(
-        r#"[{"id":"dbroute","path":"/db/echo","target":"https://target.example/db","headers":{"Authorization":"os.environ/TARGET_TOKEN"},"auth":true,"methods":["POST"],"include_subpath":true}]"#,
+        r#"{"id":"dbroute","path":"/db/echo","target":"https://target.example/db","headers":{"Authorization":"os.environ/TARGET_TOKEN"},"auth":true,"methods":["POST"],"include_subpath":true}"#,
     )];
 
     installer.install(&endpoints).await.unwrap();
@@ -301,7 +302,7 @@ async fn install_preserves_config_routes_and_trims_stale_stored_routes() {
     let environment = environment_map(&[]);
     let installer = RouteInstaller::new(Arc::clone(&state), secrets, environment);
     let endpoints = [json(
-        r#"[{"id":"dbroute","path":"/db/old","target":"https://target.example/old"}]"#,
+        r#"{"id":"dbroute","path":"/db/old","target":"https://target.example/old"}"#,
     )];
 
     installer.install(&endpoints).await.unwrap();
@@ -319,6 +320,75 @@ async fn install_preserves_config_routes_and_trims_stale_stored_routes() {
 }
 
 #[tokio::test]
+async fn install_preserves_config_subpath_and_resolved_headers() {
+    let state = empty_state();
+    let secrets = SecretLookup::environment_only();
+    let mut endpoint = config_endpoint();
+    endpoint.include_subpath = Some(Json::Bool(true));
+    endpoint.auth = Some(Json::Bool(true));
+    endpoint.methods = Some(vec!["GET".to_owned(), "POST".to_owned()]);
+    let mut headers = JsonObject::new();
+    headers.insert(
+        "Authorization".to_owned(),
+        Json::Text("os.environ/CONFIG_TOKEN".to_owned()),
+    );
+    endpoint.headers = Some(headers);
+    let first_env = BTreeMap::from([("CONFIG_TOKEN".to_owned(), "first-token".to_owned())]);
+    initialize_pass_through_endpoints(
+        &state.routes,
+        &[endpoint],
+        Some("/etc/config.yaml"),
+        &secrets,
+        &first_env,
+    )
+    .unwrap();
+    let environment = environment_map(&[("CONFIG_TOKEN", "second-token")]);
+    let installer = RouteInstaller::new(Arc::clone(&state), secrets, environment);
+    let stored = [json(
+        r#"{"id":"dbroute","path":"/db/old","target":"https://target.example/old"}"#,
+    )];
+
+    installer.install(&stored).await.unwrap();
+
+    let routes = state.routes.lock().unwrap_or_else(PoisonError::into_inner);
+    let methods = BTreeSet::from(["GET".to_owned(), "POST".to_owned()]);
+    assert!(routes.table.is_path_registered("/file/echo", &methods));
+    assert!(
+        routes
+            .table
+            .is_path_registered("/file/echo/{subpath:path}", &methods)
+    );
+    assert!(has_target(&routes, "https://target.example/old"));
+    let config_keys = routes
+        .endpoints
+        .iter()
+        .filter(|(_key, params)| params.config_file_path.as_deref() == Some("/etc/config.yaml"))
+        .count();
+    assert_eq!(config_keys, 2);
+    let config_params = routes
+        .endpoints
+        .values()
+        .find(|params| params.target == "https://config.example/file")
+        .unwrap();
+    let header = config_params
+        .custom_headers
+        .as_ref()
+        .unwrap()
+        .get("Authorization")
+        .unwrap();
+    assert_eq!(header, &Json::Text("first-token".to_owned()));
+    let subpath = routes
+        .registry
+        .registrations
+        .iter()
+        .find(|(_key, metadata)| metadata.route_type == PassThroughRouteType::Subpath)
+        .unwrap();
+    assert_eq!(subpath.1.endpoint_id, "fileroute");
+    assert_eq!(subpath.1.auth, Some(true));
+    assert_eq!(subpath.1.methods, vec!["GET".to_owned(), "POST".to_owned()]);
+}
+
+#[tokio::test]
 async fn install_logs_the_registration_error_with_its_cause() {
     let state = empty_state();
     let environment = environment_map(&[]);
@@ -328,7 +398,7 @@ async fn install_logs_the_registration_error_with_its_cause() {
         environment,
     );
     let endpoints = [json(
-        r#"[{"id":"badroute","path":"/bad","target":"https://target.example/bad","headers":{"X-Token":"os.environ/oidc/unsupported/aud"}}]"#,
+        r#"{"id":"badroute","path":"/bad","target":"https://target.example/bad","headers":{"X-Token":"os.environ/oidc/unsupported/aud"}}"#,
     )];
     let (buffer, guard) = capture_logs();
 
@@ -352,12 +422,12 @@ async fn install_rejects_a_missing_path_and_decodes_invalid_entries() {
         SecretLookup::environment_only(),
         environment,
     );
-    let missing_path = [json(r#"[{"target":"https://target.example/none"}]"#)];
+    let missing_path = [json(r#"{"target":"https://target.example/none"}"#)];
     assert_eq!(
         installer.install(&missing_path).await.unwrap_err(),
         EndpointInstallError
     );
-    let invalid_shape = [json(r#"[{"path": 7}]"#)];
+    let invalid_shape = [json(r#"{"path": 7}"#)];
     assert_eq!(
         installer.install(&invalid_shape).await.unwrap_err(),
         EndpointInstallError

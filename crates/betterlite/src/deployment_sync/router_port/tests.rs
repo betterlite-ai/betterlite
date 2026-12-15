@@ -118,11 +118,11 @@ fn strategy_args_error(port: &HandleRouter, strategy: &str, args: &str) -> (Stri
     let quoted = format!("\"{strategy}\"");
     let object = format!("{{{args}}}");
     let mut runtime = RouterRuntimeSettings::default();
-    let pairs: [(&str, &str); 2] = [
+    let inputs: [(&str, &str); 2] = [
         ("routing_strategy", quoted.as_str()),
         ("routing_strategy_args", object.as_str()),
     ];
-    target_error(update(port, &mut runtime, &pairs))
+    target_error(update(port, &mut runtime, &inputs))
 }
 
 fn strategy_ok(port: &HandleRouter, value: &str) {
@@ -226,10 +226,9 @@ impl DeploymentInfo for CountingInfo {
         _keys: &mut ModelCostKeys,
     ) -> Result<Option<JsonObject>, Infallible> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(Some(JsonObject::from_iter([(
-            "mode".to_owned(),
-            Json::Text("chat".to_owned()),
-        )])))
+        let mut metadata = JsonObject::new();
+        metadata.insert("mode".to_owned(), Json::Text("chat".to_owned()));
+        Ok(Some(metadata))
     }
 }
 
