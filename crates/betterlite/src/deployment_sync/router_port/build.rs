@@ -1,4 +1,5 @@
-use betterlite_config::loader::startup::process_environment;
+use std::collections::BTreeMap;
+
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::deployment_construction::{
     LITELLM_ENVIRONMENT_ENV_VAR, Settings as ConstructionSettings,
@@ -18,7 +19,12 @@ use crate::deployment_sync::ports::RouterBuild;
 
 // _update_llm_router's first load: Router(...) over the database deployments and search tools, installed while the handle is empty.
 #[rustfmt::skip]
-pub(super) fn build_router(handle: &RouterHandle, build: RouterBuild) {
+pub(super) fn build_router(
+    handle: &RouterHandle,
+    build: RouterBuild,
+    environment: &BTreeMap<String, String>,
+    secrets: &SecretLookup,
+) {
     if handle.get().is_some() {
         tracing::debug!("the router is already installed; deployments are updated in place");
         return;
@@ -30,10 +36,9 @@ pub(super) fn build_router(handle: &RouterHandle, build: RouterBuild) {
         })
         .collect();
     let tools = build.search_tools.unwrap_or_default();
-    let environment = process_environment();
     let construction = ConstructionSettings {
         environment: environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
-        ptu_cost_attribution: load_ptu_cost_flag(&SecretLookup::environment_only(), &environment),
+        ptu_cost_attribution: load_ptu_cost_flag(secrets, environment),
     };
     let parts = RouterParts {
         entries,

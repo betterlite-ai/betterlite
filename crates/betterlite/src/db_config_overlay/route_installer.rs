@@ -1,12 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::error::Error as _;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::pass_through_registry::{PassThroughMetadata, PassThroughRouteType};
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::endpoints::passthrough_config_reads::caller::CallerAccess;
 use betterlite_server::endpoints::passthrough_config_reads::ports::{
@@ -17,9 +15,7 @@ use betterlite_server::endpoints::passthrough_config_writes::initialize::initial
 use betterlite_server::server_registries::PassThroughState;
 use betterlite_server_passthrough::passthrough::route_registration::{
     PassThroughEndpoint,
-    PassthroughParams,
     RouteRegistrationError,
-    SharedPassThroughRoutes,
     // ast-grep-ignore: no-long-names
     initialize_pass_through_endpoints,
 };
@@ -38,15 +34,21 @@ struct RouteContext {
 pub struct RouteInstaller {
     context: RouteContext,
     secrets: SecretLookup,
+    config_endpoints: Vec<JsonValue>,
 }
 
 impl RouteInstaller {
     #[must_use]
-    #[rustfmt::skip]
-    pub const fn new(state: Arc<PassThroughState>, secrets: SecretLookup, environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> Self {
+    pub fn new(
+        state: Arc<PassThroughState>,
+        secrets: SecretLookup,
+        environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+        config_endpoints: Vec<JsonValue>,
+    ) -> Self {
         Self {
             context: RouteContext { state, environment },
             secrets,
+            config_endpoints,
         }
     }
 }
@@ -55,8 +57,8 @@ impl RouteInstaller {
 impl PassThroughInstaller for RouteInstaller {
     async fn install(&self, endpoints: &[JsonValue]) -> Result<(), EndpointInstallError> {
         let mut registered = decode_endpoints(endpoints)?;
+        registered.extend(decode_endpoints(&self.config_endpoints)?);
         let environment = self.context.environment.lock().await.clone();
-        registered.extend(preserved_config_endpoints(&self.context.state.routes));
         // ast-grep-ignore: no-long-names
         match initialize_pass_through_endpoints(
             &self.context.state.routes,
@@ -187,54 +189,6 @@ fn decode_endpoints(
         }
     }
     Ok(decoded)
-}
-
-// LiteLLM's combined list keeps the config file entries after the database entries, so a database reload re-registers them
-fn preserved_config_endpoints(routes: &SharedPassThroughRoutes) -> Vec<PassThroughEndpoint> {
-    let state = routes.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut seen = BTreeSet::new();
-    let mut endpoints = Vec::new();
-    for (key, metadata) in &state.registry.registrations {
-        let Some(params) = state.endpoints.get(key) else {
-            continue;
-        };
-        if metadata.route_type != PassThroughRouteType::Exact
-            || params.config_file_path.is_none()
-            || !seen.insert((metadata.endpoint_id.clone(), metadata.path.clone()))
-        {
-            continue;
-        }
-        let include_subpath = state.registry.registrations.iter().any(|(_, other)| {
-            other.route_type == PassThroughRouteType::Subpath
-                && other.endpoint_id == metadata.endpoint_id
-                && other.path == metadata.path
-        });
-        endpoints.push(preserved_endpoint(metadata, params, include_subpath));
-    }
-    drop(state);
-    endpoints
-}
-
-fn preserved_endpoint(
-    metadata: &PassThroughMetadata,
-    params: &PassthroughParams,
-    include_subpath: bool,
-) -> PassThroughEndpoint {
-    PassThroughEndpoint {
-        id: Some(metadata.endpoint_id.clone()),
-        path: Some(metadata.path.clone()),
-        target: Some(params.target.clone()),
-        headers: params.custom_headers.clone(),
-        forward_headers: params.forward_headers,
-        merge_query_params: params.merge_query_params,
-        default_query_params: params.default_query_params.clone(),
-        include_subpath: Some(Json::Bool(include_subpath)),
-        auth: Some(Json::Bool(metadata.auth.unwrap_or(false))),
-        methods: Some(metadata.methods.clone()),
-        cost_per_request: params.cost_per_request,
-        guardrails: params.guardrails.clone(),
-        timeout: params.timeout,
-    }
 }
 
 fn log_registration_failure(error: &RouteRegistrationError) {

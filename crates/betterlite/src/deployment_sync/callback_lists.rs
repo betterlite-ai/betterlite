@@ -30,9 +30,10 @@ impl RegistryCallbackLists {
     where
         F: FnOnce(&mut CallbackRegistry, RegistryList, CallbackIdentity),
     {
-        let Some(mut registry) =
-            try_guard(self.registry.try_write(), "skipping the callback update")
-        else {
+        let Some(mut registry) = try_guard(
+            self.registry.try_write(),
+            format!("callback {} in {list:?}", entry_identity(entry).class_name),
+        ) else {
             return;
         };
         edit(&mut registry, mapped_list(list), entry_identity(entry));
@@ -41,7 +42,8 @@ impl RegistryCallbackLists {
 
 impl CallbackLists for RegistryCallbackLists {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
-        let Some(registry) = try_guard(self.registry.try_read(), "answering no entries") else {
+        let Some(registry) = try_guard(self.registry.try_read(), "all callback lists".to_owned())
+        else {
             return Vec::new();
         };
         let known_loggers = logger_names(&registry);
@@ -60,9 +62,10 @@ impl CallbackLists for RegistryCallbackLists {
     }
 
     fn add_name(&self, list: CallbackList, name: &str) {
-        let Some(mut registry) =
-            try_guard(self.registry.try_write(), "skipping the callback update")
-        else {
+        let Some(mut registry) = try_guard(
+            self.registry.try_write(),
+            format!("callback {name} in {list:?}"),
+        ) else {
             return;
         };
         let mapped = mapped_list(list);
@@ -78,14 +81,15 @@ impl CallbackLists for RegistryCallbackLists {
     }
 
     fn add_custom_logger(&self, name: &str, event: CallbackEvent) {
-        let Some(mut registry) =
-            try_guard(self.registry.try_write(), "skipping the callback update")
-        else {
-            return;
-        };
         let (mapped, phase) = match event {
             CallbackEvent::Success => (RegistryList::Success, CallbackPhase::Success),
             CallbackEvent::Failure => (RegistryList::Failure, CallbackPhase::Failure),
+        };
+        let Some(mut registry) = try_guard(
+            self.registry.try_write(),
+            format!("callback {name} in {mapped:?}"),
+        ) else {
+            return;
         };
         let identity = identity_for(name);
         let known_loggers = logger_names(&registry);

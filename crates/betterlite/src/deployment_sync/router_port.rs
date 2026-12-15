@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
@@ -7,7 +7,10 @@ use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use jiff::tz::TimeZoneDatabase;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::ports::{DeploymentRouter, RouterBuild};
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
@@ -19,13 +22,36 @@ mod tests;
 
 pub struct HandleRouter {
     handle: Arc<RouterHandle>,
+    environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+    secrets: SecretLookup,
+    timezones: TimeZoneDatabase,
 }
 
 impl HandleRouter {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10298 wires this port over the shared router handle
-    pub const fn new(handle: Arc<RouterHandle>) -> Self {
-        Self { handle }
+    pub fn new(
+        handle: Arc<RouterHandle>,
+        environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+        secrets: SecretLookup,
+        timezones: TimeZoneDatabase,
+    ) -> Self {
+        Self {
+            handle,
+            environment,
+            secrets,
+            timezones,
+        }
+    }
+
+    fn environment_snapshot(&self) -> Option<BTreeMap<String, String>> {
+        match self.environment.try_lock() {
+            Ok(environment) => Some(environment.clone()),
+            Err(error) => {
+                tracing::error!(error = ?error, "the shared environment is busy; router sync was skipped");
+                None
+            }
+        }
     }
 }
 
@@ -50,7 +76,8 @@ impl DeploymentRouter for HandleRouter {
     }
 
     fn build(&self, build: RouterBuild) {
-        build::build_router(&self.handle, build);
+        let Some(environment) = self.environment_snapshot() else { return };
+        build::build_router(&self.handle, build, &environment, &self.secrets);
     }
 
     fn set_search_tools(&self, tools: Vec<ConfigSearchTool>) {
@@ -58,11 +85,13 @@ impl DeploymentRouter for HandleRouter {
     }
 
     fn upsert_deployment(&self, deployment: JsonObject) -> bool {
-        catalog::upsert_live(&self.handle, deployment)
+        let Some(environment) = self.environment_snapshot() else { return false };
+        catalog::upsert_live(&self.handle, deployment, &environment, &self.secrets, &self.timezones)
     }
 
     fn delete_deployment(&self, id: &str) {
-        catalog::delete_live(&self.handle, id);
+        let Some(environment) = self.environment_snapshot() else { return };
+        catalog::delete_live(&self.handle, id, &environment, &self.secrets, &self.timezones);
     }
 
     fn with_settings_target(

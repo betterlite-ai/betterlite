@@ -16,7 +16,7 @@ pub(super) fn logger_names(registry: &CallbackRegistry) -> BTreeSet<String> {
 
 pub(super) fn try_guard<Guard, Error>(
     result: Result<Guard, Error>,
-    operation: &'static str,
+    operation: String,
 ) -> Option<Guard>
 where
     Error: Debug,
@@ -24,10 +24,10 @@ where
     match result {
         Ok(guard) => Some(guard),
         Err(error) => {
-            tracing::debug!(
+            tracing::error!(
                 error = ?error,
-                operation,
-                "the callback registry is busy"
+                operation = %operation,
+                "the callback registry operation was skipped because its lock is busy"
             );
             None
         }

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::PoisonError;
 
-use betterlite_config::loader::startup::process_environment;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::deployment_construction::LITELLM_ENVIRONMENT_ENV_VAR;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
@@ -140,17 +139,24 @@ impl CatalogEditOutcome {
 
 struct LiveContext<'router> {
     router: &'router ProxyRouter,
-    environment: BTreeMap<String, String>,
-    timezones: TimeZoneDatabase,
+    environment: &'router BTreeMap<String, String>,
+    secrets: &'router SecretLookup,
+    timezones: &'router TimeZoneDatabase,
 }
 
 #[rustfmt::skip]
 impl<'router> LiveContext<'router> {
-    fn open(router: &'router ProxyRouter) -> Self {
+    fn open(
+        router: &'router ProxyRouter,
+        environment: &'router BTreeMap<String, String>,
+        secrets: &'router SecretLookup,
+        timezones: &'router TimeZoneDatabase,
+    ) -> Self {
         Self {
             router,
-            environment: process_environment(),
-            timezones: TimeZoneDatabase::from_env(),
+            environment,
+            secrets,
+            timezones,
         }
     }
 
@@ -159,16 +165,16 @@ impl<'router> LiveContext<'router> {
         let lookup = LiveLookup { router: self.router };
         let environment = self.environment.get(LITELLM_ENVIRONMENT_ENV_VAR).map(String::as_str);
         let pricing = PricingInputs {
-            ptu_cost_attribution: load_ptu_cost_flag(&SecretLookup::environment_only(), &self.environment),
+            ptu_cost_attribution: load_ptu_cost_flag(self.secrets, self.environment),
             is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
         };
         let registration = RegistrationEnvironment {
             lookup: &lookup, fetcher: &NO_FETCH,
             generalizations: &resolution.catalog.generalizations, bedrock_base_model: get_bedrock_base_model,
         };
-        let runtime = LiveRuntime { router: self.router, environment, timezones: &self.timezones, resolution: &resolution };
+        let runtime = LiveRuntime { router: self.router, environment, timezones: self.timezones, resolution: &resolution };
         let mut updater = CatalogUpdater {
-            catalog, effects: &runtime, env_vars: &self.environment,
+            catalog, effects: &runtime, env_vars: self.environment,
             construction: Construction {
                 registry, environment: &registration, pricing: &pricing, policy: &runtime,
                 new_id: || Uuid::new_v4().to_string(), ignore_invalid_deployments: true,
@@ -182,7 +188,13 @@ impl<'router> LiveContext<'router> {
 }
 
 #[rustfmt::skip]
-pub(super) fn upsert_live(handle: &RouterHandle, deployment: JsonObject) -> bool {
+pub(super) fn upsert_live(
+    handle: &RouterHandle,
+    deployment: JsonObject,
+    environment: &BTreeMap<String, String>,
+    secrets: &SecretLookup,
+    timezones: &TimeZoneDatabase,
+) -> bool {
     let Some(router) = handle.get() else {
         tracing::debug!("no router is installed; skipping the deployment upsert");
         return false;
@@ -200,7 +212,8 @@ pub(super) fn upsert_live(handle: &RouterHandle, deployment: JsonObject) -> bool
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let edit = LiveContext::open(router.as_ref()).apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
+    let edit = LiveContext::open(router.as_ref(), environment, secrets, timezones)
+        .apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
     drop(registry);
     let Some(outcome) = edit.into_upsert() else {
         tracing::warn!("the deployment update would wait; skipping it");
@@ -221,7 +234,13 @@ pub(super) fn upsert_live(handle: &RouterHandle, deployment: JsonObject) -> bool
 }
 
 #[rustfmt::skip]
-pub(super) fn delete_live(handle: &RouterHandle, id: &str) {
+pub(super) fn delete_live(
+    handle: &RouterHandle,
+    id: &str,
+    environment: &BTreeMap<String, String>,
+    secrets: &SecretLookup,
+    timezones: &TimeZoneDatabase,
+) {
     let Some(router) = handle.get() else {
         tracing::debug!("no router is installed; skipping the deployment delete");
         return;
@@ -229,7 +248,8 @@ pub(super) fn delete_live(handle: &RouterHandle, id: &str) {
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let edit = LiveContext::open(router.as_ref()).apply(&mut registry, &catalog, CatalogEdit::Delete(id));
+    let edit = LiveContext::open(router.as_ref(), environment, secrets, timezones)
+        .apply(&mut registry, &catalog, CatalogEdit::Delete(id));
     drop(registry);
     let removed = edit.into_deleted();
     if removed.is_some() {

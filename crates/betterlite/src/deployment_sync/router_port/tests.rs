@@ -2,7 +2,7 @@
 
 mod settings;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::ready;
 use std::sync::Arc;
@@ -26,8 +26,11 @@ use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use futures_util::FutureExt as _;
+use jiff::tz::TimeZoneDatabase;
+use tokio::sync::Mutex;
 
 use super::{HandleRouter, split_deployment};
 use crate::db_object_sync::search_tools::config::{ConfigSearchTool, ConfigSearchToolParams};
@@ -61,8 +64,20 @@ fn build(deployments: Vec<JsonObject>) -> RouterBuild {
 }
 
 fn router() -> (Arc<RouterHandle>, HandleRouter) {
+    router_with_environment(BTreeMap::new())
+}
+
+fn router_with_environment(
+    environment: BTreeMap<String, String>,
+) -> (Arc<RouterHandle>, HandleRouter) {
     let handle = Arc::new(RouterHandle::new(None));
-    let port = HandleRouter::new(Arc::clone(&handle));
+    let environment = Arc::new(Mutex::new(environment));
+    let port = HandleRouter::new(
+        Arc::clone(&handle),
+        environment,
+        SecretLookup::environment_only(),
+        TimeZoneDatabase::from_env(),
+    );
     (handle, port)
 }
 
@@ -266,6 +281,28 @@ fn build_installs_a_router_the_handle_returns() {
     assert_eq!(port.model_ids(), BTreeSet::from(["dep-1".to_owned()]));
     assert_eq!(port.db_model("dep-1"), Some(false));
     assert_eq!(port.db_model("missing"), None);
+}
+
+#[test]
+fn build_uses_the_shared_environment_for_deployment_activity() {
+    let environment = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
+    let (handle, port) = router_with_environment(environment);
+    let mut active = deployment("gpt-4o", "active");
+    set_info(
+        &mut active,
+        "supported_environments",
+        Json::List(vec![Json::Text("production".to_owned())]),
+    );
+    let mut inactive = deployment("gpt-4o", "inactive");
+    set_info(
+        &mut inactive,
+        "supported_environments",
+        Json::List(vec![Json::Text("staging".to_owned())]),
+    );
+
+    port.build(build(vec![active, inactive]));
+
+    assert_eq!(handle.get().unwrap().catalog_snapshot().models.len(), 1);
 }
 
 #[test]
@@ -491,6 +528,29 @@ fn upsert_drops_invalid_deployments_without_changing_the_catalog() {
     assert_eq!(port.model_ids(), BTreeSet::from(["dep-1".to_owned()]));
     let snapshot = handle.get().unwrap().catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
+}
+
+#[test]
+fn upsert_uses_the_shared_environment_for_deployment_activity() {
+    let environment = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
+    let (handle, port) = router_with_environment(environment);
+    port.build(build(Vec::new()));
+    let mut active = deployment("gpt-4o", "active");
+    set_info(
+        &mut active,
+        "supported_environments",
+        Json::List(vec![Json::Text("production".to_owned())]),
+    );
+    let mut inactive = deployment("gpt-4o", "inactive");
+    set_info(
+        &mut inactive,
+        "supported_environments",
+        Json::List(vec![Json::Text("staging".to_owned())]),
+    );
+
+    assert!(port.upsert_deployment(active));
+    assert!(!port.upsert_deployment(inactive));
+    assert_eq!(handle.get().unwrap().catalog_snapshot().models.len(), 1);
 }
 
 #[test]

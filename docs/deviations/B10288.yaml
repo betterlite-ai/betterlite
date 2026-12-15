@@ -9,7 +9,7 @@ deviations:
   - what: Deployment upserts and deletes do not maintain adaptive routing or warn on credential mismatches.
     why: ProxyRouter has no adaptive routing registry or credential mismatch warning hook, so CatalogEffects::participates_in_adaptive returns false, finalize_adaptive and warn_credential_mismatch do nothing.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9972-L9978
-  - what: On a database pass-through endpoint reload, config-file endpoints are preserved from their live route metadata and already resolved headers instead of the original config entries, so a later environment or secret change is not re-resolved into those headers until a full config load.
-    why: RouteInstaller receives the database endpoint list alone and holds only the shared routes state, which stores resolved parameters rather than the original config file entries.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3378-L3381
+  - what: Deployment upserts and deletes do not register or unregister per-deployment max_budget and budget_duration limits.
+    why: ProxyRouter exposes no router deployment budget limiter service, so CatalogEffects::registered and released cannot synchronize the router budget registry.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10248-L10268
 kept_bugs: []

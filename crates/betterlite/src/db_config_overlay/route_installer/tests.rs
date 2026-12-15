@@ -277,6 +277,7 @@ async fn install_registers_a_stored_route_the_routes_handle_serves() {
         Arc::clone(&state),
         SecretLookup::environment_only(),
         Arc::clone(&environment),
+        Vec::new(),
     );
     let endpoints = [json(
         r#"{"id":"dbroute","path":"/db/echo","target":"https://target.example/db","headers":{"Authorization":"os.environ/TARGET_TOKEN"},"auth":true,"methods":["POST"],"include_subpath":true}"#,
@@ -301,7 +302,10 @@ async fn install_preserves_config_routes_and_trims_stale_stored_routes() {
     )
     .unwrap();
     let environment = environment_map(&[]);
-    let installer = RouteInstaller::new(Arc::clone(&state), secrets, environment);
+    let config_entries = vec![json(
+        r#"{"id":"fileroute","path":"/file/echo","target":"https://config.example/file","auth":false,"methods":["POST"]}"#,
+    )];
+    let installer = RouteInstaller::new(Arc::clone(&state), secrets, environment, config_entries);
     let endpoints = [json(
         r#"{"id":"dbroute","path":"/db/old","target":"https://target.example/old"}"#,
     )];
@@ -344,7 +348,10 @@ async fn install_preserves_config_subpath_and_resolved_headers() {
     )
     .unwrap();
     let environment = environment_map(&[("CONFIG_TOKEN", "second-token")]);
-    let installer = RouteInstaller::new(Arc::clone(&state), secrets, environment);
+    let config_entries = vec![json(
+        r#"{"id":"fileroute","path":"/file/echo","target":"https://config.example/file","headers":{"Authorization":"os.environ/CONFIG_TOKEN"},"include_subpath":true,"auth":true,"methods":["GET","POST"]}"#,
+    )];
+    let installer = RouteInstaller::new(Arc::clone(&state), secrets, environment, config_entries);
     let stored = [json(
         r#"{"id":"dbroute","path":"/db/old","target":"https://target.example/old"}"#,
     )];
@@ -374,7 +381,7 @@ async fn install_preserves_config_subpath_and_resolved_headers() {
         .unwrap()
         .get("Authorization")
         .unwrap();
-    assert_eq!(header, &Json::Text("first-token".to_owned()));
+    assert_eq!(header, &Json::Text("second-token".to_owned()));
     let subpath = routes
         .registry
         .registrations
@@ -388,6 +395,63 @@ async fn install_preserves_config_subpath_and_resolved_headers() {
 }
 
 #[tokio::test]
+async fn install_keeps_config_origin_and_distinct_method_sets_after_database_collision() {
+    let state = empty_state();
+    let secrets = SecretLookup::environment_only();
+    let mut get_route = config_endpoint();
+    get_route.id = Some("shared".to_owned());
+    get_route.path = Some("/shared".to_owned());
+    get_route.target = Some("https://config.example/get".to_owned());
+    get_route.methods = Some(vec!["GET".to_owned()]);
+    let mut post_route = get_route.clone();
+    post_route.target = Some("https://config.example/post".to_owned());
+    post_route.methods = Some(vec!["POST".to_owned()]);
+    initialize_pass_through_endpoints(
+        &state.routes,
+        &[get_route, post_route],
+        Some("/etc/config.yaml"),
+        &secrets,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let config_entries = vec![
+        json(
+            r#"{"id":"shared","path":"/shared","target":"https://config.example/get","methods":["GET"]}"#,
+        ),
+        json(
+            r#"{"id":"shared","path":"/shared","target":"https://config.example/post","methods":["POST"]}"#,
+        ),
+    ];
+    let installer = RouteInstaller::new(
+        Arc::clone(&state),
+        secrets,
+        environment_map(&[]),
+        config_entries,
+    );
+    let database_route = [json(
+        r#"{"id":"shared","path":"/shared","target":"https://database.example","methods":["POST"]}"#,
+    )];
+
+    installer.install(&database_route).await.unwrap();
+    installer.install(&[]).await.unwrap();
+
+    let routes = state.routes.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(
+        routes
+            .table
+            .is_path_registered("/shared", &BTreeSet::from(["GET".to_owned()]))
+    );
+    assert!(
+        routes
+            .table
+            .is_path_registered("/shared", &BTreeSet::from(["POST".to_owned()]))
+    );
+    assert!(has_target(&routes, "https://config.example/get"));
+    assert!(has_target(&routes, "https://config.example/post"));
+    assert!(!has_target(&routes, "https://database.example"));
+}
+
+#[tokio::test]
 async fn install_logs_the_registration_error_with_its_cause() {
     let state = empty_state();
     let environment = environment_map(&[]);
@@ -395,6 +459,7 @@ async fn install_logs_the_registration_error_with_its_cause() {
         Arc::clone(&state),
         SecretLookup::environment_only(),
         environment,
+        Vec::new(),
     );
     let endpoints = [json(
         r#"{"id":"badroute","path":"/bad","target":"https://target.example/bad","headers":{"X-Token":"os.environ/oidc/unsupported/aud"}}"#,
@@ -421,6 +486,7 @@ async fn install_rejects_a_missing_path_and_decodes_invalid_entries() {
         Arc::clone(&state),
         SecretLookup::environment_only(),
         environment,
+        Vec::new(),
     );
     let missing_path = [json(r#"{"target":"https://target.example/none"}"#)];
     assert_eq!(
