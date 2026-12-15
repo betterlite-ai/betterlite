@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::future::ready;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -11,12 +12,16 @@ use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, ClassB
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use betterlite_guardrails::guardrail_registry::handler::InMemoryGuardrailHandler;
 use betterlite_guardrails::guardrail_startup::reconcile::GuardrailReconcile as _;
+use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use rstest::rstest;
+use secrecy::SecretString;
 use serde::Deserialize;
 use tempfile::tempdir;
 use tokio::fs;
 use tokio::net::TcpListener;
+use tokio::runtime::Handle;
 use tokio::task::JoinSet;
+use tokio_util::task::TaskTracker;
 
 use super::super::classes::{ClassStore, GuardrailClasses};
 use super::super::live::LiveGuardrail;
@@ -422,4 +427,45 @@ async fn classes_delete_releases_group_without_a_lookup() {
             .iter()
             .all(|reference| reference.upgrade().is_none())
     );
+}
+
+struct TrackedLookup(TaskTracker);
+
+impl SecretLookup for TrackedLookup {
+    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
+        // Tokio rejects a nested block_on unless the worker has handed off its executor duties.
+        Handle::current().block_on(ready(()));
+        assert_eq!(self.0.len(), 1);
+        Some(SecretString::from("https://example.test"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn classes_file_build_and_restore_are_tracked_off_executor() {
+    let mut settings = ports();
+    let tracker = settings.client.tracker.clone();
+    settings.secrets = Arc::new(TrackedLookup(tracker.clone()));
+    let (held, store) = runtime(settings);
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("valid.json");
+    fs::write(&path, "[]").await.unwrap();
+    let prior = recognizer_params(&path);
+    let broken = row(
+        "pii",
+        &recognizer_params(&directory.path().join("missing.json")),
+    );
+    let classes = GuardrailClasses::new(Arc::clone(&held), store);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        install(&held, "pii", &prior).await;
+        held.handler()
+            .write()
+            .await
+            .sync_guardrail_from_db(broken)
+            .unwrap_err()
+    });
+    let failure = tasks.join_next().await.unwrap().unwrap();
+    assert!(matches!(failure, RegistryError::InitFailed { .. }));
+    assert!(tracker.is_empty());
+    assert!(classes.live("pii").await.is_some());
 }

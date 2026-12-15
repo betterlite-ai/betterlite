@@ -4,9 +4,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, ClassBuilder};
+use betterlite_guardrails::guardrail_registry::integrations::PRESIDIO;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
+use betterlite_guardrails::hook_registry::wire::SEMANTIC_GUARD;
 use futures_util::future::BoxFuture;
+use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::task::block_in_place;
 
 use super::callback::LiveCallback;
 use super::live::{ClassPorts, LiveGuardrail};
@@ -29,6 +33,20 @@ impl ClassStore {
             groups: Mutex::new(BTreeMap::new()),
         }
     }
+
+    fn construct(&self, callbacks: &[GuardrailCallback]) -> Result<Group, ClassBuildError> {
+        let mut group = Vec::with_capacity(callbacks.len());
+        for callback in callbacks {
+            let live = LiveGuardrail::build(callback, &self.ports)?;
+            group.push(Arc::new(LiveCallback {
+                live: Arc::new(live),
+                base: Arc::new(callback.base.clone()),
+                token: self.ports.token.clone(),
+                scoping: callback.scoping,
+            }));
+        }
+        Ok(group)
+    }
 }
 
 impl ClassBuilder for ClassStore {
@@ -41,16 +59,17 @@ impl ClassBuilder for ClassStore {
             .guardrail_id
             .as_ref()
             .ok_or(ClassBuildError::MissingId)?;
-        let mut group = Vec::with_capacity(callbacks.len());
-        for callback in callbacks {
-            let live = LiveGuardrail::build(callback, &self.ports)?;
-            group.push(Arc::new(LiveCallback {
-                live: Arc::new(live),
-                base: Arc::new(callback.base.clone()),
-                token: self.ports.token.clone(),
-                scoping: callback.scoping,
-            }));
-        }
+        let provider = guardrail.litellm_params.guardrail.as_str();
+        let group = if matches!(provider, PRESIDIO | SEMANTIC_GUARD)
+            && Handle::try_current()
+                .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
+        {
+            // Tokio hands off the server worker before the synchronous registry transaction reads files.
+            let _tracked = self.ports.client.tracker.token();
+            block_in_place(|| self.construct(callbacks))?
+        } else {
+            self.construct(callbacks)?
+        };
         // Publish the primary and every sibling together after the last constructor succeeds.
         self.groups
             .lock()
