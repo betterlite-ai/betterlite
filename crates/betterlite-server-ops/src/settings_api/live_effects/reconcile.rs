@@ -55,12 +55,10 @@ fn merge_saved_object(
     if previous.is_some_and(|value| !value.is_object()) {
         return;
     }
-    match current.get_mut(key) {
-        Some(current_value) => merge_snapshot_section(current_value, previous, saved),
-        None if previous.is_none() => {
-            current.insert(key.to_owned(), saved.clone());
-        }
-        None => {}
+    if let Some(current_value) = current.get_mut(key) {
+        merge_snapshot_section(current_value, previous, saved);
+    } else if previous.is_none() {
+        current.insert(key.to_owned(), saved.clone());
     }
 }
 
