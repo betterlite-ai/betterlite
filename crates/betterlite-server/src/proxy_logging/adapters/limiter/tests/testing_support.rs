@@ -43,7 +43,14 @@ pub(crate) struct FakeLimiter {
     pub(crate) cache: Arc<FakeCache>,
 }
 
-fn fake_stores(cache: &Arc<FakeCache>) -> (Arc<WindowStore>, Arc<ConcurrencyGauges>) {
+fn fake_admission(
+    cache: &Arc<FakeCache>,
+    window_size: i64,
+) -> (
+    Arc<WindowStore>,
+    Arc<ConcurrencyGauges>,
+    Arc<WindowedAdmission>,
+) {
     let windows = Arc::new(WindowStore {
         cache: Arc::<FakeCache>::clone(cache),
         rate_limiter_script: None,
@@ -61,14 +68,8 @@ fn fake_stores(cache: &Arc<FakeCache>) -> (Arc<WindowStore>, Arc<ConcurrencyGaug
         fail_closed: FailClosedPolicy::default(),
         check_and_increment_lock: AsyncMutex::new(()),
     });
-    (windows, gauges)
-}
-
-fn fake_assembly(cache: &Arc<FakeCache>) -> Arc<RateLimiterAssembly> {
-    let settings = rate_limiter_settings::Settings::default();
-    let (windows, gauges) = fake_stores(cache);
     let admission = Arc::new(WindowedAdmission {
-        window_size: settings.window_size,
+        window_size,
         clock: Arc::clone(&gauges.clock),
         fail_closed: gauges.fail_closed,
         windows: Arc::clone(&windows),
@@ -76,6 +77,12 @@ fn fake_assembly(cache: &Arc<FakeCache>) -> Arc<RateLimiterAssembly> {
         gauges: Arc::clone(&gauges),
         slot_ids: Arc::new(UniqueSlotIds::default()),
     });
+    (windows, gauges, admission)
+}
+
+fn fake_assembly(cache: &Arc<FakeCache>) -> Arc<RateLimiterAssembly> {
+    let settings = rate_limiter_settings::Settings::default();
+    let (windows, gauges, admission) = fake_admission(cache, settings.window_size);
     let adjustments = Arc::new(TokenAdjustments {
         windows: Arc::clone(&windows),
         usage: Arc::<FakeCache>::clone(cache),
