@@ -8,7 +8,7 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{StreamResponse, stream::Lease};
 use betterlite_models::decisions::Json;
 use betterlite_openai::stream::SseParser;
-use betterlite_openai::xai_responses::restate_stream_event;
+use betterlite_openai::xai_responses::{restate_stream_event, restates_terminal_event};
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 use http::header::CONTENT_LENGTH;
@@ -97,7 +97,8 @@ impl Events {
                 }));
             }
         };
-        if let Err(error) = restate_stream_event("xai", is_terminal(&event), &mut event) {
+        let terminal = restates_terminal_event(event.get("type"));
+        if let Err(error) = restate_stream_event("xai", terminal, &mut event) {
             return Some(Err(StreamFailure::Unclassified {
                 text: error.to_string(),
             }));
@@ -108,16 +109,6 @@ impl Events {
             }),
         )
     }
-}
-
-fn is_terminal(event: &IndexMap<String, Json>) -> bool {
-    event.get("type").is_some_and(|kind| match kind {
-        Json::Text(event_type) => matches!(
-            event_type.as_str(),
-            "response.completed" | "response.incomplete" | "response.failed"
-        ),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => false,
-    })
 }
 
 impl Connection {
