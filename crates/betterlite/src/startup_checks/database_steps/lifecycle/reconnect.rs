@@ -4,6 +4,7 @@ use betterlite_db::auth_reconnect::lock::{ReconnectLock as _, TokioLock};
 use betterlite_db::auth_reconnect::probe::writer_is_read_only;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl;
 use betterlite_db::db_lifecycle::{LifecycleFuture, ProxyStateSink};
+use deadpool_postgres::Pool;
 use std::sync::atomic::Ordering;
 use tokio::time::timeout as time_limit;
 
@@ -31,30 +32,33 @@ impl PostgresReconnect {
             );
             return false;
         };
-        let repair = async {
-            let Ok(Some(_guard)) = self.gate.acquire(None).await else {
-                return false;
-            };
-            if force || !matches!(writer_is_read_only(&pool).await, Ok(false)) {
-                // Discard idle sessions only. The worker heartbeat owns its active session.
-                drop(pool.retain(|_client, _metrics| false));
-                if !matches!(writer_is_read_only(&pool).await, Ok(false)) {
-                    return false;
-                }
-            }
-            self.database
-                .availability
-                .writer_unavailable
-                .store(false, Ordering::Relaxed);
-            true
-        };
-        let recovered = time_limit(limit, repair).await.unwrap_or(false);
+        let recovered = time_limit(limit, self.recover(&pool, force))
+            .await
+            .unwrap_or(false);
         if !recovered {
             tracing::warn!(
                 "Prisma DB health watchdog could not recover a writable session. reason={reason}"
             );
         }
         recovered
+    }
+
+    async fn recover(&self, pool: &Pool, force: bool) -> bool {
+        let Ok(Some(_guard)) = self.gate.acquire(None).await else {
+            return false;
+        };
+        if force || !matches!(writer_is_read_only(pool).await, Ok(false)) {
+            // Discard idle sessions only. The worker heartbeat owns its active session.
+            drop(pool.retain(|_client, _metrics| false));
+            if !matches!(writer_is_read_only(pool).await, Ok(false)) {
+                return false;
+            }
+        }
+        self.database
+            .availability
+            .writer_unavailable
+            .store(false, Ordering::Relaxed);
+        true
     }
 }
 

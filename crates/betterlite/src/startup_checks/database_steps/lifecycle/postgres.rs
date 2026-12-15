@@ -49,13 +49,15 @@ pub(super) fn pool(
     store: &PostgresStore,
     generation: Option<&dyn ProbeGeneration>,
 ) -> Result<Pool, LifecycleDatabaseError> {
-    let current = match generation {
-        Some(service) => service
-            .snapshot()
-            .handle
-            .and_then(|handle| handle.store().pool),
-        None => store.pool.clone(),
-    };
+    let current = generation.map_or_else(
+        || store.pool.clone(),
+        |service| {
+            service
+                .snapshot()
+                .handle
+                .and_then(|handle| handle.store().pool)
+        },
+    );
     current.ok_or(LifecycleDatabaseError::Database {
         source: DbError::NoDbConnected,
     })

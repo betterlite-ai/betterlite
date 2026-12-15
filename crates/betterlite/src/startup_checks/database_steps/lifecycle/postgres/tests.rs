@@ -188,11 +188,12 @@ async fn creates_missing_spend_view_and_accepts_a_concurrent_creator() {
     let mut statements = vec![String::from(
         r#"CREATE TABLE "LiteLLM_SpendLogs" ("startTime" timestamp, spend numeric)"#,
     )];
-    for view in RUNTIME_VIEWS {
-        if view.name != "MonthlyGlobalSpend" {
-            statements.push(format!(r#"CREATE VIEW "{}" AS SELECT 1 AS id"#, view.name));
-        }
-    }
+    statements.extend(
+        RUNTIME_VIEWS
+            .iter()
+            .filter(|view| view.name != "MonthlyGlobalSpend")
+            .map(|view| format!(r#"CREATE VIEW "{}" AS SELECT 1 AS id"#, view.name)),
+    );
     let database = ConfigDatabase::open(statements).await;
     let target = lifecycle(&database);
     create_missing_views(&target).await.unwrap();
@@ -220,12 +221,12 @@ async fn routes_probes_to_the_reader_until_degraded() {
     let mut target = lifecycle_without_pool();
     target.reader = Some(Arc::clone(&database.handle.store));
     target.probe_target().probe().await.unwrap();
-    assert!(target.writer_is_read_only().await.is_err());
+    target.writer_is_read_only().await.unwrap_err();
     target
         .availability
         .reader_unavailable
         .store(true, Ordering::Relaxed);
-    assert!(target.probe_target().probe().await.is_err());
+    target.probe_target().probe().await.unwrap_err();
     database.close().await;
 }
 
@@ -245,12 +246,10 @@ async fn watchdog_probes_keep_the_ten_second_timeout() {
     let routed = watchdog.probe_target();
     yield_now().await;
     let six_seconds = Duration::from_secs(6);
-    assert!(timeout(six_seconds, routed.probe()).await.is_err());
-    assert!(
-        timeout(six_seconds, watchdog.writer_is_read_only())
-            .await
-            .is_err()
-    );
+    timeout(six_seconds, routed.probe()).await.unwrap_err();
+    timeout(six_seconds, watchdog.writer_is_read_only())
+        .await
+        .unwrap_err();
     assert!(matches!(
         active.workers.views.database.probe().await,
         Err(LifecycleDatabaseError::Timeout)
