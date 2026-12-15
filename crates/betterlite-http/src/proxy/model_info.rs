@@ -2,7 +2,7 @@ use std::str;
 
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName};
 use reqwest::{Method, Url};
 use secrecy::ExposeSecret as _;
 
@@ -15,7 +15,11 @@ pub enum ModelInfoFetchError {
     #[error("invalid model metadata URL")]
     Url(#[from] url::ParseError),
     #[error("invalid model metadata header name {name}")]
-    HeaderName { name: String },
+    HeaderName {
+        name: String,
+        #[source]
+        source: InvalidHeaderName,
+    },
     #[error(transparent)]
     Transport(#[from] TransportError),
 }
@@ -24,9 +28,10 @@ fn request_headers(request: &ModelInfoRequest) -> Result<HeaderMap, ModelInfoFet
     let mut headers = HeaderMap::new();
     for (name, secret) in &request.headers {
         // ModelInfoRequest also carries mixed-case names such as Authorization.
-        let key = HeaderName::from_bytes(name.as_bytes()).map_err(|_invalid| {
+        let key = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
             ModelInfoFetchError::HeaderName {
                 name: (*name).to_owned(),
+                source,
             }
         })?;
         let mut value = HeaderValue::from_str(secret.expose_secret()).map_err(|source| {

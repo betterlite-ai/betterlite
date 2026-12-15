@@ -114,9 +114,11 @@ async fn invalid_inputs_never_send() {
     query
         .headers
         .push(("bad name", SecretString::from("example")));
+    let name_error = client.get(&query).await.unwrap_err();
     assert!(
-        matches!(client.get(&query).await, Err(ModelInfoFetchError::HeaderName { name }) if name == "bad name")
+        matches!(&name_error, ModelInfoFetchError::HeaderName { name, source } if name == "bad name" && !source.to_string().is_empty())
     );
+    assert!(std::error::Error::source(&name_error).is_some());
     query.headers = vec![("x-key", SecretString::from("secret\n"))];
     let error = client.get(&query).await.unwrap_err();
     assert!(!format!("{error:?}").contains("secret"));
