@@ -281,6 +281,40 @@ async fn postgres_spend_just_over_budget_survives_memory_and_redis_reads() {
 }
 
 #[tokio::test]
+async fn redis_spend_batch_backfills_the_same_decimal_in_memory() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let rows = Arc::new(StalledRows {
+        calls: AtomicUsize::new(0),
+    });
+    let store = global_spend(rows, 5.0_f64);
+    let _redis = enable_redis_auth_cache(&store, &fixture).await;
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    let digits = "123456789012345.6789";
+    let expected = Json::Number(serde_json::Number::from_str(digits).unwrap());
+    store
+        .fetcher
+        .cache
+        .async_set_cache(key, CacheValue::Text(digits.to_owned()), None)
+        .await
+        .unwrap();
+    let memory = store.cache.in_memory_cache_for(key);
+    memory.delete_cache(key).unwrap();
+    assert_eq!(store.cache.async_get(key, true).await, None);
+    let batch = store.cache.read(&[key.to_owned()], false).await.unwrap();
+    assert_eq!(batch, vec![Some(expected.clone())]);
+    assert_eq!(
+        store.cache.async_get(key, true).await,
+        Some(expected.clone())
+    );
+    memory.delete_cache(key).unwrap();
+    assert_eq!(
+        store.cache.async_get(key, false).await,
+        Some(expected.clone())
+    );
+    assert_eq!(store.cache.async_get(key, true).await, Some(expected));
+}
+
+#[tokio::test]
 async fn redis_spend_survives_memory_eviction_and_crosses_the_postgres_budget() {
     let fixture = RedisFixture::start().await.unwrap();
     let case = Case::new().await;
