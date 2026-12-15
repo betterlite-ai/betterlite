@@ -1,16 +1,20 @@
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_redis::config_sync::publish::PublishFuture;
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_redis::config_sync::publish::{PublishChange, PublishFuture};
 use clap::Parser;
 use deadpool_postgres::{GenericClient as _, Manager, Pool};
 use secrecy::SecretString;
 use tokio::task::yield_now;
 use tokio_postgres::NoTls;
+
+use crate::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 
 use super::{
     BEDROCK_PARAMS, ExposeSecret as _, GuardrailRegistry, GuardrailUpdate, NewGuardrailRow,

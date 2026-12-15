@@ -13,9 +13,9 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::search_tools::convert::tool::SearchTool;
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
 use betterlite_db::tool_records::records::{ToolInputPolicy, ToolOutputPolicy};
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
@@ -190,6 +190,7 @@ async fn assert_guardrail_state(harness: &Harness, expected_ids: &[&str]) {
         .into_iter()
         .filter_map(|guardrail| guardrail.guardrail_id)
         .collect();
+    drop(guard);
     ids.sort();
     assert_eq!(ids, words(expected_ids));
 }
@@ -210,6 +211,7 @@ fn assert_policy_registry(harness: &Harness) {
         .expect("the model condition");
     assert_eq!(model.patterns().to_vec(), words(&["gpt-4"]));
     assert!(registry.policies_by_id.contains_key("p-2"));
+    drop(registry);
 }
 
 fn assert_attachment_registry(harness: &Harness) {
@@ -229,6 +231,7 @@ fn assert_attachment_registry(harness: &Harness) {
     assert_eq!(second.scope.as_deref(), Some("*"));
     assert_eq!(second.priority, None);
     assert!(!second.default);
+    drop(registry);
 }
 
 fn assert_agent_identity(agent: &AgentResponse) {
@@ -258,11 +261,20 @@ fn assert_agent_shape(agent: &AgentResponse) {
     assert!(!agent.enabled.0);
     assert_eq!(agent.execution_mode, AgentExecutionMode::Delegated);
     assert!(!agent.jwt_auth_configured);
+    assert_agent_limits(agent);
+    assert_agent_headers(agent);
+    assert_agent_metadata(agent);
+}
+
+fn assert_agent_limits(agent: &AgentResponse) {
     assert_eq!(agent.spend, Some(decimal("0.1")));
     assert_eq!(agent.tpm_limit, Some(2_000_000_000));
     assert_eq!(agent.rpm_limit, None);
     assert_eq!(agent.session_tpm_limit, Some(10));
     assert_eq!(agent.session_rpm_limit, Some(20));
+}
+
+fn assert_agent_headers(agent: &AgentResponse) {
     assert_eq!(
         agent.static_headers,
         Some(BTreeMap::from([(
@@ -274,6 +286,9 @@ fn assert_agent_shape(agent: &AgentResponse) {
     assert_eq!(agent.access_group_ids, Some(words(&["group-a"])));
     assert!(agent.keys.is_none());
     assert!(agent.search_score.is_none());
+}
+
+fn assert_agent_metadata(agent: &AgentResponse) {
     assert_eq!(agent.created_by.as_deref(), Some("creator"));
     assert_eq!(agent.updated_by.as_deref(), Some("editor"));
     assert_eq!(
@@ -433,9 +448,13 @@ fn assert_tool_policy_registry(harness: &Harness) {
     assert_eq!(registry.blocked_tools_by_permission.len(), 2);
 }
 
-fn assert_search_tools(tools: &[betterlite_db::search_tools::convert::tool::SearchTool]) {
+fn assert_search_tools(tools: &[SearchTool]) {
     assert_eq!(tools.len(), 2);
-    let newest = tools.first().unwrap();
+    assert_newest_search_tool(tools.first().unwrap());
+    assert_older_search_tool(tools.get(1).expect("second search tool"));
+}
+
+fn assert_newest_search_tool(newest: &SearchTool) {
     assert_eq!(newest.search_tool_id.as_deref(), Some("tool-new"));
     assert_eq!(newest.search_tool_name, "web-search");
     assert_eq!(newest.litellm_params.search_provider, "tavily");
@@ -460,7 +479,9 @@ fn assert_search_tools(tools: &[betterlite_db::search_tools::convert::tool::Sear
         newest.updated_at.as_deref(),
         Some("2026-01-03T00:00:00+00:00")
     );
-    let older = tools.get(1).expect("second search tool");
+}
+
+fn assert_older_search_tool(older: &SearchTool) {
     assert_eq!(older.search_tool_id.as_deref(), Some("tool-old"));
     assert_eq!(older.search_tool_name, "old-search");
     assert_eq!(older.litellm_params.search_provider, "duckduckgo");

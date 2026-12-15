@@ -31,6 +31,9 @@ pub(super) fn decode_prompt_json(value: StoredJson) -> Result<PromptRowJson, ser
     match value {
         StoredJson::Text(text) => Ok(PromptRowJson::Text(text)),
         StoredJson::Object(fields) => Ok(PromptRowJson::Object(fields)),
-        other => Ok(PromptRowJson::Text(to_string(&other)?)),
+        other @ (StoredJson::Null
+        | StoredJson::Bool(_)
+        | StoredJson::Number(_)
+        | StoredJson::List(_)) => Ok(PromptRowJson::Text(to_string(&other)?)),
     }
 }
