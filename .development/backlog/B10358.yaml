@@ -1,0 +1,13 @@
+id: B10358
+milestone: M8 platform
+title: Serve the writer and read replica pools from refreshed credentials
+status: todo
+depends_on: [B10357, B10292]
+file: tasks/B10358-serving-pool-refresh.yaml
+covers: []
+parent: B8613
+split_from: B10357
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
