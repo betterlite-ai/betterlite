@@ -253,19 +253,15 @@ fn gauge_from_json(value: &Json) -> Option<GaugeCacheValue> {
     let Json::Object(_) = value else {
         return counter_from_json(value).map(GaugeCacheValue::Counter);
     };
-    json_convert(value).map(GaugeCacheValue::Registry)
+    serde_json::from_str(&serde_json::to_string(value).ok()?)
+        .ok()
+        .map(GaugeCacheValue::Registry)
 }
 fn gauge_to_json(value: &GaugeCacheValue) -> Option<Json> {
     match value {
-        GaugeCacheValue::Registry(registry) => json_convert(registry),
+        GaugeCacheValue::Registry(registry) => {
+            serde_json::from_str(&serde_json::to_string(registry).ok()?).ok()
+        }
         GaugeCacheValue::Counter(counter) => counter_to_json(counter),
     }
-}
-fn json_convert<Source, Target>(value: &Source) -> Option<Target>
-where
-    Source: serde::Serialize,
-    Target: serde::de::DeserializeOwned,
-{
-    let encoded = serde_json::to_string(value).ok()?;
-    serde_json::from_str(&encoded).ok()
 }
