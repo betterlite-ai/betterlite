@@ -9,9 +9,7 @@ use crate::bedrock_settings::ErrorHeaders;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_openai::chat_choices::reply::TransformResponseError;
 use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
-use betterlite_openai::openai_base_config::{
-    CatalogCapabilities, ConfigFamily, Headers, OpenAiSettings,
-};
+use betterlite_openai::openai_base_config::{CatalogCapabilities, ConfigFamily, OpenAiSettings};
 use betterlite_prompts::arguments::json::{Json, Object};
 use inherited::decode;
 use rstest::rstest;
