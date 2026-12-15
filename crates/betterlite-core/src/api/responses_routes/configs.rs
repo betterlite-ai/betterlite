@@ -13,6 +13,7 @@ use betterlite_openai::response_params::{
     OPENAI_RESPONSES_API_MIN_MAX_OUTPUT_TOKENS as MIN_OUTPUT_TOKENS,
     params::supported_openai_params,
 };
+use betterlite_openai::xai_responses;
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 
@@ -36,7 +37,6 @@ enum Kind {
     GithubCopilot,
 }
 
-// The Responses bindings this route composes: the two OpenAI leaves, the two subscription leaves and B8151's port
 pub struct ResponsesProviderConfig<'env> {
     environment: &'env dyn EnvironmentLookup,
     subscription: &'env SubscriptionRuntime,
@@ -60,6 +60,7 @@ impl ResponsesProviderConfig<'_> {
 
     fn environment_key(&self) -> Option<SecretString> {
         let variable = match self.json_provider {
+            Some(ProviderId::Xai) => "XAI_API_KEY".to_owned(),
             Some(provider) => JSONProviderRegistry::load()
                 .get(&provider.to_string())?
                 .config
@@ -136,6 +137,7 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
 
     fn name(&self) -> &str {
         match self.kind {
+            Kind::OpenAi if self.json_provider == Some(ProviderId::Xai) => "xai",
             Kind::OpenAi if self.json_provider.is_some() => "json_provider",
             Kind::OpenAi => "openai",
             Kind::HostedVllm => "hosted_vllm",
@@ -160,6 +162,14 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
         model: &str,
         drop_params: bool,
     ) -> Result<Params, Self::Error> {
+        if self.json_provider == Some(ProviderId::Xai) {
+            let error = |source| ResponsesParametersError::Json { source };
+            let mut fields = serde_json::from_value(serde_json::to_value(params).map_err(error)?)
+                .map_err(error)?;
+            xai_responses::map_openai_params(&mut fields);
+            return serde_json::from_value(serde_json::to_value(fields).map_err(error)?)
+                .map_err(error);
+        }
         let mut mapped = params.clone();
         if self.json_provider == Some(ProviderId::Sail) {
             mapped = map_sail_params(&mapped, model, drop_params)?;
@@ -200,7 +210,6 @@ impl CreateCapabilities for ResponsesProviderConfig<'_> {
     }
 }
 
-// The factory the route hands B1078: the two OpenAI bindings and the two subscription ones
 pub struct ResponsesConfigs<'env> {
     pub environment: &'env dyn EnvironmentLookup,
     pub subscription: &'env SubscriptionRuntime,
@@ -215,6 +224,7 @@ impl<'env> CreateConfigFactory for ResponsesConfigs<'env> {
     fn create_config(&self, request: &ConfigRequest<'_>) -> Option<Self::Provider> {
         let (kind, json_provider) = match request.provider {
             "openai" => (Kind::OpenAi, None),
+            "xai" => (Kind::OpenAi, Some(ProviderId::Xai)),
             "hosted_vllm" => (Kind::HostedVllm, None),
             "chatgpt" => (Kind::Chatgpt, None),
             "github_copilot" => (Kind::GithubCopilot, None),
@@ -253,7 +263,7 @@ impl ConfigLookup for ResponsesConfigs<'_> {
             "openai" | "hosted_vllm" => Some(NativeConfig {
                 encrypted_agent_messages: provider == "openai",
             }),
-            "chatgpt" => Some(NativeConfig {
+            "chatgpt" | "xai" => Some(NativeConfig {
                 encrypted_agent_messages: false,
             }),
             "github_copilot" => self.copilot_native.then_some(NativeConfig {

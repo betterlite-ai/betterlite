@@ -1,5 +1,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::xai_oauth_settings::Settings;
@@ -37,21 +38,27 @@ pub struct XaiOauth<F, C, T> {
     pub transport: T,
     pub deadline: Duration,
     pub auth_file: PathBuf,
-    pub refresh_lock: Mutex<()>,
+    pub refresh_lock: Arc<Mutex<()>>,
 }
 
 impl<F: FileAccess, C: Clock, T: Transport> XaiOauth<F, C, T> {
     pub fn new(settings: Settings, files: F, clock: C, transport: T, deadline: Duration) -> Self {
-        let auth_file = Path::new(&settings.token_dir).join(&settings.auth_file);
         Self {
+            auth_file: Path::new(&settings.token_dir).join(&settings.auth_file),
             settings,
             files,
             clock,
             transport,
             deadline,
-            auth_file,
-            refresh_lock: Mutex::new(()),
+            refresh_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    // the runtime that serializes refreshes across its services owns the lock and hands it here
+    #[must_use]
+    pub fn with_refresh_lock(mut self, refresh_lock: Arc<Mutex<()>>) -> Self {
+        self.refresh_lock = refresh_lock;
+        self
     }
 
     pub async fn get_access_token(&self) -> Result<SecretString, XaiOauthError> {

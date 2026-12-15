@@ -38,13 +38,14 @@ use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_provider::compatible_providers_m_z::audio;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
+use betterlite_provider::xai_mistral::audio::Audio;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 const OPENAI_MAX_RETRIES: u32 = 2;
-const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly"];
+const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "elevenlabs",
     "deepgram",
@@ -60,14 +61,22 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
-        if let Some(model) = openai_model(deployment, SPEECH_PROVIDERS)? {
+        let voxtral = deployment.litellm_model.strip_prefix("mistral/");
+        if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
             let request = SpeechRequest {
                 model,
                 input: call.input,
                 voice: call.voice,
                 options: call.options,
             };
-            let response = run_speech(request, speech_connection(deployment), executor).await?;
+            let response = if voxtral.is_some() {
+                let config = &state.ok_or_else(|| unsupported(deployment))?.config;
+                let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
+                let reply = audio.speak(request).await;
+                reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
+            } else {
+                run_speech(request, speech_connection(deployment), executor).await?
+            };
             return Ok(ServedSpeech {
                 content_type: response.content_type,
                 body: response.body,
@@ -86,6 +95,13 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
             return studio::transcription(executor, deployment, model, &call).await;
+        }
+        if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
+            let config = &state.ok_or_else(|| unsupported(deployment))?.config;
+            let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
+            let result = audio.transcribe(call.data, call.upload).await;
+            let reply = result.map_err(|error| AudioFailure::Other(audio.failure(&error)))?;
+            return transcription::served(reply, deployment);
         }
         if let Some(tag) = audio::select(&deployment.litellm_model, &executor.bundled_catalog) {
             let mut target = Deployment::from_chat(deployment);
@@ -233,16 +249,9 @@ async fn run_transcription(
     finish_transcription(pending, sent, &mut logger).map_err(transcription_failure)
 }
 fn unsupported(deployment: &ChatDeployment) -> AudioFailure {
-    AudioFailure::Other(generic_failure(
-        format!(
-            "betterlite does not serve {} audio requests yet",
-            deployment.litellm_model
-        ),
-        None,
-        None,
-        Some(400),
-        None,
-    ))
+    let model = &deployment.litellm_model;
+    let reason = format!("betterlite does not serve {model} audio requests yet");
+    AudioFailure::Other(generic_failure(reason, None, None, Some(400), None))
 }
 fn call_failure(error: ChatError) -> AudioFailure {
     if let ChatError::UnknownModel { model } = error {

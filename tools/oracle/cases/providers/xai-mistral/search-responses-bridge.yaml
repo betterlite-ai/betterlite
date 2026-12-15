@@ -1,0 +1,48 @@
+kind: http_scenario
+name: search-responses-bridge
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: grok
+      litellm_params: {"model": "xai/grok-3", "api_base": "{{upstream}}/v1", "api_key": "oracle-grok"}
+env: {}
+steps:
+  - name: grok-v1-chat-completions-200
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}], "web_search_options": {}}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "resp-fixed", "object": "response", "created_at": 1700000000, "status": "completed", "service_tier": "default", "model": "grok-3", "output": [{"id": "msg-fixed", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "hello", "annotations": []}]}], "error": null, "incomplete_details": null, "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}}}]
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - pointer: /created
+          why: Each process reads its own clock for the chat completion time.
+  - name: grok-v1-responses-200
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "grok", "input": "hello"}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "resp-fixed", "object": "response", "created_at": 1700000000, "status": "completed", "model": "grok-3", "output": [{"id": "msg-fixed", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "hello", "annotations": []}]}], "error": null, "incomplete_details": null, "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": []}
+  - name: grok-responses-200
+    request:
+      method: POST
+      path: /responses
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "grok", "input": "hello"}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "resp-fixed", "object": "response", "created_at": 1700000000, "status": "completed", "model": "grok-3", "output": [{"id": "msg-fixed", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "hello", "annotations": []}]}], "error": null, "incomplete_details": null, "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": []}
+  - name: grok-openai-v1-responses-200
+    request:
+      method: POST
+      path: /openai/v1/responses
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "grok", "input": "hello"}
+    upstream: [{"status": 200, "headers": {"content-type": "application/json"}, "body": {"id": "resp-fixed", "object": "response", "created_at": 1700000000, "status": "completed", "model": "grok-3", "output": [{"id": "msg-fixed", "type": "message", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "hello", "annotations": []}]}], "error": null, "incomplete_details": null, "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": []}

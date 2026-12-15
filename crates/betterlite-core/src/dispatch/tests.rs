@@ -113,7 +113,7 @@ fn every_entry_has_a_distinct_name() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), Entry::ALL.len());
-    assert_eq!(Entry::ALL.len(), 19);
+    assert_eq!(Entry::ALL.len(), 20);
 }
 
 #[rstest]
