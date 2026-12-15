@@ -1,1 +1,138 @@
+mod cache;
+mod models;
+mod plugins;
+mod raw;
+mod search;
+#[cfg(test)]
+pub(crate) mod tests;
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_cache::disk::Clock;
+use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::types::Config;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_router_ports::proxy_router::error::ProxyRouterError;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
+use betterlite_server_ops::cache_settings_update::manager::CacheReinitError;
+use betterlite_server_ops::deployment_checks::DeploymentCheckError;
+use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tracing::{debug, warn};
+
+use crate::db_object_sync::search_tools::error::SearchToolsError;
+
+pub struct CacheBootInputs<'inputs> {
+    pub config: &'inputs Config,
+    pub secrets: &'inputs SecretLookup,
+    pub environment: &'inputs BTreeMap<String, String>,
+    pub usage_redis: Option<Arc<RedisCache>>,
+    pub attach: CacheAttachTargets,
+    pub wiring: Arc<RedisCacheWiring>,
+    pub router: Arc<RouterHandle>,
+    pub clock: Clock,
+}
+
+pub struct CacheBoot {
+    pub runtime: CacheRuntime,
+    pub usage_redis: Option<Arc<RedisCache>>,
+    pub cache_writes: Arc<CacheWriteTracker>,
+}
+
+pub struct RouterBootInputs<'inputs> {
+    pub config: &'inputs mut Config,
+    pub secrets: &'inputs SecretLookup,
+    pub environment: &'inputs BTreeMap<String, String>,
+    pub cache: &'inputs CacheBoot,
+    pub handle: &'inputs RouterHandle,
+}
+
+#[derive(Debug, Error)]
+pub enum RouterBootError {
+    #[error(transparent)]
+    Cache(#[from] CacheReinitError),
+    #[error(transparent)]
+    Deployment(#[from] DeploymentCheckError),
+    #[error(transparent)]
+    SearchTools(#[from] SearchToolsError),
+    #[error(transparent)]
+    Secret(#[from] SecretLookupError),
+    #[error(transparent)]
+    Router(#[from] ProxyRouterError),
+    #[error("litellm_settings must be an object")]
+    LitellmSettingsShape,
+    #[error("litellm_settings.cache_params must be an object")]
+    CacheParamsShape,
+    #[error("model_list must be a list")]
+    ModelListShape,
+    #[error("model_list[{index}] must be an object")]
+    ModelEntryShape { index: usize },
+    #[error("no routing plugin support is installed for '{key}'")]
+    RoutingPluginUnsupported { key: &'static str },
+}
+
+pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootError> {
+    let settings = raw::litellm_settings(inputs.config)?;
+    let enabled = cache::flag(settings, cache::CACHE_KEY);
+    let auth_cache = cache::flag(settings, cache::AUTH_CACHE_KEY);
+    let runtime = CacheRuntime::new(
+        inputs.usage_redis,
+        inputs.attach,
+        CacheRuntimeEnv {
+            environment: inputs.environment.clone(),
+            wiring: inputs.wiring,
+            router: inputs.router,
+            enable_redis_auth_cache: auth_cache,
+            clock: inputs.clock,
+        },
+    );
+    if enabled {
+        let params = cache::params(settings, inputs.secrets, inputs.environment)?;
+        let initialized = runtime.init_cache(&params)?;
+        debug!(
+            redis = initialized.is_some(),
+            "response cache initialized at startup"
+        );
+    }
+    if runtime.slot.get().is_some() {
+        debug!("Set Cache on LiteLLM Proxy");
+    }
+    let usage_redis = runtime.usage_redis();
+    let cache_writes = Arc::new(CacheWriteTracker {
+        tasks: TaskTracker::new(),
+        cancellation: CancellationToken::new(),
+    });
+    Ok(CacheBoot {
+        runtime,
+        usage_redis,
+        cache_writes,
+    })
+}
+
+pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> {
+    models::run(inputs.config, inputs.secrets, inputs.environment)?;
+    let search_tools = search::entries(inputs.config, inputs.secrets, inputs.environment)?;
+    plugins::refuse_router_settings(inputs.config)?;
+    let cache_enabled = inputs.cache.runtime.slot.get().is_some();
+    let mut parts = RouterParts::from_config(inputs.config, cache_enabled);
+    parts.search_tools = search_tools;
+    let router = ProxyRouter::build(parts)?;
+    if !inputs.handle.install(router) {
+        warn!("RouterHandle already holds a router; startup router was not installed");
+    }
+    if let Some(usage) = &inputs.cache.usage_redis
+        && let Some(installed) = inputs.handle.get()
+        && !installed.attach_redis(Arc::clone(usage))
+    {
+        debug!("router already had a Redis cache attached");
+    }
+    Ok(())
+}
