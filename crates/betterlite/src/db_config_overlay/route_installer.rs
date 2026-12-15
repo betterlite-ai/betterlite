@@ -39,7 +39,7 @@ pub struct RouteInstaller {
 
 impl RouteInstaller {
     #[must_use]
-    pub fn new(
+    pub const fn new(
         state: Arc<PassThroughState>,
         secrets: SecretLookup,
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
@@ -206,4 +206,4 @@ fn log_registration_failure(error: &RouteRegistrationError) {
     }
 }
 
-mod tests;
+pub(crate) mod tests;

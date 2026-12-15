@@ -164,10 +164,10 @@ fn default_methods() -> BTreeSet<String> {
 }
 
 #[derive(Clone, Default)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 
 impl LogBuffer {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let bytes = self
             .0
             .lock()
@@ -199,7 +199,7 @@ impl MakeWriter<'_> for LogBuffer {
     }
 }
 
-fn capture_logs() -> (LogBuffer, DefaultGuard) {
+pub(crate) fn capture_logs() -> (LogBuffer, DefaultGuard) {
     let buffer = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(buffer.clone())
@@ -449,6 +449,7 @@ async fn install_keeps_config_origin_and_distinct_method_sets_after_database_col
     assert!(has_target(&routes, "https://config.example/get"));
     assert!(has_target(&routes, "https://config.example/post"));
     assert!(!has_target(&routes, "https://database.example"));
+    drop(routes);
 }
 
 #[tokio::test]

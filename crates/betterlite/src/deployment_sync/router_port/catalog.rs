@@ -86,6 +86,13 @@ impl ConstructionPolicy for LiveRuntime<'_, '_> {
 #[rustfmt::skip]
 impl CatalogEffects for LiveRuntime<'_, '_> {
     fn admit(&self, spec: &DeploymentSpec) -> Result<(), InvalidDeployment> {
+        // Live upserts bypass the construction checks that set_model_list runs.
+        self.check_access_windows(&spec.model_info, &spec.model_name)?;
+        if !self.is_active_for_environment(&spec.model_info)? {
+            return Err(InvalidDeployment::Rejected {
+                message: String::from("deployment is inactive in the current environment"),
+            });
+        }
         admit_provider(spec, self.resolution)
     }
 
@@ -145,21 +152,7 @@ struct LiveContext<'router> {
 }
 
 #[rustfmt::skip]
-impl<'router> LiveContext<'router> {
-    fn open(
-        router: &'router ProxyRouter,
-        environment: &'router BTreeMap<String, String>,
-        secrets: &'router SecretLookup,
-        timezones: &'router TimeZoneDatabase,
-    ) -> Self {
-        Self {
-            router,
-            environment,
-            secrets,
-            timezones,
-        }
-    }
-
+impl LiveContext<'_> {
     fn apply(&self, registry: &mut ModelRegistry, catalog: &CatalogHandle, edit: CatalogEdit<'_>) -> CatalogEditOutcome {
         let resolution = self.router.lookup.resolution();
         let lookup = LiveLookup { router: self.router };
@@ -212,8 +205,8 @@ pub(super) fn upsert_live(
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let edit = LiveContext::open(router.as_ref(), environment, secrets, timezones)
-        .apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
+    let context = LiveContext { router: &router, environment, secrets, timezones };
+    let edit = context.apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
     drop(registry);
     let Some(outcome) = edit.into_upsert() else {
         tracing::warn!("the deployment update would wait; skipping it");
@@ -248,8 +241,8 @@ pub(super) fn delete_live(
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let edit = LiveContext::open(router.as_ref(), environment, secrets, timezones)
-        .apply(&mut registry, &catalog, CatalogEdit::Delete(id));
+    let context = LiveContext { router: &router, environment, secrets, timezones };
+    let edit = context.apply(&mut registry, &catalog, CatalogEdit::Delete(id));
     drop(registry);
     let removed = edit.into_deleted();
     if removed.is_some() {

@@ -33,6 +33,7 @@ use jiff::tz::TimeZoneDatabase;
 use tokio::sync::Mutex;
 
 use super::{HandleRouter, split_deployment};
+use crate::db_config_overlay::route_installer::tests::capture_logs;
 use crate::db_object_sync::search_tools::config::{ConfigSearchTool, ConfigSearchToolParams};
 use crate::deployment_sync::ports::{DeploymentRouter as _, RouterBuild};
 
@@ -68,10 +69,10 @@ fn router() -> (Arc<RouterHandle>, HandleRouter) {
 }
 
 fn router_with_environment(
-    environment: BTreeMap<String, String>,
+    variables: BTreeMap<String, String>,
 ) -> (Arc<RouterHandle>, HandleRouter) {
     let handle = Arc::new(RouterHandle::new(None));
-    let environment = Arc::new(Mutex::new(environment));
+    let environment = Arc::new(Mutex::new(variables));
     let port = HandleRouter::new(
         Arc::clone(&handle),
         environment,
@@ -270,6 +271,7 @@ fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
 #[test]
 fn build_installs_a_router_the_handle_returns() {
     let (handle, port) = router();
+    let (logs, _guard) = capture_logs();
     assert!(!port.exists());
     assert!(port.model_ids().is_empty());
     assert_eq!(port.db_model("dep-1"), None);
@@ -277,6 +279,11 @@ fn build_installs_a_router_the_handle_returns() {
     port.build(build(vec![deployment("gpt-4o", "dep-1")]));
 
     assert!(port.exists());
+    assert!(
+        !logs
+            .text()
+            .contains("another load installed the router first")
+    );
     assert!(handle.get().is_some());
     assert_eq!(port.model_ids(), BTreeSet::from(["dep-1".to_owned()]));
     assert_eq!(port.db_model("dep-1"), Some(false));
@@ -455,9 +462,11 @@ fn split_deployment_rejects_bad_model_name_and_litellm_params() {
 
 #[test]
 fn split_deployment_rejects_a_non_object_model_info() {
+    let (logs, _guard) = capture_logs();
     let mut list_info = deployment("chat", "dep-1");
     list_info.insert("model_info".to_owned(), Json::List(Vec::new()));
     assert!(split_deployment(list_info).is_none());
+    assert!(logs.text().contains("a deployment field is not an object"));
 
     let mut bool_info = deployment("chat", "dep-1");
     bool_info.insert("model_info".to_owned(), Json::Bool(false));
@@ -490,6 +499,32 @@ fn upsert_adds_changes_and_reports_unchanged_deployments() {
         .find(|model| model.id() == Some("dep-2"))
         .unwrap();
     assert_eq!(changed_row.model_name, "other-chat");
+}
+
+#[test]
+fn upsert_inherits_the_backend_cache_price() {
+    let (handle, port) = router();
+    port.build(build(Vec::new()));
+    let mut entry = deployment("chat", "priced");
+    let Some(Json::Object(params)) = entry.get_mut("litellm_params") else {
+        panic!("missing deployment parameters");
+    };
+    params.insert("model".to_owned(), Json::Text("gpt-4o".to_owned()));
+    params.insert(
+        "input_cost_per_token".to_owned(),
+        Json::Number(serde_json::Number::from(1_i32)),
+    );
+    assert!(port.upsert_deployment(entry));
+    let installed = handle.get().unwrap();
+    let registry = installed.registry.lock().unwrap();
+    let Some(Json::Object(price)) = registry.model_cost.get("priced") else {
+        panic!("missing deployment price");
+    };
+    assert!(matches!(
+        price.get("cache_read_input_token_cost"),
+        Some(Json::Number(_))
+    ));
+    drop(registry);
 }
 
 #[test]

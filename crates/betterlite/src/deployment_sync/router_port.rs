@@ -30,7 +30,7 @@ pub struct HandleRouter {
 impl HandleRouter {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10298 wires this port over the shared router handle
-    pub fn new(
+    pub const fn new(
         handle: Arc<RouterHandle>,
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
         secrets: SecretLookup,

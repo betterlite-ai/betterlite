@@ -16,7 +16,7 @@ pub(super) fn logger_names(registry: &CallbackRegistry) -> BTreeSet<String> {
 
 pub(super) fn try_guard<Guard, Error>(
     result: Result<Guard, Error>,
-    operation: String,
+    operation: &str,
 ) -> Option<Guard>
 where
     Error: Debug,

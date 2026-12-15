@@ -14,6 +14,7 @@ use indexmap::IndexMap;
 use tokio::sync::RwLock;
 
 use super::RegistryCallbackLists;
+use crate::db_config_overlay::route_installer::tests::capture_logs;
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackState,
 };
@@ -180,6 +181,37 @@ async fn unbuilt_logger_leaves_the_plain_name_in_place() {
     assert_eq!(
         lists.entries(),
         vec![named(CallbackList::SuccessCallback, "langfuse")]
+    );
+}
+
+#[test]
+fn configured_logger_replaces_the_unresolved_name() {
+    let lists = RegistryCallbackLists::new(registry_with(&["langfuse"]));
+    lists.add_name(CallbackList::SuccessCallback, "langfuse");
+    lists.add_custom_logger("langfuse", CallbackEvent::Success);
+    assert!(
+        lists
+            .entries()
+            .contains(&logger(CallbackList::SuccessCallback, "langfuse"))
+    );
+}
+
+#[test]
+fn removal_reports_only_missing_entries_and_restores_beside_other_names() {
+    let lists = RegistryCallbackLists::new(registry_with(&[]));
+    let list = CallbackList::FailureCallback;
+    let entry = CallbackEntry::Name("second".to_owned());
+    lists.add_name(list, "first");
+    lists.add_name(list, "second");
+    let (logs, _guard) = capture_logs();
+    lists.remove_entry(list, &entry);
+    assert!(!logs.text().contains("the callback entry was not present"));
+    lists.remove_entry(list, &entry);
+    assert!(logs.text().contains("the callback entry was not present"));
+    lists.restore_entry(list, &entry);
+    assert_eq!(
+        lists.entries(),
+        vec![named(list, "first"), named(list, "second")]
     );
 }
 

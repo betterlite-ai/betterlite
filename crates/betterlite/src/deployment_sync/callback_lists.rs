@@ -32,7 +32,7 @@ impl RegistryCallbackLists {
     {
         let Some(mut registry) = try_guard(
             self.registry.try_write(),
-            format!("callback {} in {list:?}", entry_identity(entry).class_name),
+            &format!("callback {} in {list:?}", entry_identity(entry).class_name),
         ) else {
             return;
         };
@@ -42,8 +42,7 @@ impl RegistryCallbackLists {
 
 impl CallbackLists for RegistryCallbackLists {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
-        let Some(registry) = try_guard(self.registry.try_read(), "all callback lists".to_owned())
-        else {
+        let Some(registry) = try_guard(self.registry.try_read(), "all callback lists") else {
             return Vec::new();
         };
         let known_loggers = logger_names(&registry);
@@ -64,7 +63,7 @@ impl CallbackLists for RegistryCallbackLists {
     fn add_name(&self, list: CallbackList, name: &str) {
         let Some(mut registry) = try_guard(
             self.registry.try_write(),
-            format!("callback {name} in {list:?}"),
+            &format!("callback {name} in {list:?}"),
         ) else {
             return;
         };
@@ -87,7 +86,7 @@ impl CallbackLists for RegistryCallbackLists {
         };
         let Some(mut registry) = try_guard(
             self.registry.try_write(),
-            format!("callback {name} in {mapped:?}"),
+            &format!("callback {name} in {mapped:?}"),
         ) else {
             return;
         };
