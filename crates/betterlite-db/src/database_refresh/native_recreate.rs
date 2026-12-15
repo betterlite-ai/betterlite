@@ -49,10 +49,10 @@ impl NativePool {
         &self,
         wait: Option<Duration>,
     ) -> Option<OwnedSemaphorePermit> {
-        match self.recreate_gate.acquire(wait).await {
-            Ok(permit) => permit,
-            Err(never) => match never {},
-        }
+        let Ok(permit) = self.recreate_gate.acquire(wait).await else {
+            return None;
+        };
+        permit
     }
     pub async fn recreate_locked(
         &self,
