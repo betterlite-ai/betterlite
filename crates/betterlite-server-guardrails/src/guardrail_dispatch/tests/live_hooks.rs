@@ -1,31 +1,38 @@
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
+use std::io::Error as IoError;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_anthropic::stream_state::state::UuidV4;
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
+use betterlite_guardrails::presidio_response::wire::ChatModelResponse;
 use betterlite_guardrails::presidio_streams::StreamEvent;
+use betterlite_guardrails::presidio_streams::assembly::StreamAssembly;
 use betterlite_guardrails::tool_permission_responses::buffer_overflow::StreamBufferLimits;
 use betterlite_guardrails::tool_permission_responses::stream_services::StreamServices;
-use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_guardrails::vigil_guard::analysis::{AnalyzeMode, AnalyzePayload, Source};
+use betterlite_guardrails::vigil_guard::handler_protocol::{AsyncPostHandler, RequestTimeout};
+use betterlite_guardrails::vigil_guard::transient::TransportError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{
     CostError, CostInput, StreamCostCalculator,
 };
+use betterlite_test_ports::full_listener::FullListener;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::Message;
+use http::HeaderMap;
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use secrecy::ExposeSecret as _;
 use serde_json::value::RawValue;
 use tokio::sync::mpsc;
 
@@ -33,23 +40,21 @@ use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::stream::{PresidioStream, StreamCall, ToolStream};
 use super::{
-    Embeddings, NoAssembly, NoRows, PERMISSION, POLICY, TestSecrets, compression_live, install,
-    ports, runtime,
+    PERMISSION, POLICY, SEMANTIC, TestSecrets, compression_live, install, ports, runtime,
+    semantic_guard, vendor_classes,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
-    GuardrailEvent, HeaderHooks, HookOverrides, PostCallHooks, PreCallReturn, RequestHooks,
-    StreamingHooks,
+    HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
 };
-
-const SEMANTIC: &str = concat!(
-    r#"{"guardrail":"semantic_guard","mode":"pre_call","embedding_model":"guard-model","#,
-    r#""custom_routes":[{"route_name":"alerts","utterances":["example"]}]}"#
-);
 
 const XEC: &str = r#"{"guardrail":"xecguard","mode":"pre_call","api_key":"explicit-key"}"#;
 const VIGIL: &str = r#"{"guardrail":"vigil_guard","mode":"pre_call"}"#;
 const TYPESAFE: &str = r#"{"guardrail":"typesafe","mode":"pre_call"}"#;
+const PRESIDIO_MIXED: &str = concat!(
+    r#"{"guardrail":"presidio","mode":["pre_call","logging_only"],"#,
+    r#""presidio_filter_scope":"input","default_on":true,"mock_redacted_text":{"text":"MASKED","items":[]}}"#
+);
 
 const PRESIDIO_HOOKS: HookOverrides = HookOverrides {
     apply_guardrail: true,
@@ -197,69 +202,95 @@ const fn stream_limits() -> StreamBufferLimits {
     }
 }
 
-async fn loaded_classes(id: &str, params: &str) -> Arc<GuardrailClasses<NoRows>> {
-    let mut settings = ports();
-    settings.secrets = Arc::new(TestSecrets {
-        presidio: false,
-        vendor: true,
-    });
+struct NoAssembly;
+
+impl StreamAssembly for NoAssembly {
+    type Error = IoError;
+
+    fn is_anthropic_sse_stream(&self, _chunk: &[u8]) -> bool {
+        false
+    }
+    fn stream_chunk_builder(
+        &self,
+        _chunks: &[Box<RawValue>],
+        _messages: Option<&RawValue>,
+    ) -> impl Future<Output = Result<Option<ChatModelResponse>, Self::Error>> + Send {
+        ready(Err(IoError::other("unexpected chat stream assembly")))
+    }
+    fn convert_to_streaming(
+        &self,
+        _response: &ChatModelResponse,
+    ) -> Result<Box<RawValue>, Self::Error> {
+        Err(IoError::other("unexpected stream conversion"))
+    }
+    fn assemble_anthropic_sse_stream(
+        &self,
+        _chunks: &[Vec<u8>],
+    ) -> impl Future<Output = Option<ChatModelResponse>> + Send {
+        ready(None)
+    }
+    fn model_response_text(&self, _response: &ChatModelResponse) -> String {
+        panic!("unexpected text extraction")
+    }
+    fn anthropic_sse_chunks(
+        &self,
+        _response: &ChatModelResponse,
+    ) -> Result<Vec<Vec<u8>>, Self::Error> {
+        Err(IoError::other("unexpected SSE conversion"))
+    }
+}
+
+#[tokio::test]
+async fn live_policy_blocks() {
+    let settings = ports();
     let held = runtime(&settings);
-    install(&held, id, params).await;
-    Arc::new(GuardrailClasses::new(held, settings).unwrap())
+    install(&held, "policy", POLICY).await;
+    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let policy = classes.live("policy").await.unwrap();
+    assert!(policy.overrides().apply_guardrail);
+    assert!(!policy.overrides().request.pre_call);
+    let mut data = serde_json::from_str(r#"{"user_api_key_request_route":"/v1/responses","tools":[{"type":"custom","name":"delete"}]}"#).unwrap();
+    let error = policy
+        .apply_guardrail(
+            GuardrailApiInputs::default(),
+            &mut data,
+            GuardrailInputType::Request,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("delete"));
 }
 
-async fn semantic_guard(params: &str) -> Arc<LiveGuardrail> {
-    let classes = loaded_classes("routing", params).await;
-    classes
-        .embedder()
-        .set(Arc::new(Embeddings::default()))
-        .unwrap_or_else(|_error| panic!("fresh slot was occupied"));
-    classes.live("routing").await.unwrap()
+#[tokio::test]
+async fn live_compression_defaults() {
+    let settings = ports();
+    let live = compression_live(&settings).await;
+    assert_eq!(live.overrides(), HookOverrides::default());
+    let inputs = serde_json::from_str::<GuardrailApiInputs>(r#"{"texts":["original"]}"#).unwrap();
+    assert_eq!(
+        live.apply_guardrail(
+            inputs.clone(),
+            &mut BTreeMap::new(),
+            GuardrailInputType::Request,
+            None
+        )
+        .await
+        .unwrap(),
+        inputs
+    );
 }
 
-async fn vendor_classes(
-    id: &str,
-    params: &str,
-) -> (Arc<GuardrailClasses<NoRows>>, Arc<LiveGuardrail>) {
-    let classes = loaded_classes(id, params).await;
-    let live = classes.live(id).await.unwrap();
-    (classes, live)
-}
-
-#[test]
-fn callback_event_conversion() {
-    assert_eq!(
-        GuardrailEventHooks::from(GuardrailEvent::PreCall),
-        GuardrailEventHooks::PreCall
-    );
-    assert_eq!(
-        GuardrailEventHooks::from(GuardrailEvent::PostCall),
-        GuardrailEventHooks::PostCall
-    );
-    assert_eq!(
-        GuardrailEventHooks::from(GuardrailEvent::DuringCall),
-        GuardrailEventHooks::DuringCall
-    );
-    assert_eq!(
-        GuardrailEventHooks::from(GuardrailEvent::LoggingOnly),
-        GuardrailEventHooks::LoggingOnly
-    );
-    assert_eq!(
-        GuardrailEventHooks::from(GuardrailEvent::PreMcpCall),
-        GuardrailEventHooks::PreMcpCall
-    );
-    assert_eq!(
-        GuardrailEventHooks::from(GuardrailEvent::DuringMcpCall),
-        GuardrailEventHooks::DuringMcpCall
-    );
-    assert_eq!(
-        GuardrailEventHooks::from(GuardrailEvent::PostMcpCall),
-        GuardrailEventHooks::PostMcpCall
-    );
-    assert_eq!(
-        GuardrailEventHooks::from(GuardrailEvent::RealtimeInputTranscription),
-        GuardrailEventHooks::RealtimeInputTranscription
-    );
+#[tokio::test]
+async fn live_default_hooks() {
+    let live = compression_live(&ports()).await;
+    let mut data = BTreeMap::new();
+    live.moderation(&mut data, "acompletion");
+    assert!(data.is_empty());
+    let error = ProxyHookError::Other("original".to_owned());
+    assert!(live.post_call_failure(&mut data, &error, None).is_none());
+    let response = serde_json::from_str(r#"{"ok":true}"#).unwrap();
+    assert!(live.response_headers(&data, &response).is_empty());
 }
 
 #[tokio::test]
@@ -276,10 +307,8 @@ async fn classes_presidio_hooks() {
     let live = classes.live("pii").await.unwrap();
     assert_eq!(live.overrides(), PRESIDIO_HOOKS);
     let mut data = BTreeMap::new();
-    assert_eq!(
-        live.pre_call(&mut data, "acompletion").await.unwrap(),
-        PreCallOutcome::Unchanged
-    );
+    let outcome = live.pre_call(&mut data, "acompletion").await.unwrap();
+    assert_eq!(outcome, PreCallOutcome::Data(data.clone()));
     let expected = serde_json::from_str::<GuardrailValue>(r#"{"ok":true}"#).unwrap();
     let mut response = Some(expected.clone());
     let answered = live
@@ -294,6 +323,30 @@ async fn classes_presidio_hooks() {
         .unwrap();
     assert_eq!(applied.model.as_deref(), Some("kept"));
     assert_eq!(applied.texts, Some(Vec::new()));
+}
+
+#[tokio::test]
+async fn live_presidio_mixed_logging_only_masks() {
+    let settings = ports();
+    let held = runtime(&settings);
+    install(&held, "pii", PRESIDIO_MIXED).await;
+    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let live = classes.live("pii").await.unwrap();
+    let mut data: BTreeMap<String, GuardrailValue> =
+        serde_json::from_str(r#"{"messages":[{"role":"user","content":"call me at 555-0100"}]}"#)
+            .unwrap();
+    let outcome = live.pre_call(&mut data, "acompletion").await.unwrap();
+    assert_eq!(outcome, PreCallOutcome::Data(data.clone()));
+    let Some(GuardrailValue::Array(messages)) = data.get("messages") else {
+        panic!("messages were dropped");
+    };
+    let Some(GuardrailValue::Object(message)) = messages.first() else {
+        panic!("message was dropped");
+    };
+    assert!(matches!(
+        message.get("content"),
+        Some(GuardrailValue::Text(text)) if text == "MASKED"
+    ));
 }
 
 #[tokio::test]
@@ -390,16 +443,11 @@ async fn classes_xecguard_hooks() {
 async fn live_xecguard_defaults() {
     let (_classes, live) = vendor_classes("xec", XEC).await;
     let mut data = BTreeMap::new();
-    live.moderation(&mut data, "acompletion").unwrap();
+    live.moderation(&mut data, "acompletion");
     let error = ProxyHookError::Other("original".to_owned());
-    assert!(
-        live.post_call_failure(&mut data, &error, None)
-            .unwrap()
-            .is_none()
-    );
+    assert!(live.post_call_failure(&mut data, &error, None).is_none());
     assert!(
         live.response_headers(&data, &GuardrailValue::Null)
-            .unwrap()
             .is_empty()
     );
     let inputs = serde_json::from_str::<GuardrailApiInputs>(r#"{"model":"kept"}"#).unwrap();
@@ -419,10 +467,8 @@ async fn live_tool_permission_hooks() {
     let live = classes.live("tools").await.unwrap();
     assert_eq!(live.overrides(), PERMISSION_HOOKS);
     let mut data = BTreeMap::new();
-    assert_eq!(
-        live.pre_call(&mut data, "acompletion").await.unwrap(),
-        PreCallOutcome::Unchanged
-    );
+    let outcome = live.pre_call(&mut data, "acompletion").await.unwrap();
+    assert_eq!(outcome, PreCallOutcome::Data(data.clone()));
     assert_eq!(live.post_call_success(&mut data, None).await.unwrap(), None);
     let expected =
         serde_json::from_str::<GuardrailValue>(r#"{"choices":[{"message":{"content":"hello"}}]}"#)
@@ -463,16 +509,14 @@ async fn live_policy_overrides_and_defaults() {
             .unwrap(),
         None
     );
-    live.moderation(&mut data, "acompletion").unwrap();
+    live.moderation(&mut data, "acompletion");
     let error = ProxyHookError::Other("original".to_owned());
     assert!(
         live.post_call_failure(&mut data, &error, Some("trace"))
-            .unwrap()
             .is_none()
     );
     assert!(
         live.response_headers(&data, &GuardrailValue::Null)
-            .unwrap()
             .is_empty()
     );
 }
@@ -500,7 +544,7 @@ async fn live_vigil_overrides_and_defaults() {
             .unwrap(),
         None
     );
-    live.moderation(&mut data, "acompletion").unwrap();
+    live.moderation(&mut data, "acompletion");
 }
 
 #[tokio::test]
@@ -508,14 +552,9 @@ async fn live_vigil_defaults() {
     let (_classes, live) = vendor_classes("vigil", VIGIL).await;
     let mut data = BTreeMap::new();
     let error = ProxyHookError::Other("original".to_owned());
-    assert!(
-        live.post_call_failure(&mut data, &error, None)
-            .unwrap()
-            .is_none()
-    );
+    assert!(live.post_call_failure(&mut data, &error, None).is_none());
     assert!(
         live.response_headers(&data, &GuardrailValue::Null)
-            .unwrap()
             .is_empty()
     );
     let inputs = serde_json::from_str::<GuardrailApiInputs>(r#"{"model":"kept"}"#).unwrap();
@@ -545,47 +584,126 @@ async fn classes_typesafe_overrides_and_defaults() {
             .unwrap(),
         None
     );
-    live.moderation(&mut data, "acompletion").unwrap();
+    live.moderation(&mut data, "acompletion");
     let error = ProxyHookError::Other("original".to_owned());
-    assert!(
-        live.post_call_failure(&mut data, &error, None)
-            .unwrap()
-            .is_none()
-    );
+    assert!(live.post_call_failure(&mut data, &error, None).is_none());
     assert!(
         live.response_headers(&data, &GuardrailValue::Null)
-            .unwrap()
             .is_empty()
     );
 }
 
+async fn live_vigil_credentials_check(id: &str, url: &str, key: &str) {
+    let mut settings = ports();
+    settings.secrets = Arc::new(TestSecrets {
+        presidio: false,
+        vendor: true,
+    });
+    let held = runtime(&settings);
+    install(
+        &held,
+        "fallback",
+        r#"{"guardrail":"vigil_guard","mode":"pre_call"}"#,
+    )
+    .await;
+    let configured = concat!(
+        r#"{"guardrail":"vigil_guard","mode":"post_call","#,
+        r#""api_base":"https://explicit.test","api_key":"explicit-key"}"#
+    );
+    install(&held, "explicit", configured).await;
+    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let live = classes.live(id).await.unwrap();
+    let LiveGuardrail::VigilGuard(guard) = live.as_ref() else {
+        panic!("expected Vigil");
+    };
+    assert_eq!(guard.settings.api_base.as_str(), url);
+    assert_eq!(guard.settings.api_key.expose_secret(), key);
+    assert!(live.overrides().apply_guardrail);
+    let inputs = GuardrailApiInputs::default();
+    let answer = live
+        .apply_guardrail(
+            inputs.clone(),
+            &mut BTreeMap::new(),
+            GuardrailInputType::Request,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer, inputs);
+}
+
 #[tokio::test]
-async fn callback_presidio_roundtrip() {
+async fn live_vigil_credentials_fallback() {
+    live_vigil_credentials_check("fallback", "https://lookup.test", "from-lookup").await;
+}
+
+#[tokio::test]
+async fn live_vigil_credentials_explicit() {
+    live_vigil_credentials_check("explicit", "https://explicit.test", "explicit-key").await;
+}
+
+#[tokio::test]
+async fn live_vigil_connect_timeout() {
+    let listener = FullListener::bind().unwrap();
+    let address = listener.address;
+    let params = format!(
+        r#"{{"guardrail":"vigil_guard","mode":"pre_call","api_base":"http://{address}/","api_key":"key"}}"#
+    );
+    let (_classes, live) = vendor_classes("vigil", &params).await;
+    let LiveGuardrail::VigilGuard(guard) = live.as_ref() else {
+        panic!("expected Vigil");
+    };
+    let payload = AnalyzePayload {
+        text: "hello".to_owned(),
+        source: Source::UserInput,
+        mode: AnalyzeMode::Full,
+        metadata: IndexMap::new(),
+    };
+    let error = AsyncPostHandler::post(
+        guard.handler.as_ref(),
+        &format!("http://{address}/analyze"),
+        &HeaderMap::new(),
+        &payload,
+        RequestTimeout {
+            total: Duration::from_secs(5),
+            connect: Duration::from_millis(300),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, TransportError::ConnectTimeout);
+}
+
+#[tokio::test]
+async fn live_presidio_stream() {
     let settings = ports();
     let held = runtime(&settings);
     install(
         &held,
         "pii",
-        r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input","default_on":true}"#,
+        r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input"}"#,
     )
     .await;
-    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
-    let listed = classes.callbacks().callbacks().await;
-    let callback = &listed[0];
-    assert_eq!(callback.class_name(), "_OPTIONAL_PresidioPIIMasking");
-    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
-    let mut data = JsonMap::new();
-    let pre = callback
-        .pre_call(&key, &mut data, CallType::Acompletion)
-        .await
-        .unwrap();
-    assert_eq!(pre, PreCallReturn::Unchanged);
-    let body = serde_json::from_str::<JsonValue>(r#"{"ok":true}"#).unwrap();
-    let post = callback
-        .post_call_success(&mut data, Some(&key), body.clone())
-        .await
-        .unwrap();
-    assert_eq!(post, Some(body));
+    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let guard = classes.live("pii").await.unwrap();
+    let (writer, input) = mpsc::channel(1);
+    let (output, mut reader) = mpsc::channel(1);
+    let event = RawValue::from_string(r#"{"type":"response.completed"}"#.to_owned()).unwrap();
+    writer.send(Ok(StreamEvent::Other(event))).await.unwrap();
+    drop(writer);
+    let mut fields = BTreeMap::new();
+    let stream = StreamCall::Presidio(PresidioStream {
+        data: &mut fields,
+        assembly: &NoAssembly,
+        input,
+        output,
+    });
+    assert!(guard.streaming_iterator(stream).await.unwrap().is_none());
+    let Some(StreamEvent::Other(received)) = reader.recv().await else {
+        panic!("expected the original event");
+    };
+    assert_eq!(received.get(), r#"{"type":"response.completed"}"#);
+    assert!(reader.recv().await.is_none());
 }
 
 #[tokio::test]
