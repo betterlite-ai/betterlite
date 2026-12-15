@@ -20,7 +20,7 @@ use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use tokio::sync::Mutex as AsyncMutex;
 
 use self::beta_headers::reload_beta_headers;
-use self::rows::{DatabaseSettingsRows, availability_snapshot, sso_settings};
+use self::rows::{availability_snapshot, settings_rows, sso_settings};
 use self::secret_manager::SelectingSecretManager;
 use self::semantic_filter::SemanticFilterSlotReload;
 use self::websearch::WebsearchCallbacks;
@@ -107,9 +107,8 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_sso_settings(&self) {
-        let mut reloader = self.reloader.lock().await;
         let rows = sso_settings(&self.handle);
-        reloader.reload_sso(&rows).await;
+        self.reloader.lock().await.reload_sso(&rows).await;
     }
 
     pub async fn reload_cache_settings(&self) {
@@ -130,38 +129,31 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_semantic_filter(&self) {
-        let mut reloader = self.reloader.lock().await;
-        let rows = DatabaseSettingsRows {
-            handle: self.handle.clone(),
-        };
+        let rows = settings_rows(&self.handle);
         let filter: &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> =
             &self.semantic_filter;
-        reloader
+        self.reloader
+            .lock()
+            .await
             .reload_semantic_filter(&rows, Some(filter), self.semantic_filter_router.as_ref())
             .await;
     }
 
     pub async fn reload_websearch_interception(&self) {
-        let mut reloader = self.reloader.lock().await;
-        let rows = DatabaseSettingsRows {
-            handle: self.handle.clone(),
-        };
-        reloader.reload_websearch(&rows, &self.websearch).await;
+        self.reloader
+            .lock()
+            .await
+            .reload_websearch(&settings_rows(&self.handle), &self.websearch)
+            .await;
     }
 
     pub async fn reload_vault_config(&self) {
-        let mut reloader = self.reloader.lock().await;
-        let rows = DatabaseSettingsRows {
-            handle: self.handle.clone(),
-        };
-        reloader.reload_vault(&rows).await;
+        let rows = settings_rows(&self.handle);
+        self.reloader.lock().await.reload_vault(&rows).await;
     }
 
     pub async fn reload_cyberark_config(&self) {
-        let mut reloader = self.reloader.lock().await;
-        let rows = DatabaseSettingsRows {
-            handle: self.handle.clone(),
-        };
-        reloader.reload_cyberark(&rows).await;
+        let rows = settings_rows(&self.handle);
+        self.reloader.lock().await.reload_cyberark(&rows).await;
     }
 }

@@ -329,7 +329,7 @@ async fn disabled_websearch_row_unregisters_the_callback() {
 #[tokio::test]
 async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
     let runtime = Arc::new(FakeRuntime::new(false));
-    let router: Arc<dyn SemanticFilterRuntime> = Arc::clone(&runtime);
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
     let harness = Harness::start(Some(router)).await;
     let (logs, _guard) = capture_logs();
     harness
@@ -392,7 +392,7 @@ async fn an_enabled_semantic_filter_without_a_router_stays_unready() {
 #[tokio::test]
 async fn concurrent_semantic_reloads_rebuild_once() {
     let runtime = Arc::new(FakeRuntime::new(false));
-    let router: Arc<dyn SemanticFilterRuntime> = Arc::clone(&runtime);
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
     let harness = Harness::start(Some(router)).await;
     harness
         .database()

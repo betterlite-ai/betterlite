@@ -226,7 +226,7 @@ impl Harness {
             periodic_reloads: Arc::clone(&self.periodic_reloads),
             reload_sources: self.reload_sources.clone(),
             cache_settings: Arc::clone(&self.cache_settings),
-            cache_reinit: Arc::clone(&self.cache_reinit),
+            cache_reinit: Arc::<RecordingReinit>::clone(&self.cache_reinit),
             cipher: Arc::clone(&self.cipher),
             warnings: Arc::new(Warnings::default()),
             config_cache: Arc::new(ConfigParamCache {

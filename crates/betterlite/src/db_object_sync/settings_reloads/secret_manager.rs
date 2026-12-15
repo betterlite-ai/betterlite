@@ -14,7 +14,8 @@ pub(super) struct SelectingSecretManager {
 
 impl SecretManagerSelection for SelectingSecretManager {
     fn active_manager(&self) -> Option<KeyManagementSystem> {
-        self.manager.as_ref().and_then(|manager| manager.system)
+        let manager = self.manager.as_ref()?;
+        manager.system
     }
 
     fn drop_active_manager(&mut self) {

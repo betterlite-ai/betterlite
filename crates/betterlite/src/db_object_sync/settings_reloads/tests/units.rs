@@ -167,7 +167,7 @@ async fn cache_evictor_deletes_the_prefixed_key() {
 async fn semantic_filter_slot_builds_with_the_resolved_config() {
     let slot = SemanticFilterSlotReload::default();
     let runtime = Arc::new(FakeRuntime::new(false));
-    let router: Arc<dyn SemanticFilterRuntime> = Arc::clone(&runtime);
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
     let config = SemanticFilterConfig {
         enabled: true,
         embedding_model: Some("embed".to_owned()),
@@ -189,7 +189,7 @@ async fn semantic_filter_slot_clears_and_refuses_without_enabled_or_router() {
     let (logs, _guard) = capture_logs();
     let slot = SemanticFilterSlotReload::default();
     let runtime = Arc::new(FakeRuntime::new(false));
-    let router: Arc<dyn SemanticFilterRuntime> = Arc::clone(&runtime);
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
     let mut config = SemanticFilterConfig {
         enabled: true,
         embedding_model: None,
@@ -214,7 +214,7 @@ async fn semantic_filter_slot_reports_a_failed_build() {
     let (logs, _guard) = capture_logs();
     let slot = SemanticFilterSlotReload::default();
     let runtime = Arc::new(FakeRuntime::new(true));
-    let router: Arc<dyn SemanticFilterRuntime> = Arc::clone(&runtime);
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
     let config = SemanticFilterConfig {
         enabled: true,
         embedding_model: None,

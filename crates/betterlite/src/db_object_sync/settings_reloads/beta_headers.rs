@@ -73,12 +73,14 @@ impl ReloadPorts {
     }
 }
 
-pub(super) async fn reload_beta_headers<Memory: MemoryCacheOps>(
+pub(super) async fn reload_beta_headers<Memory>(
     handle: &DatabaseHandle,
     reloads: &Arc<PeriodicReloads>,
     sources: &ReloadSources,
     config_cache: &ConfigParamCache<'_, Memory>,
-) {
+) where
+    Memory: MemoryCacheOps,
+{
     let ports = ReloadPorts::default();
     let table_client = StoreTableClient {
         store: handle.store.as_ref(),

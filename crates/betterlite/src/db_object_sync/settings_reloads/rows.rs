@@ -78,6 +78,12 @@ pub(super) fn availability_snapshot(availability: &Availability) -> Availability
     }
 }
 
+pub(super) fn settings_rows(handle: &DatabaseHandle) -> DatabaseSettingsRows {
+    DatabaseSettingsRows {
+        handle: handle.clone(),
+    }
+}
+
 pub(super) fn sso_settings(handle: &DatabaseHandle) -> DatabaseSsoSettings {
     DatabaseSsoSettings {
         store: Arc::clone(&handle.store),
