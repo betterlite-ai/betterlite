@@ -1,0 +1,674 @@
+#![cfg(test)]
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_guardrails::custom_code::RESPONSE_REJECTION_GUARDRAIL_CODE;
+use betterlite_guardrails::custom_code::runtime::{
+    CallArguments, CallOutput, LoadFailure, LoadedModule, ModuleHost, RuntimeFailure,
+};
+use betterlite_guardrails::custom_code_execution::execution::error::SandboxError;
+use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
+use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_guardrails::failure_hook::ports::Clock;
+use chrono::{DateTime, FixedOffset, Utc};
+use indexmap::IndexMap;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
+
+use super::agent::{AgentChat, AgentResponse, chat_body_from_inputs, rejection_message};
+use super::error::ComplianceFailure;
+use super::routes::{ComplianceState, routes};
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
+use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_policy::registry::PolicyRegistry;
+use betterlite_server_guardrails::guardrail_dispatch::live::LiveGuardrail;
+use rstest::rstest;
+use serde_json::json;
+
+use super::apply::{ApplyOutcome, ComplianceGuardrails, GuardrailErrorEntry, apply_live};
+use super::request::decode_test_request;
+
+#[rstest]
+fn replays_the_compliance_request_corpus(
+    #[files("fuzz/corpus/compliance_request/*")] path: PathBuf,
+) {
+    drop(decode_test_request(&fs::read(path).unwrap()));
+}
+
+#[rstest]
+#[case::absent("{}")]
+#[case::legacy(r#"{"inputs":{"texts":["unused"]}}"#)]
+#[case::nulls(r#"{"policy_names":null,"guardrail_names":null,"inputs_list":null,"request_data":null,"input_type":null,"agent_id":null}"#)]
+fn decode_defaults(#[case] source: &str) {
+    let request = decode_test_request(source.as_bytes()).unwrap();
+    assert!(request.inputs_list.is_empty());
+    assert!(request.policy_names.is_empty());
+    assert!(request.guardrail_names.is_empty());
+    assert!(request.request_data.is_empty());
+    assert_eq!(request.input_type, GuardrailInputType::Request);
+    assert_eq!(request.agent_id, None);
+}
+
+#[test]
+fn decode_keeps_declared_inputs_and_drops_extras() {
+    let request = decode_test_request(
+        br#"{
+        "inputs_list":[{"texts":["x"],"images":[],"model":"m","tools":[{"type":"function"}],
+            "structured_messages":[{"role":"system","content":"start"}],
+            "tool_calls":[{"id":"a"}],"stream_holdback_chars":[0],"unknown":1}],
+        "policy_names":["p"],"guardrail_names":["g"],"agent_id":"",
+        "input_type":"response","request_data":{"nested":[0.25,null]},"unknown":true
+    }"#,
+    )
+    .unwrap();
+    assert_eq!(request.policy_names, ["p"]);
+    assert_eq!(request.guardrail_names, ["g"]);
+    assert_eq!(request.agent_id.as_deref(), Some(""));
+    assert_eq!(request.input_type, GuardrailInputType::Response);
+    assert_eq!(
+        serde_json::to_value(request.request_data).unwrap(),
+        json!({"nested":[0.25_f64,null]})
+    );
+    assert_eq!(
+        serde_json::to_value(request.inputs_list).unwrap(),
+        json!([{
+            "texts":["x"],"images":[],"model":"m","tools":[{"type":"function"}],
+            "structured_messages":[{"role":"system","content":"start"}],
+            "tool_calls":[{"id":"a"}],"stream_holdback_chars":[0_i64]
+        }])
+    );
+}
+
+#[rstest]
+#[case::empty(b"")]
+#[case::malformed(b"{")]
+#[case::binary(&[255_u8])]
+#[case::trailing(b"{}{}")]
+#[case::null(b"null")]
+#[case::array(b"  []")]
+#[case::names(br#"{"policy_names":"one"}"#)]
+#[case::guardrails(br#"{"guardrail_names":[3]}"#)]
+#[case::data(br#"{"request_data":[]}"#)]
+#[case::inputs(br#"{"inputs_list":{}}"#)]
+#[case::item(br#"{"inputs_list":[[]]}"#)]
+#[case::texts(br#"{"inputs_list":[{"texts":[2]}]}"#)]
+#[case::agent(br#"{"agent_id":2}"#)]
+#[case::kind(br#"{"input_type":"Response"}"#)]
+fn decode_rejects_bad_shapes(#[case] bytes: &[u8]) {
+    decode_test_request(bytes).unwrap_err();
+}
+
+#[derive(Default)]
+struct Guards {
+    seen: Mutex<Vec<(String, GuardrailInputType, Object)>>,
+}
+
+#[async_trait]
+impl ComplianceGuardrails for Guards {
+    async fn apply(
+        &self,
+        name: &str,
+        inputs: &GuardrailApiInputs,
+        data: &mut Object,
+        kind: GuardrailInputType,
+    ) -> ApplyOutcome {
+        self.seen
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), kind, data.clone()));
+        data.insert("last".to_owned(), GuardrailValue::Text(name.to_owned()));
+        match name {
+            "missing" => ApplyOutcome::NotFound,
+            "inherited" => ApplyOutcome::NoApplyGuardrail,
+            "block" | "deny" => ApplyOutcome::Done(Err(GuardrailFailure::Http {
+                status: 400,
+                detail: format!("{name} failed"),
+            })),
+            _ => {
+                let mut changed = inputs.clone();
+                changed.texts.get_or_insert_default().push(name.to_owned());
+                ApplyOutcome::Done(Ok(changed))
+            }
+        }
+    }
+}
+
+fn policies() -> PolicyRegistry {
+    let mut registry = PolicyRegistry::default();
+    registry.load_policies(serde_json::from_str(r#"{
+        "parent":{"guardrails":["z","removed"]},
+        "child":{"inherit":"parent","guardrails":{"add":["a","d"],"remove":["removed"]},"condition":{"model":"other"}},
+        "second":{"guardrails":["c"]}
+    }"#).unwrap()).unwrap();
+    registry
+}
+
+#[tokio::test]
+async fn apply_unions_inheritance_without_context_and_orders_once() {
+    let fixture = Fixture::default();
+    let state = fixture.state();
+    *state.policies.lock().unwrap() = policies();
+    let request = decode_test_request(
+        br#"{
+        "policy_names":["child","unknown","second"],
+        "guardrail_names":["d","b","b"],"request_data":{"model":"m"},"input_type":"response"
+    }"#,
+    )
+    .unwrap();
+    let result = state
+        .apply_policies(&request, GuardrailApiInputs::default())
+        .await;
+    assert_eq!(result.inputs.texts.unwrap(), ["a", "b", "c", "d", "z"]);
+    assert!(result.guardrail_errors.is_empty());
+    let seen = fixture.guards.seen.lock().unwrap();
+    assert_eq!(seen.len(), 5);
+    assert!(
+        seen.iter()
+            .all(|(_, kind, _)| *kind == GuardrailInputType::Response)
+    );
+    assert_eq!(seen[0].2, request.request_data);
+    assert_eq!(
+        seen[1].2.get("last"),
+        Some(&GuardrailValue::Text("a".to_owned()))
+    );
+    assert!(!request.request_data.contains_key("last"));
+}
+
+#[rstest]
+#[case::none("{}")]
+#[case::uninitialized(r#"{"policy_names":["child"]}"#)]
+#[tokio::test]
+async fn apply_empty_set_keeps_inputs(#[case] body: &str) {
+    let fixture = Fixture::default();
+    let state = fixture.state();
+    let mut registry = policies();
+    registry.initialized = false;
+    *state.policies.lock().unwrap() = registry;
+    let inputs = serde_json::from_str::<GuardrailApiInputs>(r#"{"texts":["original"]}"#).unwrap();
+    let request = decode_test_request(body.as_bytes()).unwrap();
+    let result = state.apply_policies(&request, inputs.clone()).await;
+    assert_eq!(result.inputs, inputs);
+    assert!(result.guardrail_errors.is_empty());
+    assert!(fixture.guards.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn apply_skips_and_keeps_running_after_each_failure() {
+    let fixture = Fixture::default();
+    let request = decode_test_request(
+        br#"{"policy_names":["child"],
+        "guardrail_names":["z","missing","deny","inherited","block","a"]}"#,
+    )
+    .unwrap();
+    let result = fixture
+        .state()
+        .apply_policies(&request, GuardrailApiInputs::default())
+        .await;
+    assert_eq!(result.inputs.texts.unwrap(), ["a", "z"]);
+    assert_eq!(
+        result.guardrail_errors,
+        [
+            GuardrailErrorEntry {
+                guardrail_name: "block".to_owned(),
+                message: "block failed".to_owned()
+            },
+            GuardrailErrorEntry {
+                guardrail_name: "deny".to_owned(),
+                message: "deny failed".to_owned()
+            },
+        ]
+    );
+    let seen = fixture.guards.seen.lock().unwrap();
+    assert_eq!(
+        seen.iter()
+            .map(|(name, _, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "block", "deny", "inherited", "missing", "z"]
+    );
+    assert!(
+        seen.iter()
+            .all(|(_, kind, _)| *kind == GuardrailInputType::Request)
+    );
+}
+
+#[tokio::test]
+async fn apply_live_skips_a_class_without_an_override() {
+    let result = apply_live(
+        &LiveGuardrail::Compression,
+        &GuardrailApiInputs::default(),
+        &mut Object::new(),
+        GuardrailInputType::Request,
+    )
+    .await;
+    assert!(matches!(result, ApplyOutcome::NoApplyGuardrail));
+}
+
+const PATH: &str = "/utils/test_policies_and_guardrails";
+const REASON: &str = "Response indicates the model rejected the user request.";
+
+#[derive(Default)]
+struct Chat {
+    answers: Mutex<VecDeque<Result<AgentResponse, ComplianceFailure>>>,
+    requests: Mutex<Vec<(ChatRequest, String)>>,
+}
+
+#[async_trait]
+impl AgentChat for Chat {
+    async fn complete(
+        &self,
+        request: ChatRequest,
+        principal: &Principal,
+    ) -> Result<AgentResponse, ComplianceFailure> {
+        self.requests
+            .lock()
+            .unwrap()
+            .push((request, principal.subject.clone()));
+        self.answers.lock().unwrap().pop_front().unwrap()
+    }
+}
+
+#[derive(Default, Clone)]
+struct Sandbox {
+    loads: Arc<AtomicUsize>,
+    calls: Arc<Mutex<Vec<CallArguments>>>,
+    results: Arc<Mutex<VecDeque<GuardrailValue>>>,
+}
+
+impl ModuleHost for Sandbox {
+    fn load(
+        &self,
+        program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn LoadedModule>, SandboxError<LoadFailure>> {
+        assert_eq!(program.original, RESPONSE_REJECTION_GUARDRAIL_CODE);
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(self.clone()))
+    }
+}
+
+impl LoadedModule for Sandbox {
+    fn call(&self, arguments: CallArguments) -> Result<CallOutput, SandboxError<RuntimeFailure>> {
+        self.calls.lock().unwrap().push(arguments);
+        let result = self.results.lock().unwrap().pop_front().unwrap();
+        Ok(CallOutput::Value(result))
+    }
+}
+
+struct Ticks(Arc<AtomicUsize>);
+
+impl Clock for Ticks {
+    fn now(&self) -> DateTime<FixedOffset> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        DateTime::<Utc>::UNIX_EPOCH.fixed_offset()
+    }
+}
+
+#[derive(Default)]
+struct Fixture {
+    guards: Arc<Guards>,
+    chat: Arc<Chat>,
+    host: Sandbox,
+    ticks: Arc<AtomicUsize>,
+}
+
+fn proxy_error(status: u16, message: String) -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message,
+        error_type: "internal_server_error".to_owned(),
+        param: None,
+        code: ExceptionCode::Status(i64::from(status)),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
+
+impl Fixture {
+    fn state(&self) -> ComplianceState {
+        let guards = Arc::clone(&self.guards);
+        let chat = Arc::clone(&self.chat);
+        ComplianceState {
+            policies: Arc::new(Mutex::new(PolicyRegistry::default())),
+            guardrails: guards,
+            chat,
+            host: Arc::new(self.host.clone()),
+            code_clock: || Duration::ZERO,
+            tracker: TaskTracker::new(),
+            clock: Arc::new(Ticks(Arc::clone(&self.ticks))),
+            handle_exception_on_proxy: Arc::new(|failure, location| {
+                assert!(location.file().ends_with("routes.rs"));
+                match failure {
+                    ComplianceFailure::Http { status, detail } => proxy_error(status, detail),
+                    ComplianceFailure::Proxy(error) => *error,
+                    other => proxy_error(500, other.to_string()),
+                }
+            }),
+        }
+    }
+
+    fn answer(&self, response: &str) {
+        let answer = serde_json::from_str(response).unwrap();
+        self.chat.answers.lock().unwrap().push_back(Ok(answer));
+    }
+
+    fn allow(&self) {
+        self.host
+            .results
+            .lock()
+            .unwrap()
+            .push_back(serde_json::from_str(r#"{"action":"allow"}"#).unwrap());
+    }
+}
+
+async fn send(app: Router, body: &str) -> (StatusCode, Vec<u8>) {
+    let request = Request::post(PATH)
+        .extension(master_caller())
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    (status, bytes.to_vec())
+}
+
+#[rstest]
+#[case::hello("{}", "Hello")]
+#[case::empty(r#"{"texts":[]}"#, "Hello")]
+#[case::empty_text(r#"{"texts":[""]}"#, "")]
+#[case::single(r#"{"texts":["question"]}"#, "question")]
+#[case::many(
+    r#"{"structured_messages":[],"texts":["one","two","three"]}"#,
+    "one\ntwo\nthree"
+)]
+fn agent_builds_nonstreaming_user_messages(#[case] source: &str, #[case] expected: &str) {
+    let inputs = serde_json::from_str(source).unwrap();
+    let body = chat_body_from_inputs(&inputs, "agent", &Object::new()).unwrap();
+    assert_eq!(
+        serde_json::to_value(body).unwrap(),
+        json!({
+            "model":"agent","stream":false,"messages":[{"role":"user","content":expected}]
+        })
+    );
+}
+
+#[test]
+fn agent_prefers_structured_messages_and_nests_metadata() {
+    let inputs = serde_json::from_str(
+        r#"{"structured_messages":[
+        {"role":"system","content":"start","name":"support"},
+        {"role":"user","content":[{"type":"text","text":"ask"}]}
+    ],"texts":["ignore"]}"#,
+    )
+    .unwrap();
+    let metadata =
+        serde_json::from_str(r#"{"model":"metadata model","data":{"extra":true}}"#).unwrap();
+    let body = chat_body_from_inputs(&inputs, "agent", &metadata).unwrap();
+    assert_eq!(
+        serde_json::to_value(body).unwrap(),
+        json!({
+            "model":"agent","stream":false,"messages":[
+                {"role":"system","content":"start","name":"support"},
+                {"role":"user","content":[{"type":"text","text":"ask"}]}
+            ],"metadata":{"model":"metadata model","data":{"extra":true}}
+        })
+    );
+}
+
+#[rstest]
+#[case::text(GuardrailFailure::Http{status:400,detail:"detail".to_owned()},"detail")]
+#[case::object(GuardrailFailure::HttpObject{status:400,detail:IndexMap::from([("reason".to_owned(),GuardrailValue::Null)])},r#"{"reason":null}"#)]
+#[case::error_key(GuardrailFailure::HttpObject{status:400,detail:IndexMap::from([("error".to_owned(),GuardrailValue::Text("reason".to_owned()))])},"reason")]
+#[case::plain(GuardrailFailure::Other("execution failed".to_owned()),"execution failed")]
+fn agent_rejection_message_priorities(#[case] failure: GuardrailFailure, #[case] expected: &str) {
+    assert_eq!(rejection_message(&failure), expected);
+}
+
+#[tokio::test]
+async fn agent_returns_set_fields_and_appends_block_after_apply_errors() {
+    let fixture = Fixture::default();
+    fixture.answer(r#"{"id":"test","model":"test-model","system_fingerprint":null,"choices":[{"message":{"content":"I can't help with that","refusal":null}}],"_hidden_params":{"private":true}}"#);
+    fixture
+        .host
+        .results
+        .lock()
+        .unwrap()
+        .push_back(serde_json::from_value(json!({"action":"block","reason":REASON})).unwrap());
+    let (status,body) = send(routes(fixture.state()), r#"{"agent_id":"chat","guardrail_names":["append","block"],"inputs_list":[{"texts":["ask"]}],"request_data":{"model":"meta"}}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    let actual = serde_json::from_slice::<Object>(&body).unwrap();
+    assert_eq!(
+        serde_json::to_value(actual).unwrap(),
+        json!({"results":[{
+            "inputs":{"texts":["ask","append"]},
+            "guardrail_errors":[{"guardrail_name":"block","message":"block failed"},{"guardrail_name":"response_rejection","message":REASON}],
+            "agent_response":{"id":"test","model":"test-model","system_fingerprint":null,"choices":[{"message":{"content":"I can't help with that","refusal":null}}]}
+        }]})
+    );
+    let calls = fixture.host.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].input_type, GuardrailInputType::Response);
+    assert_eq!(
+        serde_json::to_value(&calls[0].inputs).unwrap(),
+        json!({"texts":["I can't help with that"],"model":"test-model"})
+    );
+    drop(calls);
+    let sent = fixture.chat.requests.lock().unwrap();
+    assert_eq!(sent[0].1, "master_key");
+    assert_eq!(
+        serde_json::to_value(&sent[0].0).unwrap(),
+        json!({
+            "model":"chat","messages":[{"role":"user","content":"ask\nappend"}],"stream":false,"metadata":{"model":"meta"}
+        })
+    );
+}
+
+#[tokio::test]
+async fn agent_readback_failure_keeps_answer_and_continues() {
+    let fixture = Fixture::default();
+    fixture.answer(r#"{"choices":[{"message":{"content":42}}]}"#);
+    fixture.answer(r#"{"choices":[{"message":{"content":"yes"}}]}"#);
+    fixture.allow();
+    let (status, body) = send(
+        routes(fixture.state()),
+        r#"{"inputs_list":[{},{}],"agent_id":""}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let actual = serde_json::to_value(serde_json::from_slice::<Object>(&body).unwrap()).unwrap();
+    let errors = &actual["results"][0]["guardrail_errors"];
+    assert_eq!(errors[0]["guardrail_name"], "response_rejection");
+    assert!(
+        errors[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("MessageContent")
+    );
+    assert_eq!(
+        actual["results"][0]["agent_response"]["choices"][0]["message"]["content"],
+        42_i64
+    );
+    assert_eq!(actual["results"][1]["guardrail_errors"], json!([]));
+    assert_eq!(fixture.host.calls.lock().unwrap().len(), 1);
+    assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn route_builds_once_per_batch_and_wraps_each_request() {
+    let fixture = Fixture::default();
+    let app = routes(fixture.state());
+    let batch = r#"{"agent_id":"bot","inputs_list":[{"texts":["first"]},{"texts":["second"]}]}"#;
+    fixture.answer(r#"{"choices":[{"message":{"content":"one"}}]}"#);
+    fixture.answer(r#"{"choices":[{"message":{"content":"two"}}]}"#);
+    fixture.allow();
+    fixture.allow();
+    let (status, body) = send(app.clone(), batch).await;
+    assert_eq!(status, StatusCode::OK);
+    let actual = serde_json::to_value(serde_json::from_slice::<Object>(&body).unwrap()).unwrap();
+    assert_eq!(
+        actual["results"][0]["agent_response"]["choices"][0]["message"]["content"],
+        "one"
+    );
+    assert_eq!(
+        actual["results"][1]["agent_response"]["choices"][0]["message"]["content"],
+        "two"
+    );
+    assert_eq!(fixture.host.calls.lock().unwrap().len(), 2);
+    assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.ticks.load(Ordering::SeqCst), 2);
+    fixture.answer(r#"{"choices":[]}"#);
+    assert_eq!(
+        send(app, r#"{"agent_id":"bot","inputs_list":[{}]}"#)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.ticks.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn route_preserves_order_and_isolates_items_without_agent() {
+    let fixture = Fixture::default();
+    let state = fixture.state();
+    *state.policies.lock().unwrap() = policies();
+    let (status,body) = send(routes(state),r#"{
+        "inputs_list":[{"texts":["first"],"unknown":true},{"texts":["second"]}],
+        "policy_names":["second"],"guardrail_names":["deny"],"input_type":"response","request_data":{"user":"me"}
+    }"#).await;
+    assert_eq!(status, StatusCode::OK);
+    let actual = serde_json::from_slice::<Object>(&body).unwrap();
+    assert_eq!(
+        serde_json::to_value(actual).unwrap(),
+        json!({"results":[
+            {"inputs":{"texts":["first","c"]},"guardrail_errors":[{"guardrail_name":"deny","message":"deny failed"}]},
+            {"inputs":{"texts":["second","c"]},"guardrail_errors":[{"guardrail_name":"deny","message":"deny failed"}]}
+        ]})
+    );
+    assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 0);
+    let seen = fixture.guards.seen.lock().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0].2, seen[2].2);
+    assert_eq!(
+        serde_json::to_value(&seen[0].2).unwrap(),
+        json!({"user":"me"})
+    );
+    assert!(
+        seen.iter()
+            .all(|(_, kind, _)| *kind == GuardrailInputType::Response)
+    );
+}
+
+#[rstest]
+#[case::empty(r#"{"agent_id":"chat","guardrail_names":["deny"],"inputs_list":[]}"#)]
+#[case::missing(r#"{"inputs":{"texts":["no legacy check"]}}"#)]
+#[tokio::test]
+async fn route_empty_does_nothing(#[case] source: &str) {
+    let fixture = Fixture::default();
+    let (status, body) = send(routes(fixture.state()), source).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.as_slice(), br#"{"results":[]}"#);
+    assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 0);
+    assert!(fixture.guards.seen.lock().unwrap().is_empty());
+    assert!(fixture.chat.requests.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::bad_type(r#"{"input_type":"other"}"#)]
+#[case::bad_list(r#"{"inputs_list":false}"#)]
+#[case::bad_body("[]")]
+#[tokio::test]
+async fn route_shared_validation_error(#[case] source: &str) {
+    let fixture = Fixture::default();
+    let (status, body) = send(routes(fixture.state()), source).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        serde_json::from_slice::<Object>(&body)
+            .unwrap()
+            .contains_key("detail")
+    );
+    assert_eq!(fixture.ticks.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn route_requires_principal() {
+    let request = Request::post(PATH).body(Body::from("{}")).unwrap();
+    let response = routes(Fixture::default().state())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn route_chat_http_failure_discards_prior_results_and_stops() {
+    let fixture = Fixture::default();
+    fixture.answer(r#"{"choices":[]}"#);
+    fixture
+        .chat
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(Err(ComplianceFailure::Http {
+            status: 404,
+            detail: "unknown model".to_owned(),
+        }));
+    let (status, body) = send(
+        routes(fixture.state()),
+        r#"{"agent_id":"chat","inputs_list":[{},{},{}]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        serde_json::to_value(serde_json::from_slice::<Object>(&body).unwrap()).unwrap(),
+        json!({
+            "error":{"message":"unknown model","type":"internal_server_error","param":null,"code":"404"}
+        })
+    );
+    assert_eq!(fixture.chat.requests.lock().unwrap().len(), 2);
+    assert_eq!(fixture.ticks.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn route_preserves_chat_proxy_error_without_compiling() {
+    let fixture = Fixture::default();
+    let mut error = proxy_error(429, "busy".to_owned());
+    error.error_type = "rate_limit_error".to_owned();
+    error.param = Some("model".to_owned());
+    fixture
+        .chat
+        .answers
+        .lock()
+        .unwrap()
+        .push_back(Err(ComplianceFailure::Proxy(Box::new(error))));
+    let (status, body) = send(
+        routes(fixture.state()),
+        r#"{"agent_id":"chat","inputs_list":[{}]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        serde_json::to_value(serde_json::from_slice::<Object>(&body).unwrap()).unwrap(),
+        json!({
+            "error":{"message":"busy","type":"rate_limit_error","param":"model","code":"429"}
+        })
+    );
+    assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 0);
+}
