@@ -13,8 +13,11 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::{fs, sync::Arc};
+use tempfile::NamedTempFile;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
+use tracing::subscriber::set_default;
 
 use super::estimate::{AttachmentImpact, append_keys, row_limit_from_env};
 use super::matching::{alias_filter, filter_by_tags, tags_of};
@@ -393,4 +396,22 @@ fn limit_default_and_override() {
             .to_string()
             .contains("MAX_POLICY_ESTIMATE_IMPACT_ROWS")
     );
+}
+
+#[tokio::test]
+async fn route_logs_query_failure() {
+    let log = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .with_target(false)
+        .without_time()
+        .with_ansi(false)
+        .finish();
+    let guard = set_default(subscriber);
+    let (status, _detail) = post(Some(disconnected()), r#"{"policy_name":"p","keys":["*"]}"#).await;
+    drop(guard);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let message = fs::read_to_string(log.path()).unwrap();
+    assert!(message.contains("ERROR"));
+    assert!(message.contains("Error estimating attachment impact: No DB Connected."));
 }
