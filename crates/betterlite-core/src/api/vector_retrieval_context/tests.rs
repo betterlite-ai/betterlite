@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
+use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,42 +73,45 @@ struct Masks {
 impl Guardrails for Masks {
     type Callback = &'static str;
     type Error = Block;
-    async fn select(&mut self, data: &JsonObject) -> Result<Vec<Self::Callback>, Block> {
+    fn select(
+        &mut self,
+        data: &JsonObject,
+    ) -> impl Future<Output = Result<Vec<Self::Callback>, Block>> + Send {
         self.requests.push(data.clone());
-        Ok(if self.enabled {
+        ready(Ok(if self.enabled {
             vec!["mask_a", "mask_b"]
         } else {
             Vec::new()
-        })
+        }))
     }
-    async fn scan(
+    fn scan(
         &mut self,
         callback: &Self::Callback,
         data: &JsonObject,
         mut messages: Vec<ChatMessage>,
-    ) -> Result<Vec<ChatMessage>, Block> {
-        assert_eq!(self.requests, [data.clone()]);
+    ) -> impl Future<Output = Result<Vec<ChatMessage>, Block>> + Send {
+        assert_eq!(self.requests.as_slice(), slice::from_ref(data));
         let message = messages.first_mut().unwrap();
         let Some(MessageContent::Text(text)) = &mut message.content else {
-            return Ok(Vec::new());
+            return ready(Ok(Vec::new()));
         };
         self.scans.push(((*callback).to_owned(), text.clone()));
         if *callback == "mask_a" {
             text.push_str("masked");
-            return Ok(messages);
+            return ready(Ok(messages));
         }
         if self.block {
-            return Err(Block {
+            return ready(Err(Block {
                 status: 400,
                 kind: "guardrail_intervention",
                 param: None,
                 code: "guardrail_blocked",
-            });
+            }));
         }
         if text.contains("\n\nb\n") {
-            return Ok(Vec::new());
+            return ready(Ok(Vec::new()));
         }
-        Ok(vec![message.clone(), message.clone()])
+        ready(Ok(vec![message.clone(), message.clone()]))
     }
 }
 
@@ -205,15 +210,15 @@ impl Fixture {
                 env: &env,
             },
         };
-        let mut routed;
+        let mut forwarding;
         let mut unused = TestSearch::Reject(Vec::new());
         let (direct, router): (&mut dyn Search, Option<&mut dyn Search>) = match &mut self.router {
             Some(metadata) => {
-                routed = TestSearch::Routed {
+                forwarding = TestSearch::Routed {
                     sdk: &mut sdk,
                     metadata,
                 };
-                (&mut unused, Some(&mut routed))
+                (&mut unused, Some(&mut forwarding))
             }
             None => (&mut sdk, None),
         };
@@ -571,22 +576,25 @@ fn assert_mixed_log(log: &Log) {
 struct Database(LiteLlmManagedVectorStore);
 
 impl VectorStoreDatabase for Database {
-    async fn stores(&self) -> Result<Vec<LiteLlmManagedVectorStore>, TableError> {
-        Ok(vec![self.0.clone()])
+    fn stores(
+        &self,
+    ) -> impl Future<Output = Result<Vec<LiteLlmManagedVectorStore>, TableError>> + Send {
+        ready(Ok(vec![self.0.clone()]))
     }
-    async fn indexes(&self) -> Result<Vec<LiteLlmManagedVectorStoreIndex>, TableError> {
-        Ok(Vec::new())
+    fn indexes(
+        &self,
+    ) -> impl Future<Output = Result<Vec<LiteLlmManagedVectorStoreIndex>, TableError>> + Send {
+        ready(Ok(Vec::new()))
     }
 }
 
 impl VectorStoreSelectionDatabase for Database {
-    async fn find_store(&self, id: &str) -> Result<Option<LiteLlmManagedVectorStore>, TableError> {
-        Ok(self
-            .0
-            .vector_store_id
-            .as_deref()
-            .filter(|stored| *stored == id)
-            .map(|_| self.0.clone()))
+    fn find_store(
+        &self,
+        vector_store_id: &str,
+    ) -> impl Future<Output = Result<Option<LiteLlmManagedVectorStore>, TableError>> + Send {
+        let found = self.0.vector_store_id.as_deref() == Some(vector_store_id);
+        ready(Ok(found.then(|| self.0.clone())))
     }
 }
 

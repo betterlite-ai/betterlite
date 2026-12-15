@@ -73,7 +73,7 @@ pub struct VectorStoreSearchError {
 }
 
 #[derive(Debug, Error)]
-pub enum HookError<E: Error + 'static> {
+pub enum HookError<E> {
     #[error(transparent)]
     Search(Box<VectorStoreSearchError>),
     #[error("{0}")]
@@ -202,7 +202,7 @@ impl<D: VectorStoreSelectionDatabase, G: Guardrails> Hook<'_, D, G> {
 }
 
 impl Augmentation {
-    fn record<E: Error + 'static>(
+    fn record<E>(
         self,
         model: &str,
         mode: Option<&Json>,
