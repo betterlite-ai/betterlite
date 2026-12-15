@@ -236,29 +236,25 @@ async fn raised_timeout_text_is_not_a_migration_deadline() {
 }
 
 #[tokio::test]
-async fn translated_statement_timeout_obeys_the_migration_outage_policy() {
+async fn delayed_independent_cancellation_is_fatal_even_with_outage_tolerance() {
     let database = ConfigDatabase::open(vec![
-        String::from("CREATE FUNCTION translated_read() RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(15); RETURN NULL; EXCEPTION WHEN query_canceled THEN RAISE EXCEPTION 'tiempo de espera agotado' USING ERRCODE = '57014'; END $$"),
-        String::from(r#"CREATE VIEW "LiteLLM_Config" AS SELECT 'probe'::text AS param_name, translated_read() AS param_value"#),
+        String::from("CREATE FUNCTION slow_interrupt_read() RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(5.2); PERFORM pg_cancel_backend(pg_backend_pid()); PERFORM pg_sleep(1); RETURN NULL; END $$"),
+        String::from(r#"CREATE VIEW "LiteLLM_Config" AS SELECT 'probe'::text AS param_name, slow_interrupt_read() AS param_value"#),
     ]).await;
-    let outcome = run_migrations(
+    let error = run_migrations(
         &database.handle,
         &migration_config(true),
         Some(&SecretString::from("current")),
     )
     .await
-    .unwrap();
-    let Some(MigrationOutcome::Failed(failure)) = outcome.map(reported) else {
-        panic!("expected a tolerated timeout");
+    .unwrap_err();
+    let DatabaseStepError::StoredValues { source } = error else {
+        panic!("expected an interrupted read");
     };
-    assert!(failure.message.contains("operation timed out"));
-    let MigrationError::Read(driver) = failure.cause else {
-        panic!("expected a read failure");
+    let MigrationError::Read(driver) = &source.0.cause else {
+        panic!("expected a database read failure");
     };
-    assert_eq!(
-        driver.as_db_error().unwrap().message(),
-        "tiempo de espera agotado"
-    );
+    assert_eq!(driver.code().unwrap().code(), "57014");
     database.close().await;
 }
 

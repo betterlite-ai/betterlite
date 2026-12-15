@@ -14,7 +14,6 @@ use betterlite_secrets::secret_codec::{
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
-use tokio_postgres::error::SqlState;
 
 use super::super::{DatabaseStepError, run_migrations, settings};
 use super::support::capture_logs;
@@ -434,7 +433,8 @@ async fn locked_rotation_row_times_out_and_never_commits() {
     let MigrationError::Write(source) = failure.cause else {
         panic!("expected a timed-out update");
     };
-    assert_eq!(source.code(), Some(&SqlState::QUERY_CANCELED));
+    assert!(source.as_db_error().is_none());
+    assert_eq!(source.to_string(), "timeout waiting for server");
     // A failed rotation discards its modified session, leaving only the blocker.
     assert_eq!(database.pool.status().size, 1);
     tx.rollback().await.unwrap();

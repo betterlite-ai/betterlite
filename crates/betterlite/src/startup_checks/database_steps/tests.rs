@@ -36,9 +36,11 @@ use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::ports::AgentGrantMigration;
 
 mod classifier_tests;
+mod heartbeat_tests;
 mod lifecycle_tests;
 mod migrations_tests;
 mod passwords_tests;
+mod redis_fallback_tests;
 mod redis_tests;
 mod settings_tests;
 pub(super) mod support;

@@ -49,6 +49,7 @@ use super::support::capture_logs;
 use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
 use super::{lifecycle_inputs, stalled_handle};
 use crate::deployment_sync::ports::DatabaseHandle;
+use crate::proxy_state::ProxyStateVariable;
 
 const REQUEST_TOLERATED: &str = "general_settings:\n  allow_requests_on_db_unavailable: true\n";
 const PRE_CONNECT_WARNING: &str = "database connection failed before setup; continuing without a database because allow_requests_on_db_unavailable is enabled";
@@ -535,6 +536,40 @@ async fn startup_retains_the_writer_when_the_reader_is_unavailable() {
     close_opened(opened, fixture).await;
 }
 
+#[tokio::test]
+async fn view_setup_publishes_the_spend_logs_estimate_through_lifecycle_state() {
+    let fixture = provision_fixture(vec![
+        String::from(r#"CREATE TABLE "LiteLLM_SpendLogs" (id BIGINT)"#),
+        String::from(r#"INSERT INTO "LiteLLM_SpendLogs" VALUES (1), (2), (3), (4), (5)"#),
+        String::from(r#"ANALYZE "LiteLLM_SpendLogs""#),
+    ])
+    .await;
+    let environment = environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())]);
+    let opened = open_database(
+        &load_config("", &[]),
+        &environment,
+        None,
+        Arc::new(Availability::default()),
+        lifecycle_inputs(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let state = Arc::clone(&opened.lifecycle.state);
+    timeout(Duration::from_secs(10), async {
+        while state.get_proxy_state_variable(ProxyStateVariable::SpendLogsRowCount) != 5 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        state.get_proxy_state_variable(ProxyStateVariable::SpendLogsRowCount),
+        5
+    );
+    close_opened(opened, fixture).await;
+}
+
 struct PendingReporter(Arc<Notify>);
 
 impl HealthFailureReporter for PendingReporter {
@@ -606,6 +641,7 @@ async fn rejected_writer_login_keeps_a_healthy_reader_but_fails_with_two_bad_con
     opened.running.shutdown().await;
     let mut missing = lifecycle_inputs();
     missing.reader = Some(unavailable_handle().store);
+    let (logs, _guard) = capture_logs();
     let error = open_database(&config, &env, None, flags, missing)
         .await
         .err()
@@ -614,6 +650,9 @@ async fn rejected_writer_login_keeps_a_healthy_reader_but_fails_with_two_bad_con
         panic!("expected a writer login failure");
     };
     assert!(!source.is_connection_failure());
+    let text = logs.contents();
+    assert!(!text.contains("Failed to connect to read replica DB"));
+    assert!(!text.contains("Falling back to the writer for reads"));
     reader.close().await;
 }
 

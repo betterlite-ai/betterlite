@@ -932,11 +932,13 @@ async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections()
     assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
     flags.writer_unavailable.store(false, Ordering::SeqCst);
     flags.reader_unavailable.store(false, Ordering::SeqCst);
-    assert!(
-        select_usage_redis(Some(client), &config, &resolve, &wiring, &attach)
-            .await
-            .unwrap()
-            .is_none()
+    let reader_selected = select_usage_redis(Some(client), &config, &resolve, &wiring, &attach)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reader_selected.transport.settings.port,
+        Some(i64::from(port))
     );
     flags.writer_unavailable.store(true, Ordering::SeqCst);
     flags.reader_unavailable.store(true, Ordering::SeqCst);
