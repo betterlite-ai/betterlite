@@ -56,6 +56,8 @@ description: >-
   which add the cases.
 scope:
   paths:
+    - "crates/betterlite-server/src/budget_services/tests.rs"
+    - "crates/betterlite-server/src/budget_services/error.rs"
     - crates/betterlite-server/src/budget_services/production.rs
     - crates/betterlite-server/src/budget_services/production/**
     - crates/betterlite-auth/src/spend_reseed/production.rs
