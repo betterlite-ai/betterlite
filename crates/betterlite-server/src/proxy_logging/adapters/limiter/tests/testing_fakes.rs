@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::PoisonError;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -30,9 +30,9 @@ use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
 // the fake caches a rate-limit hook reads and settles against, with the token increments kept for assertions
 #[derive(Default)]
 pub(crate) struct FakeCache {
-    counters: std::sync::Mutex<BTreeMap<String, CacheCounterValue>>,
-    gauges: std::sync::Mutex<BTreeMap<String, GaugeCacheValue>>,
-    increments: std::sync::Mutex<Vec<IncrementOperation>>,
+    counters: Mutex<BTreeMap<String, CacheCounterValue>>,
+    gauges: Mutex<BTreeMap<String, GaugeCacheValue>>,
+    increments: Mutex<Vec<IncrementOperation>>,
 }
 
 #[cfg(test)]
