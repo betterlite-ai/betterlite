@@ -62,23 +62,28 @@ async fn execute(
     harness.execution.execute_guardrail_hook(call, data).await
 }
 
-#[tokio::test(start_paused = true)]
-async fn pre_call_replacement_preserves_only_the_guardrail_records() {
-    let setup = harness();
-    let mut data = map(r#"{"metadata":{"custom":"before","removed":true}}"#);
+async fn apply_replacement(setup: &Harness, returned: JsonMap, data: &mut JsonMap) {
     let callback = fake(
         "ToolPermissionGuardrail",
         Some(guardrail(Some(NAME))),
-        Answer::Replace(map(r#"{"metadata":{"custom":"after"}}"#)),
+        Answer::Replace(returned),
         &setup.log,
     );
-    let answer = execute(&setup, &callback, GuardrailHook::PreCall, &mut data)
+    let answer = execute(setup, &callback, GuardrailHook::PreCall, data)
         .await
         .unwrap();
     let HookAnswer::PreCall(replacement) = answer else {
         panic!("expected pre-call data");
     };
-    process_pre_call_response(replacement, &mut data, CallType::Acompletion).unwrap();
+    process_pre_call_response(replacement, data, CallType::Acompletion).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn pre_call_replacement_preserves_only_the_guardrail_records() {
+    let setup = harness();
+    let mut data = map(r#"{"metadata":{"custom":"before","removed":true}}"#);
+    let returned = map(r#"{"metadata":{"custom":"after"}}"#);
+    apply_replacement(&setup, returned, &mut data).await;
     assert_eq!(records(&data), [(text("success"), text("pre_call"))]);
     assert_eq!(metadata_field(&data, "custom"), Some(&text("after")));
     assert_eq!(metadata_field(&data, "removed"), None);
@@ -474,21 +479,9 @@ async fn pre_call_replacement_preserves_equal_invocations() {
     let mut setup = harness();
     setup.execution.clock = Arc::new(FixedClock);
     let mut data = map(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
-    for _ in 0..2_u8 {
-        let callback = fake(
-            "ToolPermissionGuardrail",
-            Some(guardrail(Some(NAME))),
-            Answer::Replace(data.clone()),
-            &setup.log,
-        );
-        let answer = execute(&setup, &callback, GuardrailHook::PreCall, &mut data)
-            .await
-            .unwrap();
-        let HookAnswer::PreCall(replacement) = answer else {
-            panic!("expected pre-call data");
-        };
-        process_pre_call_response(replacement, &mut data, CallType::Acompletion).unwrap();
-    }
+    apply_replacement(&setup, data.clone(), &mut data).await;
+    assert_eq!(records(&data), [(text("success"), text("pre_call"))]);
+    apply_replacement(&setup, data.clone(), &mut data).await;
     let Some(JsonValue::Array(entries)) =
         metadata_field(&data, "standard_logging_guardrail_information")
     else {

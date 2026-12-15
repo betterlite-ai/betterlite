@@ -206,8 +206,7 @@ pub fn process_pre_call_response(
     }
 }
 
-// A callback can return a copy of the metadata it received, before the decorator
-// appends its invocation. Only skip the prefix already present in that copy.
+// Skip only the record prefix that the callback copied before the decorator ran.
 fn carry_records(data: &mut JsonMap, replacement: &mut JsonMap, key: &str) {
     let Some(JsonValue::Array(recorded)) = data
         .get_mut(key)
@@ -216,6 +215,7 @@ fn carry_records(data: &mut JsonMap, replacement: &mut JsonMap, key: &str) {
     else {
         return;
     };
+
     let bucket = replacement.entry(key.to_owned()).or_insert(JsonValue::Null);
     if !bucket.is_object() {
         *bucket = JsonValue::Object(JsonMap::new());
