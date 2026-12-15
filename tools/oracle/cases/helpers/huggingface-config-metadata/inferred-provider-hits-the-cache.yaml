@@ -1,0 +1,15 @@
+kind: helper
+name: inferred-provider-hits-the-cache
+call:
+  b9966:
+    catalog: {}
+    model: huggingface/org/model
+    provider: null
+    lookups: 2
+    answers:
+      - status: 200
+        body: '{"max_position_embeddings":4096}'
+      - status: 200
+        body: '{"max_position_embeddings":8192}'
+env: {}
+compare: {ignore: []}

@@ -3,6 +3,7 @@ use std::future::{Future, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
+use betterlite_core::cost::call_price::model_names::names_for;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
@@ -10,10 +11,8 @@ use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::tiered_pricing::Scalar;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use serde::{Deserialize, Serialize};
@@ -72,22 +71,6 @@ struct Output {
     fetches: usize,
 }
 
-fn scalar_fields(record: PriceRecord) -> BTreeMap<String, Json> {
-    record
-        .into_iter()
-        .filter_map(|(name, field)| {
-            let value = match field {
-                Scalar::Number(number) => Json::Number(number),
-                Scalar::Text(text) => Json::Text(text),
-                Scalar::Null => Json::Null,
-                Scalar::Bool(flag) => Json::Bool(flag),
-                Scalar::Array(_) | Scalar::Object(_) => return None,
-            };
-            Some((name, value))
-        })
-        .collect()
-}
-
 impl Helper for Op {
     type Input = Input;
 
@@ -124,9 +107,14 @@ impl Helper for Op {
                     .prefetch_model_info(&input.model, provider, None)
                     .await;
             }
-            let record = lookup.effective_model_info(&input.model, provider);
+            let resolution = lookup.resolution();
+            let record = names_for(&input.model, provider, None, &lookup, &resolution)
+                .ok()
+                .and_then(|names| {
+                    lookup.resolved_record(&names.model, Some(names.provider.as_str()))
+                });
             Ok(serde_json::to_value(Output {
-                record: record.map(scalar_fields),
+                record,
                 fetches: fetches.load(Ordering::SeqCst),
             })?)
         })
