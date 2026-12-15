@@ -1,11 +1,16 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
+
+use betterlite_guardrails::guardrail_records::error::GuardrailSpanError;
+use betterlite_guardrails::guardrail_records::record::{
+    GuardrailInvocationRecord, GuardrailSpanSink, GuardrailStatus,
+};
 
 use super::super::classes::GuardrailClasses;
 use super::{
@@ -14,6 +19,16 @@ use super::{
 use crate::guardrails::pipeline_executor::hooks::{
     OwnGuardrailHooks as _, OwnPostCall, OwnPreCall, PipelineGuardrailLookup as _,
 };
+
+#[derive(Default)]
+struct Spans(Mutex<Vec<GuardrailStatus>>);
+
+impl GuardrailSpanSink for Spans {
+    fn emit(&self, record: &GuardrailInvocationRecord) -> Result<(), GuardrailSpanError> {
+        self.0.lock().unwrap().push(record.guardrail_status);
+        Ok(())
+    }
+}
 
 fn records(data: &BTreeMap<String, GuardrailValue>) -> Vec<GuardrailValue> {
     let Some(GuardrailValue::Object(metadata)) = data.get("metadata") else {
@@ -207,7 +222,9 @@ async fn pipeline_pre_call_records_semantic_failure() {
 
 #[tokio::test]
 async fn pipeline_post_call_records_tool_permission_success() {
-    let settings = ports();
+    let mut settings = ports();
+    let spans = Arc::new(Spans::default());
+    settings.sink = Arc::<Spans>::clone(&spans);
     let held = runtime(&settings);
     install(&held, "one", PERMISSION).await;
     let classes = GuardrailClasses::new(held, settings).unwrap();
@@ -228,11 +245,14 @@ async fn pipeline_post_call_records_tool_permission_success() {
         .unwrap();
     assert_eq!(answered, Some(body));
     assert_record(&data, "guard-one", "success");
+    assert_eq!(*spans.0.lock().unwrap(), [GuardrailStatus::Success]);
 }
 
 #[tokio::test]
 async fn pipeline_post_call_records_tool_permission_failure() {
-    let settings = ports();
+    let mut settings = ports();
+    let spans = Arc::new(Spans::default());
+    settings.sink = Arc::<Spans>::clone(&spans);
     let held = runtime(&settings);
     install(&held, "one", PERMISSION).await;
     let classes = GuardrailClasses::new(held, settings).unwrap();
@@ -258,6 +278,10 @@ async fn pipeline_post_call_records_tool_permission_failure() {
         }
     ));
     assert_record(&data, "guard-one", "guardrail_intervened");
+    assert_eq!(
+        *spans.0.lock().unwrap(),
+        [GuardrailStatus::GuardrailIntervened]
+    );
 }
 
 #[tokio::test]
