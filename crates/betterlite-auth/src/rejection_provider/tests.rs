@@ -88,12 +88,12 @@ struct FixedSnapshot {
 }
 
 impl DeploymentSnapshot for FixedSnapshot {
-    fn model_list(&self) -> Result<Option<&[Json]>, SnapshotError> {
+    fn model_list(&self) -> Result<Option<Arc<[Json]>>, SnapshotError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         match &self.source {
             SnapshotSource::Missing => Ok(None),
-            SnapshotSource::Empty => Ok(Some(&[])),
-            SnapshotSource::Rows(rows) => Ok(Some(rows.as_slice())),
+            SnapshotSource::Empty => Ok(Some(Arc::from(Vec::<Json>::new()))),
+            SnapshotSource::Rows(rows) => Ok(Some(Arc::from(rows.as_slice()))),
             SnapshotSource::Unreadable => Err(SnapshotError::Unreadable),
         }
     }
