@@ -508,3 +508,27 @@ async fn gradient_missing_key_is_refused_before_transport() {
     );
     assert!(matches!(result, Err(OperationError::MissingApiKey)));
 }
+
+#[test]
+fn compatible_chat_sends_the_supplied_headers() {
+    let selected = deployment(
+        "",
+        &[],
+        r#"{"model":"gpt-4o","api_base":"https://mock.test/v1","api_key":"fixture-key"}"#,
+    );
+    let prepared = prepare(
+        "empower",
+        &selected,
+        r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two"}}"#,
+    );
+    assert_eq!(prepared.http.headers.get("x-body").unwrap(), "one");
+    assert_eq!(prepared.http.headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(prepared.http.headers.get("x-extra").unwrap(), "two");
+    assert_eq!(
+        prepared.http.headers.get("authorization").unwrap(),
+        "Bearer fixture-key"
+    );
+    let body: Object = serde_json::from_slice(&prepared.http.body).unwrap();
+    assert!(!body.contains_key("headers"));
+    assert!(!body.contains_key("extra_headers"));
+}

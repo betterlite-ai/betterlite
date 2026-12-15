@@ -2,17 +2,14 @@ use std::fmt::Display;
 use std::io;
 
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use http::HeaderMap;
-use indexmap::IndexMap;
 use serde_json::Error as JsonError;
 
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind,
 };
-use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -152,18 +149,4 @@ pub(crate) fn provider_error(status: u16, message: &dyn Display) -> OperationErr
             body: message.to_string().into_bytes(),
         }),
     }
-}
-
-// completion() lifts extra_headers out of the optional parameters, so they never travel in the body.
-pub(crate) fn take_extra_headers(
-    body: &mut IndexMap<String, JsonValue>,
-) -> Result<Option<Headers>, OperationError> {
-    let Some(value) = body.shift_remove("extra_headers") else {
-        return Ok(None);
-    };
-    if value == JsonValue::Null {
-        return Ok(None);
-    }
-    let headers: Headers = convert(value)?;
-    Ok(Some(headers))
 }

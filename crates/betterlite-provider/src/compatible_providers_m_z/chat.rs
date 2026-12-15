@@ -14,7 +14,7 @@ use super::identity::{self, Purpose};
 use super::support::{parse_url, prepared, rejected, sensitive};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 use crate::prepared::PreparedRequest;
-use crate::prepared::body::{convert, drop_nested_paths};
+use crate::prepared::body::{drop_nested_paths, supplied_headers};
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::{
     flatten_extra, gpt_complete_url, standard_parameters,
@@ -87,11 +87,7 @@ pub(super) fn prepare<'chat>(
     };
     let explicit = match supplied {
         Some(headers) => Some(headers),
-        None => chat
-            .request
-            .passthrough
-            .get("extra_headers")
-            .map_or_else(|| Ok(None), convert)?,
+        None => supplied_headers(&chat.request)?,
     };
     let headers = context_headers(&context, explicit);
     let request = build(&context, headers.clone(), stream)?;

@@ -49,9 +49,12 @@ pub fn prepare(
         .settings
         .resolve_api_base(common.api_base)
         .unwrap_or_else(|| default.to_owned());
+    let supplied = request
+        .supplied_headers()
+        .map_err(|source| FamilyError::Encode { source })?;
     let mut headers = common
         .settings
-        .resolve_headers(common.headers, common.extra_headers);
+        .resolve_headers(supplied.as_ref(), common.extra_headers);
     let key = common.settings.resolve_api_key(common.api_key);
     cohere_streams::validate_environment(&mut headers, &key.unwrap_or_default());
     let body = body(

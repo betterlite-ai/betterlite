@@ -5,6 +5,7 @@ use betterlite_core::api::copilot_chat::messages::{
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use http::Method;
 use indexmap::IndexMap;
@@ -18,8 +19,7 @@ use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::transform_retry::TransformRetry;
 
 use super::{
-    Subscription, SubscriptionOperation, SubscriptionPrepared, failure, headers,
-    take_extra_headers, unavailable,
+    Subscription, SubscriptionOperation, SubscriptionPrepared, failure, headers, unavailable,
 };
 
 pub(super) fn prepare(
@@ -31,9 +31,13 @@ pub(super) fn prepare(
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = deployment.subscription.as_deref().ok_or_else(unavailable)?;
     let mut body = chat_fields(&operation.request, &operation.model, catalog, deployment)?;
-    // completion() lifts extra_headers and chat_fields keeps reserved names out of the body, so the request's passthrough map carries them
-    let mut passthrough = convert(operation.request.passthrough.clone())?;
-    let extra_headers = take_extra_headers(&mut passthrough)?;
+    let extra_headers =
+        operation
+            .request
+            .extra_headers()
+            .map_err(|source| OperationError::Parameters {
+                source: ParameterError::Encode { source },
+            })?;
     match member {
         // ChatGPTConfig.map_openai_params sets stream to false when the request leaves it out
         Subscription::Chatgpt => {

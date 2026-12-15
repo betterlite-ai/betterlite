@@ -1,7 +1,7 @@
 use super::error::BindingError;
 use super::parameters::Parameters;
 use crate::operation::ChatOperation;
-use crate::prepared::body::{chat_request_fields, convert, drop_nested_paths};
+use crate::prepared::body::{convert, drop_nested_paths, supplied_headers};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::compatible_gateway::{
@@ -9,7 +9,6 @@ use crate::regional_host_dispatch::compatible_gateway::{
 };
 use crate::transform_retry::TransformRetry;
 use betterlite_config::sections::compatible_provider_settings::Settings;
-use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::lookup::{info::ModelQuery, resolve::find_info};
 use betterlite_openai::agent_and_diffusion_hosts::heroku::HerokuChatConfig;
@@ -82,12 +81,8 @@ fn prepare_http(
     listed.call_drop |= deployment.global_drop_params;
     let mut optional = parameters.map(&listed)?;
     drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
-    let mut request_params = chat_request_fields(&chat.request)?.params;
-    let extra_headers = match request_params.shift_remove("extra_headers") {
-        None | Some(JsonValue::Null) => None,
-        Some(value) => Some(convert(value)?),
-    };
-    let headers = super::wire::headers(provider, chat, deployment, extra_headers)?;
+    let supplied = supplied_headers(&chat.request)?;
+    let headers = super::wire::headers(provider, chat, deployment, supplied)?;
     let url = super::wire::endpoint(provider, deployment, settings, &optional, parameters.json)?;
     let mut body = transform(parameters, chat, deployment, &optional)?;
     if chat.request.stream || STREAM_FALSE_PROVIDERS.contains(&provider) {

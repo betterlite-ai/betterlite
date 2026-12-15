@@ -271,7 +271,6 @@ fn openai_failure(error: OpenAiProviderError) -> OperationError {
         | OpenAiProviderError::Deployment(_)
         | OpenAiProviderError::Text(_)
         | OpenAiProviderError::Reply { .. }
-        | OpenAiProviderError::FieldType { .. }
-        | OpenAiProviderError::HeaderName { .. } => failure(message),
+        | OpenAiProviderError::FieldType { .. } => failure(message),
     }
 }
