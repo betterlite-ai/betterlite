@@ -133,7 +133,37 @@ impl KeySpend for DatabaseSpend {
         &self,
         request: WindowSpendRequest<'_>,
     ) -> impl Future<Output = Result<Decimal, KeySpendError>> + Send {
-        window_spend(self, request)
+        let batch = NoSpendBatch;
+        async move {
+            let reseed = production_reseed(
+                PostgresStore::clone(&self.store),
+                Arc::clone(&self.durations),
+                self.tasks.clone(),
+            );
+            let current = CurrentSpend {
+                cache: self.cache.as_ref(),
+                batch: &batch,
+                reseed: &reseed,
+                fail_closed_budget_enforcement: false,
+            };
+            let entity = CounterEntityType::Key;
+            let query = SpendQuery {
+                counter_key: &request.counter_key,
+                fallback_spend: request.fallback_spend,
+                max_budget: request.max_budget,
+                window: WindowDescriptors {
+                    entity_type: Some(&entity),
+                    entity_id: Some(request.entity_id),
+                    duration: Some(request.duration),
+                    start: request.start,
+                },
+                fallback_authoritative: false,
+            };
+            current
+                .get_current_spend(&query)
+                .await
+                .map_err(KeySpendError::Current)
+        }
     }
 
     fn model_spend(
@@ -144,41 +174,6 @@ impl KeySpend for DatabaseSpend {
     {
         read_model_usage(self, api_key_hash, model_max_budget)
     }
-}
-
-async fn window_spend(
-    spend: &DatabaseSpend,
-    request: WindowSpendRequest<'_>,
-) -> Result<Decimal, KeySpendError> {
-    let batch = NoSpendBatch;
-    let reseed = production_reseed(
-        PostgresStore::clone(&spend.store),
-        Arc::clone(&spend.durations),
-        spend.tasks.clone(),
-    );
-    let current = CurrentSpend {
-        cache: spend.cache.as_ref(),
-        batch: &batch,
-        reseed: &reseed,
-        fail_closed_budget_enforcement: false,
-    };
-    let entity = CounterEntityType::Key;
-    let query = SpendQuery {
-        counter_key: &request.counter_key,
-        fallback_spend: request.fallback_spend,
-        max_budget: request.max_budget,
-        window: WindowDescriptors {
-            entity_type: Some(&entity),
-            entity_id: Some(request.entity_id),
-            duration: Some(request.duration),
-            start: request.start,
-        },
-        fallback_authoritative: false,
-    };
-    current
-        .get_current_spend(&query)
-        .await
-        .map_err(KeySpendError::Current)
 }
 
 async fn read_model_usage(
