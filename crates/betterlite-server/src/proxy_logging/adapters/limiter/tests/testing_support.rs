@@ -62,7 +62,7 @@ pub(crate) fn fake_limiter() -> FakeLimiter {
         count_script: None,
         release_batch: None,
         fail_closed: FailClosedPolicy::default(),
-        check_and_increment_lock: Mutex::new(()),
+        check_and_increment_lock: AsyncMutex::new(()),
     });
     let admission = Arc::new(WindowedAdmission {
         window_size: 60,
