@@ -34,7 +34,7 @@ fn apply_snapshot_value(
         return;
     };
     for (setting, value) in saved_section {
-        if before_section.get(setting) != Some(value) {
+        if before_section.get(&setting) != Some(&value) {
             current_section.insert(setting, value);
         }
     }
