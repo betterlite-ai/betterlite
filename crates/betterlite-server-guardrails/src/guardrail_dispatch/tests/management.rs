@@ -28,7 +28,10 @@ use crate::guardrails::admin_mutations::{MutationDatabase, MutationState, routes
 pub(super) struct TestRows(Mutex<Option<GuardrailRow>>);
 
 impl TestRows {
-    fn find(&self, predicate: impl FnOnce(&GuardrailRow) -> bool) -> Option<GuardrailRow> {
+    fn find<F>(&self, predicate: F) -> Option<GuardrailRow>
+    where
+        F: FnOnce(&GuardrailRow) -> bool,
+    {
         let stored = self.0.lock().unwrap();
         let current = stored.as_ref()?;
         predicate(current).then(|| current.clone())
