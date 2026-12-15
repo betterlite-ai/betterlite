@@ -120,7 +120,7 @@ async fn intercepts_native_bedrock_web_search(#[case] call_type: CallType, #[cas
     assert_eq!(changed["stream"], false);
     assert_eq!(changed["_websearch_interception_emit_native_blocks"], true);
     if call_type == CallType::AnthropicMessages {
-        assert_eq!(changed["max_agentic_loops"], 3);
+        assert_eq!(changed["max_agentic_loops"], 3_u32);
     }
     harness.close().await;
 }

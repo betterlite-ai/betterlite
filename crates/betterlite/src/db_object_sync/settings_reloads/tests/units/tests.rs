@@ -5,7 +5,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -57,8 +57,10 @@ async fn retains_the_deployment_cipher_and_warning_memory() {
     let reloader = reloads.reloader.lock().await;
     assert!(Arc::ptr_eq(&harness.cipher, &reloader.cipher));
     assert!(Arc::ptr_eq(&harness.warnings, &reloader.warnings));
+    let warnings = Arc::clone(&reloader.warnings);
+    drop(reloader);
     assert!(harness.warnings.first_stdio_flag());
-    assert!(!reloader.warnings.first_stdio_flag());
+    assert!(!warnings.first_stdio_flag());
 }
 
 #[tokio::test]
@@ -66,8 +68,7 @@ async fn reconnect_uses_policy_defaults_and_checks_the_pool() {
     let harness = Harness::unconnected(None);
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
-    let mut reloader = reloads.reloader.lock().await;
-    let reconnect = reloader.reconnect.as_mut().unwrap();
+    let mut reconnect = reloads.reloader.lock().await.reconnect.take().unwrap();
     assert_eq!(reconnect.reconnect_timeout_seconds(), None);
     assert_eq!(reconnect.reconnect_lock_timeout_seconds(), None);
     let error = reconnect

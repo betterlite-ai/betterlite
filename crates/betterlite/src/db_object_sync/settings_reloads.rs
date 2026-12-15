@@ -107,7 +107,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_sso_settings(&self) {
-        let mut reloader = self.reloader.lock().await;
+        let reloader = &mut *self.reloader.lock().await;
         self.prepare_environment(&mut reloader.environment).await;
         reloader.reload_sso(&sso_settings(&self.handle)).await;
         self.publish_environment(&reloader.environment).await;
@@ -132,7 +132,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     pub async fn reload_semantic_filter(&self) {
         let filter: &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> =
             self.semantic_filter.as_ref();
-        let mut reloader = self.reloader.lock().await;
+        let reloader = &mut *self.reloader.lock().await;
         self.semantic_filter.refresh_readiness().await;
         reloader
             .reload_semantic_filter(self, Some(filter), self.semantic_filter_router.as_ref())
@@ -148,14 +148,14 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_vault_config(&self) {
-        let mut reloader = self.reloader.lock().await;
+        let reloader = &mut *self.reloader.lock().await;
         self.prepare_environment(&mut reloader.environment).await;
         reloader.reload_vault(self).await;
         self.publish_environment(&reloader.environment).await;
     }
 
     pub async fn reload_cyberark_config(&self) {
-        let mut reloader = self.reloader.lock().await;
+        let reloader = &mut *self.reloader.lock().await;
         self.prepare_environment(&mut reloader.environment).await;
         reloader.reload_cyberark(self).await;
         self.publish_environment(&reloader.environment).await;

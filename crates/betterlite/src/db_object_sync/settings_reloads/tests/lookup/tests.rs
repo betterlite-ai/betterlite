@@ -59,7 +59,8 @@ fn check_managed_lookup(harness: &Harness) {
     let lookup = harness
         .lookup
         .read()
-        .unwrap_or_else(PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     let manager = lookup.manager.as_ref().unwrap();
     assert_eq!(manager.hosted_keys.as_ref().unwrap().as_slice(), ["REMOTE"]);
     assert_eq!(manager.access_mode, SecretAccessMode::ReadAndWrite);

@@ -105,7 +105,8 @@ async fn failed_beta_header_read_alerts_the_proxy() {
     let messages = recorded
         .messages
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(messages.len(), 1);
     assert!(messages[0].contains("DB read/write call failed"));
     assert!(messages[0].contains("get_generic_data"));
