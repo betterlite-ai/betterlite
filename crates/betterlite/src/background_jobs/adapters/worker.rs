@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::{Arc, PoisonError};
 use std::thread;
 
@@ -13,7 +14,7 @@ pub(crate) enum OffRuntimeError {
     #[error("the background worker thread could not be started")]
     Start {
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
 }
 
@@ -44,8 +45,8 @@ where
     {
         let mut running = workers.live.lock().unwrap_or_else(PoisonError::into_inner);
         running.retain(|worker| !worker.is_finished());
-        running.push(handle);
-    }
+        running.push(handle)
+    };
     received
         .await
         .map_err(|_error| OffRuntimeError::Unavailable)

@@ -10,7 +10,7 @@ use betterlite_server::alerting::spend_report_jobs::{
 };
 use tokio::sync::Notify;
 use tokio::task::yield_now;
-use tokio::time::{Instant, advance, timeout};
+use tokio::time::{Instant, advance, sleep, timeout};
 use tokio_util::task::TaskTracker;
 
 use super::super::spend_reports::{SpendReports, SpendReportsParts};
@@ -69,7 +69,7 @@ impl RecordingTarget {
     async fn record(&self, call: ReportCall) {
         lock(&self.calls).push(call);
         if let Some(delay) = self.delay {
-            tokio::time::sleep(delay).await;
+            sleep(delay).await;
         }
         if let Some(gate) = &self.gate {
             gate.started.notify_one();

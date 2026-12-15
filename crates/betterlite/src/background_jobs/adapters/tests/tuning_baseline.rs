@@ -44,6 +44,7 @@ use crate::background_jobs::adapters::tests::deployment_support::SyncHarness;
 use crate::background_jobs::error::BackgroundJobError;
 use crate::background_jobs::ports::TuningGate;
 use crate::config_boot::test_support::{capture_logs, secret_lookup};
+use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::{DatabaseHandle, ModelRows};
 use crate::startup_checks::error::StartupCheckError;
 use crate::startup_checks::tuning::tuning_limit_violation;
@@ -227,7 +228,7 @@ fn gate_with_sync(
     router: Vec<DeploymentSpec>,
     model_list: Option<&JsonValue>,
     secrets: SecretLookup,
-    deployment_sync: Arc<crate::deployment_sync::DeploymentSync>,
+    deployment_sync: Arc<DeploymentSync>,
 ) -> TuningBaseline {
     let mut overlay = overlay_with_general(&json_value("{}"));
     if let Some(entries) = model_list {
@@ -570,8 +571,7 @@ async fn model_rows_decrypt_outside_the_runtime_and_keep_the_oidc_cache() {
         inside_runtime: AtomicBool::new(true),
     });
     let mut lookup = secret_lookup(None);
-    let oidc_http: Arc<dyn OidcHttp> = probe.clone();
-    lookup.oidc_http = oidc_http;
+    lookup.oidc_http = Arc::<OidcProbe>::clone(&probe);
     let tuning = gate_with(&database, Vec::new(), None, lookup);
     TuningGate::enforce(&tuning).await.unwrap();
     TuningGate::enforce(&tuning).await.unwrap();

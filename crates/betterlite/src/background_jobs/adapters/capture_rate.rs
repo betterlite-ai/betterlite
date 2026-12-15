@@ -128,8 +128,8 @@ where
                 AlertWindow::Claimed
             } else {
                 AlertWindow::Suppressed
-            };
-        }
+            }
+        };
         if claimed {
             self.alert.alert(message).await
         } else {

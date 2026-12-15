@@ -291,9 +291,8 @@ impl SyncHarness {
     }
 
     fn with_parts(rows: Arc<dyn ModelRows>, overlay: OverlayState, journal: Journal) -> Self {
-        let overlay = Arc::new(AsyncMutex::new(overlay));
         let ports = DeploymentSyncPorts {
-            overlay,
+            overlay: Arc::new(AsyncMutex::new(overlay)),
             config: Arc::new(EmptyConfig),
             config_params: Arc::new(NoopParams),
             rows,

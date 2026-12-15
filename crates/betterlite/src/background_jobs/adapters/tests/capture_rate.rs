@@ -27,6 +27,7 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::runtime::Handle;
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio::task::yield_now;
 use tokio::time::timeout;
@@ -478,7 +479,7 @@ struct RuntimeProbe {
 
 impl SyncSecretReader for RuntimeProbe {
     fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        if tokio::runtime::Handle::try_current().is_ok() {
+        if Handle::try_current().is_ok() {
             self.inside_runtime.store(true, Ordering::SeqCst);
         }
         lock(&self.reads).push(secret_name.to_owned());

@@ -49,16 +49,16 @@ fn first_fire(
     trigger: &dyn Trigger,
     origin: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
-    match delay {
-        Some(seconds) => {
+    delay.map_or_else(
+        || trigger.next_fire_time(None, origin),
+        |seconds| {
             let delta = i64::try_from(seconds)
                 .ok()
                 .and_then(TimeDelta::try_seconds)
                 .unwrap_or(TimeDelta::zero());
             Some(origin.checked_add_signed(delta).unwrap_or(origin))
-        }
-        None => trigger.next_fire_time(None, origin),
-    }
+        },
+    )
 }
 
 fn due_window(
@@ -131,9 +131,8 @@ pub(super) async fn run_spend_job(
         ) else {
             return;
         };
-        let DueWindow { run_times, next } = window;
-        dispatch_due(&parts, job, run_times, &schedule, &active);
-        let Some(next) = next else {
+        dispatch_due(&parts, job, window.run_times, &schedule, &active);
+        let Some(next) = window.next else {
             return;
         };
         scheduled = next;
@@ -156,13 +155,13 @@ fn dispatch_due(
         );
         return;
     }
-    let _previous = active.fetch_add(1, Ordering::SeqCst);
+    let _before_start = active.fetch_add(1, Ordering::SeqCst);
     let batch = parts.clone();
     let clock = *schedule;
     let counter = Arc::clone(active);
     let _handle = parts.tasks.spawn(async move {
         run_due(&batch, job, &run_times, &clock).await;
-        let _previous = counter.fetch_sub(1, Ordering::SeqCst);
+        let _before_finish = counter.fetch_sub(1, Ordering::SeqCst);
     });
 }
 
