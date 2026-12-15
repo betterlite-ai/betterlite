@@ -236,8 +236,8 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         )
         .now_or_never();
         drop(keys);
-        match result {
-            Some(answer) => answer.ok(),
+        match result.and_then(Result::ok) {
+            Some(value) => Some(value),
             None if inferred_hf(model, provider, &resolution) => {
                 huggingface_model_info(model, None).ok()
             }

@@ -313,9 +313,15 @@ async fn pending_transport_answers_soft() {
     );
     assert!(matches!(soft.get("mode"), Some(Scalar::Text(value)) if value == "chat"));
     assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
+    assert!(catalog.effective_model_info("unknown", None).is_none());
     assert!(
         catalog
             .effective_model_info("unknown", Some("openai"))
+            .is_none()
+    );
+    assert!(
+        catalog
+            .effective_model_info("huggingface/org/model", Some("openai"))
             .is_none()
     );
 }
