@@ -16,7 +16,7 @@ use betterlite_cache::backend::{
     BASE_DEFAULT_TTL_SECONDS, BackendError, CacheBackend, CacheResult, Ttl,
 };
 use betterlite_cache::coordinator::{AsyncCacheProtocol, CoordinatorError};
-use betterlite_cache::dual_cache::DualCache;
+use betterlite_cache::dual_cache::{DualCache, cache_from_json};
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, bounded_db_lookup};
@@ -88,19 +88,26 @@ fn spend_payload(value: CacheValue) -> Result<Json, FetcherCacheError> {
     };
     let number = Number::from_str(&text).map_err(FetcherCacheError::Number)?;
     let amount = Decimal::from_str(&text)?;
-    if amount <= Decimal::from(i64::MAX) {
+    if (Decimal::from(i64::MIN)..=Decimal::from(i64::MAX)).contains(&amount) {
         return Ok(Json::Number(number));
     }
-    if let Some(whole) = number.as_u64() {
-        let encoded = payload::encode(&whole).map_err(AuthCacheError::from)?;
-        if let Json::Number(cached) = &encoded
-            && amount_from_text(&cached.to_string()) == Some(amount)
-        {
-            return Ok(encoded);
-        }
+    // Exponent notation bypasses the signed integer decoder. Check the actual memory
+    // representation before publishing a number the response-cost updater can increment.
+    let scientific = Number::from_str(&format!("{amount:e}")).map_err(FetcherCacheError::Number)?;
+    let stored = cache_from_json(&Json::Number(scientific)).map_err(AuthCacheError::from)?;
+    let encoded = payload::encode(&stored).map_err(AuthCacheError::from)?;
+    if let Json::Number(cached) = &encoded
+        && amount_from_text(&cached.to_string()) == Some(amount)
+    {
+        return Ok(encoded);
     }
-    // An explicit plus keeps the memory tier from reinterpreting wide decimal text as a JSON float.
-    Ok(Json::Text(format!("{amount:+}")))
+    // A leading plus or an extra zero keeps lossless decimal text out of the memory tier's JSON parser.
+    let exact = if amount.is_sign_negative() {
+        format!("-0{}", amount.abs())
+    } else {
+        format!("+{amount}")
+    };
+    Ok(Json::Text(exact))
 }
 
 fn prepare_spend(value: CacheValue, ttl: Ttl) -> Result<(Json, WriteOptions), FetcherCacheError> {
