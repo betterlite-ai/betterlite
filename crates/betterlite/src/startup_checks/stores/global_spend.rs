@@ -188,18 +188,20 @@ impl DatabaseGlobalSpend {
             .coordinator
             .get_or_load(GLOBAL_PROXY_SPEND_CACHE_KEY, &cache, load)
             .await
-            .map_err(|error| {
-                let CoordinatorError::Cache {
-                    source: FetcherCacheError::Deadline(expired),
-                    ..
-                } = error
-                else {
-                    return PortError::from_error(error);
-                };
-                PortError::from_error(expired)
-            })?;
+            .map_err(spend_fetch_error)?;
         Ok(())
     }
+}
+
+fn spend_fetch_error(error: CoordinatorError<FetcherCacheError, SpendReadError>) -> PortError {
+    let CoordinatorError::Cache {
+        source: FetcherCacheError::Deadline(expired),
+        ..
+    } = error
+    else {
+        return PortError::from_error(error);
+    };
+    PortError::from_error(expired)
 }
 
 #[async_trait]
