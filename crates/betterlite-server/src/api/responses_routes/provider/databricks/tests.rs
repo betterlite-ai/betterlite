@@ -478,7 +478,8 @@ fn provider_failures_keep_status_message_and_headers() {
         Some(&Json::Text(String::from("3")))
     );
     assert!(!base.status_code_is_synthesized);
-    let dispatched = dispatch_failure(DispatchError::FieldType { field: "api_key" });
+    let dispatch_error = DispatchError::FieldType { field: "api_key" };
+    let dispatched = dispatch_failure(&dispatch_error);
     assert!(
         dispatched
             .source
