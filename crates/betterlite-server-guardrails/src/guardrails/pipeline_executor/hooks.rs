@@ -17,6 +17,7 @@ use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::streaming_rewrite::callback::StepCallback;
 
+use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
 use crate::guardrails::chat_guardrail_translation::rewrites::rebuild_ended_stream::ChunkAssembler;
 use crate::guardrails::unified_chat::stamps::StampSource;
@@ -46,7 +47,7 @@ pub trait PipelineGuardrail: Send + Sync {
         GuardrailSkipFlags::default()
     }
 
-    fn live_callback(&self) -> Option<&crate::guardrail_dispatch::callback::LiveCallback> {
+    fn live_callback(&self) -> Option<&LiveCallback> {
         None
     }
 

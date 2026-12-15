@@ -7,7 +7,6 @@ use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, Guardrai
 use betterlite_guardrails::guardrail_registry::changed::params_changed;
 
 use super::Slot;
-use super::callback::LiveCallback;
 
 pub(super) struct Entry {
     pub(super) row: Guardrail,

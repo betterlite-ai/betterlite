@@ -20,14 +20,14 @@ pub(in crate::guardrail_dispatch) enum Pending<'ports> {
     },
 }
 
-pub(in crate::guardrail_dispatch) struct Resolution {
+pub(super) struct Resolution {
     pub(super) id: String,
     pub(super) callback: Option<Arc<LiveCallback>>,
     pub(super) previous: Option<Arc<LiveCallback>>,
     pub(super) failed: bool,
 }
 
-pub(in crate::guardrail_dispatch) async fn resolve(pending: Pending<'_>, id: String) -> Resolution {
+pub(super) async fn resolve(pending: Pending<'_>, id: String) -> Resolution {
     match pending {
         Pending::Ready {
             callback,

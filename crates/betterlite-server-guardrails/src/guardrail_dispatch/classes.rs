@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use betterlite_guardrails::guardrail_registry::integrations::CompressionKind;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::third_party_init_b::typesafe::initialize_typesafe;
+use futures_util::future::BoxFuture;
 use tokio::sync::{OnceCell, RwLock};
 
 use super::callback::LiveCallback;
@@ -19,17 +20,17 @@ use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSourc
 use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};
 
 mod entry;
-mod pending;
+pub(super) mod pending;
 
 use entry::Entry;
-pub(super) use pending::{Pending, resolve};
+use pending::{Pending, resolve};
 
 pub(super) type Slot = Arc<OnceCell<Arc<LiveCallback>>>;
 type Cache = BTreeMap<String, Entry>;
 struct LiveSource<R: GuardrailRows>(Arc<GuardrailClasses<R>>);
 pub struct GuardrailClasses<R: GuardrailRows> {
     runtime: Arc<GuardrailRuntime<R>>,
-    ports: ClassPorts,
+    pub(super) ports: ClassPorts,
     cache: RwLock<Cache>,
 }
 impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
@@ -194,7 +195,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
         resolved(self.pending().await)
             .await
             .into_iter()
-            .map(|(_id, callback)| callback)
+            .map(|(_id, callback)| -> Arc<dyn ProxyCallback> { callback })
             .collect()
     }
 }
@@ -205,7 +206,7 @@ pub(super) async fn resolved(
     for (id, callback) in pending {
         resolutions.push(resolve(callback, id).await);
     }
-    let failed_ids: std::collections::BTreeSet<String> = resolutions
+    let failed_ids: BTreeSet<_> = resolutions
         .iter()
         .filter(|resolution| resolution.failed)
         .map(|resolution| resolution.id.clone())
