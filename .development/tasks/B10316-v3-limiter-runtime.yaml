@@ -36,6 +36,7 @@ description: >-
   refunds one reservation; and the assembly, the gauges and the adjustments share one clock (Arc::ptr_eq).
 scope:
   paths:
+    - "crates/betterlite-server/src/proxy_logging/v3_limiter/tests/**"
     - crates/betterlite-server/src/proxy_logging.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/caches.rs
