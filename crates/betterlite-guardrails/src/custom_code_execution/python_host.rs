@@ -106,6 +106,7 @@ where
             return Ok(Arc::clone(runtime));
         }
         *stored = Some(Arc::clone(&built));
+        drop(stored);
         Ok(built)
     }
 }
