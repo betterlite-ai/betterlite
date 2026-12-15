@@ -117,6 +117,23 @@ impl LifecycleDatabase for PostgresLifecycle {
     }
 }
 
+type RawOperation<Output> =
+    for<'db> fn(
+        &'db Client,
+        &'db str,
+    ) -> LifecycleFuture<'db, Result<Output, tokio_postgres::Error>>;
+
+fn run_raw<'database, Output: Send + 'database>(
+    store: &'database PostgresStore,
+    query: &'database str,
+    operation: RawOperation<Output>,
+) -> StoreOperation<'database, Output> {
+    Box::pin(async move {
+        let client = database_operation(store.session()).await?;
+        database_operation(operation(&client, query)).await
+    })
+}
+
 impl SupportsExecuteRaw for PostgresLifecycle {
     type Error = LifecycleDatabaseError;
 
@@ -124,11 +141,7 @@ impl SupportsExecuteRaw for PostgresLifecycle {
         &'database self,
         query: &'database str,
     ) -> ExecuteFuture<'database, Self::Error> {
-        Box::pin(async move {
-            let client = database_operation(self.store.session()).await?;
-            let connection: &Client = &client;
-            database_operation(SupportsExecuteRaw::execute_raw(connection, query)).await
-        })
+        run_raw(&self.store, query, SupportsExecuteRaw::execute_raw)
     }
 }
 
@@ -137,11 +150,7 @@ impl SupportsRawQueries for PostgresLifecycle {
         &'database self,
         query: &'database str,
     ) -> QueryFuture<'database, Self::Error> {
-        Box::pin(async move {
-            let client = database_operation(self.store.session()).await?;
-            let connection: &Client = &client;
-            database_operation(SupportsRawQueries::query_raw(connection, query)).await
-        })
+        run_raw(&self.store, query, SupportsRawQueries::query_raw)
     }
 }
 

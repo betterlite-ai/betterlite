@@ -189,79 +189,67 @@ fn recovery_setup_errors_are_permanent() {
     assert_recovery_policy(&errors, false);
 }
 
-async fn recovery_transport_errors(store: &PostgresStore) -> Vec<RecoveryError> {
-    vec![
+async fn assert_recovery_sqlstate(store: &PostgresStore, code: &str, expected: bool) {
+    let open = PoolError::Backend(raise_error(store, code).await);
+    let deploy = PoolError::Backend(raise_error(store, code).await);
+    let step = StepCause::Database(raise_error(store, code).await);
+    let errors = [
         RecoveryError::Connection {
-            source: ConnectionError::Open {
-                source: PoolError::Closed,
-            },
+            source: ConnectionError::Open { source: open },
         },
-        RecoveryError::Connection {
-            source: ConnectionError::Open {
-                source: PoolError::Timeout(TimeoutType::Create),
-            },
+        RecoveryError::DeployConnection { source: deploy },
+        RecoveryError::Database {
+            source: raise_error(store, code).await,
         },
-        RecoveryError::Connection {
-            source: ConnectionError::Open {
-                source: PoolError::Backend(raise_error(store, "08006").await),
-            },
+        RecoveryError::InsufficientPrivileges {
+            message: String::from("x"),
+            source: step,
         },
+    ];
+    assert_recovery_policy(&errors, expected);
+}
+
+#[test]
+fn recovery_pool_outages_are_transient() {
+    let closed = ConnectionError::Open {
+        source: PoolError::Closed,
+    };
+    let timeout = ConnectionError::Open {
+        source: PoolError::Timeout(TimeoutType::Create),
+    };
+    let outages = [
+        RecoveryError::Connection { source: closed },
+        RecoveryError::Connection { source: timeout },
         RecoveryError::DeployConnection {
             source: PoolError::Closed,
         },
         RecoveryError::DeployConnection {
             source: PoolError::Timeout(TimeoutType::Wait),
         },
-        RecoveryError::DeployConnection {
-            source: PoolError::Backend(raise_error(store, "08006").await),
-        },
-        RecoveryError::Database {
-            source: raise_error(store, "08006").await,
-        },
         RecoveryError::QueryTimeout { seconds: 5 },
-        RecoveryError::InsufficientPrivileges {
-            message: String::from("x"),
-            source: StepCause::Database(raise_error(store, "08006").await),
-        },
-        RecoveryError::ManualIntervention {
-            message: String::from("x"),
-            source: StepCause::Database(refused_port_error().await),
-        },
-    ]
-}
-
-async fn permanent_errors(store: &PostgresStore) -> Vec<RecoveryError> {
-    let malformed = String::from_utf8(vec![u8::MAX]).unwrap_err();
-    vec![
-        RecoveryError::Connection {
-            source: ConnectionError::Open {
-                source: PoolError::Backend(raise_error(store, "42P01").await),
-            },
-        },
-        RecoveryError::DeployConnection {
-            source: PoolError::Backend(raise_error(store, "42P01").await),
-        },
-        RecoveryError::Database {
-            source: raise_error(store, "42P01").await,
-        },
-        RecoveryError::InsufficientPrivileges {
-            message: String::from("x"),
-            source: StepCause::Database(raise_error(store, "42P01").await),
-        },
-        RecoveryError::ManualIntervention {
-            message: String::from("x"),
-            source: StepCause::Utf8(malformed.utf8_error()),
-        },
-    ]
+    ];
+    assert_recovery_policy(&outages, true);
 }
 
 #[tokio::test]
 async fn recovery_database_errors_follow_transport_policy() {
     let database = ConfigDatabase::open(Vec::new()).await;
     let store = &database.handle.store;
-    assert_recovery_policy(&recovery_transport_errors(store).await, true);
-    assert_recovery_policy(&permanent_errors(store).await, false);
+    assert_recovery_sqlstate(store, "08006", true).await;
+    assert_recovery_sqlstate(store, "42P01", false).await;
     database.close().await;
+
+    let refused = RecoveryError::ManualIntervention {
+        message: String::from("x"),
+        source: StepCause::Database(refused_port_error().await),
+    };
+    assert!(recovery_is_transport_error(&refused));
+    let malformed = String::from_utf8(vec![u8::MAX]).unwrap_err();
+    let invalid_sql = RecoveryError::ManualIntervention {
+        message: String::from("x"),
+        source: StepCause::Utf8(malformed.utf8_error()),
+    };
+    assert!(!recovery_is_transport_error(&invalid_sql));
 }
 
 fn assert_migration_policy(error: MigrationError, expected: bool) {
