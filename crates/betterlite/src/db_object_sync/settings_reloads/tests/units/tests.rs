@@ -372,7 +372,7 @@ async fn semantic_filter_slot_reports_a_failed_build() {
 }
 
 #[tokio::test]
-async fn websearch_callbacks_register_a_marker_callback() {
+async fn websearch_callbacks_install_a_request_hook() {
     let proxy = test_proxy_logging().expect("the proxy logging builds");
     let logging = proxy.logging;
     let websearch = WebsearchCallbacks::new(logging.as_ref());
@@ -385,18 +385,11 @@ async fn websearch_callbacks_register_a_marker_callback() {
     };
     websearch.apply(Some(&params));
     assert!(websearch.is_registered());
-    let stored = websearch
-        .state
-        .params
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    assert_eq!(stored.as_ref(), Some(&params));
     let listed = callbacks::callbacks(logging.as_ref()).await;
     assert_eq!(listed.len(), 1);
     let entry = &listed[0];
     assert_eq!(entry.class_name(), "WebSearchInterceptionLogger");
-    assert_eq!(entry.overrides(), HookOverrides::default());
+    assert!(entry.overrides().request.pre_call);
     assert!(!entry.is_base_logger());
     assert!(!entry.enforces_request_content());
     assert!(!entry.use_native_lifecycle_hooks());

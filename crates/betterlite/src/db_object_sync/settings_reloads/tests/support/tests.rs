@@ -1,13 +1,15 @@
 #![cfg(test)]
 
 use crate::db_object_sync::settings_reloads::secret_manager::SelectingSecretManager;
+use crate::db_object_sync::settings_reloads::semantic_filter::SemanticFilterSlotReload;
+use crate::db_object_sync::settings_reloads::websearch::WebsearchCallbacks;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::key_management_settings::Raw as RawKeySettings;
 use betterlite_config::tls::VerifySetting;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -165,6 +167,8 @@ pub(crate) struct Harness {
     pub(crate) cache_reinit: Arc<RecordingReinit>,
     pub(crate) cipher: Arc<DbCipher>,
     pub(crate) logging: Arc<ProxyLogging>,
+    pub(crate) websearch: Arc<WebsearchCallbacks>,
+    pub(crate) semantic_filter: Arc<SemanticFilterSlotReload>,
     pub(crate) environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub(crate) lookup: Arc<RwLock<SecretLookup>>,
     router: Option<Arc<dyn SemanticFilterRuntime>>,
@@ -203,6 +207,8 @@ impl Harness {
             cache_settings: Arc::new(CacheSettingsManager::default()),
             cache_reinit: Arc::new(RecordingReinit::default()),
             cipher: cipher(),
+            websearch: Arc::new(WebsearchCallbacks::new(logging.as_ref())),
+            semantic_filter: Arc::new(SemanticFilterSlotReload::new(logging.as_ref())),
             logging,
             environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
             lookup: Arc::new(RwLock::new(SecretLookup::environment_only())),
@@ -255,7 +261,8 @@ impl Harness {
                 ttl_seconds: 60.0_f64,
             }),
             alerts: proxy_alerts(&Arc::new(RecordedAlerts::default())),
-            proxy_logging: Arc::clone(&self.logging),
+            websearch: Arc::clone(&self.websearch),
+            semantic_filter: Arc::clone(&self.semantic_filter),
             semantic_filter_router: self.router.clone(),
         })
     }
@@ -434,6 +441,7 @@ pub(crate) struct FakeRuntime {
     settings: Mutex<Vec<SemanticToolFilterSettings>>,
     active: AtomicUsize,
     max_active: AtomicUsize,
+    pub(crate) ready: Arc<AtomicBool>,
     fail: bool,
 }
 
@@ -443,6 +451,7 @@ impl FakeRuntime {
             settings: Mutex::new(Vec::new()),
             active: AtomicUsize::new(0),
             max_active: AtomicUsize::new(0),
+            ready: Arc::new(AtomicBool::new(true)),
             fail,
         }
     }
@@ -487,7 +496,9 @@ impl SemanticFilterRuntime for FakeRuntime {
                 "the test runtime failed to build its index".to_owned(),
             ));
         }
-        let index: Arc<dyn SemanticToolIndex> = Arc::new(FakeIndex);
+        let index: Arc<dyn SemanticToolIndex> = Arc::new(FakeIndex {
+            ready: Arc::clone(&self.ready),
+        });
         Ok(index)
     }
 
@@ -496,7 +507,10 @@ impl SemanticFilterRuntime for FakeRuntime {
         _tools: &[JsonValue],
         _user_api_key_dict: &UserAPIKeyAuth,
     ) -> Result<Vec<JsonValue>, SemanticFilterError> {
-        Ok(Vec::new())
+        self.ready.store(true, Ordering::SeqCst);
+        Ok(vec![json(
+            r#"{"type":"function","function":{"name":"weather"}}"#,
+        )])
     }
 
     async fn served_mcp_names(&self, names: BTreeSet<String>) -> BTreeSet<String> {
@@ -504,7 +518,9 @@ impl SemanticFilterRuntime for FakeRuntime {
     }
 }
 
-struct FakeIndex;
+struct FakeIndex {
+    ready: Arc<AtomicBool>,
+}
 
 #[async_trait]
 impl SemanticToolIndex for FakeIndex {
@@ -525,6 +541,6 @@ impl SemanticToolIndex for FakeIndex {
     }
 
     async fn is_ready(&self) -> bool {
-        true
+        self.ready.load(Ordering::SeqCst)
     }
 }

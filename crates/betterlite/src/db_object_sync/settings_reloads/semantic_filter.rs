@@ -26,13 +26,13 @@ struct HeldHook {
     ready: bool,
 }
 
-pub(super) struct SemanticFilterSlotReload {
+pub struct SemanticFilterSlotReload {
     held: Arc<RwLock<Option<HeldHook>>>,
 }
 
 impl SemanticFilterSlotReload {
     #[must_use]
-    pub(super) fn new(logging: &ProxyLogging) -> Self {
+    pub fn new(logging: &ProxyLogging) -> Self {
         let held = Arc::new(RwLock::new(None));
         add_proxy_callbacks(
             logging,
@@ -41,6 +41,25 @@ impl SemanticFilterSlotReload {
             }),
         );
         Self { held }
+    }
+
+    // The reload port asks synchronously, but authenticated requests can populate the index after startup.
+    pub(super) async fn refresh_readiness(&self) {
+        let current = self
+            .held
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|held| Arc::clone(&held.hook));
+        if let Some(hook) = current {
+            let ready = hook.index.is_ready().await;
+            let mut slot = self.held.write().unwrap_or_else(PoisonError::into_inner);
+            if let Some(held) = slot.as_mut()
+                && Arc::ptr_eq(&held.hook, &hook)
+            {
+                held.ready = ready;
+            }
+        }
     }
 }
 

@@ -9,7 +9,6 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::StoredCipher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
-use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 use betterlite_server_management::config_override_support::state::OverrideRuntimeState;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
@@ -34,8 +33,8 @@ mod beta_headers;
 mod evictor;
 mod rows;
 pub mod secret_manager;
-mod semantic_filter;
-mod websearch;
+pub mod semantic_filter;
+pub mod websearch;
 
 mod tests;
 
@@ -51,7 +50,8 @@ pub struct DatabaseSettingsReloadsParts<'cache, Memory: MemoryCacheOps> {
     pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub selection: SelectingSecretManager,
     pub alerts: Arc<ProxyAlerts>,
-    pub proxy_logging: Arc<ProxyLogging>,
+    pub websearch: Arc<WebsearchCallbacks>,
+    pub semantic_filter: Arc<SemanticFilterSlotReload>,
     pub semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
 }
 
@@ -67,8 +67,8 @@ pub struct DatabaseSettingsReloads<'cache, Memory: MemoryCacheOps> {
     cipher: Arc<DbCipher>,
     config_cache: Arc<ConfigParamCache<'cache, Memory>>,
     semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
-    websearch: WebsearchCallbacks,
-    semantic_filter: SemanticFilterSlotReload,
+    websearch: Arc<WebsearchCallbacks>,
+    semantic_filter: Arc<SemanticFilterSlotReload>,
     reloader: AsyncMutex<SettingsReloader<NoReconnect>>,
 }
 
@@ -89,7 +89,6 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             last_websearch: None,
             last_semantic_filter: None,
         };
-        let websearch = WebsearchCallbacks::new(parts.proxy_logging.as_ref());
         Self {
             handle: parts.handle,
             environment: parts.environment,
@@ -104,8 +103,8 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             cipher: parts.cipher,
             config_cache: parts.config_cache,
             semantic_filter_router: parts.semantic_filter_router,
-            websearch,
-            semantic_filter: SemanticFilterSlotReload::new(parts.proxy_logging.as_ref()),
+            websearch: parts.websearch,
+            semantic_filter: parts.semantic_filter,
             reloader: AsyncMutex::new(reloader),
         }
     }
@@ -148,10 +147,10 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
 
     pub async fn reload_semantic_filter(&self) {
         let filter: &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> =
-            &self.semantic_filter;
-        self.reloader
-            .lock()
-            .await
+            self.semantic_filter.as_ref();
+        let mut reloader = self.reloader.lock().await;
+        self.semantic_filter.refresh_readiness().await;
+        reloader
             .reload_semantic_filter(self, Some(filter), self.semantic_filter_router.as_ref())
             .await;
     }
@@ -160,7 +159,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
         self.reloader
             .lock()
             .await
-            .reload_websearch(self, &self.websearch)
+            .reload_websearch(self, self.websearch.as_ref())
             .await;
     }
 

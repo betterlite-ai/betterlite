@@ -1,85 +1,123 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
+use betterlite_core::routes::CallType;
+use betterlite_openai::openai_base_config::Object as RequestObject;
+use betterlite_prompts::arguments::json::Object as HookObject;
 use betterlite_server::proxy_logging::state::callbacks::add_proxy_callbacks;
 use betterlite_server::proxy_logging::state::{ProxyCallbackSource, ProxyLogging};
+use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_guardrails::guardrails::callback_caps::traits::{
-    GuardrailCallback, HookOverrides, ProxyCallback,
+    GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, PreCallReturn, ProxyCallback,
+    RequestHooks, StreamingHooks,
 };
 use betterlite_server_ops::db_settings_reload::ports::WebsearchInterception;
+use betterlite_websearch::websearch_request_hooks::WebSearchInterceptionLogger;
 use futures_util::future::BoxFuture;
 
-#[derive(Default)]
-pub(super) struct WebsearchState {
-    pub(super) params: RwLock<Option<WebsearchParams>>,
-}
-
-pub(super) struct WebsearchCallbacks {
-    pub(super) state: Arc<WebsearchState>,
+pub struct WebsearchCallbacks {
+    pub(super) logger: Arc<RwLock<Option<WebSearchInterceptionLogger>>>,
 }
 
 impl WebsearchCallbacks {
     #[must_use]
-    pub(super) fn new(logging: &ProxyLogging) -> Self {
-        let state = Arc::new(WebsearchState::default());
+    pub fn new(logging: &ProxyLogging) -> Self {
+        let logger = Arc::new(RwLock::new(None));
         add_proxy_callbacks(
             logging,
-            Arc::new(WebsearchSource {
-                state: Arc::clone(&state),
+            Arc::new(Self {
+                logger: Arc::clone(&logger),
             }),
         );
-        Self { state }
+        Self { logger }
     }
 }
 
 impl WebsearchInterception for WebsearchCallbacks {
     fn is_registered(&self) -> bool {
-        self.state
-            .params
+        self.logger
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
     }
 
     fn apply(&self, params: Option<&WebsearchParams>) {
-        *self
-            .state
-            .params
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = params.cloned();
+        *self.logger.write().unwrap_or_else(PoisonError::into_inner) =
+            params.cloned().map(WebSearchInterceptionLogger::from);
     }
 }
 
-struct WebsearchSource {
-    state: Arc<WebsearchState>,
-}
-
-impl ProxyCallbackSource for WebsearchSource {
+impl ProxyCallbackSource for WebsearchCallbacks {
     fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
-        let registered = self
-            .state
-            .params
+        let current = self
+            .logger
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .is_some();
+            .clone();
         Box::pin(async move {
-            if registered {
-                let callback: Arc<dyn ProxyCallback> = Arc::new(WebSearchCallback);
-                vec![callback]
-            } else {
-                Vec::new()
-            }
+            let Some(logger) = current else {
+                return Vec::new();
+            };
+            let callback: Arc<dyn ProxyCallback> = Arc::new(WebSearchCallback { logger });
+            vec![callback]
         })
     }
 }
 
-struct WebSearchCallback;
+struct WebSearchCallback {
+    logger: WebSearchInterceptionLogger,
+}
 
+#[async_trait]
 impl ProxyCallback for WebSearchCallback {
-    // HookOverrides::default() and Default::default() return the same empty override set
-    #[cfg_attr(test, mutants::skip)]
     fn overrides(&self) -> HookOverrides {
-        HookOverrides::default()
+        HookOverrides {
+            apply_guardrail: false,
+            filter_listed_models: false,
+            request: RequestHooks {
+                pre_call: true,
+                moderation: false,
+            },
+            post_call: PostCallHooks::default(),
+            headers: HeaderHooks::default(),
+            streaming: StreamingHooks::default(),
+        }
+    }
+
+    async fn pre_call(
+        &self,
+        _principal: &UserAPIKeyAuth,
+        data: &mut RequestObject,
+        call_type: CallType,
+    ) -> Result<PreCallReturn, ProxyHookError> {
+        if !data.contains_key("tools") {
+            return Ok(PreCallReturn::Unchanged);
+        }
+        let input: HookObject = serde_json::from_value(JsonValue::Object(data.clone()))
+            .map_err(|source| ProxyHookError::Other(source.to_string()))?;
+        let rewritten = if matches!(
+            call_type,
+            CallType::AnthropicMessages | CallType::AanthropicMessages
+        ) {
+            self.logger.async_pre_request_hook(&input)
+        } else {
+            self.logger
+                .async_pre_call_deployment_hook(&input, Some(call_type))
+        }
+        .map_err(|source| ProxyHookError::Http {
+            status: 400,
+            detail: source.to_string(),
+        })?;
+        let Some(output) = rewritten else {
+            return Ok(PreCallReturn::Unchanged);
+        };
+        let request = serde_json::to_value(output)
+            .and_then(serde_json::from_value)
+            .map_err(|source| ProxyHookError::Other(source.to_string()))?;
+        Ok(PreCallReturn::Data(request))
     }
 
     fn class_name(&self) -> &'static str {

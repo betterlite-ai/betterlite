@@ -296,13 +296,12 @@ async fn stored_websearch_row_registers_the_callback() {
     assert_eq!(listed[0].class_name(), "WebSearchInterceptionLogger");
     let applied = reloads
         .websearch
-        .state
-        .params
+        .logger
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
         .expect("the callback received its params");
-    assert_eq!(applied.enabled_providers, vec!["bedrock".to_owned()]);
+    assert_eq!(applied.enabled_providers, Some(vec!["bedrock".to_owned()]));
     assert_eq!(applied.search_tool_name.as_deref(), Some("web-search"));
     let guard = reloads.reloader.lock().await;
     assert_eq!(

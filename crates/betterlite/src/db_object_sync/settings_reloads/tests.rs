@@ -8,6 +8,8 @@ mod lookup;
 mod postgres;
 #[path = "semantic_filter/tests.rs"]
 mod semantic_filter;
+#[path = "tests/startup/tests.rs"]
+mod startup;
 #[path = "tests/support/tests.rs"]
 mod support;
 #[path = "tests/units/tests.rs"]
