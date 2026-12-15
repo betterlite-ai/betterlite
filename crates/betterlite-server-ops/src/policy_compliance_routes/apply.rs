@@ -75,7 +75,11 @@ pub(super) async fn apply_live(
 
 impl ComplianceState {
     fn guardrail_names(&self, request: &TestPoliciesRequest) -> BTreeSet<String> {
-        let mut names = BTreeSet::from_iter(request.guardrail_names.iter().cloned());
+        let mut names = request
+            .guardrail_names
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>();
         if request.policy_names.is_empty() {
             return names;
         }
@@ -100,6 +104,12 @@ impl ComplianceState {
     ) -> ApplyPoliciesResult {
         let mut guardrail_errors = Vec::new();
         let names = self.guardrail_names(request);
+        if names.is_empty() {
+            return ApplyPoliciesResult {
+                inputs,
+                guardrail_errors,
+            };
+        }
         let mut data = request.request_data.clone();
         for name in names {
             let outcome = self
@@ -108,7 +118,7 @@ impl ComplianceState {
                 .await;
             match outcome {
                 ApplyOutcome::NotFound => {
-                    tracing::debug!("apply_policies: guardrail '{name}' not found, skipping")
+                    tracing::debug!("apply_policies: guardrail '{name}' not found, skipping");
                 }
                 ApplyOutcome::NoApplyGuardrail => tracing::debug!(
                     "apply_policies: guardrail '{name}' has no apply_guardrail, skipping"

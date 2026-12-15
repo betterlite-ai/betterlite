@@ -1,13 +1,18 @@
 #![cfg(test)]
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
-
+use super::agent::{AgentChat, AgentResponse, chat_body_from_inputs, rejection_message};
+use super::apply::{ApplyOutcome, ComplianceGuardrails, GuardrailErrorEntry, apply_live};
+use super::error::ComplianceFailure;
+use super::request::decode_test_request;
+use super::routes::{ComplianceState, routes};
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
+use betterlite_db::tool_records::records::ToolInputPolicy;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_guardrails::custom_code::RESPONSE_REJECTION_GUARDRAIL_CODE;
 use betterlite_guardrails::custom_code::runtime::{
@@ -16,35 +21,35 @@ use betterlite_guardrails::custom_code::runtime::{
 use betterlite_guardrails::custom_code_execution::execution::error::SandboxError;
 use betterlite_guardrails::custom_code_execution::sandbox::CompiledProgram;
 use betterlite_guardrails::custom_code_execution::sandbox::globals::SandboxGlobals;
-use betterlite_openai::chat::ChatRequest;
-use betterlite_server_base::auth_context::testing::master_caller;
-use betterlite_server_guardrails::failure_hook::ports::Clock;
-use chrono::{DateTime, FixedOffset, Utc};
-use indexmap::IndexMap;
-use tokio_util::task::TaskTracker;
-use tower::ServiceExt as _;
-
-use super::agent::{AgentChat, AgentResponse, chat_body_from_inputs, rejection_message};
-use super::error::ComplianceFailure;
-use super::routes::{ComplianceState, routes};
-
-use std::fs;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-
-use async_trait::async_trait;
-use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
+use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::tool_policy::ToolPolicyGuardrail;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_policy::registry::PolicyRegistry;
+use betterlite_server_base::auth_context::testing::master_caller;
+use betterlite_server_guardrails::failure_hook::ports::Clock;
 use betterlite_server_guardrails::guardrail_dispatch::live::LiveGuardrail;
+use betterlite_server_guardrails::guardrail_ports::tool_policy::{
+    AuthToolNames, StoreToolPolicies,
+};
+use chrono::{DateTime, FixedOffset, Utc};
+use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::json;
-
-use super::apply::{ApplyOutcome, ComplianceGuardrails, GuardrailErrorEntry, apply_live};
-use super::request::decode_test_request;
+use std::collections::{BTreeMap, VecDeque};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tempfile::NamedTempFile;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
+use tracing::{Level, subscriber::set_default};
+use tracing_subscriber::fmt;
 
 #[rstest]
 fn replays_the_compliance_request_corpus(
@@ -153,11 +158,12 @@ impl ComplianceGuardrails for Guards {
 
 fn policies() -> PolicyRegistry {
     let mut registry = PolicyRegistry::default();
-    registry.load_policies(serde_json::from_str(r#"{
+    let raw = serde_json::from_str(r#"{
         "parent":{"guardrails":["z","removed"]},
         "child":{"inherit":"parent","guardrails":{"add":["a","d"],"remove":["removed"]},"condition":{"model":"other"}},
         "second":{"guardrails":["c"]}
-    }"#).unwrap()).unwrap();
+    }"#).unwrap();
+    registry.load_policies(raw).unwrap();
     registry
 }
 
@@ -451,7 +457,11 @@ async fn agent_returns_set_fields_and_appends_block_after_apply_errors() {
         .lock()
         .unwrap()
         .push_back(serde_json::from_value(json!({"action":"block","reason":REASON})).unwrap());
-    let (status,body) = send(routes(fixture.state()), r#"{"agent_id":"chat","guardrail_names":["append","block"],"inputs_list":[{"texts":["ask"]}],"request_data":{"model":"meta"}}"#).await;
+    let request = r#"{
+        "agent_id":"chat","guardrail_names":["append","block"],
+        "inputs_list":[{"texts":["ask"]}],"request_data":{"model":"meta"}
+    }"#;
+    let (status, body) = send(routes(fixture.state()), request).await;
     assert_eq!(status, StatusCode::OK);
     let actual = serde_json::from_slice::<Object>(&body).unwrap();
     assert_eq!(
@@ -462,15 +472,27 @@ async fn agent_returns_set_fields_and_appends_block_after_apply_errors() {
             "agent_response":{"id":"test","model":"test-model","system_fingerprint":null,"choices":[{"message":{"content":"I can't help with that","refusal":null}}]}
         }]})
     );
-    let calls = fixture.host.calls.lock().unwrap();
+    assert_scan(&fixture.host);
+    assert_chat_request(&fixture.chat);
+}
+
+fn assert_scan(host: &Sandbox) {
+    let calls = host.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].input_type, GuardrailInputType::Response);
     assert_eq!(
         serde_json::to_value(&calls[0].inputs).unwrap(),
         json!({"texts":["I can't help with that"],"model":"test-model"})
     );
-    drop(calls);
-    let sent = fixture.chat.requests.lock().unwrap();
+    let context = serde_json::to_value(&calls[0].request_data).unwrap();
+    assert_eq!(
+        context["metadata"]["user_api_key_hash"],
+        master_caller().principal.credential_ref.token_id.unwrap()
+    );
+}
+
+fn assert_chat_request(chat: &Chat) {
+    let sent = chat.requests.lock().unwrap();
     assert_eq!(sent[0].1, "master_key");
     assert_eq!(
         serde_json::to_value(&sent[0].0).unwrap(),
@@ -549,10 +571,12 @@ async fn route_preserves_order_and_isolates_items_without_agent() {
     let fixture = Fixture::default();
     let state = fixture.state();
     *state.policies.lock().unwrap() = policies();
-    let (status,body) = send(routes(state),r#"{
+    let request = r#"{
         "inputs_list":[{"texts":["first"],"unknown":true},{"texts":["second"]}],
-        "policy_names":["second"],"guardrail_names":["deny"],"input_type":"response","request_data":{"user":"me"}
-    }"#).await;
+        "policy_names":["second"],"guardrail_names":["deny"],
+        "input_type":"response","request_data":{"user":"me"}
+    }"#;
+    let (status, body) = send(routes(state), request).await;
     assert_eq!(status, StatusCode::OK);
     let actual = serde_json::from_slice::<Object>(&body).unwrap();
     assert_eq!(
@@ -594,6 +618,7 @@ async fn route_empty_does_nothing(#[case] source: &str) {
 #[case::bad_type(r#"{"input_type":"other"}"#)]
 #[case::bad_list(r#"{"inputs_list":false}"#)]
 #[case::bad_body("[]")]
+#[case::bad_message(r#"{"agent_id":"test","inputs_list":[{"structured_messages":[{"role":"user","content":false}]}]}"#)]
 #[tokio::test]
 async fn route_shared_validation_error(#[case] source: &str) {
     let fixture = Fixture::default();
@@ -671,4 +696,123 @@ async fn route_preserves_chat_proxy_error_without_compiling() {
         })
     );
     assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn apply_live_runs_the_override_with_the_supplied_kind() {
+    let registry = ToolPolicyRegistry {
+        input_policies: BTreeMap::from([("fetch".to_owned(), ToolInputPolicy::Blocked)]),
+        output_policies: BTreeMap::new(),
+        blocked_tools_by_permission: BTreeMap::new(),
+        initialized: true,
+    };
+    let guard = ToolPolicyGuardrail::new(
+        GuardrailSettings::default(),
+        false,
+        Arc::new(StoreToolPolicies {
+            registry: Arc::new(Mutex::new(registry)),
+        }),
+        Arc::new(AuthToolNames::new().unwrap()),
+    )
+    .unwrap();
+    let live = LiveGuardrail::ToolPolicy(Box::new(guard));
+    let inputs = serde_json::from_str(r#"{"tool_calls":[{"function":{"name":"fetch"}}]}"#).unwrap();
+    let outcome = apply_live(
+        &live,
+        &inputs,
+        &mut Object::new(),
+        GuardrailInputType::Response,
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        ApplyOutcome::Done(Err(GuardrailFailure::HttpObject { status: 400, .. }))
+    ));
+}
+
+#[tokio::test]
+async fn apply_debug_messages_identify_each_skip_and_failure() {
+    let file = NamedTempFile::new().unwrap();
+    let subscriber = fmt()
+        .with_writer(Arc::new(file.reopen().unwrap()))
+        .with_max_level(Level::DEBUG)
+        .with_ansi(false)
+        .finish();
+    let _guard = set_default(subscriber);
+    let request = decode_test_request(
+        br#"{"policy_names":["policy"],"guardrail_names":["missing","inherited","deny"]}"#,
+    )
+    .unwrap();
+    let result = Fixture::default()
+        .state()
+        .apply_policies(&request, GuardrailApiInputs::default())
+        .await;
+    assert_eq!(result.guardrail_errors.len(), 1);
+    let log = fs::read_to_string(file.path()).unwrap();
+    assert!(log.contains(
+        "apply_policies: policy engine not initialized, skipping policy-resolved guardrails"
+    ));
+    assert!(log.contains("apply_policies: guardrail 'missing' not found, skipping"));
+    assert!(log.contains("apply_policies: guardrail 'inherited' has no apply_guardrail, skipping"));
+    assert!(log.contains("apply_policies: guardrail 'deny' failed: deny failed"));
+}
+
+#[tokio::test]
+async fn agent_execution_failure_is_an_item_error() {
+    let fixture = Fixture::default();
+    fixture.answer(r#"{"choices":[{"message":{"content":"first"}}]}"#);
+    fixture.answer(r#"{"choices":[{"message":{"content":"second"}}]}"#);
+    fixture
+        .host
+        .results
+        .lock()
+        .unwrap()
+        .push_back(serde_json::from_str(r#"{"action":"block","reason":false}"#).unwrap());
+    fixture.allow();
+    let (status, body) = send(
+        routes(fixture.state()),
+        r#"{"agent_id":"chat","inputs_list":[{},{}]}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let actual = serde_json::to_value(serde_json::from_slice::<Object>(&body).unwrap()).unwrap();
+    assert_eq!(
+        actual["results"][0]["guardrail_errors"],
+        json!([{
+            "guardrail_name":"response_rejection",
+            "message":"custom code guardrail result field 'reason' must be text"
+        }])
+    );
+    assert_eq!(actual["results"][1]["guardrail_errors"], json!([]));
+}
+
+struct BrokenHost;
+
+impl ModuleHost for BrokenHost {
+    fn load(
+        &self,
+        _program: &CompiledProgram,
+        _globals: &SandboxGlobals,
+    ) -> Result<Box<dyn LoadedModule>, SandboxError<LoadFailure>> {
+        Err(SandboxError::Failed(LoadFailure::MissingFunction))
+    }
+}
+
+#[tokio::test]
+async fn route_guardrail_construction_failure_escapes_the_item() {
+    let fixture = Fixture::default();
+    let mut state = fixture.state();
+    state.host = Arc::new(BrokenHost);
+    fixture.answer(r#"{"choices":[]}"#);
+    let (status, body) = send(routes(state), r#"{"agent_id":"bot","inputs_list":[{},{}]}"#).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let actual = serde_json::to_value(serde_json::from_slice::<Object>(&body).unwrap()).unwrap();
+    assert_eq!(actual["error"]["code"], "500");
+    assert!(
+        actual["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("apply_guardrail")
+    );
+    assert_eq!(fixture.chat.requests.lock().unwrap().len(), 1);
 }

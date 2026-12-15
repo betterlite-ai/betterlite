@@ -100,40 +100,45 @@ impl GuardrailContract for Rejection {
             extra.insert("model".to_owned(), GuardrailValue::Text(model.clone()));
         }
         let custom = CustomCodeInputs {
-            texts: inputs.texts.clone(),
-            images: inputs.images.clone(),
-            tool_calls: inputs.tool_calls.clone(),
+            texts: inputs.texts,
+            images: inputs.images,
+            tool_calls: inputs.tool_calls,
             extra,
         };
-        // This fixed program only allows or blocks. The original answer always goes to the UI.
-        self.0
+        let checked = self
+            .0
             .apply_guardrail(custom, request_data, input_type)
             .await
-            .map_err(scan_failure)?;
-        Ok(inputs)
+            .map_err(|error| scan_failure(&error))?;
+        Ok(GuardrailApiInputs {
+            texts: checked.texts,
+            images: checked.images,
+            tool_calls: checked.tool_calls,
+            ..inputs
+        })
     }
 }
 
-fn scan_failure(error: CustomCodeApplyError) -> GuardrailFailure {
-    match error {
-        CustomCodeApplyError::Blocked {
-            reason,
-            guardrail,
-            detection_info,
-        } => GuardrailFailure::HttpObject {
-            status: 400,
-            detail: IndexMap::from([
-                ("error".to_owned(), GuardrailValue::Text(reason)),
-                ("guardrail".to_owned(), GuardrailValue::Text(guardrail)),
-                (
-                    "detection_info".to_owned(),
-                    GuardrailValue::Object(detection_info),
-                ),
-            ]),
-        },
-        CustomCodeApplyError::Passthrough { .. } | CustomCodeApplyError::Execution(_) => {
-            GuardrailFailure::Other(error.to_string())
-        }
+fn scan_failure(error: &CustomCodeApplyError) -> GuardrailFailure {
+    let (Some(status), Some(detail)) = (error.status_code(), error.block_detail()) else {
+        return GuardrailFailure::Other(error.to_string());
+    };
+    GuardrailFailure::HttpObject {
+        status: status.as_u16(),
+        detail: IndexMap::from([
+            (
+                "error".to_owned(),
+                GuardrailValue::Text(detail.error.to_owned()),
+            ),
+            (
+                "guardrail".to_owned(),
+                GuardrailValue::Text(detail.guardrail.to_owned()),
+            ),
+            (
+                "detection_info".to_owned(),
+                GuardrailValue::Object(detail.detection_info.clone()),
+            ),
+        ]),
     }
 }
 
