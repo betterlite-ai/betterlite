@@ -422,6 +422,8 @@ async fn locked_rotation_row_times_out_and_never_commits() {
         panic!("expected a timed-out update");
     };
     assert_eq!(source.code(), Some(&SqlState::QUERY_CANCELED));
+    // Only the blocker should remain. A cancelled transaction cannot return to this pool.
+    assert_eq!(database.pool.status().size, 1);
     tx.rollback().await.unwrap();
     drop(blocker);
     let unchanged = migrated_value(&database).await;

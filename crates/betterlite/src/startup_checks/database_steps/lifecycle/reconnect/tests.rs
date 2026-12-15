@@ -13,6 +13,7 @@ use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
 use super::PostgresReconnect;
 use crate::proxy_state::{ProxyState, ProxyStateVariable};
 use crate::startup_checks::database_steps::tests::ConfigDatabase;
+use crate::startup_checks::database_steps::tests::support::capture_logs;
 
 #[tokio::test]
 async fn reconnect_and_force_recreate_succeed_with_a_writable_database() {
@@ -74,7 +75,12 @@ async fn reconnect_and_force_recreate_succeed_with_a_writable_database() {
     assert_ne!(repaired, replaced);
     drop(forced);
     database.close().await;
+    let (logs, _guard) = capture_logs();
     assert!(!reconnect.reconnect("closed", None).await);
+    assert!(
+        logs.contents()
+            .contains("could not recover a writable session. reason=closed")
+    );
     assert!(!reconnect.force_recreate("closed", None).await);
 }
 

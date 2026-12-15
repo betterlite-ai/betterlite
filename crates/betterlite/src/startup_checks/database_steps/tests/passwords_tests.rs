@@ -268,3 +268,36 @@ async fn password_update_redacts_both_driver_parameters() {
     );
     close_opened(opened, fixture).await;
 }
+
+#[tokio::test]
+async fn password_update_classifies_server_cancellation_as_timeout() {
+    let (fixture, opened) = open_fixture(None).await;
+    let store = &opened.handle.store;
+    seed_old_user(store, "cancelled", Some("initial")).await;
+    let session = store.session().await.unwrap();
+    session
+        .batch_execute(
+            r#"
+        CREATE FUNCTION cancel_password_update() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'statement timeout' USING ERRCODE = '57014';
+        END;
+        $$;
+        CREATE TRIGGER cancel_update BEFORE UPDATE ON "LiteLLM_UserTable"
+        FOR EACH ROW EXECUTE FUNCTION cancel_password_update();"#,
+        )
+        .await
+        .unwrap();
+    drop(session);
+    let limit = Duration::from_secs(5);
+    let passwords = password_store(store, limit);
+    let users = passwords.users_with_passwords().await.unwrap();
+    assert_eq!(users.len(), 1);
+    let error = passwords
+        .set_password("cancelled", "scrypt:changed")
+        .await
+        .unwrap_err();
+    assert_timeout(error, "update", limit);
+    assert_eq!(password_of(store, "cancelled").await, "initial");
+    close_opened(opened, fixture).await;
+}
