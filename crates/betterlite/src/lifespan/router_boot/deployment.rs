@@ -43,6 +43,7 @@ impl fmt::Debug for Deployment {
         f.debug_struct("Deployment")
             .field("entry", &self.entry.render(Secrets::Redacted))
             .field("pinned_id", &self.pinned_id)
+            .field("implicit_id", &self.implicit_id)
             .finish()
     }
 }
@@ -67,9 +68,7 @@ impl Deployment {
             Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
             | None => JsonObject::new(),
         };
-        if let Some(id) = self.pinned_id {
-            info.insert("id".to_owned(), Json::Text(id));
-        } else if let Some(id) = self.implicit_id {
+        if let Some(id) = self.pinned_id.or(self.implicit_id) {
             info.insert("id".to_owned(), Json::Text(id));
         }
         ModelEntry {
