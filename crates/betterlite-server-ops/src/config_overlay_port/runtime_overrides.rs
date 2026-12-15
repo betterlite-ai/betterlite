@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Mutex, PoisonError, RwLock};
 
 use betterlite_config::sections::provider_url_destination::Settings as ProviderUrlPolicy;
 use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
@@ -54,6 +54,7 @@ impl fmt::Debug for UrlHostListError {
 #[derive(Default)]
 pub struct RuntimeOverrides {
     values: RwLock<BTreeMap<&'static str, JsonValue>>,
+    warned: Mutex<BTreeMap<&'static str, JsonValue>>,
     user_url_allowed_hosts: RwLock<Option<Vec<String>>>,
     user_url_validation: RwLock<Option<bool>>,
     provider_url_allowed_hosts: RwLock<Option<Vec<AllowedDestination>>>,
@@ -77,6 +78,35 @@ impl RuntimeOverrides {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, value);
+    }
+
+    #[must_use]
+    pub fn current<T, E, F>(&self, key: &'static str, startup: &T, parse: F) -> T
+    where
+        T: Clone,
+        E: fmt::Display,
+        F: Fn(&JsonValue) -> Result<T, E>,
+    {
+        let Some(stored) = self.get(key) else {
+            return startup.clone();
+        };
+        match parse(&stored) {
+            Ok(value) => value,
+            Err(error) => {
+                let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
+                let first_refusal = warned.get(key) != Some(&stored);
+                if first_refusal {
+                    warned.insert(key, stored);
+                }
+                drop(warned);
+                if first_refusal {
+                    tracing::warn!(
+                        "the stored {key} setting could not be read: {error}; using the startup value"
+                    );
+                }
+                startup.clone()
+            }
+        }
     }
 
     #[must_use]
