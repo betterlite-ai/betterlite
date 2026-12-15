@@ -13,7 +13,7 @@ use betterlite_server_ops::deployment_checks::{
 use jiff::tz::TimeZoneDatabase;
 
 use super::RouterBootError;
-use super::deployment::{Deployment, Resolver};
+use super::deployment::{Context, Deployment, Resolver};
 use super::plugins;
 use super::value::Secrets;
 
@@ -38,7 +38,7 @@ pub(super) fn run(
     let mut deployments = Vec::with_capacity(models.len());
     for entry in models {
         deployments.push(Deployment {
-            entry: resolver.resolve_entry(entry)?,
+            entry: resolver.resolve_object(entry, Context::Root)?,
             pinned_id: None,
         });
     }

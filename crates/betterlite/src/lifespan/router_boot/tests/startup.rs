@@ -12,7 +12,7 @@ use serde_json::Number;
 
 use super::super::RouterBootError;
 use super::super::cache;
-use super::super::deployment::{Deployment, Resolver};
+use super::super::deployment::{Context, Deployment, Resolver};
 use super::HEURISTIC_LIMIT_MESSAGE;
 use super::support::{
     AttachCall, BootEnv, config_from, config_object, config_with_lookup, environment, object,
@@ -169,7 +169,7 @@ fn resolved_secret_deployment() -> Deployment {
     ]);
     let resolver = Resolver::new(&secrets, &vars);
     let entry = resolver
-        .resolve_entry(&source_entry)
+        .resolve_object(&source_entry, Context::Root)
         .expect("the model resolves");
     Deployment {
         entry,

@@ -17,7 +17,7 @@ const LITELLM_PARAMS: &str = "litellm_params";
 const MODEL_INFO: &str = "model_info";
 
 #[derive(Clone, Copy)]
-enum Context {
+pub(super) enum Context {
     Plain,
     Params,
     Secret,
@@ -90,13 +90,6 @@ impl<'secrets> Resolver<'secrets> {
         }
     }
 
-    pub(super) fn resolve_entry(
-        &self,
-        object: &ConfigObject,
-    ) -> Result<ResolvedValue, RouterBootError> {
-        self.resolve_object(object, Context::Root)
-    }
-
     fn resolve(
         &self,
         value: &ConfigValue,
@@ -121,7 +114,7 @@ impl<'secrets> Resolver<'secrets> {
         }
     }
 
-    fn resolve_object(
+    pub(super) fn resolve_object(
         &self,
         entries: &ConfigObject,
         context: Context,
