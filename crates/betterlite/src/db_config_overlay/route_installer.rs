@@ -43,10 +43,10 @@ pub struct RouteInstaller {
 impl RouteInstaller {
     #[must_use]
     #[rustfmt::skip]
-    pub fn new(state: Arc<PassThroughState>, secrets: SecretLookup, environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> Self {
+    pub const fn new(state: Arc<PassThroughState>, secrets: SecretLookup, environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> Self {
         Self {
-            secrets,
             context: RouteContext { state, environment },
+            secrets,
         }
     }
 }
@@ -82,14 +82,14 @@ pub struct PassThroughLoad {
 
 impl PassThroughLoad {
     #[must_use]
-    pub fn new(
+    pub const fn new(
         state: Arc<PassThroughState>,
         overlay: Arc<AsyncMutex<OverlayState>>,
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     ) -> Self {
         Self {
-            overlay,
             state,
+            overlay,
             environment,
         }
     }
@@ -191,26 +191,29 @@ fn decode_endpoints(
 
 // LiteLLM's combined list keeps the config file entries after the database entries, so a database reload re-registers them
 fn preserved_config_endpoints(routes: &SharedPassThroughRoutes) -> Vec<PassThroughEndpoint> {
-    let state = routes.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut seen = BTreeSet::new();
-    let mut endpoints = Vec::new();
-    for (key, metadata) in &state.registry.registrations {
-        let Some(params) = state.endpoints.get(key) else {
-            continue;
-        };
-        if metadata.route_type != PassThroughRouteType::Exact
-            || params.config_file_path.is_none()
-            || !seen.insert((metadata.endpoint_id.clone(), metadata.path.clone()))
-        {
-            continue;
+    let endpoints = {
+        let state = routes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = BTreeSet::new();
+        let mut endpoints = Vec::new();
+        for (key, metadata) in &state.registry.registrations {
+            let Some(params) = state.endpoints.get(key) else {
+                continue;
+            };
+            if metadata.route_type != PassThroughRouteType::Exact
+                || params.config_file_path.is_none()
+                || !seen.insert((metadata.endpoint_id.clone(), metadata.path.clone()))
+            {
+                continue;
+            }
+            let include_subpath = state.registry.registrations.iter().any(|(_, other)| {
+                other.route_type == PassThroughRouteType::Subpath
+                    && other.endpoint_id == metadata.endpoint_id
+                    && other.path == metadata.path
+            });
+            endpoints.push(preserved_endpoint(metadata, params, include_subpath));
         }
-        let include_subpath = state.registry.registrations.iter().any(|(_, other)| {
-            other.route_type == PassThroughRouteType::Subpath
-                && other.endpoint_id == metadata.endpoint_id
-                && other.path == metadata.path
-        });
-        endpoints.push(preserved_endpoint(metadata, params, include_subpath));
-    }
+        endpoints
+    };
     endpoints
 }
 

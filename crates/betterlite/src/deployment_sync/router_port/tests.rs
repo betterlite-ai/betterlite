@@ -29,7 +29,7 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 
 use super::{HandleRouter, split_deployment};
 use crate::db_object_sync::search_tools::config::{ConfigSearchTool, ConfigSearchToolParams};
-use crate::deployment_sync::ports::{DeploymentRouter, RouterBuild};
+use crate::deployment_sync::ports::{DeploymentRouter as _, RouterBuild};
 
 fn deployment(model_name: &str, id: &str) -> JsonObject {
     let mut litellm_params = JsonObject::new();
@@ -186,16 +186,16 @@ struct CountingInfo {
 impl DeploymentInfo for CountingInfo {
     type Error = Infallible;
 
-    async fn info(
+    fn info(
         &self,
         _model_id: &str,
         _model_name: &str,
         _keys: &mut ModelCostKeys,
-    ) -> Result<Option<JsonObject>, Infallible> {
+    ) -> impl Future<Output = Result<Option<JsonObject>, Infallible>> + Send {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut metadata = JsonObject::new();
         metadata.insert("mode".to_owned(), Json::Text("chat".to_owned()));
-        Ok(Some(metadata))
+        std::future::ready(Ok(Some(metadata)))
     }
 }
 
@@ -386,8 +386,8 @@ fn split_deployment_treats_absent_or_null_model_info_as_empty() {
 
     let mut nulled = deployment("chat", "dep-1");
     nulled.insert("model_info".to_owned(), Json::Null);
-    let parts = split_deployment(nulled).unwrap();
-    assert!(parts.model_info.is_empty());
+    let null_parts = split_deployment(nulled).unwrap();
+    assert!(null_parts.model_info.is_empty());
 }
 
 #[test]
@@ -552,7 +552,7 @@ fn upsert_invalidates_the_access_groups_cache() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn upsert_invalidates_the_model_group_info_cache() {
     let (handle, port) = router();
     port.build(build(vec![deployment("gpt-4o", "dep-1")]));
@@ -572,7 +572,7 @@ async fn upsert_invalidates_the_model_group_info_cache() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn routing_group_updates_invalidate_the_model_group_info_cache() {
     let (handle, port) = router();
     port.build(build(vec![deployment("gpt-4o", "dep-1")]));

@@ -95,7 +95,7 @@ pub struct DatabaseConfigParamStore {
 impl DatabaseConfigParamStore {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this store over the one database handle
-    pub fn new(database: DatabaseHandle) -> Self {
+    pub const fn new(database: DatabaseHandle) -> Self {
         Self { database }
     }
 }
@@ -134,7 +134,11 @@ pub struct CachedConfigParams<Store: ConfigParamStore = DatabaseConfigParamStore
 
 impl<Store: ConfigParamStore> CachedConfigParams<Store> {
     #[must_use]
-    pub fn new(cache: Arc<DualCache<LocalMemoryOps>>, ttl_seconds: f64, store: Store) -> Self {
+    pub const fn new(
+        cache: Arc<DualCache<LocalMemoryOps>>,
+        ttl_seconds: f64,
+        store: Store,
+    ) -> Self {
         Self {
             cache,
             ttl_seconds,

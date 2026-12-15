@@ -125,15 +125,15 @@ enum CatalogEditOutcome {
 impl CatalogEditOutcome {
     fn into_upsert(self) -> Option<UpsertOutcome> {
         match self {
-            CatalogEditOutcome::Upserted(outcome) => outcome,
-            CatalogEditOutcome::Deleted(_removed) => None,
+            Self::Upserted(outcome) => outcome,
+            Self::Deleted(_removed) => None,
         }
     }
 
     fn into_deleted(self) -> Option<DeploymentSpec> {
         match self {
-            CatalogEditOutcome::Deleted(removed) => removed,
-            CatalogEditOutcome::Upserted(_outcome) => None,
+            Self::Deleted(removed) => removed,
+            Self::Upserted(_outcome) => None,
         }
     }
 }

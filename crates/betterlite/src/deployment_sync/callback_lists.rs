@@ -22,7 +22,7 @@ pub struct RegistryCallbackLists {
 impl RegistryCallbackLists {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10299 builds this port over the one shared registry
-    pub fn new(registry: Arc<RwLock<CallbackRegistry>>) -> Self {
+    pub const fn new(registry: Arc<RwLock<CallbackRegistry>>) -> Self {
         Self { registry }
     }
 
@@ -39,7 +39,8 @@ impl RegistryCallbackLists {
 
 impl CallbackLists for RegistryCallbackLists {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
-        let registry = match self.registry.try_read() {
+        let read = self.registry.try_read();
+        let registry = match read {
             Ok(registry) => registry,
             Err(error) => {
                 tracing::debug!(
@@ -139,7 +140,7 @@ impl CallbackLists for RegistryCallbackLists {
     }
 }
 
-fn mapped_list(list: CallbackList) -> RegistryList {
+const fn mapped_list(list: CallbackList) -> RegistryList {
     match list {
         CallbackList::Callbacks => RegistryList::Callbacks,
         CallbackList::SuccessCallback | CallbackList::AsyncSuccessCallback => RegistryList::Success,

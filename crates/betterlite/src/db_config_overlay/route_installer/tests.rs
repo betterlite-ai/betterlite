@@ -230,11 +230,8 @@ fn assert_config_route(lib_routes: &PassThroughRoutes) {
 fn assert_stored_route(routes: &PassThroughRoutes) {
     let methods = BTreeSet::from(["POST".to_owned()]);
     assert!(routes.table.is_path_registered("/db/echo", &methods));
-    assert!(
-        routes
-            .table
-            .is_path_registered("/db/echo/{subpath:path}", &methods)
-    );
+    let subpath_path = concat!("/db/echo/", "{subpath:path}");
+    assert!(routes.table.is_path_registered(subpath_path, &methods));
     assert!(routes.openai_routes.iter().any(|route| route == "/db/echo"));
     assert!(
         routes
@@ -314,7 +311,7 @@ async fn install_preserves_config_routes_and_trims_stale_stored_routes() {
         let routes = state.routes.lock().unwrap_or_else(PoisonError::into_inner);
         assert_config_route(&routes);
         assert!(has_target(&routes, "https://target.example/old"));
-    }
+    };
 
     installer.install(&[]).await.unwrap();
     let routes = state.routes.lock().unwrap_or_else(PoisonError::into_inner);
@@ -357,11 +354,8 @@ async fn install_preserves_config_subpath_and_resolved_headers() {
     let routes = state.routes.lock().unwrap_or_else(PoisonError::into_inner);
     let methods = BTreeSet::from(["GET".to_owned(), "POST".to_owned()]);
     assert!(routes.table.is_path_registered("/file/echo", &methods));
-    assert!(
-        routes
-            .table
-            .is_path_registered("/file/echo/{subpath:path}", &methods)
-    );
+    let subpath_path = concat!("/file/echo/", "{subpath:path}");
+    assert!(routes.table.is_path_registered(subpath_path, &methods));
     assert!(has_target(&routes, "https://target.example/old"));
     let config_keys = routes
         .endpoints
@@ -390,6 +384,7 @@ async fn install_preserves_config_subpath_and_resolved_headers() {
     assert_eq!(subpath.1.endpoint_id, "fileroute");
     assert_eq!(subpath.1.auth, Some(true));
     assert_eq!(subpath.1.methods, vec!["GET".to_owned(), "POST".to_owned()]);
+    drop(routes);
 }
 
 #[tokio::test]
@@ -415,6 +410,7 @@ async fn install_logs_the_registration_error_with_its_cause() {
     assert!(logs.contains("Unsupported OIDC provider"));
     let routes = state.routes.lock().unwrap_or_else(PoisonError::into_inner);
     assert!(routes.registry.registrations.is_empty());
+    drop(routes);
 }
 
 #[tokio::test]
@@ -438,6 +434,7 @@ async fn install_rejects_a_missing_path_and_decodes_invalid_entries() {
     );
     let routes = state.routes.lock().unwrap_or_else(PoisonError::into_inner);
     assert!(routes.registry.registrations.is_empty());
+    drop(routes);
 }
 
 fn assert_loaded_endpoints(routes: &PassThroughRoutes) {
@@ -530,8 +527,11 @@ async fn load_reports_registration_and_stored_record_errors() {
     ));
 
     let bad_record = overlay_with(Vec::new(), Some(json(r#"[{"path":"/stored","target":7}]"#)));
-    let load = PassThroughLoad::new(Arc::clone(&state), bad_record, env);
-    let error = load.initialize_pass_through().await.unwrap_err();
-    let cause = error.source.downcast_ref::<InitializeError>().unwrap();
-    assert!(matches!(cause, InitializeError::Record(_)));
+    let bad_load = PassThroughLoad::new(Arc::clone(&state), bad_record, env);
+    let record_error = bad_load.initialize_pass_through().await.unwrap_err();
+    let record_cause = record_error
+        .source
+        .downcast_ref::<InitializeError>()
+        .unwrap();
+    assert!(matches!(record_cause, InitializeError::Record(_)));
 }

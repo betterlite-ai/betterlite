@@ -90,13 +90,13 @@ fn optional_pre_call_checks_reject_non_string_entries_and_non_lists() {
         "optional_pre_call_checks must be a list of strings"
     );
 
-    let (name, message) = target_error(update(
+    let (name_2, message_2) = target_error(update(
         &port,
         &mut RouterRuntimeSettings::default(),
         &[("optional_pre_call_checks", "\"yes\"")],
     ));
-    assert_eq!(name, "set_optional_pre_call_checks");
-    assert!(message.contains("must be a list or null, got"));
+    assert_eq!(name_2, "set_optional_pre_call_checks");
+    assert!(message_2.contains("must be a list or null, got"));
 }
 
 #[test]
@@ -128,13 +128,13 @@ fn routing_strategy_rejects_unknown_and_non_string_values() {
     assert_eq!(name, "init_routing_strategy");
     assert!(message.contains("Invalid routing_strategy: 'bogus'"));
 
-    let (name, message) = target_error(update(
+    let (name_2, message_2) = target_error(update(
         &port,
         &mut RouterRuntimeSettings::default(),
         &[("routing_strategy", "7")],
     ));
-    assert_eq!(name, "init_routing_strategy");
-    assert!(message.contains("routing_strategy must be a string or null"));
+    assert_eq!(name_2, "init_routing_strategy");
+    assert!(message_2.contains("routing_strategy must be a string or null"));
 }
 
 #[test]
@@ -171,9 +171,9 @@ fn usage_strategy_rejects_fractional_and_text_ttls() {
         message.contains("router_settings.routing_strategy_args.ttl must be an integer, got 1.5")
     );
 
-    let (name, message) = usage_error(&port, r#""ttl": "fast""#);
-    assert_eq!(name, "init_routing_strategy");
-    assert!(message.contains("must be an integer, got"));
+    let (name_2, message_2) = usage_error(&port, r#""ttl": "fast""#);
+    assert_eq!(name_2, "init_routing_strategy");
+    assert!(message_2.contains("must be an integer, got"));
 }
 
 #[test]
@@ -185,9 +185,9 @@ fn usage_strategy_rejects_oversized_ttls() {
     assert_eq!(name, "init_routing_strategy");
     assert!(message.contains("must be an integer"));
 
-    let (name, message) = usage_error(&port, r#""ttl": 999999999999999999999999.0"#);
-    assert_eq!(name, "init_routing_strategy");
-    assert!(message.contains("must be an integer"));
+    let (name_2, message_2) = usage_error(&port, r#""ttl": 999999999999999999999999.0"#);
+    assert_eq!(name_2, "init_routing_strategy");
+    assert!(message_2.contains("must be an integer"));
 }
 
 #[test]
@@ -239,18 +239,19 @@ fn latency_strategy_rejects_non_number_arguments() {
     assert_eq!(name, "init_routing_strategy");
     assert!(message.contains("router_settings.routing_strategy_args.ttl must be a number"));
 
-    let (name, message) = latency_error(&port, r#""lowest_latency_buffer": true"#);
-    assert_eq!(name, "init_routing_strategy");
+    let (name_2, message_2) = latency_error(&port, r#""lowest_latency_buffer": true"#);
+    assert_eq!(name_2, "init_routing_strategy");
     assert!(
-        message.contains(
+        message_2.contains(
             "router_settings.routing_strategy_args.lowest_latency_buffer must be a number"
         )
     );
 
-    let (name, message) = latency_error(&port, r#""ttft_percentile": "half""#);
-    assert_eq!(name, "init_routing_strategy");
+    let (name_3, message_3) = latency_error(&port, r#""ttft_percentile": "half""#);
+    assert_eq!(name_3, "init_routing_strategy");
     assert!(
-        message.contains("router_settings.routing_strategy_args.ttft_percentile must be a number")
+        message_3
+            .contains("router_settings.routing_strategy_args.ttft_percentile must be a number")
     );
 }
 
@@ -265,15 +266,15 @@ fn latency_strategy_rejects_invalid_list_sizes() {
         "router_settings.routing_strategy_args.max_latency_list_size must be an integer"
     ));
 
-    let (name, message) = latency_error(&port, r#""max_latency_list_size": -1"#);
-    assert_eq!(name, "init_routing_strategy");
-    assert!(message.contains(
+    let (name_2, message_2) = latency_error(&port, r#""max_latency_list_size": -1"#);
+    assert_eq!(name_2, "init_routing_strategy");
+    assert!(message_2.contains(
         "router_settings.routing_strategy_args.max_latency_list_size must be a non-negative 32-bit integer"
     ));
 
-    let (name, message) = latency_error(&port, r#""max_latency_list_size": 4294967296"#);
-    assert_eq!(name, "init_routing_strategy");
-    assert!(message.contains("must be a non-negative 32-bit integer"));
+    let (name_3, message_3) = latency_error(&port, r#""max_latency_list_size": 4294967296"#);
+    assert_eq!(name_3, "init_routing_strategy");
+    assert!(message_3.contains("must be a non-negative 32-bit integer"));
 }
 
 #[test]
@@ -285,9 +286,9 @@ fn latency_strategy_rejects_out_of_range_percentiles() {
     assert_eq!(name, "init_routing_strategy");
     assert!(message.contains("ttft_percentile must be greater than 0 and at most 1"));
 
-    let (name, message) = latency_error(&port, r#""ttft_percentile": 1.5"#);
-    assert_eq!(name, "init_routing_strategy");
-    assert!(message.contains("ttft_percentile must be greater than 0 and at most 1"));
+    let (name_2, message_2) = latency_error(&port, r#""ttft_percentile": 1.5"#);
+    assert_eq!(name_2, "init_routing_strategy");
+    assert!(message_2.contains("ttft_percentile must be greater than 0 and at most 1"));
 }
 
 #[test]
@@ -346,16 +347,16 @@ fn lar1_rejects_unordered_thresholds() {
     assert_eq!(name, "apply_lar1");
     assert!(message.contains("LAR-1 thresholds must satisfy 0 < low < medium < high < 1"));
 
-    let (name, message) = lar1_error(
+    let (name_2, message_2) = lar1_error(
         &port,
         r#"{"confidence_threshold_low": 0.3, "confidence_threshold_medium": 0.2}"#,
     );
-    assert_eq!(name, "apply_lar1");
-    assert!(message.contains("0 < low < medium < high < 1"));
+    assert_eq!(name_2, "apply_lar1");
+    assert!(message_2.contains("0 < low < medium < high < 1"));
 
-    let (name, message) = lar1_error(&port, r#"{"confidence_threshold_low": -1}"#);
-    assert_eq!(name, "apply_lar1");
-    assert!(message.contains("0 < low < medium < high < 1"));
+    let (name_3, message_3) = lar1_error(&port, r#"{"confidence_threshold_low": -1}"#);
+    assert_eq!(name_3, "apply_lar1");
+    assert!(message_3.contains("0 < low < medium < high < 1"));
 }
 
 #[test]
@@ -459,13 +460,13 @@ fn routing_groups_reject_invalid_shapes() {
         "routing_groups must be a list of objects, got \"nope\""
     );
 
-    let (name, message) = target_error(update(
+    let (name_2, message_2) = target_error(update(
         &port,
         &mut RouterRuntimeSettings::default(),
         &[("routing_groups", "[1]")],
     ));
-    assert_eq!(name, "init_routing_groups");
-    assert_eq!(message, "routing_groups[0] must be an object");
+    assert_eq!(name_2, "init_routing_groups");
+    assert_eq!(message_2, "routing_groups[0] must be an object");
 }
 
 #[test]

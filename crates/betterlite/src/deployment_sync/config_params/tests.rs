@@ -315,20 +315,32 @@ async fn eviction_through_the_shared_cache_forces_a_fresh_read() {
 async fn configured_ttl_expires_the_cached_entry() {
     let harness = Harness::new();
     let store = FakeStore::default();
-    store.add("ttl_name", JsonData::Number(serde_json::Number::from(1)));
+    store.add(
+        "ttl_name",
+        JsonData::Number(serde_json::Number::from(1_i32)),
+    );
     let params = harness.params(&store);
 
     let first = params.read("ttl_name").await.unwrap().unwrap();
-    assert_eq!(first, JsonValue::Number(serde_json::Number::from(1)));
+    assert_eq!(first, JsonValue::Number(serde_json::Number::from(1_i32)));
     harness.advance(30);
-    store.replace("ttl_name", JsonData::Number(serde_json::Number::from(2)));
+    store.replace(
+        "ttl_name",
+        JsonData::Number(serde_json::Number::from(2_i32)),
+    );
     let still_cached = params.read("ttl_name").await.unwrap().unwrap();
-    assert_eq!(still_cached, JsonValue::Number(serde_json::Number::from(1)));
+    assert_eq!(
+        still_cached,
+        JsonValue::Number(serde_json::Number::from(1_i32))
+    );
     assert_eq!(store.param_reads(), 1);
 
     harness.advance(40);
     let refreshed = params.read("ttl_name").await.unwrap().unwrap();
-    assert_eq!(refreshed, JsonValue::Number(serde_json::Number::from(2)));
+    assert_eq!(
+        refreshed,
+        JsonValue::Number(serde_json::Number::from(2_i32))
+    );
     assert_eq!(store.param_reads(), 2);
 }
 
@@ -346,7 +358,7 @@ async fn stored_json_converts_every_variant() {
         ("decimal".to_owned(), JsonData::Number(decimal)),
         (
             "integer".to_owned(),
-            JsonData::Number(serde_json::Number::from(7)),
+            JsonData::Number(serde_json::Number::from(7_i32)),
         ),
         (
             "object".to_owned(),
@@ -402,9 +414,8 @@ async fn database_store_reports_the_missing_config_accessor() {
         60.0,
         DatabaseConfigParamStore::new(handle),
     );
-    let error = match params.read("general_settings").await {
-        Ok(_) => panic!("the read must fail without a database pool"),
-        Err(error) => error,
+    let Err(error) = params.read("general_settings").await else {
+        panic!("the read must fail without a database pool");
     };
     assert_eq!(error.name, "general_settings");
     let cause = error
