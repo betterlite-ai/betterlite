@@ -214,6 +214,16 @@ fn limiter_request_stashes_claim_reuses_and_removes_slots() {
 }
 
 #[test]
+fn limiter_request_stashes_is_empty_tracks_claimed_slots() {
+    let stashes = RequestStashes::default();
+    assert!(stashes.is_empty());
+    let _slot = stashes.claim(Some("call-1"));
+    assert!(!stashes.is_empty());
+    let _removed = stashes.remove(Some("call-1"));
+    assert!(stashes.is_empty());
+}
+
+#[test]
 fn limiter_request_stashes_finish_success_once_both_sides_run() {
     let stashes = RequestStashes::default();
     let _ = stashes.claim(Some("call-1"));
