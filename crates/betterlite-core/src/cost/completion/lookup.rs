@@ -96,16 +96,17 @@ impl CatalogLookup<NoHfConfig> {
         catalog: Arc<ModelCatalog>,
         settings: LookupSettings,
     ) -> Result<Self, LookupError> {
-        Self::from_catalog(
-            model_cost,
+        Ok(Self {
+            map: ModelCostMap::parse(model_cost)?,
             catalog,
             settings,
-            HfConfigClient {
+            hf: HfConfigClient {
                 client: NoHfConfig,
                 base_url: HF_CONFIG_BASE_URL.to_owned(),
             },
-            ModelInfoCache::new(0),
-        )
+            cache: ModelInfoCache::new(0),
+            keys: Mutex::new(ModelCostKeys::default()),
+        })
     }
 
     // The server shares this synchronous lookup with savings, media and model management.
@@ -123,24 +124,11 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         hf: HfConfigClient<Client>,
         cache: ModelInfoCache,
     ) -> Result<Self, LookupError> {
-        let catalog = ModelCatalog::parse(model_cost, UnknownFields::Warn)?;
-        Self::from_catalog(model_cost, Arc::new(catalog), settings, hf, cache)
-    }
-
-    fn from_catalog(
-        model_cost: &[u8],
-        catalog: Arc<ModelCatalog>,
-        settings: LookupSettings,
-        hf: HfConfigClient<Client>,
-        cache: ModelInfoCache,
-    ) -> Result<Self, LookupError> {
+        let catalog = Arc::new(ModelCatalog::parse(model_cost, UnknownFields::Warn)?);
         Ok(Self {
-            map: ModelCostMap::parse(model_cost)?,
-            catalog,
-            settings,
             hf,
             cache,
-            keys: Mutex::new(ModelCostKeys::default()),
+            ..CatalogLookup::new(model_cost, catalog, settings)?
         })
     }
 
