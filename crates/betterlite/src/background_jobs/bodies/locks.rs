@@ -85,70 +85,60 @@ pub(super) fn shared_budget_manager(
     )))
 }
 
-pub(super) struct SharedRotationLock {
-    pub(super) shared: Arc<dyn SpendLockManager>,
-}
+pub(super) struct SharedJobLock(pub(super) Arc<dyn SpendLockManager>);
 
 #[async_trait]
-impl RotationLock for SharedRotationLock {
+impl RotationLock for SharedJobLock {
     fn has_cache(&self) -> bool {
         true
     }
 
     async fn acquire(&self, cronjob_id: &str, ttl: i64) -> Option<bool> {
-        self.shared
+        self.0
             .acquire_lock(cronjob_id, Some(ttl), true)
             .await
             .or(Some(true))
     }
 
     async fn release(&self, cronjob_id: &str) {
-        self.shared.release_lock(cronjob_id).await;
+        self.0.release_lock(cronjob_id).await;
     }
 }
 
-pub(super) struct SharedSessionCleanupLock {
-    pub(super) shared: Arc<dyn SpendLockManager>,
-}
-
 #[async_trait]
-impl SessionCleanupLock for SharedSessionCleanupLock {
+impl SessionCleanupLock for SharedJobLock {
     fn has_cache(&self) -> bool {
         true
     }
 
     async fn acquire(&self, cronjob_id: &str) -> Result<Option<bool>, CleanupLockError> {
         Ok(self
-            .shared
+            .0
             .acquire_lock(cronjob_id, None, true)
             .await
             .or(Some(true)))
     }
 
     async fn release(&self, cronjob_id: &str) -> Result<(), CleanupLockError> {
-        self.shared.release_lock(cronjob_id).await;
+        self.0.release_lock(cronjob_id).await;
         Ok(())
     }
 }
 
-pub(super) struct SharedCleanupJobLock {
-    pub(super) shared: Arc<dyn SpendLockManager>,
-}
-
-impl CleanupLock for SharedCleanupJobLock {
+impl CleanupLock for SharedJobLock {
     fn redis_backed(&self) -> bool {
         true
     }
 
     async fn acquire(&self, cronjob_id: &str) -> Option<bool> {
-        self.shared
+        self.0
             .acquire_lock(cronjob_id, None, true)
             .await
             .or(Some(true))
     }
 
     async fn release(&self, cronjob_id: &str) -> Result<(), LockReleaseError> {
-        self.shared.release_lock(cronjob_id).await;
+        self.0.release_lock(cronjob_id).await;
         Ok(())
     }
 }

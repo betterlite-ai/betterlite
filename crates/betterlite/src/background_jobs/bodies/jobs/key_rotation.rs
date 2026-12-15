@@ -12,7 +12,7 @@ use jiff::tz::TimeZoneDatabase;
 
 use super::super::super::inputs::LockedJobFactory;
 use super::super::inputs::JobBodyInputs;
-use super::super::locks::SharedRotationLock;
+use super::super::locks::SharedJobLock;
 use super::super::ports::SpendLockManager;
 use super::deps_job;
 use crate::job_scheduler::JobFn;
@@ -55,7 +55,7 @@ async fn run_rotation_job(deps: &RotationDeps, lock: Arc<dyn SpendLockManager>) 
     let rows = PostgresRotationStore {
         store: deps.store.as_ref(),
     };
-    let shared = SharedRotationLock { shared: lock };
+    let shared = SharedJobLock(lock);
     let manager = KeyRotationManager {
         due_keys: &rows,
         deprecated: &rows,

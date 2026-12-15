@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use super::super::super::inputs::CurrentGeneralSettings;
 use super::super::adapters::{DurationAdapter, PartitionsAdapter};
 use super::super::inputs::JobBodyInputs;
-use super::super::locks::SharedCleanupJobLock;
+use super::super::locks::SharedJobLock;
 use super::super::ports::{PartitionPort, SpendLockManager};
 use super::deps_job;
 use crate::job_scheduler::JobFn;
@@ -89,9 +89,7 @@ async fn run_cleanup_job(deps: &CleanupJobDeps) {
         SharedCleanupClock(Arc::clone(&deps.clock)),
         durations,
         PartitionsAdapter(Arc::clone(&deps.partitions)),
-        Some(SharedCleanupJobLock {
-            shared: Arc::clone(&deps.lock),
-        }),
+        Some(SharedJobLock(Arc::clone(&deps.lock))),
     );
     let job = SpendLogCleanupJob::new(
         Arc::new(cleanup),
