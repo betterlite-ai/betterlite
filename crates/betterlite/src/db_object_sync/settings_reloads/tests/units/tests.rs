@@ -275,6 +275,8 @@ async fn semantic_filter_callback_sets_response_header() {
     assert!(slot.rebuild(&config, Some(&router)).await);
     let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
     assert_eq!(listed.len(), 1);
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+        .expect("the empty auth fixture builds");
     let mut metadata = RequestObject::new();
     metadata.insert(
         "litellm_semantic_filter_stats".to_owned(),
