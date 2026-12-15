@@ -1,5 +1,6 @@
 use betterlite_db::table_ops::DEFAULT_QUERY_TIMEOUT;
 use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,7 +33,7 @@ use crate::deployment_sync::ports::DatabaseHandle;
 mod beta_headers;
 mod evictor;
 mod rows;
-mod secret_manager;
+pub mod secret_manager;
 mod semantic_filter;
 mod websearch;
 
@@ -47,6 +48,8 @@ pub struct DatabaseSettingsReloadsParts<'cache, Memory: MemoryCacheOps> {
     pub cipher: Arc<DbCipher>,
     pub warnings: Arc<Warnings>,
     pub config_cache: Arc<ConfigParamCache<'cache, Memory>>,
+    pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+    pub selection: SelectingSecretManager,
     pub alerts: Arc<ProxyAlerts>,
     pub proxy_logging: Arc<ProxyLogging>,
     pub semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
@@ -54,6 +57,7 @@ pub struct DatabaseSettingsReloadsParts<'cache, Memory: MemoryCacheOps> {
 
 pub struct DatabaseSettingsReloads<'cache, Memory: MemoryCacheOps> {
     handle: DatabaseHandle,
+    environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     ports: ReloadPorts,
     override_timeout: Duration,
     periodic_reloads: Arc<PeriodicReloads>,
@@ -78,7 +82,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
                 diagnostics: TracingDiagnostics,
             },
             environment: RuntimeEnvironment::default(),
-            control: Box::new(SelectingSecretManager::default()),
+            control: Box::new(parts.selection),
             warnings: Arc::try_unwrap(parts.warnings).unwrap_or_default(),
             state: OverrideRuntimeState::default(),
             reconnect: None,
@@ -88,6 +92,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
         let websearch = WebsearchCallbacks::new(parts.proxy_logging.as_ref());
         Self {
             handle: parts.handle,
+            environment: parts.environment,
             ports: ReloadPorts {
                 alerts: parts.alerts,
             },
@@ -118,11 +123,10 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_sso_settings(&self) {
-        self.reloader
-            .lock()
-            .await
-            .reload_sso(&sso_settings(&self.handle))
-            .await;
+        let mut reloader = self.reloader.lock().await;
+        self.prepare_environment(&mut reloader.environment).await;
+        reloader.reload_sso(&sso_settings(&self.handle)).await;
+        self.publish_environment(&reloader.environment).await;
     }
 
     pub async fn reload_cache_settings(&self) {
@@ -161,10 +165,35 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_vault_config(&self) {
-        self.reloader.lock().await.reload_vault(self).await;
+        let mut reloader = self.reloader.lock().await;
+        self.prepare_environment(&mut reloader.environment).await;
+        reloader.reload_vault(self).await;
+        self.publish_environment(&reloader.environment).await;
     }
 
     pub async fn reload_cyberark_config(&self) {
-        self.reloader.lock().await.reload_cyberark(self).await;
+        let mut reloader = self.reloader.lock().await;
+        self.prepare_environment(&mut reloader.environment).await;
+        reloader.reload_cyberark(self).await;
+        self.publish_environment(&reloader.environment).await;
+    }
+
+    async fn prepare_environment(&self, environment: &mut RuntimeEnvironment) {
+        environment.boot.clone_from(&*self.environment.lock().await);
+        environment.overlay.clear();
+    }
+
+    async fn publish_environment(&self, environment: &RuntimeEnvironment) {
+        let mut live = self.environment.lock().await;
+        for (key, value) in &environment.overlay {
+            match value {
+                Some(text) => {
+                    live.insert(key.clone(), text.clone());
+                }
+                None => {
+                    live.remove(key);
+                }
+            }
+        }
     }
 }

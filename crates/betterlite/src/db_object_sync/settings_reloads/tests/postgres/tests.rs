@@ -87,15 +87,14 @@ async fn stored_sso_row_reaches_the_environment_overlay() {
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
     reloads.reload_sso_settings().await;
-    let guard = reloads.reloader.lock().await;
-    let settings = guard.environment.snapshot();
+    let settings = harness.environment.lock().await;
     assert_eq!(
-        settings.values.get("GOOGLE_CLIENT_ID").map(String::as_str),
+        settings.get("GOOGLE_CLIENT_ID").map(String::as_str),
         Some("google-id")
     );
-    assert!(!settings.values.contains_key("ROLE_MAPPINGS"));
-    assert!(!settings.values.contains_key("UI_ACCESS_MODE"));
-    drop(guard);
+    assert!(!settings.contains_key("ROLE_MAPPINGS"));
+    assert!(!settings.contains_key("UI_ACCESS_MODE"));
+    drop(settings);
     harness.close().await;
 }
 
@@ -540,5 +539,48 @@ async fn stalled_override_read_releases_the_reloader() {
     drop(reloads.reloader.try_lock().unwrap());
     transaction.rollback().await.unwrap();
     drop(session);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn null_cyberark_restores_deployment_credentials() {
+    let harness = Harness::start(None).await;
+    let mut deployment = harness.environment.lock().await;
+    deployment.insert(
+        "CYBERARK_API_BASE".to_owned(),
+        "https://boot.test".to_owned(),
+    );
+    deployment.insert("CYBERARK_API_KEY".to_owned(), "boot-key".to_owned());
+    drop(deployment);
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let config = format!(
+        r#"{{"cyberark_api_base":"https://override.test","cyberark_api_key":"{}"}}"#,
+        sealed(harness.cipher.as_ref(), "override-key")
+    );
+    harness.database().seed_override("cyberark", &config).await;
+    reloads.reload_cyberark_config().await;
+    let applied = harness.environment.lock().await;
+    assert_eq!(
+        applied.get("CYBERARK_API_KEY").map(String::as_str),
+        Some("override-key")
+    );
+    drop(applied);
+    harness.database().seed_override("cyberark", "null").await;
+    reloads.reload_cyberark_config().await;
+    let restored = harness.environment.lock().await;
+    assert_eq!(
+        restored.get("CYBERARK_API_BASE").map(String::as_str),
+        Some("https://boot.test")
+    );
+    assert_eq!(
+        restored.get("CYBERARK_API_KEY").map(String::as_str),
+        Some("boot-key")
+    );
+    drop(restored);
+    assert_eq!(
+        reloads.reloader.lock().await.control.active_manager(),
+        Some(KeyManagementSystem::Cyberark)
+    );
     harness.close().await;
 }

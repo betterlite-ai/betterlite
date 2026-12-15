@@ -1,25 +1,31 @@
 use betterlite_config::sections::key_management_settings::Settings;
-use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_config::tls::VerifySetting;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
 use betterlite_server_management::config_override_support::state::SecretManagerInitError;
 use betterlite_server_ops::db_settings_reload::ports::SecretManagerSelection;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::config_boot::secret_manager::select_secret_manager;
 
-#[derive(Default)]
-pub(super) struct SelectingSecretManager {
-    manager: Option<ManagerState>,
+pub struct SelectingSecretManager {
+    pub lookup: Arc<RwLock<SecretLookup>>,
+    pub settings: Settings,
+    pub ssl_verify: Option<VerifySetting>,
 }
 
 impl SecretManagerSelection for SelectingSecretManager {
     fn active_manager(&self) -> Option<KeyManagementSystem> {
-        let manager = self.manager.as_ref()?;
-        manager.system
+        let lookup = self.lookup.read().unwrap_or_else(PoisonError::into_inner);
+        lookup.manager.as_ref()?.system
     }
 
     fn drop_active_manager(&mut self) {
-        self.manager = None;
+        self.lookup
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .manager = None;
     }
 
     fn initialize(
@@ -29,14 +35,17 @@ impl SecretManagerSelection for SelectingSecretManager {
     ) -> Result<(), SecretManagerInitError> {
         let selected = select_secret_manager(
             Some(system_name(kind)),
-            &Settings::default(),
+            &self.settings,
             None,
             &environment.values,
-            None,
+            self.ssl_verify.as_ref(),
         );
         match selected {
             Ok(manager) => {
-                self.manager = Some(manager);
+                self.lookup
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .manager = Some(manager);
                 Ok(())
             }
             Err(error) => Err(SecretManagerInitError {

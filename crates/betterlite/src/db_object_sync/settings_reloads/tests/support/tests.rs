@@ -1,8 +1,15 @@
 #![cfg(test)]
 
-use std::collections::BTreeSet;
+use crate::db_object_sync::settings_reloads::secret_manager::SelectingSecretManager;
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::key_management_settings::Raw as RawKeySettings;
+use betterlite_config::tls::VerifySetting;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::Mutex as AsyncMutex;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -158,6 +165,8 @@ pub(crate) struct Harness {
     pub(crate) cache_reinit: Arc<RecordingReinit>,
     pub(crate) cipher: Arc<DbCipher>,
     pub(crate) logging: Arc<ProxyLogging>,
+    pub(crate) environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+    pub(crate) lookup: Arc<RwLock<SecretLookup>>,
     router: Option<Arc<dyn SemanticFilterRuntime>>,
 }
 
@@ -195,6 +204,8 @@ impl Harness {
             cache_reinit: Arc::new(RecordingReinit::default()),
             cipher: cipher(),
             logging,
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+            lookup: Arc::new(RwLock::new(SecretLookup::environment_only())),
             router,
         }
     }
@@ -222,7 +233,16 @@ impl Harness {
             },
             |database| database.handle.clone(),
         );
+        let raw: RawKeySettings = serde_json::from_str(
+            r#"{"general_settings":{"key_management_settings":{"hosted_keys":["REMOTE"],"access_mode":"read_and_write"}}}"#,
+        ).unwrap();
         DatabaseSettingsReloads::new(DatabaseSettingsReloadsParts {
+            environment: Arc::clone(&self.environment),
+            selection: SelectingSecretManager {
+                lookup: Arc::clone(&self.lookup),
+                settings: raw.convert(&BTreeMap::new()).unwrap(),
+                ssl_verify: Some(VerifySetting::Bool(false)),
+            },
             handle,
             periodic_reloads: Arc::clone(&self.periodic_reloads),
             reload_sources: self.reload_sources.clone(),

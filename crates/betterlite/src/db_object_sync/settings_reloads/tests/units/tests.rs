@@ -1,9 +1,11 @@
 #![cfg(test)]
 
+use betterlite_config::sections::key_management_settings::Settings;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -108,7 +110,11 @@ fn system_name_maps_every_key_management_system(
 
 #[test]
 fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
-    let mut selection = SelectingSecretManager::default();
+    let mut selection = SelectingSecretManager {
+        lookup: Arc::new(RwLock::new(SecretLookup::environment_only())),
+        settings: Settings::default(),
+        ssl_verify: None,
+    };
     assert_eq!(selection.active_manager(), None);
     let vault = EnvironmentSnapshot {
         values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
@@ -120,8 +126,14 @@ fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
         selection.active_manager(),
         Some(KeyManagementSystem::HashicorpVault)
     );
+    check_rejected_selection(&mut selection, &vault);
+    selection.drop_active_manager();
+    assert_eq!(selection.active_manager(), None);
+}
+
+fn check_rejected_selection(selection: &mut SelectingSecretManager, vault: &EnvironmentSnapshot) {
     let local = selection
-        .initialize(KeyManagementSystem::Local, &vault)
+        .initialize(KeyManagementSystem::Local, vault)
         .expect_err("local has no manager");
     assert_eq!(local.message, "Invalid Key Management System selected");
     assert_eq!(
@@ -142,8 +154,6 @@ fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
         selection.active_manager(),
         Some(KeyManagementSystem::HashicorpVault)
     );
-    selection.drop_active_manager();
-    assert_eq!(selection.active_manager(), None);
 }
 
 #[tokio::test]
