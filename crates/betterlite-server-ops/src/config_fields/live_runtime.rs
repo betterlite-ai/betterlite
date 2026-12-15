@@ -76,10 +76,10 @@ fn prompt_caching_enabled(environment: &BTreeMap<String, String>) -> Result<bool
     let Some(value) = environment.get(PROMPT_CACHING_ENV) else {
         return Ok(false);
     };
-    match betterlite_env::flag(PROMPT_CACHING_ENV, value)? {
-        Some(enabled) => Ok(enabled),
-        None => Ok(false),
-    }
+    Ok(matches!(
+        betterlite_env::flag(PROMPT_CACHING_ENV, value)?,
+        Some(true)
+    ))
 }
 
 // litellm/__init__.py reads LITELLM_ANTHROPIC_PROMPT_CACHING_TTL at import as "1h" or "5m", else leaving it unset
