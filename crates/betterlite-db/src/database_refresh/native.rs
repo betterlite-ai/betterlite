@@ -9,7 +9,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::{Instant, timeout as time_limit, timeout_at as time_limit_at};
 
 use crate::database_faults::native::{NativeFault, classify_sqlstate, is_native_transport_error};
-use crate::database_reencryption::MigrationError as Mig;
+use crate::database_reencryption::MigrationError;
 use crate::database_tls::options::{ConnectionOptionsError, native_connection_options};
 use crate::postgres_store::{diagnostics::PoolFailure, errors::DbError, session::PostgresStore};
 
@@ -55,7 +55,7 @@ impl NativePoolError {
 }
 pub enum DatabaseFailureRef<'failure> {
     Session(&'failure DbError),
-    Migration(&'failure Mig),
+    Migration(&'failure MigrationError),
 }
 impl DatabaseFailureRef<'_> {
     #[must_use]
@@ -65,20 +65,24 @@ impl DatabaseFailureRef<'_> {
             Self::Session(DbError::Backend { source }) => postgres_transport(&source.driver),
             Self::Session(error) => is_native_transport_error(error),
             Self::Migration(error) => match error {
-                Mig::Connect(source) => pool_transport(&source.driver),
-                Mig::Read(source) | Mig::Write(source) => postgres_transport(source),
-                Mig::InvalidRow { source, .. } => source.as_ref().is_some_and(postgres_transport),
-                Mig::Decode(_)
-                | Mig::NotText
-                | Mig::Encrypt(_)
-                | Mig::Json(_)
-                | Mig::Logger(_)
-                | Mig::Unrebuildable => false,
+                MigrationError::Connect(source) => pool_transport(&source.driver),
+                MigrationError::Read(source) | MigrationError::Write(source) => {
+                    postgres_transport(source)
+                }
+                MigrationError::InvalidRow { source, .. } => {
+                    source.as_ref().is_some_and(postgres_transport)
+                }
+                MigrationError::Decode(_)
+                | MigrationError::NotText
+                | MigrationError::Encrypt(_)
+                | MigrationError::Json(_)
+                | MigrationError::Logger(_)
+                | MigrationError::Unrebuildable => false,
             },
         }
     }
 }
-pub fn migration_from_session_error(error: DbError) -> Result<Mig, DbError> {
+pub fn migration_from_session_error(error: DbError) -> Result<MigrationError, DbError> {
     if !DatabaseFailureRef::Session(&error).is_transport_error() {
         return Err(error);
     }
@@ -92,7 +96,7 @@ pub fn migration_from_session_error(error: DbError) -> Result<Mig, DbError> {
         | DbError::CreateNull
         | DbError::UniqueViolation { .. }) => return Err(other),
     };
-    Ok(Mig::Connect(PoolFailure { driver }))
+    Ok(MigrationError::Connect(PoolFailure { driver }))
 }
 fn pool_transport(error: &PoolError) -> bool {
     match error {
@@ -146,7 +150,7 @@ impl NativePool {
                 tx.batch_execute("SET LOCAL statement_timeout = '10s'")
                     .await?;
                 let db = PostgresDatabase { client: tx };
-                let rows: Vec<Option<i32>> = match statement {
+                let rows = match statement {
                     Beat::Upsert(id, host) => db.upsert(id, host).await.map(|_ok| Vec::new())?,
                     Beat::Prune(seconds) => db.prune(seconds).await.map(|_ok| Vec::new())?,
                     Beat::Deregister(id) => db.deregister(id).await.map(|_ok| Vec::new())?,
@@ -178,7 +182,6 @@ impl NativePool {
 
 impl PoolHandle for NativePool {
     type Error = NativePoolError;
-
     fn connect(&self, timeout: Option<Duration>) -> PoolFuture<'_, (), Self::Error> {
         Box::pin(async move {
             match timeout {
@@ -200,16 +203,13 @@ impl PoolHandle for NativePool {
             Ok(())
         })
     }
-
     fn close(&self) {
         self.pool.close();
         self.connected.store(false, Ordering::SeqCst);
     }
-
     fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst)
     }
-
     fn query<'borrowed>(
         &'borrowed self,
         sql: &'borrowed str,
