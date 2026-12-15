@@ -3,8 +3,7 @@ from typing import Literal, Protocol, TypedDict, cast
 
 import httpx
 import litellm
-from litellm import utils
-from litellm.constants import HF_CONFIG_FETCH_TIMEOUT_SECONDS
+from litellm import constants, utils
 from litellm.exceptions import ModelNotMappedError
 from pydantic import JsonValue
 
@@ -50,7 +49,7 @@ class Script:
 
     def __call__(self, url: str, *, timeout: float) -> httpx.Response:
         self.fetches += 1
-        if timeout != HF_CONFIG_FETCH_TIMEOUT_SECONDS:
+        if timeout != constants.HF_CONFIG_FETCH_TIMEOUT_SECONDS:
             raise ValueError("unexpected config timeout")
         answer = self.answers[min(self.fetches, len(self.answers)) - 1]
         return httpx.Response(
