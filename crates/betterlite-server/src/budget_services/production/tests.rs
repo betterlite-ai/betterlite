@@ -93,7 +93,7 @@ fn production_budget_counter_cache_is_memory_only_with_lite_llm_ttl() {
     let cache = &budget.spend_counter_cache;
     assert!(cache.redis_cache.read().unwrap().is_none());
     assert_eq!(*cache.default_in_memory_ttl.read().unwrap(), Some(60.0_f64));
-    assert_eq!(*cache.default_redis_ttl.read().unwrap(), None);
+    assert!(cache.default_redis_ttl.read().unwrap().is_none());
 }
 
 #[tokio::test]
