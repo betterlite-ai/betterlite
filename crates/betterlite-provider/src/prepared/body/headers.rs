@@ -16,7 +16,7 @@ pub(crate) enum HeaderError {
     #[error("the header name {0} is invalid: {1}")]
     InvalidName(String, #[source] InvalidHeaderName),
 }
-fn encode_error(error: impl StdError + Send + Sync + 'static) -> OperationError {
+fn encode_error<E: StdError + Send + Sync + 'static>(error: E) -> OperationError {
     OperationError::Encode {
         source: JsonError::io(IoError::other(error)),
     }
@@ -53,7 +53,10 @@ pub(crate) fn supplied_error(source: JsonError) -> OperationError {
     }
 }
 pub(crate) fn supplied_headers(request: &ChatRequest) -> Result<Option<Headers>, OperationError> {
-    request.supplied_headers().map_err(supplied_error)
+    match request.supplied_headers() {
+        Ok(headers) => Ok(headers),
+        Err(source) => Err(supplied_error(source)),
+    }
 }
 fn is_experimental(deployment: &Deployment) -> bool {
     deployment

@@ -70,13 +70,18 @@ fn wire_headers(
                     platform,
                     HostedPlatform::Perplexity | HostedPlatform::NvidiaNim
                 )
-                && has_header(&wire, "authorization");
+                && wire
+                    .keys()
+                    .any(|hdr| hdr.eq_ignore_ascii_case("authorization"));
             if !sdk_caller {
                 wire.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
-                let authorization = format!("Bearer {}", key.expose_secret());
-                wire.insert("Authorization".to_owned(), authorization);
+                let bearer = format!("Bearer {}", key.expose_secret());
+                wire.insert("Authorization".to_owned(), bearer);
             }
-            if !has_header(&wire, "content-type") {
+            if !wire
+                .keys()
+                .any(|hdr| hdr.eq_ignore_ascii_case("content-type"))
+            {
                 wire.insert(
                     String::from("Content-Type"),
                     String::from("application/json"),
@@ -86,7 +91,4 @@ fn wire_headers(
         }
     };
     Ok(wire)
-}
-fn has_header(wire: &Headers, wanted: &str) -> bool {
-    wire.keys().any(|name| name.eq_ignore_ascii_case(wanted))
 }
