@@ -90,8 +90,9 @@ pub(crate) fn chat_headers(
             AUTHORIZATION,
             authorization_value(credential.expose_secret())?,
         );
+        return Ok(());
     }
-    if !experimental && let Some(basic) = &deployment.authorization {
+    if let Some(basic) = &deployment.authorization {
         headers.insert(AUTHORIZATION, authorization_value(basic.expose_secret())?);
     }
     Ok(())
