@@ -9,13 +9,6 @@ pub struct InterpreterUnavailable {
     pub message: String,
 }
 
-impl InterpreterUnavailable {
-    #[must_use]
-    pub const fn new(message: String) -> Self {
-        Self { message }
-    }
-}
-
 pub trait InterpreterSource: Send + Sync {
     fn interpreter(&self) -> Result<PythonHost, InterpreterUnavailable>;
 }

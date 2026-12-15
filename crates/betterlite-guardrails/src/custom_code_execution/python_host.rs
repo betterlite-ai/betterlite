@@ -10,12 +10,12 @@ mod source;
 
 pub use source::{InterpreterSource, InterpreterUnavailable};
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_pyhost::optional_library::OptionalLibrary;
-use pyo3::types::{PyAnyMethods as _, PyDict, PyDictMethods as _};
-use pyo3::{Bound, Py, PyAny, Python};
+use pyo3::types::{PyAnyMethods as _, PyCFunction, PyDict, PyDictMethods as _, PyTuple};
+use pyo3::{Bound, Py, PyAny, PyResult, Python};
 
 use crate::custom_code::runtime::{
     CallArguments, CallOutput, LoadFailure, LoadedModule, ModuleHost, RuntimeFailure,
@@ -28,7 +28,7 @@ use crate::primitives::call::Primitives;
 use crate::primitives::http::transport::OutboundHttp;
 
 use call::{Invocation, invoke};
-use error::{Raised, guard_load, guard_operation, python};
+use error::{Raised, as_load_error, checked, guard_operation};
 use globals::build_globals;
 use primitives::{PrimitiveCaller, PrimitivesCaller};
 use runtime::{Runtime, build_runtime};
@@ -74,7 +74,8 @@ where
         globals: &SandboxGlobals,
     ) -> Result<PythonModule, SandboxError<LoadFailure>> {
         let runtime = self.runtime()?;
-        let stage = guard_load(|| load_stage(&runtime, program, globals))?;
+        let stage =
+            guard_operation(|| load_stage(&runtime, program, globals)).map_err(as_load_error)?;
         match stage {
             LoadStage::Missing => Err(SandboxError::Failed(LoadFailure::MissingFunction)),
             LoadStage::NotCallable => Err(SandboxError::Failed(LoadFailure::NotCallable)),
@@ -86,22 +87,21 @@ where
     }
 
     fn runtime(&self) -> Result<Arc<Runtime>, SandboxError<LoadFailure>> {
-        let mut stored = self.lock_runtime();
+        let mut stored = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(runtime) = stored.as_ref() {
             return Ok(Arc::clone(runtime));
         }
         let primitive_caller: Arc<dyn PrimitiveCaller> = Arc::new(PrimitivesCaller {
             primitives: Arc::clone(&self.primitives),
         });
-        let built = Arc::new(guard_load(|| {
-            build_runtime(self.source.as_ref(), &self.library, primitive_caller)
-        })?);
+        let built = Arc::new(
+            guard_operation(|| {
+                build_runtime(self.source.as_ref(), &self.library, primitive_caller)
+            })
+            .map_err(as_load_error)?,
+        );
         *stored = Some(Arc::clone(&built));
         Ok(built)
-    }
-
-    fn lock_runtime(&self) -> MutexGuard<'_, Option<Arc<Runtime>>> {
-        self.runtime.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -114,9 +114,7 @@ where
         program: &CompiledProgram,
         globals: &SandboxGlobals,
     ) -> Result<Box<dyn LoadedModule>, SandboxError<LoadFailure>> {
-        let module = self.load_module(program, globals)?;
-        let loaded: Box<dyn LoadedModule> = Box::new(module);
-        Ok(loaded)
+        Ok(Box::new(self.load_module(program, globals)?))
     }
 }
 
@@ -154,6 +152,18 @@ impl LoadedModule for PythonModule {
     }
 }
 
+fn object_closure<F>(py: Python<'_>, body: F) -> PyResult<Py<PyAny>>
+where
+    F: Fn(&Bound<'_, PyTuple>, Option<&Bound<'_, PyDict>>) -> PyResult<Py<PyAny>>
+        + Send
+        + Sync
+        + 'static,
+{
+    let function = PyCFunction::new_closure(py, None, None, body)?;
+    let object = function.into_any();
+    Ok(object.unbind())
+}
+
 fn load_stage(
     runtime: &Runtime,
     program: &CompiledProgram,
@@ -162,17 +172,17 @@ fn load_stage(
     runtime.host.attach(|py| -> Result<LoadStage, Raised> {
         let namespace = build_globals(py, runtime, globals)?;
         let code = compile_program(py, runtime, program)?;
-        let exec = python(
+        let exec = checked(
             py,
             &runtime.interrupted,
             runtime.builtins.bind(py).getattr("exec"),
         )?;
-        drop(python(
+        drop(checked(
             py,
             &runtime.interrupted,
             exec.call1((&code, &namespace)),
         )?);
-        let lookup = python(
+        let lookup = checked(
             py,
             &runtime.interrupted,
             namespace.get_item("apply_guardrail"),
@@ -193,13 +203,13 @@ fn compile_program<'py>(
     program: &CompiledProgram,
 ) -> Result<Bound<'py, PyAny>, Raised> {
     let kwargs = PyDict::new(py);
-    python(
+    checked(
         py,
         &runtime.interrupted,
         kwargs.set_item("policy", runtime.policy.bind(py)),
     )?;
     let arguments = (program.original.as_str(), program.filename.as_str(), "exec");
-    python(
+    checked(
         py,
         &runtime.interrupted,
         runtime
@@ -210,5 +220,4 @@ fn compile_program<'py>(
     )
 }
 
-#[cfg(test)]
 mod tests;

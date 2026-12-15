@@ -1,9 +1,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use betterlite_pyhost::json_values::ValueError;
 use pyo3::exceptions::{PyException, PyKeyboardInterrupt, PySystemExit};
 use pyo3::panic::PanicException;
 use pyo3::types::{PyAnyMethods as _, PyStringMethods as _, PyType};
 use pyo3::{PyErr, PyResult, Python};
+use thiserror::Error;
 
 use crate::custom_code::runtime::{LoadFailure, RuntimeFailure};
 use crate::custom_code_execution::execution::error::{
@@ -14,6 +16,15 @@ pub(crate) enum Raised {
     Interrupted,
     Exit(SandboxExit),
     Failed(String),
+    Decode(DecodeFailure),
+}
+
+#[derive(Debug, Error)]
+pub(crate) enum DecodeFailure {
+    #[error("the guardrail value has no JSON form: {0}")]
+    Python(#[from] ValueError),
+    #[error("the guardrail value does not match the expected shape: {0}")]
+    Shape(#[from] serde_json::Error),
 }
 
 pub(crate) fn exception_text(py: Python<'_>, error: &PyErr) -> String {
@@ -23,7 +34,7 @@ pub(crate) fn exception_text(py: Python<'_>, error: &PyErr) -> String {
     }
 }
 
-fn classify_exit(py: Python<'_>, error: &PyErr, message: String) -> Raised {
+pub(crate) fn classify_exit(py: Python<'_>, error: &PyErr, message: String) -> Raised {
     if error.is_instance_of::<PySystemExit>(py) {
         return Raised::Exit(SandboxExit::system_exit(message));
     }
@@ -53,64 +64,56 @@ pub(crate) fn classify(py: Python<'_>, interrupted: &Py<PyType>, error: &PyErr) 
     classify_exit(py, error, message)
 }
 
-pub(crate) fn failure(py: Python<'_>, error: &PyErr) -> Raised {
-    let message = exception_text(py, error);
-    classify_exit(py, error, message)
-}
-
-pub(crate) fn python<T>(
+pub(crate) fn checked<T>(
     py: Python<'_>,
     interrupted: &Py<PyType>,
     result: PyResult<T>,
 ) -> Result<T, Raised> {
-    result.map_err(|error| classify(py, interrupted, &error))
-}
-
-#[must_use]
-pub(crate) fn interrupted_error(py: Python<'_>, interrupted: &Py<PyType>) -> PyErr {
-    PyErr::from_type(interrupted.bind(py).clone(), ())
-}
-
-pub(crate) fn catch_unwind_value<T>(body: impl FnOnce() -> T) -> Result<T, SandboxExit> {
-    match catch_unwind(AssertUnwindSafe(body)) {
+    match result {
         Ok(value) => Ok(value),
-        Err(payload) => {
-            let message = payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .unwrap_or_else(|| "the sandboxed code panicked".to_owned());
-            Err(SandboxExit::panic(message))
-        }
+        Err(error) => Err(classify(py, interrupted, &error)),
     }
 }
 
-pub(crate) fn guard_operation<T>(
-    body: impl FnOnce() -> Result<T, Raised>,
-) -> Result<T, SandboxError<RuntimeFailure>> {
-    match catch_unwind_value(body) {
+pub(crate) fn catch_panic<T, F>(body: F) -> Result<T, SandboxExit>
+where
+    F: FnOnce() -> T,
+{
+    catch_unwind(AssertUnwindSafe(body)).map_err(|payload| {
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+            })
+            .unwrap_or_else(|| "the sandboxed code panicked".to_owned());
+        SandboxExit::panic(message)
+    })
+}
+
+pub(crate) fn guard_operation<T, F>(body: F) -> Result<T, SandboxError<RuntimeFailure>>
+where
+    F: FnOnce() -> Result<T, Raised>,
+{
+    match catch_panic(body) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(Raised::Interrupted)) => Err(SandboxError::Interrupted(ExecutionInterrupted)),
-        Ok(Err(Raised::Exit(exit))) => Err(SandboxError::Exit(exit)),
+        Ok(Err(Raised::Exit(exit))) | Err(exit) => Err(SandboxError::Exit(exit)),
         Ok(Err(Raised::Failed(message))) => Err(SandboxError::Failed(RuntimeFailure { message })),
-        Err(exit) => Err(SandboxError::Exit(exit)),
+        Ok(Err(Raised::Decode(failure))) => Err(SandboxError::Failed(RuntimeFailure {
+            message: failure.to_string(),
+        })),
     }
 }
 
-const fn as_load_error(error: SandboxError<RuntimeFailure>) -> SandboxError<LoadFailure> {
+pub(crate) const fn as_load_error(
+    error: SandboxError<RuntimeFailure>,
+) -> SandboxError<LoadFailure> {
     match error {
         SandboxError::Interrupted(interrupted) => SandboxError::Interrupted(interrupted),
         SandboxError::Exit(exit) => SandboxError::Exit(exit),
         SandboxError::Failed(failure) => SandboxError::Failed(LoadFailure::Runtime(failure)),
     }
-}
-
-pub(crate) fn guard_load<T>(
-    body: impl FnOnce() -> Result<T, Raised>,
-) -> Result<T, SandboxError<LoadFailure>> {
-    guard_operation(body).map_err(as_load_error)
 }

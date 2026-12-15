@@ -100,18 +100,21 @@ impl OutboundHttp for FakeTransport {
         &self,
         _request: OutboundRequest,
     ) -> impl Future<Output = Result<HttpReply, TransportFailure>> + Send {
-        FakeReplyFuture {
-            mode: self.mode,
-            polled: false,
-        }
+        FakeReplyFuture::from(self.mode)
     }
 
     fn send(
         &self,
         _request: OutboundRequest,
     ) -> impl Future<Output = Result<HttpReply, TransportFailure>> + Send {
-        FakeReplyFuture {
-            mode: self.mode,
+        FakeReplyFuture::from(self.mode)
+    }
+}
+
+impl From<ReplyMode> for FakeReplyFuture {
+    fn from(mode: ReplyMode) -> Self {
+        Self {
+            mode,
             polled: false,
         }
     }
@@ -141,7 +144,9 @@ impl InterpreterSource for TestInterpreter {
             module_dirs: self.module_dirs.clone(),
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
         };
-        PythonHost::start(&config).map_err(|error| InterpreterUnavailable::new(error.to_string()))
+        PythonHost::start(&config).map_err(|error| InterpreterUnavailable {
+            message: error.to_string(),
+        })
     }
 }
 

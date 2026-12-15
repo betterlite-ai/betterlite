@@ -175,10 +175,12 @@ pub(crate) struct HttpAwaitable {
 
 #[pymethods]
 impl HttpAwaitable {
+    // ast-grep-ignore: no-one-line-functions - Python's await protocol requires __await__ to return the awaitable's iterator
     const fn __await__(self_: Py<Self>) -> Py<Self> {
         self_
     }
 
+    // ast-grep-ignore: no-one-line-functions - Python's await protocol requires __next__ to hand back the awaitable itself
     const fn __next__(self_: Py<Self>) -> Py<Self> {
         self_
     }

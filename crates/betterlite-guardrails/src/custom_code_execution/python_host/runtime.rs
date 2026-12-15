@@ -8,7 +8,7 @@ use pyo3::{Bound, Py, PyErr, Python};
 
 use crate::custom_code_execution::sandbox::globals::Guard;
 
-use super::error::{Raised, failure, python};
+use super::error::{Raised, checked, classify_exit, exception_text};
 use super::guards::{RustGuards, build_rust_guards};
 use super::policy;
 use super::primitives::PrimitiveCaller;
@@ -87,10 +87,10 @@ fn build_runtime_objects(
     let interrupted = new_interrupted(py)?;
     let library = load_library(py, &interrupted)?;
     let policy = build_policy_class(py, &interrupted, &library)?;
-    let inspect = python(py, &interrupted, py.import("inspect"))?;
-    let iscoroutine = attribute(py, &interrupted, &inspect, "iscoroutine")?;
-    let builtins = python(py, &interrupted, py.import("builtins"))?.unbind();
-    let rust_guards = python(py, &interrupted, build_rust_guards(py, &interrupted))?;
+    let inspect = checked(py, &interrupted, py.import("inspect"))?;
+    let iscoroutine = checked(py, &interrupted, inspect.getattr("iscoroutine"))?.unbind();
+    let builtins = checked(py, &interrupted, py.import("builtins"))?.unbind();
+    let rust_guards = checked(py, &interrupted, build_rust_guards(py, &interrupted))?;
     Ok(Runtime {
         host: host.clone(),
         caller,
@@ -112,35 +112,37 @@ fn new_interrupted(py: Python<'_>) -> Result<Py<PyType>, Raised> {
         Some(&base),
         None,
     )
-    .map_err(|error| failure(py, &error))
+    .map_err(|error| classify_exit(py, &error, exception_text(py, &error)))
 }
 
 fn load_library(py: Python<'_>, interrupted: &Py<PyType>) -> Result<LibraryParts, Raised> {
-    let restricted = python(py, interrupted, py.import("RestrictedPython"))?;
-    let eval = python(py, interrupted, py.import("RestrictedPython.Eval"))?;
-    let guards = python(py, interrupted, py.import("RestrictedPython.Guards"))?;
-    let transformer = python(py, interrupted, py.import("RestrictedPython.transformer"))?;
+    let restricted = checked(py, interrupted, py.import("RestrictedPython"))?;
+    let eval = checked(py, interrupted, py.import("RestrictedPython.Eval"))?;
+    let guards = checked(py, interrupted, py.import("RestrictedPython.Guards"))?;
+    let transformer = checked(py, interrupted, py.import("RestrictedPython.transformer"))?;
     Ok(LibraryParts {
-        compile_restricted: attribute(py, interrupted, &restricted, "compile_restricted")?,
+        compile_restricted: checked(py, interrupted, restricted.getattr("compile_restricted"))?
+            .unbind(),
         safe_builtins: builtin_dict(py, interrupted, &restricted, "safe_builtins")?,
         limited_builtins: builtin_dict(py, interrupted, &restricted, "limited_builtins")?,
         utility_builtins: builtin_dict(py, interrupted, &restricted, "utility_builtins")?,
-        getattr: attribute(py, interrupted, &guards, "safer_getattr")?,
-        getitem: attribute(py, interrupted, &eval, "default_guarded_getitem")?,
-        iter_unpack_sequence: attribute(py, interrupted, &guards, "guarded_iter_unpack_sequence")?,
-        write: attribute(py, interrupted, &guards, "full_write_guard")?,
-        base_class: attribute(py, interrupted, &transformer, "RestrictingNodeTransformer")?,
-        copy_locations: attribute(py, interrupted, &transformer, "copy_locations")?,
+        getattr: checked(py, interrupted, guards.getattr("safer_getattr"))?.unbind(),
+        getitem: checked(py, interrupted, eval.getattr("default_guarded_getitem"))?.unbind(),
+        iter_unpack_sequence: checked(
+            py,
+            interrupted,
+            guards.getattr("guarded_iter_unpack_sequence"),
+        )?
+        .unbind(),
+        write: checked(py, interrupted, guards.getattr("full_write_guard"))?.unbind(),
+        base_class: checked(
+            py,
+            interrupted,
+            transformer.getattr("RestrictingNodeTransformer"),
+        )?
+        .unbind(),
+        copy_locations: checked(py, interrupted, transformer.getattr("copy_locations"))?.unbind(),
     })
-}
-
-fn attribute(
-    py: Python<'_>,
-    interrupted: &Py<PyType>,
-    module: &Bound<'_, PyModule>,
-    name: &str,
-) -> Result<Py<PyAny>, Raised> {
-    python(py, interrupted, module.getattr(name)).map(Bound::unbind)
 }
 
 fn builtin_dict(
@@ -149,7 +151,7 @@ fn builtin_dict(
     restricted: &Bound<'_, PyModule>,
     name: &str,
 ) -> Result<Py<PyDict>, Raised> {
-    let value = python(py, interrupted, restricted.getattr(name))?;
+    let value = checked(py, interrupted, restricted.getattr(name))?;
     let dict = value.cast::<PyDict>().map_err(|error| {
         Raised::Failed(format!("RestrictedPython's {name} is not a dict: {error}"))
     })?;
@@ -161,10 +163,10 @@ fn build_policy_class(
     interrupted: &Py<PyType>,
     library: &LibraryParts,
 ) -> Result<Py<PyAny>, Raised> {
-    let ast = python(py, interrupted, py.import("ast"))?
+    let ast = checked(py, interrupted, py.import("ast"))?
         .into_any()
         .unbind();
-    python(
+    checked(
         py,
         interrupted,
         policy::build_policy(py, &library.base_class, &ast, &library.copy_locations),

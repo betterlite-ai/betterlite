@@ -3,12 +3,12 @@ use pyo3::types::{
     PyAny, PyAnyMethods as _, PyCFunction, PyDict, PyIterator, PyRef, PyTuple, PyTupleMethods as _,
     PyType,
 };
-use pyo3::{Bound, Py, PyResult, Python, pyclass, pymethods};
+use pyo3::{Bound, Py, PyErr, PyResult, Python, pyclass, pymethods};
 
 use crate::custom_code_execution::deadline;
 use crate::custom_code_execution::inplacevar::InplaceOp;
 
-use super::error::interrupted_error;
+use super::object_closure;
 
 pub(crate) struct RustGuards {
     pub(crate) getiter: Py<PyAny>,
@@ -17,36 +17,21 @@ pub(crate) struct RustGuards {
 }
 
 pub(crate) fn build_rust_guards(py: Python<'_>, interrupted: &Py<PyType>) -> PyResult<RustGuards> {
-    let operator = py.import("operator")?.into_any().unbind();
-    Ok(RustGuards {
-        getiter: build_getiter(py, interrupted)?,
-        inplacevar: build_inplacevar(py, &operator)?,
-        budget_ok: build_budget_ok(py, interrupted)?,
-    })
-}
-
-fn build_budget_ok(py: Python<'_>, interrupted: &Py<PyType>) -> PyResult<Py<PyAny>> {
-    let type_object = interrupted.clone_ref(py);
-    let function = PyCFunction::new_closure(
+    let budget_type = interrupted.clone_ref(py);
+    let budget_ok = PyCFunction::new_closure(
         py,
         None,
         None,
         move |args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>| -> PyResult<bool> {
             if deadline::budget_ok().is_err() {
-                return Err(interrupted_error(args.py(), &type_object));
+                return Err(PyErr::from_type(budget_type.bind(args.py()).clone(), ()));
             }
             Ok(true)
         },
     )?;
-    Ok(function.into_any().unbind())
-}
-
-fn build_getiter(py: Python<'_>, interrupted: &Py<PyType>) -> PyResult<Py<PyAny>> {
-    let type_object = interrupted.clone_ref(py);
-    let function = PyCFunction::new_closure(
+    let iterator_type = interrupted.clone_ref(py);
+    let getiter = object_closure(
         py,
-        None,
-        None,
         move |args: &Bound<'_, PyTuple>,
               _kwargs: Option<&Bound<'_, PyDict>>|
               -> PyResult<Py<PyAny>> {
@@ -57,21 +42,23 @@ fn build_getiter(py: Python<'_>, interrupted: &Py<PyType>) -> PyResult<Py<PyAny>
                 guard,
                 BudgetedIterator {
                     inner: inner.unbind(),
-                    interrupted: type_object.clone_ref(guard),
+                    interrupted: iterator_type.clone_ref(guard),
                 },
             )?;
             Ok(iterator.into_any())
         },
     )?;
-    Ok(function.into_any().unbind())
+    Ok(RustGuards {
+        getiter,
+        inplacevar: build_inplacevar(py)?,
+        budget_ok: budget_ok.into_any().unbind(),
+    })
 }
 
-fn build_inplacevar(py: Python<'_>, operator: &Py<PyAny>) -> PyResult<Py<PyAny>> {
-    let operator_module = operator.clone_ref(py);
-    let function = PyCFunction::new_closure(
+fn build_inplacevar(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let operator_module = py.import("operator")?.into_any().unbind();
+    object_closure(
         py,
-        None,
-        None,
         move |args: &Bound<'_, PyTuple>,
               _kwargs: Option<&Bound<'_, PyDict>>|
               -> PyResult<Py<PyAny>> {
@@ -87,8 +74,7 @@ fn build_inplacevar(py: Python<'_>, operator: &Py<PyAny>) -> PyResult<Py<PyAny>>
                 .call1((left, right))
                 .map(Bound::unbind)
         },
-    )?;
-    Ok(function.into_any().unbind())
+    )
 }
 
 const fn operator_name(operation: InplaceOp) -> &'static str {
@@ -117,6 +103,7 @@ struct BudgetedIterator {
 
 #[pymethods]
 impl BudgetedIterator {
+    // ast-grep-ignore: no-one-line-functions - Python's iteration protocol requires __iter__ to return the iterator itself
     const fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
     }
@@ -124,7 +111,7 @@ impl BudgetedIterator {
     fn __next__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let item = self.inner.bind(py).call_method0("__next__")?;
         if deadline::budget_ok().is_err() {
-            return Err(interrupted_error(py, &self.interrupted));
+            return Err(PyErr::from_type(self.interrupted.bind(py).clone(), ()));
         }
         Ok(item.unbind())
     }

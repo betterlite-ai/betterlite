@@ -7,8 +7,8 @@ use pyo3::{Bound, Py, Python};
 
 use crate::custom_code::runtime::PendingCall;
 
-use super::coroutine::{CoroutineDriver, HttpDriver};
-use super::error::{Raised, python};
+use super::coroutine::CoroutineDriver;
+use super::error::{DecodeFailure, Raised, checked};
 use super::primitives::HttpAwaitable;
 use super::runtime::Runtime;
 
@@ -27,7 +27,7 @@ pub(crate) fn invoke(
     runtime.host.attach(|py| -> Result<Invocation, Raised> {
         let inputs_object = guardrail_to_object(py, runtime, inputs)?;
         let request_object = guardrail_to_object(py, runtime, request_data)?;
-        let returned = python(
+        let returned = checked(
             py,
             &runtime.interrupted,
             apply_guardrail
@@ -43,14 +43,14 @@ fn invocation_for(
     runtime: &Arc<Runtime>,
     returned: &Bound<'_, PyAny>,
 ) -> Result<Invocation, Raised> {
-    let coroutine = python(
+    let coroutine = checked(
         py,
         &runtime.interrupted,
         runtime.iscoroutine.bind(py).call1((returned,)),
     )?;
-    if python(py, &runtime.interrupted, coroutine.is_truthy())? {
-        let awaitable = python(py, &runtime.interrupted, returned.call_method0("__await__"))?;
-        let wrapper = python(py, &runtime.interrupted, awaitable.try_iter())?;
+    if checked(py, &runtime.interrupted, coroutine.is_truthy())? {
+        let awaitable = checked(py, &runtime.interrupted, returned.call_method0("__await__"))?;
+        let wrapper = checked(py, &runtime.interrupted, awaitable.try_iter())?;
         let driver = CoroutineDriver::new(Arc::clone(runtime), wrapper.unbind(), py);
         return Ok(Invocation::Pending(Box::pin(driver)));
     }
@@ -58,14 +58,14 @@ fn invocation_for(
         let driver = pending_http_driver(runtime, http_awaitable)?;
         return Ok(Invocation::Pending(Box::pin(driver)));
     }
-    let value = guardrail_from_object(returned).map_err(Raised::Failed)?;
+    let value = guardrail_from_object(returned).map_err(Raised::Decode)?;
     Ok(Invocation::Value(value))
 }
 
 fn pending_http_driver(
     runtime: &Arc<Runtime>,
     awaitable: &Bound<'_, HttpAwaitable>,
-) -> Result<HttpDriver, Raised> {
+) -> Result<CoroutineDriver, Raised> {
     let future = awaitable
         .borrow()
         .pending
@@ -77,7 +77,7 @@ fn pending_http_driver(
                 "custom code returned an HTTP primitive that was already awaited".to_owned(),
             )
         })?;
-    Ok(HttpDriver::new(Arc::clone(runtime), future))
+    Ok(CoroutineDriver::direct(Arc::clone(runtime), future))
 }
 
 fn guardrail_to_object<'py>(
@@ -88,14 +88,17 @@ fn guardrail_to_object<'py>(
     let encoded = serde_json::to_value(value).map_err(|error| {
         Raised::Failed(format!("guardrail value could not be encoded: {error}"))
     })?;
-    python(
+    checked(
         py,
         &runtime.interrupted,
         json_values::to_object(py, &encoded),
     )
 }
 
-pub(crate) fn guardrail_from_object(object: &Bound<'_, PyAny>) -> Result<GuardrailValue, String> {
-    let encoded = json_values::from_object(object).map_err(|error| error.to_string())?;
-    serde_json::from_value::<GuardrailValue>(encoded).map_err(|error| error.to_string())
+pub(crate) fn guardrail_from_object(
+    object: &Bound<'_, PyAny>,
+) -> Result<GuardrailValue, DecodeFailure> {
+    let encoded = json_values::from_object(object)?;
+    let value: GuardrailValue = serde_json::from_value(encoded)?;
+    Ok(value)
 }

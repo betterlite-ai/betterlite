@@ -4,7 +4,7 @@ use pyo3::{Bound, Py, Python};
 
 use crate::custom_code_execution::sandbox::globals::{BuiltinKind, Global, SandboxGlobals};
 
-use super::error::{Raised, classify, python};
+use super::error::{Raised, checked, classify};
 use super::primitives::primitive_function;
 use super::runtime::Runtime;
 
@@ -67,10 +67,10 @@ fn builtin_object<'py>(
         BuiltinKind::Limited => runtime.library.limited_builtins.bind(py),
         BuiltinKind::Utility => runtime.library.utility_builtins.bind(py),
     };
-    let found = python(py, &runtime.interrupted, source.get_item(name))?;
+    let found = checked(py, &runtime.interrupted, source.get_item(name))?;
     match found {
         Some(value) => Ok(value),
-        None if kind == BuiltinKind::Safe => python(
+        None if kind == BuiltinKind::Safe => checked(
             py,
             &runtime.interrupted,
             runtime.builtins.bind(py).getattr(name),
