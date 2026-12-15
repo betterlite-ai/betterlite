@@ -4,6 +4,7 @@ mod settings;
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -26,6 +27,7 @@ use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use futures_util::FutureExt as _;
 
 use super::{HandleRouter, split_deployment};
 use crate::db_object_sync::search_tools::config::{ConfigSearchTool, ConfigSearchToolParams};
@@ -195,7 +197,7 @@ impl DeploymentInfo for CountingInfo {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut metadata = JsonObject::new();
         metadata.insert("mode".to_owned(), Json::Text("chat".to_owned()));
-        std::future::ready(Ok(Some(metadata)))
+        ready(Ok(Some(metadata)))
     }
 }
 
@@ -229,7 +231,7 @@ impl SupportedParameterSource for NoParameters {
     }
 }
 
-async fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
+fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
     let providers = StubProviders;
     let parameters = NoParameters;
     let snapshot = router.catalog_snapshot();
@@ -244,7 +246,8 @@ async fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
     let mut keys = ModelCostKeys::default();
     queries
         .cached_model_group_info(&sources, "gpt-4o", &mut keys)
-        .await
+        .now_or_never()
+        .unwrap()
         .unwrap()
         .is_some()
 }
@@ -561,14 +564,14 @@ async fn upsert_invalidates_the_model_group_info_cache() {
     let info = CountingInfo {
         calls: Arc::clone(&calls),
     };
-    assert!(group_info_present(&installed, &info).await);
-    assert!(group_info_present(&installed, &info).await);
+    assert!(group_info_present(&installed, &info));
+    assert!(group_info_present(&installed, &info));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let mut changed = deployment("gpt-4o", "dep-1");
     set_info(&mut changed, "origin", Json::Text("db".to_owned()));
     assert!(port.upsert_deployment(changed));
-    assert!(group_info_present(&installed, &info).await);
+    assert!(group_info_present(&installed, &info));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
@@ -581,10 +584,10 @@ async fn routing_group_updates_invalidate_the_model_group_info_cache() {
     let info = CountingInfo {
         calls: Arc::clone(&calls),
     };
-    assert!(group_info_present(&installed, &info).await);
+    assert!(group_info_present(&installed, &info));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     apply_ok(&port, &[("routing_groups", "[]")]);
-    assert!(group_info_present(&installed, &info).await);
+    assert!(group_info_present(&installed, &info));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }

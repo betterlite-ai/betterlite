@@ -9,7 +9,7 @@ use betterlite_logging::registry::{CallbackRegistry, Registration};
 use indexmap::IndexMap;
 use tokio::sync::RwLock;
 
-use self::access::{append_entries, logger_names, write_guard};
+use self::access::{append_entries, logger_names, read_guard, write_guard};
 use super::callbacks::{CallbackEntry, CallbackEvent, CallbackList, CallbackLists};
 
 mod access;
@@ -39,16 +39,8 @@ impl RegistryCallbackLists {
 
 impl CallbackLists for RegistryCallbackLists {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
-        let read = self.registry.try_read();
-        let registry = match read {
-            Ok(registry) => registry,
-            Err(error) => {
-                tracing::debug!(
-                    error = ?error,
-                    "the callback registry is busy; answering no entries"
-                );
-                return Vec::new();
-            }
+        let Some(registry) = read_guard(&self.registry) else {
+            return Vec::new();
         };
         let known_loggers = logger_names(&registry);
         let mut entries = Vec::new();
@@ -61,6 +53,7 @@ impl CallbackLists for RegistryCallbackLists {
         ] {
             append_entries(&registry, &known_loggers, list, mapped, &mut entries);
         }
+        drop(registry);
         entries
     }
 
