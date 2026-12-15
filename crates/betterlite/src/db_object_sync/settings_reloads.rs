@@ -107,8 +107,11 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_sso_settings(&self) {
-        let rows = sso_settings(&self.handle);
-        self.reloader.lock().await.reload_sso(&rows).await;
+        self.reloader
+            .lock()
+            .await
+            .reload_sso(&sso_settings(&self.handle))
+            .await;
     }
 
     pub async fn reload_cache_settings(&self) {
@@ -148,12 +151,18 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_vault_config(&self) {
-        let rows = settings_rows(&self.handle);
-        self.reloader.lock().await.reload_vault(&rows).await;
+        self.reloader
+            .lock()
+            .await
+            .reload_vault(&settings_rows(&self.handle))
+            .await;
     }
 
     pub async fn reload_cyberark_config(&self) {
-        let rows = settings_rows(&self.handle);
-        self.reloader.lock().await.reload_cyberark(&rows).await;
+        self.reloader
+            .lock()
+            .await
+            .reload_cyberark(&settings_rows(&self.handle))
+            .await;
     }
 }
