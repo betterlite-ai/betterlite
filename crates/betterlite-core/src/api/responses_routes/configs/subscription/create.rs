@@ -1,3 +1,4 @@
+use crate::xai_mistral::oauth::Account;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -6,6 +7,7 @@ use betterlite_openai::hosted_vllm_media::responses::{
 };
 use betterlite_openai::response_events::{RawResponse, ResponsesReply, transform_response};
 use betterlite_openai::response_input::transform_responses_request;
+use betterlite_openai::xai_responses::restate_reply_usage;
 use betterlite_prompts::arguments::json::Object;
 
 use crate::api::copilot_responses::stream::StreamItemIds;
@@ -31,6 +33,11 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         params: &CreateParams,
     ) -> Result<Headers, ConfigFailure> {
         match self.kind {
+            Kind::OpenAi if self.json_provider == Some(ProviderId::Xai) => {
+                Account::from_env(self.environment, self.subscription)?
+                    .responses_headers(&self.subscription.client, model, headers, params)
+                    .await
+            }
             Kind::OpenAi => Ok(self.openai_environment(headers, params)),
             Kind::HostedVllm => Ok(hosted_vllm_environment(
                 headers,
@@ -43,6 +50,10 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
     }
 
     async fn complete_url(&self, params: &CreateParams) -> Result<String, ConfigFailure> {
+        if self.provider() == ProviderId::Xai {
+            let account = Account::from_env(self.environment, self.subscription)?;
+            return Ok(account.responses_url(params));
+        }
         match self.kind {
             Kind::OpenAi => Ok(self.openai_base(params)),
             Kind::HostedVllm => {
@@ -112,8 +123,12 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
         match self.kind {
             Kind::Chatgpt => chatgpt_reply(reply, state, env),
             Kind::OpenAi | Kind::HostedVllm | Kind::GithubCopilot => {
-                transform_response(reply, env.now.timestamp(), state, env)
-                    .map_err(ConfigFailure::new)
+                let mut result = transform_response(reply, env.now.timestamp(), state, env)
+                    .map_err(ConfigFailure::new)?;
+                if self.json_provider == Some(ProviderId::Xai) {
+                    restate_reply_usage(&mut result);
+                }
+                Ok(result)
             }
         }
     }

@@ -93,7 +93,7 @@ fn vertex_ai_request() -> VertexAiRequest {
 #[case::bedrock(OperationRequest::Bedrock(BedrockRequest))]
 #[case::vertex_ai(OperationRequest::VertexAi(vertex_ai_request()))]
 #[case::gemini(OperationRequest::Gemini(GeminiRequest))]
-#[case::xai_mistral(OperationRequest::XaiMistral(XaiMistralRequest))]
+#[case::xai_mistral(OperationRequest::XaiMistral(XaiMistralRequest::Models))]
 #[case::embedding_rerank(OperationRequest::EmbeddingRerank(EmbeddingRerankRequest))]
 #[case::compatible(OperationRequest::Compatible(CompatibleRequest {
     provider: ProviderId::OpenaiLike,

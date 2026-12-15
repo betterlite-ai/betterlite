@@ -2,14 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::str;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
@@ -20,11 +23,14 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tower::ServiceExt as _;
 
 use crate::api::audio_routes::calls::{
-    AudioCalls as _, AudioFailure, SpeechCallInput, TranscriptionCallInput,
+    AudioCalls, AudioFailure, HttpFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
+    TranscriptionCallInput, generic_failure,
 };
 use crate::api::audio_routes::production::ProductionCalls;
+use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -293,4 +299,78 @@ fn assert_transcription_request(upstream: &Upstream, model: &str, path: &str) {
         );
     }
     drop(captured);
+}
+
+struct RecordingCalls {
+    spoken: AtomicBool,
+}
+
+#[async_trait]
+impl AudioCalls for RecordingCalls {
+    async fn speech(&self, _call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
+        self.spoken.store(true, Ordering::SeqCst);
+        Err(AudioFailure::Other(generic_failure(
+            String::from("the provider call was not expected"),
+            None,
+            None,
+            None,
+            None,
+        )))
+    }
+
+    async fn transcription(
+        &self,
+        _call: TranscriptionCallInput<'_>,
+    ) -> Result<ServedTranscription, AudioFailure> {
+        Err(unexpected_transcription())
+    }
+}
+
+fn unexpected_transcription() -> AudioFailure {
+    AudioFailure::Http(Box::new(HttpFailure {
+        status: 500,
+        detail: String::from("the speech route never transcribes"),
+        headers: HeaderMap::new(),
+    }))
+}
+
+#[tokio::test]
+async fn speech_route_refuses_ref_audio_before_the_provider() {
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
+        .load("model_list:\n  - model_name: voice\n    litellm_params: {model: 'mistral/voxtral-mini-tts-2603', api_base: 'http://127.0.0.1:9/v1', api_key: mistral-key}\n")
+        .unwrap();
+    let calls = Arc::new(RecordingCalls {
+        spoken: AtomicBool::new(false),
+    });
+    let shared: Arc<dyn AudioCalls> = Arc::<RecordingCalls>::clone(&calls);
+    let state = AudioState {
+        config: Arc::new(config),
+        user_model: None,
+        calls: shared,
+        hooks: None,
+        upload_closes: Arc::new(AtomicUsize::new(0)),
+    };
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/audio/speech")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"model":"voice","input":"hello","voice":"alloy","ref_audio":"data:audio/wav;base64,AA"}"#,
+        ))
+        .unwrap();
+    let response = audio_router(state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let payload = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let body: JsonObject = serde_json::from_slice(&payload).unwrap();
+    let Some(Json::Object(error)) = body.get("error") else {
+        panic!("expected a proxy error envelope");
+    };
+    assert_eq!(
+        error.get("param"),
+        Some(&Json::Text(String::from("ref_audio")))
+    );
+    assert_eq!(error.get("code"), Some(&Json::Text(String::from("400"))));
+    let message = String::from("the speech endpoint does not support the parameter ref_audio");
+    assert_eq!(error.get("message"), Some(&Json::Text(message)));
+    assert!(!calls.spoken.load(Ordering::SeqCst));
 }

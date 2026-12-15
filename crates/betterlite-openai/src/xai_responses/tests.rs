@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use super::error::XaiResponsesError;
 use super::{
     Environment, OauthAccess, SUPPORTS_NATIVE_WEBSOCKET, UrlInput, get_complete_url,
-    map_openai_params, restate_event_usage, restate_reply_usage, validate_environment,
+    map_openai_params, restate_event_usage, restate_reply_usage, restate_stream_event,
+    restates_terminal_event, validate_environment,
 };
 use crate::api::responses_event_records::records::KnownResponseEvent;
 use crate::api::responses_objects::ResponsesApiResponse;
@@ -770,4 +771,48 @@ fn a_restated_cost_keeps_the_ticks_beside_it() {
         Some(&ticks(json!(1_i64)))
     );
     assert_eq!(usage.cost, Some(Decimal::new(1, 10)));
+}
+
+#[rstest]
+#[case::completed(Some("response.completed"), true)]
+#[case::incomplete(Some("response.incomplete"), true)]
+#[case::failed(Some("response.failed"), true)]
+#[case::created(Some("response.created"), false)]
+#[case::missing(None, false)]
+fn streaming_terminal_classification_is_provider_specific(
+    #[case] event_type: Option<&str>,
+    #[case] expected: bool,
+) {
+    let typed = event_type.map(|text| Json::Text(text.to_owned()));
+    assert_eq!(restates_terminal_event(typed.as_ref()), expected);
+}
+
+// the restatement is xAI-only and terminal-only, so another provider's or a non-terminal event keeps its body as sent
+#[test]
+fn non_xai_and_non_terminal_stream_events_keep_their_ticks() {
+    let terminal = r#"{"type":"response.completed","response":{"id":"resp-1","created_at":7,"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost_in_usd_ticks":5000000000}}}"#;
+    let mut openai = serde_json::from_str::<IndexMap<String, Json>>(terminal).unwrap();
+    restate_stream_event("openai", true, &mut openai).unwrap();
+    let sent = serde_json::to_value(openai).unwrap();
+    assert!(sent["response"]["usage"].get("cost").is_none(), "{sent}");
+
+    let created = r#"{"type":"response.created","response":{"id":"resp-1","created_at":7,"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost_in_usd_ticks":5000000000}}}"#;
+    let mut non_terminal = serde_json::from_str::<IndexMap<String, Json>>(created).unwrap();
+    restate_stream_event("xai", false, &mut non_terminal).unwrap();
+    let sent_event = serde_json::to_value(non_terminal).unwrap();
+    assert!(
+        sent_event["response"]["usage"].get("cost").is_none(),
+        "{sent_event}"
+    );
+}
+
+#[test]
+fn streaming_usage_conversion_restates_cost_ticks_for_xai_terminal_events() {
+    let mut event = serde_json::from_str::<IndexMap<String, Json>>(
+        r#"{"type":"response.completed","response":{"id":"resp-1","created_at":7,"output":[],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost_in_usd_ticks":5000000000}}}"#,
+    )
+    .unwrap();
+    restate_stream_event("xai", true, &mut event).unwrap();
+    let sent = serde_json::to_value(event).unwrap();
+    assert_eq!(sent["response"]["usage"]["cost"], json!(0.5_f64));
 }
