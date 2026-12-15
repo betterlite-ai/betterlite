@@ -224,7 +224,7 @@ async fn read_only_cooldown_follows_the_lifecycle_clock() {
     let config = load_config("", &[("PRISMA_RECONNECT_COOLDOWN_SECONDS", "5")]);
     let lifecycle = engine(&database);
     let clock = Arc::new(TestClock::start());
-    let clock_trait: Arc<dyn ReconnectClock> = Arc::clone(&clock);
+    let clock_trait: Arc<dyn ReconnectClock> = Arc::<TestClock>::clone(&clock);
     let url = Some(SecretString::from("postgres://localhost/writer"));
     let watchdog = start_watchdog(&config, &lifecycle, clock_trait, url);
     assert!(watchdog.read_only.recreate("first", None).await);
