@@ -9,12 +9,17 @@ use betterlite_bedrock::{
         ControlPlaneTransport,
     },
     bedrock_embedding_io::transport::TransferError,
+    credentials::CredentialSource,
 };
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_prompts::{media::inline::RemoteMediaFetcher, media_fetch::error::ImageFetchError};
+use betterlite_models::{
+    catalog::ModelCatalog, json_provider_registry::JSONProviderRegistry,
+    provider_defaults_a::policies::ProviderPolicies,
+    provider_defaults_b::globals::GlobalCredentials, resolution::ResolutionContext,
+};
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::ready,
     pin::Pin,
     sync::{Arc, Mutex, PoisonError},
@@ -99,6 +104,29 @@ impl Fixture {
         self.execute_as(action, "AKIDEXAMPLE", &Source::new(Probe::identity()))
             .await
     }
+
+    pub async fn execute_as<Resolver>(
+        &self,
+        action: &Action,
+        identity: &str,
+        source: &Resolver,
+    ) -> Result<Output, DispatchError>
+    where
+        Resolver: CredentialSource,
+    {
+        let environment = BTreeMap::new();
+        let resolution = ResolutionContext {
+            catalog: &ModelCatalog::default(),
+            known_model_names: &BTreeSet::new(),
+            custom_providers: &BTreeSet::new(),
+            environment: &environment,
+            registry: JSONProviderRegistry::load(),
+            policies: ProviderPolicies::default(),
+            globals: GlobalCredentials::default(),
+        };
+
+        calls::run(self, action, source, identity, &resolution).await
+    }
 }
 impl ControlPlaneFactory for Fixture {
     type Client = Self;
@@ -107,18 +135,25 @@ impl ControlPlaneFactory for Fixture {
     }
 }
 impl ControlPlaneTransport for Fixture {
-    async fn send(&self, request: ControlPlaneRequest) -> Result<ControlPlaneReply, TransferError> {
+    fn send(
+        &self,
+        request: ControlPlaneRequest,
+    ) -> impl Future<Output = Result<ControlPlaneReply, TransferError>> + Send {
         let mut capture = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         capture.sent.push(request);
-        let reply = capture.replies.pop_front().ok_or(TransferError::Timeout {
-            elapsed: Duration::ZERO,
-        })?;
+        let reply = capture.replies.pop_front();
         drop(capture);
-        Ok(ControlPlaneReply {
-            status: reply.status,
-            body: reply.body.into_bytes(),
-            headers: Vec::new(),
-        })
+        ready(
+            reply
+                .map(|item| ControlPlaneReply {
+                    status: item.status,
+                    body: item.body.into_bytes(),
+                    headers: Vec::new(),
+                })
+                .ok_or(TransferError::Timeout {
+                    elapsed: Duration::ZERO,
+                }),
+        )
     }
 }
 impl LeafTransport for Fixture {
@@ -157,24 +192,4 @@ pub struct Probe;
 pub struct Images {
     mapped: BTreeMap<String, String>,
     batch: bool,
-}
-
-impl Images {
-    fn lookup(&self, url: &str, batch: bool) -> Result<String, ImageFetchError> {
-        self.mapped
-            .get(url)
-            .filter(|_| self.batch == batch)
-            .cloned()
-            .ok_or_else(|| ImageFetchError::Rejected {
-                url: url.to_owned(),
-            })
-    }
-}
-impl RemoteMediaFetcher for Images {
-    async fn convert_url(&self, url: &str) -> Result<String, ImageFetchError> {
-        self.lookup(url, false)
-    }
-    async fn convert_urls(&self, urls: &[String]) -> Result<Vec<String>, ImageFetchError> {
-        urls.iter().map(|url| self.lookup(url, true)).collect()
-    }
 }

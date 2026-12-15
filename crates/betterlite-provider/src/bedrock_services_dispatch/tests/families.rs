@@ -5,7 +5,7 @@ use super::super::{
     BedrockServicesResult as Output, DispatchError, Operation,
     fixtures::{Action, Fixture, Probe},
 };
-use super::{fixture, invoke, realtime};
+use super::{fixture, invoke, only, realtime};
 use crate::{
     bedrock_agent_dispatch::{BedrockAgentResult, Surface, Transport},
     bedrock_dispatch::{BedrockChatResult, tests::execution::deployment},
@@ -180,7 +180,7 @@ async fn search_call() {
         .await
         .unwrap();
     assert!(matches!(result,Output::Interactive(value) if matches!(*value,Interactive::Search(_))));
-    assert_eq!(transport.only().url, "https://search.example/mcp");
+    assert_eq!(only(&transport).url, "https://search.example/mcp");
 }
 
 async fn vector() {
@@ -220,6 +220,6 @@ async fn vector() {
     assert!(
         matches!(result,Output::Interactive(value) if matches!(*value,Interactive::VectorRetrieve(_)))
     );
-    let request = transport.only();
+    let request = only(&transport);
     assert!(request.url.ends_with("/knowledgebases/KB123/retrieve"));
 }

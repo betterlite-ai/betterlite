@@ -6,18 +6,32 @@ use betterlite_bedrock::{
     model_routes::ParamMap, responses::request::FetchMode, signing::target::RegionInputs,
 };
 use betterlite_openai::{
-    reasoning_models::DropParams, response_input::ResponsesInput,
+    reasoning_models::DropParams,
+    response_input::{ResponsesInput, ResponsesItem},
     response_params::bundled::BundledReasoningModels,
 };
+use betterlite_prompts::{
+    arguments::json::Json, media::inline::RemoteMediaFetcher, media_fetch::error::ImageFetchError,
+};
 use indexmap::IndexMap;
-use serde_json::json;
 use std::{
     collections::BTreeMap,
+    future::ready,
     time::{Duration, UNIX_EPOCH},
 };
 const RESPONSES: &str = "openai.gpt-oss-120b";
 
 impl Images {
+    fn lookup(&self, url: &str, batch: bool) -> Result<String, ImageFetchError> {
+        self.mapped
+            .get(url)
+            .filter(|_| self.batch == batch)
+            .cloned()
+            .ok_or_else(|| ImageFetchError::Rejected {
+                url: url.to_owned(),
+            })
+    }
+
     fn mapped(url: &str, data: Option<&str>, batch: bool) -> (Self, FetchMode) {
         let fetcher = Self {
             mapped: data
@@ -35,65 +49,87 @@ impl Images {
         (fetcher, mode)
     }
 }
-impl Fixture {
-    pub(super) async fn images(
+
+impl RemoteMediaFetcher for Images {
+    fn convert_url(
         &self,
         url: &str,
-        data: Option<&str>,
-        batch: bool,
-    ) -> Result<Output, DispatchError> {
-        let input: ResponsesInput = serde_json::from_value(
-            json!([{"type":"message","role":"user","content":[{"type":"input_image","image_url":url,"detail":"auto"}]}]),
-        )?;
-        let params = serde_json::from_str(r#"{"background":true}"#)?;
-        let model_cost = serde_json::from_str(
-            r#"{"openai.gpt-oss-120b":{"supported_endpoints":["/v1/responses"]}}"#,
-        )?;
-        let (fetcher, mode) = Images::mapped(url, data, batch);
-        let body = responses::BodyRequest {
-            input: &input,
-            params: &params,
-            model_info: None,
-        };
-        self.respond(body, &model_cost, fetcher, mode).await
+    ) -> impl Future<Output = Result<String, ImageFetchError>> + Send {
+        ready(self.lookup(url, false))
     }
-
-    async fn respond(
+    fn convert_urls(
         &self,
-        body: responses::BodyRequest<'_>,
-        model_cost: &ParamMap,
-        fetcher: Images,
-        mode: FetchMode,
-    ) -> Result<Output, DispatchError> {
-        let aws = responses::AwsRequest {
-            credentials: Probe::identity(),
-            api_base: None,
-            aws_region_name: Some("us-east-1"),
-            aws_bedrock_runtime_endpoint: None,
-            environment_endpoint: None,
-            region_inputs: RegionInputs::default(),
-            api_key: None,
-            environment_token: None,
-            headers: IndexMap::new(),
-            signing_params: BTreeMap::new(),
-            now: UNIX_EPOCH,
-        };
-        let mut capabilities = Probe;
-        let call = responses::Operation {
-            aws,
-            body,
-            model: Some(RESPONSES),
-            model_cost,
-            fetcher: (),
-            capabilities: &mut capabilities,
-            drop_params: DropParams {
-                global: false,
-                request: false,
-            },
-            bundled: BundledReasoningModels::default(),
-            deadline: Duration::from_secs(10),
-        };
-        let operation = Operation::<Probe, Probe>::Responses(Box::new(call), mode, self);
-        dispatch(operation, &Source::new(Probe::identity()), self, fetcher).await
+        urls: &[String],
+    ) -> impl Future<Output = Result<Vec<String>, ImageFetchError>> + Send {
+        ready(urls.iter().map(|url| self.lookup(url, true)).collect())
     }
+}
+
+pub(super) async fn run(
+    fixture: &Fixture,
+    url: &str,
+    data: Option<&str>,
+    batch: bool,
+) -> Result<Output, DispatchError> {
+    let image = Json::Object(IndexMap::from([
+        ("type".to_owned(), Json::Text("input_image".to_owned())),
+        ("image_url".to_owned(), Json::Text(url.to_owned())),
+        ("detail".to_owned(), Json::Text("auto".to_owned())),
+    ]));
+    let message = Json::Object(IndexMap::from([
+        ("type".to_owned(), Json::Text("message".to_owned())),
+        ("role".to_owned(), Json::Text("user".to_owned())),
+        ("content".to_owned(), Json::List(vec![image])),
+    ]));
+    let input = ResponsesInput::Items(vec![ResponsesItem(message)]);
+    let params = serde_json::from_str(r#"{"background":true}"#)?;
+    let model_cost = serde_json::from_str(
+        r#"{"openai.gpt-oss-120b":{"supported_endpoints":["/v1/responses"]}}"#,
+    )?;
+    let (fetcher, mode) = Images::mapped(url, data, batch);
+    let body = responses::BodyRequest {
+        input: &input,
+        params: &params,
+        model_info: None,
+    };
+    respond(fixture, body, &model_cost, fetcher, mode).await
+}
+
+async fn respond(
+    fixture: &Fixture,
+    body: responses::BodyRequest<'_>,
+    model_cost: &ParamMap,
+    fetcher: Images,
+    mode: FetchMode,
+) -> Result<Output, DispatchError> {
+    let aws = responses::AwsRequest {
+        credentials: Probe::identity(),
+        api_base: None,
+        aws_region_name: Some("us-east-1"),
+        aws_bedrock_runtime_endpoint: None,
+        environment_endpoint: None,
+        region_inputs: RegionInputs::default(),
+        api_key: None,
+        environment_token: None,
+        headers: IndexMap::new(),
+        signing_params: BTreeMap::new(),
+        now: UNIX_EPOCH,
+    };
+    let mut capabilities = Probe;
+    let call = responses::Operation {
+        aws,
+        body,
+        model: Some(RESPONSES),
+        model_cost,
+        fetcher: (),
+        capabilities: &mut capabilities,
+        drop_params: DropParams {
+            global: false,
+            request: false,
+        },
+        bundled: BundledReasoningModels::default(),
+        deadline: Duration::from_secs(10),
+    };
+    let operation = Operation::<Probe, Probe>::Responses(Box::new(call), mode, fixture);
+    dispatch(operation, &Source::new(Probe::identity()), fixture, fetcher).await
 }

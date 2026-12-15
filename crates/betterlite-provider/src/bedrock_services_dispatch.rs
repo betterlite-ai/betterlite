@@ -65,11 +65,11 @@ impl fmt::Debug for BedrockServicesPrepared {
     }
 }
 
-pub struct Options<'a> {
-    pub supported: &'a [&'static str],
+pub struct Options<'call> {
+    pub supported: &'call [&'static str],
     pub call_type: CallType,
-    pub params: &'a ChatParameters,
-    pub policy: &'a ParameterPolicy,
+    pub params: &'call ChatParameters,
+    pub policy: &'call ParameterPolicy,
 }
 
 #[derive(thiserror::Error)]
@@ -91,7 +91,7 @@ impl BedrockServicesRequest {
     pub fn prepare(
         request: &ResolutionRequest<'_>,
         context: &ResolutionContext<'_>,
-        options: Options<'_>,
+        options: &Options<'_>,
     ) -> Result<BedrockServicesPrepared, PrepareError> {
         let model = resolve(request, context)?;
         if model.provider != ProviderIdentity::Known(ProviderId::Bedrock) {

@@ -15,7 +15,7 @@ use betterlite_openai::{
 };
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use std::convert::Infallible;
+use std::{convert::Infallible, future::ready};
 
 impl Probe {
     #[must_use]
@@ -30,10 +30,13 @@ impl Probe {
 }
 impl ModelInfoLookup for Probe {
     type Error = Infallible;
-    async fn bedrock_model_info(&self, _model: &str) -> Result<ModelInfo, Infallible> {
-        Ok(ModelInfo {
+    fn bedrock_model_info(
+        &self,
+        _model: &str,
+    ) -> impl Future<Output = Result<ModelInfo, Infallible>> + Send {
+        ready(Ok(ModelInfo {
             fields: IndexMap::new(),
-        })
+        }))
     }
 }
 
@@ -67,32 +70,39 @@ impl BatchFamilies for Probe {
     }
 }
 impl ReasoningCapabilities for Probe {
-    async fn supports_factory(&mut self, _request: &CapabilityRequest<'_>, _key: &str) -> bool {
-        false
-    }
-    async fn declared_value_factory(
+    fn supports_factory(
         &mut self,
         _request: &CapabilityRequest<'_>,
         _key: &str,
-    ) -> Option<String> {
-        None
+    ) -> impl Future<Output = bool> + Send {
+        ready(false)
     }
-    async fn is_explicitly_disabled_factory(
+    fn declared_value_factory(
         &mut self,
         _request: &CapabilityRequest<'_>,
         _key: &str,
-    ) -> bool {
-        false
+    ) -> impl Future<Output = Option<String>> + Send {
+        ready(None)
     }
-    async fn supports_response_schema(&mut self, _request: &CapabilityRequest<'_>) -> bool {
-        false
+    fn is_explicitly_disabled_factory(
+        &mut self,
+        _request: &CapabilityRequest<'_>,
+        _key: &str,
+    ) -> impl Future<Output = bool> + Send {
+        ready(false)
+    }
+    fn supports_response_schema(
+        &mut self,
+        _request: &CapabilityRequest<'_>,
+    ) -> impl Future<Output = bool> + Send {
+        ready(false)
     }
     fn catalogue_declares_default(&mut self) -> bool {
         false
     }
 }
 impl ResponsesCapabilities for Probe {
-    async fn model_info(&mut self, _model: &str) -> ResponseInfo {
-        ResponseInfo::Unavailable
+    fn model_info(&mut self, _model: &str) -> impl Future<Output = ResponseInfo> + Send {
+        ready(ResponseInfo::Unavailable)
     }
 }

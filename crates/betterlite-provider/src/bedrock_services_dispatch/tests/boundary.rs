@@ -1,7 +1,7 @@
 #![cfg(test)]
 use super::{
     Action, BatchStatus, COMPLETED, DispatchError, Fixture, INPUT_ID, JOB, Job, NativeError, PAGE,
-    Reply, deployment, fixture, header, invoke,
+    Reply, deployment, fixture, header, invoke, only,
 };
 #[tokio::test]
 async fn bedrock_services_dispatch_credential_identity_isolation() {
@@ -13,8 +13,8 @@ async fn bedrock_services_dispatch_credential_identity_isolation() {
     let read = Action::Content(INPUT_ID.to_owned());
     first.execute_as(&read, "one-access", chain).await.unwrap();
     second.execute_as(&read, "two-access", chain).await.unwrap();
-    let one = first.only();
-    let two = second.only();
+    let one = only(&first);
+    let two = only(&second);
     assert_eq!(one.url, two.url);
     assert!(
         header(&one.headers, "authorization")
@@ -44,7 +44,7 @@ async fn bedrock_services_dispatch_secret_safe_failure() {
         format!("{failed:?}"),
         "Bedrock file or batch operation failed"
     );
-    let text = format!("{failed:?} {failed} {:?}", call.only());
+    let text = format!("{failed:?} {failed} {:?}", only(&call));
     assert!(!text.contains("private-identity"));
     assert!(!text.contains("fixture-private"));
     let DispatchError::Native(source) = failed else {
@@ -94,7 +94,7 @@ pub(super) async fn retrieve() {
     };
     assert_eq!(batch.status, BatchStatus::Completed);
     assert_eq!(batch.output_file_id.as_deref(), Some("s3://store/out/"));
-    let request = service.only();
+    let request = only(&service);
     assert_eq!(request.method, "GET");
     assert!(header(&request.headers, "authorization").is_some());
     let rejected = fixture(199, "failure");
@@ -103,7 +103,7 @@ pub(super) async fn retrieve() {
         .await
         .unwrap_err();
     assert!(
-        matches!(error,DispatchError::Native(source) if matches!(*source,NativeError::Rejected(raw) if raw.status==199 && raw.body==b"failure"))
+        matches!(error,DispatchError::Native(source) if matches!(source.as_ref(),NativeError::Rejected(raw) if raw.status==199 && raw.body==b"failure"))
     );
 }
 
@@ -145,7 +145,7 @@ pub(super) fn parameters() {
                 api_base: None,
             },
             &resolution,
-            Options {
+            &Options {
                 supported: &["max_tokens"],
                 call_type: CallType::ChatCompletion,
                 params: &params,
@@ -169,9 +169,10 @@ pub(super) fn parameters() {
 #[case::nova_body(async { Probe.nova_body("test", &[], &Params::new()).await.unwrap_err() })]
 #[case::responses_to_chat(async { Probe.responses_to_chat(&Json::Null).await.unwrap_err() })]
 #[tokio::test]
-async fn fixture_limits_uploads_to_embedding_records<F: Future<Output = Failure>>(
-    #[case] reject: F,
-) {
+async fn fixture_limits_uploads_to_embedding_records<F>(#[case] reject: F)
+where
+    F: Future<Output = Failure>,
+{
     assert_eq!(
         reject.await.to_string(),
         "batch fixture accepts embedding records only"

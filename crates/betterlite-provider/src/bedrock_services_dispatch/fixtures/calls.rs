@@ -2,7 +2,9 @@ use super::super::{
     BedrockServicesRequest, Options,
     native::{FileAction, Native},
 };
-use super::{Action, DispatchError, Fixture, Images, Job, Operation, Output, Probe, dispatch};
+use super::{
+    Action, DispatchError, Fixture, Images, Job, Operation, Output, Probe, dispatch, images,
+};
 use betterlite_bedrock::{
     batch_call::{cancel::CancelBatchCall, status::JobStatusCall},
     batch_create::{reply::OriginalBatchRequest, request::build::CreateBatchInput},
@@ -15,12 +17,8 @@ use betterlite_bedrock::{
     signing::target::RegionInputs,
 };
 use betterlite_models::{
-    catalog::ModelCatalog,
     decisions::Json,
-    json_provider_registry::JSONProviderRegistry,
     params::{CallType, ChatParameters, ParameterPolicy},
-    provider_defaults_a::policies::ProviderPolicies,
-    provider_defaults_b::globals::GlobalCredentials,
     resolution::{ResolutionContext, ResolutionRequest},
 };
 use betterlite_openai::files::records::CreatePurpose;
@@ -30,7 +28,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::value::RawValue;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     num::NonZeroUsize,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -84,7 +82,7 @@ struct Settings {
 }
 
 impl Settings {
-    const fn job<'a>(&'a self, job: &'a Job) -> Native<'a, Probe> {
+    const fn job<'call>(&'call self, job: &'call Job) -> Native<'call, Probe> {
         let now = self.now;
         let kwargs = &self.config;
         match job {
@@ -129,7 +127,7 @@ impl Settings {
                 api_base: None,
             },
             context,
-            Options {
+            &Options {
                 supported: &[],
                 call_type: CallType::Embeddings,
                 params: &ChatParameters::default(),
@@ -155,16 +153,32 @@ impl Settings {
                 output_bucket_name: None,
             },
             now: UNIX_EPOCH
-                .checked_add(Duration::from_secs(1_704_067_200))
+                .checked_add(Duration::from_hours(473_352))
                 .unwrap_or(UNIX_EPOCH),
         })
     }
 
-    fn upload<'a>(
-        &'a mut self,
-        file: &'a FileData,
-        resolution: &'a ResolutionContext<'a>,
-    ) -> Native<'a, Probe> {
+    fn files<'call>(
+        &'call mut self,
+        action: FileAction<'call>,
+        environment: &'call BTreeMap<String, String>,
+    ) -> Native<'call, Probe> {
+        let request = S3FilesRequest {
+            optional_params: &self.optional,
+            litellm_params: &mut self.fields,
+            access: &self.access,
+            environment,
+            region_inputs: RegionInputs::default(),
+            now: self.now,
+        };
+        Native::Files(request, action)
+    }
+
+    fn upload<'call>(
+        &'call mut self,
+        file: &'call FileData,
+        resolution: &'call ResolutionContext<'call>,
+    ) -> Native<'call, Probe> {
         let request = CreateFileRequest {
             model: &self.model,
             file: Some(file),
@@ -186,11 +200,11 @@ impl Settings {
         Native::Upload(request, records, TIME)
     }
 
-    fn create<'a>(
-        &'a self,
-        id: &'a str,
-        environment: &'a BTreeMap<String, String>,
-    ) -> Native<'a, Probe> {
+    fn create<'call>(
+        &'call self,
+        id: &'call str,
+        environment: &'call BTreeMap<String, String>,
+    ) -> Native<'call, Probe> {
         let original = OriginalBatchRequest {
             input_file_id: id.to_owned(),
             endpoint: "/v1/chat/completions".to_owned(),
@@ -214,74 +228,47 @@ impl Settings {
     }
 }
 
-impl Fixture {
-    pub async fn execute_as<Resolver: CredentialSource>(
-        &self,
-        action: &Action,
-        identity: &str,
-        source: &Resolver,
-    ) -> Result<Output, DispatchError> {
-        let environment = BTreeMap::new();
-        let resolution = ResolutionContext {
-            catalog: &ModelCatalog::default(),
-            known_model_names: &BTreeSet::new(),
-            custom_providers: &BTreeSet::new(),
-            environment: &environment,
-            registry: JSONProviderRegistry::load(),
-            policies: ProviderPolicies::default(),
-            globals: GlobalCredentials::default(),
-        };
+pub(super) async fn run<Resolver>(
+    fixture: &Fixture,
+    action: &Action,
+    source: &Resolver,
+    identity: &str,
+    resolution: &ResolutionContext<'_>,
+) -> Result<Output, DispatchError>
+where
+    Resolver: CredentialSource,
+{
+    let environment = resolution.environment;
+    let mut settings = Settings::new(identity, resolution)?;
+    let file;
+    let call = match action {
+        Action::Content(id) => settings.files(FileAction::Content(id), environment),
+        Action::Delete(id) => settings.files(FileAction::Delete(id), environment),
+        Action::List => {
+            let max_pages = NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN);
+            let list = FileAction::List {
+                purpose: Some("batch"),
+                max_pages,
+            };
+            settings.files(list, environment)
+        }
+        Action::Metadata => Native::Metadata,
+        Action::Upload(data) => {
+            file = FileData::Tuple3 {
+                filename: Some("input.jsonl".to_owned()),
+                content: FileBody::Bytes(data.as_bytes().to_vec()),
+                content_type: Some("application/jsonl".to_owned()),
+            };
 
-        let settings = Settings::new(identity, &resolution)?;
-        self.run(action, source, settings, &resolution).await
-    }
-
-    async fn run<Resolver: CredentialSource>(
-        &self,
-        action: &Action,
-        source: &Resolver,
-        mut settings: Settings,
-        resolution: &ResolutionContext<'_>,
-    ) -> Result<Output, DispatchError> {
-        let environment = resolution.environment;
-        let request = S3FilesRequest {
-            optional_params: &settings.optional,
-            litellm_params: &mut settings.fields,
-            access: &settings.access,
-            environment,
-            region_inputs: RegionInputs::default(),
-            now: settings.now,
-        };
-        let file;
-        let call = match action {
-            Action::Content(id) => Native::Files(request, FileAction::Content(id)),
-            Action::Delete(id) => Native::Files(request, FileAction::Delete(id)),
-            Action::List => {
-                let max_pages = NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN);
-                let list = FileAction::List {
-                    purpose: Some("batch"),
-                    max_pages,
-                };
-                Native::Files(request, list)
-            }
-            Action::Metadata => Native::Metadata,
-            Action::Upload(data) => {
-                file = FileData::Tuple3 {
-                    filename: Some("input.jsonl".to_owned()),
-                    content: FileBody::Bytes(data.as_bytes().to_vec()),
-                    content_type: Some("application/jsonl".to_owned()),
-                };
-
-                settings.upload(&file, resolution)
-            }
-            Action::Create(id) => settings.create(id, environment),
-            Action::Job(job) => settings.job(job),
-            Action::ListBatches => Native::ListBatches,
-            Action::Images { url, data, batch } => {
-                return self.images(url, data.as_deref(), *batch).await;
-            }
-        };
-        let operation = Operation::<Probe, Probe>::Native(Box::new(call));
-        dispatch(operation, source, self, Images::default()).await
-    }
+            settings.upload(&file, resolution)
+        }
+        Action::Create(id) => settings.create(id, environment),
+        Action::Job(job) => settings.job(job),
+        Action::ListBatches => Native::ListBatches,
+        Action::Images { url, data, batch } => {
+            return images::run(fixture, url, data.as_deref(), *batch).await;
+        }
+    };
+    let operation = Operation::<Probe, Probe>::Native(Box::new(call));
+    dispatch(operation, source, fixture, Images::default()).await
 }

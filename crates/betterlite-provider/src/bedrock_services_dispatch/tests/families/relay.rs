@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::{Interactive, Operation, Output, Probe, fixture, invoke};
+use super::{Interactive, Operation, Output, Probe, fixture, invoke, only};
 use crate::bedrock_interactive_dispatch::passthrough;
 use betterlite_bedrock::passthrough::{
     BedrockPassthroughPlan, CollectorClock, PassthroughIdentity,
@@ -89,7 +89,7 @@ pub(super) async fn send() {
     assert!(
         matches!(result,Output::Interactive(value) if matches!(*value,Interactive::Passthrough(_)))
     );
-    assert_eq!(transport.only().url, base);
+    assert_eq!(only(&transport).url, base);
 }
 
 fn plan() -> BedrockPassthroughPlan<'static> {

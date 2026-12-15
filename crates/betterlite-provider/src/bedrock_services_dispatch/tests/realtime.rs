@@ -33,7 +33,7 @@ use betterlite_core::api::realtime_session_state::logging::{
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
-use std::io;
+use std::{future::ready, io};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -49,23 +49,24 @@ impl ProviderClass for Socket {
 }
 impl RealtimeRuntime for Socket {
     type Error = Self;
-    async fn connect(
+    fn connect(
         &self,
         _config: RuntimeConfig,
-    ) -> Result<Box<dyn RealtimeClient<Error = Self>>, StreamError<Self>> {
-        Err(StreamError {
+    ) -> impl Future<Output = Result<Box<dyn RealtimeClient<Error = Self>>, StreamError<Self>>> + Send
+    {
+        ready(Err(StreamError {
             message: "open failed".to_owned(),
             source: Some(Self),
-        })
+        }))
     }
 }
 impl RealtimeCredentials for Socket {
-    async fn resolve(
+    fn resolve(
         &self,
         _settings: &AwsSettings,
         _region: &str,
-    ) -> Result<Option<Credentials>, CredentialError> {
-        Ok(Some(Probe::identity()))
+    ) -> impl Future<Output = Result<Option<Credentials>, CredentialError>> + Send {
+        ready(Ok(Some(Probe::identity())))
     }
 }
 #[async_trait::async_trait]

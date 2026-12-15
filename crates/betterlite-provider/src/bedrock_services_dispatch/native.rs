@@ -39,24 +39,24 @@ use betterlite_bedrock::{
 use futures_util::{FutureExt as _, future::BoxFuture};
 use std::{fmt, num::NonZeroUsize};
 
-pub enum FileAction<'a> {
-    Content(&'a str),
-    Delete(&'a str),
+pub enum FileAction<'call> {
+    Content(&'call str),
+    Delete(&'call str),
     List {
-        purpose: Option<&'a str>,
+        purpose: Option<&'call str>,
         max_pages: NonZeroUsize,
     },
 }
 
 // Async invocations use the embedding runtime and its own client factory.
-pub struct AsyncJob<'a>(BoxFuture<'a, Result<Output, NativeError>>);
+pub struct AsyncJob<'call>(BoxFuture<'call, Result<Output, NativeError>>);
 
-impl<'a> AsyncJob<'a> {
+impl<'call> AsyncJob<'call> {
     #[must_use]
     pub fn status<Source, Factory>(
-        call: AsyncStatusCall<'a>,
-        services: &'a StatusServices<'a, Source, Factory>,
-        logger: Option<&'a mut StatusLogger<'a>>,
+        call: AsyncStatusCall<'call>,
+        services: &'call StatusServices<'call, Source, Factory>,
+        logger: Option<&'call mut StatusLogger<'call>>,
     ) -> Self
     where
         Source: CredentialSource,
@@ -71,19 +71,23 @@ impl<'a> AsyncJob<'a> {
     }
 }
 
-pub enum Native<'a, Lookup> {
-    Upload(CreateFileRequest<'a>, BatchRecordContext<'a, Lookup>, i64),
-    Metadata,
-    Files(S3FilesRequest<'a>, FileAction<'a>),
-    Create(
-        CreateBatchInput<'a>,
-        Box<OriginalBatchRequest>,
-        &'a (dyn Fn() -> i64 + Sync),
+pub enum Native<'call, Lookup> {
+    Upload(
+        CreateFileRequest<'call>,
+        BatchRecordContext<'call, Lookup>,
+        i64,
     ),
-    Retrieve(RetrieveRequest<'a>, i64),
-    AsyncStatus(AsyncJob<'a>),
-    Status(JobStatusCall<'a>, Option<&'a mut CallLogger<'a>>),
-    Cancel(CancelBatchCall<'a>, Option<&'a mut CallLogger<'a>>),
+    Metadata,
+    Files(S3FilesRequest<'call>, FileAction<'call>),
+    Create(
+        CreateBatchInput<'call>,
+        Box<OriginalBatchRequest>,
+        &'call (dyn Fn() -> i64 + Sync),
+    ),
+    Retrieve(RetrieveRequest<'call>, i64),
+    AsyncStatus(AsyncJob<'call>),
+    Status(JobStatusCall<'call>, Option<&'call mut CallLogger<'call>>),
+    Cancel(CancelBatchCall<'call>, Option<&'call mut CallLogger<'call>>),
     ListBatches,
 }
 
@@ -133,8 +137,8 @@ impl<Lookup: ModelInfoLookup> Native<'_, Lookup> {
     {
         let batch = match self {
             Self::Metadata => match retrieve_file()? {},
-            Self::Files(request, action) => {
-                return files::execute(request, action, source, client)
+            Self::Files(mut request, action) => {
+                return files::execute(&mut request, action, source, client)
                     .boxed()
                     .await;
             }
@@ -169,13 +173,17 @@ impl<Lookup: ModelInfoLookup> Native<'_, Lookup> {
     }
 }
 
-async fn create<Source: CredentialSource, Client: ControlPlaneTransport>(
+async fn create<Source, Client>(
     input: CreateBatchInput<'_>,
     original: OriginalBatchRequest,
     clock: &(dyn Fn() -> i64 + Sync),
     source: &Source,
     client: &Client,
-) -> Result<Output, NativeError> {
+) -> Result<Output, NativeError>
+where
+    Source: CredentialSource,
+    Client: ControlPlaneTransport,
+{
     let signed = transform_create_batch_request(input, |settings, region| {
         source.resolve(settings.clone(), region.to_owned())
     })
@@ -191,10 +199,13 @@ async fn create<Source: CredentialSource, Client: ControlPlaneTransport>(
     Ok(Output::Created(Box::new(batch)))
 }
 
-async fn transfer<Client: ControlPlaneTransport>(
+async fn transfer<Client>(
     client: &Client,
     request: ControlPlaneRequest,
-) -> Result<ControlPlaneReply, NativeError> {
+) -> Result<ControlPlaneReply, NativeError>
+where
+    Client: ControlPlaneTransport,
+{
     let reply = client.send(request).await?;
     if !(200..300).contains(&reply.status) {
         return Err(NativeError::Rejected(reply));
@@ -202,17 +213,18 @@ async fn transfer<Client: ControlPlaneTransport>(
     Ok(reply)
 }
 
-async fn upload<
-    Lookup: ModelInfoLookup,
-    Source: CredentialSource,
-    Client: ControlPlaneTransport,
->(
+async fn upload<Lookup, Source, Client>(
     mut request: CreateFileRequest<'_>,
     context: BatchRecordContext<'_, Lookup>,
     created: i64,
     source: &Source,
     client: &Client,
-) -> Result<Output, NativeError> {
+) -> Result<Output, NativeError>
+where
+    Lookup: ModelInfoLookup,
+    Source: CredentialSource,
+    Client: ControlPlaneTransport,
+{
     let put = transform_create_file_request(&mut request, &context, |settings, region| {
         source.resolve(settings.clone(), region.to_owned())
     })

@@ -22,12 +22,15 @@ use betterlite_bedrock::{
 use betterlite_http::url_path::quote_segment;
 use std::num::NonZeroUsize;
 
-async fn send<Client: ControlPlaneTransport>(
+async fn send<Client>(
     client: &Client,
     method: &str,
     signed: S3SignedRequest,
     params: &mut Params,
-) -> Result<(ControlPlaneReply, String), NativeError> {
+) -> Result<(ControlPlaneReply, String), NativeError>
+where
+    Client: ControlPlaneTransport,
+{
     let mut url = signed.url;
     let mut delimiter = '?';
     for (name, value) in signed.query {
@@ -54,37 +57,42 @@ async fn send<Client: ControlPlaneTransport>(
     Ok((reply, url))
 }
 
-pub(super) async fn execute<Source: CredentialSource, Client: ControlPlaneTransport>(
-    request: S3FilesRequest<'_>,
+// The signing leaves take the request by value and write headers back for the next send.
+const fn reborrow<'borrow>(request: &'borrow mut S3FilesRequest<'_>) -> S3FilesRequest<'borrow> {
+    S3FilesRequest {
+        optional_params: request.optional_params,
+        litellm_params: request.litellm_params,
+        access: request.access,
+        environment: request.environment,
+        region_inputs: request.region_inputs,
+        now: request.now,
+    }
+}
+
+pub(super) async fn execute<Source, Client>(
+    request: &mut S3FilesRequest<'_>,
     action: FileAction<'_>,
     source: &Source,
     client: &Client,
-) -> Result<Output, NativeError> {
+) -> Result<Output, NativeError>
+where
+    Source: CredentialSource,
+    Client: ControlPlaneTransport,
+{
     let (method, name, id) = match action {
         FileAction::List { purpose, max_pages } => {
-            let first = list_files_request(
-                S3FilesRequest {
-                    litellm_params: request.litellm_params,
-                    ..request
-                },
-                purpose,
-                |settings, region| source.resolve(settings.clone(), region.to_owned()),
-            )
+            let first = list_files_request(reborrow(request), purpose, |settings, region| {
+                source.resolve(settings.clone(), region.to_owned())
+            })
             .await?;
             return list(first, request, max_pages, source, client).await;
         }
         FileAction::Content(id) => (S3FileMethod::Content, "GET", id),
         FileAction::Delete(id) => (S3FileMethod::Delete, "DELETE", id),
     };
-    let signed = object_file_request(
-        S3FilesRequest {
-            litellm_params: request.litellm_params,
-            ..request
-        },
-        method,
-        Some(id),
-        |settings, region| source.resolve(settings.clone(), region.to_owned()),
-    )
+    let signed = object_file_request(reborrow(request), method, Some(id), |settings, region| {
+        source.resolve(settings.clone(), region.to_owned())
+    })
     .await?;
     let (reply, url) = send(client, name, signed, request.litellm_params).await?;
     object_reply(method, name, id, reply, url)
@@ -118,7 +126,11 @@ fn object_reply(
     }
 }
 
-const fn raw<'a>(reply: &'a ControlPlaneReply, method: &'a str, url: &'a str) -> S3RawResponse<'a> {
+const fn raw<'reply>(
+    reply: &'reply ControlPlaneReply,
+    method: &'reply str,
+    url: &'reply str,
+) -> S3RawResponse<'reply> {
     let request = S3ResponseRequest { method, url };
     S3RawResponse {
         status: reply.status,
@@ -128,13 +140,17 @@ const fn raw<'a>(reply: &'a ControlPlaneReply, method: &'a str, url: &'a str) ->
     }
 }
 
-async fn list<Source: CredentialSource, Client: ControlPlaneTransport>(
+async fn list<Source, Client>(
     mut signed: S3SignedRequest,
-    request: S3FilesRequest<'_>,
+    request: &mut S3FilesRequest<'_>,
     max_pages: NonZeroUsize,
     source: &Source,
     client: &Client,
-) -> Result<Output, NativeError> {
+) -> Result<Output, NativeError>
+where
+    Source: CredentialSource,
+    Client: ControlPlaneTransport,
+{
     let mut files = Vec::new();
     for _page in 0..max_pages.get() {
         let (reply, url) = send(client, "GET", signed, request.litellm_params).await?;
@@ -145,10 +161,7 @@ async fn list<Source: CredentialSource, Client: ControlPlaneTransport>(
         };
         files.extend(list_files_response(&raw(&reply, "GET", &url), &context)?);
         let next = list_files_next_request(
-            S3FilesRequest {
-                litellm_params: request.litellm_params,
-                ..request
-            },
+            reborrow(request),
             reply.status,
             &reply.body,
             |settings, region| source.resolve(settings.clone(), region.to_owned()),

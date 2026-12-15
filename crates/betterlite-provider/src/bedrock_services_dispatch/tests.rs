@@ -33,12 +33,10 @@ async fn invoke(operation: Operation<'_, Probe, Probe>) -> Result<Output, Dispat
     .await
 }
 
-impl Fixture {
-    fn only(&self) -> ControlPlaneRequest {
-        let mut sent = self.sent();
-        assert_eq!(sent.len(), 1);
-        sent.pop().unwrap()
-    }
+fn only(fixture: &Fixture) -> ControlPlaneRequest {
+    let mut sent = fixture.sent();
+    assert_eq!(sent.len(), 1);
+    sent.pop().unwrap()
 }
 const COMPLETED: &str = r#"{"status":"Completed","inputDataConfig":{"s3InputDataConfig":{"s3Uri":"s3://store/base/in.jsonl"}},"outputDataConfig":{"s3OutputDataConfig":{"s3Uri":"s3://store/out/"}}}"#;
 const PAGE: &str = "<ListBucketResult><Contents><Key>base/litellm-bedrock-files-test.jsonl</Key><Size>12</Size></Contents><NextContinuationToken>a +/</NextContinuationToken></ListBucketResult>";
@@ -51,7 +49,10 @@ const PAGE: &str = "<ListBucketResult><Contents><Key>base/litellm-bedrock-files-
 #[case::installed_service_families(families::installed())]
 #[case::native_s3_is_not_managed(native())]
 #[tokio::test]
-async fn bedrock_services_dispatch_cases<F: Future<Output = ()>>(#[case] exercise: F) {
+async fn bedrock_services_dispatch_cases<F>(#[case] exercise: F)
+where
+    F: Future<Output = ()>,
+{
     exercise.await;
 }
 
@@ -72,7 +73,7 @@ async fn upload() {
     else {
         panic!("expected metadata")
     };
-    let sent = put.only();
+    let sent = only(&put);
     assert_eq!(sent.method, "PUT");
     assert_eq!(file.id, INPUT_ID);
     assert_eq!(file.bytes, i64::try_from(sent.body.len()).unwrap());
@@ -97,7 +98,7 @@ async fn read(id: String, url: &str) {
     let Output::Content(binary) = get.execute(&Action::Content(id.clone())).await.unwrap() else {
         panic!("expected content")
     };
-    assert_eq!(get.only().url, url);
+    assert_eq!(only(&get).url, url);
     assert_eq!(binary.response.body, b"hello\0world");
     assert_eq!(binary.response.request.method, "GET");
     let denied = fixture(403, "denied");
@@ -158,7 +159,7 @@ async fn delete(id: &str) {
     };
     assert_eq!(deleted.id, id);
     assert!(deleted.deleted);
-    let sent = remove.only();
+    let sent = only(&remove);
     assert_eq!(sent.method, "DELETE");
     assert!(
         header(&sent.headers, "authorization")
@@ -172,7 +173,7 @@ async fn delete(id: &str) {
         .await
         .unwrap_err();
     assert!(
-        matches!(error,DispatchError::Native(source) if matches!(*source,NativeError::Listing(ref cause) if cause.status_code()==Some(400)))
+        matches!(error,DispatchError::Native(source) if matches!(source.as_ref(),NativeError::Listing(cause) if cause.status_code()==Some(400)))
     );
     assert!(denied.execute(&Action::Content(foreign)).await.is_err());
     assert!(denied.sent().is_empty());
@@ -187,7 +188,7 @@ async fn create() {
     else {
         panic!("expected batch")
     };
-    let request = call.only();
+    let request = only(&call);
     assert_eq!(request.method, "POST");
     assert_eq!(
         request.url,
@@ -225,9 +226,9 @@ async fn lifecycle() {
         Some("s3://store/out/job123/in.jsonl.out")
     );
     assert_eq!(batch.id, JOB);
-    cancellation(call.only()).await;
+    cancellation(&only(&call)).await;
 }
-async fn cancellation(expected: ControlPlaneRequest) {
+async fn cancellation(expected: &ControlPlaneRequest) {
     let cancel = Fixture::new(&[
         Reply {
             status: 200,
@@ -254,7 +255,7 @@ async fn cancellation(expected: ControlPlaneRequest) {
     assert_eq!(get.method, "GET");
     assert!(get.url.ends_with("%2Fjob123"));
     assert_eq!(stop.url, format!("{}/stop", get.url));
-    assert_eq!(*get, expected);
+    assert_eq!(get, expected);
     let unsupported = Fixture::default();
     assert!(
         matches!(unsupported.execute(&Action::ListBatches).await,Err(DispatchError::Native(source)) if matches!(*source,NativeError::ListUnsupported{status:400}))
@@ -283,7 +284,7 @@ async fn native() {
     assert_eq!(job.input_file_id, file.id);
     assert!(file.id.starts_with("s3://store/base/"));
     assert!(
-        str::from_utf8(&create_job.only().body)
+        str::from_utf8(&only(&create_job).body)
             .unwrap()
             .contains(&file.id)
     );
