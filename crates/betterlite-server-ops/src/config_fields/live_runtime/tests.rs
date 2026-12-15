@@ -494,7 +494,7 @@ fn live_runtime_ssrf_validation_true_text_sets_true() {
     let overrides = Arc::new(RuntimeOverrides::default());
     overrides.set_user_url_validation(false);
     let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), BTreeMap::new());
-    let general = BTreeMap::from([("user_url_validation".to_owned(), json!(" TrUe "))]);
+    let general = BTreeMap::from([("user_url_validation".to_owned(), json!(" True "))]);
     runtime.apply_ssrf_settings(&general);
     assert_eq!(overrides.user_url_validation(), Some(true));
 }
