@@ -130,52 +130,19 @@ fn strategy_ok(port: &HandleRouter, value: &str) {
     assert_eq!(runtime.values.get("routing_strategy"), Some(&json(value)));
 }
 
-fn usage_ok(port: &HandleRouter, args: &str) {
-    apply_ok(
-        port,
-        &[
-            ("routing_strategy", r#""usage-based-routing""#),
-            ("routing_strategy_args", args),
-        ],
-    );
-}
-
-fn usage_v2_ok(port: &HandleRouter, args: &str) {
-    apply_ok(
-        port,
-        &[
-            ("routing_strategy", r#""usage-based-routing-v2""#),
-            ("routing_strategy_args", args),
-        ],
-    );
-}
-
 fn usage_error(port: &HandleRouter, args: &str) -> (String, String) {
     strategy_args_error(port, "usage-based-routing", args)
 }
 
-fn latency_ok(port: &HandleRouter, args: &str) {
-    apply_ok(
-        port,
-        &[
-            ("routing_strategy", r#""latency-based-routing""#),
-            ("routing_strategy_args", args),
-        ],
-    );
+#[rustfmt::skip]
+fn strategy_args_ok(port: &HandleRouter, strategy: &str, args: &str) {
+    let quoted = serde_json::to_string(strategy).unwrap();
+    let entries = [("routing_strategy", quoted.as_str()), ("routing_strategy_args", args)];
+    apply_ok(port, &entries);
 }
 
 fn latency_error(port: &HandleRouter, args: &str) -> (String, String) {
     strategy_args_error(port, "latency-based-routing", args)
-}
-
-fn lar1_ok(port: &HandleRouter, args: &str) {
-    apply_ok(
-        port,
-        &[
-            ("routing_strategy", r#""lar1""#),
-            ("routing_strategy_args", args),
-        ],
-    );
 }
 
 fn lar1_error(port: &HandleRouter, args: &str) -> (String, String) {

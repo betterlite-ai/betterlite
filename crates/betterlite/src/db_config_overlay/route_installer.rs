@@ -30,23 +30,28 @@ use super::pass_through::PassThroughInstaller;
 use super::state::OverlayState;
 use crate::db_object_sync::ports::DbObjectStoreError;
 
-pub struct RouteInstaller {
+struct RouteContext {
     state: Arc<PassThroughState>,
-    secrets: SecretLookup,
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+}
+
+pub struct RouteInstaller {
+    context: RouteContext,
+    secrets: SecretLookup,
 }
 
 impl RouteInstaller {
     #[must_use]
+    #[rustfmt::skip]
     pub fn new(
         state: Arc<PassThroughState>,
         secrets: SecretLookup,
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     ) -> Self {
+        let context = RouteContext { state, environment };
         Self {
-            state,
+            context,
             secrets,
-            environment,
         }
     }
 }
@@ -55,11 +60,11 @@ impl RouteInstaller {
 impl PassThroughInstaller for RouteInstaller {
     async fn install(&self, endpoints: &[JsonValue]) -> Result<(), EndpointInstallError> {
         let mut registered = decode_endpoints(endpoints)?;
-        let environment = self.environment.lock().await.clone();
-        registered.extend(preserved_config_endpoints(&self.state.routes));
+        let environment = self.context.environment.lock().await.clone();
+        registered.extend(preserved_config_endpoints(&self.context.state.routes));
         // ast-grep-ignore: no-long-names
         match initialize_pass_through_endpoints(
-            &self.state.routes,
+            &self.context.state.routes,
             &registered,
             None,
             &self.secrets,
@@ -88,8 +93,8 @@ impl PassThroughLoad {
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     ) -> Self {
         Self {
-            state,
             overlay,
+            state,
             environment,
         }
     }
@@ -106,7 +111,8 @@ impl PassThroughLoad {
         let mapped = |error: serde_json::Error| DbObjectStoreError {
             source: Box::new(error),
         };
-        let entries = values_to_data(&startup).map_err(mapped)?;
+        let text = serde_json::to_string(&startup).map_err(mapped)?;
+        let entries: Vec<JsonData> = serde_json::from_str(&text).map_err(mapped)?;
         let config = StartupEndpoints { entries };
         let environment = self.environment.lock().await.clone();
         // ast-grep-ignore: no-long-names
@@ -163,11 +169,6 @@ impl ConfigEndpointsSource for StartupEndpoints {
     fn configured_endpoints(&self) -> Option<&[JsonData]> {
         Some(self.entries.as_slice())
     }
-}
-
-fn values_to_data(values: &[JsonValue]) -> Result<Vec<JsonData>, serde_json::Error> {
-    let text = serde_json::to_string(values)?;
-    serde_json::from_str(&text)
 }
 
 fn decode_endpoints(

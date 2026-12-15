@@ -97,14 +97,8 @@ pub(super) fn split_deployment(mut deployment: JsonObject) -> Option<DeploymentP
 fn take_text(deployment: &mut JsonObject, field: &str) -> Option<String> {
     match deployment.shift_remove(field) {
         Some(Json::Text(text)) => Some(text),
-        Some(_other) => {
-            tracing::warn!(field, "a deployment field is not a string");
-            None
-        }
-        None => {
-            tracing::warn!(field, "a deployment field is missing");
-            None
-        }
+        Some(_other) => { tracing::warn!(field, "a deployment field is not a string"); None }
+        None => { tracing::warn!(field, "a deployment field is missing"); None }
     }
 }
 
@@ -113,14 +107,15 @@ fn take_object(deployment: &mut JsonObject, field: &str, required: bool) -> Opti
     match deployment.shift_remove(field) {
         Some(Json::Object(object)) => Some(object),
         None | Some(Json::Null) if !required => Some(JsonObject::new()),
-        Some(_other) => {
-            tracing::warn!(field, "a deployment field is not an object");
-            None
-        }
-        None => {
-            tracing::warn!(field, "a deployment field is missing");
-            None
-        }
+        other => { reject_object(field, other.as_ref()); None }
+    }
+}
+
+#[rustfmt::skip]
+fn reject_object(field: &str, value: Option<&Json>) {
+    match value {
+        None => tracing::warn!(field, "a deployment field is missing"),
+        Some(_other) => tracing::warn!(field, "a deployment field is not an object"),
     }
 }
 
@@ -128,11 +123,5 @@ fn take_object(deployment: &mut JsonObject, field: &str, required: bool) -> Opti
 pub(super) fn invalidate_router_caches(router: &ProxyRouter) {
     router.group_info.clear();
     router.access_groups.clear();
-    clear_model_info_cache(router);
-}
-
-// the proxy's reads never fill this cache, so its clear changes no answer a request can observe
-#[cfg_attr(test, mutants::skip)]
-fn clear_model_info_cache(router: &ProxyRouter) {
     router.model_info_cache.cache_clear();
 }

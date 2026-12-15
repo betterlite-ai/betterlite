@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "the database accessor scenario drives every store read through the real table path and asserts each error shape"
+)]
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -298,7 +302,7 @@ async fn eviction_through_the_shared_cache_forces_a_fresh_read() {
     let before = params.read("cached_name").await.unwrap().unwrap();
     assert_eq!(before, JsonValue::String("before".to_owned()));
     assert_eq!(store.param_reads(), 1);
-    assert!(Arc::ptr_eq(&params.shared_cache(), &harness.cache));
+    assert!(Arc::ptr_eq(&params.cache, &harness.cache));
 
     store.replace("cached_name", JsonData::String("after".to_owned()));
     params.view().evict("cached_name").await.unwrap();

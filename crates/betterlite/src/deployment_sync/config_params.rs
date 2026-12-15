@@ -48,6 +48,46 @@ impl ConfigParamInvalidator for NoopInvalidation {
     }
 }
 
+struct ConfigParamTables<'store> {
+    client: StoreTableClient<'store>,
+    clock: SystemWriteClock,
+    jitter: ZeroJitter,
+    pause: TokioPause,
+    failures: SilentFailures,
+    invalidation: NoopInvalidation,
+}
+
+impl<'store> ConfigParamTables<'store> {
+    fn new(database: &'store DatabaseHandle) -> Self {
+        Self {
+            client: StoreTableClient {
+                store: database.store.as_ref(),
+                attributes: &[CONFIG_ATTRIBUTE, USER_ATTRIBUTE],
+            },
+            clock: SystemWriteClock,
+            jitter: ZeroJitter,
+            pause: TokioPause,
+            failures: SilentFailures,
+            invalidation: NoopInvalidation,
+        }
+    }
+
+    fn operations(&self) -> TableOps<'_, StoreTableClient<'store>> {
+        let ports = TablePorts {
+            clock: &self.clock,
+            jitter: &self.jitter,
+            pause: &self.pause,
+            sink: &self.failures,
+            invalidator: &self.invalidation,
+        };
+        TableOps {
+            database: Some(WriterPinnedClient::Writer(&self.client)),
+            ports,
+            settings: TableSettings::default(),
+        }
+    }
+}
+
 pub struct DatabaseConfigParamStore {
     database: DatabaseHandle,
 }
@@ -65,49 +105,22 @@ impl ConfigParamStore for DatabaseConfigParamStore {
     type ClientError = Infallible;
 
     async fn find_param(&self, param_name: &str) -> Result<Option<ConfigParamRow>, TableOpsError<Infallible>> {
-        let client = StoreTableClient { store: self.database.store.as_ref(), attributes: &[CONFIG_ATTRIBUTE, USER_ATTRIBUTE] };
-        let clock = SystemWriteClock;
-        let jitter = ZeroJitter;
-        let pause = TokioPause;
-        let failures = SilentFailures;
-        let invalidation = NoopInvalidation;
-        let operations = TableOps {
-            database: Some(WriterPinnedClient::Writer(&client)),
-            ports: TablePorts { clock: &clock, jitter: &jitter, pause: &pause, sink: &failures, invalidator: &invalidation },
-            settings: TableSettings::default(),
-        };
+        let tables = ConfigParamTables::new(&self.database);
+        let operations = tables.operations();
         let store = TableConfigParamStore { operations: &operations };
         store.find_param(param_name).await
     }
 
     async fn find_params(&self, param_names: &[String]) -> Result<Vec<ConfigParamRow>, TableOpsError<Infallible>> {
-        let client = StoreTableClient { store: self.database.store.as_ref(), attributes: &[CONFIG_ATTRIBUTE, USER_ATTRIBUTE] };
-        let clock = SystemWriteClock;
-        let jitter = ZeroJitter;
-        let pause = TokioPause;
-        let failures = SilentFailures;
-        let invalidation = NoopInvalidation;
-        let operations = TableOps {
-            database: Some(WriterPinnedClient::Writer(&client)),
-            ports: TablePorts { clock: &clock, jitter: &jitter, pause: &pause, sink: &failures, invalidator: &invalidation },
-            settings: TableSettings::default(),
-        };
+        let tables = ConfigParamTables::new(&self.database);
+        let operations = tables.operations();
         let store = TableConfigParamStore { operations: &operations };
         store.find_params(param_names).await
     }
 
     async fn user_row(&self, user_id: &str) -> Result<Option<LiteLLMUserTable>, TableOpsError<Infallible>> {
-        let client = StoreTableClient { store: self.database.store.as_ref(), attributes: &[CONFIG_ATTRIBUTE, USER_ATTRIBUTE] };
-        let clock = SystemWriteClock;
-        let jitter = ZeroJitter;
-        let pause = TokioPause;
-        let failures = SilentFailures;
-        let invalidation = NoopInvalidation;
-        let operations = TableOps {
-            database: Some(WriterPinnedClient::Writer(&client)),
-            ports: TablePorts { clock: &clock, jitter: &jitter, pause: &pause, sink: &failures, invalidator: &invalidation },
-            settings: TableSettings::default(),
-        };
+        let tables = ConfigParamTables::new(&self.database);
+        let operations = tables.operations();
         let store = TableConfigParamStore { operations: &operations };
         store.user_row(user_id).await
     }
@@ -136,11 +149,6 @@ impl<Store: ConfigParamStore> CachedConfigParams<Store> {
             cache: self.cache.as_ref(),
             ttl_seconds: self.ttl_seconds,
         }
-    }
-
-    #[must_use]
-    pub fn shared_cache(&self) -> Arc<DualCache<LocalMemoryOps>> {
-        Arc::clone(&self.cache)
     }
 
     async fn read_value(
@@ -174,15 +182,12 @@ impl<Store: ConfigParamStore + Send + Sync + 'static> ConfigParams for CachedCon
         cache.prefetch(&self.store, &owned).await;
     }
 
+    #[rustfmt::skip]
     async fn read(&self, name: &str) -> Result<Option<JsonValue>, ConfigParamError> {
-        let value = self
-            .read_value(name)
-            .await
-            .map_err(|error| ConfigParamError {
-                name: name.to_owned(),
-                source: Box::new(error),
-            })?;
-        Ok(value)
+        match self.read_value(name).await {
+            Ok(value) => Ok(value),
+            Err(source) => Err(ConfigParamError { name: name.to_owned(), source: Box::new(source) }),
+        }
     }
 }
 

@@ -4,7 +4,7 @@ use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::{CallbackList as RegistryList, CallbackPhase};
-use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::{RwLock, RwLockWriteGuard};
 
 use crate::deployment_sync::callbacks::{CallbackEntry, CallbackList};
 
@@ -14,21 +14,6 @@ pub(super) fn logger_names(registry: &CallbackRegistry) -> BTreeSet<String> {
         .flat_map(|phase| registry.loggers(*phase))
         .map(|logger| logger.callback_name().to_owned())
         .collect()
-}
-
-pub(super) fn read_guard(
-    registry: &RwLock<CallbackRegistry>,
-) -> Option<RwLockReadGuard<'_, CallbackRegistry>> {
-    match registry.try_read() {
-        Ok(guard) => Some(guard),
-        Err(error) => {
-            tracing::debug!(
-                error = ?error,
-                "the callback registry is busy; answering no entries"
-            );
-            None
-        }
-    }
 }
 
 pub(super) fn write_guard(

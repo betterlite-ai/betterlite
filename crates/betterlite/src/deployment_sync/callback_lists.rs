@@ -9,7 +9,7 @@ use betterlite_logging::registry::{CallbackRegistry, Registration};
 use indexmap::IndexMap;
 use tokio::sync::RwLock;
 
-use self::access::{append_entries, logger_names, read_guard, write_guard};
+use self::access::{append_entries, logger_names, write_guard};
 use super::callbacks::{CallbackEntry, CallbackEvent, CallbackList, CallbackLists};
 
 mod access;
@@ -25,12 +25,29 @@ impl RegistryCallbackLists {
     pub fn new(registry: Arc<RwLock<CallbackRegistry>>) -> Self {
         Self { registry }
     }
+
+    fn edit_entry<F>(&self, list: CallbackList, entry: &CallbackEntry, edit: F)
+    where
+        F: FnOnce(&mut CallbackRegistry, RegistryList, CallbackIdentity),
+    {
+        let Some(mut registry) = write_guard(&self.registry) else {
+            return;
+        };
+        edit(&mut registry, mapped_list(list), entry_identity(entry));
+    }
 }
 
 impl CallbackLists for RegistryCallbackLists {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
-        let Some(registry) = read_guard(&self.registry) else {
-            return Vec::new();
+        let registry = match self.registry.try_read() {
+            Ok(registry) => registry,
+            Err(error) => {
+                tracing::debug!(
+                    error = ?error,
+                    "the callback registry is busy; answering no entries"
+                );
+                return Vec::new();
+            }
         };
         let known_loggers = logger_names(&registry);
         let mut entries = Vec::new();
@@ -97,41 +114,31 @@ impl CallbackLists for RegistryCallbackLists {
     }
 
     fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry) {
-        let Some(mut registry) = write_guard(&self.registry) else {
-            return;
-        };
-        let mapped = mapped_list(list);
-        let identity = entry_identity(entry);
-        if !registry.remove_from_list(&identity, mapped) {
-            tracing::debug!(
-                callback = %identity.class_name,
-                list = ?list,
-                "the callback entry was not present in the list"
-            );
-        }
+        self.edit_entry(list, entry, move |registry, mapped, identity| {
+            if !registry.remove_from_list(&identity, mapped) {
+                tracing::debug!(
+                    callback = %identity.class_name,
+                    list = ?list,
+                    "the callback entry was not present in the list"
+                );
+            }
+        });
     }
 
     fn restore_entry(&self, list: CallbackList, entry: &CallbackEntry) {
-        let Some(mut registry) = write_guard(&self.registry) else {
-            return;
-        };
-        let mapped = mapped_list(list);
-        let identity = entry_identity(entry);
-        let present = registry
-            .list_identities(mapped)
-            .iter()
-            .any(|existing| existing.key() == identity.key());
-        if present {
-            return;
-        }
-        match entry {
-            CallbackEntry::Name(_) => {
-                register_plain(&mut registry, identity, mapped);
+        self.edit_entry(list, entry, move |registry, mapped, identity| {
+            let present = registry
+                .list_identities(mapped)
+                .iter()
+                .any(|existing| existing.key() == identity.key());
+            if present {
+                return;
             }
-            CallbackEntry::Logger(_) => {
-                restore_logger(&mut registry, &identity, mapped);
+            match entry {
+                CallbackEntry::Name(_) => register_plain(registry, identity, mapped),
+                CallbackEntry::Logger(_) => restore_logger(registry, &identity, mapped),
             }
-        }
+        });
     }
 }
 

@@ -112,6 +112,32 @@ impl CatalogEffects for LiveRuntime<'_, '_> {
 
 type UpsertOutcome = Result<Option<DeploymentSpec>, CatalogError<NoFetchError>>;
 
+enum CatalogEdit<'id> {
+    Upsert(Box<DeploymentSpec>),
+    Delete(&'id str),
+}
+
+enum CatalogEditOutcome {
+    Upserted(Option<UpsertOutcome>),
+    Deleted(Option<DeploymentSpec>),
+}
+
+impl CatalogEditOutcome {
+    fn into_upsert(self) -> Option<UpsertOutcome> {
+        match self {
+            CatalogEditOutcome::Upserted(outcome) => outcome,
+            CatalogEditOutcome::Deleted(_removed) => None,
+        }
+    }
+
+    fn into_deleted(self) -> Option<DeploymentSpec> {
+        match self {
+            CatalogEditOutcome::Deleted(removed) => removed,
+            CatalogEditOutcome::Upserted(_outcome) => None,
+        }
+    }
+}
+
 struct LiveContext<'router> {
     router: &'router ProxyRouter,
     environment: BTreeMap<String, String>,
@@ -121,10 +147,14 @@ struct LiveContext<'router> {
 #[rustfmt::skip]
 impl<'router> LiveContext<'router> {
     fn open(router: &'router ProxyRouter) -> Self {
-        Self { router, environment: process_environment(), timezones: TimeZoneDatabase::from_env() }
+        Self {
+            router,
+            environment: process_environment(),
+            timezones: TimeZoneDatabase::from_env(),
+        }
     }
 
-    fn upsert(&self, registry: &mut ModelRegistry, catalog: &CatalogHandle, spec: DeploymentSpec) -> Option<UpsertOutcome> {
+    fn apply(&self, registry: &mut ModelRegistry, catalog: &CatalogHandle, edit: CatalogEdit<'_>) -> CatalogEditOutcome {
         let resolution = self.router.lookup.resolution();
         let lookup = LiveLookup { router: self.router };
         let environment = self.environment.get(LITELLM_ENVIRONMENT_ENV_VAR).map(String::as_str);
@@ -144,30 +174,10 @@ impl<'router> LiveContext<'router> {
                 new_id: || Uuid::new_v4().to_string(), ignore_invalid_deployments: true,
             },
         };
-        updater.upsert_deployment(spec).now_or_never()
-    }
-
-    fn delete(&self, registry: &mut ModelRegistry, catalog: &CatalogHandle, id: &str) -> Option<DeploymentSpec> {
-        let resolution = self.router.lookup.resolution();
-        let lookup = LiveLookup { router: self.router };
-        let environment = self.environment.get(LITELLM_ENVIRONMENT_ENV_VAR).map(String::as_str);
-        let pricing = PricingInputs {
-            ptu_cost_attribution: load_ptu_cost_flag(&SecretLookup::environment_only(), &self.environment),
-            is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
-        };
-        let registration = RegistrationEnvironment {
-            lookup: &lookup, fetcher: &NO_FETCH,
-            generalizations: &resolution.catalog.generalizations, bedrock_base_model: get_bedrock_base_model,
-        };
-        let runtime = LiveRuntime { router: self.router, environment, timezones: &self.timezones, resolution: &resolution };
-        let updater = CatalogUpdater {
-            catalog, effects: &runtime, env_vars: &self.environment,
-            construction: Construction {
-                registry, environment: &registration, pricing: &pricing, policy: &runtime,
-                new_id: || Uuid::new_v4().to_string(), ignore_invalid_deployments: true,
-            },
-        };
-        updater.delete_deployment(id)
+        match edit {
+            CatalogEdit::Upsert(spec) => CatalogEditOutcome::Upserted(updater.upsert_deployment(*spec).now_or_never()),
+            CatalogEdit::Delete(id) => CatalogEditOutcome::Deleted(updater.delete_deployment(id)),
+        }
     }
 }
 
@@ -190,9 +200,9 @@ pub(super) fn upsert_live(handle: &RouterHandle, deployment: JsonObject) -> bool
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let outcome = LiveContext::open(router.as_ref()).upsert(&mut registry, &catalog, spec);
+    let edit = LiveContext::open(router.as_ref()).apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
     drop(registry);
-    let Some(outcome) = outcome else {
+    let Some(outcome) = edit.into_upsert() else {
         tracing::warn!("the deployment update would wait; skipping it");
         return false;
     };
@@ -219,8 +229,9 @@ pub(super) fn delete_live(handle: &RouterHandle, id: &str) {
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let removed = LiveContext::open(router.as_ref()).delete(&mut registry, &catalog, id);
+    let edit = LiveContext::open(router.as_ref()).apply(&mut registry, &catalog, CatalogEdit::Delete(id));
     drop(registry);
+    let removed = edit.into_deleted();
     if removed.is_some() {
         publish(router.as_ref(), &catalog);
     } else {

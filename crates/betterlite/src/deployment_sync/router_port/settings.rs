@@ -80,7 +80,7 @@ fn usage_args(name: &str, args: &JsonValue) -> Result<UsageArgs, RouterSettingsE
         return Ok(UsageArgs::default());
     }
     if !args.is_object() {
-        return Err(args_error(name, args));
+        return Err(target_error(name, format!("router_settings.routing_strategy_args must be an object, got {args}")));
     }
     let ttl = match args.get("ttl") { None | Some(JsonValue::Null) => 60, Some(value) => whole_integer(name, "ttl", value)? };
     Ok(UsageArgs { ttl_seconds: ttl })
@@ -93,7 +93,7 @@ fn latency_args(name: &str, args: &JsonValue) -> Result<LatencyArgs, RouterSetti
         return Ok(defaults);
     }
     if !args.is_object() {
-        return Err(args_error(name, args));
+        return Err(target_error(name, format!("router_settings.routing_strategy_args must be an object, got {args}")));
     }
     let ttl = float_arg(name, "ttl", args.get("ttl"), defaults.ttl_seconds)?;
     let lowest = float_arg(name, "lowest_latency_buffer", args.get("lowest_latency_buffer"), defaults.lowest_latency_buffer)?;
@@ -111,42 +111,32 @@ fn float_arg(name: &str, field: &str, value: Option<&JsonValue>, default: f64) -
 
 #[rustfmt::skip]
 fn float_value(name: &str, field: &str, value: &JsonValue) -> Result<f64, RouterSettingsError> {
-    let JsonValue::Number(number) = value else { return Err(field_error(name, field, "a number", value)); };
-    number.as_f64().ok_or_else(|| field_error(name, field, "a number", value))
+    let JsonValue::Number(number) = value else { return Err(target_error(name, format!("router_settings.routing_strategy_args.{field} must be a number, got {value}"))); };
+    number.as_f64().ok_or_else(|| target_error(name, format!("router_settings.routing_strategy_args.{field} must be a number, got {value}")))
 }
 
 #[rustfmt::skip]
 fn whole_integer(name: &str, field: &str, value: &JsonValue) -> Result<i64, RouterSettingsError> {
-    let JsonValue::Number(number) = value else { return Err(field_error(name, field, "an integer", value)); };
+    let JsonValue::Number(number) = value else { return Err(target_error(name, format!("router_settings.routing_strategy_args.{field} must be an integer, got {value}"))); };
     if let Some(integer) = number.as_i64() {
         return Ok(integer);
     }
     if let Some(unsigned) = number.as_u64() {
-        let Ok(converted) = i64::try_from(unsigned) else { return Err(field_error(name, field, "an integer", value)); };
+        let Ok(converted) = i64::try_from(unsigned) else { return Err(target_error(name, format!("router_settings.routing_strategy_args.{field} must be an integer, got {value}"))); };
         return Ok(converted);
     }
     let text = number.to_string();
-    let Some((whole, fraction)) = text.split_once('.') else { return Err(field_error(name, field, "an integer", value)); };
-    if fraction.is_empty() || !fraction.bytes().all(|digit| digit == b'0') { return Err(field_error(name, field, "an integer", value)); }
-    let Ok(parsed) = whole.parse::<i64>() else { return Err(field_error(name, field, "an integer", value)); };
+    let Some((whole, fraction)) = text.split_once('.') else { return Err(target_error(name, format!("router_settings.routing_strategy_args.{field} must be an integer, got {value}"))); };
+    if fraction.is_empty() || !fraction.bytes().all(|digit| digit == b'0') { return Err(target_error(name, format!("router_settings.routing_strategy_args.{field} must be an integer, got {value}"))); }
+    let Ok(parsed) = whole.parse::<i64>() else { return Err(target_error(name, format!("router_settings.routing_strategy_args.{field} must be an integer, got {value}"))); };
     Ok(parsed)
 }
 
 #[rustfmt::skip]
 fn list_size(name: &str, value: &JsonValue) -> Result<u32, RouterSettingsError> {
     let integer = whole_integer(name, "max_latency_list_size", value)?;
-    let Ok(size) = u32::try_from(integer) else { return Err(field_error(name, "max_latency_list_size", "a non-negative 32-bit integer", value)); };
+    let Ok(size) = u32::try_from(integer) else { return Err(target_error(name, format!("router_settings.routing_strategy_args.max_latency_list_size must be a non-negative 32-bit integer, got {value}"))); };
     Ok(size)
-}
-
-#[rustfmt::skip]
-fn field_error(name: &str, field: &str, expected: &str, value: &JsonValue) -> RouterSettingsError {
-    target_error(name, format!("router_settings.routing_strategy_args.{field} must be {expected}, got {value}"))
-}
-
-#[rustfmt::skip]
-fn args_error(name: &str, value: &JsonValue) -> RouterSettingsError {
-    target_error(name, format!("router_settings.routing_strategy_args must be an object, got {value}"))
 }
 
 #[rustfmt::skip]

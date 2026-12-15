@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "the subpath scenario registers a resolved header through the shared route table and checks every lookup"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
