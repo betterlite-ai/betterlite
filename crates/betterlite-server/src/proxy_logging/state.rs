@@ -1,5 +1,3 @@
-#![allow(clippy::disallowed_types, reason = "holds the one installed limiter")]
-
 pub mod alerts;
 pub mod callbacks;
 mod getters;
@@ -46,7 +44,8 @@ use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_redis::redis_cache::RedisCache;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
+use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 pub(crate) enum CallbackEntry {
     Named(String),
@@ -167,7 +166,7 @@ pub struct ProxyLogging {
     pub(crate) service_logging: Option<Arc<dyn ProxyCallback>>,
     hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
     pub(crate) pre_call: RwLock<Option<Arc<PreCallHook>>>,
-    pub(crate) limiter: OnceLock<LimiterHookSet<RateLimitPreCallHook>>,
+    pub(crate) limiter: OnceCell<LimiterHookSet<RateLimitPreCallHook>>,
     pub(crate) alert_logger_handles: RwLock<Option<alerts::AlertLoggers>>,
     pub(crate) alert_loggers: RwLock<alerts::AlertLoggers>,
     pub(crate) scheduled_alerts: Option<Arc<dyn ScheduledAlertTasks>>,
@@ -214,7 +213,7 @@ impl ProxyLogging {
             service_logging: parts.service_logging,
             hooks: RwLock::new(hooks),
             pre_call: RwLock::new(pre_call),
-            limiter: OnceLock::new(),
+            limiter: OnceCell::new(),
             alert_logger_handles: RwLock::new(None),
             alert_loggers: RwLock::new(alerts::AlertLoggers::default()),
             scheduled_alerts: parts.scheduled_alerts,
@@ -264,6 +263,7 @@ impl ProxyLogging {
         &self,
         set: LimiterHookSet<RateLimitPreCallHook>,
     ) -> Result<(), ProxyLoggingError> {
+        let endpoint = Arc::clone(&set.callbacks.endpoint_hook);
         if self.limiter.set(set).is_err() {
             return Err(ProxyLoggingError::LimiterAlreadyInstalled);
         }
@@ -271,8 +271,8 @@ impl ProxyLogging {
             let pre_call_guard = self.pre_call.read().unwrap_or_else(PoisonError::into_inner);
             pre_call_guard.as_ref().map(Arc::clone)
         };
-        if let (Some(installed), Some(pre_call)) = (self.limiter.get(), installed_pre_call_hook) {
-            pre_call.set_endpoint_pre_call_hook(Arc::clone(&installed.callbacks.endpoint_hook));
+        if let Some(hook) = installed_pre_call_hook {
+            hook.set_endpoint_pre_call_hook(endpoint);
         }
         Ok(())
     }
