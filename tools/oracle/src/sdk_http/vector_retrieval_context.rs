@@ -38,6 +38,8 @@ use super::call_kind::CallKind;
 use super::error::SdkHttpError;
 use super::result::Failure;
 use super::result::kinds::SdkResult;
+use betterlite_core::api::vector_stores::SEARCH_FAILURES;
+use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchFailure;
 
 mod masks;
 
@@ -262,10 +264,23 @@ fn observation(
             diagnostic.truncate("Error in VectorStorePreCallHook".len());
         }
     }
-    let (prompt, failure) = match answer {
+    let (prompt, mut failure) = match answer {
         Ok(returned) => (Some(returned), None),
         Err(error) => (None, Some(project(error)?)),
     };
+    if let Some(value) = log.model_call_details.get(SEARCH_FAILURES) {
+        let failures: Vec<VectorStoreSearchFailure> = serde_json::to_value(value)
+            .and_then(serde_json::from_value)
+            .map_err(SdkHttpError::Serialize)?;
+        for item in failures {
+            for line in &mut log.diagnostics {
+                *line = line.replace(&item.error, "<sdk>");
+            }
+            if let Some(error) = &mut failure {
+                error.message = error.message.replace(&item.error, "<sdk>");
+            }
+        }
+    }
     Ok(Observation {
         prompt,
         failure,

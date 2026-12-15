@@ -43,8 +43,10 @@ class Options(Strict):
     prompt_variables: dict[str, JsonValue] | None = None
     prompt_label: str | None = None
     prompt_version: int | None = None
-    ignore_prompt_manager_model: bool = False
-    ignore_optional: bool = Field(default=False, alias="ignore_prompt_manager_optional_params")
+    ignore_prompt_manager_model: bool | None = False
+    ignore_optional: bool | None = Field(
+        default=False, alias="ignore_prompt_manager_optional_params"
+    )
     dynamic_callback_params: dict[str, JsonValue] = Field(default_factory=dict)
 
 
@@ -79,8 +81,16 @@ class Call(Strict):
     runs: list[Run]
 
 
+class StoreFailure(Strict):
+    vector_store_id: str
+    custom_llm_provider: str | None
+    error: str
+
+
 class Details(Strict):
-    model_call_details: dict[str, JsonValue] = Field(default_factory=dict)
+    model_call_details: dict[str, JsonValue | tuple[dict[str, JsonValue], ...]] = Field(
+        default_factory=dict
+    )
     diagnostics: list[str] = Field(default_factory=list)
 
 
@@ -193,7 +203,10 @@ async def invoke(run: Run, seen: Observation) -> None:
     options = run.options
     runtime = Runtime(Router(seen) if run.router else None)
     hook = VectorStorePreCallHook(runtime)
-    method = cast(Method, hook.async_get_chat_completion_prompt)  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/vector_store_integrations/vector_store_pre_call_hook.py#L128  # noqa: E501
+    method = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/vector_store_integrations/vector_store_pre_call_hook.py#L128
+        Method,
+        hook.async_get_chat_completion_prompt,  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/vector_store_integrations/vector_store_pre_call_hook.py#L128
+    )
     try:
         model, messages, params = await method(
             model=run.prompt.model,
@@ -258,6 +271,14 @@ async def observe(run: Run, base: str) -> Observation:
         settings.callbacks = callbacks
         settings.vector_store_registry = registry
         litellm.vector_store_search_failure_mode = mode
+    if "vector_store_search_failures" in seen.log.model_call_details:
+        values = seen.log.model_call_details["vector_store_search_failures"]
+        for item in TypeAdapter(list[StoreFailure]).validate_python(values):
+            seen.log.diagnostics = [
+                line.replace(item.error, "<sdk>") for line in seen.log.diagnostics
+            ]
+            if seen.failure is not None:
+                seen.failure.message = seen.failure.message.replace(item.error, "<sdk>")
     return seen
 
 
