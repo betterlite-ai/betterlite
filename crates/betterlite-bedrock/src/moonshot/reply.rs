@@ -4,11 +4,16 @@ use betterlite_logging::python_json::dumps;
 use betterlite_models::decisions::Json as Parameters;
 use betterlite_openai::chat::choice_finish_reason;
 use betterlite_openai::chat_choices::reply::{self, ResponseReply, TransformResponseError};
-use betterlite_openai::chat_choices::wire::{DeltaFunction, ProviderField};
+use betterlite_openai::chat_choices::wire::{
+    ChoiceLogprobs, DeltaFunction, DeltaFunctionCall, ProviderField,
+};
 use betterlite_openai::compatible_wire::LogInput;
+use betterlite_openai::embedding::reply_error::reply_error;
+use betterlite_openai::threads::records::MessageImageUrl;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::reasoning_fields::content_split::parse_content_for_reasoning;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde_json::Number;
 use std::mem;
 use uuid::Uuid;
 
@@ -18,6 +23,8 @@ pub enum ReplyError {
     Parent(#[from] TransformResponseError),
     #[error("invalid Moonshot chat reply")]
     Shape(#[from] serde_json::Error),
+    #[error("Moonshot response error ({status_code})")]
+    Response { status_code: u16, message: String },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -38,15 +45,40 @@ pub struct Choice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub logprobs: Option<Json>,
+    pub logprobs: Option<Logprobs>,
     #[serde(flatten)]
     pub metadata: Object,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Logprobs {
+    Tokens(ChoiceLogprobs),
+    List(Vec<Json>),
+    Text(String),
+    Number(Number),
+    Bool(bool),
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Image {
+    pub index: Option<i64>,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub image_url: MessageImageUrl,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Message {
     pub role: Option<String>,
     pub content: Option<String>,
+    pub function_call: Option<DeltaFunctionCall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<Object>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Vec<Object>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<Image>>,
     pub tool_calls: Option<Vec<ToolCall>>,
     pub provider_specific_fields: Option<Object>,
     #[serde(default, rename = "reasoning_content", skip_serializing)]
@@ -76,6 +108,21 @@ pub fn transform_response(
 ) -> Result<Reply, ReplyError> {
     let decoded =
         reply::transform_response(raw, log.state, log.env, input, |value, _, _| Ok(value))?;
+    if let Some(failure) = reply_error(&decoded) {
+        let message = match decoded
+            .pointer("/error/message")
+            .filter(|value| value.is_object())
+        {
+            Some(value) => dumps(&serde_json::from_value(value.clone())?),
+            None => failure
+                .message
+                .unwrap_or_else(|| "Error in response object".to_owned()),
+        };
+        return Err(ReplyError::Response {
+            status_code: failure.status,
+            message,
+        });
+    }
     // The compatible ChatResponse type cannot carry reasoning_content or arbitrary message fields.
     let mut response: Reply = serde_json::from_value(decoded)?;
     response.metadata.insert(
@@ -114,7 +161,10 @@ impl Choice {
         let mut fields = mem::take(&mut self.metadata);
         // Serde's flatten captures the skipped provider index alongside unknown keys.
         fields.shift_remove("index");
-        if let Some(enhancements) = fields.get("enhancements") {
+        if let Some(enhancements) = fields
+            .get("enhancements")
+            .filter(|value| !matches!(value, Json::Null))
+        {
             self.metadata
                 .insert("enhancements".to_owned(), enhancements.clone());
         }
@@ -169,22 +219,20 @@ impl Message {
     }
 
     fn collect_fields(&mut self) {
-        let mut fields = self.provider_specific_fields.take().unwrap_or_default();
-        for (name, value) in mem::take(&mut self.metadata) {
-            match name.as_str() {
-                "reasoning_items" => {}
-                "function_call" | "audio" | "annotations" | "images" => {
-                    self.metadata.insert(name, value);
-                }
-                "thinking_blocks" => {
-                    self.metadata.insert(name.clone(), value.clone());
-                    fields.insert(name, value);
-                }
-                _ => {
-                    fields.insert(name, value);
-                }
-            }
+        for (index, image) in (0_i64..).zip(self.images.iter_mut().flatten()) {
+            image.index.get_or_insert(index);
         }
+        let mut fields = self.provider_specific_fields.take().unwrap_or_default();
+        self.metadata.shift_remove("reasoning_items");
+        let extra = mem::take(&mut self.metadata);
+        if let Some(blocks) = extra
+            .get("thinking_blocks")
+            .filter(|value| !matches!(value, Json::Null))
+        {
+            self.metadata
+                .insert("thinking_blocks".to_owned(), blocks.clone());
+        }
+        fields.extend(extra);
         self.provider_specific_fields = (!fields.is_empty()).then_some(fields);
     }
 }

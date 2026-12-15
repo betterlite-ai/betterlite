@@ -1,6 +1,6 @@
 use super::{
     converse,
-    gateway::{Carried, malformed},
+    gateway::{Carried, malformed, provider_error},
     transform::Inputs,
 };
 use crate::{
@@ -62,7 +62,12 @@ pub(crate) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&Upstr
     }else if input.call.tag == Tag::Moonshot {
         let reply = ResponseReply { status: raw.status, body: &raw.body, headers: &headers.into_iter().collect() };
         let args = LogInput { messages: convert(&input.chat.request.messages)?, data: RawBody::Object(data) };
-        convert(moonshot::transform_response(&reply, &mut log, args, clock.next_id).map_err(malformed)?)?
+        let response = moonshot::transform_response(&reply, &mut log, args, clock.next_id)
+            .map_err(|error| match error {
+                moonshot::ReplyError::Response {status_code, ..} => provider_error(status_code, error),
+                moonshot::ReplyError::Parent(_) | moonshot::ReplyError::Shape(_) => malformed(error),
+            })?;
+        convert(response)?
     }else if matches!(input.call.tag,Tag::OpenAi|Tag::RuntimeChatCompletions)||input.call.target.is_none(){
         compatible(input,raw,data,log,json_mode)?
     }else{
