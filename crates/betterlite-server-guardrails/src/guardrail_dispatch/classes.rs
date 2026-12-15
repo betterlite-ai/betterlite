@@ -186,6 +186,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
         None
     }
     #[must_use]
+    // ast-grep-ignore: no-padded-one-line-functions - the task names GuardrailClasses::by_name for B3682 get_initialized_guardrail_callback
     pub async fn by_name(&self, name: &str) -> Option<Arc<LiveGuardrail>> {
         let callback = self.selected(name).await?;
         Some(Arc::clone(&callback.live))
