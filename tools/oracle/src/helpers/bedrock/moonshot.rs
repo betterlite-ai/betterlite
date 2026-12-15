@@ -143,11 +143,12 @@ fn buffered(body: &str) -> HelperResult {
         headers: &Headers::new(),
         status: 200,
     };
-    let log = LogContext {
+    let mut log = LogContext {
         state: &mut state,
         env: &env,
     };
-    let answer = reply::transform_response(&response, log, input, Uuid::nil).or_value_error()?;
+    let answer =
+        reply::transform_response(&response, &mut log, input, Uuid::nil).or_value_error()?;
     Ok(serde_json::to_value(answer)?)
 }
 

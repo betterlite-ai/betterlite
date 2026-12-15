@@ -54,7 +54,7 @@ pub(crate) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&Upstr
     let now=DateTime::<Utc>::from((sources.now)()).fixed_offset();
     let model=&input.call.model;
     let (mut state,env)=logging::state(&logging::TracingSink,&shared.redactor,model,&id,now).map_err(malformed)?;
-    let log=LogContext{state:&mut state,env:&env};
+    let mut log=LogContext{state:&mut state,env:&env};
     let headers=header_pairs(&raw.headers);
     let mut fields:Fields=if let Some(call_plan)=plan{
         let reply=RerankHttpReply{status:raw.status,headers,body:raw.body.clone()};
@@ -62,7 +62,7 @@ pub(crate) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&Upstr
     }else if input.call.tag == Tag::Moonshot {
         let reply = ResponseReply { status: raw.status, body: &raw.body, headers: &headers.into_iter().collect() };
         let args = LogInput { messages: convert(&input.chat.request.messages)?, data: RawBody::Object(data) };
-        convert(moonshot::transform_response(&reply, log, args, clock.next_id).map_err(malformed)?)?
+        convert(moonshot::transform_response(&reply, &mut log, args, clock.next_id).map_err(malformed)?)?
     }else if matches!(input.call.tag,Tag::OpenAi|Tag::RuntimeChatCompletions)||input.call.target.is_none(){
         compatible(input,raw,data,log,json_mode)?
     }else{

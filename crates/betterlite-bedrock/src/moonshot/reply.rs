@@ -57,7 +57,7 @@ pub struct Message {
 
 pub fn transform_response(
     raw: &ResponseReply<'_>,
-    log: LogContext<'_, '_>,
+    log: &mut LogContext<'_, '_>,
     input: LogInput,
     identifier: fn() -> Uuid,
 ) -> Result<Reply, ReplyError> {

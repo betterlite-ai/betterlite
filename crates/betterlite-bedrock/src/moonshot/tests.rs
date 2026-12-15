@@ -2,35 +2,20 @@
 
 mod inherited;
 
-use super::reply::{Reply, ReplyError, transform_response};
+use super::reply::ReplyError;
 use super::{Catalog, Config, PROVIDER, extract_reasoning, model_id, transform_request};
 use crate::aws_settings::AUTHENTICATION_PARAMS;
 use crate::bedrock_settings::ErrorHeaders;
-use betterlite_logging::logging_pre_post::args::RawBody;
-use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_logging::logging_pre_post::env::{
-    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
-};
-use betterlite_logging::logging_privacy::request::Decision;
-use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::logging_state::correlation::{
-    CorrelationContext, CorrelationSettings, CorrelationSetup,
-};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
-use betterlite_models::decisions::Json as LogValue;
-use betterlite_openai::chat_choices::reply::{ResponseReply, TransformResponseError};
+use betterlite_openai::chat_choices::reply::TransformResponseError;
 use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
-use betterlite_openai::compatible_wire::LogInput;
 use betterlite_openai::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers, OpenAiSettings,
 };
 use betterlite_prompts::arguments::json::{Json, Object};
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use indexmap::IndexMap;
+use inherited::decode;
 use rstest::rstest;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
-use uuid::Uuid;
 
 #[rstest]
 #[case::moonshot_model_id(normalization)]
@@ -132,47 +117,6 @@ fn request() {
         messages[0].as_object().unwrap()["reasoning_content"].as_str(),
         Some(" ")
     );
-}
-
-fn decode(bytes: &[u8]) -> Result<Reply, ReplyError> {
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let mut state = LoggingState::new(
-        serde_json::from_str(r#"{"model":"kimi","call_type":"completion","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call","function_id":"fn","litellm_trace_id":"trace"}"#).unwrap(),
-        CorrelationSetup{context:&mut CorrelationContext::default(),settings:CorrelationSettings::default()},
-        &redactor,|| String::from("trace"),Duration::default,
-    ).unwrap();
-    let env = PrePostEnv {
-        debug: DebugSettings::default(),
-        globals: GlobalFlags::default(),
-        decision: Decision {
-            content: false,
-            key_info: false,
-        },
-        redactor: &redactor,
-        log: &TracingSink,
-        input_callbacks: &[],
-        sentry: None,
-        logger_fn: None,
-        now: state.start_time,
-    };
-    let raw = ResponseReply {
-        status: 429,
-        headers: &Headers::new(),
-        body: bytes,
-    };
-    let input = LogInput {
-        messages: LogValue::List(Vec::new()),
-        data: RawBody::Object(IndexMap::new()),
-    };
-    transform_response(
-        &raw,
-        LogContext {
-            state: &mut state,
-            env: &env,
-        },
-        input,
-        Uuid::nil,
-    )
 }
 
 fn reasoning() {
