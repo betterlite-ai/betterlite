@@ -19,9 +19,10 @@ description: >-
   logging object. A background create that fails runs the call step only.
 
 
-  Blocked responses. routes/responses.rs installs blocked.rs's FailureReporter over the server's FailureHook
-  (B10344's failure_hook) in place of `failure: None`, and FailureReporter hands the hook B10344's FailureLogging over
-  the request's state when the route holds one.
+  Blocked responses. FailureReporter (blocked.rs) holds its own `Arc<FailureHook>` today; building one beside the
+  hook B10341 installs would run a second copy with its own ports. Change it to run B10353's hook step, so it goes
+  through route_hooks::post_call_failure_hook over the server's ProxyLogging with the request's state, and have
+  routes/responses.rs install it in place of `failure: None`.
 
 
   Streams. In api/responses_routes/stream/failure.rs, a target implements core's ResponsesStreamFailureTarget
@@ -71,7 +72,7 @@ deviations: []
 out_of_scope:
   - "The failure exit: B10353. The failure hook and FailureLogging: B10344."
   - "Success logging and the kept state: B10349. Deferred success logging: B10351."
-  - "The during-call, post-call success and headers hooks this route does not run yet."
+  - "The during-call, post-call success and headers hooks on this route: B10356."
 pitfalls:
   - "Do not run the failure hook on the polling path; LiteLLM's background task only updates the polling state."
   - "The core stream hooks run the failure target themselves; do not call it again from the cleanup path."

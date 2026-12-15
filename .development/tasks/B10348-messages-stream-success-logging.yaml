@@ -52,8 +52,9 @@ description: >-
 
   Shutdown. LiteLLM's one logging worker flushes its queue when the process exits (logging_worker.py L573-L650);
   here nothing stops the pass-through runtime's worker or a messages worker. RuntimeInputs and PassThroughRuntime
-  (passthrough_runtime.rs) gain `messages_worker: Arc<LoggingWorker<LoggingJob>>`, started where B8640 starts
-  `worker` (app/pass_through/routes/deps) with the same settings, so the server has one of each.
+  (passthrough_runtime.rs) gain `messages_worker: Arc<LoggingWorker<LoggingJob>>`, started where B8640
+  builds RuntimeInputs and its `worker` (B8640 scopes app/pass_through.rs, routes.rs and routes/deps), with the same
+  settings, so the server has one of each; every RuntimeInputs literal, tests included, gets the field.
   `PassThroughRuntime::stop_workers` stops the messages worker and then `worker`, and server.rs's run and
   server/component.rs's serve_component call it, when the pass_through_logging OnceLock holds a runtime, before they
   stop the logging pipeline (B10313), so queued stream logs still reach the callbacks.
@@ -75,6 +76,9 @@ scope:
     - crates/betterlite-server/src/passthrough_runtime.rs
     - crates/betterlite-server/src/passthrough_runtime/tests.rs
     - crates/betterlite-server/src/passthrough_runtime/tests/**
+    - crates/betterlite-server/src/app/pass_through.rs
+    - crates/betterlite-server/src/app/pass_through/routes.rs
+    - crates/betterlite-server/src/app/pass_through/routes/tests.rs
     - crates/betterlite-server/src/app/pass_through/routes/deps.rs
     - crates/betterlite-server/src/app/pass_through/routes/deps/**
     - crates/betterlite-server/src/server.rs

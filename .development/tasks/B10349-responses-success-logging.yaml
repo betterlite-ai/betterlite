@@ -21,7 +21,7 @@ description: >-
 
   Full replies. A `ResponsesResult::Responses` runs B10346's full-reply exit with `SuccessResult::Other` of the
   stamped response's JSON. This route runs no post_call_success_hook yet, so the exit fires as soon as the call
-  answers and the deferral flag stays unset. Raw, Live and Synthetic results do not take this exit.
+  answers and the deferral flag stays unset; B10356 adds the hooks and the deferral. Raw, Live and Synthetic results do not take this exit.
 
 
   Streams. In api/responses_routes/stream/success.rs, `StreamSuccess` holds the request's state and implements
