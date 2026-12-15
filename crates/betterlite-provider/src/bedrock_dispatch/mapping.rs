@@ -179,7 +179,7 @@ async fn supported(input: &Inputs<'_>, parent: &ChatParams<'_>, env: &mut Enviro
 const fn family(tag: Tag) -> Option<Family> {
     match tag {
         Tag::Titan => Some(Family::Titan),
-        Tag::Llama => Some(Family::Llama),
+        Tag::Llama | Tag::DeepSeekR1 => Some(Family::Llama),
         Tag::Anthropic => Some(Family::Anthropic),
         Tag::Cohere => Some(Family::Cohere),
         Tag::Ai21 => Some(Family::Ai21),
@@ -193,7 +193,6 @@ const fn family(tag: Tag) -> Option<Family> {
         | Tag::AgentCore
         | Tag::InvokeAgent
         | Tag::Moonshot
-        | Tag::DeepSeekR1
         | Tag::TwelveLabs
         | Tag::Qwen3
         | Tag::Qwen2

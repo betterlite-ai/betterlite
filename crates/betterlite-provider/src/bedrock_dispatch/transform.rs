@@ -128,7 +128,7 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
         }
         Tag::Qwen3 | Tag::Qwen2 => mapping::qwen(&effective)?,
         Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude
-        | Tag::Llama | Tag::Ai21 | Tag::Cohere | Tag::Mistral
+        | Tag::Llama | Tag::DeepSeekR1 | Tag::Ai21 | Tag::Cohere | Tag::Mistral
         | Tag::TwelveLabs | Tag::Nova | Tag::Invoke => {
             invoke(&effective, shared, env, catalogs, settings)
                 .boxed().await?
@@ -137,7 +137,7 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
             .boxed()
             .await
             .map(Payload::Signed),
-        Tag::InvokeAgent | Tag::AgentCore | Tag::DeepSeekR1 => {
+        Tag::InvokeAgent | Tag::AgentCore => {
             return Err(unavailable());
         }
     };

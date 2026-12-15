@@ -19,7 +19,7 @@ use betterlite_bedrock::{
     invoke_response::{InvokeReply, InvokeReplyCall, RawInvokeReply, decode_invoke_reply},
     moonshot::reply as moonshot,
     qwen_deepseek::{
-        QwenProjection,
+        QwenProjection, decode_deepseek_reply,
         reply::{Choice, Message, Reply, Usage},
         transform_qwen_response,
     },
@@ -258,6 +258,9 @@ impl Native<'_> {
         let raw=RawInvokeReply{status,headers:&self.headers,body};
         let now=(sources.now)().duration_since(UNIX_EPOCH).map_err(malformed)?.as_secs_f64();
         let args=InvokeReplyCall{model,messages:&convert(messages)?,counted_messages:&prompt_messages,request_data,optional_params,optional:&convert(&call.optional)?,litellm_params,tool_name_mappings:&IndexMap::new(),json_mode:self.json_mode,disable_add_prefix_to_prompt,now,ids:&sources,log};
+        if call.tag == Tag::DeepSeekR1 {
+            return convert(decode_deepseek_reply(args, &raw, seed, &counter, &counter).await.map_err(malformed)?);
+        }
         if matches!(call.tag,Tag::Qwen2|Tag::Qwen3){
             let projection=if call.tag==Tag::Qwen2{QwenProjection::Qwen2}else{QwenProjection::Qwen3};
             return convert(transform_qwen_response(projection,args,&raw,seed).map_err(malformed)?);
