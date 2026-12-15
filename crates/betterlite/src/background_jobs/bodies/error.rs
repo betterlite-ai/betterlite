@@ -1,3 +1,4 @@
+use betterlite_core::duration::error::DurationError;
 use betterlite_db::spend_flush::redis::tags::TagCommitFailure;
 use thiserror::Error;
 
@@ -5,6 +6,11 @@ use thiserror::Error;
 pub enum JobBodyError {
     #[error("{message}")]
     Message { message: String },
+    #[error("invalid cleanup duration: {source}")]
+    Duration {
+        #[source]
+        source: DurationError,
+    },
     #[error("the spend update was cancelled by shutdown")]
     Cancelled,
 }

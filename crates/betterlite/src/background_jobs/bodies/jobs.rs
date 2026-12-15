@@ -10,7 +10,6 @@ use betterlite_db::spend_flush::redis::leader::dispatch::SpendUpdateTransactionH
 use betterlite_server::spend::runtime::SpendRuntime;
 use tokio_util::task::TaskTracker;
 
-use self::other::deps_job;
 use super::super::inputs::LockedJobFactory;
 use super::super::ports::StartTask;
 use super::adapters::{FlushPassAdapter, LogsAdapter, PhasesAdapter, TagAdapter};
@@ -19,7 +18,23 @@ use super::locks::{SharedLockCache, shared_budget_manager};
 use super::ports::{ResetPhasePort, SpendFlushPassPort, SpendLogsPort};
 use crate::job_scheduler::{BoxFuture, JobFn};
 
-pub(super) mod other;
+pub(super) mod fallback_stats;
+pub(super) mod key_rotation;
+pub(super) mod periodic_reload;
+pub(super) mod spend_cleanup;
+pub(super) mod ui_session_cleanup;
+
+pub(super) fn deps_job<D, F, Fut>(deps: Arc<D>, run: F) -> JobFn
+where
+    D: Send + Sync + 'static,
+    F: Fn(Arc<D>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    Arc::new(move || -> BoxFuture<'static, ()> {
+        let state = Arc::clone(&deps);
+        Box::pin(run(state))
+    })
+}
 
 pub(super) fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, Option<StartTask>) {
     let runtime = inputs.spend_runtime.as_ref();

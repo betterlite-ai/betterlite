@@ -11,10 +11,8 @@ use betterlite_db::spend_flush::redis::tags::DailyTagCommit;
 use betterlite_db::spend_flush::service::{ServiceFuture, SpendLogsService};
 use betterlite_db::spend_partitions::catalog::RemainingBudget;
 use betterlite_db::spend_partitions::manager::PartitionMaintenanceError;
-use betterlite_db::spend_retention::batches::settings::{
-    BATCH_SIZE_KEY, BATCH_TIMEOUT_KEY, CleanupGeneralSettings, DurationParser, MAX_BATCHES_KEY,
-    RUN_BUDGET_KEY, SettingValue,
-};
+use betterlite_db::spend_retention::batches::settings::{CleanupGeneralSettings, DurationParser};
+use betterlite_db::spend_retention::runner::clock::CleanupClock as SpendCleanupClock;
 use betterlite_db::spend_retention::runner::partitions::PartitionMaintenance;
 use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_logging::alert_dispatch::Alert;
@@ -23,7 +21,6 @@ use betterlite_server_management::model_alerts::fallback_stats::FallbackMetricSo
 use betterlite_server_ops::periodic_reloads::config_rows::ReloadConfigRows;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
-use serde::de::IgnoredAny;
 use tokio_postgres::Client;
 
 use super::error::JobBodyError;
@@ -156,46 +153,27 @@ impl PartitionMaintenance for PartitionsAdapter {
 pub(super) struct DurationAdapter {
     pub(super) timezone: Option<String>,
     pub(super) database: TimeZoneDatabase,
+    pub(super) clock: Arc<dyn SpendCleanupClock>,
 }
 
 impl DurationParser for DurationAdapter {
     type Failure = JobBodyError;
 
     fn duration_seconds(&self, spec: &str) -> Result<i64, JobBodyError> {
-        duration_in_seconds(spec, Utc::now(), self.timezone.as_deref(), &self.database)
-            .map(|duration| duration.seconds)
-            .map_err(|error| JobBodyError::Message {
-                message: error.to_string(),
-            })
+        duration_in_seconds(
+            spec,
+            self.clock.utc_now(),
+            self.timezone.as_deref(),
+            &self.database,
+        )
+        .map(|duration| duration.seconds)
+        .map_err(|source| JobBodyError::Duration { source })
     }
 }
 
-fn setting_value(value: &JsonValue) -> Option<SettingValue> {
-    match value {
-        JsonValue::Null => None,
-        JsonValue::Bool(flag) => Some(SettingValue::Flag(*flag)),
-        JsonValue::Number(number) => Some(SettingValue::Number(number.clone())),
-        JsonValue::String(text) => Some(SettingValue::Text(text.clone())),
-        JsonValue::Array(_) | JsonValue::Object(_) => Some(SettingValue::Nested(IgnoredAny)),
-    }
-}
-
-pub(super) fn cleanup_general_settings(store: &SettingsStore) -> CleanupGeneralSettings {
-    let mut general = CleanupGeneralSettings::default();
-    for (key, value) in store.iter() {
-        let slot = match key {
-            BATCH_SIZE_KEY => &mut general.batch_size,
-            MAX_BATCHES_KEY => &mut general.max_batches,
-            RUN_BUDGET_KEY => &mut general.run_budget,
-            BATCH_TIMEOUT_KEY => &mut general.batch_timeout,
-            "maximum_spend_logs_retention_period" => &mut general.spend_logs_retention,
-            "maximum_autorouter_session_retention_period" => &mut general.session_retention,
-            "maximum_health_check_retention_period" => &mut general.health_check_retention,
-            "maximum_daily_tag_spend_retention_period" => &mut general.tag_spend_retention,
-            "use_spend_logs_partitioning" => &mut general.use_spend_logs_partitioning,
-            _ => continue,
-        };
-        *slot = setting_value(value);
-    }
-    general
+pub(super) fn cleanup_general_settings(
+    store: &SettingsStore,
+) -> Result<CleanupGeneralSettings, serde_json::Error> {
+    let resolved = JsonValue::Object(store.resolved().into_iter().collect());
+    serde_json::from_value(resolved)
 }

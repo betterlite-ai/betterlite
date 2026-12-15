@@ -9,7 +9,7 @@ use betterlite_logging::finops::metering::clock::UtcClock;
 use betterlite_server_spend::finops::cloudzero::schedule::CloudZeroLogger;
 use betterlite_server_spend::finops::cloudzero::schedule::background::init_cloudzero_background_job;
 use betterlite_server_spend::finops::cloudzero_settings::is_cloudzero_setup;
-use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusLoggerDeps};
+use betterlite_server_spend::finops::focus::export::FocusEngineFactory;
 use betterlite_server_spend::finops::focus::export_schedule::{
     FocusPodLock, RegisteredFocusLogger, init_focus_export_job,
 };
@@ -69,15 +69,6 @@ where
     pub(super) fn database_client(&self) -> Option<PrismaClient<'_>> {
         self.database.store.pool.as_ref()?;
         Some(self.database.client())
-    }
-
-    pub(super) fn focus_deps(&self) -> FocusLoggerDeps<FocusF> {
-        FocusLoggerDeps {
-            factory: self.focus_factory.clone(),
-            clock: Arc::clone(&self.clock),
-            pod_lock: self.pod_lock.as_ref().map(Arc::clone),
-            tasks: self.tasks.clone(),
-        }
     }
 
     async fn cloudzero_job(&self) -> Option<ExportJob> {

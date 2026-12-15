@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use betterlite_db::finops::vantage_settings::get_vantage_settings;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
 use betterlite_server_spend::finops::cloudzero_settings::is_cloudzero_setup;
-use betterlite_server_spend::finops::focus::export::FocusEngineFactory;
+use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusLoggerDeps};
 use betterlite_server_spend::finops::mavvrik::export::MavvrikEngineFactory;
 use betterlite_server_spend::finops::vantage::export::VantageLogger;
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
@@ -73,7 +73,13 @@ where
             interval_seconds: None,
             cron_offset_minute: None,
         };
-        match VantageLogger::new(&self.environment, params, self.focus_deps()) {
+        let deps = FocusLoggerDeps {
+            factory: self.focus_factory.clone(),
+            clock: Arc::clone(&self.clock),
+            pod_lock: self.pod_lock.as_ref().map(Arc::clone),
+            tasks: self.tasks.clone(),
+        };
+        match VantageLogger::new(&self.environment, params, deps) {
             Ok(logger) => {
                 self.vantage_loggers
                     .register(Arc::new(logger), VantageCallbackList::Callbacks);

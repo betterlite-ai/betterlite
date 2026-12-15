@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_config::sections::budget_reset::BudgetResetSettings as RotationResetSettings;
 use betterlite_config::sections::key_rotation::Settings as KeyRotationSettings;
 use betterlite_db::budget_sweep::settings::BudgetResetSettings;
+use betterlite_db::spend_retention::runner::clock::CleanupClock as SpendCleanupClock;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server_management::key_rotation::ports::{
@@ -60,6 +61,7 @@ pub struct JobBodyInputs {
     pub ui_cleanup_clock: Arc<dyn CleanupClock>,
     pub ui_cleanup_batch_size: i64,
     pub cleanup_partitions: Arc<dyn PartitionPort>,
+    pub cleanup_clock: Arc<dyn SpendCleanupClock>,
     pub prometheus_registry: Arc<CollectorRegistry>,
     pub cleanup_timezone: Option<String>,
 }

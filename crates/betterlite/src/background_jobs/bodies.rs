@@ -10,10 +10,11 @@ mod trigger;
 
 use std::sync::Arc;
 
-use self::jobs::other::{
-    cleanup_job, fallback_stats_factory, key_rotation_factory, periodic_reload_job,
-    ui_cleanup_factory,
-};
+use self::jobs::fallback_stats::fallback_stats_factory;
+use self::jobs::key_rotation::key_rotation_factory;
+use self::jobs::periodic_reload::periodic_reload_job;
+use self::jobs::spend_cleanup::cleanup_job;
+use self::jobs::ui_session_cleanup::ui_cleanup_factory;
 use self::jobs::{budget_reset_factory, spend_handles};
 use crate::background_jobs::inputs::BackgroundJobHandles;
 

@@ -25,6 +25,8 @@ use betterlite_db::spend_flush::service::{ServiceFuture, SpendLogsService};
 use betterlite_db::spend_partitions::catalog::RemainingBudget;
 use betterlite_db::spend_partitions::manager::PartitionMaintenanceError;
 use betterlite_db::spend_queues::events::NoSpendQueueEventSink;
+use betterlite_db::spend_retention::batches::deadline::MonotonicClock;
+use betterlite_db::spend_retention::runner::clock::CleanupClock as SpendCleanupClock;
 use betterlite_db::spend_writer::NoSpendWriterFailureSink;
 use betterlite_db::spend_writer::settings::SpendWriterSettings;
 use betterlite_db::stored_cipher::DbCipher;
@@ -71,6 +73,7 @@ use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use tokio::task::yield_now;
+use tokio::time::Instant;
 use tokio_postgres::{Client, NoTls};
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -165,6 +168,21 @@ pub(super) struct FixedClock(pub(super) DateTime<Utc>);
 impl FixedClock {
     pub(super) fn at_fixed_now() -> Self {
         Self(fixed_now())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct FixedSpendCleanupClock(pub(super) DateTime<Utc>);
+
+impl MonotonicClock for FixedSpendCleanupClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+impl SpendCleanupClock for FixedSpendCleanupClock {
+    fn utc_now(&self) -> DateTime<Utc> {
+        self.0
     }
 }
 
