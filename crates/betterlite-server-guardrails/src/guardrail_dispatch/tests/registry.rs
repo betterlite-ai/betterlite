@@ -385,7 +385,8 @@ fn typesafe_inputs() -> GuardrailApiInputs {
         r#"{"role":"user","content":"look this up"},"#,
         r#"{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"#,
         r#"{"role":"tool","tool_call_id":"call_1","content":"the tool result"},"#,
-        r#"{"role":"user","content":"now use what you found"}]}"#
+        r#"{"role":"user","content":"now use what you found"},"#,
+        r#"{"role":"assistant","content":"done"}]}"#
     ))
     .unwrap()
 }
@@ -409,13 +410,14 @@ async fn classes_typesafe_unreachable_fallback_reinit() {
         .await
         .unwrap();
     assert_eq!(open, inputs);
+    let logged = serde_json::to_value(before).unwrap();
+    let record = &logged["metadata"]["standard_logging_guardrail_information"][0];
+    assert_eq!(record["guardrail_status"], "guardrail_failed_to_respond");
+    let closed = row("compact", TYPESAFE_CLOSED);
     held.handler()
         .write()
         .await
-        .reinitialize_guardrail(
-            &row("compact", TYPESAFE_CLOSED),
-            GuardrailDefinitionLocation::Db,
-        )
+        .update_in_memory_guardrail("compact", closed, GuardrailDefinitionLocation::Db)
         .unwrap();
     let second = classes.live("compact").await.unwrap();
     assert!(!Arc::ptr_eq(&first, &second));
