@@ -25,7 +25,7 @@ async fn rotation_deadline_resets_between_operations_and_keeps_the_cause() {
     };
     assert_eq!(
         storage.bounded(read, MigrationError::Read).await.unwrap(),
-        42
+        42_i32
     );
     advance(Duration::from_secs(30)).await;
     let write = async {

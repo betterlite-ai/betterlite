@@ -11,6 +11,7 @@ use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReade
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use futures_util::FutureExt as _;
+use futures_util::future::{Either, select};
 use std::convert::Infallible;
 use std::mem;
 use std::sync::Arc;
@@ -532,7 +533,7 @@ impl HealthFailureReporter for PendingReporter {
         Box::pin(async move {
             assert!(!failure.message.is_empty());
             self.0.notify_one();
-            pending().await
+            pending::<()>().await;
         })
     }
 }
@@ -545,9 +546,9 @@ async fn dropping_startup_cancels_pending_reports() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
     let mut start = Box::pin(lifecycle::start(&config, inputs, &handle, None, None));
-    tokio::select! {
-        () = entered.notified() => {}
-        _result = &mut start => panic!("readiness finished before the first report"),
+    match select(Box::pin(entered.notified()), &mut start).await {
+        Either::Left(_) => {}
+        Either::Right(_) => panic!("readiness finished before the first report"),
     }
     drop(start);
     yield_now().await;
