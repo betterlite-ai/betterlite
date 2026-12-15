@@ -1,9 +1,11 @@
 #![cfg(test)]
 
+use crate::startup_checks::database_steps::lifecycle::postgres::PostgresLifecycle;
 use betterlite_db::auth_reconnect::lock::TokioLock;
 use betterlite_db::auth_reconnect::probe::writer_is_read_only;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use betterlite_db::db_lifecycle::ProxyStateSink as _;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
@@ -16,9 +18,15 @@ use crate::startup_checks::database_steps::tests::ConfigDatabase;
 async fn reconnect_and_force_recreate_succeed_with_a_writable_database() {
     let database = ConfigDatabase::open(Vec::new()).await;
     let reconnect = PostgresReconnect {
-        availability: Arc::clone(&database.handle.availability),
         gate: TokioLock::default(),
-        store: Arc::clone(&database.handle.store),
+        database: PostgresLifecycle {
+            availability: Arc::clone(&database.handle.availability),
+            generation: None,
+            reader: None,
+            reader_generation: None,
+            probe_timeout: Duration::from_secs(5),
+            store: Arc::clone(&database.handle.store),
+        },
     };
     let session = database.handle.store.session().await.unwrap();
     session
@@ -34,12 +42,14 @@ async fn reconnect_and_force_recreate_succeed_with_a_writable_database() {
     let pool = database.handle.store.pool.as_ref().unwrap();
     assert!(writer_is_read_only(pool).await.unwrap());
     reconnect
+        .database
         .availability
         .writer_unavailable
         .store(true, Ordering::Relaxed);
     assert!(reconnect.reconnect("probe", None).await);
     assert!(
         !reconnect
+            .database
             .availability
             .writer_unavailable
             .load(Ordering::Relaxed)

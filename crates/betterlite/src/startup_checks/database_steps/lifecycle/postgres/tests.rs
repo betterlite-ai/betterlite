@@ -24,6 +24,8 @@ use crate::startup_checks::database_steps::tests::ConfigDatabase;
 fn lifecycle_without_pool() -> PostgresLifecycle {
     PostgresLifecycle {
         reader: None,
+        generation: None,
+        reader_generation: None,
         probe_timeout: Duration::from_secs(5),
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
@@ -33,6 +35,8 @@ fn lifecycle_without_pool() -> PostgresLifecycle {
 fn lifecycle(database: &ConfigDatabase) -> PostgresLifecycle {
     PostgresLifecycle {
         reader: None,
+        generation: None,
+        reader_generation: None,
         probe_timeout: Duration::from_secs(5),
         store: Arc::clone(&database.handle.store),
         availability: Arc::clone(&database.handle.availability),
@@ -75,14 +79,14 @@ async fn probe_tracks_the_shared_writer() {
         .writer_unavailable
         .store(true, Ordering::Relaxed);
     assert!(target.writer_unavailable());
-    let start = Instant::now();
+    let started = Instant::now();
     timeout(
         Duration::from_secs(1),
         target.wait_for_replacement(Duration::from_secs(5)),
     )
     .await
     .unwrap();
-    assert_eq!(start.elapsed(), Duration::ZERO);
+    assert_eq!(started.elapsed(), Duration::ZERO);
     assert!(matches!(
         target.probe().await,
         Err(LifecycleDatabaseError::Database {

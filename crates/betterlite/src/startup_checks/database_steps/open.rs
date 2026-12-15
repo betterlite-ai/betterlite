@@ -70,26 +70,21 @@ pub(super) async fn finish(
     handle: DatabaseHandle,
 ) -> Result<OpenDatabase, DatabaseStepError> {
     let (lifecycle, failure) = lifecycle::start(config, inputs, &handle).await;
-    let Some(source) = failure else {
-        return Ok(OpenDatabase {
-            running,
-            handle,
-            lifecycle,
-        });
-    };
-    if settings::outage_tolerated(config) && source.is_connection_failure() {
+    if let Some(source) = failure {
+        if !settings::outage_tolerated(config) || !source.is_connection_failure() {
+            lifecycle.stop().await;
+            running.shutdown().await;
+            return Err(DatabaseStepError::Lifecycle {
+                source: Box::new(source),
+            });
+        }
         tracing::warn!(
             "Retaining the connected Prisma client after a post-connect startup step failed: {source}. The DB health watchdog keeps probing and reconnects once the database recovers."
         );
-        return Ok(OpenDatabase {
-            running,
-            handle,
-            lifecycle,
-        });
     }
-    lifecycle.stop().await;
-    running.shutdown().await;
-    Err(DatabaseStepError::Lifecycle {
-        source: Box::new(source),
+    Ok(OpenDatabase {
+        running,
+        handle,
+        lifecycle,
     })
 }

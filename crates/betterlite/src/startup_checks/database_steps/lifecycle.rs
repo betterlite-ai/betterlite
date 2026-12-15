@@ -1,9 +1,16 @@
+use std::error::Error;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::SystemClock;
 use betterlite_db::auth_reconnect::lock::TokioLock;
-use betterlite_db::database_refresh::native::session_is_transport_error;
+use betterlite_db::database_refresh::access::RefreshTrigger;
+use betterlite_db::database_refresh::generation::{Observation, PoolGeneration};
+use betterlite_db::database_refresh::native::{
+    NativePool, NativePoolProvider, session_is_transport_error,
+};
+use betterlite_db::database_refresh::replacement::wait_for_pool_replacement;
 use betterlite_db::db_lifecycle::health::HealthChecker;
 use betterlite_db::db_lifecycle::read_only::{ReadOnlyWriter, RecreateState};
 use betterlite_db::db_lifecycle::views::{
@@ -11,7 +18,7 @@ use betterlite_db::db_lifecycle::views::{
 };
 use betterlite_db::db_lifecycle::watchdog::{Watchdog, WatchdogSettings};
 use betterlite_db::db_lifecycle::{
-    DatabaseFailure, HealthFailureReporter, ProxyStateSink, TrackedTask,
+    DatabaseFailure, HealthFailureReporter, LifecycleFuture, ProxyStateSink, TrackedTask,
 };
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -53,7 +60,28 @@ impl DatabaseFailure for LifecycleDatabaseError {
     }
 }
 
+pub trait ProbeGeneration: Send + Sync {
+    fn snapshot(&self) -> Observation<NativePool>;
+    fn settle(&self, wait: Duration) -> LifecycleFuture<'_, ()>;
+}
+
+impl<T, C> ProbeGeneration for PoolGeneration<NativePoolProvider, T, C>
+where
+    T: RefreshTrigger,
+    C: Error + Send + Sync + 'static,
+{
+    fn snapshot(&self) -> Observation<NativePool> {
+        self.observe()
+    }
+
+    fn settle(&self, wait: Duration) -> LifecycleFuture<'_, ()> {
+        Box::pin(wait_for_pool_replacement(self, wait))
+    }
+}
+
 pub struct LifecycleInputs {
+    pub writer_generation: Option<Arc<dyn ProbeGeneration>>,
+    pub reader_generation: Option<Arc<dyn ProbeGeneration>>,
     pub reporter: Arc<dyn HealthFailureReporter>,
     pub clock: SystemClock,
     pub health_check_disabled: bool,
@@ -122,13 +150,11 @@ fn start_views(
 fn start_watchdog(
     config: &Config,
     database: &PostgresLifecycle,
-    handle: &DatabaseHandle,
     clock: SystemClock,
 ) -> LifecycleWatchdog {
     let reconnect = Arc::new(PostgresReconnect {
-        availability: Arc::clone(&handle.availability),
+        database: database.clone(),
         gate: TokioLock::default(),
-        store: Arc::clone(&handle.store),
     });
     let read_only = Arc::new(ReadOnlyWriter {
         reconnect: Arc::clone(&reconnect),
@@ -167,6 +193,8 @@ pub(super) async fn start(
         store: Arc::clone(&handle.store),
         availability: Arc::clone(&handle.availability),
         reader: inputs.reader,
+        generation: inputs.writer_generation,
+        reader_generation: inputs.reader_generation,
         probe_timeout: postgres::LIFECYCLE_OPERATION_TIMEOUT,
     };
     let views = start_views(
@@ -176,7 +204,7 @@ pub(super) async fn start(
         inputs.reporter,
         Arc::<ProxyState>::clone(&state),
     );
-    let watchdog = start_watchdog(config, &database, handle, inputs.clock);
+    let watchdog = start_watchdog(config, &database, inputs.clock);
     let workers = LifecycleWorkers {
         views,
         watchdog,

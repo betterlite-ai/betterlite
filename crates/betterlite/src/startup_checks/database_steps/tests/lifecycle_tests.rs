@@ -1,3 +1,6 @@
+use betterlite_db::database_refresh::access::{RefreshFuture, RefreshTrigger};
+use betterlite_db::database_refresh::generation::{GenerationOptions, PoolGeneration};
+use betterlite_db::database_refresh::replacement::recreate;
 use betterlite_db::db_lifecycle::health::HealthFailure;
 use betterlite_db::db_lifecycle::{HealthFailureReporter, LifecycleFuture};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -6,6 +9,8 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
+use futures_util::FutureExt as _;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -329,4 +334,64 @@ async fn cancelling_startup_drops_the_watchdog_and_views() {
     assert!(timeout(Duration::from_millis(100), start).await.is_err());
     yield_now().await;
     assert_eq!(Arc::strong_count(&handle.store), 1);
+}
+
+struct NoRefresh;
+
+impl RefreshTrigger for NoRefresh {
+    type Error = Infallible;
+
+    fn token_expired(&self) -> bool {
+        false
+    }
+
+    fn refresh(&self) -> RefreshFuture<'_, Infallible> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn minted_url(&self) -> Result<Option<SecretString>, Infallible> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn planned_replacement_suppresses_only_the_recovered_probe() {
+    let fixture = provision_fixture(Vec::new()).await;
+    let options = GenerationOptions {
+        recreate_uses_datasource: true,
+        ..GenerationOptions::default()
+    };
+    let generation = Arc::new(
+        PoolGeneration::<NativePoolProvider, NoRefresh>::new(
+            Arc::new(NativePoolProvider),
+            options,
+            None,
+            None,
+            None,
+        )
+        .unwrap(),
+    );
+    let reporter = Arc::new(Reporter::default());
+    let mut inputs = lifecycle_inputs();
+    inputs.reporter = Arc::<Reporter>::clone(&reporter);
+    inputs.writer_generation = Some(Arc::<PoolGeneration<NativePoolProvider, NoRefresh>>::clone(
+        &generation,
+    ));
+    let handle = unavailable_handle();
+    let config = load_config("", &[]);
+    let mut starting = Box::pin(lifecycle::start(&config, inputs, &handle));
+    // The failed first probe has queued a report but has not yet yielded to it.
+    assert!(starting.as_mut().now_or_never().is_none());
+    assert!(
+        recreate(&generation, &fixture.options.url, None, Some(0))
+            .await
+            .unwrap()
+    );
+    let (active, failure) = starting.await;
+    assert!(failure.is_none());
+    active.stop().await;
+    assert!(reporter.0.lock().unwrap().is_empty());
+    generation.observe().handle.unwrap().close();
+    generation.shutdown().await;
+    fixture.close_async().await.unwrap();
 }

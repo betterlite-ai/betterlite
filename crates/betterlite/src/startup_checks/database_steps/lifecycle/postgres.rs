@@ -23,7 +23,7 @@ use tokio::time::timeout as time_limit;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 
-use super::LifecycleDatabaseError;
+use super::{LifecycleDatabaseError, ProbeGeneration};
 
 pub(super) const LIFECYCLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 const GATE_TABLE_PRESENT_SQL: &str = "SELECT to_regclass($1) IS NOT NULL AS present";
@@ -45,8 +45,18 @@ where
         .map_err(LifecycleDatabaseError::from)
 }
 
-fn pool(store: &PostgresStore) -> Result<&Pool, LifecycleDatabaseError> {
-    store.pool.as_ref().ok_or(LifecycleDatabaseError::Database {
+pub(super) fn pool(
+    store: &PostgresStore,
+    generation: Option<&dyn ProbeGeneration>,
+) -> Result<Pool, LifecycleDatabaseError> {
+    let current = match generation {
+        Some(service) => service
+            .snapshot()
+            .handle
+            .and_then(|handle| handle.store().pool),
+        None => store.pool.clone(),
+    };
+    current.ok_or(LifecycleDatabaseError::Database {
         source: DbError::NoDbConnected,
     })
 }
@@ -56,6 +66,8 @@ pub(super) struct PostgresLifecycle {
     pub(super) store: Arc<PostgresStore>,
     pub(super) availability: Arc<Availability>,
     pub(super) reader: Option<Arc<PostgresStore>>,
+    pub(super) generation: Option<Arc<dyn ProbeGeneration>>,
+    pub(super) reader_generation: Option<Arc<dyn ProbeGeneration>>,
     pub(super) probe_timeout: Duration,
 }
 
@@ -87,20 +99,28 @@ impl HealthTarget for PostgresLifecycle {
     type Error = LifecycleDatabaseError;
 
     fn generation(&self) -> u64 {
-        0
+        self.generation
+            .as_ref()
+            .map_or(0, |service| service.snapshot().generation)
     }
 
     fn probe(&self) -> StoreOperation<'_, ()> {
         Box::pin(async move {
-            time_limit(self.probe_timeout, writer_select_one(pool(&self.store)?))
-                .await
-                .map_err(|_elapsed| LifecycleDatabaseError::Timeout)?
-                .map_err(LifecycleDatabaseError::from)
+            time_limit(
+                self.probe_timeout,
+                writer_select_one(&pool(&self.store, self.generation.as_deref())?),
+            )
+            .await
+            .map_err(|_elapsed| LifecycleDatabaseError::Timeout)?
+            .map_err(LifecycleDatabaseError::from)
         })
     }
 
-    fn wait_for_replacement(&self, _settle: Duration) -> LifecycleFuture<'_, ()> {
-        Box::pin(async {})
+    fn wait_for_replacement(&self, settle: Duration) -> LifecycleFuture<'_, ()> {
+        match &self.generation {
+            Some(service) => service.settle(settle),
+            None => Box::pin(async {}),
+        }
     }
 }
 
@@ -114,13 +134,14 @@ impl LifecycleDatabase for PostgresLifecycle {
             && !self.availability.reader_unavailable.load(Ordering::Relaxed)
         {
             selected.store = Arc::clone(reader);
+            selected.generation.clone_from(&self.reader_generation);
         }
         selected
     }
 
     fn writer_is_read_only(&self) -> StoreOperation<'_, bool> {
         Box::pin(async move {
-            read_only_probe(pool(&self.store)?)
+            read_only_probe(&pool(&self.store, self.generation.as_deref())?)
                 .await
                 .map_err(LifecycleDatabaseError::from)
         })

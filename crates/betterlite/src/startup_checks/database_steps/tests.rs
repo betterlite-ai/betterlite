@@ -154,6 +154,8 @@ pub(super) fn lifecycle_inputs() -> LifecycleInputs {
         reporter: Arc::new(Reporter::default()),
         health_check_disabled: false,
         reader: None,
+        writer_generation: None,
+        reader_generation: None,
     }
 }
 
