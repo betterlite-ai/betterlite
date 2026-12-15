@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex as SyncMutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::auth_common_checks::parse_block_unpriced;
-use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
+use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_server_mcp::proxy_config_state::database::{ConfigStateDatabase, SectionWrite};
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_mcp::proxy_config_state::save::save_config as save_proxy_config;
@@ -15,6 +15,7 @@ use betterlite_server_spend::cost_settings_routes::port::{
 };
 use tokio::sync::Mutex;
 
+use self::reconcile::{StoredRows, replay_persisted, stored_rows};
 use super::overlay::error::reload;
 use crate::config_overlay_port::ConfigOverlayPort as SharedOverlayPort;
 use crate::config_overlay_port::runtime_overrides::RuntimeOverrides;
@@ -90,26 +91,20 @@ impl ConfigStateDatabase for CapturingDatabase<'_> {
     }
 }
 
-// replace_snapshot only for the keys the save changed, so a concurrent edit to another key still lands
-fn apply_saved_snapshot(
-    current: &mut BTreeMap<String, JsonValue>,
-    before: &BTreeMap<String, JsonValue>,
-    saved: &BTreeMap<String, JsonValue>,
-) {
-    for (key, previous) in before {
-        if current.get(key) != Some(previous) {
-            continue;
-        }
-        if let Some(value) = saved.get(key) {
-            current.insert(key.clone(), value.clone());
-        } else {
-            current.remove(key);
-        }
-    }
-    for (key, value) in saved {
-        if !before.contains_key(key) {
-            current.entry(key.clone()).or_insert_with(|| value.clone());
-        }
+impl LiveCostSettings {
+    async fn stage(&self) -> (ProxyConfigState, StoredRows) {
+        let state = self.inputs.config.lock().await;
+        let before_rows = stored_rows(&state);
+        let staged = ProxyConfigState {
+            general_settings: state.general_settings.clone(),
+            router_settings: state.router_settings.clone(),
+            litellm_settings: state.litellm_settings.clone(),
+            environment_variables: SettingsStore::from(Section::EnvironmentVariables),
+            config_file_path: state.config_file_path.clone(),
+            store_model_in_db: state.store_model_in_db,
+            snapshot: state.snapshot.clone(),
+        };
+        (staged, before_rows)
     }
 }
 
@@ -142,18 +137,7 @@ impl ConfigOverlayPort for LiveCostSettings {
     async fn save_config(&self, config: &mut ConfigSnapshot) -> Result<(), ConfigOverlayPortError> {
         let ConfigSnapshot { values, baseline } = config.clone();
         let mut next = ConfigWithBaseline { values, baseline };
-        let mut staged = {
-            let state = self.inputs.config.lock().await;
-            ProxyConfigState {
-                general_settings: state.general_settings.clone(),
-                router_settings: state.router_settings.clone(),
-                litellm_settings: state.litellm_settings.clone(),
-                environment_variables: state.environment_variables.clone(),
-                config_file_path: state.config_file_path.clone(),
-                store_model_in_db: state.store_model_in_db,
-                snapshot: state.snapshot.clone(),
-            }
-        };
+        let (mut staged, before_rows) = self.stage().await;
         let before_snapshot = staged.snapshot.clone();
         let capture = self
             .inputs
@@ -173,10 +157,13 @@ impl ConfigOverlayPort for LiveCostSettings {
         saved.map_err(|_error| ConfigOverlayPortError::Save)?;
         if let Some(database) = &capture {
             let mut state = self.inputs.config.lock().await;
-            for (section, row_values) in database.take_persisted() {
-                state.apply_section_row(section, DbRow::from(section), row_values);
-            }
-            apply_saved_snapshot(&mut state.snapshot, &before_snapshot, &staged.snapshot);
+            replay_persisted(
+                &mut state,
+                &before_rows,
+                database.take_persisted(),
+                &before_snapshot,
+                &staged.snapshot,
+            );
         }
         config.baseline = next.baseline;
         Ok(())
@@ -204,4 +191,5 @@ impl LitellmSettingPublisher for LiveSettingPublisher {
     }
 }
 
+mod reconcile;
 mod tests;
