@@ -27,6 +27,7 @@ use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::Number;
+use tokio::time::Instant;
 
 use super::super::adapters::{
     AlertSenderAdapter, DurationAdapter, FallbackSourceAdapter, FlushPassAdapter, LogsAdapter,
@@ -125,10 +126,7 @@ impl Fakes {
             ui_cleanup_clock: Arc::new(FixedClock::at_fixed_now()),
             ui_cleanup_batch_size: 10,
             cleanup_partitions: Arc::<RecordingPartitions>::clone(&self.partitions),
-            cleanup_clock: Arc::new(FixedSpendCleanupClock::at(
-                tokio::time::Instant::now(),
-                fixed_now(),
-            )),
+            cleanup_clock: Arc::new(FixedSpendCleanupClock::at(Instant::now(), fixed_now())),
             prometheus_registry: Arc::clone(&self.registry),
             cleanup_timezone: None,
         }
@@ -594,7 +592,7 @@ fn shared_cleanup_clock_forwards() {
     use betterlite_db::spend_retention::batches::deadline::MonotonicClock as _;
     use betterlite_db::spend_retention::runner::clock::CleanupClock as _;
 
-    let monotonic = tokio::time::Instant::now();
+    let monotonic = Instant::now();
     let wall = chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0).unwrap();
     let clock = SharedCleanupClock(Arc::new(FixedSpendCleanupClock::at(monotonic, wall)));
     assert_eq!(clock.now(), monotonic);
@@ -643,10 +641,7 @@ fn duration_adapter_parses_specs_with_injected_clock_and_preserves_errors() {
     let adapter = DurationAdapter {
         timezone: None,
         database: TimeZoneDatabase::none(),
-        clock: Arc::new(FixedSpendCleanupClock::at(
-            tokio::time::Instant::now(),
-            fixed_now(),
-        )),
+        clock: Arc::new(FixedSpendCleanupClock::at(Instant::now(), fixed_now())),
     };
     assert_eq!(adapter.duration_seconds("2h").unwrap(), 7200_i64);
     assert_eq!(adapter.duration_seconds("1d").unwrap(), 86_400_i64);
