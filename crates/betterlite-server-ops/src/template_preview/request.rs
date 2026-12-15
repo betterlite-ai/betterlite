@@ -1,3 +1,4 @@
+use betterlite_core::api::api_boundaries::{ApiBoundariesInput, ApiLimits, JsonBoundary};
 use betterlite_policy::template_catalog::TemplateRecord;
 use betterlite_server_base::json_body::{BodyError, decode_body};
 use serde::{Deserialize, de::IgnoredAny};
@@ -8,6 +9,8 @@ pub type TemplateTestRequestError = BodyError;
 pub struct TestPolicyTemplateRequest {
     pub guardrail_definitions: Vec<Definition>,
     pub text: String,
+    #[serde(flatten)]
+    _ignored: IgnoredAny,
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,11 +44,16 @@ pub struct Params {
 pub fn decode_template_test(
     bytes: &[u8],
 ) -> Result<TestPolicyTemplateRequest, TemplateTestRequestError> {
-    if bytes.trim_ascii_start().starts_with(b"[") {
-        return Err(BodyError::value_error(
-            &["body"],
-            "expected an object".to_owned(),
-        ));
-    }
-    decode_body(bytes)
+    let request: TestPolicyTemplateRequest = decode_body(bytes)?;
+    // The text appears once in the request but may be copied into every result.
+    let known_bytes = request
+        .text
+        .len()
+        .saturating_mul(request.guardrail_definitions.len());
+    ApiLimits::default()
+        .check(ApiBoundariesInput::Json(JsonBoundary { known_bytes }))
+        .map_err(|error| {
+            BodyError::value_error(&["body", "guardrail_definitions"], error.to_string())
+        })?;
+    Ok(request)
 }

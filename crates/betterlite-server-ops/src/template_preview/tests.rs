@@ -294,3 +294,15 @@ async fn preview_unsupported_and_unknown() {
     assert_eq!(results[2].guardrail_name, "");
     assert_eq!(results[2].details, results[1].details);
 }
+
+#[test]
+fn route_bounds_repeated_text() {
+    let definitions = vec!["{}"; 1024].join(",");
+    let input =
+        |text: &str| format!(r#"{{"text":"{text}","guardrail_definitions":[{definitions}]}}"#);
+    let mut text = "x".repeat(16_384);
+    let accepted = decode_template_test(input(&text).as_bytes()).unwrap();
+    assert_eq!(accepted.guardrail_definitions.len(), 1024);
+    text.push('x');
+    assert!(decode_template_test(input(&text).as_bytes()).is_err());
+}
