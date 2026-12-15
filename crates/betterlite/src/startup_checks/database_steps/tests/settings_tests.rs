@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::error::Error as _;
+use std::time::Duration;
 
 use super::reported;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
-use betterlite_db::database_reencryption::MigrationError;
 use betterlite_db::database_reencryption::outcome::MigrationOutcome;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -14,7 +15,9 @@ use betterlite_secrets::secret_codec::{
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
+use tokio::time::error::Elapsed;
 
+use super::super::migrations::{Operation, RotationOutcome};
 use super::super::{DatabaseStepError, run_migrations, settings};
 use super::support::capture_logs;
 use super::{CONFIG_TABLE, ConfigDatabase, environment_map, execute_sql, load_config, query_value};
@@ -425,16 +428,18 @@ async fn locked_rotation_row_times_out_and_never_commits() {
     )
     .await
     .unwrap();
-    let Some(MigrationOutcome::Failed(failure)) = result.map(reported) else {
-        panic!("expected a database statement timeout");
+    let Some(RotationOutcome::TimedOut(deadline)) = result else {
+        panic!("expected a typed statement deadline");
     };
-    let reason = "the database write failed (operation timed out)";
-    assert_eq!(failure.message, reason);
-    let MigrationError::Write(source) = failure.cause else {
-        panic!("expected a timed-out update");
-    };
-    assert!(source.as_db_error().is_none());
-    assert_eq!(source.to_string(), "timeout waiting for server");
+    assert!(matches!(deadline.operation, Operation::Write));
+    assert_eq!(deadline.limit, Duration::from_secs(8));
+    assert!(
+        deadline
+            .source()
+            .unwrap()
+            .downcast_ref::<Elapsed>()
+            .is_some()
+    );
     // A failed rotation discards its modified session, leaving only the blocker.
     assert_eq!(database.pool.status().size, 1);
     tx.rollback().await.unwrap();

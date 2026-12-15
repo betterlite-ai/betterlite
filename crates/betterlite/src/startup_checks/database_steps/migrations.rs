@@ -180,9 +180,19 @@ impl RotationStorage<'_> {
                 .batch_execute("BEGIN; SET LOCAL statement_timeout = '10s'")
                 .await
                 .map_err(cause)?;
-            let Ok(result) = timeout(Duration::from_secs(8), query).await else {
-                self.expired.store(true, Ordering::Relaxed);
-                return Err(cause(tokio_postgres::Error::__private_api_timeout()));
+            let result = match timeout(Duration::from_secs(8), query).await {
+                Ok(result) => result,
+                Err(source) => {
+                    self.expired.store(true, Ordering::Relaxed);
+                    let deadline = Deadline {
+                        operation,
+                        limit: Duration::from_secs(8),
+                        source,
+                    };
+                    // SecretStorage only accepts driver failures. Wake the outer select to discard this session.
+                    let _sent = self.deadlines.try_send(deadline);
+                    pending::<Result<T, MigrationError>>().await
+                }
             };
             let value = result?;
             self.client.batch_execute("COMMIT").await.map_err(cause)?;
