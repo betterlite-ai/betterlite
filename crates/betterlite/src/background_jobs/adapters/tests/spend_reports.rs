@@ -979,10 +979,14 @@ async fn uncoalesced_backlogs_each_consume_one_instance_until_completion() {
     );
     reports.spawn(user);
     settle().await;
-    for seconds in [61_u64, 60, 60] {
-        advance(Duration::from_secs(seconds)).await;
-        settle().await;
-    }
+    advance(Duration::from_secs(61)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
+    advance(Duration::from_secs(60)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true); 2]);
+    advance(Duration::from_secs(60)).await;
+    settle().await;
     assert_eq!(fixture.target.calls(), vec![ReportCall::User(true); 2]);
     advance(Duration::from_secs(30)).await;
     settle().await;
