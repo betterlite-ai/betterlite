@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::SystemClock;
+use betterlite_db::auth_reconnect::lock::TokioLock;
 use betterlite_db::database_refresh::native::session_is_transport_error;
 use betterlite_db::db_lifecycle::health::HealthChecker;
 use betterlite_db::db_lifecycle::read_only::{ReadOnlyWriter, RecreateState};
@@ -125,6 +126,8 @@ fn start_watchdog(
     clock: SystemClock,
 ) -> LifecycleWatchdog {
     let reconnect = Arc::new(PostgresReconnect {
+        availability: Arc::clone(&handle.availability),
+        gate: TokioLock::default(),
         store: Arc::clone(&handle.store),
     });
     let read_only = Arc::new(ReadOnlyWriter {
