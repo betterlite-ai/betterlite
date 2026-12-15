@@ -1,0 +1,34 @@
+kind: http_scenario
+name: ocr-multipart-upload
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: scan
+      litellm_params: {model: mistral/mistral-ocr-latest, api_base: "{{upstream}}/v1", api_key: oracle-mistral}
+env: {}
+steps:
+  - name: pdf-bytes-and-form-options
+    request:
+      method: POST
+      path: /ocr
+      headers: {authorization: Bearer oracle-master}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: scan}
+          - {name: pages, text: "[0,2]"}
+          - {name: include_image_base64, text: "false"}
+          - {name: file, filename: report.pdf, content_type: application/pdf, text: "%PDF-1.4"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          pages: [{index: 0, markdown: First}, {index: 2, markdown: Third}]
+          usage_info: {pages_processed: 2}
+    capture: [{name: second_result, pointer: /body/pages/1/markdown}]
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type]
