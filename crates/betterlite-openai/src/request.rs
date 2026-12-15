@@ -9,32 +9,36 @@ mod tests;
 // LiteLLM reads these request keys itself and never forwards them; a request destination stays B052's 400
 const LITELLM_REQUEST_KEYS: &str = "api_base api_key api_version base_url caching context_window_fallback_dict max_retries mock_delay mock_timeout num_retries stream_timeout timeout";
 
-fn headers_object(value: Option<&Value>) -> Result<Option<Headers>, serde_json::Error> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(given) => serde_json::from_value(given.clone()).map(Some),
-    }
-}
-
 impl ChatRequest {
-    pub fn parse(bytes: &[u8]) -> Result<Self, RequestError> {
-        let mut request: Self =
+    fn parse_body(bytes: &[u8]) -> Result<Self, RequestError> {
+        let request: Self =
             serde_json::from_slice(bytes).map_err(|source| RequestError::Body { source })?;
         if let Err(source) = request.supplied_headers() {
             return Err(RequestError::Body { source });
         }
+        Ok(request)
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<Self, RequestError> {
+        let mut request = Self::parse_body(bytes)?;
         request.consume_tag_filtering()?;
         request.reject_unsupported()?;
         Ok(request)
     }
 
     pub fn extra_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
-        headers_object(self.passthrough.get("extra_headers"))
+        match self.passthrough.get("extra_headers") {
+            None | Some(Value::Null) => Ok(None),
+            Some(given) => serde_json::from_value(given.clone()).map(Some),
+        }
     }
 
     pub fn supplied_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
-        let mut merged = headers_object(self.passthrough.get("headers"))?;
-        if let Some(over) = headers_object(self.passthrough.get("extra_headers"))? {
+        let mut merged = match self.passthrough.get("headers") {
+            None | Some(Value::Null) => None,
+            Some(given) => Some(serde_json::from_value(given.clone())?),
+        };
+        if let Some(over) = self.extra_headers()? {
             merged.get_or_insert_default().extend(over);
         }
         Ok(merged)
@@ -42,11 +46,7 @@ impl ChatRequest {
 
     // the key leaves the request here, so no body, log or Debug print of the request can carry it
     pub fn parse_with_api_key(bytes: &[u8]) -> Result<(Self, Option<SecretString>), RequestError> {
-        let mut request: Self =
-            serde_json::from_slice(bytes).map_err(|source| RequestError::Body { source })?;
-        if let Err(source) = request.supplied_headers() {
-            return Err(RequestError::Body { source });
-        }
+        let mut request = Self::parse_body(bytes)?;
         let key = match request.passthrough.shift_remove("api_key") {
             None | Some(Value::Null) => None,
             Some(Value::String(text)) => Some(SecretString::from(text)),
