@@ -3,8 +3,9 @@ use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_models::catalog::{CatalogError, ModelCatalog, UnknownFields};
+use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
-use betterlite_models::full_model_metadata::cache::ModelInfoCache;
+use betterlite_models::full_model_metadata::cache::{CacheInfo, ModelInfoCache};
 use betterlite_models::full_model_metadata::{
     HelperQuery, HelperSources, get_model_info_helper_cached,
 };
@@ -26,6 +27,7 @@ use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::tiered_pricing::Tier;
 use futures_util::FutureExt as _;
 use serde::Deserialize;
@@ -134,6 +136,20 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         })
     }
 
+    #[must_use]
+    pub fn cache_info(&self) -> CacheInfo {
+        self.cache.cache_info()
+    }
+
+    #[must_use]
+    pub fn resolved_record(
+        &self,
+        model: &str,
+        provider: Option<&str>,
+    ) -> Option<BTreeMap<String, Json>> {
+        serde_json::from_str(self.resolved(model, provider)?.get()).ok()
+    }
+
     pub fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: &self.catalog,
@@ -222,10 +238,19 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         drop(keys);
         match result {
             Some(answer) => answer.ok(),
-            None if provider == Some("huggingface") => huggingface_model_info(model, None).ok(),
+            None if inferred_hf(model, provider, &resolution) => {
+                huggingface_model_info(model, None).ok()
+            }
             None => None,
         }
     }
+}
+
+fn inferred_hf(model: &str, provider: Option<&str>, resolution: &ResolutionContext<'_>) -> bool {
+    provider == Some("huggingface")
+        || (provider.is_none()
+            && inferred_provider(model, resolution)
+                .is_some_and(|identity| identity.slug() == "huggingface"))
 }
 
 impl<Client: ModelInfoClient> PriceLookup for CatalogLookup<Client> {

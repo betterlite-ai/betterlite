@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -304,11 +305,14 @@ async fn pending_transport_answers_soft() {
         .prefetch_model_info("no-such-model", None, None)
         .await;
     assert_hf(&catalog, None);
+    let soft = catalog
+        .effective_model_info("huggingface/org/model", None)
+        .expect("the inferred Hugging Face provider answers the soft record");
     assert!(
-        catalog
-            .effective_model_info("huggingface/org/model", None)
-            .is_none()
+        matches!(soft.get("litellm_provider"), Some(Scalar::Text(value)) if value == "huggingface")
     );
+    assert!(matches!(soft.get("mode"), Some(Scalar::Text(value)) if value == "chat"));
+    assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
     assert!(
         catalog
             .effective_model_info("unknown", Some("openai"))
@@ -352,6 +356,41 @@ async fn prefetch_uses_the_price_key() {
         urls.lock().unwrap().as_slice(),
         ["https://huggingface.co/huggingface/org/model/raw/main/config.json"]
     );
+    let inferred_url = "https://huggingface.co/huggingface/org/model/raw/main/config.json";
+    let inferred_urls = Arc::new(Mutex::new(Vec::new()));
+    let inferred = configured(MapHf {
+        replies: BTreeMap::from([(
+            inferred_url.to_owned(),
+            br#"{"max_position_embeddings":4096}"#.to_vec(),
+        )]),
+        urls: Arc::clone(&inferred_urls),
+    });
+    inferred
+        .prefetch_model_info("huggingface/org/model", None, None)
+        .await;
+    assert_eq!(inferred_urls.lock().unwrap().as_slice(), [inferred_url]);
+    let record = inferred
+        .effective_model_info("huggingface/org/model", HF)
+        .expect("the inferred prefetch cached under the resolved provider key");
+    assert!(
+        matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
+    );
+}
+
+#[test]
+fn resolved_record_keeps_nested_values() {
+    let lookup = lookup();
+    let tiered = lookup
+        .resolved_record("tiered-chat", Some("openai"))
+        .expect("the tiered entry resolves");
+    assert!(matches!(tiered.get("tiered_pricing"), Some(Json::List(tiers)) if tiers.len() == 2));
+    let tool = lookup
+        .resolved_record("tool-priced", Some("openai"))
+        .expect("the tool entry resolves");
+    assert!(matches!(
+        tool.get("search_context_cost_per_query"),
+        Some(Json::Object(_))
+    ));
 }
 
 #[rstest]
