@@ -208,18 +208,14 @@ impl Runtime {
             direct: &mut backend,
             seen: Vec::new(),
         };
-        let mut registry = run
-            .stores
-            .as_ref()
-            .map(|stores| registry_for(stores, api_base))
-            .transpose()?;
+        let mut registry = registry_for(run.stores.as_deref(), api_base)?;
         let script = Script::new(run.guardrails)?;
         let mut scanner = Scanner(&script);
         let mut hook = Hook {
             registry: registry.as_mut(),
             database: None::<&PrismaVectorStoreSelection<'_>>,
             direct: &mut direct,
-            router: if run.router { Some(&mut router) } else { None },
+            router: run.router.then_some(&mut router),
             guardrails: &mut scanner,
             failure_mode: run.mode.as_ref(),
             redactor: &self.redactor,
@@ -234,11 +230,14 @@ impl Runtime {
 }
 
 fn registry_for(
-    stores: &[LiteLlmManagedVectorStore],
+    stores: Option<&[LiteLlmManagedVectorStore]>,
     base: &str,
-) -> Result<VectorStoreRegistry, SdkHttpError> {
+) -> Result<Option<VectorStoreRegistry>, SdkHttpError> {
+    let Some(configured) = stores else {
+        return Ok(None);
+    };
     let mut registry = VectorStoreRegistry::default();
-    for store in stores {
+    for store in configured {
         let mut record = store.clone();
         let mut kwargs = record
             .litellm_params
@@ -252,7 +251,7 @@ fn registry_for(
             Some(serde_json::to_value(kwargs).map_err(SdkHttpError::Serialize)?);
         registry.stores.push(record);
     }
-    Ok(registry)
+    Ok(Some(registry))
 }
 
 fn observation(

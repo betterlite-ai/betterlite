@@ -73,14 +73,18 @@ impl PipelineGuardrail for Mask {
                 .push((name.to_owned(), text.clone()));
             if name == "mask_a" {
                 text.push_str("masked");
-            } else if self.mode == Mode::Block {
+                return Ok(inputs);
+            }
+            if self.mode == Mode::Block {
                 return Err(blocked());
-            } else if let Some(messages) = inputs.structured_messages.as_mut() {
-                if text.contains("\n\nb\n") {
-                    messages.clear();
-                } else {
-                    messages.extend_from_within(..);
-                }
+            }
+            let Some(messages) = inputs.structured_messages.as_mut() else {
+                return Ok(inputs);
+            };
+            if text.contains("\n\nb\n") {
+                messages.clear();
+            } else {
+                messages.extend_from_within(..);
             }
             Ok(inputs)
         })
