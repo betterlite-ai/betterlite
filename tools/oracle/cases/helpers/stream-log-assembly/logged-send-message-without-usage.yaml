@@ -1,0 +1,18 @@
+kind: helper
+name: stream-log-assembly-logged-send-message-without-usage
+call:
+  b9840:
+    step: logged_result
+    stream: false
+    call_type: send_message
+    result:
+      jsonrpc: '2.0'
+      id: send-1
+      result:
+        kind: message
+      usage:
+        old: 1
+      error: null
+env: {}
+compare:
+  ignore: []

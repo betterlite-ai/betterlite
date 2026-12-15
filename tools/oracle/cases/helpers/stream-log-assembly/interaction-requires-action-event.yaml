@@ -1,0 +1,13 @@
+kind: helper
+name: stream-log-assembly-interaction-requires-action-event
+call:
+  b9840:
+    step: assemble
+    stream: true
+    call_type: acreate_interaction
+    result:
+      event_type: interaction.requires_action
+      status: requires_action
+env: {}
+compare:
+  ignore: []

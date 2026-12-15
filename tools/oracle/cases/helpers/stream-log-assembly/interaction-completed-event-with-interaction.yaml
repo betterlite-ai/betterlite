@@ -1,0 +1,21 @@
+kind: helper
+name: stream-log-assembly-interaction-completed-event-with-interaction
+call:
+  b9840:
+    step: assemble
+    stream: true
+    call_type: create_interaction
+    result:
+      event_type: interaction.completed
+      interaction:
+        id: int_1
+        status: completed
+        steps:
+        - type: text
+          text: hello
+        usage:
+          total_input_tokens: 5
+          total_output_tokens: 2
+env: {}
+compare:
+  ignore: []

@@ -1,0 +1,12 @@
+kind: helper
+name: stream-log-assembly-logged-generate-content-no-response-fails
+call:
+  b9840:
+    step: logged_result
+    stream: false
+    call_type: generate_content
+    result: {}
+    httpx_response: null
+env: {}
+compare:
+  ignore: []
