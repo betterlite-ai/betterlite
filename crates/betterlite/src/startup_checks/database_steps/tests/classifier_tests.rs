@@ -133,8 +133,8 @@ fn assert_recovery_policy(errors: &[RecoveryError], expected: bool) {
     }
 }
 
-fn permanent_url_errors() -> Vec<RecoveryError> {
-    vec![
+fn recovery_setup_errors() -> Vec<RecoveryError> {
+    let mut errors = vec![
         RecoveryError::DatabaseUrlRequired,
         RecoveryError::DbPushRequested,
         RecoveryError::Url {
@@ -165,11 +165,8 @@ fn permanent_url_errors() -> Vec<RecoveryError> {
             source: BuildError::NoRuntimeSpecified,
         },
         RecoveryError::DeployTimeout,
-    ]
-}
-
-fn permanent_ledger_errors() -> Vec<RecoveryError> {
-    vec![
+    ];
+    errors.extend([
         RecoveryError::Lock(LockError::PrismaLockTimeout),
         RecoveryError::Ledger(LedgerRecoveryError::CompletionMismatch),
         RecoveryError::Inert(InertError::RollbackMismatch),
@@ -181,18 +178,20 @@ fn permanent_ledger_errors() -> Vec<RecoveryError> {
         RecoveryError::AttemptsExhausted {
             message: String::from("x"),
         },
-    ]
+    ]);
+    errors
 }
 
 #[test]
 fn recovery_setup_errors_are_permanent() {
-    let mut errors = permanent_url_errors();
-    errors.extend(permanent_ledger_errors());
+    let errors = recovery_setup_errors();
     assert_recovery_policy(&errors, false);
 }
 
-async fn recovery_open_transport_errors(store: &PostgresStore) -> Vec<RecoveryError> {
-    vec![
+async fn recovery_database_error_cases(
+    store: &PostgresStore,
+) -> (Vec<RecoveryError>, Vec<RecoveryError>) {
+    let transport = vec![
         RecoveryError::Connection {
             source: ConnectionError::Open {
                 source: PoolError::Closed,
@@ -220,11 +219,9 @@ async fn recovery_open_transport_errors(store: &PostgresStore) -> Vec<RecoveryEr
         RecoveryError::Database {
             source: raise_error(store, "08006").await,
         },
-    ]
-}
-
-async fn recovery_step_transport_errors(store: &PostgresStore) -> Vec<RecoveryError> {
-    vec![
+    ];
+    let mut transport = transport;
+    transport.extend([
         RecoveryError::QueryTimeout { seconds: 5 },
         RecoveryError::InsufficientPrivileges {
             message: String::from("x"),
@@ -234,17 +231,8 @@ async fn recovery_step_transport_errors(store: &PostgresStore) -> Vec<RecoveryEr
             message: String::from("x"),
             source: StepCause::Database(refused_port_error().await),
         },
-    ]
-}
-
-async fn recovery_transport_errors(store: &PostgresStore) -> Vec<RecoveryError> {
-    let mut errors = recovery_open_transport_errors(store).await;
-    errors.extend(recovery_step_transport_errors(store).await);
-    errors
-}
-
-async fn recovery_permanent_database_errors(store: &PostgresStore) -> Vec<RecoveryError> {
-    vec![
+    ]);
+    let permanent = vec![
         RecoveryError::Connection {
             source: ConnectionError::Open {
                 source: PoolError::Backend(raise_error(store, "42P01").await),
@@ -264,16 +252,16 @@ async fn recovery_permanent_database_errors(store: &PostgresStore) -> Vec<Recove
             message: String::from("x"),
             source: StepCause::Utf8(from_utf8(&[0xff]).unwrap_err()),
         },
-    ]
+    ];
+    (transport, permanent)
 }
 
 #[tokio::test]
 async fn recovery_database_errors_follow_transport_policy() {
     let database = ConfigDatabase::open(Vec::new()).await;
     let store = &database.handle.store;
-    let transport_errors = recovery_transport_errors(store).await;
+    let (transport_errors, permanent_errors) = recovery_database_error_cases(store).await;
     assert_recovery_policy(&transport_errors, true);
-    let permanent_errors = recovery_permanent_database_errors(store).await;
     assert_recovery_policy(&permanent_errors, false);
     database.close().await;
 }

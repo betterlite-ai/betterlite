@@ -217,25 +217,14 @@ fn hook_event(call_type: &'static str, millis: u64) -> HookEvent {
     }
 }
 
-async fn wait_for_events(sink: &RecordingSink, count: usize) -> Vec<LoggedServiceEvent> {
+async fn wait_for(
+    sink: &RecordingSink,
+    ready: impl Fn(&[LoggedServiceEvent]) -> bool,
+) -> Vec<LoggedServiceEvent> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let events = sink.events();
-        if events.len() >= count || tokio::time::Instant::now() >= deadline {
-            return events;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-async fn wait_for_call_types(sink: &RecordingSink, kinds: &[&str]) -> Vec<LoggedServiceEvent> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let events = sink.events();
-        let all_seen = kinds
-            .iter()
-            .all(|kind| events.iter().any(|event| event.payload.call_type == *kind));
-        if all_seen || tokio::time::Instant::now() >= deadline {
+        if ready(&events) || tokio::time::Instant::now() >= deadline {
             return events;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -447,7 +436,7 @@ async fn build_redis_wiring_delivers_events_to_the_injected_sink() {
     let sink = Arc::new(RecordingSink::default());
     let wiring = wiring_with(&config, Arc::clone(&sink), client_factory());
     wiring.hooks.success(&hook_event("async_get_cache", 2500));
-    let events = wait_for_events(&sink, 1).await;
+    let events = wait_for(&sink, |events| events.len() >= 1).await;
     assert_eq!(events.len(), 1);
     let logged = &events[0];
     assert_eq!(logged.call_id, "call-1");
@@ -464,7 +453,7 @@ async fn build_redis_wiring_delivers_events_to_the_injected_sink() {
     wiring
         .hooks
         .failure(&hook_event("async_set_cache", 500), &Broken);
-    let failed_events = wait_for_events(&sink, 2).await;
+    let failed_events = wait_for(&sink, |events| events.len() >= 2).await;
     assert_eq!(failed_events.len(), 2);
     let failed = &failed_events[1];
     assert_eq!(failed.call_id, "call-2");
@@ -742,7 +731,12 @@ async fn events_from_both_redis_steps_reach_the_injected_sink() {
     buffer
         .hooks
         .failure(&hook_event("buffer_probe", 7), &Broken);
-    let events = wait_for_call_types(&sink, &["usage_probe", "buffer_probe"]).await;
+    let events = wait_for(&sink, |events| {
+        ["usage_probe", "buffer_probe"]
+            .iter()
+            .all(|kind| events.iter().any(|event| event.payload.call_type == *kind))
+    })
+    .await;
     let usage_event = events
         .iter()
         .find(|event| event.payload.call_type == "usage_probe")

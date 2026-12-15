@@ -84,19 +84,16 @@ pub fn recovery_is_transport_error(error: &RecoveryError) -> bool {
 
 #[must_use]
 pub fn migration_is_transport_error(error: &MigrationError) -> bool {
-    match error {
-        MigrationError::Read(source) | MigrationError::Write(source) => postgres_transport(source),
-        MigrationError::InvalidRow { source, .. } => {
-            source.as_ref().is_some_and(postgres_transport)
-        }
-        MigrationError::Connect(source) => pool_transport(&source.driver),
-        MigrationError::Decode(_)
-        | MigrationError::NotText
-        | MigrationError::Encrypt(_)
-        | MigrationError::Json(_)
-        | MigrationError::Logger(_)
-        | MigrationError::Unrebuildable => false,
+    if let MigrationError::Read(source) | MigrationError::Write(source) = error {
+        return postgres_transport(source);
     }
+    if let MigrationError::InvalidRow { source, .. } = error {
+        return source.as_ref().is_some_and(postgres_transport);
+    }
+    if let MigrationError::Connect(source) = error {
+        return pool_transport(&source.driver);
+    }
+    false
 }
 
 // Reuses the session-acquisition failure as a migration cause when it is a transport error.
