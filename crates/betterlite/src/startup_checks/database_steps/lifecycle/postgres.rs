@@ -3,7 +3,6 @@ use betterlite_db::auth_reconnect::probe::{
     WriterProbeError, writer_is_read_only as read_only_probe, writer_select_one,
 };
 use betterlite_db::database_refresh::generation::Observation;
-use betterlite_db::database_refresh::handle::PoolHandle as _;
 use betterlite_db::database_refresh::native::NativePool;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_views::contracts::{
@@ -62,15 +61,16 @@ pub(super) struct ServingPoolGeneration {
 
 impl ProbeGeneration for ServingPoolGeneration {
     fn snapshot(&self) -> Observation<NativePool> {
+        let state = self.pool.observe();
         Observation {
-            generation: self.pool.current_generation(),
+            generation: state.generation,
             handle: Some(Arc::clone(&self.pool)),
-            connected: self.pool.is_connected(),
+            connected: state.connected,
         }
     }
 
     fn recovery_pool(&self, expected: Option<u64>) -> Option<Pool> {
-        if Some(self.pool.current_generation()) == expected {
+        if Some(self.pool.observe().generation) == expected {
             self.pool.store().pool
         } else {
             None

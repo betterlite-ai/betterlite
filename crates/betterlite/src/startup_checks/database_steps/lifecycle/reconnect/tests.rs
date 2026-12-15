@@ -136,7 +136,7 @@ async fn force_recreate_retires_a_session_held_across_it() {
             .force_recreate("held read-only session", None)
             .await
     );
-    assert_eq!(database.serving.current_generation(), 1);
+    assert_eq!(database.serving.observe().generation, 1);
     assert!(!unavailable.load(Ordering::SeqCst));
     drop(held);
     assert_fresh_writable_session(&database.handle.store, held_pid).await;
@@ -178,7 +178,7 @@ async fn force_recreate_declines_after_a_concurrent_recreate() {
             .is_err()
     );
     assert!(database.serving.recreate_locked(None).await.unwrap());
-    assert_eq!(database.serving.current_generation(), 1);
+    assert_eq!(database.serving.observe().generation, 1);
     drop(hold);
     let outcome = waiting
         .join_next()
@@ -186,7 +186,7 @@ async fn force_recreate_declines_after_a_concurrent_recreate() {
         .expect("the waiting task stays in the set")
         .expect("the waiting task does not panic");
     assert!(!outcome);
-    assert_eq!(database.serving.current_generation(), 1);
+    assert_eq!(database.serving.observe().generation, 1);
     database.close().await;
 }
 
@@ -227,14 +227,14 @@ async fn read_only_cooldown_follows_the_lifecycle_clock() {
     let url = Some(SecretString::from("postgres://localhost/writer"));
     let watchdog = start_watchdog(&config, &lifecycle, clock_trait, url);
     assert!(watchdog.read_only.recreate("first", None).await);
-    assert_eq!(database.serving.current_generation(), 1);
+    assert_eq!(database.serving.observe().generation, 1);
     assert_eq!(watchdog.read_only.state.lock().unwrap().streak, 1);
     clock.advance(Duration::from_secs(4));
     assert!(!watchdog.read_only.recreate("inside cooldown", None).await);
-    assert_eq!(database.serving.current_generation(), 1);
+    assert_eq!(database.serving.observe().generation, 1);
     clock.advance(Duration::from_secs(6).saturating_add(Duration::from_millis(1)));
     assert!(watchdog.read_only.recreate("after cooldown", None).await);
-    assert_eq!(database.serving.current_generation(), 2);
+    assert_eq!(database.serving.observe().generation, 2);
     assert_eq!(watchdog.read_only.state.lock().unwrap().streak, 2);
     drop(watchdog);
     drop(lifecycle);

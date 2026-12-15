@@ -30,16 +30,29 @@ pub(super) fn retirement_hook() -> (RetirementMark, Hook) {
     (mark, hook)
 }
 
+pub struct NativePoolState {
+    pub generation: u64,
+    pub connected: bool,
+}
+
 impl NativePool {
     #[must_use]
-    pub fn current_generation(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
+    pub fn observe(&self) -> NativePoolState {
+        let generation = self.generation.load(Ordering::SeqCst);
+        let connected = self.connected.load(Ordering::SeqCst);
+        NativePoolState {
+            generation,
+            connected,
+        }
     }
     pub async fn acquire_recreate_gate(
         &self,
         wait: Option<Duration>,
     ) -> Option<OwnedSemaphorePermit> {
-        self.recreate_gate.acquire(wait).await.ok().flatten()
+        match self.recreate_gate.acquire(wait).await {
+            Ok(permit) => permit,
+            Err(never) => match never {},
+        }
     }
     pub async fn recreate_locked(
         &self,
