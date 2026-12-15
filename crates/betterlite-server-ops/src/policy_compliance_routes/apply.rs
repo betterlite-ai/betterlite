@@ -91,9 +91,9 @@ impl ComplianceState {
             return names;
         }
         for policy in &request.policy_names {
-            let resolved = resolve_policy_guardrails(policy, &registry.policies, None);
-            names.extend(resolved.guardrails);
+            names.extend(resolve_policy_guardrails(policy, &registry.policies, None).guardrails);
         }
+        drop(registry);
         names
     }
 

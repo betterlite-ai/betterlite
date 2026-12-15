@@ -91,7 +91,7 @@ async fn managed(
     state: &ComplianceState,
     principal: &Principal,
     request: TestPoliciesRequest,
-) -> Result<Batch, ProxyException> {
+) -> Result<Batch, Box<ProxyException>> {
     let key = principal.source_key.0.as_ref();
     let auth = default_management_auth(key).map_err(|source| {
         (state.handle_exception_on_proxy)(
@@ -116,7 +116,7 @@ async fn managed(
             let error = (state.handle_exception_on_proxy)(failure, Location::caller());
             ManagementFailure {
                 exception: exception_facts("ProxyException", &error),
-                error,
+                error: Box::new(error),
             }
         })
     }))

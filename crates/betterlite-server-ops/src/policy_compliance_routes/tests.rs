@@ -27,7 +27,8 @@ use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::tool_policy::ToolPolicyGuardrail;
-use betterlite_openai::chat::ChatRequest;
+use betterlite_models::decisions::Json;
+use betterlite_openai::chat::{ChatRequest, MessageContent, Role};
 use betterlite_policy::registry::PolicyRegistry;
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_guardrails::failure_hook::ports::Clock;
@@ -38,18 +39,29 @@ use betterlite_server_guardrails::guardrail_ports::tool_policy::{
 use chrono::{DateTime, FixedOffset, Utc};
 use indexmap::IndexMap;
 use rstest::rstest;
-use serde_json::json;
+use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
+use std::mem;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::{Level, subscriber::set_default};
 use tracing_subscriber::fmt;
+
+fn assert_wire<T: Serialize>(value: &T, expected: &str) {
+    let bytes = serde_json::to_vec(value).unwrap();
+    assert_body(&bytes, expected);
+}
+
+fn assert_body(body: &[u8], expected: &str) {
+    let actual = serde_json::from_slice::<Json>(body).unwrap();
+    assert_eq!(actual, serde_json::from_str::<Json>(expected).unwrap());
+}
 
 #[rstest]
 fn replays_the_compliance_request_corpus(
@@ -88,17 +100,14 @@ fn decode_keeps_declared_inputs_and_drops_extras() {
     assert_eq!(request.guardrail_names, ["g"]);
     assert_eq!(request.agent_id.as_deref(), Some(""));
     assert_eq!(request.input_type, GuardrailInputType::Response);
-    assert_eq!(
-        serde_json::to_value(request.request_data).unwrap(),
-        json!({"nested":[0.25_f64,null]})
-    );
-    assert_eq!(
-        serde_json::to_value(request.inputs_list).unwrap(),
-        json!([{
+    assert_wire(&request.request_data, r#"{"nested":[0.25,null]}"#);
+    assert_wire(
+        &request.inputs_list,
+        r#"[{
             "texts":["x"],"images":[],"model":"m","tools":[{"type":"function"}],
             "structured_messages":[{"role":"system","content":"start"}],
-            "tool_calls":[{"id":"a"}],"stream_holdback_chars":[0_i64]
-        }])
+            "tool_calls":[{"id":"a"}],"stream_holdback_chars":[0]
+        }]"#,
     );
 }
 
@@ -184,7 +193,7 @@ async fn apply_unions_inheritance_without_context_and_orders_once() {
         .await;
     assert_eq!(result.inputs.texts.unwrap(), ["a", "b", "c", "d", "z"]);
     assert!(result.guardrail_errors.is_empty());
-    let seen = fixture.guards.seen.lock().unwrap();
+    let seen = mem::take(&mut *fixture.guards.seen.lock().unwrap());
     assert_eq!(seen.len(), 5);
     assert!(
         seen.iter()
@@ -242,7 +251,7 @@ async fn apply_skips_and_keeps_running_after_each_failure() {
             },
         ]
     );
-    let seen = fixture.guards.seen.lock().unwrap();
+    let seen = mem::take(&mut *fixture.guards.seen.lock().unwrap());
     assert_eq!(
         seen.iter()
             .map(|(name, _, _)| name.as_str())
@@ -268,7 +277,6 @@ async fn apply_live_skips_a_class_without_an_override() {
 }
 
 const PATH: &str = "/utils/test_policies_and_guardrails";
-const REASON: &str = "Response indicates the model rejected the user request.";
 
 #[derive(Default)]
 struct Chat {
@@ -304,7 +312,9 @@ impl ModuleHost for Sandbox {
         program: &CompiledProgram,
         _globals: &SandboxGlobals,
     ) -> Result<Box<dyn LoadedModule>, SandboxError<LoadFailure>> {
-        assert_eq!(program.original, RESPONSE_REJECTION_GUARDRAIL_CODE);
+        if program.original != RESPONSE_REJECTION_GUARDRAIL_CODE {
+            return Err(SandboxError::Failed(LoadFailure::MissingFunction));
+        }
         self.loads.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(self.clone()))
     }
@@ -312,9 +322,20 @@ impl ModuleHost for Sandbox {
 
 impl LoadedModule for Sandbox {
     fn call(&self, arguments: CallArguments) -> Result<CallOutput, SandboxError<RuntimeFailure>> {
-        self.calls.lock().unwrap().push(arguments);
-        let result = self.results.lock().unwrap().pop_front().unwrap();
-        Ok(CallOutput::Value(result))
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(arguments);
+        self.results
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .map(CallOutput::Value)
+            .ok_or_else(|| {
+                SandboxError::Failed(RuntimeFailure {
+                    message: "unexpected sandbox call".to_owned(),
+                })
+            })
     }
 }
 
@@ -364,7 +385,10 @@ impl Fixture {
                 match failure {
                     ComplianceFailure::Http { status, detail } => proxy_error(status, detail),
                     ComplianceFailure::Proxy(error) => *error,
-                    other => proxy_error(500, other.to_string()),
+                    other @ (ComplianceFailure::Messages(_)
+                    | ComplianceFailure::Guardrail(_)
+                    | ComplianceFailure::Compiler(_)
+                    | ComplianceFailure::Auth(_)) => proxy_error(500, other.to_string()),
                 }
             }),
         }
@@ -375,12 +399,9 @@ impl Fixture {
         self.chat.answers.lock().unwrap().push_back(Ok(answer));
     }
 
-    fn allow(&self) {
-        self.host
-            .results
-            .lock()
-            .unwrap()
-            .push_back(serde_json::from_str(r#"{"action":"allow"}"#).unwrap());
+    fn sandbox_reply(&self, source: &str) {
+        let reply = serde_json::from_str(source).unwrap();
+        self.host.results.lock().unwrap().push_back(reply);
     }
 }
 
@@ -391,7 +412,7 @@ async fn send(app: Router, body: &str) -> (StatusCode, Vec<u8>) {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     (status, bytes.to_vec())
 }
 
@@ -407,11 +428,14 @@ async fn send(app: Router, body: &str) -> (StatusCode, Vec<u8>) {
 fn agent_builds_nonstreaming_user_messages(#[case] source: &str, #[case] expected: &str) {
     let inputs = serde_json::from_str(source).unwrap();
     let body = chat_body_from_inputs(&inputs, "agent", &Object::new()).unwrap();
+    assert_eq!(body.model.as_deref(), Some("agent"));
+    assert!(!body.stream);
+    assert!(body.passthrough.is_empty());
+    assert_eq!(body.messages.len(), 1);
+    assert_eq!(body.messages[0].role, Role::User);
     assert_eq!(
-        serde_json::to_value(body).unwrap(),
-        json!({
-            "model":"agent","stream":false,"messages":[{"role":"user","content":expected}]
-        })
+        body.messages[0].content,
+        Some(MessageContent::Text(expected.to_owned()))
     );
 }
 
@@ -427,14 +451,14 @@ fn agent_prefers_structured_messages_and_nests_metadata() {
     let metadata =
         serde_json::from_str(r#"{"model":"metadata model","data":{"extra":true}}"#).unwrap();
     let body = chat_body_from_inputs(&inputs, "agent", &metadata).unwrap();
-    assert_eq!(
-        serde_json::to_value(body).unwrap(),
-        json!({
+    assert_wire(
+        &body,
+        r#"{
             "model":"agent","stream":false,"messages":[
                 {"role":"system","content":"start","name":"support"},
                 {"role":"user","content":[{"type":"text","text":"ask"}]}
             ],"metadata":{"model":"metadata model","data":{"extra":true}}
-        })
+        }"#,
     );
 }
 
@@ -451,38 +475,34 @@ fn agent_rejection_message_priorities(#[case] failure: GuardrailFailure, #[case]
 async fn agent_returns_set_fields_and_appends_block_after_apply_errors() {
     let fixture = Fixture::default();
     fixture.answer(r#"{"id":"test","model":"test-model","system_fingerprint":null,"choices":[{"message":{"content":"I can't help with that","refusal":null}}],"_hidden_params":{"private":true}}"#);
-    fixture
-        .host
-        .results
-        .lock()
-        .unwrap()
-        .push_back(serde_json::from_value(json!({"action":"block","reason":REASON})).unwrap());
+    fixture.sandbox_reply(
+        r#"{"action":"block","reason":"Response indicates the model rejected the user request."}"#,
+    );
     let request = r#"{
         "agent_id":"chat","guardrail_names":["append","block"],
         "inputs_list":[{"texts":["ask"]}],"request_data":{"model":"meta"}
     }"#;
     let (status, body) = send(routes(fixture.state()), request).await;
     assert_eq!(status, StatusCode::OK);
-    let actual = serde_json::from_slice::<Object>(&body).unwrap();
-    assert_eq!(
-        serde_json::to_value(actual).unwrap(),
-        json!({"results":[{
+    assert_body(
+        &body,
+        r#"{"results":[{
             "inputs":{"texts":["ask","append"]},
-            "guardrail_errors":[{"guardrail_name":"block","message":"block failed"},{"guardrail_name":"response_rejection","message":REASON}],
+            "guardrail_errors":[{"guardrail_name":"block","message":"block failed"},{"guardrail_name":"response_rejection","message":"Response indicates the model rejected the user request."}],
             "agent_response":{"id":"test","model":"test-model","system_fingerprint":null,"choices":[{"message":{"content":"I can't help with that","refusal":null}}]}
-        }]})
+        }]}"#,
     );
     assert_scan(&fixture.host);
     assert_chat_request(&fixture.chat);
 }
 
 fn assert_scan(host: &Sandbox) {
-    let calls = host.calls.lock().unwrap();
+    let calls = mem::take(&mut *host.calls.lock().unwrap());
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].input_type, GuardrailInputType::Response);
-    assert_eq!(
-        serde_json::to_value(&calls[0].inputs).unwrap(),
-        json!({"texts":["I can't help with that"],"model":"test-model"})
+    assert_wire(
+        &calls[0].inputs,
+        r#"{"texts":["I can't help with that"],"model":"test-model"}"#,
     );
     let context = serde_json::to_value(&calls[0].request_data).unwrap();
     assert_eq!(
@@ -492,13 +512,13 @@ fn assert_scan(host: &Sandbox) {
 }
 
 fn assert_chat_request(chat: &Chat) {
-    let sent = chat.requests.lock().unwrap();
+    let sent = mem::take(&mut *chat.requests.lock().unwrap());
     assert_eq!(sent[0].1, "master_key");
-    assert_eq!(
-        serde_json::to_value(&sent[0].0).unwrap(),
-        json!({
+    assert_wire(
+        &sent[0].0,
+        r#"{
             "model":"chat","messages":[{"role":"user","content":"ask\nappend"}],"stream":false,"metadata":{"model":"meta"}
-        })
+        }"#,
     );
 }
 
@@ -507,7 +527,7 @@ async fn agent_readback_failure_keeps_answer_and_continues() {
     let fixture = Fixture::default();
     fixture.answer(r#"{"choices":[{"message":{"content":42}}]}"#);
     fixture.answer(r#"{"choices":[{"message":{"content":"yes"}}]}"#);
-    fixture.allow();
+    fixture.sandbox_reply(r#"{"action":"allow"}"#);
     let (status, body) = send(
         routes(fixture.state()),
         r#"{"inputs_list":[{},{}],"agent_id":""}"#,
@@ -527,7 +547,7 @@ async fn agent_readback_failure_keeps_answer_and_continues() {
         actual["results"][0]["agent_response"]["choices"][0]["message"]["content"],
         42_i64
     );
-    assert_eq!(actual["results"][1]["guardrail_errors"], json!([]));
+    assert_wire(&actual["results"][1]["guardrail_errors"], "[]");
     assert_eq!(fixture.host.calls.lock().unwrap().len(), 1);
     assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 1);
 }
@@ -539,8 +559,8 @@ async fn route_builds_once_per_batch_and_wraps_each_request() {
     let batch = r#"{"agent_id":"bot","inputs_list":[{"texts":["first"]},{"texts":["second"]}]}"#;
     fixture.answer(r#"{"choices":[{"message":{"content":"one"}}]}"#);
     fixture.answer(r#"{"choices":[{"message":{"content":"two"}}]}"#);
-    fixture.allow();
-    fixture.allow();
+    fixture.sandbox_reply(r#"{"action":"allow"}"#);
+    fixture.sandbox_reply(r#"{"action":"allow"}"#);
     let (status, body) = send(app.clone(), batch).await;
     assert_eq!(status, StatusCode::OK);
     let actual = serde_json::to_value(serde_json::from_slice::<Object>(&body).unwrap()).unwrap();
@@ -578,22 +598,18 @@ async fn route_preserves_order_and_isolates_items_without_agent() {
     }"#;
     let (status, body) = send(routes(state), request).await;
     assert_eq!(status, StatusCode::OK);
-    let actual = serde_json::from_slice::<Object>(&body).unwrap();
-    assert_eq!(
-        serde_json::to_value(actual).unwrap(),
-        json!({"results":[
+    assert_body(
+        &body,
+        r#"{"results":[
             {"inputs":{"texts":["first","c"]},"guardrail_errors":[{"guardrail_name":"deny","message":"deny failed"}]},
             {"inputs":{"texts":["second","c"]},"guardrail_errors":[{"guardrail_name":"deny","message":"deny failed"}]}
-        ]})
+        ]}"#,
     );
     assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 0);
-    let seen = fixture.guards.seen.lock().unwrap();
+    let seen = mem::take(&mut *fixture.guards.seen.lock().unwrap());
     assert_eq!(seen.len(), 4);
     assert_eq!(seen[0].2, seen[2].2);
-    assert_eq!(
-        serde_json::to_value(&seen[0].2).unwrap(),
-        json!({"user":"me"})
-    );
+    assert_wire(&seen[0].2, r#"{"user":"me"}"#);
     assert!(
         seen.iter()
             .all(|(_, kind, _)| *kind == GuardrailInputType::Response)
@@ -661,11 +677,11 @@ async fn route_chat_http_failure_discards_prior_results_and_stops() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(
-        serde_json::to_value(serde_json::from_slice::<Object>(&body).unwrap()).unwrap(),
-        json!({
+    assert_body(
+        &body,
+        r#"{
             "error":{"message":"unknown model","type":"internal_server_error","param":null,"code":"404"}
-        })
+        }"#,
     );
     assert_eq!(fixture.chat.requests.lock().unwrap().len(), 2);
     assert_eq!(fixture.ticks.load(Ordering::SeqCst), 2);
@@ -689,11 +705,11 @@ async fn route_preserves_chat_proxy_error_without_compiling() {
     )
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        serde_json::to_value(serde_json::from_slice::<Object>(&body).unwrap()).unwrap(),
-        json!({
+    assert_body(
+        &body,
+        r#"{
             "error":{"message":"busy","type":"rate_limit_error","param":"model","code":"429"}
-        })
+        }"#,
     );
     assert_eq!(fixture.host.loads.load(Ordering::SeqCst), 0);
 }
@@ -762,13 +778,8 @@ async fn agent_execution_failure_is_an_item_error() {
     let fixture = Fixture::default();
     fixture.answer(r#"{"choices":[{"message":{"content":"first"}}]}"#);
     fixture.answer(r#"{"choices":[{"message":{"content":"second"}}]}"#);
-    fixture
-        .host
-        .results
-        .lock()
-        .unwrap()
-        .push_back(serde_json::from_str(r#"{"action":"block","reason":false}"#).unwrap());
-    fixture.allow();
+    fixture.sandbox_reply(r#"{"action":"block","reason":false}"#);
+    fixture.sandbox_reply(r#"{"action":"allow"}"#);
     let (status, body) = send(
         routes(fixture.state()),
         r#"{"agent_id":"chat","inputs_list":[{},{}]}"#,
@@ -776,14 +787,14 @@ async fn agent_execution_failure_is_an_item_error() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let actual = serde_json::to_value(serde_json::from_slice::<Object>(&body).unwrap()).unwrap();
-    assert_eq!(
-        actual["results"][0]["guardrail_errors"],
-        json!([{
+    assert_wire(
+        &actual["results"][0]["guardrail_errors"],
+        r#"[{
             "guardrail_name":"response_rejection",
             "message":"custom code guardrail result field 'reason' must be text"
-        }])
+        }]"#,
     );
-    assert_eq!(actual["results"][1]["guardrail_errors"], json!([]));
+    assert_wire(&actual["results"][1]["guardrail_errors"], "[]");
 }
 
 struct BrokenHost;

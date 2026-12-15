@@ -172,7 +172,7 @@ impl AgentBatch {
             .await?;
         let read_back =
             serde_json::to_value(&answer).and_then(serde_json::from_value::<ChatResponse>);
-        let message = match read_back {
+        let rejection = match read_back {
             Err(error) => Some(error.to_string()),
             Ok(mut response) => process_output_response(&mut response, guard, principal)
                 .await
@@ -180,7 +180,7 @@ impl AgentBatch {
                 .as_ref()
                 .map(rejection_message),
         };
-        if let Some(message) = message {
+        if let Some(message) = rejection {
             item.guardrail_errors.push(GuardrailErrorEntry {
                 guardrail_name: REJECTION.to_owned(),
                 message,
