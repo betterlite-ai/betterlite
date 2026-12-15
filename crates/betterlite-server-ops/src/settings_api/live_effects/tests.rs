@@ -26,6 +26,7 @@ use crate::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use crate::settings_api::fixtures::settings;
 use crate::settings_api::routes;
 use crate::settings_services::keys::SettingKey;
+use crate::settings_services::ports::LitellmSettingPublisher;
 use crate::settings_services::tests::support::{RecordingDatabase, events, parse_json, recording};
 use crate::signup_defaults_routes::testing::{Fixture, Observations};
 
