@@ -684,7 +684,7 @@ async fn adapters_forward_reload_row_methods() {
 async fn adapters_forward_spend_log_service_methods() {
     let logs = RecordingLogs::with_queued(4);
     let adapter = LogsAdapter(Arc::<RecordingLogs>::clone(&logs));
-    assert_eq!(adapter.recover_parked_logs().await, 1);
+    assert_eq!(adapter.recover_parked_logs().await, 7);
     assert_eq!(adapter.queued_transactions(), 4);
     adapter.update_spend_logs().await.unwrap();
     adapter.run_spend_logs().await.unwrap();

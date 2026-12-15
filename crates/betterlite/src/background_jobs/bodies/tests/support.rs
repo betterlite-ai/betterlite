@@ -416,7 +416,7 @@ impl RecordingLogs {
 impl SpendLogsPort for RecordingLogs {
     fn recover_parked_logs(&self) -> BoxFuture<'_, usize> {
         self.recover.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { 1_usize })
+        Box::pin(async { 7_usize })
     }
 
     fn queued_transactions(&self) -> i64 {
