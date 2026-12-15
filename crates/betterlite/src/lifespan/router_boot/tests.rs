@@ -400,6 +400,7 @@ fn cache_false_does_not_initialize_and_ignores_params_shape() {
     let env = BootEnv::new(environment(&[]));
     let boot = env.boot(&config).expect("a disabled cache boots");
     assert!(boot.runtime.slot.get().is_none());
+    assert_eq!(Arc::strong_count(&boot.cache_writes), 1);
     assert!(boot.usage_redis.is_none());
     assert!(env.caches.spend.calls().is_empty());
     assert!(env.caches.config.target.calls().is_empty());
