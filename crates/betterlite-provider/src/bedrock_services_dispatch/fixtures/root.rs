@@ -27,8 +27,11 @@ use std::{
     time::Duration,
 };
 
+#[path = "bindings.rs"]
 mod bindings;
+#[path = "calls.rs"]
 mod calls;
+#[path = "images.rs"]
 mod images;
 
 #[derive(Deserialize)]
