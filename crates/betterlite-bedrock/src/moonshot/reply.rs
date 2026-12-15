@@ -23,7 +23,7 @@ pub enum ReplyError {
     Parent(#[from] TransformResponseError),
     #[error("invalid Moonshot chat reply")]
     Shape(#[from] serde_json::Error),
-    #[error("Moonshot response error ({status_code})")]
+    #[error("{message}")]
     Response { status_code: u16, message: String },
 }
 
