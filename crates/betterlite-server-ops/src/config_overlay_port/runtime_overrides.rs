@@ -165,15 +165,17 @@ impl HostList for AllowedDestination {
     }
 }
 
-fn set_host_list<T: HostList>(
+fn set_host_list<T>(
     field: &'static str,
     hosts: JsonValue,
     slot: &RwLock<Option<Vec<T>>>,
-) -> Result<(), UrlHostListError> {
+) -> Result<(), UrlHostListError>
+where
+    T: HostList,
+{
     let parsed = parse_host_list(field, hosts)?;
     let converted = T::convert_hosts(parsed);
-    let mut guard = slot.write().unwrap_or_else(PoisonError::into_inner);
-    *guard = Some(converted);
+    *slot.write().unwrap_or_else(PoisonError::into_inner) = Some(converted);
     Ok(())
 }
 

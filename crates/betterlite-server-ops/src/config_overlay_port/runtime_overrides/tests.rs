@@ -187,7 +187,7 @@ fn a_null_host_list_is_an_empty_list() {
 #[case::not_a_list(r#""allowed.example""#)]
 #[case::number("4")]
 #[case::mixed_list(r#"["allowed.example", 4]"#)]
-#[case::null_entry(r#"[null]"#)]
+#[case::null_entry("[null]")]
 #[case::secret_value(r#"["https://allowed.example?token=sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 4]"#)]
 fn an_invalid_user_host_list_is_rejected_and_keeps_the_stored_one(#[case] raw: &str) {
     let overrides = RuntimeOverrides::default();
