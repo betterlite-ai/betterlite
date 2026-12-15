@@ -5115,6 +5115,7 @@ dependencies = [
  "betterlite-semantic",
  "betterlite-server-base",
  "betterlite-streaming",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
  "betterlite-vertex",
  "bytes",

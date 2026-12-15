@@ -63,6 +63,7 @@ uuid.workspace = true
 [dev-dependencies]
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
+betterlite-test-ports = { path = "../betterlite-test-ports" }
 bytes = "1.12.1"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 deadpool-postgres.workspace = true
