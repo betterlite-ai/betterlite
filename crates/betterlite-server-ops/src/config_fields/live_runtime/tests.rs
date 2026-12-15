@@ -527,10 +527,20 @@ fn live_runtime_ssrf_list_validation_uses_emptiness() {
 fn live_runtime_ssrf_object_validation_uses_emptiness() {
     let overrides = Arc::new(RuntimeOverrides::default());
     let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), BTreeMap::new());
-    let empty = BTreeMap::from([("user_url_validation".to_owned(), json!({}))]);
+    let empty = BTreeMap::from([(
+        "user_url_validation".to_owned(),
+        JsonValue::Object(BTreeMap::<String, JsonValue>::new().into_iter().collect()),
+    )]);
     runtime.apply_ssrf_settings(&empty);
     assert_eq!(overrides.user_url_validation(), Some(false));
-    let filled = BTreeMap::from([("user_url_validation".to_owned(), json!({"a": 1_i32}))]);
+    let filled = BTreeMap::from([(
+        "user_url_validation".to_owned(),
+        JsonValue::Object(
+            BTreeMap::from([("a".to_owned(), json!(1_i32))])
+                .into_iter()
+                .collect(),
+        ),
+    )]);
     runtime.apply_ssrf_settings(&filled);
     assert_eq!(overrides.user_url_validation(), Some(true));
 }
@@ -547,8 +557,8 @@ fn live_runtime_ssrf_object_validation_uses_emptiness() {
 #[case::zero_float(json!(0.0_f64), Some(false))]
 #[case::empty_list(json!([]), Some(false))]
 #[case::nonempty_list(json!([0_i32]), Some(true))]
-#[case::empty_object(json!({}), Some(false))]
-#[case::nonempty_object(json!({"a": 1_i32}), Some(true))]
+#[case::empty_object(JsonValue::Object(BTreeMap::<String, JsonValue>::new().into_iter().collect()), Some(false))]
+#[case::nonempty_object(JsonValue::Object(BTreeMap::from([("a".to_owned(), json!(1_i32))]).into_iter().collect()), Some(true))]
 #[case::unknown_string(json!("yes"), None)]
 #[case::empty_string(json!(""), None)]
 #[case::null(json!(null), None)]
