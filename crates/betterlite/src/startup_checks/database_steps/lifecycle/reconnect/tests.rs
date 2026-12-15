@@ -173,11 +173,9 @@ async fn force_recreate_declines_after_a_concurrent_recreate() {
         let policy = Arc::clone(&reconnect);
         async move { policy.force_recreate("concurrent", None).await }
     });
-    assert!(
-        timeout(Duration::from_millis(100), waiting.join_next())
-            .await
-            .is_err()
-    );
+    let Err(_elapsed) = timeout(Duration::from_millis(100), waiting.join_next()).await else {
+        panic!("the recreate gate should still be held");
+    };
     assert!(database.serving.recreate_locked(None).await.unwrap());
     assert_eq!(database.serving.observe().generation, 1);
     drop(hold);
