@@ -106,9 +106,9 @@ pub struct OpenDatabase {
     pub lifecycle: lifecycle::DatabaseLifecycle,
 }
 
-pub struct RedisWiringInputs {
+pub struct RedisWiringInputs<Sink> {
     pub factory: Arc<LiveClientFactory>,
-    pub sink: Arc<dyn ServiceEventSink>,
+    pub sink: Arc<Sink>,
     pub success_clock: Arc<dyn SuccessClock>,
     pub call_ids: CallIdGenerator,
     pub breaker_clock: BreakerClock,
@@ -246,10 +246,13 @@ pub async fn build_buffer_redis(
     })
 }
 
-pub fn build_redis_wiring(
+pub fn build_redis_wiring<Sink>(
     config: &Config,
-    inputs: RedisWiringInputs,
-) -> Result<RedisCacheWiring, DatabaseStepError> {
+    inputs: RedisWiringInputs<Sink>,
+) -> Result<RedisCacheWiring, DatabaseStepError>
+where
+    Sink: ServiceEventSink + 'static,
+{
     let RedisWiringInputs {
         factory,
         sink,
@@ -257,11 +260,11 @@ pub fn build_redis_wiring(
         call_ids,
         breaker_clock,
     } = inputs;
-    let hooks =
-        ServiceEventHooks::start(Arc::new(redis::SharedSink(sink)), success_clock, call_ids)
-            .map_err(|source| DatabaseStepError::RedisHooks {
-                source: Box::new(source),
-            })?;
+    let hooks = ServiceEventHooks::start(sink, success_clock, call_ids).map_err(|source| {
+        DatabaseStepError::RedisHooks {
+            source: Box::new(source),
+        }
+    })?;
     Ok(RedisCacheWiring {
         factory,
         store: Arc::new(RedisClientStore::new()),
