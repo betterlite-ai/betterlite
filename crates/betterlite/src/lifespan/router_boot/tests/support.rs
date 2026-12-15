@@ -120,6 +120,19 @@ pub(crate) fn raw_model_id(config: &Config) -> Option<String> {
     }
 }
 
+pub(crate) fn raw_model_info(config: &Config) -> Option<&ConfigObject> {
+    let ConfigValue::List(entries) = config.document.values.get("model_list")? else {
+        return None;
+    };
+    let ConfigValue::Object(entry) = entries.first()? else {
+        return None;
+    };
+    let ConfigValue::Object(info) = entry.get("model_info")? else {
+        return None;
+    };
+    Some(info)
+}
+
 pub(crate) fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()

@@ -24,13 +24,14 @@ use serde_json::Number;
 use self::support::{
     AttachCall, BootEnv, boolean, config_from, config_object, enable_cache, enable_cache_with_auth,
     environment, existing_router, inject, inject_models, list, model, model_with_info, number,
-    object, raw_model_id, redis_params, refused_port, run_without_cache, standalone_cache, text,
+    object, raw_model_id, raw_model_info, redis_params, refused_port, run_without_cache,
+    standalone_cache, text,
 };
 use super::RouterBootError;
 use super::cache;
 use super::plugins;
 use super::raw;
-use crate::config_boot::test_support::{managed_state, secret_lookup};
+use crate::config_boot::test_support::{capture_logs, managed_state, secret_lookup};
 use crate::db_object_sync::search_tools::error::SearchToolsError;
 
 const HEURISTIC_LIMIT_MESSAGE: &str = "config.yaml model_list: At most 1 auto-router(s) with classifier_type 'heuristic_v2' can be registered but this would make 2. Use classifier_type 'heuristic' for this router or remove an existing heuristic_v2 router. A LiteLLM license with the 'auto_router' feature lifts the limit.";
@@ -623,10 +624,15 @@ fn pin_complexity_model_id_keeps_an_existing_id() {
         ("model", text("openai/gpt-4o")),
         ("complexity_router_config", router_config),
     ]);
-    let info = object(vec![("id", text("existing-id"))]);
+    let info = object(vec![("id", text("existing-id")), ("extra", text("kept"))]);
     inject_models(&mut config, vec![model_with_info("typed", params, info)]);
     run_without_cache(&env, &mut config).expect("the router installs");
     assert_eq!(raw_model_id(&config).as_deref(), Some("existing-id"));
+    let raw_info = raw_model_info(&config).expect("the raw model info stays");
+    assert_eq!(
+        raw_info.get("extra"),
+        Some(&ConfigValue::Text("kept".to_owned()))
+    );
     assert!(env.router().is_some());
 }
 
@@ -917,6 +923,7 @@ async fn boot_router_attaches_a_startup_usage_redis() {
 
 #[tokio::test]
 async fn existing_router_is_kept_and_still_receives_the_usage_redis() {
+    let (captured, _log_guard) = capture_logs();
     let (initial, _initial_refused) = standalone_cache().await;
     let handle = Arc::new(RouterHandle::new(Some(existing_router())));
     let before = handle.get().expect("the handle already holds a router");
@@ -932,10 +939,14 @@ async fn existing_router_is_kept_and_still_receives_the_usage_redis() {
         .redis_cache()
         .expect("the existing router receives the usage redis");
     assert!(Arc::ptr_eq(&attached, &initial));
+    let logs = captured.contents();
+    assert!(logs.contains("RouterHandle already holds a router; startup router was not installed"));
+    assert!(!logs.contains("router already had a Redis cache attached"));
 }
 
 #[tokio::test]
 async fn existing_router_keeps_its_own_redis_cache() {
+    let (captured, _log_guard) = capture_logs();
     let (first, _first_refused) = standalone_cache().await;
     let (second, _second_refused) = standalone_cache().await;
     let existing = existing_router();
@@ -950,6 +961,11 @@ async fn existing_router_keeps_its_own_redis_cache() {
     let attached = router.redis_cache().expect("the router keeps its redis");
     assert!(Arc::ptr_eq(&attached, &first));
     assert!(!Arc::ptr_eq(&attached, &second));
+    assert!(
+        captured
+            .contents()
+            .contains("router already had a Redis cache attached")
+    );
 }
 
 #[test]
