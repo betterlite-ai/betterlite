@@ -455,7 +455,7 @@ async fn hook_ports_tags_cap_infinite_deadline_when_pool_exhausted() {
 #[tokio::test]
 async fn hook_ports_tags_bound_registry_lock_wait() {
     let pending_rows = holding_rows();
-    let rows: Arc<dyn BudgetRows<TagTable>> = Arc::clone(&pending_rows);
+    let rows: Arc<dyn BudgetRows<TagTable>> = pending_rows.clone();
     let first_lookup = HookTagResolver {
         database: true,
         tag_cache: Arc::new(RecordingTagCache::new()),
@@ -477,10 +477,10 @@ async fn hook_ports_tags_bound_registry_lock_wait() {
         deadline: Duration::from_millis(200),
     };
     let names = lock_tag_names();
-    let resolved = timeout(Duration::from_secs(5), resolver.resolve(&names))
+    let limits = timeout(Duration::from_secs(5), resolver.resolve(&names))
         .await
         .expect("the tag lookup leaves the held registry lock within its deadline");
-    assert_eq!(resolved, expected_lock_limits());
+    assert_eq!(limits, expected_lock_limits());
     assert_eq!(cache.registry_answer("tag_registry"), None);
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
     assert!(cache.reads().contains(&String::from("tag:tag-b")));
@@ -506,11 +506,11 @@ async fn hook_ports_tags_cap_unrepresentable_resolver_deadline() {
     let names = [String::from("tag-a"), String::from("tag-b")];
     tokio::time::pause();
     let started = tokio::time::Instant::now();
-    let resolved = timeout(Duration::from_secs(120), resolver.resolve(&names))
+    let limits = timeout(Duration::from_secs(120), resolver.resolve(&names))
         .await
         .expect("the unrepresentable deadline falls back to a finite timeout");
     assert_eq!(started.elapsed(), Duration::from_secs(60));
-    assert_eq!(resolved, expected_tag_limits());
+    assert_eq!(limits, expected_tag_limits());
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
     assert!(cache.reads().contains(&String::from("tag:tag-b")));
     tokio::time::resume();
