@@ -1,0 +1,13 @@
+id: B10335
+milestone: M8 platform
+title: MCP end-user permission and MCP security guardrails run as held guardrails
+status: todo
+depends_on: [B3815, B10331, B9997, B10300, B8666, B10078, B739]
+file: tasks/B10335-mcp-guardrail-kinds.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

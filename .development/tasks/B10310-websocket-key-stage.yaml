@@ -1,0 +1,104 @@
+id: B10310
+title: WebSocket handshakes authenticate with LiteLLM's WebSocket key sources, and with_key_auth for public routers
+description: >-
+  This is a part of B8610. It holds the key-check work B8610 carried that needs nothing the lifespan makes, so it runs
+  at once: the key stage learns LiteLLM's WebSocket key sources, and public routers get one reusable key check.
+
+
+  WebSocket key sources. LiteLLM's WebSocket routes authenticate with user_api_key_auth_websocket (user_api_key_auth.py
+  L643-L700): the key comes from `authorization` (it must start with "Bearer ", else the socket closes before accept),
+  then the `api-key` header, then the first `sec-websocket-protocol` entry that starts with `openai-insecure-api-key.`
+  (browser clients), and then the normal user_api_key_auth runs with that key and the WebSocket's path. A socket closed
+  before accept is uvicorn's 403 with an empty body. On main every request, upgrades included, goes through
+  `auth_route_patterns::stage` (crates/betterlite-server/src/auth/auth_route_patterns.rs), which reads only the HTTP
+  key headers, so a browser client with the subprotocol key gets 401. Do not skip the stage for upgrades: the OpenAI
+  pass-through route on main (betterlite-server-passthrough passthrough_openai_routes/router.rs `openai_route`) serves
+  HTTP and WebSocket from one GET handler and reads the `UserAPIKeyAuth` the stage puts in the request extensions, so a
+  skipped upgrade would reach it without a key.
+
+
+  Write `http_auth_stage` in crates/betterlite-server/src/routes/key_auth.rs (the skeleton declares
+  `pub(crate) mod key_auth;` in routes.rs). It takes the same `State<AuthSettings>` as auth_route_patterns::stage. When
+  the request is a GET whose `upgrade` header equals "websocket" and whose `connection` header holds "upgrade" (both
+  ASCII case-insensitive, the check passthrough_openai_routes::helpers::is_websocket_upgrade makes: make that function
+  `pub` and call it, since betterlite-server already depends on that crate, rather than writing a second one), and whose
+  decoded path is one LiteLLM serves as a WebSocket (/v1/realtime, /realtime, /openai/v1/realtime, /v1/responses,
+  /responses, /vertex_ai/live, /deepgram/v1/listen, /deepgram/listen, or a path under /openai/ or /openai_passthrough/),
+  it resolves the key from the three WebSocket sources in that order. No key, or an `authorization` value without the
+  "Bearer " prefix, answers 403 with an empty body. Otherwise it sets `authorization: Bearer <key>` on the request and
+  authenticates it through the same calls auth_route_patterns::stage makes (virtual_key_authenticate when the request
+  carries the ServerState, auth::authenticate otherwise), passing a failure response (the `fn(&StageFailure) ->
+  Response` those calls take) that answers 403 with an empty body. A pass reaches the handler with the UserAPIKeyAuth
+  extension as an HTTP request does, and a 401 or 403 the handler itself returns after auth passed reaches the client
+  unchanged, since only the failure function maps to 403. Share the dispatch between the two stages rather than
+  copying it. Every other request goes to
+  auth_route_patterns::stage unchanged.
+
+
+  with_key_auth. Some public routers key only some paths (B4720's catalog views key every path but
+  /v1/mcp/registry.json; B7321's OAuth root keys only /introspect). In key_auth.rs write `pub fn with_key_auth(router:
+  Router, state: &Arc<ServerState>) -> Router`, which applies exactly the layers routes.rs `router()` puts around the
+  keyed routes today, in the same order: http_auth_stage over the AuthSettings built from the config's master key and
+  auth_route_patterns section, then `crate::auth::route_match::stage`, then `Extension(Arc::clone(state))` outermost.
+  router() calls with_key_auth for those layers instead of writing them itself, so the two never drift. An area builds
+  the keyed part of a public router, passes it through with_key_auth, merges the unkeyed part and returns the result
+  from mount_public. route_match's stage 404s a path its table does not admit (auth/route_match.rs L202), so tests use
+  admitted paths.
+
+
+  Tests in routes/key_auth/tests.rs (names start with `websocket_` and `key_auth_`), with a test handler on
+  /v1/realtime that returns the UserAPIKeyAuth it finds: an upgrade GET with the master key in the subprotocol reaches
+  it with the key; the same with `api-key` reaches it; an upgrade with no key, or with `authorization: Basic x`,
+  answers 403 with an empty body; a wrong key answers 403; a plain GET without the upgrade headers and without a key
+  answers 401 as today; a handler that returns 401 itself after a valid upgrade key answers 401, not 403; an upgrade GET on /key/info with the key only in the subprotocol answers 401; a router passed
+  through with_key_auth and merged next to an unkeyed router answers 401 without a key on its keyed admitted path and
+  200 on the unkeyed one. No oracle case: no WebSocket route is mounted yet, and the realtime and pass-through mounts
+  add the WebSocket cases.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes.rs
+    - crates/betterlite-server/src/routes/key_auth.rs
+    - crates/betterlite-server/src/routes/key_auth/**
+    - crates/betterlite-server/src/auth/auth_route_patterns.rs
+    - crates/betterlite-server-passthrough/src/passthrough_openai_routes/helpers.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L643-L700
+    why: user_api_key_auth_websocket, its three key sources, the Bearer check and the close before accept.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12906-L12909
+    why: The realtime WebSocket paths.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12812-L12813
+    why: The /vertex_ai/live WebSocket path.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L1474-L1475
+    why: The Responses API WebSocket paths.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3105-L3106
+    why: The OpenAI pass-through WebSocket paths, which share their GET path with the HTTP pass-through.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3188-L3189
+    why: The Deepgram WebSocket paths.
+dod:
+  - text: A WebSocket handshake on a LiteLLM WebSocket path authenticates with the subprotocol or api-key key and reaches its handler with the UserAPIKeyAuth, a missing, malformed or wrong key answers an empty 403, and every other request keeps today's key check.
+    proof: [key-auth-tests]
+  - text: with_key_auth applies router()'s keyed layers, router() uses it, and a public router passed through it keys only the paths the area chose.
+    proof: [key-auth-tests, routes-regression]
+checks:
+  optional: []
+  commands:
+    - id: key-auth-tests
+      why: an upgrade skips the key check, the subprotocol key is ignored, a failure answers 401 instead of an empty 403, a handler's own 401 turns into 403, or with_key_auth differs from router()
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_auth::/)'
+    - id: routes-regression
+      why: moving router()'s layers into with_key_auth changed what an existing route answers
+      run: grep -q 'pub fn with_key_auth' crates/betterlite-server/src/routes/key_auth.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::/) | test(/^auth::auth_route_patterns::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Shared, the server inputs, the health area and the hand-off from the lifespan: B10313 and B8610."
+  - "The WebSocket routes themselves and their cases: the realtime route task, B8640 and B3629. They read the UserAPIKeyAuth this stage puts in the extensions, as openai_route does."
+pitfalls:
+  - "A pass that skipped auth_route_patterns::stage for upgrades would hand openai_route a request without UserAPIKeyAuth, and on /deepgram/ and /openai/ the HTTP GET handler shares the path, so the stage must authenticate, not skip."
+  - "The subprotocol entry is `openai-insecure-api-key.` followed by the key; the response must not echo that protocol back, since the route chooses the protocol it accepts."
+  - "with_key_auth must put Extension(state) outermost, as router() does, or auth_route_patterns::stage falls back to master-key-only auth because it finds no ServerState."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

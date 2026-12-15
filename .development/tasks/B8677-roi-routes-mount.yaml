@@ -10,8 +10,9 @@ description: >-
 
 
   Where. crates/betterlite-server/src/app/admin/roi.rs (the skeleton declares it in app/admin.rs, see B8675) with tests
-  in app/admin/roi/tests.rs, plus one line in each of admin.rs `mount` and `start`. Read the three modules on the
-  branch and use the constructors they export.
+  in app/admin/roi/tests.rs, plus one line in admin.rs `mount`. The refresh job goes on the proxy scheduler from the
+  lifespan, in crates/betterlite/src/lifespan/production/roi.rs (declared with `mod roi;` in production.rs) with tests
+  in production/roi/tests.rs. Read the three modules on the branch and use the constructors they export.
 
 
   1. State. `RoiRuntime` holds the one `RoiRouteState` and is built once from `state.shared`: B3157's SyncManager
@@ -24,21 +25,42 @@ description: >-
 
   2. Mount. `pub(crate) fn mount_roi(router: Router, state: &Arc<ServerState>) -> Router` merges roi_settings,
   roi_connections and roi_routes once each. Every ROI path needs a key in LiteLLM, so admin.rs `mount` calls it.
+  mount_roi also sets `shared.roi` (below) with the RoiRuntime's `Arc<RoiRouteState>`, so the job and the routes hold
+  one state and one SyncManager.
 
-  3. Scheduled sync. proxy_startup_event registers the job only when there is a scheduler and a database (L1566-L1569):
-  register_scheduled_sync adds run_scheduled_sync every 30 seconds with id roi_calculator_refresh, max_instances 1 and
-  replace_existing. `pub(crate) async fn start_roi(state: &Arc<ServerState>)`, called from admin.rs `start`, does
-  nothing without `shared.db`; with one it spawns, on the server's TaskTracker (the one `shared.http` carries), a
-  tokio interval of 30 seconds with MissedTickBehavior::Skip that awaits B8588's run_scheduled_sync with the RoiRuntime
-  state, so a run never overlaps the next. The first tick fires after 30 seconds, as APScheduler's interval trigger
-  does. An error from a run is logged and the job goes on.
+  3. The slot. The lifespan registers the job before server::run builds the routes, so the state reaches it late, the
+  way Started.spend_producer does. app/admin/roi.rs declares `pub type RoiSlot = std::sync::OnceLock<Arc<RoiRouteState>>`.
+  B10298's start makes one empty `Arc<RoiSlot>` and keeps it in Started (lifespan/started.rs) as `roi`; B8610's
+  StartupOutputs (server/inputs.rs) and Shared (state/shared.rs) gain the same `roi` field, Started::outputs
+  (crates/betterlite/src/lifespan/handoff.rs) copies it, and every Shared and StartupOutputs literal in the files below gets
+  it. A slot already set when mount_roi runs is logged and left as it is.
+
+  4. Scheduled sync at LiteLLM's position. proxy_startup_event registers the job only when there is a scheduler and a
+  database (L1566-L1569), after the model info job and before the tracing block: register_scheduled_sync adds
+  run_scheduled_sync every 30 seconds with id roi_calculator_refresh, max_instances 1 and replace_existing, on the same
+  APScheduler the other jobs use. B8374's lifespan already runs StartupStep::RoiScheduledSync there, only with a
+  database (lifespan/startup.rs, after model_info_refresh). Replace that variant of `StartupSteps::run` with a method
+  `roi_scheduled_sync(&self, scheduler: &tokio::sync::Mutex<ProxyScheduler>, roi: Arc<RoiSlot>)` in
+  lifespan/ports.rs, called at the same position with the scheduler B10321 shares and Started.roi, and update the
+  recording fakes in lifespan/tests.rs (at its 1000-line cap, so the fake changes must not grow it) and
+  proxy_cli/tests/doubles.rs. ProductionStartup's impl (production.rs) calls production/roi.rs's
+  `register_roi_refresh(scheduler: &mut ProxyScheduler, roi: Arc<RoiSlot>) -> Result<(), SchedulerError>`: one
+  JobSpec with id `roi_calculator_refresh`, an IntervalTrigger of 30 seconds, `replace_existing: true`,
+  `max_instances: Some(1)`, `misfire_grace_seconds: None` and `NextRunTime::Unset`, so the first run comes one interval
+  after registration, as APScheduler's interval trigger does. The job body does nothing while the slot is empty and
+  otherwise awaits B8588's run_scheduled_sync with the slot's state; an error from a run is logged and the job goes on.
+  The scheduler's max_instances keeps a run from overlapping the next, and stop pauses this job with the others. No
+  tokio interval or TaskTracker task of its own.
 
 
-  Tests in app/admin/roi/tests.rs (module `app::admin::roi::tests`, names start with `oneshot_` and `schedule_`) use
-  the in-memory fakes of B8610's tests and tokio's paused clock. They assert every ROI path answers something other
-  than 404 on the mounted router, the routes and the job see the same SyncManager (start a sync through the route,
-  then read the status the job sees), start_roi spawns nothing without a database, and with one the job runs at 30 and
-  60 seconds and not at 0, and skips a tick while a run is still going.
+  Tests in app/admin/roi/tests.rs (module `app::admin::roi::tests`, names start with `oneshot_`) use the in-memory
+  fakes of B8610's tests. They assert every ROI path answers something other than 404 on the mounted router, and
+  mount_roi sets shared.roi with the state the routes use (start a sync through the route, then read the status
+  through the slot's state). Tests in production/roi/tests.rs drive a ProxyScheduler with a test clock: the job
+  registers with id roi_calculator_refresh, a 30 second period and max_instances 1, a second registration replaces
+  the first, a run with an empty slot does nothing, and a run with a set slot reaches run_scheduled_sync on that state.
+  lifespan/handoff_tests.rs gets `handoff_roi_slot`: Started.roi is Arc::ptr_eq with the slot the RoiScheduledSync
+  step received.
 
 
   HTTP oracle cases. The cases B3158, B3161 and B8588 planned (tools/oracle/cases/management/roi_settings/,
@@ -50,6 +72,33 @@ scope:
     - crates/betterlite-server/src/app/admin.rs
     - crates/betterlite-server/src/app/admin/roi.rs
     - crates/betterlite-server/src/app/admin/roi/**
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/**
+    - crates/betterlite-server/src/state/custom_auth/tests.rs
+    - crates/betterlite-server/src/app/inference/native_compaction/tests.rs
+    - crates/betterlite-server/src/pass_through_lifecycle/websocket/tests/support/sockets.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/tests.rs
+    - crates/betterlite-server/src/routes/tests.rs
+    - crates/betterlite-server/src/cost_service/tests.rs
+    - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/started/**
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
+    - crates/betterlite/src/lifespan/production.rs
+    - crates/betterlite/src/lifespan/production/**
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/tests/**
+    - crates/betterlite/src/lifespan/handoff_tests.rs
+    - crates/betterlite/src/lifespan/handoff_tests/**
+    - crates/betterlite/src/proxy_cli/tests/doubles.rs
     - tools/oracle/cases/management/roi_settings/**
     - tools/oracle/cases/roi_connections/**
     - tools/oracle/cases/management/roi_routes/**
@@ -64,16 +113,29 @@ references:
 dod:
   - text: One RoiRouteState with one SyncManager backs the settings, connections and sync routes, merged once each inside the auth layers.
     proof: [roi-mount-tests, oracle]
-  - text: With a database the refresh job runs every 30 seconds without overlap on the same state; without one it is not started.
-    proof: [roi-mount-tests]
+  - text: mount_roi puts the routes' state into the one RoiSlot that Started, StartupOutputs and Shared carry.
+    proof: [roi-mount-tests, roi-slot-handoff]
+  - text: The lifespan's RoiScheduledSync step, at LiteLLM's position and only with a database, registers roi_calculator_refresh on the proxy scheduler every 30 seconds with max_instances 1, and its run uses the slot's state.
+    proof: [roi-job-tests, roi-slot-handoff]
+  - text: The lifespan and proxy CLI tests still pass with the reshaped RoiScheduledSync step.
+    proof: [roi-lifespan-regression]
   - text: The ROI settings, repositories, connection test, sync, report, identity map and reset routes answer like LiteLLM through the booted proxy.
     proof: [oracle]
 checks:
   optional: []
   commands:
     - id: roi-mount-tests
-      why: an ROI router is not merged, the job and the routes hold different SyncManagers, or the job starts without a database or overlaps itself
+      why: an ROI router is not merged, or mount_roi leaves the slot empty or fills it with a second state
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::roi::/)'
+    - id: roi-job-tests
+      why: the refresh job is missing from the proxy scheduler, has the wrong id, period or max_instances, or runs without the slot's state
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::roi::/)'
+    - id: roi-slot-handoff
+      why: the lifespan step and Started hold different RoiSlots
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_roi_slot/)'
+    - id: roi-lifespan-regression
+      why: the new step method broke B8374's order or the proxy CLI's lifespan tests
+      run: grep -q 'fn roi_scheduled_sync' crates/betterlite/src/lifespan/ports.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)'
 oracle_cases:
   - tools/oracle/cases/management/roi_settings/get-settings-read-admin-200.yaml
   - tools/oracle/cases/management/roi_settings/get-settings-non-admin-403.yaml
@@ -103,9 +165,11 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - "The handlers, run_scheduled_sync and next_update: B3158, B3161 and B8588. SyncManager: B3157. SyncStore: B3155."
+  - "Sharing the scheduler behind one mutex: B10321. The production step impls and Started: B10294 and B10298."
 pitfalls:
   - A second SyncManager in the job would let a scheduled sync run while the routes report idle and accept a manual start.
   - APScheduler's interval job first fires one interval after registration, not at startup.
+  - "LiteLLM registers roi_calculator_refresh with no misfire_grace_time, so it takes the scheduler's job defaults; setting one here would change when a late run is skipped."
 review_level: security
 budget:
   max_changed_lines: 1500

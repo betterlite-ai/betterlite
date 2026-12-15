@@ -131,7 +131,7 @@ deviations: []
 out_of_scope:
   - "The seam, ContractHook, SharedEnvironment and every port: B10300."
   - "The HTTP cases: B107 (Akto, DeepKeep, Generic, GraySwan, Hiddenlayer, CrowdStrike) and B108 (PromptGuard, Qualifire, Singulr, Zscaler, Qohash, Generic)."
-  - "Vendors that define hooks besides apply_guardrail: the tasks the architect creates for the NotBuilt groups B10300 leaves in vendors.rs."
+  - "Vendors that define hooks besides apply_guardrail: B10304 to B10308."
 pitfalls:
   - "LiteLLM's Akto default account id is \"1000000\" and vxlan id \"0\"; they come from the section resolvers, so a guardrail without them in its params still gets those values."
   - "CrowdStrike's Dependencies wants a Box<dyn GuardrailSpanSink + Send + Sync>; box an Arc clone of ports.spans (B10300 adds the Arc forwarding impl), never a fresh NoSpan."
