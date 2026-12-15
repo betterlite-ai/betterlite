@@ -1,5 +1,4 @@
 use std::convert::Infallible;
-use std::error::Error;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -20,7 +19,7 @@ use crate::config_param_cache::ConfigParamCacheError;
 // Retry classification alone cannot identify cache, decoding and table failures.
 #[derive(Debug, thiserror::Error)]
 #[error("could not read the settings row: {database}: {source}")]
-pub struct SettingsRowError<Source: Error + 'static> {
+pub struct SettingsRowError<Source> {
     pub database: DbError,
     #[source]
     pub source: Source,
