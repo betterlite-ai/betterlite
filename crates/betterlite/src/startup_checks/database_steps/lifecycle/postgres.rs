@@ -21,10 +21,11 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use deadpool_postgres::Pool;
 use tokio::time::timeout as time_limit;
 use tokio_postgres::Client;
+use tokio_postgres::error::SqlState;
 
 use super::LifecycleDatabaseError;
 
-const LIFECYCLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const LIFECYCLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 const GATE_TABLE_PRESENT_SQL: &str = "SELECT to_regclass($1) IS NOT NULL AS present";
 const EXISTING_VIEWS_SQL: &str = "SELECT table_name::text AS table_name \
 FROM information_schema.views WHERE table_schema = $1 AND table_name::text = ANY($2::text[])";
@@ -54,6 +55,8 @@ fn pool(store: &PostgresStore) -> Result<&Pool, LifecycleDatabaseError> {
 pub(super) struct PostgresLifecycle {
     pub(super) store: Arc<PostgresStore>,
     pub(super) availability: Arc<Availability>,
+    pub(super) reader: Option<Arc<PostgresStore>>,
+    pub(super) probe_timeout: Duration,
 }
 
 impl From<WriterProbeError> for LifecycleDatabaseError {
@@ -70,8 +73,12 @@ impl From<WriterProbeError> for LifecycleDatabaseError {
 
 impl From<tokio_postgres::Error> for LifecycleDatabaseError {
     fn from(error: tokio_postgres::Error) -> Self {
-        Self::Database {
-            source: backend::<Infallible>(error),
+        match error.code().map(SqlState::code) {
+            Some("42P01") => Self::MissingRelation,
+            Some("42P07" | "42710") => Self::DuplicateRelation,
+            _ => Self::Database {
+                source: backend::<Infallible>(error),
+            },
         }
     }
 }
@@ -84,7 +91,12 @@ impl HealthTarget for PostgresLifecycle {
     }
 
     fn probe(&self) -> StoreOperation<'_, ()> {
-        Box::pin(async move { database_operation(writer_select_one(pool(&self.store)?)).await })
+        Box::pin(async move {
+            time_limit(self.probe_timeout, writer_select_one(pool(&self.store)?))
+                .await
+                .map_err(|_elapsed| LifecycleDatabaseError::Timeout)?
+                .map_err(LifecycleDatabaseError::from)
+        })
     }
 
     fn wait_for_replacement(&self, _settle: Duration) -> LifecycleFuture<'_, ()> {
@@ -97,11 +109,21 @@ impl LifecycleDatabase for PostgresLifecycle {
     type Target = Self;
 
     fn probe_target(&self) -> Self::Target {
-        self.clone()
+        let mut selected = self.clone();
+        if let Some(reader) = &self.reader
+            && !self.availability.reader_unavailable.load(Ordering::Relaxed)
+        {
+            selected.store = Arc::clone(reader);
+        }
+        selected
     }
 
     fn writer_is_read_only(&self) -> StoreOperation<'_, bool> {
-        Box::pin(async move { database_operation(read_only_probe(pool(&self.store)?)).await })
+        Box::pin(async move {
+            read_only_probe(pool(&self.store)?)
+                .await
+                .map_err(LifecycleDatabaseError::from)
+        })
     }
 
     fn writer_unavailable(&self) -> bool {

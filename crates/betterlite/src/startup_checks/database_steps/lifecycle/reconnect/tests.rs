@@ -1,16 +1,13 @@
 #![cfg(test)]
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use betterlite_db::db_lifecycle::health::HealthFailure;
+use betterlite_db::db_lifecycle::ProxyStateSink as _;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
-use betterlite_db::db_lifecycle::{HealthFailureReporter as _, ProxyStateSink as _};
 
-use super::{LoggingReporter, PostgresReconnect};
+use super::PostgresReconnect;
 use crate::proxy_state::{ProxyState, ProxyStateVariable};
 use crate::startup_checks::database_steps::tests::ConfigDatabase;
-use crate::startup_checks::database_steps::tests::support::capture_logs;
 
 #[tokio::test]
 async fn reconnect_and_force_recreate_succeed_with_a_writable_database() {
@@ -24,22 +21,6 @@ async fn reconnect_and_force_recreate_succeed_with_a_writable_database() {
     database.close().await;
     assert!(!reconnect.reconnect("closed", None).await);
     assert!(!reconnect.force_recreate("closed", None).await);
-}
-
-#[tokio::test]
-async fn logging_reporter_emits_health_failure() {
-    let (logs, _guard) = capture_logs();
-    LoggingReporter
-        .report(HealthFailure {
-            message: String::from("database probe failed"),
-            duration: Duration::from_secs(1),
-        })
-        .await;
-
-    assert!(
-        logs.contents()
-            .contains("LiteLLM Prisma Client Exception: database probe failed")
-    );
 }
 
 #[test]

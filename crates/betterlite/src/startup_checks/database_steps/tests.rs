@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::auth_reconnect::clock::SystemClock;
 use betterlite_db::database_reencryption::outcome::{MigrationOutcome, NothingToMigrate};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError;
@@ -24,6 +25,8 @@ use tokio::task::{JoinSet, yield_now};
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config as PgConfig, NoTls};
 
+use self::lifecycle_tests::Reporter;
+use super::lifecycle::LifecycleInputs;
 use super::{
     DatabaseStepError, OpenDatabase, migrate_agent_grants, migrate_passwords, open_database,
     run_migrations,
@@ -126,7 +129,7 @@ fn environment_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn load_config(source: &str, pairs: &[(&str, &str)]) -> Config {
+pub(super) fn load_config(source: &str, pairs: &[(&str, &str)]) -> Config {
     let lookup = environment_map(pairs);
     ConfigLoader { lookup }.load(source).unwrap()
 }
@@ -145,6 +148,15 @@ async fn provision_fixture(statements: Vec<String>) -> PostgresFixture {
         .unwrap()
 }
 
+pub(super) fn lifecycle_inputs() -> LifecycleInputs {
+    LifecycleInputs {
+        clock: SystemClock,
+        reporter: Arc::new(Reporter::default()),
+        health_check_disabled: false,
+        reader: None,
+    }
+}
+
 async fn open_fixture(
     refresh: Option<Arc<dyn CredentialRefresh>>,
 ) -> (PostgresFixture, OpenDatabase) {
@@ -152,10 +164,16 @@ async fn open_fixture(
     let environment = environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())]);
     let config = load_config("", &[]);
     let availability = Arc::new(Availability::default());
-    let opened = open_database(&config, &environment, refresh, availability)
-        .await
-        .unwrap()
-        .expect("the database opens");
+    let opened = open_database(
+        &config,
+        &environment,
+        refresh,
+        availability,
+        lifecycle_inputs(),
+    )
+    .await
+    .unwrap()
+    .expect("the database opens");
     (fixture, opened)
 }
 
@@ -233,24 +251,42 @@ async fn open_database_returns_none_without_database_url() {
     let config = load_config("", &[]);
     let availability = Arc::new(Availability::default());
     let empty = BTreeMap::new();
-    let opened = open_database(&config, &empty, None, Arc::clone(&availability))
-        .await
-        .unwrap();
+    let opened = open_database(
+        &config,
+        &empty,
+        None,
+        Arc::clone(&availability),
+        lifecycle_inputs(),
+    )
+    .await
+    .unwrap();
     assert!(opened.is_none());
 
     let direct = environment_map(&[("DIRECT_URL", "postgres://direct-host/direct-db")]);
-    let direct_opened = open_database(&config, &direct, None, Arc::clone(&availability))
-        .await
-        .unwrap();
+    let direct_opened = open_database(
+        &config,
+        &direct,
+        None,
+        Arc::clone(&availability),
+        lifecycle_inputs(),
+    )
+    .await
+    .unwrap();
     assert!(direct_opened.is_none());
 
     let blank = environment_map(&[
         ("DATABASE_URL", ""),
         ("DIRECT_URL", "postgres://direct-host/direct-db"),
     ]);
-    let blank_opened = open_database(&config, &blank, None, Arc::clone(&availability))
-        .await
-        .unwrap();
+    let blank_opened = open_database(
+        &config,
+        &blank,
+        None,
+        Arc::clone(&availability),
+        lifecycle_inputs(),
+    )
+    .await
+    .unwrap();
     assert!(blank_opened.is_none());
 }
 
@@ -260,10 +296,16 @@ async fn open_database_handle_reads_seeded_row() {
     let environment = environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())]);
     let config = load_config("", &[]);
     let availability = Arc::new(Availability::default());
-    let opened = open_database(&config, &environment, None, Arc::clone(&availability))
-        .await
-        .unwrap()
-        .expect("the database opens");
+    let opened = open_database(
+        &config,
+        &environment,
+        None,
+        Arc::clone(&availability),
+        lifecycle_inputs(),
+    )
+    .await
+    .unwrap()
+    .expect("the database opens");
     assert!(Arc::ptr_eq(&opened.handle.availability, &availability));
     let user = String::from("seeded-user");
     let session = opened.handle.store.session().await.unwrap();

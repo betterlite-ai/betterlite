@@ -5,8 +5,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::database_availability::policy::allows_requests_during_outage;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use betterlite_secret_managers::secret_lookup::{SecretLookup, text_to_bool};
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -51,11 +51,12 @@ pub(super) fn outage_tolerated(config: &Config) -> bool {
     )
 }
 
-pub(super) fn health_check_disabled(environment: &BTreeMap<String, String>) -> bool {
-    environment
-        .get(HEALTH_CHECK_DISABLE_VARIABLE)
-        .and_then(|raw| text_to_bool(raw.as_str()))
-        == Some(true)
+pub fn health_check_disabled(
+    environment: &BTreeMap<String, String>,
+    lookup: &SecretLookup,
+) -> Result<bool, SecretLookupError> {
+    let disabled = lookup.get_secret_bool(environment, HEALTH_CHECK_DISABLE_VARIABLE, None)?;
+    Ok(disabled.unwrap_or(false))
 }
 
 pub(super) fn coordination_settings(

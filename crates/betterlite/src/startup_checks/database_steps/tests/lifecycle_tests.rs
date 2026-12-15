@@ -1,6 +1,17 @@
-use std::collections::BTreeMap;
+use betterlite_db::db_lifecycle::health::HealthFailure;
+use betterlite_db::db_lifecycle::{HealthFailureReporter, LifecycleFuture};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::task::yield_now;
+use tokio::time::timeout;
 
 use betterlite_config::types::Config;
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _};
@@ -16,9 +27,10 @@ use betterlite_test_ports::refused_port::RefusedPort;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::JoinSet;
 
-use super::super::lifecycle;
 use super::super::open;
 use super::super::{DatabaseStepError, open_database};
+use super::super::{lifecycle, settings};
+use super::lifecycle_inputs;
 use super::support::capture_logs;
 use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -87,6 +99,7 @@ async fn open_database_tolerates_a_preconnect_connection_failure() {
         &environment,
         None,
         Arc::new(Availability::default()),
+        lifecycle_inputs(),
     )
     .await
     .expect("a connection failure is tolerated");
@@ -106,6 +119,7 @@ async fn open_database_fails_preconnect_without_the_outage_policy() {
         &environment,
         None,
         Arc::new(Availability::default()),
+        lifecycle_inputs(),
     )
     .await
     .err()
@@ -129,6 +143,7 @@ async fn open_database_rejects_a_permanent_preconnect_failure_when_tolerated() {
         &environment,
         None,
         Arc::new(Availability::default()),
+        lifecycle_inputs(),
     )
     .await
     .err()
@@ -151,6 +166,7 @@ async fn opened_database_starts_views_and_configured_watchdog() {
         &environment,
         None,
         Arc::new(Availability::default()),
+        lifecycle_inputs(),
     )
     .await
     .unwrap()
@@ -169,13 +185,23 @@ async fn opened_database_starts_views_and_configured_watchdog() {
 async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
-    let disabled = environment_map(&[("DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP", "true")]);
-    let (disabled_lifecycle, skipped) = lifecycle::start(&config, &disabled, &handle).await;
+    let mut lookup = SecretLookup::environment_only();
+    lookup.manager = Some(ManagerState {
+        client: SecretManagerClient::Vault(Arc::new(DisableProbe)),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::HashicorpVault),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    });
+    let mut disabled = lifecycle_inputs();
+    disabled.health_check_disabled =
+        settings::health_check_disabled(&environment_map(&[]), &lookup).unwrap();
+    let (disabled_lifecycle, skipped) = lifecycle::start(&config, disabled, &handle).await;
     assert!(skipped.is_none());
     disabled_lifecycle.stop().await;
 
-    let enabled = BTreeMap::new();
-    let (enabled_lifecycle, failure) = lifecycle::start(&config, &enabled, &handle).await;
+    let enabled = lifecycle_inputs();
+    let (enabled_lifecycle, failure) = lifecycle::start(&config, enabled, &handle).await;
     let reported = failure.expect("the startup probe reports the unavailable database");
     assert!(reported.is_connection_failure());
     assert_eq!(
@@ -192,9 +218,8 @@ async fn finish_retains_the_database_on_a_tolerated_connection_failure() {
     let (running, handle) = closed_pool_running(refused.address.port(), trait_refresh);
     let store = Arc::clone(&handle.store);
     let config = finish_config(true);
-    let environment = BTreeMap::new();
     let (logs, _guard) = capture_logs();
-    let opened = open::finish(&config, &environment, running, handle)
+    let opened = open::finish(&config, lifecycle_inputs(), running, handle)
         .await
         .expect("the connected database is retained");
     assert!(logs.contents().contains(POST_CONNECT_WARNING));
@@ -215,9 +240,8 @@ async fn finish_stops_tasks_and_errors_on_a_fatal_post_connect_failure() {
     let (refresh, trait_refresh) = counting_refresh();
     let (running, handle) = closed_pool_running(refused.address.port(), trait_refresh);
     let config = finish_config(false);
-    let environment = BTreeMap::new();
     let (logs, _guard) = capture_logs();
-    let error = open::finish(&config, &environment, running, handle)
+    let error = open::finish(&config, lifecycle_inputs(), running, handle)
         .await
         .err()
         .expect("a fatal failure stops startup");
@@ -247,6 +271,7 @@ async fn unavailable_direct_url_stops_required_deployment() {
         &environment,
         None,
         Arc::new(Availability::default()),
+        lifecycle_inputs(),
     )
     .await
     .err()
@@ -256,4 +281,52 @@ async fn unavailable_direct_url_stops_required_deployment() {
     };
     assert!(!source.is_connection_failure());
     fixture.close_async().await.unwrap();
+}
+
+struct DisableProbe;
+
+impl SyncSecretReader for DisableProbe {
+    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
+        assert_eq!(name, "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP");
+        Some(SecretString::from("true"))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Reporter(Mutex<Vec<HealthFailure>>);
+
+impl HealthFailureReporter for Reporter {
+    fn report(&self, failure: HealthFailure) -> LifecycleFuture<'_, ()> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(failure);
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_reports_failures_with_their_probe_duration() {
+    let reporter = Arc::new(Reporter::default());
+    let mut inputs = lifecycle_inputs();
+    inputs.reporter = Arc::<Reporter>::clone(&reporter);
+    let handle = unavailable_handle();
+    let config = load_config("", &[]);
+    let (active, failure) = lifecycle::start(&config, inputs, &handle).await;
+    assert!(failure.is_some());
+    active.stop().await;
+    let events = reporter.0.lock().unwrap();
+    assert_eq!(events.len(), 3);
+    for failure in events.iter() {
+        assert_eq!(failure.message, "the database lifecycle operation failed");
+        assert_eq!(failure.duration, Duration::ZERO);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_startup_drops_the_watchdog_and_views() {
+    let config = load_config("", &[]);
+    let handle = unavailable_handle();
+    let start = lifecycle::start(&config, lifecycle_inputs(), &handle);
+    assert!(timeout(Duration::from_millis(100), start).await.is_err());
+    yield_now().await;
+    assert_eq!(Arc::strong_count(&handle.store), 1);
 }

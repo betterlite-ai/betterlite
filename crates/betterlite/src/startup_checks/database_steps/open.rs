@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::database_startup::startup::StartupSettings;
@@ -8,6 +7,7 @@ use betterlite_db::db_lifecycle::DatabaseFailure as _;
 use betterlite_server_ops::database_startup::native::{NativeDatabase, Running};
 use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
 
+use super::lifecycle::LifecycleInputs;
 use super::{DatabaseStepError, OpenDatabase, lifecycle, settings};
 use crate::deployment_sync::ports::DatabaseHandle;
 
@@ -40,7 +40,7 @@ pub(super) async fn start(
 
 pub(super) async fn open(
     config: &Config,
-    environment: &BTreeMap<String, String>,
+    inputs: LifecycleInputs,
     startup_settings: StartupSettings,
     refresh: Option<Arc<dyn CredentialRefresh>>,
     availability: Arc<Availability>,
@@ -60,16 +60,16 @@ pub(super) async fn open(
             return Err(error);
         }
     };
-    finish(config, environment, running, handle).await.map(Some)
+    finish(config, inputs, running, handle).await.map(Some)
 }
 
 pub(super) async fn finish(
     config: &Config,
-    environment: &BTreeMap<String, String>,
+    inputs: LifecycleInputs,
     running: Running,
     handle: DatabaseHandle,
 ) -> Result<OpenDatabase, DatabaseStepError> {
-    let (lifecycle, failure) = lifecycle::start(config, environment, &handle).await;
+    let (lifecycle, failure) = lifecycle::start(config, inputs, &handle).await;
     let Some(source) = failure else {
         return Ok(OpenDatabase {
             running,

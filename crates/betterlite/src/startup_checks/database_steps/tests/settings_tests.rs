@@ -192,17 +192,19 @@ fn outage_tolerated_reads_the_availability_policy() {
 fn health_check_disabled_reads_the_environment_flag() {
     let lookup_name = "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP";
     let unset = BTreeMap::new();
-    assert!(!settings::health_check_disabled(&unset));
+    assert!(!settings::health_check_disabled(&unset, &SecretLookup::environment_only()).unwrap());
     let enabled = environment_map(&[(lookup_name, "true")]);
-    assert!(settings::health_check_disabled(&enabled));
+    assert!(settings::health_check_disabled(&enabled, &SecretLookup::environment_only()).unwrap());
     let spaced = environment_map(&[(lookup_name, " TRUE ")]);
-    assert!(settings::health_check_disabled(&spaced));
+    assert!(settings::health_check_disabled(&spaced, &SecretLookup::environment_only()).unwrap());
     let disabled = environment_map(&[(lookup_name, "false")]);
-    assert!(!settings::health_check_disabled(&disabled));
+    assert!(
+        !settings::health_check_disabled(&disabled, &SecretLookup::environment_only()).unwrap()
+    );
     let numeric = environment_map(&[(lookup_name, "1")]);
-    assert!(!settings::health_check_disabled(&numeric));
+    assert!(!settings::health_check_disabled(&numeric, &SecretLookup::environment_only()).unwrap());
     let blank = environment_map(&[(lookup_name, "")]);
-    assert!(!settings::health_check_disabled(&blank));
+    assert!(!settings::health_check_disabled(&blank, &SecretLookup::environment_only()).unwrap());
 }
 
 #[test]

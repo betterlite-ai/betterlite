@@ -4,14 +4,18 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use crate::startup_checks::database_steps::lifecycle::start;
+use crate::startup_checks::database_steps::tests::{lifecycle_inputs, load_config};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_views::contracts::{SupportsExecuteRaw as _, SupportsRawQueries as _};
+use betterlite_db::database_views::definitions::RUNTIME_VIEWS;
+use betterlite_db::database_views::runtime::{create_missing_views, create_view_tolerating_race};
 use betterlite_db::db_lifecycle::LifecycleDatabase as _;
 use betterlite_db::db_lifecycle::health::HealthTarget as _;
 use betterlite_db::db_lifecycle::views::ViewCatalog as _;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, pause, resume, timeout};
 
 use super::PostgresLifecycle;
 use crate::startup_checks::database_steps::lifecycle::LifecycleDatabaseError;
@@ -19,6 +23,8 @@ use crate::startup_checks::database_steps::tests::ConfigDatabase;
 
 fn lifecycle_without_pool() -> PostgresLifecycle {
     PostgresLifecycle {
+        reader: None,
+        probe_timeout: Duration::from_secs(5),
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
     }
@@ -26,6 +32,8 @@ fn lifecycle_without_pool() -> PostgresLifecycle {
 
 fn lifecycle(database: &ConfigDatabase) -> PostgresLifecycle {
     PostgresLifecycle {
+        reader: None,
+        probe_timeout: Duration::from_secs(5),
         store: Arc::clone(&database.handle.store),
         availability: Arc::clone(&database.handle.availability),
     }
@@ -101,13 +109,9 @@ async fn absent_spend_table_preserves_sqlstate() {
     let database = ConfigDatabase::open(Vec::new()).await;
     let target = lifecycle(&database);
     let error = target.spend_logs_row_count().await.unwrap_err();
-    let LifecycleDatabaseError::Database {
-        source: DbError::SqlState { code, .. },
-    } = error
-    else {
-        panic!("expected a database query error");
-    };
-    assert_eq!(code.code(), "42P01");
+    assert!(matches!(error, LifecycleDatabaseError::MissingRelation));
+    assert_eq!(error.to_string(), "relation does not exist (42P01)");
+    assert!(!format!("{error:?}").contains("LiteLLM_SpendLogs"));
     database.close().await;
 }
 
@@ -171,5 +175,85 @@ async fn gate_table_presence_tracks_table_creation() {
         .await
         .unwrap();
     assert!(target.gate_table_present().await.unwrap());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn creates_missing_spend_view_and_accepts_a_concurrent_creator() {
+    let mut statements = vec![String::from(
+        r#"CREATE TABLE "LiteLLM_SpendLogs" ("startTime" timestamp, spend numeric)"#,
+    )];
+    for view in RUNTIME_VIEWS {
+        if view.name != "MonthlyGlobalSpend" {
+            statements.push(format!(r#"CREATE VIEW "{}" AS SELECT 1 AS id"#, view.name));
+        }
+    }
+    let database = ConfigDatabase::open(statements).await;
+    let target = lifecycle(&database);
+    create_missing_views(&target).await.unwrap();
+    let names = target
+        .existing_views("public", &["MonthlyGlobalSpend"])
+        .await
+        .unwrap();
+    assert_eq!(names, ["MonthlyGlobalSpend"]);
+    let ddl = r#"CREATE VIEW "MonthlyGlobalSpend" AS SELECT 1 AS id"#;
+    let duplicate = target.execute_raw(ddl).await.unwrap_err();
+    assert!(matches!(
+        duplicate,
+        LifecycleDatabaseError::DuplicateRelation
+    ));
+    assert!(!duplicate.to_string().contains("MonthlyGlobalSpend"));
+    create_view_tolerating_race(&target, "MonthlyGlobalSpend", ddl)
+        .await
+        .unwrap();
+    database.close().await;
+}
+
+#[tokio::test]
+async fn routes_probes_to_the_reader_until_degraded() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let mut target = lifecycle_without_pool();
+    target.reader = Some(Arc::clone(&database.handle.store));
+    target.probe_target().probe().await.unwrap();
+    assert!(target.writer_is_read_only().await.is_err());
+    target
+        .availability
+        .reader_unavailable
+        .store(true, Ordering::Relaxed);
+    assert!(target.probe_target().probe().await.is_err());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn watchdog_probes_keep_the_ten_second_timeout() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let first = database.handle.store.session().await.unwrap();
+    let second = database.handle.store.session().await.unwrap();
+    let config = load_config(
+        "",
+        &[("PRISMA_HEALTH_WATCHDOG_PROBE_TIMEOUT_SECONDS", "10")],
+    );
+    let mut inputs = lifecycle_inputs();
+    inputs.health_check_disabled = true;
+    let (active, failure) = start(&config, inputs, &database.handle).await;
+    assert!(failure.is_none());
+    let watchdog = &active.workers.watchdog.database;
+    assert_eq!(watchdog.probe_timeout, Duration::from_secs(10));
+    let routed = watchdog.probe_target();
+    pause();
+    let six_seconds = Duration::from_secs(6);
+    assert!(timeout(six_seconds, routed.probe()).await.is_err());
+    assert!(
+        timeout(six_seconds, watchdog.writer_is_read_only())
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        active.workers.views.database.probe().await,
+        Err(LifecycleDatabaseError::Timeout)
+    ));
+    resume();
+    drop((first, second));
+    active.stop().await;
     database.close().await;
 }

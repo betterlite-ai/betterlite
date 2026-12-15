@@ -2,9 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_db::auth_reconnect::probe::writer_select_one;
-use betterlite_db::db_lifecycle::health::HealthFailure;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl;
-use betterlite_db::db_lifecycle::{HealthFailureReporter, LifecycleFuture, ProxyStateSink};
+use betterlite_db::db_lifecycle::{LifecycleFuture, ProxyStateSink};
 use betterlite_db::postgres_store::session::PostgresStore;
 use tokio::time::timeout as time_limit;
 
@@ -15,8 +14,6 @@ const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct PostgresReconnect {
     pub(super) store: Arc<PostgresStore>,
 }
-
-pub(super) struct LoggingReporter;
 
 impl PostgresReconnect {
     async fn attempt<'borrow>(
@@ -67,14 +64,6 @@ impl ReconnectControl for PostgresReconnect {
         timeout: Option<Duration>,
     ) -> LifecycleFuture<'borrow, bool> {
         Box::pin(self.attempt(reason, timeout))
-    }
-}
-
-impl HealthFailureReporter for LoggingReporter {
-    fn report(&self, failure: HealthFailure) -> LifecycleFuture<'_, ()> {
-        Box::pin(async move {
-            tracing::error!("LiteLLM Prisma Client Exception: {}", failure.message);
-        })
     }
 }
 

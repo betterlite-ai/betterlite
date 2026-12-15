@@ -38,6 +38,7 @@ use betterlite_server_ops::redis_cache_wiring::hooks::{
 use secrecy::SecretString;
 use thiserror::Error;
 
+use self::lifecycle::LifecycleInputs;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::ports::AgentGrantMigration;
 
@@ -120,6 +121,7 @@ pub async fn open_database(
     environment: &BTreeMap<String, String>,
     refresh: Option<Arc<dyn CredentialRefresh>>,
     availability: Arc<Availability>,
+    inputs: LifecycleInputs,
 ) -> Result<Option<OpenDatabase>, DatabaseStepError> {
     let mut startup_settings = StartupSettings::from_config(config);
     startup_settings.database_url = settings::environment_url(environment, "DATABASE_URL");
@@ -127,7 +129,7 @@ pub async fn open_database(
     if startup_settings.database_url.is_none() {
         return Ok(None);
     }
-    open::open(config, environment, startup_settings, refresh, availability).await
+    open::open(config, inputs, startup_settings, refresh, availability).await
 }
 
 pub async fn run_migrations(

@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::SystemClock;
@@ -14,11 +13,11 @@ use betterlite_db::db_lifecycle::{
     DatabaseFailure, HealthFailureReporter, ProxyStateSink, TrackedTask,
 };
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
 use self::postgres::PostgresLifecycle;
-use self::reconnect::{LoggingReporter, PostgresReconnect};
-use super::settings;
+use self::reconnect::PostgresReconnect;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::proxy_state::ProxyState;
 
@@ -37,6 +36,10 @@ pub enum LifecycleDatabaseError {
     },
     #[error("the database lifecycle operation timed out")]
     Timeout,
+    #[error("relation does not exist (42P01)")]
+    MissingRelation,
+    #[error("relation already exists")]
+    DuplicateRelation,
 }
 
 impl DatabaseFailure for LifecycleDatabaseError {
@@ -44,14 +47,34 @@ impl DatabaseFailure for LifecycleDatabaseError {
         match self {
             Self::Database { source } => session_is_transport_error(source),
             Self::Timeout => true,
+            Self::MissingRelation | Self::DuplicateRelation => false,
         }
     }
+}
+
+pub struct LifecycleInputs {
+    pub reporter: Arc<dyn HealthFailureReporter>,
+    pub clock: SystemClock,
+    pub health_check_disabled: bool,
+    pub reader: Option<Arc<PostgresStore>>,
 }
 
 pub struct LifecycleWorkers {
     views: LifecycleViews,
     watchdog: LifecycleWatchdog,
     tasks: TaskTracker,
+}
+
+impl Drop for LifecycleWorkers {
+    fn drop(&mut self) {
+        for task in [&self.watchdog.task, &self.views.task] {
+            let slot = task.handle.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(handle) = slot.as_ref() {
+                handle.abort();
+            }
+        }
+        self.tasks.close();
+    }
 }
 
 pub struct DatabaseLifecycle {
@@ -99,6 +122,7 @@ fn start_watchdog(
     config: &Config,
     database: &PostgresLifecycle,
     handle: &DatabaseHandle,
+    clock: SystemClock,
 ) -> LifecycleWatchdog {
     let reconnect = Arc::new(PostgresReconnect {
         store: Arc::clone(&handle.store),
@@ -106,12 +130,15 @@ fn start_watchdog(
     let read_only = Arc::new(ReadOnlyWriter {
         reconnect: Arc::clone(&reconnect),
         cooldown: config.sections.auth_reconnect.cooldown,
-        clock: SystemClock,
+        clock,
         state: Mutex::new(RecreateState::default()),
     });
     let section = &config.sections.db_watchdog;
     Arc::new(Watchdog {
-        database: database.clone(),
+        database: PostgresLifecycle {
+            probe_timeout: section.probe_timeout,
+            ..database.clone()
+        },
         reconnect,
         read_only,
         settings: WatchdogSettings {
@@ -126,55 +153,38 @@ fn start_watchdog(
     })
 }
 
-async fn startup_probe(
-    database: PostgresLifecycle,
-    reporter: Arc<dyn HealthFailureReporter>,
-    tasks: TaskTracker,
-) -> Option<LifecycleDatabaseError> {
-    let checker = HealthChecker {
-        database,
-        reporter,
-        tasks,
-    };
-    checker.run_health_check().await.err()
-}
-
 pub(super) async fn start(
     config: &Config,
-    environment: &BTreeMap<String, String>,
+    inputs: LifecycleInputs,
     handle: &DatabaseHandle,
 ) -> (DatabaseLifecycle, Option<LifecycleDatabaseError>) {
     let tasks = TaskTracker::new();
     let state = Arc::new(ProxyState::default());
-    let reporter: Arc<dyn HealthFailureReporter> = Arc::new(LoggingReporter);
     let database = PostgresLifecycle {
         store: Arc::clone(&handle.store),
         availability: Arc::clone(&handle.availability),
+        reader: inputs.reader,
+        probe_timeout: postgres::LIFECYCLE_OPERATION_TIMEOUT,
     };
     let views = start_views(
         config,
         &database,
         tasks.clone(),
-        Arc::clone(&reporter),
+        inputs.reporter,
         Arc::<ProxyState>::clone(&state),
     );
-    let watchdog = start_watchdog(config, &database, handle);
-    views.start(&tasks);
-    watchdog.start(&tasks);
-    let startup_failure = if settings::health_check_disabled(environment) {
+    let watchdog = start_watchdog(config, &database, handle, inputs.clock);
+    let workers = LifecycleWorkers {
+        views,
+        watchdog,
+        tasks,
+    };
+    workers.views.start(&workers.tasks);
+    workers.watchdog.start(&workers.tasks);
+    let startup_failure = if inputs.health_check_disabled {
         None
     } else {
-        startup_probe(database, reporter, tasks.clone()).await
+        workers.views.health.run_health_check().await.err()
     };
-    (
-        DatabaseLifecycle {
-            workers: LifecycleWorkers {
-                views,
-                watchdog,
-                tasks,
-            },
-            state,
-        },
-        startup_failure,
-    )
+    (DatabaseLifecycle { workers, state }, startup_failure)
 }
