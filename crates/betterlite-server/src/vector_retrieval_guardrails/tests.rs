@@ -25,6 +25,7 @@ use betterlite_server_guardrails::guardrails::pipeline_executor::hooks::{
     HookFuture, OwnGuardrailHooks, OwnPostCall, OwnPreCall, PipelineGuardrail, RegisteredEntry,
     RegisteredGuardrails, StepGuardrail,
 };
+use rstest::rstest;
 
 use super::{Callbacks, Retrieval, ScanError, Scanner};
 
@@ -197,33 +198,27 @@ async fn own_hooks_scan_only_retrieved_messages() {
     assert_eq!(refused.to_string(), "refused");
 }
 
+#[rstest]
+#[case::text("reject", "denied")]
+#[case::sensitive_data_route(
+    "route",
+    "route asked to reroute the request to local over retrieved content; a request cannot be rerouted after retrieval, so it was blocked"
+)]
 #[tokio::test]
-async fn own_rejections_include_guardrail_context() {
+async fn own_rejections_include_guardrail_context(
+    #[case] name: &str,
+    #[case] expected_error: &str,
+) {
     let mut scanner = Scanner(&Registry);
     let data = own_request();
     let messages: Vec<ChatMessage> =
         serde_json::from_str(r#"[{"role":"user","content":"retrieved"}]"#).unwrap();
     let chosen = scanner.select(&data).await.unwrap();
-    let [_, reject, route, _, _] = chosen.as_slice() else {
-        panic!("missing own hooks")
-    };
-    for (entry, name, message) in [
-        (reject, "reject", "denied"),
-        (
-            route,
-            "route",
-            "route asked to reroute the request to local over retrieved content; a request cannot be rerouted after retrieval, so it was blocked",
-        ),
-    ] {
-        let rejected = scanner
-            .scan(entry, &data, messages.clone())
-            .await
-            .unwrap_err();
-        assert_rejected(rejected, name, message);
-    }
-}
-
-fn assert_rejected(error: ScanError, name: &str, message: &str) {
+    let callback = chosen
+        .iter()
+        .find(|entry| entry.0.guardrail_name() == Some(name))
+        .unwrap();
+    let error = scanner.scan(callback, &data, messages).await.unwrap_err();
     let ScanError::Apply(failure) = error else {
         panic!("expected a rejection")
     };
@@ -231,16 +226,18 @@ fn assert_rejected(error: ScanError, name: &str, message: &str) {
         panic!("expected an HTTP error")
     };
     assert_eq!(status, 400);
-    for (field, expected) in [
-        ("guardrail_name", name),
-        ("guardrail_mode", "pre_call"),
-        ("error", message),
-    ] {
-        assert_eq!(
-            detail.get(field),
-            Some(&GuardrailValue::Text(expected.to_owned()))
-        );
-    }
+    assert_eq!(
+        detail.get("guardrail_name"),
+        Some(&GuardrailValue::Text(name.to_owned()))
+    );
+    assert_eq!(
+        detail.get("guardrail_mode"),
+        Some(&GuardrailValue::Text("pre_call".to_owned()))
+    );
+    assert_eq!(
+        detail.get("error"),
+        Some(&GuardrailValue::Text(expected_error.to_owned()))
+    );
 }
 
 fn assert_own_request(call: &OwnPreCall<'_>) {
