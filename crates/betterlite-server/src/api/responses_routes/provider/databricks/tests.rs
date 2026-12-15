@@ -308,6 +308,20 @@ fn map_params_clamps_only_low_integer_output_tokens() {
     );
 }
 
+#[test]
+fn non_gpt5_models_keep_sampling_params() {
+    let environment = BTreeMap::new();
+    let request = provider(&environment, test_client());
+    let params: Params =
+        serde_json::from_str(r#"{"temperature":0.5,"top_p":0.9}"#).expect("the params parse");
+    assert_eq!(
+        request
+            .map_params(&params, "databricks/databricks-llama-3-1-70b", false)
+            .expect("non GPT-5 models allow these sampling params"),
+        params
+    );
+}
+
 #[rstest]
 #[case::temperature("temperature", 0.5_f64)]
 #[case::top_p("top_p", 0.9_f64)]
