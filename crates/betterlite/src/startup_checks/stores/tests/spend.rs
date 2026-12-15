@@ -1,3 +1,4 @@
+use std::error::Error as _;
 use std::future::pending;
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5,15 +6,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_cache::WriteOptions;
+use betterlite_auth::auth_cache::{AuthCacheError, WriteOptions};
 use betterlite_auth::auth_model_budgets::global_spend::{
     COORDINATOR_WAIT, GLOBAL_SPEND_LOG_PREFIX, GlobalSpendFetcher, ProxyBudgetAlert,
     ProxyBudgetAlertSink, ProxyBudgetRows, get_global_proxy_spend,
 };
 use betterlite_auth::auth_model_budgets::rows::SpendReadError;
-use betterlite_cache::backend::memory::MemoryCacheOps as _;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::backend::memory::{MemoryCache, MemoryCacheOps as _};
 use betterlite_cache::backend::{CacheBackend, CacheResult, Ttl};
-use betterlite_cache::coordinator::EventDrivenCacheCoordinator;
+use betterlite_cache::coordinator::{AsyncCacheProtocol as _, EventDrivenCacheCoordinator};
+use betterlite_cache::dual_cache::DualCacheError;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
@@ -24,7 +27,9 @@ use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 
 use crate::startup_checks::spend::GlobalSpendFetch as _;
-use crate::startup_checks::stores::global_spend::{DatabaseGlobalSpend, SharedAuthCacheBackend};
+use crate::startup_checks::stores::global_spend::{
+    DatabaseGlobalSpend, FetcherCache, FetcherCacheError,
+};
 use crate::startup_checks::stores::tests::support::{Case, FIXED_EPOCH_SECONDS, memory_caches};
 
 struct GatedRows {
@@ -111,27 +116,51 @@ impl ProxyBudgetAlertSink for NoAlerts {
 }
 
 fn memory_cache() -> Arc<dyn CacheBackend> {
-    Arc::new(SharedAuthCacheBackend {
-        cache: memory_caches().cache,
-    })
+    let operations = LocalMemoryOps::new(1024_i64, Arc::new(|| FIXED_EPOCH_SECONDS)).unwrap();
+    Arc::new(MemoryCache { operations })
 }
 
 #[test]
-fn shared_auth_cache_backend_uses_the_gateway_default_ttl() {
-    let caches = memory_caches();
-    let backend = SharedAuthCacheBackend {
-        cache: Arc::clone(&caches.cache),
-    };
-    assert_eq!(backend.default_ttl(), 60_i64);
+fn auth_cache_write_errors_keep_the_backend_cause() {
+    let source = AuthCacheError::from(DualCacheError::UnrepresentableValue);
+    let error = FetcherCacheError::from(source);
+    let auth = error
+        .source()
+        .unwrap()
+        .downcast_ref::<AuthCacheError>()
+        .unwrap();
+    assert!(matches!(auth, AuthCacheError::Backend(_)));
+}
+
+#[tokio::test]
+async fn spend_encoding_preserves_number_and_serialization_errors() {
+    let case = Case::new().await;
+    let store = database_global_spend(&case);
+    for value in [
+        CacheValue::Text("bad".to_owned()),
+        CacheValue::Bytes(vec![1_u8]),
+    ] {
+        let error = FetcherCache(&store)
+            .async_set_cache(GLOBAL_PROXY_SPEND_CACHE_KEY, value, None)
+            .await
+            .unwrap_err();
+        assert!(error.source().unwrap().is::<serde_json::Error>());
+    }
+    assert_eq!(
+        store
+            .cache
+            .async_get(GLOBAL_PROXY_SPEND_CACHE_KEY, false)
+            .await,
+        None
+    );
+    case.close().await;
 }
 
 #[tokio::test]
 async fn shared_auth_cache_backend_preserves_an_explicit_ttl() {
-    let caches = memory_caches();
-    let backend = SharedAuthCacheBackend {
-        cache: Arc::clone(&caches.cache),
-    };
-    backend
+    let case = Case::new().await;
+    let backend = database_global_spend(&case);
+    FetcherCache(&backend)
         .async_set_cache(
             GLOBAL_PROXY_SPEND_CACHE_KEY,
             CacheValue::Text("12.5".to_owned()),
@@ -139,7 +168,7 @@ async fn shared_auth_cache_backend_preserves_an_explicit_ttl() {
         )
         .await
         .unwrap();
-    let entries = caches
+    let entries = backend
         .cache
         .in_memory_cache_for(GLOBAL_PROXY_SPEND_CACHE_KEY)
         .ttl_entries()
@@ -151,6 +180,7 @@ async fn shared_auth_cache_backend_preserves_an_explicit_ttl() {
             .map(|(_key, expiry)| *expiry),
         Some(FIXED_EPOCH_SECONDS + 12.0_f64)
     );
+    case.close().await;
 }
 
 fn global_spend(
@@ -175,27 +205,27 @@ fn global_spend(
     })
 }
 
-fn database_global_spend(
-    case: &Case,
-    cache: Arc<dyn CacheBackend>,
-    deadline_seconds: f64,
-) -> DatabaseGlobalSpend {
+fn database_global_spend(case: &Case) -> DatabaseGlobalSpend {
     let concrete = Arc::clone(&case.store);
     let rows: Arc<dyn ProxyBudgetRows> = concrete;
     DatabaseGlobalSpend {
-        fetcher: global_spend(rows, cache, deadline_seconds),
+        fetcher: global_spend(rows, memory_cache(), 5.0_f64),
+        cache: memory_caches().cache,
     }
 }
 
-async fn cached_spend(cache: &dyn CacheBackend) -> Decimal {
-    let cached = cache
-        .async_get_cache(GLOBAL_PROXY_SPEND_CACHE_KEY)
-        .await
-        .unwrap();
-    let Some(CacheValue::Text(text)) = cached else {
-        panic!("the spend cache holds the spend text");
-    };
-    Decimal::from_str(&text).unwrap()
+async fn assert_cached_spend(store: &DatabaseGlobalSpend, digits: &str) {
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    let total = serde_json::Number::from_str(digits).unwrap();
+    assert_eq!(
+        store.cache.async_get(key, false).await,
+        Some(Json::Number(total))
+    );
+    let spend =
+        get_global_proxy_spend(Decimal::ONE, Some(store.fetcher.as_ref()), "admin", "token")
+            .await
+            .unwrap();
+    assert_eq!(spend, Some(Decimal::from_str(digits).unwrap()));
 }
 
 async fn release_one_shared_spend_load(rows: &GatedRows) {
@@ -212,10 +242,14 @@ async fn global_spend_warms_auth_cache_with_seeded_total() {
         r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend") VALUES ('litellm-proxy-budget', 12.5)"#,
     )
     .await;
-    let cache = memory_cache();
-    let store = database_global_spend(&case, Arc::clone(&cache), 5.0_f64);
+    let store = database_global_spend(&case);
     store.fetch_global_spend().await.unwrap();
-    assert_eq!(cached_spend(cache.as_ref()).await, Decimal::new(125, 1));
+    assert_cached_spend(&store, "12.5").await;
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    assert_eq!(
+        store.fetcher.cache.async_get_ttl(key).await.unwrap(),
+        Some(FIXED_EPOCH_SECONDS + 60.0_f64)
+    );
     case.close().await;
 }
 
@@ -226,11 +260,8 @@ async fn global_spend_keeps_an_existing_cached_total() {
         r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend") VALUES ('litellm-proxy-budget', 12.5)"#,
     )
     .await;
-    let caches = memory_caches();
-    let cache: Arc<dyn CacheBackend> = Arc::new(SharedAuthCacheBackend {
-        cache: Arc::clone(&caches.cache),
-    });
-    caches
+    let store = database_global_spend(&case);
+    store
         .cache
         .async_set(
             Some(GLOBAL_PROXY_SPEND_CACHE_KEY),
@@ -239,24 +270,19 @@ async fn global_spend_keeps_an_existing_cached_total() {
         )
         .await
         .unwrap();
-    let store = database_global_spend(&case, Arc::clone(&cache), 5.0_f64);
     store.fetch_global_spend().await.unwrap();
-    assert_eq!(cached_spend(cache.as_ref()).await, Decimal::new(995, 1));
+    assert_cached_spend(&store, "99.5").await;
     case.close().await;
 }
 
 #[tokio::test]
 async fn global_spend_without_a_proxy_row_warms_the_cache_with_null() {
     let case = Case::new().await;
-    let caches = memory_caches();
-    let cache = Arc::new(SharedAuthCacheBackend {
-        cache: Arc::clone(&caches.cache),
-    });
-    let store = database_global_spend(&case, cache, 5.0_f64);
+    let store = database_global_spend(&case);
     store.fetch_global_spend().await.unwrap();
     let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
-    assert_eq!(caches.cache.async_get(key, false).await, None);
-    let memory = caches.cache.in_memory_cache_for(key);
+    assert_eq!(store.cache.async_get(key, false).await, None);
+    let memory = store.cache.in_memory_cache_for(key);
     assert_eq!(memory.get_cache(key).unwrap(), Some(CacheValue::Null));
     case.close().await;
 }
@@ -271,10 +297,10 @@ async fn global_spend_concurrent_misses_share_one_read() {
     });
     let concrete = Arc::clone(&rows);
     let rows_port: Arc<dyn ProxyBudgetRows> = concrete;
-    let cache = memory_cache();
-    let store = Arc::new(DatabaseGlobalSpend {
-        fetcher: global_spend(rows_port, Arc::clone(&cache), 5.0_f64),
-    });
+    let store = DatabaseGlobalSpend {
+        fetcher: global_spend(rows_port, memory_cache(), 5.0_f64),
+        cache: memory_caches().cache,
+    };
     let leader = store.fetch_rows();
     let follower = async {
         rows.wait_until_started().await;
@@ -285,7 +311,7 @@ async fn global_spend_concurrent_misses_share_one_read() {
     first.unwrap();
     second.unwrap();
     assert_eq!(rows.calls.load(Ordering::SeqCst), 1_usize);
-    assert_eq!(cached_spend(cache.as_ref()).await, Decimal::new(125, 1));
+    assert_cached_spend(&store, "12.5").await;
 }
 
 #[tokio::test]
@@ -298,34 +324,46 @@ async fn global_spend_warmup_and_authenticated_request_share_one_read() {
     });
     let concrete = Arc::clone(&rows);
     let rows_port: Arc<dyn ProxyBudgetRows> = concrete;
-    let auth_cache = memory_caches();
-    let cache = Arc::new(SharedAuthCacheBackend {
-        cache: Arc::clone(&auth_cache.cache),
-    });
-    let cache_backend: Arc<dyn CacheBackend> = cache;
-    let fetcher = global_spend(rows_port, Arc::clone(&cache_backend), 5.0_f64);
+    let fetcher = global_spend(rows_port, memory_cache(), 5.0_f64);
     let store = DatabaseGlobalSpend {
+        cache: memory_caches().cache,
         fetcher: Arc::clone(&fetcher),
     };
     let warmup = store.fetch_global_spend();
     let authenticated =
         get_global_proxy_spend(Decimal::ONE, Some(fetcher.as_ref()), "admin", "token");
     let release = release_one_shared_spend_load(rows.as_ref());
-    let (warm, request, ()) = tokio::join!(warmup, authenticated, release);
+    let (warm, request, ()) = tokio::join!(biased; warmup, authenticated, release);
     warm.unwrap();
     assert_eq!(request.unwrap(), Some(Decimal::new(125, 1)));
+    assert_cached_spend(&store, "12.5").await;
     assert_eq!(rows.calls.load(Ordering::SeqCst), 1_usize);
-    assert_eq!(
-        cached_spend(cache_backend.as_ref()).await,
-        Decimal::new(125, 1)
-    );
-    assert_eq!(
-        auth_cache
-            .cache
-            .async_get(GLOBAL_PROXY_SPEND_CACHE_KEY, true)
-            .await,
-        Some(Json::Number(serde_json::Number::from_str("12.5").unwrap()))
-    );
+}
+
+#[tokio::test]
+async fn request_leading_warmup_populates_both_caches() {
+    let rows = Arc::new(GatedRows {
+        spend: Some(Decimal::new(125, 1)),
+        started: Semaphore::new(0),
+        release: Semaphore::new(0),
+        calls: AtomicUsize::new(0),
+    });
+    let concrete = Arc::clone(&rows);
+    let store = DatabaseGlobalSpend {
+        fetcher: global_spend(concrete, memory_cache(), 5.0_f64),
+        cache: memory_caches().cache,
+    };
+    let request =
+        get_global_proxy_spend(Decimal::ONE, Some(store.fetcher.as_ref()), "admin", "token");
+    let warmup = async {
+        rows.wait_until_started().await;
+        rows.release.add_permits(1);
+        store.fetch_global_spend().await.unwrap();
+    };
+    let (result, ()) = tokio::join!(request, warmup);
+    assert_eq!(result.unwrap(), Some(Decimal::new(125, 1)));
+    assert_cached_spend(&store, "12.5").await;
+    assert_eq!(rows.calls.load(Ordering::SeqCst), 1_usize);
 }
 
 #[tokio::test]
@@ -338,6 +376,7 @@ async fn global_spend_stalled_lookup_fails_at_the_deadline() {
     let cache = memory_cache();
     let fetcher = global_spend(rows_port, cache, 0.05_f64);
     let store = DatabaseGlobalSpend {
+        cache: memory_caches().cache,
         fetcher: Arc::clone(&fetcher),
     };
     let error = store.fetch_rows().await.unwrap_err();
@@ -361,6 +400,7 @@ async fn global_spend_rejects_an_unrepresentable_deadline_before_reading() {
     let rows_port: Arc<dyn ProxyBudgetRows> = concrete;
     let cache: Arc<dyn CacheBackend> = Arc::new(StalledCache);
     let store = DatabaseGlobalSpend {
+        cache: memory_caches().cache,
         fetcher: global_spend(rows_port, cache, f64::MAX),
     };
     let error = store.fetch_rows().await.unwrap_err();
@@ -377,6 +417,7 @@ async fn global_spend_stalled_cache_fails_at_the_deadline() {
     let rows_port: Arc<dyn ProxyBudgetRows> = concrete;
     let cache: Arc<dyn CacheBackend> = Arc::new(StalledCache);
     let store = DatabaseGlobalSpend {
+        cache: memory_caches().cache,
         fetcher: global_spend(rows_port, cache, 0.05_f64),
     };
     let error = store.fetch_rows().await.unwrap_err();
@@ -396,6 +437,7 @@ async fn global_spend_stalled_cache_write_fails_at_the_deadline() {
     let rows_port: Arc<dyn ProxyBudgetRows> = concrete;
     let cache: Arc<dyn CacheBackend> = Arc::new(StalledCacheWrite);
     let store = DatabaseGlobalSpend {
+        cache: memory_caches().cache,
         fetcher: global_spend(rows_port, cache, 0.05_f64),
     };
     let error = store.fetch_rows().await.unwrap_err();
