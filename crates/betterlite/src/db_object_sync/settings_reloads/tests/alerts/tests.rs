@@ -25,20 +25,22 @@ async fn failed_beta_header_read_alerts_the_proxy() {
         r#"{"db_exceptions":"https://example.test/hook"}"#,
     )));
     let alerts = harness.logging.slack_alerting();
-    for (types, expected) in [
-        (r#"["budget_alerts"]"#, 0_usize),
-        (r#"["db_exceptions"]"#, 1_usize),
-        (r#"["budget_alerts"]"#, 1_usize),
-    ] {
-        sink.apply(RuntimeEffect::AlertTypes(json(types)));
-        reloads.reload_beta_headers().await;
-        assert_eq!(alerts.snapshot().delivery.queue.pending().len(), expected);
-    }
+    sink.apply(RuntimeEffect::AlertTypes(json(r#"["budget_alerts"]"#)));
+    reloads.reload_beta_headers().await;
+    assert!(alerts.snapshot().delivery.queue.pending().is_empty());
+
+    sink.apply(RuntimeEffect::AlertTypes(json(r#"["db_exceptions"]"#)));
+    reloads.reload_beta_headers().await;
     let pending = alerts.snapshot().delivery.queue.pending();
+    assert_eq!(pending.len(), 1);
     assert!(
         pending[0]
             .payload
             .text
             .contains("DB read/write call failed")
     );
+
+    sink.apply(RuntimeEffect::AlertTypes(json(r#"["budget_alerts"]"#)));
+    reloads.reload_beta_headers().await;
+    assert_eq!(alerts.snapshot().delivery.queue.pending().len(), 1);
 }

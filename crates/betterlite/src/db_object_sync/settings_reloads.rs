@@ -118,14 +118,14 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
         let reloader = &mut *self.reloader.lock().await;
         self.prepare_environment(&mut reloader.environment).await;
         let store = sso_settings(&self.handle);
-        if timeout(self.read_timeout, reloader.reload_sso(&store))
-            .await
-            .is_err()
-        {
-            tracing::error!("SSO settings read timed out");
-            return;
+        match timeout(self.read_timeout, reloader.reload_sso(&store)).await {
+            Ok(()) => {
+                self.publish_environment(&reloader.environment).await;
+            }
+            Err(error) => {
+                tracing::error!(%error, "SSO settings read timed out");
+            }
         }
-        self.publish_environment(&reloader.environment).await;
     }
 
     pub async fn reload_cache_settings(&self) {

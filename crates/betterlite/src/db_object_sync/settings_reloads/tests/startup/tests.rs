@@ -151,8 +151,11 @@ async fn intercepts_native_bedrock_web_search(#[case] call_type: CallType, #[cas
     harness.close().await;
 }
 
+#[rstest]
+#[case::unresolved("unknown")]
+#[case::disabled("anthropic/claude-3")]
 #[tokio::test]
-async fn messages_preserve_params_and_skip_unresolved_or_disabled_providers() {
+async fn messages_preserve_params_and_skip_unresolved_or_disabled_providers(#[case] model: &str) {
     let harness = Harness::unconnected(None);
     harness.websearch.apply(Some(&WebsearchParams::default()));
     let listed = callbacks::callbacks(harness.logging.as_ref()).await;
@@ -162,14 +165,12 @@ async fn messages_preserve_params_and_skip_unresolved_or_disabled_providers() {
             .unwrap();
     let messages = CallType::AanthropicMessages;
     let callback = &listed[0];
-    for model in ["unknown", "anthropic/claude-3"] {
-        request.insert("model".to_owned(), JsonValue::String(model.to_owned()));
-        let skipped = callback
-            .pre_call(&principal, &mut request, messages)
-            .await
-            .unwrap();
-        assert_eq!(skipped, PreCallReturn::Unchanged);
-    }
+    request.insert("model".to_owned(), JsonValue::String(model.to_owned()));
+    let skipped = callback
+        .pre_call(&principal, &mut request, messages)
+        .await
+        .unwrap();
+    assert_eq!(skipped, PreCallReturn::Unchanged);
     let params = json(r#"{"custom_llm_provider":"bedrock","extra":true}"#);
     request.insert("litellm_params".to_owned(), params.clone());
     let result = callback

@@ -22,11 +22,14 @@ fn vault_reload_changes_the_deployment_lookup() {
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
     let mut servers = JoinSet::new();
-    for secret in ["managed", "replacement"] {
-        runtime.block_on(install_vault(&harness, &mut servers, secret));
-        runtime.block_on(reloads.reload_vault_config());
-        check_managed_lookup(&lookup, secret);
-    }
+    runtime.block_on(install_vault(&harness, &mut servers, "managed"));
+    runtime.block_on(reloads.reload_vault_config());
+    check_managed_lookup(&lookup, "managed");
+
+    runtime.block_on(install_vault(&harness, &mut servers, "replacement"));
+    runtime.block_on(reloads.reload_vault_config());
+    check_managed_lookup(&lookup, "replacement");
+
     runtime.block_on(async {
         harness
             .database()
