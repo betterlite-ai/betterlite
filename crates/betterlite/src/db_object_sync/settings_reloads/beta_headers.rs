@@ -3,18 +3,26 @@ use std::sync::Arc;
 
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use betterlite_cache::backend::memory::MemoryCacheOps;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::migration_ledger::lock::JitterSource;
 use betterlite_db::postgres_store::table_client::StoreTableClient;
+use betterlite_db::reload_schedule::ReloadSchedule;
 use betterlite_db::reload_schedule::store::ScheduleDeadlines;
+use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::access::CONFIG_ATTRIBUTE;
+use betterlite_db::table_ops::inserts::TableInserts as _;
+use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_db::table_ops::{
     ConfigParamInvalidator, InvalidateFuture, TableOps, TablePorts, TableSettings,
 };
 use betterlite_db::tool_spend::RetryPause;
 use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
-use betterlite_server_ops::periodic_reloads::config_rows::DatabaseReloadConfigRows;
+use betterlite_server_ops::periodic_reloads::config_rows::{
+    ConfigRowsError, DatabaseReloadConfigRows, ReloadConfigRows,
+};
+use chrono::{DateTime, Utc};
 
 use super::DatabaseSettingsReloads;
 use super::evictor::CacheEvictor;
@@ -34,6 +42,7 @@ impl JitterSource for ZeroJitter {
 pub(super) struct ReloadPorts {
     pub(super) clock: Arc<dyn WriteClock>,
     pub(super) pause: Arc<dyn RetryPause>,
+    pub(super) settings: TableSettings,
     pub(super) failures: Arc<ProxyLoggingFailureSink>,
 }
 
@@ -71,7 +80,7 @@ impl ReloadPorts {
         TableOps {
             database: Some(WriterPinnedClient::Writer(client)),
             ports: self.table_ports(),
-            settings: TableSettings::default(),
+            settings: self.settings,
         }
     }
 }
@@ -93,6 +102,67 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
             cache,
             store: &store,
         };
-        self.periodic_checks.check_beta_headers_reload(&rows).await;
+        let bounded = BoundedBetaRows {
+            rows,
+            operations: &operations,
+        };
+        self.periodic_checks
+            .check_beta_headers_reload(&bounded)
+            .await;
+    }
+}
+
+// ConfigRepository::set_param does not apply the schedule deadlines. Route the
+// force_reload upsert through the same bounded TableOps used for config reads.
+pub(super) struct BoundedBetaRows<'view, 'ops, 'store, Rows> {
+    pub(super) rows: Rows,
+    pub(super) operations: &'view TableOps<'ops, StoreTableClient<'store>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum BetaRowError {
+    #[error(transparent)]
+    Read(#[from] ConfigRowsError<Infallible>),
+    #[error("the beta-header reload request could not be cleared: {0}")]
+    Write(#[from] TableOpsError<Infallible>),
+}
+
+impl<Rows> ReloadConfigRows for BoundedBetaRows<'_, '_, '_, Rows>
+where
+    Rows: ReloadConfigRows<Error = ConfigRowsError<Infallible>>,
+{
+    type Error = BetaRowError;
+
+    async fn read_schedule(&self) -> Result<Option<ReloadSchedule>, Self::Error> {
+        self.rows.read_schedule().await.map_err(BetaRowError::Read)
+    }
+
+    async fn record_run(&self, ran_at: DateTime<Utc>) -> Result<(), Self::Error> {
+        self.rows
+            .record_run(ran_at)
+            .await
+            .map_err(BetaRowError::Read)
+    }
+
+    async fn read_beta_headers(&self) -> Result<Option<ConfigParamRow>, Self::Error> {
+        self.rows
+            .read_beta_headers()
+            .await
+            .map_err(BetaRowError::Read)
+    }
+
+    async fn write_beta_headers(&self, value: JsonData) -> Result<(), Self::Error> {
+        let name = "anthropic_beta_headers_reload_config".to_owned();
+        self.operations
+            .insert_config(&[(name, value)])
+            .await
+            .map_err(BetaRowError::Write)
+    }
+
+    async fn evict_beta_headers(&self) -> Result<(), Self::Error> {
+        self.rows
+            .evict_beta_headers()
+            .await
+            .map_err(BetaRowError::Read)
     }
 }

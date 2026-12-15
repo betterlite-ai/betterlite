@@ -56,7 +56,7 @@ impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory
                 OverrideKind::CyberArk => store.fetch().await,
             }
         };
-        match timeout(self.override_timeout, read).await {
+        match timeout(self.read_timeout, read).await {
             Ok(Ok(value)) => Ok(value.filter(|stored| !stored.is_null())),
             Ok(Err(TableError::Database(source))) => Err(native_fault(&source)),
             Ok(Err(source)) => Err(fault(ErrorType::Other, source.to_string())),

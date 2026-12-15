@@ -6,7 +6,7 @@ use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::stored_cipher::DbCipher;
-use betterlite_db::table_ops::DEFAULT_QUERY_TIMEOUT;
+use betterlite_db::table_ops::{DEFAULT_QUERY_TIMEOUT, TableSettings};
 use betterlite_db::tool_spend::RetryPause;
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 use betterlite_server_management::config_override_support::state::OverrideRuntimeState;
@@ -21,6 +21,7 @@ use betterlite_server_ops::periodic_reloads::PeriodicReloadChecks;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::timeout;
 
 use self::beta_headers::ReloadPorts;
 use self::reconnect::PoolReconnect;
@@ -63,7 +64,7 @@ pub struct DatabaseSettingsReloads<'cache, Memory: MemoryCacheOps> {
     handle: DatabaseHandle,
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     ports: ReloadPorts,
-    override_timeout: Duration,
+    read_timeout: Duration,
     periodic_checks: PeriodicReloadChecks,
     cache_settings: Arc<CacheSettingsManager>,
     cache_reinit: Arc<dyn CacheReinit>,
@@ -96,8 +97,9 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
                 clock: parts.clock,
                 pause: parts.pause,
                 failures: parts.failures,
+                settings: TableSettings::default(),
             },
-            override_timeout: DEFAULT_QUERY_TIMEOUT,
+            read_timeout: DEFAULT_QUERY_TIMEOUT,
             periodic_checks: PeriodicReloadChecks {
                 reloads: parts.periodic_reloads,
                 sources: parts.reload_sources,
@@ -115,7 +117,14 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     pub async fn reload_sso_settings(&self) {
         let reloader = &mut *self.reloader.lock().await;
         self.prepare_environment(&mut reloader.environment).await;
-        reloader.reload_sso(&sso_settings(&self.handle)).await;
+        let store = sso_settings(&self.handle);
+        if timeout(self.read_timeout, reloader.reload_sso(&store))
+            .await
+            .is_err()
+        {
+            tracing::error!("SSO settings read timed out");
+            return;
+        }
         self.publish_environment(&reloader.environment).await;
     }
 
@@ -125,14 +134,15 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             store: Arc::clone(&self.handle.store),
             availability: availability_snapshot(&self.handle.availability),
         };
-        self.cache_settings
-            .init_from_db(
-                &store,
-                reloader.cipher.as_ref(),
-                self.cache_reinit.as_ref(),
-                reloader.reconnect.as_mut(),
-            )
-            .await;
+        let reload = self.cache_settings.init_from_db(
+            &store,
+            reloader.cipher.as_ref(),
+            self.cache_reinit.as_ref(),
+            reloader.reconnect.as_mut(),
+        );
+        if timeout(self.read_timeout, reload).await.is_err() {
+            tracing::error!("cache settings read timed out");
+        }
     }
 
     pub async fn reload_semantic_filter(&self) {

@@ -3,8 +3,11 @@
 use std::sync::{Arc, PoisonError};
 
 use crate::db_object_sync::settings_reloads::DatabaseSettingsReloads;
-use crate::db_object_sync::settings_reloads::beta_headers::config_client;
+use crate::db_object_sync::settings_reloads::beta_headers::{BoundedBetaRows, config_client};
+use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_db::reload_schedule::RELOAD_CONFIG_PARAM_NAME;
+use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server::proxy_logging::state::callbacks;
@@ -12,6 +15,9 @@ use betterlite_server_ops::config_param_cache::CONFIG_CACHE_PREFIX;
 use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
 use betterlite_server_ops::db_settings_reload::ports::SemanticFilterReload as _;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+use betterlite_server_ops::periodic_reloads::config_rows::{
+    DatabaseReloadConfigRows, ReloadConfigRows as _,
+};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -524,7 +530,7 @@ async fn stalled_override_read_releases_the_reloader() {
         .batch_execute(r#"LOCK TABLE "LiteLLM_ConfigOverrides" IN ACCESS EXCLUSIVE MODE"#)
         .await
         .unwrap();
-    reloads.override_timeout = Duration::from_millis(50);
+    reloads.read_timeout = Duration::from_millis(50);
     timeout(Duration::from_secs(2), reloads.reload_vault_config())
         .await
         .unwrap();
@@ -623,3 +629,98 @@ ALTER TABLE "LiteLLM_ConfigOverrides" RENAME TO original_overrides;
 CREATE VIEW "LiteLLM_ConfigOverrides" AS
     SELECT config_type, read_override(config_value) AS config_value FROM original_overrides;
 "#;
+
+#[tokio::test]
+async fn locked_beta_update_times_out_and_keeps_force_reload() {
+    let harness = Harness::start(None).await;
+    let database = harness.database();
+    let forced = r#"{"force_reload":true}"#;
+    database.seed_setting(BETA_HEADERS_PARAM, forced).await;
+    let mut session = database.handle.store.session().await.unwrap();
+    let transaction = session.transaction().await.unwrap();
+    transaction
+        .query_one(
+            r#"SELECT param_name FROM "LiteLLM_Config" WHERE param_name = $1 FOR UPDATE"#,
+            &[&BETA_HEADERS_PARAM],
+        )
+        .await
+        .unwrap();
+    let dual = dual_cache();
+    let mut reloads = harness.reloads(&dual);
+    reloads.ports.settings.query_timeout = Duration::from_millis(100);
+    let (logs, _guard) = capture_logs();
+    timeout(Duration::from_secs(3), reloads.reload_beta_headers())
+        .await
+        .unwrap();
+    assert_eq!(harness.beta.calls(), 1);
+    assert!(
+        logs.contents()
+            .contains("Error in _check_and_reload_anthropic_beta_headers")
+    );
+    assert!(logs.contents().contains("did not finish within"));
+    drop(reloads.reloader.try_lock().unwrap());
+    transaction.rollback().await.unwrap();
+    drop(session);
+    assert_eq!(beta_config(database).await, Some(json_data(forced)));
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn stalled_sso_and_cache_reads_release_the_reloader() {
+    let harness = Harness::start(None).await;
+    let dual = dual_cache();
+    let mut reloads = harness.reloads(&dual);
+    let (logs, _guard) = capture_logs();
+    let mut session = harness.database().handle.store.session().await.unwrap();
+    let transaction = session.transaction().await.unwrap();
+    transaction
+        .batch_execute(
+            r#"LOCK TABLE "LiteLLM_SSOConfig", "LiteLLM_CacheConfig" IN ACCESS EXCLUSIVE MODE"#,
+        )
+        .await
+        .unwrap();
+    reloads.read_timeout = Duration::from_millis(100);
+    timeout(Duration::from_secs(3), async {
+        reloads.reload_sso_settings().await;
+        reloads.reload_cache_settings().await;
+    })
+    .await
+    .unwrap();
+    assert!(logs.contents().contains("SSO settings read timed out"));
+    assert!(logs.contents().contains("cache settings read timed out"));
+    drop(reloads.reloader.try_lock().unwrap());
+    transaction.rollback().await.unwrap();
+    drop(session);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn bounded_beta_rows_preserve_schedule_operations() {
+    let harness = Harness::start(None).await;
+    harness
+        .database()
+        .seed_setting(RELOAD_CONFIG_PARAM_NAME, r#"{"interval_hours":6}"#)
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let client = config_client(&reloads.handle);
+    let operations = reloads.ports.operations(&client);
+    let cache = reloads.config_cache.as_ref();
+    let rows = BoundedBetaRows {
+        operations: &operations,
+        rows: DatabaseReloadConfigRows {
+            client: Some(reloads.handle.client()),
+            evictor: &CacheEvictor { cache },
+            cache,
+            deadlines: ScheduleDeadlines::default(),
+            store: &TableConfigParamStore {
+                operations: &operations,
+            },
+        },
+    };
+    rows.record_run(moment(4)).await.unwrap();
+    let schedule = rows.read_schedule().await.unwrap().unwrap();
+    assert_eq!(schedule.interval_hours, Some(6));
+    assert_eq!(schedule.last_run_at, Some(moment(4)));
+    harness.close().await;
+}
