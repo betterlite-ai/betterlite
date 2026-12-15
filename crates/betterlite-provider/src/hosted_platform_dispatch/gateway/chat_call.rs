@@ -95,7 +95,7 @@ fn direct(
         .unwrap_or_else(|| String::from(platform.endpoint().base.unwrap_or_default())),
     );
     call.api_key = first_secret([deployment.api_key.as_ref(), context.settings.api_key]);
-    call.headers = headers_or_global(context.headers.cloned(), context.settings.headers);
+    call.headers = headers_or_global(call.headers.take(), context.settings.headers);
     call.provider_config = None;
     call
 }

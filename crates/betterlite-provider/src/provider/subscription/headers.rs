@@ -45,6 +45,7 @@ pub(super) async fn chat(
     deployment: &Deployment,
     operation: &ChatOperation,
     extra: Option<&Headers>,
+    supplied: Option<&Headers>,
 ) -> Result<Authenticated, OperationError> {
     match member {
         Subscription::Chatgpt => {
@@ -55,13 +56,14 @@ pub(super) async fn chat(
                 .await
                 .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
             // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
-            let supplied = if runtime.experimental_handler {
-                chatgpt_defaults(&mut config, provider.api_key.clone(), extra)
+            let merged = supplied.or(extra);
+            let headers = if runtime.experimental_handler {
+                chatgpt_defaults(&mut config, provider.api_key.clone(), merged)
             } else {
-                extra.cloned().unwrap_or_default()
+                merged.cloned().unwrap_or_default()
             };
             let token = provider.api_key;
-            authenticated(deployment, runtime, token, &supplied, &provider.api_base)
+            authenticated(deployment, runtime, token, &headers, &provider.api_base)
         }
         Subscription::GithubCopilot => {
             let authenticator = copilot_authenticator_parts(runtime)?;
@@ -76,14 +78,16 @@ pub(super) async fn chat(
                 .api_key
                 .clone()
                 .unwrap_or_else(|| SecretString::from(String::from("None")));
-            let supplied = if runtime.experimental_handler {
+            let headers = if runtime.experimental_handler {
                 // validate_environment reads the roles as the request sent them, before the body transform
                 let messages: Vec<CopilotMessage> = convert(operation.request.messages.clone())?;
-                copilot_validated(&mut config, &messages, extra).await?
+                let validated = copilot_validated(&mut config, &messages, extra).await?;
+                overlaid(validated, supplied)
             } else {
-                overlaid(copilot_default_headers(&token, None), extra)
+                let defaults = overlaid(copilot_default_headers(&token, None), extra);
+                overlaid(defaults, supplied)
             };
-            authenticated(deployment, runtime, token, &supplied, &provider.api_base)
+            authenticated(deployment, runtime, token, &headers, &provider.api_base)
         }
     }
 }

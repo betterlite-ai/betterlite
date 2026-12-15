@@ -13,7 +13,7 @@ use serde_json::Number;
 use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
-use crate::prepared::body::{chat_fields, convert, encode};
+use crate::prepared::body::{self, chat_fields, convert, encode};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::transform_retry::TransformRetry;
@@ -98,12 +98,14 @@ pub(super) async fn execute(
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
     let runtime = deployment.subscription.as_deref().ok_or_else(unavailable)?;
+    let supplied = body::headers::supplied_headers(&operation.request)?;
     let authenticated = headers::chat(
         prepared.member,
         runtime,
         deployment,
         operation,
         prepared.extra_headers.as_ref(),
+        supplied.as_ref(),
     )
     .await?;
     let url = Url::parse(&authenticated.url).map_err(|source| {

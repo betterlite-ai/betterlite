@@ -1,9 +1,13 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_prompts::arguments::json::Object;
+use rstest::rstest;
 
 use super::{HostedPlatform, catalog, chat, routed_deployment};
 use crate::prepared::PreparedRequest;
+use crate::prepared::deployment::Deployment;
 
 #[test]
 fn groq_chat_keeps_the_key_over_extra_headers() {
@@ -30,4 +34,63 @@ fn groq_chat_keeps_the_key_over_extra_headers() {
     let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
     assert!(body.get("extra_headers").is_none());
     assert!(body.get("headers").is_none());
+}
+
+const SUPPLIED_EXTRA: &str = ",\"headers\":{\"x-body\":\"one\",\"x-shared\":\"body\"},\"extra_headers\":{\"x-shared\":\"extra\",\"x-trace\":\"two\",\"Authorization\":\"Bearer caller\",\"content-type\":\"text/plain\"}";
+
+fn experimental(entry: &mut Deployment) {
+    Arc::get_mut(entry.regional.as_mut().unwrap())
+        .unwrap()
+        .hosted
+        .experimental_handler = true;
+}
+
+#[rstest]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "meta/llama-3.1-8b-instruct")]
+fn sdk_caller_headers_win_for_perplexity_and_nvidia(
+    #[case] platform: HostedPlatform,
+    #[case] model: &str,
+) {
+    let (provider, entry) = routed_deployment(platform, model, "https://hosted.example/v1");
+    let operation = chat(model, false, SUPPLIED_EXTRA);
+    let prepared = provider
+        .prepare(&operation, &entry, &catalog())
+        .expect("the hosted chat prepares");
+    let PreparedRequest::HostedPlatform(sent) = prepared else {
+        panic!("hosted chat request");
+    };
+    let headers = &sent.chat.http.headers;
+    assert_eq!(headers.get("x-body").unwrap(), "one");
+    assert_eq!(headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(headers.get("x-trace").unwrap(), "two");
+    assert_eq!(headers.get("authorization").unwrap(), "Bearer caller");
+    assert_eq!(headers.get("content-type").unwrap(), "text/plain");
+    let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
+    assert!(!body.contains_key("headers") && !body.contains_key("extra_headers"));
+}
+
+#[rstest]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "meta/llama-3.1-8b-instruct")]
+fn experimental_handler_key_wins_for_perplexity_and_nvidia(
+    #[case] platform: HostedPlatform,
+    #[case] model: &str,
+) {
+    let (provider, mut entry) = routed_deployment(platform, model, "https://hosted.example/v1");
+    experimental(&mut entry);
+    let operation = chat(model, false, SUPPLIED_EXTRA);
+    let prepared = provider
+        .prepare(&operation, &entry, &catalog())
+        .expect("the hosted chat prepares");
+    let PreparedRequest::HostedPlatform(sent) = prepared else {
+        panic!("hosted chat request");
+    };
+    let headers = &sent.chat.http.headers;
+    assert_eq!(headers.get("x-body").unwrap(), "one");
+    assert_eq!(headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(headers.get("authorization").unwrap(), "Bearer key");
+    assert_eq!(headers.get("content-type").unwrap(), "text/plain");
+    let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
+    assert!(!body.contains_key("headers") && !body.contains_key("extra_headers"));
 }

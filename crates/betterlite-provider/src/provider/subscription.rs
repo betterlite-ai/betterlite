@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::io;
 
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
@@ -44,7 +44,7 @@ pub enum SubscriptionOperation {
 }
 
 // What prepare keeps for the async half: the member, operation, stream flag, body and caller extra_headers.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SubscriptionPrepared {
     pub member: Subscription,
     pub operation: SubscriptionOperation,
@@ -52,6 +52,13 @@ pub struct SubscriptionPrepared {
     pub body: Vec<u8>,
     pub client_model: Option<String>,
     pub extra_headers: Option<Headers>,
+}
+
+impl fmt::Debug for SubscriptionPrepared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubscriptionPrepared")
+            .finish_non_exhaustive()
+    }
 }
 
 impl Adapter for Subscription {

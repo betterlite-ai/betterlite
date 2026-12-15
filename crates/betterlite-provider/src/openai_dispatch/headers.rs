@@ -4,7 +4,8 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::ExposeSecret as _;
 
 use crate::operation::OperationError;
-use crate::prepared::body::{authorization_value, header_value, insert_headers};
+use crate::prepared::body::headers::insert_headers;
+use crate::prepared::body::{authorization_value, header_value};
 use crate::prepared::deployment::Deployment;
 
 use super::call::Composition;
@@ -59,11 +60,14 @@ pub fn chat_headers(
         return Ok(headers);
     }
     // the OpenAI SDK sends JSON for a stream too, and merges the caller's headers over its own
-    headers.insert(AUTHORIZATION, authorization_header);
+    headers.insert(AUTHORIZATION, authorization_header.clone());
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     insert_organization(&mut headers, deployment.organization.as_deref())?;
     insert_headers(&mut headers, supplied)?;
+    if deployment.authorization.is_some() {
+        headers.insert(AUTHORIZATION, authorization_header);
+    }
     Ok(headers)
 }
 

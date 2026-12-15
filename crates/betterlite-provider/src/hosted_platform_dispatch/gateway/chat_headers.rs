@@ -8,7 +8,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::context::first_secret;
 use crate::operation::OperationError;
-use crate::prepared::body::insert_headers;
+use crate::prepared::body::headers::insert_headers;
 
 use super::{HostedPlatform, HostedSettings};
 
@@ -31,7 +31,7 @@ pub(super) fn headers(
         | HostedPlatform::NvidiaNim => call.api_key.clone(),
     }
     .ok_or(OperationError::MissingApiKey)?;
-    let wire = wire_headers(platform, call, &key)?;
+    let wire = wire_headers(platform, call, &key, settings.experimental_handler)?;
     let mut headers = HeaderMap::new();
     insert_headers(&mut headers, Some(&wire))?;
     Ok(headers)
@@ -41,6 +41,7 @@ fn wire_headers(
     platform: HostedPlatform,
     call: &CompletionCall,
     key: &SecretString,
+    experimental: bool,
 ) -> Result<Headers, OperationError> {
     let wire = match platform {
         HostedPlatform::FireworksAi => {
@@ -64,11 +65,18 @@ fn wire_headers(
         | HostedPlatform::Perplexity
         | HostedPlatform::NvidiaNim => {
             let mut wire = call.headers.clone().unwrap_or_default();
-            wire.insert(
-                String::from("Authorization"),
-                format!("Bearer {}", key.expose_secret()),
-            );
-            if !wire.contains_key("Content-Type") && !wire.contains_key("content-type") {
+            let sdk_caller = !experimental
+                && matches!(
+                    platform,
+                    HostedPlatform::Perplexity | HostedPlatform::NvidiaNim
+                )
+                && has_header(&wire, "authorization");
+            if !sdk_caller {
+                wire.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+                let authorization = format!("Bearer {}", key.expose_secret());
+                wire.insert("Authorization".to_owned(), authorization);
+            }
+            if !has_header(&wire, "content-type") {
                 wire.insert(
                     String::from("Content-Type"),
                     String::from("application/json"),
@@ -78,4 +86,7 @@ fn wire_headers(
         }
     };
     Ok(wire)
+}
+fn has_header(wire: &Headers, wanted: &str) -> bool {
+    wire.keys().any(|name| name.eq_ignore_ascii_case(wanted))
 }

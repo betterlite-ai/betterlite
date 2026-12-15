@@ -179,7 +179,7 @@ fn resolve_call(
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let headers = body::supplied_headers(&operation.request)?;
+    let headers = body::headers::supplied_headers(&operation.request)?;
     chat_call::completion_call(
         platform,
         deployment,

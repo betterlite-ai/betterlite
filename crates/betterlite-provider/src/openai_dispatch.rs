@@ -4,17 +4,15 @@ use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use http::{HeaderMap, HeaderValue, Method};
 use secrecy::ExposeSecret as _;
 
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
 };
-use crate::prepared::body::{
-    authorization_value, chat_fields, encode, header_value, insert_headers, parse, request_fields,
-    supplied_headers,
-};
+use crate::prepared::body::headers;
+use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -142,9 +140,9 @@ fn chat_request(
         catalog,
         deployment,
     )?)?;
-    let supplied = supplied_headers(&chat.request)?;
+    let supplied = headers::supplied_headers(&chat.request)?;
     let mut headers = chat_headers(deployment, stream)?;
-    insert_headers(&mut headers, supplied.as_ref())?;
+    headers::chat_headers(&mut headers, supplied.as_ref(), deployment)?;
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),
@@ -188,12 +186,6 @@ fn chat_headers(deployment: &Deployment, stream: bool) -> Result<HeaderMap, Oper
             "application/json"
         }),
     );
-    if let Some(organization) = &deployment.organization {
-        headers.insert(
-            HeaderName::from_static("openai-organization"),
-            header_value(organization, "openai-organization")?,
-        );
-    }
     Ok(headers)
 }
 

@@ -1,15 +1,26 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::params::ParameterError;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 
 use super::support;
 use crate::openai_dispatch::OpenAi;
 use crate::openai_dispatch::fixtures::answer::RecordedRequest;
-use crate::operation::{ChatOperation, OperationRequest};
+use crate::operation::{ChatOperation, OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Adapter as _;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 const MODEL: &str = "gpt-4";
 const MESSAGES: &str = r#"[{"role":"user","content":"hi"}]"#;
@@ -28,16 +39,37 @@ fn deployment() -> Deployment {
     Deployment::from_params(params).expect("the deployment")
 }
 
-fn prepared(body: &str) -> RecordedRequest {
+fn runtime(experimental: bool) -> Arc<RegionalRuntime> {
+    let proxy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("a policy");
+    let client = ProxiedClient::outbound(&Arc::new(proxy)).expect("a client");
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("model_list: []\n")
+    .expect("a config");
+    let mut runtime =
+        RegionalRuntime::new(&config, &client, Arc::new(ModelCatalog::default())).expect("runtime");
+    runtime.hosted.experimental_handler = experimental;
+    Arc::new(runtime)
+}
+
+fn build_with(given: &Deployment, body: &str) -> PreparedRequest {
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         model: String::from(MODEL),
         request: support::chat_request(body),
         control: ControlOptions::default(),
     }));
-    let built: PreparedRequest = OpenAi
-        .prepare(&operation, &deployment(), &support::composition().catalog)
-        .expect("the chat prepares");
-    RecordedRequest::of(&built).expect("a prepared chat request")
+    OpenAi
+        .prepare(&operation, given, &support::composition().catalog)
+        .expect("the chat prepares")
+}
+
+fn build(body: &str) -> PreparedRequest {
+    build_with(&deployment(), body)
+}
+
+fn prepared(body: &str) -> RecordedRequest {
+    RecordedRequest::of(&build(body)).expect("a prepared chat request")
 }
 
 #[test]
@@ -75,4 +107,114 @@ fn body_headers_key_goes_upstream_as_headers() {
         "the headers map never reaches the body"
     );
     assert!(fields.get("extra_headers").is_none());
+}
+
+#[test]
+fn url_credentials_override_the_callers_authorization() {
+    let body = format!(
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"extra_headers":{{"Authorization":"Bearer caller-key"}}}}"#
+    );
+    for experimental in [false, true] {
+        let mut given = deployment();
+        given.authorization = Some(SecretString::from("Basic dXNlcjpwYXNz"));
+        given.regional = Some(runtime(experimental));
+        let sent = RecordedRequest::of(&build_with(&given, &body)).expect("a prepared chat");
+        assert_eq!(
+            sent.header("authorization"),
+            Some("Basic dXNlcjpwYXNz"),
+            "URL userinfo wins over the caller in experimental={experimental}"
+        );
+    }
+}
+
+#[test]
+fn caller_headers_override_the_sdk_default_and_the_base_handler_key_wins() {
+    let body = format!(
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"extra_headers":{{"Authorization":"Bearer caller-key","content-type":"text/plain"}}}}"#
+    );
+    let sdk = prepared(&body);
+    assert_eq!(sdk.header("authorization"), Some("Bearer caller-key"));
+    assert_eq!(sdk.header("content-type"), Some("text/plain"));
+    let mut given = deployment();
+    given.regional = Some(runtime(true));
+    let base = RecordedRequest::of(&build_with(&given, &body)).expect("a prepared chat");
+    assert_eq!(base.header("authorization"), Some("Bearer deployment-key"));
+    assert_eq!(base.header("content-type"), Some("text/plain"));
+}
+
+#[test]
+fn differently_cased_caller_names_both_reach_the_wire() {
+    let body = format!(
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"headers":{{"x-trace":"body"}},"extra_headers":{{"X-Trace":"extra"}}}}"#
+    );
+    let PreparedRequest::Chat(chat) = build(&body) else {
+        panic!("a buffered chat request");
+    };
+    let values: Vec<&str> = chat
+        .http
+        .headers
+        .get_all("x-trace")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, vec!["extra", "body"]);
+}
+
+#[test]
+fn prepared_requests_redact_every_credential_header_but_send_it() {
+    let body = format!(
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"extra_headers":{{"authorization":"Bearer auth-sentinel","proxy-authorization":"Basic proxy-sentinel","x-api-key":"x-key-sentinel","api-key":"api-key-sentinel"}}}}"#
+    );
+    let built = build(&body);
+    let printed = format!("{built:?}");
+    for sentinel in [
+        "auth-sentinel",
+        "proxy-sentinel",
+        "x-key-sentinel",
+        "api-key-sentinel",
+    ] {
+        assert!(!printed.contains(sentinel), "{printed}");
+    }
+    let PreparedRequest::Chat(chat) = built else {
+        panic!("a buffered chat request");
+    };
+    assert_eq!(
+        chat.http.headers.get("authorization").unwrap(),
+        "Bearer auth-sentinel"
+    );
+    assert_eq!(
+        chat.http.headers.get("proxy-authorization").unwrap(),
+        "Basic proxy-sentinel"
+    );
+    assert_eq!(
+        chat.http.headers.get("x-api-key").unwrap(),
+        "x-key-sentinel"
+    );
+    assert_eq!(
+        chat.http.headers.get("api-key").unwrap(),
+        "api-key-sentinel"
+    );
+}
+
+#[test]
+fn an_oversized_header_map_is_refused_at_the_request_boundary() {
+    let entries = (0..1025_usize)
+        .map(|index| format!(r#""h{index}":"v""#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let body = format!(r#"{{"model":"{MODEL}","messages":{MESSAGES},"headers":{{{entries}}}}}"#);
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from(MODEL),
+        request: serde_json::from_str(&body).expect("a raw request"),
+        control: ControlOptions::default(),
+    }));
+    let error = OpenAi
+        .prepare(&operation, &deployment(), &support::composition().catalog)
+        .expect_err("the oversized map is refused");
+    assert!(matches!(
+        error,
+        OperationError::Parameters {
+            source: ParameterError::Encode { .. }
+        }
+    ));
 }

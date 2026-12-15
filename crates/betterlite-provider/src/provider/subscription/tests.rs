@@ -787,6 +787,7 @@ async fn copilot_chat_marks_the_authorization_header_sensitive(#[case] experimen
         &built,
         &operation,
         None,
+        None,
     )
     .await
     .expect("the copilot headers");
@@ -820,4 +821,111 @@ fn assert_authorization_is_sensitive(authenticated: &headers::Authenticated) {
     assert!(authorization.is_sensitive());
     let sent = &authenticated.headers;
     assert!(!format!("{sent:?}").contains("copilot-key"));
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+#[tokio::test]
+async fn chatgpt_chat_sends_the_body_headers_map(#[case] experimental: bool) {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let (serving, base) = fixture(REPLY_BODY);
+    chatgpt_auth(root.path(), "chatgpt-token", "account-1");
+    let built = deployment(
+        Some(runtime(root.path(), &base, experimental)),
+        "https://deployment.example/v1",
+    );
+    let operation = chat_operation(
+        "gpt-4o",
+        r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"}}"#,
+        false,
+    );
+    let prepared = Subscription::Chatgpt
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared chatgpt chat");
+    let body = body_text(subscription_prepared(&prepared));
+    assert!(!body.contains(r#""headers""#), "{body}");
+    let upstream = execute(Subscription::Chatgpt, &prepared, &built)
+        .await
+        .expect("a chatgpt answer");
+    let request = serving.finish().expect("the request");
+    assert!(request.head.contains("x-body: one"), "{}", request.head);
+    assert!(request.head.contains("x-shared: body"), "{}", request.head);
+    assert!(
+        request.head.contains("authorization: Bearer chatgpt-token"),
+        "{}",
+        request.head
+    );
+    assert!(!request.body.contains(r#""headers""#), "{}", request.body);
+    let answer = decoded_chat(Subscription::Chatgpt, &prepared, upstream);
+    assert_eq!(
+        answer.choices[0].message.content.as_deref(),
+        Some("hello from copilot")
+    );
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+#[tokio::test]
+async fn copilot_chat_overlays_extra_headers_over_the_body_map(#[case] experimental: bool) {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let (serving, base) = fixture(REPLY_BODY);
+    copilot_key(root.path(), "copilot-key", &base);
+    let built = deployment(
+        Some(runtime(
+            root.path(),
+            "https://chatgpt.example",
+            experimental,
+        )),
+        "",
+    );
+    let operation = chat_operation(
+        "gpt-4o",
+        r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two"}}"#,
+        false,
+    );
+    let prepared = Subscription::GithubCopilot
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared copilot chat");
+    let body = body_text(subscription_prepared(&prepared));
+    assert!(!body.contains(r#""headers""#), "{body}");
+    let upstream = execute(Subscription::GithubCopilot, &prepared, &built)
+        .await
+        .expect("a copilot answer");
+    let request = serving.finish().expect("the request");
+    assert_copilot_headers(&request.head);
+    assert!(request.head.contains("x-body: one"), "{}", request.head);
+    assert!(request.head.contains("x-shared: extra"), "{}", request.head);
+    assert!(request.head.contains("x-extra: two"), "{}", request.head);
+    assert!(
+        !request.body.contains(r#""extra_headers""#),
+        "{}",
+        request.body
+    );
+    let answer = decoded_chat(Subscription::GithubCopilot, &prepared, upstream);
+    assert_eq!(
+        answer.choices[0].message.content.as_deref(),
+        Some("hello from copilot")
+    );
+}
+
+#[test]
+fn subscription_prepared_debug_hides_the_caller_headers() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    let built = deployment(
+        Some(runtime(root.path(), "https://chatgpt.example", false)),
+        "",
+    );
+    let operation = chat_operation(
+        "gpt-4o",
+        r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"Authorization":"Bearer header-sentinel"},"extra_headers":{"x-api-key":"extra-sentinel"}}"#,
+        false,
+    );
+    let prepared = Subscription::GithubCopilot
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared copilot chat");
+    let printed = format!("{prepared:?}");
+    assert!(!printed.contains("header-sentinel"), "{printed}");
+    assert!(!printed.contains("extra-sentinel"), "{printed}");
 }

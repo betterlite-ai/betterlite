@@ -120,11 +120,11 @@ fn chat_call(chat: &ChatOperation, deployment: &Deployment) -> Result<Call, Oper
     } = body::chat_request_fields(&chat.request)?;
     let inner = custom_params(chat, &params)?;
     let request_body = custom_body(&deployment.model, &params, inner)?;
-    let supplied = body::supplied_headers(&chat.request)?;
+    let supplied = body::headers::supplied_headers(&chat.request)?;
     let url = Url::parse(&deployment.api_base)
         .map_err(|source| OperationError::from(error::LegacyError::Endpoint { source }))?;
     let mut headers = HeaderMap::new();
-    body::insert_headers(&mut headers, supplied.as_ref())?;
+    body::headers::insert_headers(&mut headers, supplied.as_ref())?;
     if !headers.contains_key(CONTENT_TYPE) {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     }

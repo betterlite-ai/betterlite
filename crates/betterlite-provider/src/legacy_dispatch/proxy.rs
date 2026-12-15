@@ -13,7 +13,7 @@ use betterlite_openai::openai_base_config::{
 };
 use betterlite_openai::proxy::error::ProxyError;
 use betterlite_openai::proxy::{map_params, transform_request};
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -24,9 +24,7 @@ use crate::operation::{
     OperationResult, RequestKind, success,
 };
 use crate::prepared::Upstream;
-use crate::prepared::body::{
-    self, authorization_value, encode, header_value, parse, request_fields,
-};
+use crate::prepared::body::{self, authorization_value, encode, parse, request_fields};
 use crate::prepared::deployment::Deployment;
 
 use super::Legacy;
@@ -89,7 +87,7 @@ fn chat_call(
             } else {
                 "application/json"
             },
-            body::supplied_headers(&chat.request)?.as_ref(),
+            body::headers::supplied_headers(&chat.request)?.as_ref(),
         )?,
         body: serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
         timeout: deployment.timeout,
@@ -166,13 +164,7 @@ fn proxy_headers(
         authorization_value(credential.expose_secret())?,
     );
     headers.insert(ACCEPT, HeaderValue::from_static(accept));
-    if let Some(organization) = &deployment.organization {
-        headers.insert(
-            HeaderName::from_static("openai-organization"),
-            header_value(organization, "openai-organization")?,
-        );
-    }
-    body::insert_headers(&mut headers, supplied)?;
+    body::headers::chat_headers(&mut headers, supplied, deployment)?;
     Ok(headers)
 }
 

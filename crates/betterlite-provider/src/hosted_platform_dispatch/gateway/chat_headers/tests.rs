@@ -35,6 +35,7 @@ fn chat_content_type(#[case] supplied: Option<&str>, #[case] name: &str, #[case]
         HostedPlatform::Perplexity,
         &call,
         &SecretString::from("key"),
+        false,
     )
     .unwrap();
     assert_eq!(headers.len(), 2);

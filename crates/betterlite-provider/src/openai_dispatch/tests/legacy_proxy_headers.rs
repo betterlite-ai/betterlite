@@ -1,0 +1,157 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::controls::control_options::ControlOptions;
+use indexmap::IndexMap;
+use secrecy::SecretString;
+
+use super::support;
+use crate::legacy_dispatch::Legacy;
+use crate::operation::{ChatOperation, OperationRequest};
+use crate::prepared::deployment::Deployment;
+use crate::provider::Provider;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+
+fn client() -> ProxiedClient {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("policy");
+    ProxiedClient::outbound(&Arc::new(policy)).expect("client")
+}
+
+fn runtime() -> Arc<RegionalRuntime> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("model_list: []\n")
+    .expect("config");
+    let mut runtime = RegionalRuntime::new(&config, &client(), Arc::new(ModelCatalog::default()))
+        .expect("runtime");
+    runtime.hosted.experimental_handler = true;
+    Arc::new(runtime)
+}
+
+fn deployment(base: &str, experimental: bool, authorization: Option<&str>) -> Deployment {
+    let params = IndexMap::from([
+        (String::from("model"), support::text_value("gpt-4o")),
+        (String::from("api_base"), support::text_value(base)),
+        (String::from("api_key"), support::text_value("proxy-key")),
+        (String::from("organization"), support::text_value("org-1")),
+    ]);
+    let mut entry = Deployment::from_params(params).expect("deployment");
+    entry.authorization = authorization.map(SecretString::from);
+    if experimental {
+        entry.regional = Some(runtime());
+    }
+    entry
+}
+
+fn header_value(head: &str, name: &str) -> Option<String> {
+    head.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_owned())
+    })
+}
+
+async fn send(given: &Deployment, body: &str, serving: Serving) -> Request {
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("gpt-4o"),
+        request: support::chat_request(body),
+        control: ControlOptions::default(),
+    }));
+    let provider = Provider::Legacy(Legacy::LitellmProxy);
+    let prepared = provider
+        .prepare(&operation, given, &support::composition().catalog)
+        .expect("the proxy prepares");
+    let _upstream = provider
+        .execute(&client(), &prepared, given)
+        .await
+        .expect("the proxy answers");
+    serving.finish().expect("the recorded request")
+}
+
+fn fixture() -> (Serving, String) {
+    let serving = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            support::CHAT_REPLY,
+        ),
+        Duration::ZERO,
+    )
+    .expect("a fixture server");
+    let base = format!("http://{}/v1", serving.address);
+    (serving, base)
+}
+
+#[tokio::test]
+async fn proxy_url_credentials_override_the_callers_authorization() {
+    let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"extra_headers":{"Authorization":"Bearer caller","x-trace":"one"}}"#;
+    for experimental in [false, true] {
+        let (serving, base) = fixture();
+        let given = deployment(&base, experimental, Some("Basic dXNlcjpwYXNz"));
+        let request = send(&given, body, serving).await;
+        assert_eq!(
+            header_value(&request.head, "authorization").as_deref(),
+            Some("Basic dXNlcjpwYXNz"),
+            "experimental={experimental}"
+        );
+        assert_eq!(
+            header_value(&request.head, "x-trace").as_deref(),
+            Some("one")
+        );
+    }
+}
+
+#[tokio::test]
+async fn proxy_base_handler_key_wins_and_omits_organization() {
+    let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"extra_headers":{"Authorization":"Bearer caller","content-type":"text/plain","x-body":"two"}}"#;
+    let (serving, base) = fixture();
+    let given = deployment(&base, true, None);
+    let request = send(&given, body, serving).await;
+    assert_eq!(
+        header_value(&request.head, "authorization").as_deref(),
+        Some("Bearer proxy-key")
+    );
+    assert_eq!(
+        header_value(&request.head, "content-type").as_deref(),
+        Some("text/plain")
+    );
+    assert_eq!(
+        header_value(&request.head, "x-body").as_deref(),
+        Some("two")
+    );
+    assert_eq!(header_value(&request.head, "openai-organization"), None);
+}
+
+#[tokio::test]
+async fn proxy_sdk_mode_keeps_the_callers_authorization_and_organization() {
+    let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"body"},"extra_headers":{"Authorization":"Bearer caller"}}"#;
+    let (serving, base) = fixture();
+    let given = deployment(&base, false, None);
+    let request = send(&given, body, serving).await;
+    assert_eq!(
+        header_value(&request.head, "authorization").as_deref(),
+        Some("Bearer caller")
+    );
+    assert_eq!(
+        header_value(&request.head, "x-body").as_deref(),
+        Some("body")
+    );
+    assert_eq!(
+        header_value(&request.head, "openai-organization").as_deref(),
+        Some("org-1")
+    );
+    assert!(!request.body.contains("extra_headers"), "{}", request.body);
+    assert!(!request.body.contains("\"headers\""), "{}", request.body);
+}
