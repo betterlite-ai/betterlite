@@ -71,7 +71,16 @@ pub(super) fn prepare(
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
     let named = stream.unwrap_or(false);
     let supplied = operation.request.supplied_headers().map_err(body::headers::supplied_error)?;
-    let call = dispatched(Regional::NlpCloud, DispatchedInput { messages: &messages, optional: &optional, headers: supplied.as_ref() }, deployment, named)?;
+    let call = dispatched(
+        Regional::NlpCloud,
+        DispatchedInput {
+            messages: &messages,
+            optional: &optional,
+            headers: supplied.as_ref(),
+        },
+        deployment,
+        named,
+    )?;
     let built = completion_request(&CompletionInput {
         model: &call.model,
         messages: &operation.request.messages,

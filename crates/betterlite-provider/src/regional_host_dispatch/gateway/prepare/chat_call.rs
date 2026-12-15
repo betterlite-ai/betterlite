@@ -28,8 +28,16 @@ pub(super) fn gateway_chat(
         .request
         .supplied_headers()
         .map_err(body::headers::supplied_error)?;
-    let input = DispatchedInput::new(&messages, &optional, supplied.as_ref());
-    let call = dispatched(regional, input, deployment, named)?;
+    let call = dispatched(
+        regional,
+        DispatchedInput {
+            messages: &messages,
+            optional: &optional,
+            headers: supplied.as_ref(),
+        },
+        deployment,
+        named,
+    )?;
     let prepared = if matches!(regional, Regional::Gigachat) {
         Call::Gigachat(Box::new(GigachatCall { call }))
     } else {
