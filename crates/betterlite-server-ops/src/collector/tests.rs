@@ -353,7 +353,7 @@ async fn half_close_ends_the_producer_side() {
 #[tokio::test]
 async fn drains_a_complete_line_before_stopping() {
     let directory = tempdir().unwrap();
-    let path = directory.path().join("collector.sock");
+    let path = directory.path().join("s");
     let address = unix_address(&path);
     let handler = Arc::new(RecordingHandler::default());
     let consumer = Arc::new(SpendEventConsumer::new(handler_for(&handler)));
@@ -393,7 +393,7 @@ async fn drains_a_complete_line_before_stopping() {
 #[tokio::test]
 async fn cuts_a_producer_that_stays_open_past_the_drain_timeout() {
     let directory = tempdir().unwrap();
-    let path = directory.path().join("collector.sock");
+    let path = directory.path().join("s");
     let address = unix_address(&path);
     let handler = Arc::new(RecordingHandler::default());
     let consumer = Arc::new(SpendEventConsumer::new(handler_for(&handler)));
@@ -442,7 +442,7 @@ async fn creates_missing_parent_directories() {
 #[tokio::test]
 async fn replaces_a_stale_socket_file() {
     let directory = tempdir().unwrap();
-    let path = directory.path().join("collector.sock");
+    let path = directory.path().join("s");
     write(&path, b"stale").await.unwrap();
     let consumer = SpendEventConsumer::new(handler_for(&Arc::new(RecordingHandler::default())));
     consumer
