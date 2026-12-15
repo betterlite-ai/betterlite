@@ -13,6 +13,7 @@ use betterlite_server_management::model_group_budget::budget::{
     BudgetClock, BudgetFields, reset_at_for,
 };
 use chrono::{DateTime, Utc};
+use deadpool_postgres::Transaction;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
@@ -44,6 +45,19 @@ enum BudgetRowWrite {
         reset_at: Option<String>,
     },
     Update(Option<Decimal>),
+}
+
+struct BudgetRowQuery<'write> {
+    budget_id: &'write str,
+    budget_text: Option<String>,
+    actor: &'write str,
+    write: BudgetRowWrite,
+}
+
+struct BudgetRowSubmission<'write> {
+    store: &'write PostgresStore,
+    timeout: u32,
+    query: BudgetRowQuery<'write>,
 }
 
 impl BudgetRows<'_> {
@@ -93,32 +107,32 @@ impl BudgetRows<'_> {
             }
         };
         let actor = self.actor.to_owned();
-        let budget_id = budget_id.to_owned();
+        let owned_budget_id = budget_id.to_owned();
         within_deadline(
             "team budget submit",
             self.deadline_seconds,
-            write_budget_row(
-                self.database.store.as_ref(),
+            write_budget_row(BudgetRowSubmission {
+                store: self.database.store.as_ref(),
                 timeout,
-                &budget_id,
-                budget_text,
-                &actor,
-                write,
-            ),
+                query: BudgetRowQuery {
+                    budget_id: &owned_budget_id,
+                    budget_text,
+                    actor: &actor,
+                    write,
+                },
+            }),
         )
         .await
         .map_err(PortError::from_error)?
     }
 }
 
-async fn write_budget_row(
-    store: &PostgresStore,
-    timeout: u32,
-    budget_id: &str,
-    budget_text: Option<String>,
-    actor: &str,
-    write: BudgetRowWrite,
-) -> Result<(), PortError> {
+async fn write_budget_row(submission: BudgetRowSubmission<'_>) -> Result<(), PortError> {
+    let BudgetRowSubmission {
+        store,
+        timeout,
+        query,
+    } = submission;
     let mut client = store.session().await.map_err(PortError::from_error)?;
     let transaction = client.transaction().await.map_err(PortError::from_error)?;
     let limits =
@@ -127,6 +141,24 @@ async fn write_budget_row(
         .batch_execute(&limits)
         .await
         .map_err(PortError::from_error)?;
+    write_budget_query(&transaction, query).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(backend::<Infallible>)
+        .map_err(PortError::from_error)
+}
+
+async fn write_budget_query(
+    transaction: &Transaction<'_>,
+    query: BudgetRowQuery<'_>,
+) -> Result<(), PortError> {
+    let BudgetRowQuery {
+        budget_id,
+        budget_text,
+        actor,
+        write,
+    } = query;
     match write {
         BudgetRowWrite::Create {
             budget_duration,
@@ -156,11 +188,7 @@ async fn write_budget_row(
             ensure_budget_row_changed(changed)?;
         }
     }
-    transaction
-        .commit()
-        .await
-        .map_err(backend::<Infallible>)
-        .map_err(PortError::from_error)
+    Ok(())
 }
 
 fn ensure_budget_row_changed(changed: u64) -> Result<(), PortError> {

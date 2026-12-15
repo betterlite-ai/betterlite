@@ -204,6 +204,13 @@ async fn cached_spend(cache: &dyn CacheBackend) -> Decimal {
     Decimal::from_str(&text).unwrap()
 }
 
+async fn release_one_shared_spend_load(rows: &GatedRows) {
+    rows.wait_until_started().await;
+    sleep(Duration::from_millis(20)).await;
+    assert_eq!(rows.calls.load(Ordering::SeqCst), 1_usize);
+    rows.release.add_permits(2);
+}
+
 #[tokio::test]
 async fn global_spend_warms_auth_cache_with_seeded_total() {
     let case = Case::new().await;
@@ -307,12 +314,7 @@ async fn global_spend_warmup_and_authenticated_request_share_one_read() {
     let warmup = store.fetch_global_spend();
     let authenticated =
         get_global_proxy_spend(Decimal::ONE, Some(fetcher.as_ref()), "admin", "token");
-    let release = async {
-        rows.wait_until_started().await;
-        sleep(Duration::from_millis(20)).await;
-        assert_eq!(rows.calls.load(Ordering::SeqCst), 1_usize);
-        rows.release.add_permits(2);
-    };
+    let release = release_one_shared_spend_load(rows.as_ref());
     let (warm, request, ()) = tokio::join!(warmup, authenticated, release);
     warm.unwrap();
     assert_eq!(request.unwrap(), Some(Decimal::new(125, 1)));

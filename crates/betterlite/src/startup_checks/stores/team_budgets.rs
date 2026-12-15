@@ -132,23 +132,29 @@ impl DatabaseTeamBudgets {
         team_id: &str,
         metadata: BTreeMap<String, JsonData>,
     ) -> Result<(), PortError> {
-        let now = self.clock.now();
-        let deadline_seconds = self.deadline_seconds;
+        let persisted_id = self.persist_team_metadata(team_id, metadata).await?;
+        let Some(returned_team_id) = persisted_id.filter(|value| value == team_id) else {
+            return Err(PortError::new("Team doesn't exist. Got=None"));
+        };
+        self.refresh_published_team(team_id, &returned_team_id, self.deadline_seconds)
+            .await
+    }
+
+    async fn persist_team_metadata(
+        &self,
+        team_id: &str,
+        metadata: BTreeMap<String, JsonData>,
+    ) -> Result<Option<String>, PortError> {
         let metadata_text =
             serde_json::to_string(&JsonData::Object(metadata)).map_err(PortError::from_error)?;
-        let persisted_team_id = update_team_metadata(
+        update_team_metadata(
             &self.database,
             team_id,
             &metadata_text,
-            now,
-            deadline_seconds,
+            self.clock.now(),
+            self.deadline_seconds,
         )
-        .await?;
-        let Some(persisted_team_id) = persisted_team_id.filter(|value| value == team_id) else {
-            return Err(PortError::new("Team doesn't exist. Got=None"));
-        };
-        self.refresh_published_team(team_id, &persisted_team_id, deadline_seconds)
-            .await
+        .await
     }
 
     async fn refresh_published_team(
@@ -229,10 +235,10 @@ async fn update_team_metadata(
                     )
                     .await
                     .map_err(PortError::from_error)?;
-                let Some(record) = record else {
+                let Some(row) = record else {
                     return Ok(None);
                 };
-                let updated: String = record.try_get(0).map_err(PortError::from_error)?;
+                let updated: String = row.try_get(0).map_err(PortError::from_error)?;
                 transaction.commit().await.map_err(PortError::from_error)?;
                 Ok(Some(updated))
             },
