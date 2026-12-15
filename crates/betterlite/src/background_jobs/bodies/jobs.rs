@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use betterlite_db::budget_sweep::BudgetSweep;
@@ -17,8 +18,8 @@ use super::super::ports::StartTask;
 use super::adapters::{FlushPassAdapter, LogsAdapter, PhasesAdapter, TagAdapter};
 use super::inputs::JobBodyInputs;
 use super::locks::shared_budget_manager;
-use super::ports::{DailyTagCommitPort, ResetPhasePort, SpendFlushPassPort, SpendLogsPort};
-use crate::job_scheduler::JobFn;
+use super::ports::{ResetPhasePort, SpendFlushPassPort, SpendLogsPort};
+use crate::job_scheduler::{BoxFuture, JobFn};
 
 mod other;
 
@@ -65,10 +66,19 @@ fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, Option<StartTask>) {
         Arc::clone(&logs),
         use_redis,
     );
-    let update_daily_tag_spend = daily_tag_job(
+    let update_daily_tag_spend = flush_job(
         Arc::clone(&inputs.spend_flush.redis_tags),
         Arc::clone(&inputs.spend_flush.memory_tags),
-        use_redis,
+        move |redis_port, memory_port| {
+            let redis = TagAdapter(redis_port);
+            let memory = TagAdapter(memory_port);
+            async move {
+                let flush = DailyTagSpendFlush::select(use_redis, &redis, &memory);
+                if let Err(error) = flush.update_daily_tag_spend().await {
+                    tracing::error!(%error, "the daily tag spend update failed");
+                }
+            }
+        },
     );
     (
         update_spend,
@@ -98,17 +108,29 @@ fn monitor_start(
     }))
 }
 
+fn flush_job<R, M, F, Fut>(redis: Arc<R>, memory: Arc<M>, run: F) -> JobFn
+where
+    R: Send + Sync + ?Sized + 'static,
+    M: Send + Sync + ?Sized + 'static,
+    F: Fn(Arc<R>, Arc<M>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    Arc::new(move || -> BoxFuture<'static, ()> {
+        let redis_port = Arc::clone(&redis);
+        let memory_port = Arc::clone(&memory);
+        Box::pin(run(redis_port, memory_port))
+    })
+}
+
 fn spend_update_job(
     redis_pass: Arc<dyn SpendFlushPassPort>,
     memory_pass: Arc<dyn SpendFlushPassPort>,
     logs: Arc<dyn SpendLogsPort>,
     use_redis: bool,
 ) -> JobFn {
-    Arc::new(move || {
-        let redis_port = Arc::clone(&redis_pass);
-        let memory_port = Arc::clone(&memory_pass);
+    flush_job(redis_pass, memory_pass, move |redis_port, memory_port| {
         let logs_port = Arc::clone(&logs);
-        Box::pin(async move {
+        async move {
             let redis = FlushPassAdapter(redis_port);
             let memory = FlushPassAdapter(memory_port);
             let logs_adapter = LogsAdapter(logs_port);
@@ -120,26 +142,7 @@ fn spend_update_job(
             if let Err(error) = job.update_spend().await {
                 tracing::error!(%error, "the spend update job failed");
             }
-        })
-    })
-}
-
-fn daily_tag_job(
-    redis_tags: Arc<dyn DailyTagCommitPort>,
-    memory_tags: Arc<dyn DailyTagCommitPort>,
-    use_redis: bool,
-) -> JobFn {
-    Arc::new(move || {
-        let redis_port = Arc::clone(&redis_tags);
-        let memory_port = Arc::clone(&memory_tags);
-        Box::pin(async move {
-            let redis = TagAdapter(redis_port);
-            let memory = TagAdapter(memory_port);
-            let flush = DailyTagSpendFlush::select(use_redis, &redis, &memory);
-            if let Err(error) = flush.update_daily_tag_spend().await {
-                tracing::error!(%error, "the daily tag spend update failed");
-            }
-        })
+        }
     })
 }
 

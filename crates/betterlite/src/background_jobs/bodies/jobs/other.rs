@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 
 use betterlite_config::sections::budget_reset::BudgetResetSettings as RotationResetSettings;
@@ -33,10 +34,22 @@ use super::super::adapters::{
 };
 use super::super::locks::{SharedCleanupJobLock, SharedRotationLock, SharedSessionCleanupLock};
 use super::super::ports::{FallbackMetricPort, ModelAlertPort, PartitionPort, ReloadRowsPort};
-use crate::job_scheduler::JobFn;
+use crate::job_scheduler::{BoxFuture, JobFn};
 use crate::scheduled_job_stagger::FALLBACK_STATS_JOB_ID;
 
-const FALLBACK_STATS_LOCK_TTL_SECONDS: i64 = 3600;
+const FALLBACK_LOCK_TTL_SECONDS: i64 = 3600;
+
+fn deps_job<D, F, Fut>(deps: Arc<D>, run: F) -> JobFn
+where
+    D: Send + Sync + 'static,
+    F: Fn(Arc<D>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    Arc::new(move || -> BoxFuture<'static, ()> {
+        let state = Arc::clone(&deps);
+        Box::pin(run(state))
+    })
+}
 
 pub(super) fn periodic_reload_job(
     reloads: Arc<PeriodicReloads>,
@@ -79,7 +92,7 @@ pub(super) fn fallback_stats_factory(
                 if job_lock
                     .acquire_lock(
                         FALLBACK_STATS_JOB_ID,
-                        Some(FALLBACK_STATS_LOCK_TTL_SECONDS),
+                        Some(FALLBACK_LOCK_TTL_SECONDS),
                         false,
                     )
                     .await
@@ -117,16 +130,15 @@ pub(super) fn key_rotation_factory(inputs: &JobBodyInputs) -> LockedJobFactory {
         clock: Arc::clone(&inputs.rotation_clock),
         timezones: inputs.timezones.clone(),
     });
-    Arc::new(move |lock| {
-        let first_deps = Arc::clone(&factory_deps);
-        let first_lock = Arc::clone(&lock);
-        Arc::new(move || {
-            let job_deps = Arc::clone(&first_deps);
-            let job_lock = Arc::clone(&first_lock);
-            Box::pin(async move {
-                run_rotation_job(&job_deps, job_lock).await;
-            })
-        })
+    Arc::new(move |lock| rotation_job(Arc::clone(&factory_deps), lock))
+}
+
+fn rotation_job(deps: Arc<RotationDeps>, lock: Arc<dyn SpendLockManager>) -> JobFn {
+    deps_job(deps, move |state| {
+        let job_lock = Arc::clone(&lock);
+        async move {
+            run_rotation_job(state.as_ref(), job_lock).await;
+        }
     })
 }
 
@@ -134,7 +146,7 @@ async fn run_rotation_job(deps: &RotationDeps, lock: Arc<dyn SpendLockManager>) 
     let rows = PostgresRotationStore {
         store: deps.store.as_ref(),
     };
-    let shared = SharedRotationLock::new(lock);
+    let shared = SharedRotationLock { shared: lock };
     let manager = KeyRotationManager {
         due_keys: &rows,
         deprecated: &rows,
@@ -173,7 +185,7 @@ pub(super) fn ui_cleanup_factory(
                 let rows = PostgresExpiredSessionKeys {
                     store: job_store.as_ref(),
                 };
-                let shared = SharedSessionCleanupLock::new(job_lock);
+                let shared = SharedSessionCleanupLock { shared: job_lock };
                 let manager = ExpiredUiSessionCleanupManager {
                     rows: &rows,
                     lock: Some(&shared),
@@ -212,11 +224,8 @@ pub(super) fn cleanup_job(inputs: &JobBodyInputs) -> JobFn {
         timezone: inputs.cleanup_timezone.clone(),
         timezones: inputs.timezones.clone(),
     });
-    Arc::new(move || {
-        let job_deps = Arc::clone(&cleanup_deps);
-        Box::pin(async move {
-            run_cleanup_job(&job_deps).await;
-        })
+    deps_job(cleanup_deps, |deps| async move {
+        run_cleanup_job(deps.as_ref()).await;
     })
 }
 
@@ -238,7 +247,9 @@ async fn run_cleanup_job(deps: &CleanupJobDeps) {
         SystemCleanupClock,
         durations,
         PartitionsAdapter(Arc::clone(&deps.partitions)),
-        Some(SharedCleanupJobLock::new(Arc::clone(&deps.lock))),
+        Some(SharedCleanupJobLock {
+            shared: Arc::clone(&deps.lock),
+        }),
     );
     let job = SpendLogCleanupJob::new(
         Arc::new(cleanup),

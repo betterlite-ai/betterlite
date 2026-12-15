@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::budget_sweep::phase::ResetPhase;
+use betterlite_db::budget_sweep::phase::{PhaseRunner as _, ResetPhase};
 use betterlite_db::queues::pod_lock::LockCache as _;
 use betterlite_db::reload_schedule::ReloadSchedule;
 use betterlite_db::spend_flush::redis::leader::dispatch::SpendFlushPass as _;
@@ -188,7 +188,7 @@ async fn handles_update_spend_failure_stops_before_logs() {
     let fakes = Fakes::new(None);
     let failing = RecordingPass::failing();
     let mut inputs = fakes.inputs(handle_without_database(), None);
-    inputs.spend_flush.memory_pass = failing.clone();
+    inputs.spend_flush.memory_pass = Arc::clone(&failing);
     let handles = job_handles(inputs);
     (handles.update_spend)().await;
     assert_eq!(failing.calls.load(Ordering::SeqCst), 1);
@@ -391,6 +391,16 @@ async fn handles_key_rotation_acquires_shared_lock_and_releases() {
             String::from("acquire:litellm_key_rotation_job:Some(600):true"),
             String::from("release:litellm_key_rotation_job"),
         ]
+    );
+    let denied = Fakes::new(Some(false));
+    let handles = job_handles(denied.inputs(case.handle(), None));
+    let job = (handles.key_rotation)(denied.lock());
+    (job)().await;
+    assert_eq!(
+        denied.lock.events(),
+        vec![String::from(
+            "acquire:litellm_key_rotation_job:Some(600):true"
+        )]
     );
     let unavailable = Fakes::new(None);
     let handles = job_handles(unavailable.inputs(case.handle(), None));
@@ -679,7 +689,7 @@ async fn adapters_forward_every_port_method() {
 #[tokio::test]
 async fn shared_lock_cache_owns_and_deletes_keys() {
     let shared = RecordingLock::new(Some(true));
-    let cache = SharedLockCache::new(shared.clone());
+    let cache = SharedLockCache::new(Arc::clone(&shared));
     assert!(matches!(
         cache.get_owner("cronjob_lock:demo").await.unwrap(),
         None
@@ -722,7 +732,7 @@ async fn shared_lock_cache_owns_and_deletes_keys() {
         Some(b"another_pod".to_vec())
     );
     let unavailable = RecordingLock::new(None);
-    let unavailable_cache = SharedLockCache::new(unavailable.clone());
+    let unavailable_cache = SharedLockCache::new(Arc::clone(&unavailable));
     assert!(
         unavailable_cache
             .set_owner_if_absent("demo", "owner", 5_i64)

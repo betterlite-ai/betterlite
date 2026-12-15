@@ -70,7 +70,9 @@ where
             api_key: stored.api_key,
             integration_token: stored.integration_token,
             base_url: stored.base_url,
-            ..VantageLoggerParams::default()
+            frequency: None,
+            interval_seconds: None,
+            cron_offset_minute: None,
         };
         match VantageLogger::new(&self.environment, params, self.focus_deps()) {
             Ok(logger) => {

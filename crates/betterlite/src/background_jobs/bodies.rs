@@ -5,7 +5,6 @@ pub mod inputs;
 mod jobs;
 mod locks;
 pub mod ports;
-#[cfg(test)]
 mod tests;
 mod trigger;
 

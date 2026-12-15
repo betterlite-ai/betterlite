@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -30,6 +29,7 @@ use betterlite_db::spend_writer::NoSpendWriterFailureSink;
 use betterlite_db::spend_writer::settings::SpendWriterSettings;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::rows::ConfigParamRow;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_BUDGET_NAME;
 use betterlite_logging::alert_dispatch::Alert;
 use betterlite_logging::finops::cloudzero::delivery::transport::{
     BillingDropRequest, BillingTransport, Clock as CloudClock,
@@ -67,7 +67,9 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use futures_util::future::ready;
 use jiff::tz::TimeZoneDatabase;
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use thiserror::Error;
 use tokio::task::yield_now;
 use tokio_postgres::{Client, NoTls};
 use tokio_util::task::TaskTracker;
@@ -196,16 +198,9 @@ impl CleanupClock for FixedClock {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Error)]
+#[error("the fake failed")]
 pub struct FakeError;
-
-impl fmt::Display for FakeError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("the fake failed")
-    }
-}
-
-impl std::error::Error for FakeError {}
 
 #[derive(Clone)]
 pub struct FakeTransport;
@@ -284,6 +279,13 @@ impl RecordingLock {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    fn record(&self, event: String) {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
+    }
 }
 
 #[async_trait]
@@ -294,25 +296,27 @@ impl SpendLockManager for RecordingLock {
         ttl: Option<i64>,
         allow_reentrant: bool,
     ) -> Option<bool> {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(format!("acquire:{cronjob_id}:{ttl:?}:{allow_reentrant}"));
+        let event = format!("acquire:{cronjob_id}:{ttl:?}:{allow_reentrant}");
+        self.record(event);
         self.outcome
     }
 
     async fn release_lock(&self, cronjob_id: &str) {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(format!("release:{cronjob_id}"));
+        self.record(format!("release:{cronjob_id}"));
     }
+}
+
+#[derive(Clone, Copy)]
+enum PassFailure {
+    Succeeds,
+    Fails,
+    Cancelled,
 }
 
 pub struct RecordingPass {
     pub calls: AtomicUsize,
     pub retries: Mutex<Vec<u32>>,
-    fails: bool,
+    outcome: PassFailure,
 }
 
 impl RecordingPass {
@@ -320,7 +324,7 @@ impl RecordingPass {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
             retries: Mutex::new(Vec::new()),
-            fails: false,
+            outcome: PassFailure::Succeeds,
         })
     }
 
@@ -328,7 +332,15 @@ impl RecordingPass {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
             retries: Mutex::new(Vec::new()),
-            fails: true,
+            outcome: PassFailure::Fails,
+        })
+    }
+
+    pub fn cancelling() -> Arc<Self> {
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            retries: Mutex::new(Vec::new()),
+            outcome: PassFailure::Cancelled,
         })
     }
 
@@ -338,14 +350,14 @@ impl RecordingPass {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(retries);
-        let fails = self.fails;
+        let outcome = self.outcome;
         Box::pin(async move {
-            if fails {
-                Err(JobBodyError::Message {
+            match outcome {
+                PassFailure::Succeeds => Ok(()),
+                PassFailure::Fails => Err(JobBodyError::Message {
                     message: String::from("the pass failed"),
-                })
-            } else {
-                Ok(())
+                }),
+                PassFailure::Cancelled => Err(JobBodyError::Cancelled),
             }
         })
     }
@@ -363,51 +375,7 @@ impl DailyTagCommitPort for RecordingPass {
     }
 }
 
-pub struct RecordingTag {
-    pub calls: AtomicUsize,
-    pub retries: Mutex<Vec<u32>>,
-    cancelled: bool,
-}
-
-impl RecordingTag {
-    pub fn succeeding() -> Arc<Self> {
-        Arc::new(Self {
-            calls: AtomicUsize::new(0),
-            retries: Mutex::new(Vec::new()),
-            cancelled: false,
-        })
-    }
-
-    pub fn cancelling() -> Arc<Self> {
-        Arc::new(Self {
-            calls: AtomicUsize::new(0),
-            retries: Mutex::new(Vec::new()),
-            cancelled: true,
-        })
-    }
-}
-
-impl DailyTagCommitPort for RecordingTag {
-    fn commit_daily_tag_spend(&self, retries: u32) -> BoxFuture<'_, Result<(), JobBodyError>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.retries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(retries);
-        let error = if self.cancelled {
-            Some(JobBodyError::Cancelled)
-        } else {
-            None
-        };
-        Box::pin(async move {
-            if let Some(error) = error {
-                Err(error)
-            } else {
-                Ok(())
-            }
-        })
-    }
-}
+pub type RecordingTag = RecordingPass;
 
 pub struct RecordingLogs {
     pub recover: AtomicUsize,
@@ -663,10 +631,11 @@ impl RotatedHook for RecordingRotatedHook {
         _caller: &CreateCaller,
         _changed_by: &str,
     ) -> Result<(), CaughtFailure> {
-        Err(CaughtFailure::Failure {
+        let failure = CaughtFailure::Failure {
             class: "Test",
             message: String::from("unexpected rotated hook call"),
-        })
+        };
+        Err(failure)
     }
 }
 
@@ -795,11 +764,13 @@ impl SpendPricingSource for TestPricing {
     }
 }
 
-pub fn runtime_settings(use_redis: bool, disable_spend_logs: Option<bool>) -> SpendRuntimeSettings {
-    SpendRuntimeSettings {
+pub fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<SpendRuntime> {
+    let settings = SpendRuntimeSettings {
         writer: SpendWriterSettings {
+            disable_spend_updates: false,
             disable_spend_logs,
-            ..SpendWriterSettings::default()
+            max_budget: Decimal::ZERO,
+            proxy_budget_name: LITELLM_PROXY_BUDGET_NAME.to_owned(),
         },
         queue: SpendQueueSettings {
             queue_capacity: 1000,
@@ -812,10 +783,7 @@ pub fn runtime_settings(use_redis: bool, disable_spend_logs: Option<bool>) -> Sp
         accounting_capacity: 4,
         use_redis_transaction_buffer: use_redis,
         dequeue_count: 1,
-    }
-}
-
-pub fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<SpendRuntime> {
+    };
     let parts = SpendRuntimeParts {
         spend_logs: None,
         redis: None,
@@ -830,7 +798,7 @@ pub fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<SpendRu
         redis_events: Arc::new(NoRedisBufferEventSink),
         usage: SpendUsageQueues::default(),
     };
-    SpendRuntime::new(runtime_settings(use_redis, disable_spend_logs), parts).unwrap()
+    SpendRuntime::new(settings, parts).unwrap()
 }
 
 pub struct QuietService;

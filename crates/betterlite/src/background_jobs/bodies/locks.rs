@@ -32,10 +32,6 @@ impl SharedLockCache {
     }
 }
 
-fn lock_job_id(key: &str) -> &str {
-    key.strip_prefix(LOCK_KEY_PREFIX).unwrap_or(key)
-}
-
 impl LockCache for SharedLockCache {
     async fn get_owner(&self, key: &str) -> Result<Option<Vec<u8>>, LockCacheError> {
         let owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
@@ -50,7 +46,11 @@ impl LockCache for SharedLockCache {
     ) -> Result<bool, LockCacheError> {
         let acquired = self
             .shared
-            .acquire_lock(lock_job_id(key), Some(ttl_seconds), true)
+            .acquire_lock(
+                key.strip_prefix(LOCK_KEY_PREFIX).unwrap_or(key),
+                Some(ttl_seconds),
+                true,
+            )
             .await;
         let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
         if acquired == Some(false) {
@@ -62,7 +62,9 @@ impl LockCache for SharedLockCache {
     }
 
     async fn delete(&self, key: &str) -> Result<i64, LockCacheError> {
-        self.shared.release_lock(lock_job_id(key)).await;
+        self.shared
+            .release_lock(key.strip_prefix(LOCK_KEY_PREFIX).unwrap_or(key))
+            .await;
         let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
         let removed = owners.remove(key).is_some();
         Ok(i64::from(removed))
@@ -86,13 +88,7 @@ pub(super) fn shared_budget_manager(
 }
 
 pub(super) struct SharedRotationLock {
-    shared: Arc<dyn SpendLockManager>,
-}
-
-impl SharedRotationLock {
-    pub(super) fn new(shared: Arc<dyn SpendLockManager>) -> Self {
-        Self { shared }
-    }
+    pub(super) shared: Arc<dyn SpendLockManager>,
 }
 
 #[async_trait]
@@ -114,13 +110,7 @@ impl RotationLock for SharedRotationLock {
 }
 
 pub(super) struct SharedSessionCleanupLock {
-    shared: Arc<dyn SpendLockManager>,
-}
-
-impl SharedSessionCleanupLock {
-    pub(super) fn new(shared: Arc<dyn SpendLockManager>) -> Self {
-        Self { shared }
-    }
+    pub(super) shared: Arc<dyn SpendLockManager>,
 }
 
 #[async_trait]
@@ -144,13 +134,7 @@ impl SessionCleanupLock for SharedSessionCleanupLock {
 }
 
 pub(super) struct SharedCleanupJobLock {
-    shared: Arc<dyn SpendLockManager>,
-}
-
-impl SharedCleanupJobLock {
-    pub(super) fn new(shared: Arc<dyn SpendLockManager>) -> Self {
-        Self { shared }
-    }
+    pub(super) shared: Arc<dyn SpendLockManager>,
 }
 
 impl CleanupLock for SharedCleanupJobLock {

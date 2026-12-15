@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::fmt::Display;
+use std::sync::{Arc, Mutex};
 
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::stored_cipher::DbCipher;
@@ -10,27 +11,26 @@ use betterlite_server_spend::finops::cloudzero::schedule::background::init_cloud
 use betterlite_server_spend::finops::cloudzero_settings::is_cloudzero_setup;
 use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusLoggerDeps};
 use betterlite_server_spend::finops::focus::export_schedule::{
-    FOCUS_USAGE_DATA_JOB_NAME, FocusPodLock, RegisteredFocusLogger, init_focus_export_job,
-    initialize_focus_export_job,
+    FocusPodLock, RegisteredFocusLogger, init_focus_export_job,
 };
 use betterlite_server_spend::finops::mavvrik::export::{
     MavvrikEngineFactory, MavvrikFocusLogger, MavvrikLoggerDeps,
 };
 use betterlite_server_spend::finops::mavvrik::schedule::{
     MavvrikLazyInit, RegisteredMavvrikLogger, init_mavvrik_background_job,
-    initialize_mavvrik_export_job,
 };
-use betterlite_server_spend::finops::vantage::VANTAGE_USAGE_DATA_JOB_NAME;
 use betterlite_server_spend::finops::vantage::export_schedule::init_vantage_background_job;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use betterlite_server_spend::finops::vantage_settings::is_vantage_setup;
 use tokio_util::task::TaskTracker;
 
-use self::capture::{CloudZeroCapture, FocusCapture, MavvrikCapture, VantageCapture};
+use self::capture::{
+    CloudZeroCapture, ExportJobSource, FocusCapture, MavvrikCapture, VantageCapture,
+};
 use super::super::ports::ExportJob;
 use super::trigger::{interval_trigger, schedule_trigger};
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::job_scheduler::JobFn;
+use crate::job_scheduler::{BoxFuture, JobFn};
 
 mod capture;
 mod setup;
@@ -88,11 +88,11 @@ where
         if !is_cloudzero_setup(self.database_client(), &self.callbacks).await {
             return None;
         }
-        let mut capture = CloudZeroCapture::new();
+        let mut capture = CloudZeroCapture(None);
         init_cloudzero_background_job(&mut capture, &self.cloudzero_loggers);
         let (id, interval_minutes, job) = capture.0?;
         let trigger = interval_trigger(interval_minutes.checked_mul(60)?)?;
-        let run: JobFn = Arc::new(move || {
+        let run: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
             let target = Arc::clone(&job);
             Box::pin(async move { target.run().await })
         });
@@ -105,62 +105,23 @@ where
     }
 
     fn focus_job(&self) -> Option<ExportJob> {
-        let capture = FocusCapture::<FocusF>::new();
-        if let Err(error) = init_focus_export_job(&self.focus_loggers, &capture) {
-            tracing::error!(%error, "the FOCUS export background job could not be initialized");
-            return None;
-        }
-        let captured = capture.take()?;
-        let trigger = schedule_trigger(captured.trigger)?;
-        let logger = captured.logger;
-        let run: JobFn = Arc::new(move || {
-            let target = Arc::clone(&logger);
-            Box::pin(async move {
-                if let Err(error) = initialize_focus_export_job(target.as_ref()).await {
-                    tracing::error!(%error, "the FOCUS export job failed");
-                }
-            })
-        });
-        Some(ExportJob {
-            id: FOCUS_USAGE_DATA_JOB_NAME.to_owned(),
-            trigger,
-            run,
-            replace_existing: false,
-        })
+        let capture = FocusCapture::<FocusF>(Mutex::new(None));
+        let init = init_focus_export_job(&self.focus_loggers, &capture);
+        finish_job(&capture, init)
     }
 
     async fn vantage_job(&self) -> Option<ExportJob> {
-        if !is_vantage_setup(
+        let setup = is_vantage_setup(
             self.database_client(),
             &self.callbacks,
             &self.vantage_loggers,
-        )
-        .await
-        {
+        );
+        if !setup.await {
             return None;
         }
-        let capture = VantageCapture::new();
-        if let Err(error) = init_vantage_background_job(&self.vantage_loggers, &capture) {
-            tracing::error!(%error, "the VANTAGE export background job could not be initialized");
-            return None;
-        }
-        let captured = capture.take()?;
-        let trigger = schedule_trigger(captured.trigger)?;
-        let logger = captured.logger;
-        let run: JobFn = Arc::new(move || {
-            let target = Arc::clone(&logger);
-            Box::pin(async move {
-                if let Err(error) = target.initialize_focus_export_job().await {
-                    tracing::error!(%error, "the VANTAGE export job failed");
-                }
-            })
-        });
-        Some(ExportJob {
-            id: VANTAGE_USAGE_DATA_JOB_NAME.to_owned(),
-            trigger,
-            run,
-            replace_existing: false,
-        })
+        let capture = VantageCapture(Mutex::new(None));
+        let init = init_vantage_background_job(&self.vantage_loggers, &capture);
+        finish_job(&capture, init)
     }
 
     fn mavvrik_configured(&self) -> bool {
@@ -170,37 +131,38 @@ where
     }
 
     fn mavvrik_job(&self) -> Option<ExportJob> {
-        let capture = MavvrikCapture::<MavvrikF>::new();
-        if let Err(error) = init_mavvrik_background_job(
+        let capture = MavvrikCapture::<MavvrikF>(Mutex::new(None));
+        let init = init_mavvrik_background_job(
             &self.mavvrik_loggers,
             self.mavvrik_configured(),
             self,
             &capture,
-        ) {
-            tracing::error!(
-                %error,
-                "the Mavvrik FOCUS export background job could not be initialized"
-            );
-            return None;
-        }
-        let captured = capture.take()?;
-        let trigger = schedule_trigger(captured.trigger)?;
-        let logger = captured.logger;
-        let run: JobFn = Arc::new(move || {
-            let target = Arc::clone(&logger);
-            Box::pin(async move {
-                if let Err(error) = initialize_mavvrik_export_job(target.as_ref()).await {
-                    tracing::error!(%error, "the Mavvrik FOCUS export job failed");
-                }
-            })
-        });
-        Some(ExportJob {
-            id: captured.job_id,
-            trigger,
-            run,
-            replace_existing: captured.replace_existing,
-        })
+        );
+        finish_job(&capture, init)
     }
+}
+
+fn finish_job<S, E>(capture: &S, init: Result<(), E>) -> Option<ExportJob>
+where
+    S: ExportJobSource,
+    E: Display,
+{
+    if let Err(error) = init {
+        tracing::error!(%error, "{}", S::INIT_FAILURE);
+        return None;
+    }
+    let (logger, scheduled) = capture.take()?;
+    let trigger = schedule_trigger(scheduled)?;
+    let run: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
+        let target = Arc::clone(&logger);
+        S::run(target)
+    });
+    Some(ExportJob {
+        id: S::JOB_ID.to_owned(),
+        trigger,
+        run,
+        replace_existing: S::REPLACE_EXISTING,
+    })
 }
 
 impl<FocusF, MavvrikF, Sender, Time> MavvrikLazyInit<MavvrikF>

@@ -173,9 +173,13 @@ fn focus_logger(
     let logger = FocusLogger::new(
         &empty_env(),
         FocusLoggerParams {
+            provider: None,
+            export_format: None,
             frequency: Some(frequency.to_owned()),
+            cron_offset_minute: None,
             interval_seconds,
-            ..FocusLoggerParams::default()
+            prefix: None,
+            destination_config: None,
         },
         FocusLoggerDeps {
             factory,
@@ -196,8 +200,12 @@ fn vantage_logger(
     let logger_value = VantageLogger::new(
         &empty_env(),
         VantageLoggerParams {
+            api_key: None,
+            integration_token: None,
+            base_url: None,
             frequency: Some(String::from("hourly")),
-            ..VantageLoggerParams::default()
+            interval_seconds: None,
+            cron_offset_minute: None,
         },
         FocusLoggerDeps {
             factory,
