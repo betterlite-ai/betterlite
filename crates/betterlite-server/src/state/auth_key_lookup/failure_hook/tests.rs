@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_key_lookup::KeyAuthenticator as _;
 use betterlite_db::combined_key_read::error::KeyReadError;
 use betterlite_db::combined_key_read::ports::{FailureHook, KeyFailureHook as _};
 use betterlite_db::db_lifecycle::HealthFailureReporter as _;
