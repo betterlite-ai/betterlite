@@ -75,11 +75,11 @@ pub(crate) fn checked<T>(
     }
 }
 
-pub(crate) fn catch_panic<T, F>(body: F) -> Result<T, SandboxExit>
+pub(crate) fn guard_operation<T, F>(body: F) -> Result<T, SandboxError<RuntimeFailure>>
 where
-    F: FnOnce() -> T,
+    F: FnOnce() -> Result<T, Raised>,
 {
-    catch_unwind(AssertUnwindSafe(body)).map_err(|payload| {
+    let outcome = catch_unwind(AssertUnwindSafe(body)).map_err(|payload| {
         let message = payload
             .downcast_ref::<String>()
             .cloned()
@@ -90,14 +90,8 @@ where
             })
             .unwrap_or_else(|| "the sandboxed code panicked".to_owned());
         SandboxExit::panic(message)
-    })
-}
-
-pub(crate) fn guard_operation<T, F>(body: F) -> Result<T, SandboxError<RuntimeFailure>>
-where
-    F: FnOnce() -> Result<T, Raised>,
-{
-    match catch_panic(body) {
+    });
+    match outcome {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(Raised::Interrupted)) => Err(SandboxError::Interrupted(ExecutionInterrupted)),
         Ok(Err(Raised::Exit(exit))) | Err(exit) => Err(SandboxError::Exit(exit)),

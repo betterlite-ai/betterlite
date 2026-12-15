@@ -14,7 +14,7 @@ use crate::primitives::call::PrimitiveOutput;
 use crate::primitives::error::PrimitiveError;
 
 use super::call::guardrail_from_object;
-use super::error::{Raised, catch_panic, checked, classify, guard_operation};
+use super::error::{Raised, checked, classify, guard_operation};
 use super::primitives::{HttpAwaitable, PrimitiveFuture, output_to_object};
 use super::runtime::Runtime;
 
@@ -88,9 +88,9 @@ impl CoroutineDriver {
     }
 
     fn poll_awaited(&mut self, mut future: PrimitiveFuture, cx: &mut Context<'_>) -> Step {
-        let polled = match catch_panic(|| future.as_mut().poll(cx)) {
+        let polled = match guard_operation(|| Ok::<_, Raised>(future.as_mut().poll(cx))) {
             Ok(completed) => completed,
-            Err(exit) => return Step::Ready(Err(SandboxError::Exit(exit))),
+            Err(error) => return Step::Ready(Err(error)),
         };
         match polled {
             Poll::Pending => {
