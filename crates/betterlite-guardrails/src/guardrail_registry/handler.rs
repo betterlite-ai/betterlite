@@ -60,13 +60,12 @@ impl InMemoryGuardrailHandler {
         mut guardrail: Guardrail,
         source: GuardrailDefinitionLocation,
     ) -> Result<Guardrail, RegistryError> {
-        let name = guardrail.guardrail_name.clone();
         let guardrail_id = guardrail
             .guardrail_id
             .clone()
             .filter(|id| !id.is_empty())
             .unwrap_or_else(|| {
-                stable_guardrail_id(&name, &|candidate: &str| {
+                stable_guardrail_id(&guardrail.guardrail_name, &|candidate: &str| {
                     self.guardrails.contains_key(candidate)
                 })
             });
@@ -76,12 +75,34 @@ impl InMemoryGuardrailHandler {
             self.sources.insert(guardrail_id, source);
             return Ok(held);
         }
+        self.build_guardrail(guardrail, source)
+    }
+
+    fn build_guardrail(
+        &mut self,
+        mut guardrail: Guardrail,
+        source: GuardrailDefinitionLocation,
+    ) -> Result<Guardrail, RegistryError> {
+        let guardrail_id = guardrail.guardrail_id.clone().unwrap_or_default();
         resolve_env(&mut guardrail.litellm_params, self.env.as_ref());
         let mut callbacks = self.build_callbacks(&guardrail, source)?;
-        let parsed = parsed_guardrail(&guardrail_id, &guardrail);
+        let parsed = Guardrail {
+            guardrail_id: Some(guardrail_id.clone()),
+            guardrail_name: guardrail.guardrail_name.clone(),
+            litellm_params: guardrail.litellm_params.clone(),
+            guardrail_info: guardrail.guardrail_info.clone(),
+            policy_template: None,
+            created_at: None,
+            updated_at: None,
+            team_id: None,
+        };
         if let Some(classes) = &self.factories.classes {
             classes.build(&parsed, &callbacks).map_err(|error| {
-                tracing::error!(guardrail = %name, %error, "guardrail initialization failed");
+                tracing::error!(
+                    guardrail = %guardrail.guardrail_name,
+                    %error,
+                    "guardrail initialization failed"
+                );
                 RegistryError::Class(Box::new(error))
             })?;
         }
@@ -119,8 +140,8 @@ impl InMemoryGuardrailHandler {
             return Ok(None);
         };
         let previous_source = self.sources.get(&held_id).copied().unwrap_or(source);
-        let previous = self.forget(&held_id);
-        match self.initialize_guardrail(guardrail.clone(), source) {
+        let previous = self.guardrails.get(&held_id).cloned();
+        match self.build_guardrail(guardrail.clone(), source) {
             Ok(initialized) => Ok(Some(initialized)),
             Err(error) => {
                 self.restore_guardrail(&held_id, previous, previous_source, &error);
@@ -132,17 +153,12 @@ impl InMemoryGuardrailHandler {
     }
 
     pub fn delete_in_memory_guardrail(&mut self, guardrail_id: &str) {
-        drop(self.forget(guardrail_id));
+        self.sources.shift_remove(guardrail_id);
+        drop(self.callbacks.shift_remove(guardrail_id));
+        drop(self.guardrails.shift_remove(guardrail_id));
         if let Some(classes) = &self.factories.classes {
             classes.remove(guardrail_id);
         }
-    }
-
-    // Reinitialization keeps the old group until its replacement or restoration has been built.
-    fn forget(&mut self, guardrail_id: &str) -> Option<Guardrail> {
-        self.sources.shift_remove(guardrail_id);
-        drop(self.callbacks.shift_remove(guardrail_id));
-        self.guardrails.shift_remove(guardrail_id)
     }
 
     #[must_use]
@@ -266,23 +282,9 @@ impl InMemoryGuardrailHandler {
             %error,
             "Reinitializing guardrail with updated params failed; restoring the previous configuration"
         );
-        if let Err(restore) = self.initialize_guardrail(previous_guardrail, previous_source) {
-            self.delete_in_memory_guardrail(guardrail_id);
+        if let Err(restore) = self.build_guardrail(previous_guardrail, previous_source) {
             tracing::error!(%guardrail_id, %restore, "Restoring previous guardrail also failed");
         }
-    }
-}
-
-fn parsed_guardrail(guardrail_id: &str, guardrail: &Guardrail) -> Guardrail {
-    Guardrail {
-        guardrail_id: Some(guardrail_id.to_owned()),
-        guardrail_name: guardrail.guardrail_name.clone(),
-        litellm_params: guardrail.litellm_params.clone(),
-        guardrail_info: guardrail.guardrail_info.clone(),
-        policy_template: None,
-        created_at: None,
-        updated_at: None,
-        team_id: None,
     }
 }
 

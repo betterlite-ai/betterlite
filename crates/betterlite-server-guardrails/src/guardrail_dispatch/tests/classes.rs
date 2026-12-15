@@ -383,6 +383,61 @@ async fn classes_presidio_reinitialize_same_config_reloads_recognizer_file() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn classes_presidio_failed_restore_keeps_previous_guardrail_enforcing() {
+    let (held, store) = runtime(ports());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let app = Router::new()
+        .route("/analyze", post(analyze))
+        .with_state(Arc::clone(&calls));
+    let mut server = JoinSet::new();
+    server.spawn(axum::serve(listener, app).into_future());
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("recognizers.json");
+    let file = serde_json::to_string(&path).unwrap();
+    let params = format!(
+        r#"{{"guardrail":"presidio","mode":"pre_call","default_on":true,"presidio_filter_scope":"input","presidio_analyzer_api_base":"http://{address}","presidio_ad_hoc_recognizers":{file}}}"#
+    );
+    fs::write(&path, r#"[{"name":"old"}]"#).await.unwrap();
+    install(&held, "pii", &params).await;
+    let classes = GuardrailClasses::new(Arc::clone(&held), store);
+    let original = classes.live("pii").await.unwrap();
+    fs::remove_file(&path).await.unwrap();
+    let updated = params.replace(
+        r#""presidio_filter_scope":"input""#,
+        r#""presidio_filter_scope":"both""#,
+    );
+    let failure = held
+        .handler()
+        .write()
+        .await
+        .reinitialize_guardrail(&row("pii", &updated), GuardrailDefinitionLocation::Db)
+        .unwrap_err();
+    assert!(matches!(failure, RegistryError::InitFailed { .. }));
+    let handler = held.handler().read().await;
+    assert_eq!(
+        handler.get_source("pii"),
+        Some(GuardrailDefinitionLocation::Config)
+    );
+    assert_eq!(handler.all_callbacks().count(), 1);
+    assert_eq!(
+        handler
+            .get_guardrail_by_id("pii")
+            .unwrap()
+            .litellm_params
+            .guardrail,
+        "presidio"
+    );
+    drop(handler);
+    let current = classes.live("pii").await.unwrap();
+    assert!(Arc::ptr_eq(&original, &current));
+    scan(&current).await;
+    assert_eq!(*calls.lock().unwrap(), ["old"]);
+    server.shutdown().await;
+}
+
 fn assert_input_only(handler: &InMemoryGuardrailHandler) {
     let restored = handler.get_guardrail_by_id("pii").unwrap();
     let extra = &restored.litellm_params.base.extra.0;
