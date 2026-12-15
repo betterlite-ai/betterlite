@@ -77,25 +77,12 @@ impl PassThroughInstaller for RouteInstaller {
 }
 
 pub struct PassThroughLoad {
-    state: Arc<PassThroughState>,
-    overlay: Arc<AsyncMutex<OverlayState>>,
-    environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+    pub state: Arc<PassThroughState>,
+    pub overlay: Arc<AsyncMutex<OverlayState>>,
+    pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
 }
 
 impl PassThroughLoad {
-    #[must_use]
-    pub const fn new(
-        state: Arc<PassThroughState>,
-        overlay: Arc<AsyncMutex<OverlayState>>,
-        environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
-    ) -> Self {
-        Self {
-            state,
-            overlay,
-            environment,
-        }
-    }
-
     pub async fn initialize_pass_through(&self) -> Result<(), DbObjectStoreError> {
         let (settings, startup, secrets) = {
             let held = self.overlay.lock().await;

@@ -544,7 +544,11 @@ async fn load_registers_stored_and_startup_config_endpoints() {
             r#"[{"id":"storedroute","path":"/stored","target":"https://stored.example","headers":{"X-Key":"os.environ/STORED_TOKEN"},"auth":true}]"#,
         )),
     );
-    let load = PassThroughLoad::new(Arc::clone(&state), overlay, Arc::clone(&environment));
+    let load = PassThroughLoad {
+        state: Arc::clone(&state),
+        overlay,
+        environment,
+    };
 
     load.initialize_pass_through().await.unwrap();
 
@@ -562,7 +566,11 @@ async fn load_ignores_a_stored_value_that_is_not_a_list() {
         )],
         Some(json(r#""not-a-list""#)),
     );
-    let load = PassThroughLoad::new(Arc::clone(&state), overlay, env);
+    let load = PassThroughLoad {
+        state: Arc::clone(&state),
+        overlay,
+        environment: env,
+    };
 
     load.initialize_pass_through().await.unwrap();
 
@@ -584,7 +592,11 @@ async fn load_reports_registration_and_stored_record_errors() {
         vec![json(r#"{"id":"broken","target":"https://broken.example"}"#)],
         None,
     );
-    let load = PassThroughLoad::new(Arc::clone(&state), overlay, Arc::clone(&env));
+    let load = PassThroughLoad {
+        state: Arc::clone(&state),
+        overlay,
+        environment: Arc::clone(&env),
+    };
 
     let error = load.initialize_pass_through().await.unwrap_err();
     let cause = error.source.downcast_ref::<InitializeError>().unwrap();
@@ -594,7 +606,11 @@ async fn load_reports_registration_and_stored_record_errors() {
     ));
 
     let bad_record = overlay_with(Vec::new(), Some(json(r#"[{"path":"/stored","target":7}]"#)));
-    let bad_load = PassThroughLoad::new(Arc::clone(&state), bad_record, env);
+    let bad_load = PassThroughLoad {
+        state: Arc::clone(&state),
+        overlay: bad_record,
+        environment: env,
+    };
     let record_error = bad_load.initialize_pass_through().await.unwrap_err();
     let record_cause = record_error
         .source
