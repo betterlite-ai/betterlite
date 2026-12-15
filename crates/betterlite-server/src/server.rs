@@ -147,10 +147,9 @@ async fn serve(
     // the accept loop stops on the signal flag; the signal also starts the shared shutdown
     let shutting_down = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&shutting_down);
-    let shutdown = Arc::clone(&shared.shutdown);
     connections.spawn(async move {
         shutdown_signal.wait(flag).await;
-        shutdown.start_shutdown();
+        shared.shutdown.start_shutdown();
     });
     while !shutting_down.load(Ordering::Acquire) {
         while let Some(result) = connections.try_join_next() {

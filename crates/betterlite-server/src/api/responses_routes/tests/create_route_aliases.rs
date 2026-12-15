@@ -19,7 +19,7 @@ use betterlite_http_fixture::{
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::value::RawValue;
-use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 use tower::ServiceExt as _;
 #[rstest]
 #[case::versioned("/v1/responses")]

@@ -25,7 +25,7 @@ use betterlite_http_fixture::{
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
-use std::{collections::BTreeMap, str::FromStr as _, str::from_utf8, time::Duration};
+use std::{collections::BTreeMap, str::FromStr as _, str::from_utf8, sync::Arc, time::Duration};
 use tower::ServiceExt as _;
 
 #[derive(Clone, Copy, Debug)]

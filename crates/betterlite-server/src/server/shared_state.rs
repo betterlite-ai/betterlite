@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
 use betterlite_config::loader::startup::process_environment;
+#[cfg(any(test, feature = "testing"))]
 use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
@@ -42,7 +43,7 @@ fn assemble(values: SharedValues) -> Result<Shared, ChainError> {
     )?;
     let prometheus_registry = Arc::new(CollectorRegistry::default());
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
-    let counter: Arc<dyn InFlightCounter> = Arc::clone(&in_flight);
+    let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
     let shutdown = Arc::new(ShutdownState::new(counter, values.graceful_timeout));
     let http = values.client.clone();
     Ok(Shared {
