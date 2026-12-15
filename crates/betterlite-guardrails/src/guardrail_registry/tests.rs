@@ -35,6 +35,7 @@ use super::scoping::configure_scoping;
 use super::stable_id::stable_guardrail_id;
 use crate::guardrail_initializers::error::InitializerError;
 use crate::guardrail_initializers::presidio::PresidioRole;
+use crate::semantic_guard_hook::init::SemanticGuardInitError;
 use crate::tool_policy::{RequestToolNames, ToolPolicyLookup};
 
 const BEDROCK_PARAMS: &str = r#"{"guardrail":"bedrock","mode":"pre_call"}"#;

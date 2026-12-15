@@ -657,3 +657,23 @@ fn handler_deletion_notifies_the_class_builder_immediately() {
         [("first".to_owned(), 3), ("first".to_owned(), 0)]
     );
 }
+
+#[test]
+fn handler_db_semantic_requires_the_startup_router() {
+    let mut registry = handler();
+    let configured = guardrail(
+        Some("one"),
+        "semantic",
+        r#"{"guardrail":"semantic_guard","mode":"pre_call"}"#,
+    );
+    let error = registry
+        .initialize_guardrail(configured, GuardrailDefinitionLocation::Db)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        RegistryError::Class(cause) if matches!(
+            *cause, ClassBuildError::Semantic(SemanticGuardInitError::MissingRouter)
+        )
+    ));
+    assert!(registry.get_guardrail_by_id("one").is_none());
+}
