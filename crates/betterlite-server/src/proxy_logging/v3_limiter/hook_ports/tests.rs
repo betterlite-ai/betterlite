@@ -455,7 +455,8 @@ async fn hook_ports_tags_cap_infinite_deadline_when_pool_exhausted() {
 #[tokio::test]
 async fn hook_ports_tags_bound_registry_lock_wait() {
     let pending_rows = holding_rows();
-    let rows: Arc<dyn BudgetRows<TagTable>> = pending_rows.clone();
+    let shared_rows = Arc::clone(&pending_rows);
+    let rows: Arc<dyn BudgetRows<TagTable>> = shared_rows;
     let first_lookup = HookTagResolver {
         database: true,
         tag_cache: Arc::new(RecordingTagCache::new()),
