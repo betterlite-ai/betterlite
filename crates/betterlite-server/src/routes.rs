@@ -278,7 +278,6 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
         routes: state.config.sections.auth_route_patterns.clone(),
     };
     // neither the spend-tracking quote nor the compliance routes are in the table the route-match gate admits
-    // the extension layer takes the owned handle, so the calls after it reuse a clone
     let router_state = Arc::clone(&state);
     let outside_gate = cost_estimate_router::routes(&state)
         .merge(compliance_router::routes(&state))
