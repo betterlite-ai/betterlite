@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod classes;
+
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
@@ -12,7 +14,6 @@ use std::sync::Arc;
 use tower::ServiceExt as _;
 
 use super::error::RunFailure;
-use super::filter::run_filter;
 use super::overall::{Action, overall_action};
 use super::request::decode_template_test;
 use super::route::routes;
@@ -143,6 +144,7 @@ fn overall_each_adjacent_priority_both_orders() {
 
 #[tokio::test]
 async fn preview_real_temporary_filter() {
+    let runner = classes::offline();
     let mut params = ContentFilterParams {
         guardrail_name: "temporary".to_owned(),
         patterns: Some(
@@ -153,20 +155,21 @@ async fn preview_real_temporary_filter() {
         pattern_redaction_format: Some("<{pattern_name}>".to_owned()),
         default_on: false,
     };
-    assert_eq!(run_filter(&params, "abc").await.unwrap(), ["<LETTERS>"]);
-    assert_eq!(run_filter(&params, "clean").await.unwrap(), ["clean"]);
-    let blocked = run_filter(&params, "forbidden").await.unwrap_err();
+    assert_eq!(runner.run(&params, "abc").await.unwrap(), ["<LETTERS>"]);
+    assert_eq!(runner.run(&params, "clean").await.unwrap(), ["clean"]);
+    let blocked = runner.run(&params, "forbidden").await.unwrap_err();
     assert!(
         matches!(blocked,RunFailure::Blocked{detail} if detail["error"]=="Content blocked: keyword 'forbidden' detected")
     );
+    assert!(runner.by_name("temporary").await.is_none());
     params.patterns = Some(json!(true));
     assert!(matches!(
-        run_filter(&params, "abc").await,
+        runner.run(&params, "abc").await,
         Err(RunFailure::Failed { .. })
     ));
     params.patterns = Some(json!([{"pattern_type":"bogus","action":"MASK"}]));
     assert!(matches!(
-        run_filter(&params, "abc").await,
+        runner.run(&params, "abc").await,
         Err(RunFailure::Failed { .. })
     ));
 }
@@ -235,4 +238,59 @@ async fn route_validation(#[case] input: &str) {
     let (status, error) = post(input).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(error.starts_with(r#"{"detail":["#));
+}
+
+#[tokio::test]
+async fn preview_ignores_non_preview_settings() {
+    let request = decode_template_test(
+        br#"{"text":"abc","guardrail_definitions":[
+        {"guardrail_name":"mask","litellm_params":{"guardrail":"litellm_content_filter",
+        "patterns":[{"pattern_type":"regex","pattern":"abc","name":"letters","action":"MASK"}],
+        "guardrail_id":5,"policy_template":false,"severity_threshold":[],
+        "event_hook":"bad","blocked_words_file":"does-not-exist","image_model":3,
+        "competitor_intent_config":{"competitors":["abc"]}}},
+        {"guardrail_name":"blocked","litellm_params":{"guardrail":"litellm_content_filter",
+        "patterns":[{"pattern_type":"regex","pattern":"abc","name":"letters","action":"BLOCK"}]}}
+    ]}"#,
+    )
+    .unwrap();
+    let results = TemplatePreview(Arc::new(classes::offline()))
+        .preview(request.guardrail_definitions, &request.text)
+        .await;
+    assert_eq!(results[0].action, Action::Masked);
+    assert_eq!(results[0].output_text, "[LETTERS_REDACTED]");
+    assert_eq!(results[1].action, Action::Blocked);
+    assert_eq!(
+        results[1].details,
+        "Content blocked: letters pattern detected"
+    );
+}
+
+#[tokio::test]
+async fn preview_unsupported_and_unknown() {
+    let request = decode_template_test(
+        br#"{"text":"same","guardrail_definitions":[
+        {"guardrail_name":"named","litellm_params":{"guardrail":"other"}},
+        {},{"guardrail_name":"","litellm_params":{}}
+    ]}"#,
+    )
+    .unwrap();
+    let results = TemplatePreview(Arc::new(Fake))
+        .preview(request.guardrail_definitions, &request.text)
+        .await;
+    assert_eq!(overall_action(&results), Action::Unsupported);
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0].guardrail_name, "named");
+    assert_eq!(results[0].output_text, "same");
+    assert_eq!(
+        results[0].details,
+        "Preview not available for guardrail type: other"
+    );
+    assert_eq!(results[1].guardrail_name, "unknown");
+    assert_eq!(
+        results[1].details,
+        "Preview not available for guardrail type: "
+    );
+    assert_eq!(results[2].guardrail_name, "");
+    assert_eq!(results[2].details, results[1].details);
 }

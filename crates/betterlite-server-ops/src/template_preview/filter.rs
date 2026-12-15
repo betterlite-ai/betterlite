@@ -39,7 +39,33 @@ impl<Rows: GuardrailRows + 'static> ContentFilterRunner for GuardrailClasses<Row
         params: &ContentFilterParams,
         text: &str,
     ) -> Result<Vec<String>, RunFailure> {
-        run_filter(params, text).await
+        // Compiling patterns and reading the category catalog can block a server worker.
+        let mut builds = JoinSet::new();
+        let config = params.clone();
+        builds.spawn_blocking(move || build(config));
+        let filter = builds
+            .join_next()
+            .await
+            .ok_or(FilterError::Cancelled)?
+            .map_err(FilterError::Join)??;
+        let inputs = GuardrailApiInputs {
+            texts: Some(vec![text.to_owned()]),
+            images: None,
+            tools: None,
+            tool_calls: None,
+            structured_messages: None,
+            model: None,
+            stream_holdback_chars: None,
+        };
+        let output = filter
+            .apply_guardrail(
+                inputs,
+                &mut BTreeMap::new(),
+                GuardrailInputType::Request,
+                None,
+            )
+            .await?;
+        Ok(output.texts.unwrap_or_default())
     }
 }
 
@@ -70,37 +96,4 @@ fn build(params: ContentFilterParams) -> Result<ContentFilterGuardrail<TextOnly>
         filter.pattern_redaction_format = format;
     }
     Ok(filter)
-}
-
-pub(super) async fn run_filter(
-    params: &ContentFilterParams,
-    text: &str,
-) -> Result<Vec<String>, RunFailure> {
-    // Compiling patterns and reading the category catalog can block a server worker.
-    let mut builds = JoinSet::new();
-    let config = params.clone();
-    builds.spawn_blocking(move || build(config));
-    let filter = builds
-        .join_next()
-        .await
-        .ok_or(FilterError::Cancelled)?
-        .map_err(FilterError::Join)??;
-    let inputs = GuardrailApiInputs {
-        texts: Some(vec![text.to_owned()]),
-        images: None,
-        tools: None,
-        tool_calls: None,
-        structured_messages: None,
-        model: None,
-        stream_holdback_chars: None,
-    };
-    let output = filter
-        .apply_guardrail(
-            inputs,
-            &mut BTreeMap::new(),
-            GuardrailInputType::Request,
-            None,
-        )
-        .await?;
-    Ok(output.texts.unwrap_or_default())
 }

@@ -90,8 +90,10 @@ impl AttachmentImpact {
         let mut ids = Vec::new();
         let mut names = Vec::new();
         for row in rows {
-            if let Some(id) = row.team_id.as_deref()
-                && !row.alias.is_empty()
+            let Some(id) = row.team_id.as_deref() else {
+                continue;
+            };
+            if !row.alias.is_empty()
                 && matches_any(&row.alias, patterns)
                 && !existing.contains(&row.alias)
             {

@@ -189,6 +189,7 @@ async fn store_escaped_prefix_before_limit() {
 #[case::tags(r#"{"policy_name":"p","tags":["r*"]}"#,&["tag"],&["tagged"],(1,1))]
 #[case::teams(r#"{"policy_name":"p","teams":["sa*"]}"#,&["first","first","tag"],&["same","same"],(2,0))]
 #[case::keys(r#"{"policy_name":"p","keys":["*"]}"#,&["add","first","first","tag","add","skip"],&[],(0,0))]
+#[case::wildcard(r#"{"policy_name":"p","teams":["*"]}"#,&["add","first","first","tag","add","skip"],&["tagged","same","same","other"],(2,0))]
 #[case::none(r#"{"policy_name":"p","teams":["none"]}"#,&[],&[],(0,0))]
 #[case::combined(r#"{"policy_name":"p","scope":"local","tags":["red"],"teams":["tagged","same"],"keys":["first","tag","add"]}"#,&["tag","first","first","add","add"],&["tagged","same","same"],(3,1))]
 #[tokio::test]
@@ -366,4 +367,30 @@ async fn estimate_skips_unneeded_tables() {
     assert_eq!(result.sample_keys, ["first", "first"]);
     drop(service);
     fixture.close_async().await.unwrap();
+}
+
+#[test]
+fn route_request_fields_and_defaults() {
+    let blank = decode_impact_request(br#"{"policy_name":"p"}"#).unwrap();
+    assert_eq!(blank.policy_name, "p");
+    assert!(!blank.default);
+    assert_eq!(blank.priority, None);
+    let explicit =
+        decode_impact_request(br#"{"policy_name":"p","priority":0,"default":true,"models":["m"]}"#)
+            .unwrap();
+    assert_eq!(explicit.priority, Some(0));
+    assert!(explicit.default);
+    assert_eq!(explicit.models, Some(vec!["m".to_owned()]));
+}
+
+#[test]
+fn limit_default_and_override() {
+    assert_eq!(row_limit_from_env(None).unwrap(), 1000);
+    assert_eq!(row_limit_from_env(Some("7")).unwrap(), 7);
+    let error = row_limit_from_env(Some("-2")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("MAX_POLICY_ESTIMATE_IMPACT_ROWS")
+    );
 }
