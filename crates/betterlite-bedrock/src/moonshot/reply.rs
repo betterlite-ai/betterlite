@@ -1,26 +1,21 @@
 use super::extract_reasoning;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_openai::chat_choices::choices::{ChoicesError, transform_choices};
+use betterlite_openai::chat::choice_finish_reason;
 use betterlite_openai::chat_choices::reply::{self, ResponseReply, TransformResponseError};
-use betterlite_openai::chat_choices::wire::{ReplyChoice, TransformedChoice};
+use betterlite_openai::chat_choices::wire::{DeltaFunction, ProviderField};
 use betterlite_openai::compatible_wire::LogInput;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_prompts::reasoning_fields::content_split::parse_content_for_reasoning;
 use serde::{Deserialize, Serialize};
+use std::mem;
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReplyError {
     #[error(transparent)]
     Parent(#[from] TransformResponseError),
-    #[error(transparent)]
-    Choices(#[from] ChoicesError),
     #[error("invalid Moonshot chat reply")]
     Shape(#[from] serde_json::Error),
-}
-
-#[derive(Deserialize)]
-struct Completion {
-    choices: Vec<ReplyChoice>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -33,24 +28,40 @@ pub struct Reply {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Choice {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub index: Option<i64>,
+    pub index: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_specific_fields: Option<Object>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<Message>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logprobs: Option<Json>,
     #[serde(flatten)]
     pub metadata: Object,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Message {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCall>>,
+    pub provider_specific_fields: Option<Object>,
+    #[serde(default, rename = "reasoning_content", skip_serializing)]
+    raw_reasoning: ProviderField,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
+    #[serde(flatten)]
+    pub metadata: Object,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ToolCall {
+    pub id: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function: Option<DeltaFunction>,
     #[serde(flatten)]
     pub metadata: Object,
 }
@@ -63,48 +74,108 @@ pub fn transform_response(
 ) -> Result<Reply, ReplyError> {
     let decoded =
         reply::transform_response(raw, log.state, log.env, input, |value, _, _| Ok(value))?;
-    let source = Completion::deserialize(&decoded)?;
-    let choices = transform_choices(&source.choices, false, None, identifier)?;
-    // The GPT choice projection does not carry the full envelope or all provider metadata.
+    // The compatible ChatResponse type cannot carry reasoning_content or arbitrary message fields.
     let mut response: Reply = serde_json::from_value(decoded)?;
     response.metadata.insert(
         "object".to_owned(),
         Json::Text("chat.completion".to_owned()),
     );
-    for (choice, converted) in response.choices.iter_mut().zip(choices) {
-        choice.apply(converted)?;
+    for (index, choice) in response.choices.iter_mut().enumerate() {
+        choice.convert(index, identifier);
     }
-    Ok(response)
-}
-
-impl Choice {
-    fn apply(&mut self, converted: TransformedChoice) -> Result<(), serde_json::Error> {
-        let Some(message) = &mut self.message else {
-            return Ok(());
+    for choice in &mut response.choices {
+        let Some(message) = &mut choice.message else {
+            continue;
         };
-        self.index = Some(converted.index);
-        self.finish_reason = Some(converted.finish_reason);
-        if let Some(fields) = converted.provider_specific_fields {
-            let native = serde_json::from_value::<Object>(serde_json::to_value(fields)?)?;
-            self.provider_specific_fields
-                .get_or_insert_default()
-                .extend(native);
-        }
-        message.role = Some(converted.message.role);
-        if let Some(calls) = converted.message.tool_calls {
-            let tools = serde_json::from_value(serde_json::to_value(calls)?)?;
-            message.metadata.insert("tool_calls".to_owned(), tools);
-        }
-        message.content = converted.message.content;
-        message.reasoning_content = converted.message.reasoning_content;
         let Some(text) = message.content.as_deref() else {
-            return Ok(());
+            continue;
         };
         let (reasoning, answer) = extract_reasoning(text);
         if let Some(thought) = reasoning.filter(|value| !value.is_empty()) {
             message.reasoning_content = Some(thought.to_owned());
             message.content = Some(answer.to_owned());
         }
-        Ok(())
+    }
+    Ok(response)
+}
+
+impl Choice {
+    fn convert(&mut self, index: usize, identifier: fn() -> Uuid) {
+        let Some(message) = &mut self.message else {
+            return;
+        };
+        self.index = Some(index);
+        message.convert(identifier);
+        let mut fields = mem::take(&mut self.metadata);
+        if let Some(enhancements) = fields.get("enhancements") {
+            self.metadata
+                .insert("enhancements".to_owned(), enhancements.clone());
+        }
+        let details = fields
+            .get("finish_details")
+            .and_then(Json::as_str)
+            .filter(|text| !text.is_empty());
+        let mut reason = self.finish_reason.as_deref().or(details).unwrap_or("stop");
+        if reason == "stop" && message.tool_calls.is_some() {
+            reason = "tool_calls";
+        }
+        let (mapped, native) = choice_finish_reason(Some(reason));
+        if !native.is_empty() {
+            let original = Json::Text(reason.to_owned());
+            fields.insert("native_finish_reason".to_owned(), original);
+        }
+        self.finish_reason = Some(mapped);
+        self.provider_specific_fields = Some(fields);
+    }
+}
+
+impl Message {
+    fn convert(&mut self, identifier: fn() -> Uuid) {
+        if self.role.as_deref().is_none_or(str::is_empty) {
+            self.role = Some("assistant".to_owned());
+        }
+        self.tool_calls = self.tool_calls.take().filter(|calls| !calls.is_empty());
+        for call in self.tool_calls.iter_mut().flatten() {
+            call.id.get_or_insert_with(|| identifier().to_string());
+            call.kind.get_or_insert_with(|| {
+                if call.metadata.contains_key("custom") {
+                    "custom".to_owned()
+                } else {
+                    "function".to_owned()
+                }
+            });
+        }
+        match mem::take(&mut self.raw_reasoning) {
+            ProviderField::Text(text) => self.reasoning_content = Some(text),
+            ProviderField::Null => {}
+            ProviderField::Absent => {
+                if let Some(value) = self.metadata.get("reasoning") {
+                    self.reasoning_content = value.as_str().map(str::to_owned);
+                } else {
+                    (self.reasoning_content, self.content) =
+                        parse_content_for_reasoning(self.content.as_deref());
+                }
+            }
+        }
+        self.collect_fields();
+    }
+
+    fn collect_fields(&mut self) {
+        let mut fields = self.provider_specific_fields.take().unwrap_or_default();
+        for (name, value) in mem::take(&mut self.metadata) {
+            match name.as_str() {
+                "function_call" | "audio" | "annotations" | "images" => {
+                    self.metadata.insert(name, value);
+                }
+                "thinking_blocks" => {
+                    self.metadata.insert(name.clone(), value.clone());
+                    fields.insert(name, value);
+                }
+                _ => {
+                    fields.insert(name, value);
+                }
+            }
+        }
+        self.provider_specific_fields = (!fields.is_empty()).then_some(fields);
     }
 }
