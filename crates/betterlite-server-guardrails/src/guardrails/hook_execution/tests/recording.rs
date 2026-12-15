@@ -474,7 +474,7 @@ async fn pre_call_replacement_preserves_equal_invocations() {
     let mut setup = harness();
     setup.execution.clock = Arc::new(FixedClock);
     let mut data = map(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
-    for _ in 0..2 {
+    for _ in 0..2_u8 {
         let callback = fake(
             "ToolPermissionGuardrail",
             Some(guardrail(Some(NAME))),

@@ -21,10 +21,10 @@ pub(super) struct Entry {
 
 fn same_secret(left: Option<&SecretString>, right: Option<&SecretString>) -> Choice {
     match (left, right) {
-        (Some(a), Some(b)) => a
+        (Some(first), Some(second)) => first
             .expose_secret()
             .as_bytes()
-            .ct_eq(b.expose_secret().as_bytes()),
+            .ct_eq(second.expose_secret().as_bytes()),
         (None, None) => Choice::from(1_u8),
         (Some(_), None) | (None, Some(_)) => Choice::from(0_u8),
     }

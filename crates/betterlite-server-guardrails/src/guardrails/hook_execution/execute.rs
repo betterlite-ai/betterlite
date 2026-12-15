@@ -227,7 +227,7 @@ fn carry_records(data: &mut JsonMap, replacement: &mut JsonMap, key: &str) {
         let copied = existing
             .iter()
             .zip(&recorded)
-            .take_while(|(a, b)| a == b)
+            .take_while(|(old, new)| old == new)
             .count();
         existing.extend(recorded.into_iter().skip(copied));
     } else {
