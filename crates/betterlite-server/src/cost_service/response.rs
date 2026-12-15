@@ -48,9 +48,9 @@ impl<'charge> CompletionCharge<'charge> {
         match self.stage {
             ChargeStage::Prefetch { prefetch, pricing } => {
                 drop(prefetch);
-                FutureExt::now_or_never(pricing)
+                pricing.now_or_never()
             }
-            ChargeStage::Pricing { future } => FutureExt::now_or_never(future),
+            ChargeStage::Pricing { future } => future.now_or_never(),
             ChargeStage::Done => None,
         }
     }

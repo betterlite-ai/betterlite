@@ -203,18 +203,11 @@ where
         Target: CostBreakdownTarget + Send,
         Clock: FnMut() -> SystemTime + Send,
     {
-        let pricing: response::PricingFuture<'charge> =
-            match self.bound(call.args.billing.model, clock) {
-                Ok(bound) => {
-                    let bound_service = self;
-                    let bound_call = call;
-                    Box::pin(async move {
-                        let calculator = bound_service.calculator(&bound, bound_call.counter);
-                        completion_stage(&calculator, bound_call.args, clock, target).await
-                    })
-                }
-                Err(error) => Box::pin(async move { Err(error) }),
-            };
+        let pricing: response::PricingFuture<'charge> = Box::pin(async move {
+            let bound = self.bound(call.args.billing.model, clock)?;
+            let calculator = self.calculator(&bound, call.counter);
+            completion_stage(&calculator, call.args, clock, target).await
+        });
         let prefetch: response::PrefetchFuture<'charge> =
             Box::pin(self.prefetch_for_charge(call.args));
         response::CompletionCharge {

@@ -73,6 +73,10 @@ pub struct LookupSettings {
 }
 
 // The B193 price map plus the B205 resolver: effective lookups resolve a name, raw lookups read one exact key.
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "the server slot test reads the configured metadata cache limit while the lookup internals stay private"
+)]
 pub struct CatalogLookup<Client = NoHfConfig> {
     map: ModelCostMap,
     catalog: Arc<ModelCatalog>,
