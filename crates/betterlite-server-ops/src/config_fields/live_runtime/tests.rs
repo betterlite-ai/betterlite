@@ -209,7 +209,7 @@ struct TestEnv {
 fn test_env(loaded_settings: BTreeMap<String, JsonValue>) -> TestEnv {
     let overrides = Arc::new(RuntimeOverrides::default());
     let store = Arc::new(RecordingStore::default());
-    let store_port: Arc<dyn ConfigStateDatabase> = Arc::clone(&store);
+    let store_port: Arc<dyn ConfigStateDatabase> = Arc::<RecordingStore>::clone(&store);
     let rows: Arc<dyn ConfigFieldRows> = Arc::new(StoredRows {
         litellm_settings: None,
     });
