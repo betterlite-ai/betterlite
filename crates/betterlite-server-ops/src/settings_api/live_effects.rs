@@ -140,10 +140,8 @@ impl ConfigOverlayPort for LiveCostSettings {
     }
 
     async fn save_config(&self, config: &mut ConfigSnapshot) -> Result<(), ConfigOverlayPortError> {
-        let mut next = ConfigWithBaseline {
-            values: config.values.clone(),
-            baseline: config.baseline.clone(),
-        };
+        let ConfigSnapshot { values, baseline } = config.clone();
+        let mut next = ConfigWithBaseline { values, baseline };
         let mut staged = {
             let state = self.inputs.config.lock().await;
             ProxyConfigState {
@@ -174,10 +172,9 @@ impl ConfigOverlayPort for LiveCostSettings {
         };
         saved.map_err(|_error| ConfigOverlayPortError::Save)?;
         if let Some(database) = &capture {
-            let persisted = database.take_persisted();
             let mut state = self.inputs.config.lock().await;
-            for (section, values) in persisted {
-                state.apply_section_row(section, DbRow::from(section), values);
+            for (section, row_values) in database.take_persisted() {
+                state.apply_section_row(section, DbRow::from(section), row_values);
             }
             apply_saved_snapshot(&mut state.snapshot, &before_snapshot, &staged.snapshot);
         }

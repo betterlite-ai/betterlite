@@ -18,6 +18,7 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_spend::cost_settings_routes::port::{
     ConfigOverlayPort, ConfigOverlayPortError, ConfigSnapshot, LitellmSettingUpdate,
 };
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::timeout;
@@ -130,10 +131,16 @@ fn gated_setup() -> (Setup, Arc<Notify>, Arc<Notify>) {
     (setup, reached, release)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct EnvironmentCall {
+    sealed: BTreeMap<String, JsonValue>,
+    deleted: BTreeSet<String>,
+}
+
 #[derive(Default)]
 struct ProbeDatabase {
     inserted: SyncMutex<Vec<(String, JsonValue)>>,
-    environment: SyncMutex<Vec<(BTreeMap<String, JsonValue>, BTreeSet<String>)>>,
+    environment: SyncMutex<Vec<EnvironmentCall>>,
 }
 
 #[async_trait]
@@ -162,10 +169,10 @@ impl ConfigStateDatabase for ProbeDatabase {
         sealed: &BTreeMap<String, JsonValue>,
         deleted: &BTreeSet<String>,
     ) -> Result<(), ConfigStateError> {
-        self.environment
-            .lock()
-            .unwrap()
-            .push((sealed.clone(), deleted.clone()));
+        self.environment.lock().unwrap().push(EnvironmentCall {
+            sealed: sealed.clone(),
+            deleted: deleted.clone(),
+        });
         Ok(())
     }
 }
@@ -334,10 +341,8 @@ async fn live_effects_save_config_keeps_config_unlocked_during_database_io() {
         values: new_values.clone(),
         baseline: Some(old_section),
     };
-    let task = tokio::spawn(async move {
-        saving.save_config(&mut snapshot).await.unwrap();
-        snapshot
-    });
+    let mut save = Box::pin(saving.save_config(&mut snapshot));
+    assert!(save.as_mut().now_or_never().is_none());
     timeout(Duration::from_secs(5), reached.notified())
         .await
         .expect("the database save starts");
@@ -346,11 +351,8 @@ async fn live_effects_save_config_keeps_config_unlocked_during_database_io() {
         .expect("the live flag reads while the database save is suspended");
     assert!(live_flag);
     release.notify_one();
-    let saved = timeout(Duration::from_secs(5), task)
-        .await
-        .expect("the save finishes")
-        .unwrap();
-    assert_eq!(saved.baseline, Some(new_values));
+    save.await.unwrap();
+    assert_eq!(snapshot.baseline, Some(new_values));
     let state = setup.config.lock().await;
     assert_eq!(
         state.snapshot.get("litellm_settings"),
@@ -396,48 +398,30 @@ async fn live_effects_capturing_database_forwards_and_records_persisted_rows() {
         .unwrap();
     assert_eq!(
         *probe.environment.lock().unwrap(),
-        vec![(values.clone(), deleted)]
+        vec![EnvironmentCall {
+            sealed: values.clone(),
+            deleted,
+        }]
     );
 }
 
-#[tokio::test]
-async fn live_effects_save_config_keeps_concurrent_state_updates() {
-    let (setup, reached, release) = gated_setup();
-    let saving = setup.cost();
-    let old_section = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}}}"#);
-    let new_values = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.5}}}"#);
-    let mut snapshot = ConfigSnapshot {
-        values: new_values,
-        baseline: Some(old_section),
-    };
-    let task = tokio::spawn(async move {
-        saving.save_config(&mut snapshot).await.unwrap();
-    });
-    timeout(Duration::from_secs(5), reached.notified())
-        .await
-        .expect("the database save starts");
-    {
-        let mut state = setup.config.lock().await;
-        state.store_model_in_db = false;
-        state
-            .snapshot
-            .insert("concurrent".to_owned(), JsonValue::Bool(true));
-        state
-            .general_settings
-            .insert("concurrent_general", JsonValue::Bool(true))
-            .unwrap();
-        state
-            .litellm_settings
-            .insert("concurrent_setting", JsonValue::Bool(true))
-            .unwrap();
-    }
-    assert!(!setup.cost().store_model_in_db().await);
-    release.notify_one();
-    timeout(Duration::from_secs(5), task)
-        .await
-        .expect("the save finishes")
+async fn apply_concurrent_updates(setup: &Setup) {
+    let mut state = setup.config.lock().await;
+    state.store_model_in_db = false;
+    state
+        .snapshot
+        .insert("concurrent".to_owned(), JsonValue::Bool(true));
+    state
+        .general_settings
+        .insert("concurrent_general", JsonValue::Bool(true))
         .unwrap();
-    let state = setup.config.lock().await;
+    state
+        .litellm_settings
+        .insert("concurrent_setting", JsonValue::Bool(true))
+        .unwrap();
+}
+
+fn assert_saved_state(state: &ProxyConfigState) {
     assert!(!state.store_model_in_db_enabled());
     assert_eq!(
         state.snapshot.get("concurrent"),
@@ -459,6 +443,29 @@ async fn live_effects_save_config_keeps_concurrent_state_updates() {
         state.litellm_settings.get("cost_margin_config"),
         Some(&parse_json(r#"{"openai": 0.5}"#))
     );
+}
+
+#[tokio::test]
+async fn live_effects_save_config_keeps_concurrent_state_updates() {
+    let (setup, reached, release) = gated_setup();
+    let saving = setup.cost();
+    let old_section = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}}}"#);
+    let new_values = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.5}}}"#);
+    let mut snapshot = ConfigSnapshot {
+        values: new_values,
+        baseline: Some(old_section),
+    };
+    let mut save = Box::pin(saving.save_config(&mut snapshot));
+    assert!(save.as_mut().now_or_never().is_none());
+    timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the database save starts");
+    apply_concurrent_updates(&setup).await;
+    assert!(!setup.cost().store_model_in_db().await);
+    release.notify_one();
+    save.await.unwrap();
+    let state = setup.config.lock().await;
+    assert_saved_state(&state);
 }
 
 #[tokio::test]
