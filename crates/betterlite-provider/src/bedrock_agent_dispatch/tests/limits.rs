@@ -18,10 +18,8 @@ use betterlite_models::controls::control_options::ControlOptions;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use http::HeaderMap;
 use rstest::rstest;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use serde::Deserialize;
+use std::sync::{Arc, Mutex};
 
 #[rstest]
 #[case::exact_limit(3)]
@@ -78,6 +76,11 @@ async fn platform_stream(#[case] status: u16) {
     }
 }
 
+#[derive(Deserialize)]
+struct ErrorEnvelope {
+    error: ParamMap,
+}
+
 pub(super) async fn throttled(settings: &Deployment, source: &str, surface: Surface) {
     let fixture = Fixture {
         status: 400,
@@ -91,8 +94,7 @@ pub(super) async fn throttled(settings: &Deployment, source: &str, surface: Surf
         panic!("missing mapped provider failure")
     };
     assert_eq!(response.status, 429);
-    let envelope: BTreeMap<String, ParamMap> = serde_json::from_slice(&response.body).unwrap();
-    let error = envelope.get("error").unwrap();
+    let ErrorEnvelope { error } = serde_json::from_slice(&response.body).unwrap();
     assert_eq!(
         error.get("type"),
         Some(&ParamValue::Text("throttling_error".to_owned()))
