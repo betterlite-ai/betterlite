@@ -1,0 +1,49 @@
+kind: helper
+name: moonshot-request-body
+call:
+  bedrock_moonshot:
+    function: request
+    model: bedrock/invoke/moonshot/kimi
+    messages:
+      - role: user
+        content: [{type: text, text: 'first '}, {type: text, text: second}]
+    options:
+      tool_choice: required
+      max_tokens: 4
+      max_retries: 1
+      aws_other: preserved
+      aws_access_key_id: fixture
+      aws_secret_access_key: fixture
+      aws_session_token: fixture
+      aws_region_name: us-east-1
+      aws_session_name: session
+      aws_profile_name: profile
+      aws_role_name: role
+      aws_web_identity_token: fixture
+      aws_sts_endpoint: 'https://sts.example.test'
+      aws_bedrock_runtime_endpoint: 'https://bedrock.example.test'
+      aws_external_id: external
+      aws_session_tags: [{Key: region, Value: west}]
+calls:
+  - bedrock_moonshot:
+      function: request
+      model: invoke/moonshot/kimi
+      messages:
+        - {role: user, content: [{type: text, text: hello}]}
+        - role: user
+          content: [{type: image_url, image_url: {url: 'data:image/png;base64,QQ=='}}]
+      options: {}
+  - bedrock_moonshot:
+      function: request
+      model: bedrock/invoke/moonshot/kimi-k2.5
+      messages:
+        - role: assistant
+          content: first
+          tool_calls: [{id: one, type: function, function: {name: get_weather, arguments: '{}'}}]
+        - role: assistant
+          content: second
+          provider_specific_fields: {reasoning_content: previous, note: kept}
+          tool_calls: [{id: two, type: function, function: {name: get_weather, arguments: '{}'}}]
+      options: {}
+env: {LITELLM_RUST: 'false'}
+compare: {ignore: []}

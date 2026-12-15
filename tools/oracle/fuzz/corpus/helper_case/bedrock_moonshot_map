@@ -1,0 +1,6 @@
+kind: helper
+name: bedrock-moonshot-map-seed
+call:
+  bedrock_moonshot: {function: map, model: kimi, requested: {temperature: 0.2, n: 2}, options: {}}
+env: {LITELLM_RUST: 'false'}
+compare: {ignore: []}

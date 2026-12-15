@@ -1,0 +1,14 @@
+kind: helper
+name: moonshot-usage-finish
+call:
+  bedrock_moonshot:
+    function: reply
+    body: |
+      {"model":"moonshot.kimi","id":"chatcmpl-fixed","created":42,"system_fingerprint":"fp-a","choices":[
+        {"index":0,"message":{"role":"assistant","content":"<reasoning>why</reasoning> done"},"finish_reason":"length"},
+        {"index":1,"message":{"role":"assistant","content":"plain"},"finish_reason":"stop"}
+      ],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}
+calls:
+  - bedrock_moonshot: {function: error, status: 429, message: busy, headers: {retry-after: '7', x-request-id: fixture}}
+env: {LITELLM_RUST: 'false'}
+compare: {ignore: []}
