@@ -60,7 +60,7 @@ impl Setup {
     }
 
     fn cost(&self) -> LiveCostSettings {
-        let overlay: Arc<dyn SharedOverlayPort> = Arc::clone(&self.overlay);
+        let overlay: Arc<dyn SharedOverlayPort> = Arc::<Fixture>::clone(&self.overlay);
         LiveCostSettings::new(LiveCostInputs {
             overrides: Arc::clone(&self.overrides),
             config: Arc::clone(&self.config),
@@ -205,7 +205,7 @@ async fn live_effects_store_model_in_db_follows_live_state() {
 async fn live_effects_save_config_writes_section_and_returns_new_baseline() {
     let recorded_events = events();
     let recorded = Arc::new(RecordingDatabase::new(&recorded_events));
-    let database: Arc<dyn ConfigStateDatabase> = Arc::clone(&recorded);
+    let database: Arc<dyn ConfigStateDatabase> = Arc::<RecordingDatabase>::clone(&recorded);
     let mut setup = Setup::new();
     setup.database = Some(database);
     let live = setup.cost();
@@ -308,7 +308,7 @@ fn live_effects_publisher_leaves_reload_only_settings_alone() {
 async fn live_effects_cost_margin_patch_saves_and_publishes() {
     let recorded_events = events();
     let recorded = Arc::new(RecordingDatabase::new(&recorded_events));
-    let database: Arc<dyn ConfigStateDatabase> = Arc::clone(&recorded);
+    let database: Arc<dyn ConfigStateDatabase> = Arc::<RecordingDatabase>::clone(&recorded);
     let mut setup = Setup::new();
     setup.database = Some(database);
     let fake = Arc::clone(&setup.overlay);

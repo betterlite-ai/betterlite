@@ -29,9 +29,12 @@ fn load_with(source: &str, variables: &[(&str, &str)]) -> Result<Settings, Confi
     .auth_common_checks)
 }
 
+fn stored_value(raw: &str) -> JsonValue {
+    serde_json::from_str(raw).unwrap()
+}
+
 fn parse_stored(raw: &str, variables: &[(&str, &str)]) -> Result<bool, ConfigError> {
-    let value: JsonValue = serde_json::from_str(raw).unwrap();
-    parse_block_unpriced(&value, &lookup(variables))
+    parse_block_unpriced(&stored_value(raw), &lookup(variables))
 }
 
 #[rstest]
@@ -180,8 +183,8 @@ fn stored_block_flag_rejects_non_flag_values(#[case] raw: &str) {
     let error = parse_stored(raw, &[]).unwrap_err();
     assert!(
         matches!(
-            error,
-            ConfigError::InvalidScalar { ref path, .. } if path.as_str() == PRICING_PATH
+            &error,
+            ConfigError::InvalidScalar { path, .. } if path.as_str() == PRICING_PATH
         ),
         "{error}"
     );
