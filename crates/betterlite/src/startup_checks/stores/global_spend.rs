@@ -1,26 +1,27 @@
-use std::num::TryFromIntError;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_cache::backend::AuthCacheTier as _;
+use betterlite_auth::auth_cache::payload;
 use betterlite_auth::auth_cache::{AuthCache, AuthCacheError, WriteOptions, WriteTtl};
 use betterlite_auth::auth_model_budgets::global_spend::{
     GlobalSpendFetcher, PROXY_BUDGET_LOOKUP, ProxyBudgetRows,
 };
 use betterlite_auth::auth_model_budgets::rows::SpendReadError;
 use betterlite_auth::auth_user_lookup::ports::PortError;
+use betterlite_auth::model_budget_values::amount_text::amount_from_text;
 use betterlite_auth::spend_writes::source::SourceSpendCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::backend::{
     BASE_DEFAULT_TTL_SECONDS, BackendError, CacheBackend, CacheResult, Ttl,
 };
 use betterlite_cache::coordinator::{AsyncCacheProtocol, CoordinatorError};
-use betterlite_cache::dual_cache::{CacheOptions, DualCache};
+use betterlite_cache::dual_cache::DualCache;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, bounded_db_lookup};
 use betterlite_models::decisions::Json;
+use rust_decimal::Decimal;
 use serde_json::Number;
 use thiserror::Error;
 
@@ -71,8 +72,8 @@ pub(super) enum FetcherCacheError {
     Number(#[source] serde_json::Error),
     #[error("the global spend cache value could not be serialized")]
     Payload(#[source] serde_json::Error),
-    #[error("the global spend integer exceeds the cache range")]
-    Wide(#[from] TryFromIntError),
+    #[error("the global spend exceeds the decimal range")]
+    Range(#[from] rust_decimal::Error),
     #[error("writing the global spend cache entry failed")]
     Write(#[from] AuthCacheError),
     #[error(transparent)]
@@ -80,17 +81,26 @@ pub(super) enum FetcherCacheError {
 }
 
 fn spend_payload(value: CacheValue) -> Result<Json, FetcherCacheError> {
-    if let CacheValue::Text(text) = value {
-        let number = Number::from_str(&text).map_err(FetcherCacheError::Number)?;
-        if let Some(unsigned) = number.as_u64() {
-            let whole = i64::try_from(unsigned)?;
-            return Ok(Json::Number(Number::from(whole)));
-        }
+    let CacheValue::Text(text) = value else {
+        return serde_json::to_value(value)
+            .and_then(serde_json::from_value)
+            .map_err(FetcherCacheError::Payload);
+    };
+    let number = Number::from_str(&text).map_err(FetcherCacheError::Number)?;
+    let amount = Decimal::from_str(&text)?;
+    if amount <= Decimal::from(i64::MAX) {
         return Ok(Json::Number(number));
     }
-    serde_json::to_value(value)
-        .and_then(serde_json::from_value)
-        .map_err(FetcherCacheError::Payload)
+    if let Some(whole) = number.as_u64() {
+        let encoded = payload::encode(&whole).map_err(AuthCacheError::from)?;
+        if let Json::Number(cached) = &encoded
+            && amount_from_text(&cached.to_string()) == Some(amount)
+        {
+            return Ok(encoded);
+        }
+    }
+    // An explicit plus keeps the memory tier from reinterpreting wide decimal text as a JSON float.
+    Ok(Json::Text(format!("{amount:+}")))
 }
 
 fn prepare_spend(value: CacheValue, ttl: Ttl) -> Result<(Json, WriteOptions), FetcherCacheError> {
@@ -123,25 +133,37 @@ impl CacheBackend for RequestCache {
     }
 
     async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
-        let (payload, options) = request_write(key, value, ttl)?;
-        let tier = self.auth.tier(key);
-        tier.async_set(Some(key), &payload, options).await;
-        Ok(())
+        let result = request_write(&self.auth, key, value, ttl).await;
+        result.map_err(|source| {
+            tracing::debug!(error = %source, "failed to cache request spend");
+            match source {
+                FetcherCacheError::Number(_) => BackendError::NotNumeric {
+                    key: key.to_owned(),
+                },
+                FetcherCacheError::Range(_) => BackendError::IncrementOutOfRange {
+                    key: key.to_owned(),
+                },
+                FetcherCacheError::Payload(_) => {
+                    BackendError::Unsupported("serialize request spend")
+                }
+                FetcherCacheError::Write(_) | FetcherCacheError::Deadline(_) => {
+                    BackendError::Unsupported("write request spend")
+                }
+            }
+        })
     }
 }
 
-fn request_write(
+pub(super) async fn request_write(
+    auth: &AuthCache<DualCache<LocalMemoryOps>>,
     key: &str,
     value: CacheValue,
     ttl: Ttl,
-) -> Result<(Json, CacheOptions), BackendError> {
-    let (payload, options) = prepare_spend(value, ttl).map_err(|source| {
-        tracing::debug!(error = %source, "invalid request spend");
-        BackendError::NotNumeric {
-            key: key.to_owned(),
-        }
-    })?;
-    Ok((payload, options.cache_options()))
+) -> Result<(), FetcherCacheError> {
+    let (payload, options) = prepare_spend(value, ttl)?;
+    auth.async_set(Some(key), &payload, options)
+        .await
+        .map_err(FetcherCacheError::Write)
 }
 
 #[async_trait]

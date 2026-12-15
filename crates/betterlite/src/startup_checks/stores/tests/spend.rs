@@ -206,7 +206,6 @@ async fn cold_request_receives_spend_above_the_signed_integer_limit() {
 #[rstest]
 #[case::unsigned_max(Decimal::from(u64::MAX))]
 #[case::decimal_max(Decimal::MAX)]
-#[case::signed_max(Decimal::from(i64::MAX))]
 #[tokio::test]
 async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Decimal) {
     let rows = Arc::new(StalledRows {
@@ -227,6 +226,20 @@ async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Deci
             .await
             .unwrap();
     assert_eq!(spend, Some(total));
+}
+
+#[tokio::test]
+async fn signed_maximum_stays_numeric_in_the_auth_cache() {
+    let caches = memory_caches();
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    let value = CacheValue::Text(i64::MAX.to_string());
+    request_write(&caches.cache, key, value, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        caches.cache.async_get(key, true).await,
+        Some(Json::Number(serde_json::Number::from(i64::MAX)))
+    );
 }
 
 struct RedisEvents;
