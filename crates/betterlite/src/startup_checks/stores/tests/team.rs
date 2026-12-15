@@ -538,7 +538,7 @@ async fn team_budget_rejects_negative_amount_on_create() {
         .unwrap_err();
     assert_eq!(
         error.message,
-        "max_budget must be a non-negative finite number. Received: -5"
+        "team_member_budget must be a non-negative finite number. Received: -5"
     );
     assert_eq!(query_i64(&case.store, COUNT_TEAM_BUDGETS_SQL).await, 0_i64);
     assert_eq!(team_metadata(&case, TEAM_MEMBER_BUDGET_ID).await, None);
@@ -556,7 +556,7 @@ async fn team_budget_rejects_negative_amount_on_update() {
         .unwrap_err();
     assert_eq!(
         error.message,
-        "max_budget must be a non-negative finite number. Received: -1"
+        "team_member_budget must be a non-negative finite number. Received: -1"
     );
     assert_eq!(
         budget_decimal(&case, "team-budget-1", "max_budget").await,

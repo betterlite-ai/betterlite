@@ -11,7 +11,7 @@ use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NA
 use betterlite_redis::config_sync::table_actions::TableActions as _;
 use betterlite_server_base::management_guards::amounts::Amount as LimitAmount;
 use betterlite_server_base::management_guards::duration::validate_budget_duration;
-use betterlite_server_management::key_patch_fields::soft_budget::{MAX_BUDGET, validate_budget};
+use betterlite_server_management::key_patch_fields::soft_budget::validate_budget;
 use betterlite_server_management::model_group_budget::budget::{
     BudgetClock, BudgetFields, reset_at_for,
 };
@@ -146,7 +146,8 @@ fn create_row(
 }
 
 fn validate_amount(max_budget: Option<Decimal>) -> Result<(), PortError> {
-    validate_budget(MAX_BUDGET, max_budget.map(LimitAmount::Finite)).map_err(PortError::from_error)
+    validate_budget("team_member_budget", max_budget.map(LimitAmount::Finite))
+        .map_err(PortError::from_error)
 }
 
 fn validate_duration(duration: Option<&str>, clock: &BudgetClock<'_>) -> Result<(), PortError> {
