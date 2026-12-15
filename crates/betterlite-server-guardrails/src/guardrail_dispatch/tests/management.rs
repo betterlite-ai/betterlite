@@ -32,9 +32,8 @@ impl TestRows {
     where
         F: FnOnce(&GuardrailRow) -> bool,
     {
-        let stored = self.0.lock().unwrap();
-        let current = stored.as_ref()?;
-        predicate(current).then(|| current.clone())
+        let current = self.0.lock().unwrap().clone()?;
+        predicate(&current).then_some(current)
     }
 }
 
