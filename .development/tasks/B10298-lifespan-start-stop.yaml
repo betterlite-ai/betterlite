@@ -24,7 +24,7 @@ description: >-
   Started contract. `Started` is a struct in lifespan/started.rs; each public field below is the only instance, and
   later code clones the Arc. B8613 adds `guardrail_classes`; every other field is made here.
 
-  `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime, the spend report jobs and B8610's server tasks);
+  `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime and the spend report jobs; the server keeps its own request tracker);
   `store_slot: Arc<std::sync::OnceLock<Arc<PostgresStore>>>` and `availability: Arc<Availability>` (betterlite-db, made
   first, since load_config builds the guardrail rows and the audit repository before the database opens; the slot is
   filled once right after it opens); `database: Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same
@@ -83,6 +83,16 @@ description: >-
   `register_jobs(job_inputs(...))`, then the trace session.
 
 
+  Parallel limiter. Once startup_event has attached the usage Redis and load_non_llm has built the AgentRegistry (the
+  handler is built in startup_event's _init_litellm_callbacks, utils.py L1244-L1250), and only when B8399's
+  proxy_hook_selection picks v3: B10316's `v3_limiter` over `proxy_logging.internal_usage_cache()`, the
+  rate_limiter_settings section and B10318's `hook_ports` (the router handle, the store, the auth tag cache, that
+  AgentRegistry), with B10319's batch limiter set inside; then B10317's
+  `proxy_logging.install_limiter(LimiterHookSet::assemble(&V3LimiterCallbacks::new(...), hook, Arc::new(RequestStashes::default())))`.
+  When it picks legacy: B10339's `legacy_limiter` over the same usage cache, router handle and tracker, then
+  `proxy_logging.install_legacy_limiter(...)`, so init_callbacks finds parallel_request_limiter under either pick.
+
+
   Stop adds, each once: drain what the spend producer slot holds at B8374's DrainSpendProducer position (L1625) with the
   producer's timeout, nothing when empty; flush the one gateway accumulator at FlushGatewayRequests (L1132); fire the
   CacheWriteTracker and await wait_idle before the response cache disconnects; keep the trace session close after the
@@ -92,6 +102,8 @@ description: >-
   Tests in lifespan/handoff_tests.rs (declared from lifespan.rs; names start with `handoff_`) drive start and stop with
   recording fakes and assert: the factory exists before the first Redis build; the secret lookup before env_overlay;
   the handle before the cache and the router after it; startup_event between the Redis selection and the buffer check;
+  install_limiter once, after startup_event and load_non_llm, and install_legacy_limiter in its place when
+  LEGACY_MULTI_INSTANCE_RATE_LIMITING is true;
   the overlay, object sync and deployment sync share Started.overlay; Started.python_hooks is Arc::ptr_eq with the
   input; an env with PROMETHEUS_MULTIPROC_DIR naming a temporary folder gives that multiprocess_dir, one without it
   gives none and one naming a file stops startup; the tracker drains before the cache disconnect; the gateway
@@ -143,9 +155,9 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "GuardrailClasses and the main.rs switch: B8613. The Shared fields: B8610."
+  - "GuardrailClasses: B8613. The main.rs switch and the Shared fields: B8610."
   - "McpRegistry and VectorStores in BootRegistries, DbObjectSync and Started: B9997 and B9998."
-  - "Calling init_callbacks: B8742's callback_loggers slot."
+  - "Calling init_callbacks: B8742's callback_loggers slot. The other seven PROXY_HOOKS objects: B10336, installed by B8742 in application(); autorouter_baseline_cache: B342. The skills hook needs ServerState."
 pitfalls:
   - "A second AgentRegistry, ProxyLogging, prompt registry, PeriodicReloads, GatewayRequestAccumulator, CollectorRegistry, ShutdownState or CallbackRegistry built anywhere later splits state between startup and request handling."
   - "B3682's Redis change publisher captures its client when built; build the guardrail rows' publish closure after the usage Redis is chosen."
