@@ -58,14 +58,24 @@ fn apply_saved_snapshot(
     }
     for (key, saved_value) in saved {
         let Some(before_value) = before.get(&key) else {
-            if matches!(&saved_value, JsonValue::Object(_))
-                && matches!(current.get(&key), Some(JsonValue::Object(_)))
-            {
-                let empty_section = JsonValue::Object(Default::default());
-                apply_snapshot_value(current, key, &empty_section, saved_value);
-            } else {
-                current.insert(key, saved_value);
+            let saved_section = match saved_value {
+                JsonValue::Object(saved_section) => saved_section,
+                value => {
+                    current.insert(key, value);
+                    continue;
+                }
+            };
+            if !matches!(current.get(&key), Some(JsonValue::Object(_))) {
+                current.insert(key, JsonValue::Object(saved_section));
+                continue;
             }
+            let empty_section = JsonValue::Object(Default::default());
+            apply_snapshot_value(
+                current,
+                key,
+                &empty_section,
+                JsonValue::Object(saved_section),
+            );
             continue;
         };
         if before_value == &saved_value {
