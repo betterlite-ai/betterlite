@@ -34,6 +34,15 @@ pub(super) enum BudgetChange<'state> {
     Update(&'state str, Option<Decimal>),
 }
 
+enum BudgetRowWrite {
+    Create {
+        max_budget: Decimal,
+        budget_duration: Option<String>,
+        reset_at: Option<String>,
+    },
+    Update(Option<Decimal>),
+}
+
 impl BudgetRows<'_> {
     pub(super) async fn apply(&self, change: BudgetChange<'_>) -> Result<(), PortError> {
         match change {
@@ -51,28 +60,36 @@ impl BudgetRows<'_> {
                     budget_duration,
                 };
                 let reset_at = reset_at_for(&fields, clock).map_err(PortError::from_error)?;
-                self.submit_create(budget_id, max_budget, fields.budget_duration, reset_at)
-                    .await
+                self.submit(
+                    budget_id,
+                    BudgetRowWrite::Create {
+                        max_budget,
+                        budget_duration: fields.budget_duration,
+                        reset_at,
+                    },
+                )
+                .await
             }
             BudgetChange::Update(budget_id, max_budget) => {
                 validate_amount(max_budget)?;
-                self.submit_update(budget_id, max_budget).await
+                self.submit(budget_id, BudgetRowWrite::Update(max_budget))
+                    .await
             }
         }
     }
 
-    async fn submit_create(
-        &self,
-        budget_id: &str,
-        max_budget: Decimal,
-        budget_duration: Option<String>,
-        reset_at: Option<String>,
-    ) -> Result<(), PortError> {
+    async fn submit(&self, budget_id: &str, write: BudgetRowWrite) -> Result<(), PortError> {
         let duration = self.deadline_seconds;
         let timeout = statement_timeout_millis(
             deadline_budget("team budget submit", duration).map_err(PortError::from_error)?,
         );
-        let budget_text = max_budget.normalize().to_string();
+        let budget_text = match &write {
+            BudgetRowWrite::Create { max_budget, .. } => Some(max_budget.normalize().to_string()),
+            BudgetRowWrite::Update(max_budget) => {
+                max_budget.map(|amount| amount.normalize().to_string())
+            }
+        };
+        let budget_id = budget_id.to_owned();
         let actor = self.actor.to_owned();
         let database = &self.database;
         within_deadline("team budget submit", duration, async move {
@@ -82,51 +99,36 @@ impl BudgetRows<'_> {
                 "SET LOCAL statement_timeout = {timeout}; SET LOCAL lock_timeout = {timeout}"
             );
             transaction.batch_execute(&limits).await.map_err(PortError::from_error)?;
-            transaction
-                .execute(
-                    "INSERT INTO \"LiteLLM_BudgetTable\" \
-                     (\"budget_id\", \"max_budget\", \"budget_duration\", \"budget_reset_at\", \"created_by\", \"updated_by\") \
-                     VALUES ($1, $2::text::double precision, $3, $4::text::timestamp, $5, $5)",
-                    &[&budget_id, &budget_text, &budget_duration, &reset_at, &actor],
-                )
-                .await
-                .map_err(backend)
-                .map_err(PortError::from_error)?;
-            transaction.commit().await.map_err(backend).map_err(PortError::from_error)
-        })
-        .await
-        .map_err(PortError::from_error)?
-    }
-
-    async fn submit_update(
-        &self,
-        budget_id: &str,
-        max_budget: Option<Decimal>,
-    ) -> Result<(), PortError> {
-        let duration = self.deadline_seconds;
-        let timeout = statement_timeout_millis(
-            deadline_budget("team budget submit", duration).map_err(PortError::from_error)?,
-        );
-        let budget_text = max_budget.map(|amount| amount.normalize().to_string());
-        let actor = self.actor.to_owned();
-        let database = &self.database;
-        within_deadline("team budget submit", duration, async move {
-            let mut client = database.store.session().await.map_err(PortError::from_error)?;
-            let transaction = client.transaction().await.map_err(PortError::from_error)?;
-            let limits = format!(
-                "SET LOCAL statement_timeout = {timeout}; SET LOCAL lock_timeout = {timeout}"
-            );
-            transaction.batch_execute(&limits).await.map_err(PortError::from_error)?;
-            let changed = transaction
-                .execute(
-                    "UPDATE \"LiteLLM_BudgetTable\" SET \"max_budget\" = $2::text::double precision, \"updated_by\" = $3 WHERE \"budget_id\" = $1",
-                    &[&budget_id, &budget_text, &actor],
-                )
-                .await
-                .map_err(backend)
-                .map_err(PortError::from_error)?;
-            if changed == 0 {
-                return Err(PortError::new(BUDGET_ROW_MISSING));
+            match write {
+                BudgetRowWrite::Create {
+                    budget_duration,
+                    reset_at,
+                    ..
+                } => {
+                    transaction
+                        .execute(
+                            "INSERT INTO \"LiteLLM_BudgetTable\" \
+                             (\"budget_id\", \"max_budget\", \"budget_duration\", \"budget_reset_at\", \"created_by\", \"updated_by\") \
+                             VALUES ($1, $2::text::double precision, $3, $4::text::timestamp, $5, $5)",
+                            &[&budget_id, &budget_text, &budget_duration, &reset_at, &actor],
+                        )
+                        .await
+                        .map_err(backend)
+                        .map_err(PortError::from_error)?;
+                }
+                BudgetRowWrite::Update(_) => {
+                    let changed = transaction
+                        .execute(
+                            "UPDATE \"LiteLLM_BudgetTable\" SET \"max_budget\" = $2::text::double precision, \"updated_by\" = $3 WHERE \"budget_id\" = $1",
+                            &[&budget_id, &budget_text, &actor],
+                        )
+                        .await
+                        .map_err(backend)
+                        .map_err(PortError::from_error)?;
+                    if changed == 0 {
+                        return Err(PortError::new(BUDGET_ROW_MISSING));
+                    }
+                }
             }
             transaction.commit().await.map_err(backend).map_err(PortError::from_error)
         })

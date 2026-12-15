@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::str::FromStr as _;
 use std::sync::Arc;
 
@@ -15,6 +16,8 @@ use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::deadline::{DbLookupError, LookupRequest, bounded_db_lookup};
 use betterlite_models::decisions::Json;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Number;
 use thiserror::Error;
 
@@ -28,14 +31,7 @@ pub struct DatabaseGlobalSpend {
 }
 
 pub struct SharedAuthCacheBackend<T: AuthCacheTier> {
-    cache: Arc<AuthCache<T>>,
-}
-
-impl<T: AuthCacheTier> SharedAuthCacheBackend<T> {
-    #[must_use]
-    pub fn new(cache: Arc<AuthCache<T>>) -> Self {
-        Self { cache }
-    }
+    pub(crate) cache: Arc<AuthCache<T>>,
 }
 
 #[async_trait]
@@ -45,44 +41,66 @@ impl<T: AuthCacheTier + 'static> CacheBackend for SharedAuthCacheBackend<T> {
     }
 
     async fn async_get_cache(&self, key: &str) -> Result<Option<CacheValue>, BackendError> {
-        let value = self.cache.async_get(key, false).await;
-        value.map_or(Ok(None), |json| {
-            let converted = match json {
-                Json::Number(number) => CacheValue::Text(number.to_string()),
-                value => serde_json::to_value(value)
-                    .and_then(serde_json::from_value)
-                    .map_err(|_source| BackendError::Unsupported("shared auth cache decode"))?,
-            };
-            Ok(Some(converted))
-        })
+        match self.cache.async_get(key, false).await {
+            Some(value) => decode_shared_cache_value(value).map(Some),
+            None => Ok(None),
+        }
     }
 
-    async fn async_set_cache(
-        &self,
-        key: &str,
-        value: CacheValue,
-        ttl: Ttl,
-    ) -> Result<(), BackendError> {
-        let json = match value {
-            CacheValue::Text(text) => Number::from_str(&text)
-                .map(Json::Number)
-                .map_err(|_source| BackendError::Unsupported("shared auth cache number"))?,
-            other => serde_json::to_value(other)
-                .and_then(serde_json::from_value)
-                .map_err(|_source| BackendError::Unsupported("shared auth cache encode"))?,
-        };
-        self.cache
-            .async_set(
-                Some(key),
-                &json,
-                WriteOptions {
-                    ttl: ttl.map(|seconds| betterlite_auth::auth_cache::WriteTtl { seconds }),
-                    ..WriteOptions::default()
-                },
-            )
-            .await
-            .map_err(|_source| BackendError::Unsupported("shared auth cache write"))
+    #[rustfmt::skip]
+    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), BackendError> {
+        set_shared_auth_cache(&self.cache, key, value, ttl).await
     }
+}
+
+fn decode_shared_cache_value(value: Json) -> Result<CacheValue, BackendError> {
+    if let Json::Number(number) = &value {
+        return Ok(CacheValue::Text(number.to_string()));
+    }
+    serialized_cache_value(value, "shared auth cache decode")
+}
+
+fn encode_shared_cache_value(value: CacheValue) -> Result<Json, BackendError> {
+    if let CacheValue::Text(text) = &value {
+        return Number::from_str(text)
+            .map(Json::Number)
+            .map_err(|_source| BackendError::Unsupported("shared auth cache number"));
+    }
+    serialized_cache_value(value, "shared auth cache encode")
+}
+
+fn serialized_cache_value<Input, Output>(
+    value: Input,
+    error: &'static str,
+) -> Result<Output, BackendError>
+where
+    Input: Serialize,
+    Output: DeserializeOwned,
+{
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(|_source| BackendError::Unsupported(error))
+}
+
+async fn set_shared_auth_cache<T: AuthCacheTier + 'static>(
+    cache: &AuthCache<T>,
+    key: &str,
+    value: CacheValue,
+    ttl: Ttl,
+) -> Result<(), BackendError> {
+    let json = encode_shared_cache_value(value)?;
+    cache
+        .async_set(
+            Some(key),
+            &json,
+            WriteOptions {
+                ttl: ttl.map(|seconds| betterlite_auth::auth_cache::WriteTtl { seconds }),
+                local_only: false,
+                refresh_ttl: false,
+            },
+        )
+        .await
+        .map_err(|_source| BackendError::Unsupported("shared auth cache write"))
 }
 
 struct FetcherCache<'cache> {
@@ -103,29 +121,31 @@ impl AsyncCacheProtocol for FetcherCache<'_> {
     type Error = FetcherCacheError;
 
     async fn async_get_cache(&self, key: &str) -> Result<Option<CacheValue>, Self::Error> {
-        within_deadline(
+        bounded_cache_operation(
             "global spend cache read",
             self.deadline_seconds,
             self.cache.async_get_cache(key),
         )
-        .await?
-        .map_err(FetcherCacheError::from)
+        .await
     }
 
-    async fn async_set_cache(
-        &self,
-        key: &str,
-        value: CacheValue,
-        ttl: Ttl,
-    ) -> Result<(), Self::Error> {
-        within_deadline(
-            "global spend cache write",
-            self.deadline_seconds,
-            self.cache.async_set_cache(key, value, ttl),
-        )
+    #[rustfmt::skip]
+    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), Self::Error> {
+        bounded_cache_operation("global spend cache write", self.deadline_seconds, self.cache.async_set_cache(key, value, ttl)).await
+    }
+}
+
+async fn bounded_cache_operation<Output, Work>(
+    operation: &'static str,
+    deadline_seconds: f64,
+    work: Work,
+) -> Result<Output, FetcherCacheError>
+where
+    Work: Future<Output = Result<Output, BackendError>>,
+{
+    within_deadline(operation, deadline_seconds, work)
         .await?
         .map_err(FetcherCacheError::from)
-    }
 }
 
 impl DatabaseGlobalSpend {

@@ -113,9 +113,9 @@ impl ProxyBudgetAlertSink for NoAlerts {
 }
 
 fn memory_cache() -> Arc<dyn CacheBackend> {
-    let caches = memory_caches();
-    let shared = Arc::new(SharedAuthCacheBackend::new(Arc::clone(&caches.cache)));
-    shared
+    Arc::new(SharedAuthCacheBackend {
+        cache: Arc::clone(&memory_caches().cache),
+    })
 }
 
 fn shared_caches() -> Caches {
@@ -125,14 +125,18 @@ fn shared_caches() -> Caches {
 #[test]
 fn shared_auth_cache_backend_uses_the_gateway_default_ttl() {
     let caches = shared_caches();
-    let backend = SharedAuthCacheBackend::new(Arc::clone(&caches.cache));
+    let backend = SharedAuthCacheBackend {
+        cache: Arc::clone(&caches.cache),
+    };
     assert_eq!(backend.default_ttl(), 60_i64);
 }
 
 #[tokio::test]
 async fn shared_auth_cache_backend_preserves_an_explicit_ttl() {
     let caches = shared_caches();
-    let backend = SharedAuthCacheBackend::new(Arc::clone(&caches.cache));
+    let backend = SharedAuthCacheBackend {
+        cache: Arc::clone(&caches.cache),
+    };
     backend
         .async_set_cache(
             GLOBAL_PROXY_SPEND_CACHE_KEY,
@@ -222,8 +226,9 @@ async fn global_spend_keeps_an_existing_cached_total() {
     )
     .await;
     let caches = shared_caches();
-    let cache: Arc<dyn CacheBackend> =
-        Arc::new(SharedAuthCacheBackend::new(Arc::clone(&caches.cache)));
+    let cache: Arc<dyn CacheBackend> = Arc::new(SharedAuthCacheBackend {
+        cache: Arc::clone(&caches.cache),
+    });
     caches
         .cache
         .async_set(
@@ -291,7 +296,9 @@ async fn global_spend_warmup_and_authenticated_request_share_one_read() {
     let concrete = Arc::clone(&rows);
     let rows_port: Arc<dyn ProxyBudgetRows> = concrete;
     let auth_cache = shared_caches();
-    let cache = Arc::new(SharedAuthCacheBackend::new(Arc::clone(&auth_cache.cache)));
+    let cache = Arc::new(SharedAuthCacheBackend {
+        cache: Arc::clone(&auth_cache.cache),
+    });
     let cache: Arc<dyn CacheBackend> = cache;
     let fetcher = global_spend(rows_port, Arc::clone(&cache), 5.0_f64);
     let store = DatabaseGlobalSpend {
