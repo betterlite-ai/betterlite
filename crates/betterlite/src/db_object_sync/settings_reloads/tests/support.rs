@@ -149,7 +149,7 @@ impl Database {
 }
 
 pub(crate) struct Harness {
-    database: Option<Database>,
+    database: Option<Box<Database>>,
     pub(crate) periodic_reloads: Arc<PeriodicReloads>,
     reload_sources: ReloadSources,
     pub(crate) beta: FakeBetaHeaders,
@@ -162,14 +162,18 @@ pub(crate) struct Harness {
 
 impl Harness {
     pub(crate) async fn start(router: Option<Arc<dyn SemanticFilterRuntime>>) -> Self {
-        Self::build(Some(Database::new().await), router)
+        let database = Box::new(Database::new().await);
+        Self::build(Some(database), router)
     }
 
     pub(crate) fn unconnected(router: Option<Arc<dyn SemanticFilterRuntime>>) -> Self {
         Self::build(None, router)
     }
 
-    fn build(database: Option<Database>, router: Option<Arc<dyn SemanticFilterRuntime>>) -> Self {
+    fn build(
+        database: Option<Box<Database>>,
+        router: Option<Arc<dyn SemanticFilterRuntime>>,
+    ) -> Self {
         let beta = FakeBetaHeaders::new();
         let reload_sources = ReloadSources {
             clock: Arc::new(FixedClock { now: moment(1) }),
@@ -196,13 +200,13 @@ impl Harness {
 
     pub(crate) fn database(&self) -> &Database {
         self.database
-            .as_ref()
+            .as_deref()
             .expect("the test provisioned a database")
     }
 
     pub(crate) async fn close(self) {
         if let Some(database) = self.database {
-            database.close().await;
+            (*database).close().await;
         }
     }
 

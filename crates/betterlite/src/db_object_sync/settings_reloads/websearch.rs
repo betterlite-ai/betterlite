@@ -76,11 +76,13 @@ impl ProxyCallbackSource for WebsearchSource {
 struct WebSearchCallback;
 
 impl ProxyCallback for WebSearchCallback {
+    // HookOverrides::default() and Default::default() return the same empty override set
+    #[cfg_attr(test, mutants::skip)]
     fn overrides(&self) -> HookOverrides {
         HookOverrides::default()
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "WebSearchInterceptionLogger"
     }
 

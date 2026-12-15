@@ -5,11 +5,8 @@ use std::sync::{Arc, PoisonError};
 use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server::proxy_logging::state::callbacks;
-use betterlite_server_guardrails::guardrails::callback_caps::traits::ProxyCallback as _;
 use betterlite_server_ops::config_param_cache::CONFIG_CACHE_PREFIX;
-use betterlite_server_ops::db_settings_reload::ports::{
-    SecretManagerSelection as _, SemanticFilterReload as _,
-};
+use betterlite_server_ops::db_settings_reload::ports::SemanticFilterReload as _;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 
 use super::support::{

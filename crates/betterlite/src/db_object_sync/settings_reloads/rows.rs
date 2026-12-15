@@ -69,7 +69,7 @@ impl DatabaseSettingsRows {
 }
 
 #[must_use]
-pub(super) const fn availability_snapshot(availability: &Availability) -> Availability {
+pub(super) fn availability_snapshot(availability: &Availability) -> Availability {
     Availability {
         reader_unavailable: AtomicBool::new(availability.reader_unavailable.load(Ordering::SeqCst)),
         writer_unavailable: AtomicBool::new(availability.writer_unavailable.load(Ordering::SeqCst)),

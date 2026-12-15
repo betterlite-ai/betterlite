@@ -1,8 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
@@ -10,17 +12,16 @@ use betterlite_db::database_faults::{DbError as Fault, ErrorType};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::reload_schedule::evictor::ConfigParamEvictor as _;
+use betterlite_db::table_ops::{OperationCallType, TableFailureEvent, TableOpsError};
 use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server::proxy_logging::state::callbacks;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
-use betterlite_server_guardrails::guardrails::callback_caps::traits::{
-    HookOverrides, ProxyCallback as _,
-};
+use betterlite_server_guardrails::guardrails::callback_caps::traits::HookOverrides;
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
 use betterlite_server_ops::config_param_cache::{CONFIG_CACHE_PREFIX, ConfigParamCache};
 use betterlite_server_ops::db_settings_reload::ports::{
-    SecretManagerSelection as _, SemanticFilterConfig, SemanticFilterReload,
+    SecretManagerSelection as _, SemanticFilterConfig, SemanticFilterReload as _,
     WebsearchInterception as _,
 };
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
@@ -28,6 +29,7 @@ use rstest::rstest;
 
 use super::support::{FakeRuntime, dual_cache};
 use crate::config_boot::test_support::capture_logs;
+use crate::db_object_sync::settings_reloads::beta_headers::ReloadPorts;
 use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
 use crate::db_object_sync::settings_reloads::rows::{availability_snapshot, native_fault};
 use crate::db_object_sync::settings_reloads::secret_manager::{
@@ -35,6 +37,22 @@ use crate::db_object_sync::settings_reloads::secret_manager::{
 };
 use crate::db_object_sync::settings_reloads::semantic_filter::SemanticFilterSlotReload;
 use crate::db_object_sync::settings_reloads::websearch::WebsearchCallbacks;
+
+#[tokio::test]
+async fn table_ports_use_the_noop_retry_helpers() {
+    let reload_ports = ReloadPorts::default();
+    let table = reload_ports.table_ports();
+    assert_eq!(table.jitter.uniform_nanos(500), 0);
+    let error: TableOpsError<Infallible> = TableOpsError::NoDbConnected;
+    let event = TableFailureEvent {
+        call_type: OperationCallType::GetData,
+        error: &error,
+        traceback: String::new(),
+        duration: Duration::ZERO,
+    };
+    table.sink.record(event).await;
+    table.invalidator.invalidate_param("param").await;
+}
 
 #[test]
 fn availability_snapshot_copies_both_flags() {

@@ -53,7 +53,7 @@ impl ConfigParamInvalidator for NoopInvalidator {
 }
 
 #[derive(Default)]
-struct ReloadPorts {
+pub(super) struct ReloadPorts {
     clock: SystemWriteClock,
     jitter: ZeroJitter,
     pause: TokioPause,
@@ -62,7 +62,7 @@ struct ReloadPorts {
 }
 
 impl ReloadPorts {
-    fn table_ports(&self) -> TablePorts<'_, Infallible> {
+    pub(super) fn table_ports(&self) -> TablePorts<'_, Infallible> {
         TablePorts {
             clock: &self.clock,
             jitter: &self.jitter,
