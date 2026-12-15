@@ -169,7 +169,8 @@ async fn global_spend_concurrent_misses_share_one_read() {
         release: Semaphore::new(0),
         calls: AtomicUsize::new(0),
     });
-    let rows_port: Arc<dyn ProxyBudgetRows> = Arc::clone(&rows);
+    let concrete = Arc::clone(&rows);
+    let rows_port: Arc<dyn ProxyBudgetRows> = concrete;
     let cache = gateway_cache();
     let store = Arc::new(global_spend(&case, Arc::clone(&cache), 5.0_f64));
     let leader = store.fetch_rows(Arc::clone(&rows_port));
@@ -192,7 +193,8 @@ async fn global_spend_stalled_lookup_fails_at_the_deadline() {
     let rows = Arc::new(StalledRows {
         calls: AtomicUsize::new(0),
     });
-    let rows_port: Arc<dyn ProxyBudgetRows> = Arc::clone(&rows);
+    let concrete = Arc::clone(&rows);
+    let rows_port: Arc<dyn ProxyBudgetRows> = concrete;
     let cache = gateway_cache();
     let store = global_spend(&case, cache, 0.05_f64);
     let error = store.fetch_rows(rows_port).await.unwrap_err();

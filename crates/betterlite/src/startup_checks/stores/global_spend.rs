@@ -131,7 +131,8 @@ impl DatabaseGlobalSpend {
 #[async_trait]
 impl GlobalSpendFetch for DatabaseGlobalSpend {
     async fn fetch_global_spend(&self) -> Result<(), PortError> {
-        let rows: Arc<dyn ProxyBudgetRows> = Arc::clone(&self.database.store);
+        let concrete = Arc::clone(&self.database.store);
+        let rows: Arc<dyn ProxyBudgetRows> = concrete;
         self.fetch_rows(rows).await
     }
 }

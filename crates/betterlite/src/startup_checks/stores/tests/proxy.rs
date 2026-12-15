@@ -44,7 +44,8 @@ async fn run_proxy_seed(
         budget_duration: Some("30d"),
         database: DatabasePresence::Present,
     };
-    let task_store: Arc<dyn ProxyBudgetStore> = Arc::clone(store);
+    let concrete = Arc::clone(store);
+    let task_store: Arc<dyn ProxyBudgetStore> = concrete;
     let task_reset: Arc<dyn BudgetResetCalculator> = Arc::clone(reset);
     seed_proxy_budget(&budget, task_store, task_reset, &tasks).unwrap();
     tasks.close();

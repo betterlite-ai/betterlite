@@ -448,12 +448,12 @@ async fn team_budget_update_refreshes_cached_team_and_drops_alias() {
         .await
         .unwrap();
     let budget_id = team_budget_id(&case).await;
-    let cached = refreshed_team(&caches, &team_key).await;
+    let entry = refreshed_team(&caches, &team_key).await;
     assert_eq!(
-        metadata_text(&cached, TEAM_MEMBER_BUDGET_ID),
+        metadata_text(&entry, TEAM_MEMBER_BUDGET_ID),
         Some(budget_id.as_str())
     );
-    let refreshed = cached.last_refreshed_at.unwrap();
+    let refreshed = entry.last_refreshed_at.unwrap();
     assert!((refreshed - FIXED_EPOCH_SECONDS).abs() < 1.0_f64);
     assert!(!cache_contains(&caches, &alias_key).await);
     case.close().await;

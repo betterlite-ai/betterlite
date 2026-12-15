@@ -1,7 +1,6 @@
 use std::str::FromStr as _;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_auth::auth_cache::{AuthCache, WriteOptions, gateway_cache};
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_invalidation::clock::InvalidationClock;
@@ -197,7 +196,8 @@ pub(super) fn memory_caches() -> Caches {
         dual_settings(&settings),
         settings.management_object_ttl,
     ));
-    let auth: Arc<dyn AuthInvalidationCache> = Arc::clone(&cache);
+    let concrete = Arc::clone(&cache);
+    let auth: Arc<dyn AuthInvalidationCache> = concrete;
     let spend: Arc<dyn SpendCounterCache> = Arc::new(DualCache::new(
         Arc::new(spend_memory),
         None,

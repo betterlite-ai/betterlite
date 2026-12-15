@@ -87,7 +87,7 @@ fn recording_provider(failing: Vec<&'static str>) -> Arc<RecordingProvider> {
 
 fn health_probe(
     case: &Case,
-    provider: Arc<dyn ProviderHealth>,
+    provider: Arc<RecordingProvider>,
     random: Arc<dyn RandomSource>,
 ) -> DatabaseHealthProbe {
     DatabaseHealthProbe {
