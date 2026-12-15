@@ -25,6 +25,9 @@ fn replay(root: &Path) -> usize {
         {
             impact.unwrap_err();
             template.unwrap_err();
+        } else if path.file_name().unwrap() == "both" {
+            assert_eq!(impact.unwrap().policy_name, "p");
+            assert_eq!(template.unwrap().text, "sample");
         }
         count = count.saturating_add(1);
     }
