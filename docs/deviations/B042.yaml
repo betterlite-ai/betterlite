@@ -1,0 +1,12 @@
+task: B042
+deviations:
+  - what: >-
+      A Watsonx audio transcription response that carries a usage object is accepted and its usage
+      field is preserved, where LiteLLM fails with a TypeError because its transform passes usage to
+      TranscriptionResponse, whose constructor accepts only text.
+    why: >-
+      No working LiteLLM setup can rely on that crash, and betterlite's existing Watsonx audio
+      decoder already preserves every field other than model and text; the HTTP cases use usage null
+      so LiteLLM and betterlite can still be compared on the same response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/audio_transcription/transformation.py#L181-L193
+kept_bugs: []
