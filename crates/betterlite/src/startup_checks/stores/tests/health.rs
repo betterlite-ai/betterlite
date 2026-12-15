@@ -30,7 +30,7 @@ use crate::startup_checks::stores::tests::support::Case;
 const COMPLEXITY_ROUTER: &str = r#"{"model":"auto_router/complexity_router","complexity_router_config":{"tiers":{"SIMPLE":"leaf"}}}"#;
 
 struct RecordingProvider {
-    failing: Vec<&'static str>,
+    failing: Vec<String>,
     calls: Mutex<Vec<String>>,
 }
 
@@ -51,7 +51,7 @@ impl ProviderHealth for RecordingProvider {
             | None => String::new(),
         };
         self.calls.lock().unwrap().push(model.clone());
-        if self.failing.iter().any(|name| *name == model.as_str()) {
+        if self.failing.contains(&model) {
             return Err(ProbeFailure {
                 message: "the provider failed".to_owned(),
                 status_code: 400_u16,
@@ -78,9 +78,9 @@ impl RandomSource for FailingRandom {
     }
 }
 
-fn recording_provider(failing: Vec<&'static str>) -> Arc<RecordingProvider> {
+fn recording_provider(failing: Vec<&str>) -> Arc<RecordingProvider> {
     Arc::new(RecordingProvider {
-        failing,
+        failing: failing.into_iter().map(str::to_owned).collect(),
         calls: Mutex::new(Vec::new()),
     })
 }
@@ -251,7 +251,7 @@ async fn health_probe_evaluates_each_deployment_through_the_provider() {
         row_exception_status(&result.unhealthy_endpoints[0]),
         Some(400_u64)
     );
-    let failure = result.exceptions_by_model_id.get("model-2").unwrap();
+    let failure = &result.exceptions_by_model_id["model-2"];
     assert_eq!(failure.status_code, 400_u16);
     assert_eq!(failure.message, "the provider failed");
     let calls = provider.calls();
@@ -317,7 +317,7 @@ async fn health_probe_marks_deployments_unhealthy_when_random_source_fails() {
         row_exception_status(&result.unhealthy_endpoints[0]),
         Some(500_u64)
     );
-    let failure = result.exceptions_by_model_id.get("model-1").unwrap();
+    let failure = &result.exceptions_by_model_id["model-1"];
     assert_eq!(failure.status_code, 500_u16);
     assert_eq!(failure.message, "the health check random source failed");
     assert_eq!(provider.calls().len(), 0_usize);
