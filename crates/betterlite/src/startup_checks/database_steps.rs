@@ -1,14 +1,16 @@
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-
+use self::lifecycle::postgres::{reader_available, report_reader_failure};
+use self::lifecycle::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleInputs};
 use self::migrations::{RotationOutcome, StoredValuesFailure};
+use crate::deployment_sync::ports::DatabaseHandle;
+use crate::lifespan::ports::AgentGrantMigration;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _, AgentRegistryError};
 use betterlite_config::sections::database_startup::startup::StartupSettings;
 use betterlite_config::types::Config;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_reencryption::runner::MigrationRequest;
+use betterlite_db::database_refresh::handle::PoolHandle as _;
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::db_lifecycle::DatabaseFailure as _;
 use betterlite_db::migration_ledger::lock::LockError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::stored_cipher::DbCipher;
@@ -25,17 +27,14 @@ use betterlite_server_management::password_policy::hashing::{OsSalts, PasswordHa
 use betterlite_server_management::password_policy::migration::{
     MigrationError as PasswordError, migrate_passwords_to_scrypt,
 };
-use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisBlock;
-use betterlite_server_ops::coordination_redis_settings::store::{
-    DatabaseGeneralSettingsStore, persisted_settings,
-};
-
-use betterlite_db::database_refresh::handle::PoolHandle as _;
-use betterlite_db::db_lifecycle::DatabaseFailure as _;
 use betterlite_server_ops::coord_redis_boot::attach::UsageAttach;
 use betterlite_server_ops::coord_redis_boot::env_refs::ResolveContext;
 use betterlite_server_ops::coord_redis_boot::error::CoordRedisError;
 use betterlite_server_ops::coord_redis_boot::init::{buffer_redis, init_from_db};
+use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisBlock;
+use betterlite_server_ops::coordination_redis_settings::store::{
+    DatabaseGeneralSettingsStore, persisted_settings,
+};
 use betterlite_server_ops::database_startup::native::{NativeDatabase, Running};
 use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
 use betterlite_server_ops::database_startup::serving::StartupError;
@@ -44,18 +43,16 @@ use betterlite_server_ops::redis_cache_wiring::hooks::{
     CallIdGenerator, ServiceEventHooks, ServiceEventHooksError,
 };
 use secrecy::SecretString;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
-
-use self::lifecycle::{LifecycleInputs, postgres::reader_available};
-use crate::deployment_sync::ports::DatabaseHandle;
-use crate::lifespan::ports::AgentGrantMigration;
-
+use tokio::time::timeout;
 pub mod lifecycle;
 pub mod migrations;
 pub mod passwords;
 pub mod settings;
 mod tests;
-
 #[derive(Debug, Error)]
 pub enum DatabaseStepError {
     #[error("the database startup could not be prepared")]
@@ -81,13 +78,11 @@ pub enum DatabaseStepError {
     #[error("the database lifecycle startup failed")]
     Lifecycle(#[from] Box<lifecycle::LifecycleDatabaseError>),
 }
-
 pub struct OpenDatabase {
     pub running: Running,
     pub handle: DatabaseHandle,
     pub lifecycle: lifecycle::DatabaseLifecycle,
 }
-
 pub struct RedisWiringInputs<Sink> {
     pub factory: Arc<LiveClientFactory>,
     pub sink: Arc<Sink>,
@@ -95,7 +90,6 @@ pub struct RedisWiringInputs<Sink> {
     pub call_ids: CallIdGenerator,
     pub breaker_clock: BreakerClock,
 }
-
 pub async fn open_database(
     config: &Config,
     environment: &BTreeMap<String, String>,
@@ -110,11 +104,15 @@ pub async fn open_database(
     startup.database_url = Some(url.clone());
     startup.direct_url = settings::environment_url(environment, "DIRECT_URL");
     let mut database = NativeDatabase::packaged(startup, refresh)?;
+    let mut reader_failure = None;
     if let Some(reader) = &inputs.reader {
-        let connected = reader_available(reader, inputs.reader_generation.as_deref()).await;
-        database = database.with_reader_status(connected);
-        let reader_failed = &availability.reader_unavailable;
-        reader_failed.store(!connected, Ordering::SeqCst);
+        reader_failure = reader_available(reader, inputs.reader_generation.as_deref())
+            .await
+            .err();
+        database = database.with_reader_status(reader_failure.is_none());
+        availability
+            .reader_unavailable
+            .store(reader_failure.is_some(), Ordering::SeqCst);
     }
     let mut running = match database.start().await {
         Ok(running) => running,
@@ -132,6 +130,11 @@ pub async fn open_database(
     };
     let failed = &availability.writer_unavailable;
     failed.store(!pool.is_connected(), Ordering::SeqCst);
+    if let Some(reader_error) = &reader_failure
+        && pool.is_connected()
+    {
+        report_reader_failure(reader_error);
+    }
     let handle = DatabaseHandle {
         store: Arc::new(pool.store()),
         availability,
@@ -140,7 +143,6 @@ pub async fn open_database(
         .await
         .map(Some)
 }
-
 async fn finish(
     config: &Config,
     inputs: LifecycleInputs,
@@ -166,7 +168,6 @@ async fn finish(
         lifecycle,
     })
 }
-
 pub async fn run_migrations(
     handle: &DatabaseHandle,
     config: &Config,
@@ -193,7 +194,6 @@ pub async fn run_migrations(
     let tolerated = settings::outage_tolerated(config);
     migrations::execute(handle, &request, [previous_key, master_key], tolerated).await
 }
-
 pub async fn migrate_passwords(handle: &DatabaseHandle) -> Result<String, DatabaseStepError> {
     let store = passwords::PostgresPasswords {
         store: Arc::clone(&handle.store),
@@ -212,7 +212,6 @@ pub async fn migrate_passwords(handle: &DatabaseHandle) -> Result<String, Databa
         store.rewritten.load(Ordering::SeqCst)
     ))
 }
-
 pub async fn migrate_agent_grants(
     registry: &AgentRegistry,
     handle: &DatabaseHandle,
@@ -223,22 +222,28 @@ pub async fn migrate_agent_grants(
         missed: result.missed,
     })
 }
-
 async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationRedisBlock> {
     let client = database?;
     let flags = client.availability;
-    let store = if flags.writer_unavailable.load(Ordering::SeqCst)
-        && !flags.reader_unavailable.load(Ordering::SeqCst)
-    {
-        client.reader
-    } else {
+    let store = if flags.reader_unavailable.load(Ordering::SeqCst) {
         client.writer
+    } else {
+        client.reader
     };
     let settings = DatabaseGeneralSettingsStore {
         store: Arc::new(store.clone()),
         availability: Availability::default(),
     };
-    match persisted_settings(Some(&settings)).await {
+    let lookup = timeout(
+        LIFECYCLE_OPERATION_TIMEOUT,
+        persisted_settings(Some(&settings)),
+    )
+    .await;
+    let loaded = match lookup {
+        Ok(result) => result.map_err(|cause| cause.to_string()),
+        Err(_elapsed) => Err(String::from("the lookup timed out")),
+    };
+    match loaded {
         Ok(Some(value)) => Some(CoordinationRedisBlock { value }),
         Ok(None) => None,
         Err(error) => {
@@ -247,7 +252,6 @@ async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationR
         }
     }
 }
-
 pub async fn select_usage_redis(
     database: Option<PrismaClient<'_>>,
     config: &Config,
@@ -263,7 +267,6 @@ pub async fn select_usage_redis(
         .await
         .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
 }
-
 pub async fn build_buffer_redis(
     config: &Config,
     usage_redis: Option<&Arc<RedisCache>>,
@@ -275,7 +278,6 @@ pub async fn build_buffer_redis(
         .await
         .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
 }
-
 pub fn build_redis_wiring<Sink>(
     config: &Config,
     inputs: RedisWiringInputs<Sink>,

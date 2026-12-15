@@ -14,7 +14,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use secrecy::SecretString;
 
 use super::LifecycleDatabaseError;
-use super::postgres::{PostgresLifecycle, reader_available};
+use super::postgres::{PostgresLifecycle, reader_available, report_reader_failure};
 use crate::proxy_state::{ProxyState, ProxyStateVariable};
 
 pub(super) struct PostgresReconnect {
@@ -72,10 +72,15 @@ impl ReconnectEngine for PostgresLifecycle {
             }
             self.mark_writer_recovered();
             if let Some(reader) = &self.reader {
-                let ready = reader_available(reader, self.reader_generation.as_deref()).await;
+                let failed = reader_available(reader, self.reader_generation.as_deref())
+                    .await
+                    .err();
+                if let Some(error) = &failed {
+                    report_reader_failure(error);
+                }
                 self.availability
                     .reader_unavailable
-                    .store(!ready, Ordering::SeqCst);
+                    .store(failed.is_some(), Ordering::SeqCst);
             }
             Ok(true)
         })

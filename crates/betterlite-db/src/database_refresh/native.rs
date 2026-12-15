@@ -1,15 +1,16 @@
 use crate::worker_heartbeat::{HeartbeatDatabase, HeartbeatFuture, PostgresDatabase};
 use std::error::Error as StdError;
-use std::io::{Error as IoError, ErrorKind};
+use std::io::{Error as IoError, ErrorKind as Kind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use deadpool_postgres::{BuildError, Client, Manager, Pool, PoolError};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout as time_limit;
+use tokio::time::{Instant, timeout_at as time_limit_at};
 
 use crate::database_faults::native::{NativeFault, classify_sqlstate, is_native_transport_error};
-use crate::database_reencryption::MigrationError;
+use crate::database_reencryption::MigrationError as Mig;
 use crate::database_tls::options::{ConnectionOptionsError, native_connection_options};
 use crate::postgres_store::{diagnostics::PoolFailure, errors::DbError, session::PostgresStore};
 
@@ -45,54 +46,54 @@ pub enum NativePoolError {
 impl NativePoolError {
     #[must_use]
     pub fn is_connection_failure(&self) -> bool {
-        if let Self::Open { source } = self {
-            return pool_transport(source);
+        match self {
+            Self::Options { .. } | Self::Build { .. } => false,
+            Self::Open { source } => pool_transport(source),
+            Self::Timeout => true,
+            Self::Query { source } => postgres_transport(source),
         }
-        if let Self::Query { source } = self {
-            return postgres_transport(source);
-        }
-        matches!(self, Self::Timeout)
     }
 }
-
 pub enum DatabaseFailureRef<'failure> {
     Session(&'failure DbError),
-    Migration(&'failure MigrationError),
+    Migration(&'failure Mig),
 }
-
 impl DatabaseFailureRef<'_> {
     #[must_use]
     pub fn is_transport_error(&self) -> bool {
         match self {
-            Self::Session(DbError::Pool { source })
-            | Self::Migration(MigrationError::Connect(source)) => pool_transport(&source.driver),
+            Self::Session(DbError::Pool { source }) => pool_transport(&source.driver),
             Self::Session(DbError::Backend { source }) => postgres_transport(&source.driver),
             Self::Session(error) => is_native_transport_error(error),
-            Self::Migration(error) => {
-                let driver = error.source().and_then(|cause| cause.downcast_ref());
-                driver.is_some_and(postgres_transport)
-            }
+            Self::Migration(error) => match error {
+                Mig::Connect(source) => pool_transport(&source.driver),
+                Mig::Read(source) | Mig::Write(source) => postgres_transport(source),
+                Mig::InvalidRow { source, .. } => source.as_ref().is_some_and(postgres_transport),
+                Mig::Decode(_)
+                | Mig::NotText
+                | Mig::Encrypt(_)
+                | Mig::Json(_)
+                | Mig::Logger(_)
+                | Mig::Unrebuildable => false,
+            },
         }
     }
 }
-
-pub fn migration_from_session_error(error: DbError) -> Result<MigrationError, DbError> {
+pub fn migration_from_session_error(error: DbError) -> Result<Mig, DbError> {
     if !DatabaseFailureRef::Session(&error).is_transport_error() {
         return Err(error);
     }
     let driver = match error {
         DbError::NoDbConnected => PoolError::Closed,
         DbError::Pool { source } => source.driver,
-        DbError::Backend { source } | DbError::SqlState { source, .. } => {
-            PoolError::Backend(source.driver)
-        }
+        DbError::Backend { source } => PoolError::Backend(source.driver),
+        DbError::SqlState { source, .. } => PoolError::Backend(source.driver),
         other @ (DbError::InvalidRecord { .. }
         | DbError::CreateNull
         | DbError::UniqueViolation { .. }) => return Err(other),
     };
-    Ok(MigrationError::Connect(PoolFailure { driver }))
+    Ok(Mig::Connect(PoolFailure { driver }))
 }
-
 fn pool_transport(error: &PoolError) -> bool {
     match error {
         PoolError::Timeout(_) | PoolError::Closed => true,
@@ -100,57 +101,64 @@ fn pool_transport(error: &PoolError) -> bool {
         PoolError::NoRuntimeSpecified | PoolError::PostCreateHook(_) => false,
     }
 }
-
 fn postgres_transport(error: &tokio_postgres::Error) -> bool {
     if let Some(code) = error.code() {
         return classify_sqlstate(code) == NativeFault::ConnectionUnavailable;
     }
-    error.is_closed() || is_io_transport(error)
+    error.is_closed()
+        || std::iter::successors(error.source(), |cause| cause.source())
+            .find_map(|cause| cause.downcast_ref::<IoError>())
+            .is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    Kind::ConnectionRefused
+                        | Kind::ConnectionReset
+                        | Kind::ConnectionAborted
+                        | Kind::NotConnected
+                        | Kind::TimedOut
+                        | Kind::BrokenPipe
+                        | Kind::UnexpectedEof
+                        | Kind::NetworkUnreachable
+                        | Kind::HostUnreachable
+                        | Kind::NetworkDown
+                )
+            })
 }
-
-fn is_io_transport(error: &tokio_postgres::Error) -> bool {
-    let mut current = error.source();
-    while let Some(source) = current {
-        if let Some(io) = source.downcast_ref::<IoError>() {
-            return matches!(
-                io.kind(),
-                ErrorKind::ConnectionRefused
-                    | ErrorKind::ConnectionReset
-                    | ErrorKind::ConnectionAborted
-                    | ErrorKind::NotConnected
-                    | ErrorKind::TimedOut
-                    | ErrorKind::BrokenPipe
-                    | ErrorKind::UnexpectedEof
-                    | ErrorKind::NetworkUnreachable
-                    | ErrorKind::HostUnreachable
-                    | ErrorKind::NetworkDown
-            );
-        }
-        current = source.source();
-    }
-    false
-}
-
 pub struct NativePool {
     pub(crate) pool: Pool,
     pub(crate) connected: AtomicBool,
 }
 
+type BeatFuture<'db, T> = HeartbeatFuture<'db, T, NativePoolError>;
 impl NativePool {
-    fn beat<'db, T, F, Fut>(&'db self, run: F) -> HeartbeatFuture<'db, T, NativePoolError>
-    where
-        F: FnOnce(PostgresDatabase<Client>) -> Fut + Send + 'db,
-        Fut: Future<Output = Result<T, tokio_postgres::Error>> + Send + 'db,
-    {
+    fn beat<'db>(&'db self, statement: Beat<'db>) -> BeatFuture<'db, Vec<Option<i32>>> {
         Box::pin(async move {
-            time_limit(Duration::from_secs(5), async move {
-                let client = self.session().await?;
-                run(PostgresDatabase { client })
-                    .await
-                    .map_err(|source| NativePoolError::Query { source })
+            let deadline = Instant::now()
+                .checked_add(Duration::from_secs(5))
+                .ok_or(NativePoolError::Timeout)?;
+            let checkout = time_limit_at(deadline, self.session())
+                .await
+                .map_err(|_elapsed| NativePoolError::Timeout)??;
+            let mut guard = HeartbeatClient(Some(checkout));
+            let client = guard.0.as_mut().ok_or(NativePoolError::Timeout)?;
+            let outcome = time_limit_at(deadline, async {
+                let tx = client.transaction().await?;
+                tx.simple_query("SET LOCAL statement_timeout=10000").await?;
+                let db = PostgresDatabase { client: tx };
+                let rows: Vec<Option<i32>> = match statement {
+                    Beat::Upsert(id, host) => db.upsert(id, host).await.map(|_ok| Vec::new())?,
+                    Beat::Prune(seconds) => db.prune(seconds).await.map(|_ok| Vec::new())?,
+                    Beat::Deregister(id) => db.deregister(id).await.map(|_ok| Vec::new())?,
+                    Beat::Count(seconds) => db.count_live_workers(seconds).await?,
+                };
+                db.client.commit().await?;
+                Ok(rows)
             })
             .await
             .map_err(|_elapsed| NativePoolError::Timeout)?
+            .map_err(|source| NativePoolError::Query { source })?;
+            guard.0 = None;
+            Ok(outcome)
         })
     }
     #[must_use]
@@ -159,7 +167,6 @@ impl NativePool {
             pool: Some(self.pool.clone()),
         }
     }
-
     pub async fn session(&self) -> Result<Client, NativePoolError> {
         self.pool
             .get()
@@ -249,30 +256,33 @@ impl PoolProvider for NativePoolProvider {
         })
     }
 }
-
-impl HeartbeatDatabase for NativePool {
-    type Error = NativePoolError;
-    fn upsert<'db>(
-        &'db self,
-        worker_id: &'db str,
-        hostname: &'db str,
-    ) -> HeartbeatFuture<'db, (), Self::Error> {
-        self.beat(move |db| async move { db.upsert(worker_id, hostname).await })
-    }
-    fn prune(&self, retention_seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
-        self.beat(move |db| async move { db.prune(retention_seconds).await })
-    }
-    fn deregister<'db>(&'db self, worker_id: &'db str) -> HeartbeatFuture<'db, (), Self::Error> {
-        self.beat(move |db| async move { db.deregister(worker_id).await })
-    }
-    fn count_live_workers(
-        &self,
-        window_seconds: f64,
-    ) -> HeartbeatFuture<'_, Vec<Option<i32>>, Self::Error> {
-        self.beat(move |db| async move { db.count_live_workers(window_seconds).await })
+enum Beat<'hb> {
+    Upsert(&'hb str, &'hb str),
+    Prune(f64),
+    Deregister(&'hb str),
+    Count(f64),
+}
+struct HeartbeatClient(Option<Client>);
+impl Drop for HeartbeatClient {
+    fn drop(&mut self) {
+        drop(self.0.take().map(Client::take));
     }
 }
-
+impl HeartbeatDatabase for NativePool {
+    type Error = NativePoolError;
+    fn upsert<'db>(&'db self, worker_id: &'db str, hostname: &'db str) -> BeatFuture<'db, ()> {
+        Box::pin(async move { self.beat(Beat::Upsert(worker_id, hostname)).await.map(drop) })
+    }
+    fn prune(&self, retention_seconds: f64) -> BeatFuture<'_, ()> {
+        Box::pin(async move { self.beat(Beat::Prune(retention_seconds)).await.map(drop) })
+    }
+    fn deregister<'db>(&'db self, worker_id: &'db str) -> BeatFuture<'db, ()> {
+        Box::pin(async move { self.beat(Beat::Deregister(worker_id)).await.map(drop) })
+    }
+    fn count_live_workers(&self, window_seconds: f64) -> BeatFuture<'_, Vec<Option<i32>>> {
+        self.beat(Beat::Count(window_seconds))
+    }
+}
 #[must_use]
 pub fn recovery_pool<T, C>(
     generation: &PoolGeneration<NativePoolProvider, T, C>,

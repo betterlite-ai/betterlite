@@ -1,12 +1,13 @@
-use std::error::Error;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
-
+use self::{postgres::PostgresLifecycle, reconnect::PostgresReconnect};
+use super::OpenDatabase;
+use crate::deployment_sync::ports::DatabaseHandle;
+use crate::proxy_state::ProxyState;
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::SystemClock;
 use betterlite_db::auth_reconnect::lock::TokioLock;
 use betterlite_db::auth_reconnect::policy::AuthReconnect;
 use betterlite_db::auth_reconnect::request::ReconnectHistory;
+use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_refresh::access::RefreshTrigger;
 use betterlite_db::database_refresh::generation::{Observation, PoolGeneration};
 use betterlite_db::database_refresh::native::{
@@ -27,23 +28,17 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use deadpool_postgres::Pool;
 use secrecy::SecretString;
+use std::error::Error;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-
-use self::{postgres::PostgresLifecycle, reconnect::PostgresReconnect};
-use super::OpenDatabase;
-use crate::deployment_sync::ports::DatabaseHandle;
-use crate::proxy_state::ProxyState;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-
 pub(super) mod postgres;
 mod reconnect;
-
 pub(super) const LIFECYCLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 type LifecycleViews = Arc<ViewSetup<PostgresLifecycle, HealthChecker<PostgresLifecycle>>>;
 type LifecycleWatchdog = Arc<Watchdog<PostgresLifecycle, PostgresReconnect>>;
-
 #[derive(Debug, thiserror::Error)]
 pub enum LifecycleDatabaseError {
     #[error("the database lifecycle operation failed")]
@@ -60,7 +55,6 @@ pub enum LifecycleDatabaseError {
     #[error("the database writer is still read-only")]
     ReadOnly,
 }
-
 impl DatabaseFailure for LifecycleDatabaseError {
     fn is_connection_failure(&self) -> bool {
         match self {
@@ -70,13 +64,11 @@ impl DatabaseFailure for LifecycleDatabaseError {
         }
     }
 }
-
 pub trait ProbeGeneration: Send + Sync {
     fn snapshot(&self) -> Observation<NativePool>;
     fn recovery_pool(&self, expected: Option<u64>) -> Option<Pool>;
     fn settle(&self, wait: Duration) -> LifecycleFuture<'_, ()>;
 }
-
 impl<T, C> ProbeGeneration for PoolGeneration<NativePoolProvider, T, C>
 where
     T: RefreshTrigger,
@@ -88,15 +80,12 @@ where
     fn snapshot(&self) -> Observation<NativePool> {
         self.observe()
     }
-
     fn settle(&self, wait: Duration) -> LifecycleFuture<'_, ()> {
         Box::pin(wait_for_pool_replacement(self, wait))
     }
 }
-
 pub type WriterGeneration =
     Box<dyn FnOnce(Arc<NativePool>) -> Arc<dyn ProbeGeneration> + Send + Sync>;
-
 pub struct LifecycleInputs {
     pub writer_generation: Option<WriterGeneration>,
     pub reader_generation: Option<Arc<dyn ProbeGeneration>>,
@@ -105,12 +94,10 @@ pub struct LifecycleInputs {
     pub health_check_disabled: bool,
     pub reader: Option<Arc<PostgresStore>>,
 }
-
 struct Reports {
     cancel: CancellationToken,
     reporter: Arc<dyn HealthFailureReporter>,
 }
-
 impl HealthFailureReporter for Reports {
     fn report(&self, failure: HealthFailure) -> LifecycleFuture<'_, ()> {
         Box::pin(async move {
@@ -121,14 +108,13 @@ impl HealthFailureReporter for Reports {
         })
     }
 }
-
 pub struct DatabaseLifecycle {
     cancel: CancellationToken,
     views: LifecycleViews,
     watchdog: LifecycleWatchdog,
     tasks: TaskTracker,
+    pub state: Arc<ProxyState>,
 }
-
 impl Drop for DatabaseLifecycle {
     fn drop(&mut self) {
         for task in [&self.watchdog.task, &self.views.task] {
@@ -141,7 +127,6 @@ impl Drop for DatabaseLifecycle {
         self.tasks.close();
     }
 }
-
 impl DatabaseLifecycle {
     pub async fn stop(&self) {
         self.watchdog.stop().await;
@@ -153,7 +138,6 @@ impl DatabaseLifecycle {
         self.tasks.wait().await;
     }
 }
-
 fn start_views(
     config: &Config,
     database: &PostgresLifecycle,
@@ -178,7 +162,6 @@ fn start_views(
         },
     })
 }
-
 fn start_watchdog(
     config: &Config,
     database: &PostgresLifecycle,
@@ -220,7 +203,6 @@ fn start_watchdog(
         },
     })
 }
-
 pub(super) async fn start(
     config: &Config,
     inputs: LifecycleInputs,
@@ -254,6 +236,7 @@ pub(super) async fn start(
         views,
         watchdog,
         tasks,
+        state,
     };
     workers.views.start(&workers.tasks);
     workers.watchdog.start(&workers.tasks);
@@ -264,7 +247,6 @@ pub(super) async fn start(
     };
     (workers, startup_failure)
 }
-
 impl OpenDatabase {
     #[must_use]
     pub fn client(&self) -> PrismaClient<'_> {

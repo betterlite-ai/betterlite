@@ -1,9 +1,4 @@
-use std::convert::Infallible;
-use std::future::Future;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
-
+use super::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleDatabaseError, ProbeGeneration};
 use betterlite_db::auth_reconnect::probe::{
     WriterProbeError, writer_is_read_only as read_only_probe, writer_select_one,
 };
@@ -19,19 +14,20 @@ use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 use deadpool_postgres::Pool;
+use std::convert::Infallible;
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tokio::time::timeout as time_limit;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 use tokio_util::sync::CancellationToken;
-
-use super::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleDatabaseError, ProbeGeneration};
-
 const GATE_TABLE_PRESENT_SQL: &str = "SELECT to_regclass($1) IS NOT NULL AS present";
 const EXISTING_VIEWS_SQL: &str = "SELECT table_name::text AS table_name \
 FROM information_schema.views WHERE table_schema = $1 AND table_name::text = ANY($2::text[])";
 type StoreOperation<'database, Output> =
     LifecycleFuture<'database, Result<Output, LifecycleDatabaseError>>;
-
 async fn database_operation<Output, Failure, Operation>(
     future: Operation,
 ) -> Result<Output, LifecycleDatabaseError>
@@ -44,7 +40,6 @@ where
         .map_err(|_elapsed| LifecycleDatabaseError::Timeout)?
         .map_err(LifecycleDatabaseError::from)
 }
-
 fn pool(
     store: &PostgresStore,
     generation: Option<&dyn ProbeGeneration>,
@@ -58,7 +53,6 @@ fn pool(
         source: DbError::NoDbConnected,
     })
 }
-
 #[derive(Clone)]
 pub(super) struct PostgresLifecycle {
     pub(super) store: Arc<PostgresStore>,
@@ -69,7 +63,6 @@ pub(super) struct PostgresLifecycle {
     pub(super) reader_generation: Option<Arc<dyn ProbeGeneration>>,
     pub(super) probe_timeout: Duration,
 }
-
 impl From<WriterProbeError> for LifecycleDatabaseError {
     fn from(error: WriterProbeError) -> Self {
         let source = match error {
@@ -81,7 +74,6 @@ impl From<WriterProbeError> for LifecycleDatabaseError {
         Self::Database { source }
     }
 }
-
 impl From<tokio_postgres::Error> for LifecycleDatabaseError {
     fn from(error: tokio_postgres::Error) -> Self {
         let source = DriverError { driver: error };
@@ -92,16 +84,13 @@ impl From<tokio_postgres::Error> for LifecycleDatabaseError {
         }
     }
 }
-
 impl HealthTarget for PostgresLifecycle {
     type Error = LifecycleDatabaseError;
-
     fn generation(&self) -> u64 {
         self.generation
             .as_ref()
             .map_or(0, |service| service.snapshot().generation)
     }
-
     fn probe(&self) -> StoreOperation<'_, ()> {
         Box::pin(async move {
             let writer = pool(&self.store, self.generation.as_deref())?;
@@ -114,7 +103,6 @@ impl HealthTarget for PostgresLifecycle {
                 .map_err(LifecycleDatabaseError::from)
         })
     }
-
     fn wait_for_replacement(&self, settle: Duration) -> LifecycleFuture<'_, ()> {
         Box::pin(async move {
             if let Some(service) = &self.generation {
@@ -125,11 +113,9 @@ impl HealthTarget for PostgresLifecycle {
         })
     }
 }
-
 impl LifecycleDatabase for PostgresLifecycle {
     type Error = LifecycleDatabaseError;
     type Target = Self;
-
     fn probe_target(&self) -> Self::Target {
         let mut selected = self.clone();
         if let Some(reader) = &self.reader
@@ -140,7 +126,6 @@ impl LifecycleDatabase for PostgresLifecycle {
         }
         selected
     }
-
     fn writer_is_read_only(&self) -> StoreOperation<'_, bool> {
         Box::pin(async move {
             read_only_probe(&pool(&self.store, self.generation.as_deref())?)
@@ -148,11 +133,9 @@ impl LifecycleDatabase for PostgresLifecycle {
                 .map_err(LifecycleDatabaseError::from)
         })
     }
-
     fn writer_unavailable(&self) -> bool {
         self.availability.writer_unavailable.load(Ordering::Relaxed)
     }
-
     fn spend_logs_row_count(&self) -> StoreOperation<'_, Option<i64>> {
         Box::pin(async move {
             let client = database_operation(self.store.session()).await?;
@@ -161,30 +144,23 @@ impl LifecycleDatabase for PostgresLifecycle {
         })
     }
 }
-
 // Both startup and writer recreation must probe the current replica generation.
 pub(crate) async fn reader_available(
     reader: &PostgresStore,
     generation: Option<&dyn ProbeGeneration>,
-) -> bool {
-    let status = match pool(reader, generation) {
+) -> Result<(), LifecycleDatabaseError> {
+    match pool(reader, generation) {
         Ok(current) => database_operation(writer_select_one(&current)).await,
         Err(error) => Err(error),
-    };
-    match status {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::warn!(
-                "Failed to connect to read replica DB: {error}. Falling back to the writer for reads until the reader is reachable."
-            );
-            false
-        }
     }
 }
-
+pub(crate) fn report_reader_failure(error: &LifecycleDatabaseError) {
+    tracing::warn!(
+        "Failed to connect to read replica DB: {error}. Falling back to the writer for reads until the reader is reachable."
+    );
+}
 impl SupportsExecuteRaw for PostgresLifecycle {
     type Error = LifecycleDatabaseError;
-
     fn execute_raw<'db>(&'db self, query: &'db str) -> ExecuteFuture<'db, Self::Error> {
         Box::pin(async move {
             let client = database_operation(self.store.session()).await?;
@@ -192,7 +168,6 @@ impl SupportsExecuteRaw for PostgresLifecycle {
         })
     }
 }
-
 impl SupportsRawQueries for PostgresLifecycle {
     fn query_raw<'db>(&'db self, query: &'db str) -> QueryFuture<'db, Self::Error> {
         Box::pin(async move {
@@ -201,7 +176,6 @@ impl SupportsRawQueries for PostgresLifecycle {
         })
     }
 }
-
 impl ViewCatalog for PostgresLifecycle {
     fn gate_table_present(&self) -> StoreOperation<'_, bool> {
         Box::pin(async move {
@@ -213,7 +187,6 @@ impl ViewCatalog for PostgresLifecycle {
             row.try_get(0).map_err(LifecycleDatabaseError::from)
         })
     }
-
     fn existing_views<'borrow>(
         &'borrow self,
         schema: &'borrow str,
@@ -230,7 +203,6 @@ impl ViewCatalog for PostgresLifecycle {
         })
     }
 }
-
 impl PostgresLifecycle {
     pub(super) async fn recover_writer(
         &self,
@@ -255,5 +227,4 @@ impl PostgresLifecycle {
         Ok(true)
     }
 }
-
 mod tests;

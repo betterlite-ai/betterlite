@@ -8,8 +8,7 @@ use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc::{Sender, channel};
-use tokio::time::{Instant, error::Elapsed, timeout};
-use tokio_postgres::error::SqlState;
+use tokio::time::{error::Elapsed, timeout};
 
 use betterlite_db::database_reencryption::outcome::{
     MigrationFailure, MigrationOutcome, NothingToMigrate, describe_outcome,
@@ -178,18 +177,16 @@ impl RotationStorage<'_> {
         };
         let run = async {
             self.client
-                .batch_execute("BEGIN; SET LOCAL statement_timeout = '5s'")
+                .batch_execute("BEGIN; SET LOCAL statement_timeout = '10s'")
                 .await
                 .map_err(cause)?;
-            let started = Instant::now();
-            let result = query.await;
-            if let Err(MigrationError::Read(source) | MigrationError::Write(source)) = &result
-                && source.code() == Some(&SqlState::QUERY_CANCELED)
-                && started.elapsed() >= Duration::from_secs(5)
-            {
-                self.expired.store(true, Ordering::Relaxed);
-            }
-            let value = result?;
+            let value = match timeout(Duration::from_secs(8), query).await {
+                Ok(result) => result?,
+                Err(_elapsed) => {
+                    self.expired.store(true, Ordering::Relaxed);
+                    return Err(cause(tokio_postgres::Error::__private_api_timeout()));
+                }
+            };
             self.client.batch_execute("COMMIT").await.map_err(cause)?;
             Ok(value)
         };
