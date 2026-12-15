@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::{Future, ready};
 
 use betterlite_context::non_default_params::Params;
@@ -15,10 +15,7 @@ use betterlite_core::api::vector_store_http_write::error::{BaseLlmException, Hea
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
-use betterlite_openai::reasoning_models::{ReasoningPolicy, select_policy};
 use betterlite_openai::response_events::{RawResponse, ResponsesReply, transform_response};
 use betterlite_openai::response_params::params::supported_openai_params;
 use betterlite_prompts::arguments::json::Object;
@@ -32,6 +29,8 @@ use betterlite_provider::databricks_responses::{DatabricksResponsesAPIConfig, Re
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::SecretString;
 use thiserror::Error;
+
+mod sampling;
 
 pub(super) struct DatabricksProvider<'env> {
     environment: &'env BTreeMap<String, String>,
@@ -184,76 +183,8 @@ impl ResponsesParamProvider for DatabricksProvider<'_> {
     ) -> Result<Params, Self::Error> {
         let mut mapped = params.clone();
         enforce_min_max_output_tokens(&mut mapped);
-        map_gpt_5_sampling_params(&mut mapped, model, drop_params)?;
+        sampling::map_gpt_5_sampling_params(&mut mapped, model, drop_params)?;
         Ok(mapped)
-    }
-}
-
-fn map_gpt_5_sampling_params(
-    params: &mut Params,
-    model: &str,
-    drop_params: bool,
-) -> Result<(), ResponsesParametersError> {
-    let resolved_model = model.rsplit('/').next().unwrap_or(model);
-    if !is_gpt_5_model(resolved_model) {
-        return Ok(());
-    }
-
-    let rejected_temperature = params.get("temperature").is_some_and(|value| match value {
-        JsonValue::Null => false,
-        JsonValue::Number(number) => number.as_f64() != Some(1.0_f64),
-        JsonValue::Bool(_) | JsonValue::Text(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
-            true
-        }
-    });
-    let rejected_top_p = params.contains_key("top_p");
-    if !rejected_temperature && !rejected_top_p {
-        return Ok(());
-    }
-    if drop_params {
-        if rejected_temperature {
-            params.remove("temperature");
-        }
-        if rejected_top_p {
-            params.remove("top_p");
-        }
-        return Ok(());
-    }
-
-    Err(unsupported_gpt_5_sampling_error(
-        resolved_model,
-        rejected_temperature,
-        rejected_top_p,
-    ))
-}
-
-fn is_gpt_5_model(model: &str) -> bool {
-    let catalog = CatalogCapabilities {
-        chat_models: BTreeSet::new(),
-        text_models: BTreeSet::new(),
-    };
-    matches!(
-        select_policy(model, &catalog),
-        ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search
-    )
-}
-
-fn unsupported_gpt_5_sampling_error(
-    model: &str,
-    rejected_temperature: bool,
-    rejected_top_p: bool,
-) -> ResponsesParametersError {
-    let rejected = if rejected_temperature && rejected_top_p {
-        "temperature, top_p"
-    } else if rejected_temperature {
-        "temperature"
-    } else {
-        "top_p"
-    };
-    ResponsesParametersError::UnsupportedParams {
-        provider: String::from("databricks"),
-        model: model.to_owned(),
-        params: String::from(rejected),
     }
 }
 
