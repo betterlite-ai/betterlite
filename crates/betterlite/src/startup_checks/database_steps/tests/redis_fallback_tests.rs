@@ -158,6 +158,13 @@ async fn encoded_string_settings_decode_and_respect_the_limits() {
         availability: &flags,
     };
     assert!(redis_block(Some(oversized_client)).await.is_none());
+    assert!(logs.contents().contains("over the 1048576 byte limit"));
+    database.close().await;
+}
+
+#[tokio::test]
+async fn over_deep_encoded_settings_warn_and_fall_back() {
+    let database = config_database(&block_json(6381)).await;
     let depth = MAX_CONFIG_VALUE_DEPTH + 1;
     let nested = format!(
         r#"{{"coordination_redis": {{"port": 6381}}, "deep": {}{}}}"#,
@@ -165,15 +172,18 @@ async fn encoded_string_settings_decode_and_respect_the_limits() {
         "]".repeat(depth)
     );
     execute_sql(&database.handle.store, UPDATE_ENCODED, &[&nested]).await;
-    let nested_client = PrismaClient {
+    let flags = Availability::default();
+    let (logs, _guard) = capture_logs();
+    let client = PrismaClient {
         writer: database.handle.store.as_ref(),
         reader: database.handle.store.as_ref(),
         availability: &flags,
     };
-    assert!(redis_block(Some(nested_client)).await.is_none());
-    let logged = logs.contents();
-    assert!(logged.contains("over the 1048576 byte limit"));
-    assert!(logged.contains("config value exceeds JSON depth 64"));
+    assert!(redis_block(Some(client)).await.is_none());
+    assert!(
+        logs.contents()
+            .contains("config value exceeds JSON depth 64")
+    );
     database.close().await;
 }
 
