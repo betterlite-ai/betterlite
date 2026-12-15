@@ -29,7 +29,7 @@ description: >-
   first, since load_config builds the guardrail rows and the audit repository before the database opens; the slot is
   filled once right after it opens); `failure_alerts: Arc<DbFailureAlerts>` (betterlite-server
   state::auth_key_lookup::failure_hook, B10364, made first with an empty alerts slot; database_setup takes it as its
-  health reporter, B8891 fills the slot right after apply_alerting, and B8610 hands it to the server's central checks); `database:
+  health reporter, B8891 fills the slot right after apply_alerting, and B8610 hands it to the server's central checks); `proxy_state: Arc<ProxyState>` (crate::proxy_state, B4172's spend log row counter, made first; database_setup takes this Arc as B10292's DatabaseInputs.state, and B8770 reads it for /sso/get/ui_settings); `database:
   Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same store and availability Arcs; B8610's `db` is
   its `store`); `redis_factory: Arc<LiveClientFactory>` (betterlite-redis, `LiveClientFactory::new(Some(source))` over
   B8501's cloud Redis credential source, made before any Redis client); `usage_redis: Option<Arc<RedisCache>>` (the
@@ -109,7 +109,7 @@ description: >-
   install_limiter once, after startup_event and load_non_llm, and install_legacy_limiter in its place when
   LEGACY_MULTI_INSTANCE_RATE_LIMITING is true;
   the overlay, object sync and deployment sync share Started.overlay; Started.python_hooks is Arc::ptr_eq with the
-  input; the reporter database_setup gets is Arc::ptr_eq with Started.failure_alerts; an env with PROMETHEUS_MULTIPROC_DIR naming a temporary folder gives that multiprocess_dir, one without it
+  input; the reporter database_setup gets is Arc::ptr_eq with Started.failure_alerts; the DatabaseInputs.state database_setup gets is Arc::ptr_eq with Started.proxy_state; an env with PROMETHEUS_MULTIPROC_DIR naming a temporary folder gives that multiprocess_dir, one without it
   gives none and one naming a file stops startup; the tracker drains before the cache disconnect; the gateway
   accumulator and the spend producer drain once each; and run_proxy calls start, serve and stop in that order with the
   executor start built.
