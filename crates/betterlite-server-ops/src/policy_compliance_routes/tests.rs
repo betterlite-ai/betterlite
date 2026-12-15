@@ -53,7 +53,10 @@ use tower::ServiceExt as _;
 use tracing::{Level, subscriber::set_default};
 use tracing_subscriber::fmt;
 
-fn assert_wire<T: Serialize>(value: &T, expected: &str) {
+fn assert_wire<T>(value: &T, expected: &str)
+where
+    T: Serialize,
+{
     let bytes = serde_json::to_vec(value).unwrap();
     assert_body(&bytes, expected);
 }
