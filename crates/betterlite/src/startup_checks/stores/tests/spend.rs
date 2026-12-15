@@ -14,8 +14,8 @@ use betterlite_auth::auth_model_budgets::global_spend::{
 };
 use betterlite_auth::auth_model_budgets::rows::SpendReadError;
 use betterlite_auth::spend_writes::source::SourceSpendCache;
-use betterlite_cache::backend::BASE_DEFAULT_TTL_SECONDS;
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
+use betterlite_cache::backend::{BASE_DEFAULT_TTL_SECONDS, BackendError};
 use betterlite_cache::coordinator::{AsyncCacheProtocol as _, EventDrivenCacheCoordinator};
 use betterlite_cache::dual_cache::DualCacheError;
 use betterlite_context::local_ttl_cache::CacheValue;
@@ -189,6 +189,29 @@ async fn spend_encoding_preserves_number_and_serialization_errors(#[case] value:
         None
     );
     case.close().await;
+}
+
+#[tokio::test]
+async fn request_cache_rejects_bad_spend_without_replacing_the_total() {
+    let rows = Arc::new(StalledRows {
+        calls: AtomicUsize::new(0),
+    });
+    let store = global_spend(rows, 5.0_f64);
+    let cache = &store.fetcher.cache;
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    let total = CacheValue::Text("12.5".to_owned());
+    cache
+        .async_set_cache(key, total, Some(12.0_f64))
+        .await
+        .unwrap();
+    let invalid = CacheValue::Text("bad".to_owned());
+    let error = cache.async_set_cache(key, invalid, None).await.unwrap_err();
+    let BackendError::NotNumeric { key: rejected } = error else {
+        panic!("request spend must report the invalid number");
+    };
+    assert_eq!(rejected, key);
+    let remaining = cache.async_get_cache(key).await.unwrap();
+    assert_eq!(remaining, Some(CacheValue::Text("12.5".to_owned())));
 }
 
 #[tokio::test]
