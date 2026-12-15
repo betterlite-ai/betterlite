@@ -27,6 +27,14 @@ use crate::guardrails::admin_mutations::{MutationDatabase, MutationState, routes
 #[derive(Default)]
 pub(super) struct TestRows(Mutex<Option<GuardrailRow>>);
 
+impl TestRows {
+    fn find(&self, predicate: impl FnOnce(&GuardrailRow) -> bool) -> Option<GuardrailRow> {
+        let stored = self.0.lock().unwrap();
+        let current = stored.as_ref()?;
+        predicate(current).then(|| current.clone())
+    }
+}
+
 impl GuardrailRows for TestRows {
     fn create(
         &self,
@@ -77,24 +85,14 @@ impl GuardrailRows for TestRows {
         &self,
         guardrail_id: &str,
     ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
-        ready(Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .clone()
-            .filter(|row| row.guardrail_id == guardrail_id)))
+        ready(Ok(self.find(|row| row.guardrail_id == guardrail_id)))
     }
 
     fn find_by_name(
         &self,
         guardrail_name: &str,
     ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
-        ready(Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .clone()
-            .filter(|row| row.guardrail_name == guardrail_name)))
+        ready(Ok(self.find(|row| row.guardrail_name == guardrail_name)))
     }
 }
 
