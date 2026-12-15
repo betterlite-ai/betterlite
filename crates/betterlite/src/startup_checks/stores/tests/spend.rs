@@ -200,13 +200,6 @@ async fn cold_request_reuses_spend_outside_signed_integer_bounds(#[case] digits:
         .await
         .unwrap();
     assert_eq!(spend, Some(total));
-    let memory = store
-        .cache
-        .in_memory_cache_for(GLOBAL_PROXY_SPEND_CACHE_KEY);
-    assert!(matches!(
-        memory.get_cache(GLOBAL_PROXY_SPEND_CACHE_KEY).unwrap(),
-        Some(CacheValue::Float(_))
-    ));
     assert!(matches!(
         store
             .cache
@@ -245,6 +238,48 @@ async fn apply_response_cost(store: &DatabaseGlobalSpend, cost: Decimal) {
     cache.write(&entries, cache.management_ttl(), false).await;
 }
 
+async fn assert_spend_over_budget(store: &DatabaseGlobalSpend, budget: Decimal, total: Decimal) {
+    let spend = get_global_proxy_spend(budget, Some(store.fetcher.as_ref()), "admin", "token")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(spend, total);
+    assert!(spend > budget);
+}
+
+#[tokio::test]
+async fn postgres_spend_just_over_budget_survives_memory_and_redis_reads() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let case = Case::new().await;
+    case.execute(
+        r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend") VALUES ('litellm-proxy-budget', 0.11000000000000001)"#,
+    )
+    .await;
+    let store = database_global_spend(&case);
+    let _redis = enable_redis_auth_cache(&store, &fixture).await;
+    store.fetch_global_spend().await.unwrap();
+    case.execute(r#"DELETE FROM "LiteLLM_UserTable" WHERE "user_id" = 'litellm-proxy-budget'"#)
+        .await;
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    let budget = Decimal::new(11, 2);
+    let total = Decimal::from_str("0.11000000000000001").unwrap();
+    let expected = Json::Number(serde_json::Number::from_str("0.11000000000000001").unwrap());
+    assert_eq!(
+        store.cache.async_get(key, true).await,
+        Some(expected.clone())
+    );
+    assert_spend_over_budget(&store, budget, total).await;
+    store
+        .cache
+        .in_memory_cache_for(key)
+        .delete_cache(key)
+        .unwrap();
+    assert_eq!(store.cache.async_get(key, true).await, None);
+    assert_spend_over_budget(&store, budget, total).await;
+    assert_eq!(store.cache.async_get(key, true).await, Some(expected));
+    case.close().await;
+}
+
 #[tokio::test]
 async fn redis_spend_survives_memory_eviction_and_crosses_the_postgres_budget() {
     let fixture = RedisFixture::start().await.unwrap();
@@ -261,7 +296,8 @@ async fn redis_spend_survives_memory_eviction_and_crosses_the_postgres_budget() 
     let before = get_global_proxy_spend(budget, source, "admin", "token")
         .await
         .unwrap();
-    assert_eq!(before, Some(budget));
+    let original = Decimal::from_scientific("9.999999999999999e22").unwrap();
+    assert_eq!(before, Some(original));
     let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
     store
         .cache
@@ -272,12 +308,7 @@ async fn redis_spend_survives_memory_eviction_and_crosses_the_postgres_budget() 
     assert!(redis.async_get_cache(key).await.unwrap().is_some());
     let cost = Decimal::from_str("1000000000.00").unwrap();
     apply_response_cost(&store, cost).await;
-    let after = get_global_proxy_spend(budget, source, "admin", "token")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(after, budget.checked_add(cost).unwrap());
-    assert!(after > budget);
+    assert_spend_over_budget(&store, budget, original.checked_add(cost).unwrap()).await;
     case.close().await;
 }
 
@@ -298,12 +329,7 @@ async fn response_cost_pushes_warmed_spend_above_the_budget_beyond_u64() {
     assert_eq!(before, Some(budget));
     let cost = Decimal::from_str("1000000.00").unwrap();
     apply_response_cost(&store, cost).await;
-    let after = get_global_proxy_spend(budget, source, "admin", "token")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(after, budget.checked_add(cost).unwrap());
-    assert!(after > budget);
+    assert_spend_over_budget(&store, budget, budget.checked_add(cost).unwrap()).await;
     case.close().await;
 }
 
@@ -314,9 +340,7 @@ async fn response_cost_pushes_warmed_spend_above_the_budget_beyond_u64() {
 #[case::postgres_float_boundary(Decimal::from_scientific("9.999999999999999e22").unwrap())]
 #[case::fractional(Decimal::from_str("123456789012345.6789").unwrap())]
 #[tokio::test]
-async fn request_cache_matches_double_precision_for_wide_and_fractional_spend(
-    #[case] total: Decimal,
-) {
+async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Decimal) {
     let rows = Arc::new(StalledRows {
         calls: AtomicUsize::new(0),
     });
@@ -332,8 +356,15 @@ async fn request_cache_matches_double_precision_for_wide_and_fractional_spend(
         .unwrap();
     let keys = [GLOBAL_PROXY_SPEND_CACHE_KEY.to_owned()];
     let batch = store.cache.read(&keys, false).await.unwrap();
-    let expected = serde_json::Number::from_f64(total.as_f64()).unwrap();
-    assert_eq!(batch, vec![Some(Json::Number(expected))]);
+    let [Some(Json::Number(number))] = batch.as_slice() else {
+        panic!("the spend updater needs a JSON number");
+    };
+    assert_eq!(Decimal::from_str(&number.to_string()).unwrap(), total);
+    let spend =
+        get_global_proxy_spend(Decimal::TEN, Some(store.fetcher.as_ref()), "admin", "token")
+            .await
+            .unwrap();
+    assert_eq!(spend, Some(total));
 }
 
 #[rstest]
