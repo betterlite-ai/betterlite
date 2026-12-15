@@ -163,6 +163,7 @@ description: >-
   tests, oracle cases and the fuzz corpus sit outside the changed-line budget.
 scope:
   paths:
+  - "crates/betterlite-http/src/proxy/model_info/tests.rs"
   - crates/betterlite-core/src/cost/completion/lookup.rs
   - crates/betterlite-core/src/cost/completion/resolver.rs
   - crates/betterlite-core/src/cost/completion/tool_source.rs
