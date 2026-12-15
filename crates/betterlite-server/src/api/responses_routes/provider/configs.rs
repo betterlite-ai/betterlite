@@ -51,7 +51,7 @@ impl<'env> RouteConfigs<'env> {
 
 pub(super) enum RouteProvider<'env> {
     Core(ResponsesProviderConfig<'env>),
-    Databricks(DatabricksProvider<'env>),
+    Databricks(Box<DatabricksProvider<'env>>),
 }
 
 impl<'env> CreateConfigFactory for RouteConfigs<'env> {
@@ -63,11 +63,13 @@ impl<'env> CreateConfigFactory for RouteConfigs<'env> {
             if !request.model.to_lowercase().contains("gpt") {
                 return None;
             }
-            return Some(RouteProvider::Databricks(DatabricksProvider::new(
-                self.environment,
-                self.client.clone(),
-                self.secrets.clone(),
-                self.core.normalize,
+            return Some(RouteProvider::Databricks(Box::new(
+                DatabricksProvider::new(
+                    self.environment,
+                    self.client.clone(),
+                    self.secrets.clone(),
+                    self.core.normalize,
+                ),
             )));
         }
         self.core.create_config(request).map(RouteProvider::Core)

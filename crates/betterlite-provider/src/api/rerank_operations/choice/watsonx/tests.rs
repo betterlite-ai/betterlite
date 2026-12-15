@@ -210,8 +210,8 @@ async fn sends_watsonx_rerank_and_transforms_the_reply() {
         sent.head
     );
     assert!(head.contains("accept: application/json"), "{}", sent.head);
-    let body: Json = serde_json::from_str(&sent.body).expect("the body is JSON");
-    let Json::Object(body) = body else {
+    let parsed_body: Json = serde_json::from_str(&sent.body).expect("the body is JSON");
+    let Json::Object(body) = parsed_body else {
         panic!("the body is an object");
     };
     assert_eq!(body.get("model_id"), Some(&Json::Text(String::from(MODEL))));
