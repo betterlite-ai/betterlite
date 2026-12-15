@@ -1,0 +1,248 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+
+use betterlite_cache::dual_cache::CacheOptions;
+use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
+use betterlite_db::database_faults::{DbError as Fault, ErrorType};
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::postgres_store::errors::DbError as NativeDbError;
+use betterlite_db::reload_schedule::evictor::ConfigParamEvictor as _;
+use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_types::KeyManagementSystem;
+use betterlite_server::proxy_logging::state::callbacks;
+use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
+use betterlite_server_guardrails::guardrails::callback_caps::traits::{
+    HookOverrides, ProxyCallback as _,
+};
+use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
+use betterlite_server_ops::config_param_cache::{CONFIG_CACHE_PREFIX, ConfigParamCache};
+use betterlite_server_ops::db_settings_reload::ports::{
+    SecretManagerSelection as _, SemanticFilterConfig, SemanticFilterReload,
+    WebsearchInterception as _,
+};
+use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+use rstest::rstest;
+
+use super::support::{FakeRuntime, dual_cache};
+use crate::config_boot::test_support::capture_logs;
+use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
+use crate::db_object_sync::settings_reloads::rows::{availability_snapshot, native_fault};
+use crate::db_object_sync::settings_reloads::secret_manager::{
+    SelectingSecretManager, system_name,
+};
+use crate::db_object_sync::settings_reloads::semantic_filter::SemanticFilterSlotReload;
+use crate::db_object_sync::settings_reloads::websearch::WebsearchCallbacks;
+
+#[test]
+fn availability_snapshot_copies_both_flags() {
+    let original = Availability::default();
+    original.reader_unavailable.store(true, Ordering::SeqCst);
+    let snapshot = availability_snapshot(&original);
+    snapshot.writer_unavailable.store(true, Ordering::SeqCst);
+    assert!(snapshot.reader_unavailable.load(Ordering::SeqCst));
+    assert!(snapshot.writer_unavailable.load(Ordering::SeqCst));
+    assert!(!original.writer_unavailable.load(Ordering::SeqCst));
+    original.reader_unavailable.store(false, Ordering::SeqCst);
+    assert!(snapshot.reader_unavailable.load(Ordering::SeqCst));
+}
+
+#[test]
+fn native_fault_maps_transport_errors_to_connect() {
+    let transport: NativeDbError = NativeDbError::NoDbConnected;
+    let fault: Fault = native_fault(&transport);
+    assert_eq!(fault.error_type, ErrorType::Connect);
+    assert!(fault.message.contains("No DB Connected"));
+    let other: NativeDbError = NativeDbError::CreateNull;
+    let other_fault: Fault = native_fault(&other);
+    assert_eq!(other_fault.error_type, ErrorType::Other);
+    assert_eq!(other_fault.message, "create returned no model");
+}
+
+#[rstest]
+#[case::aws_kms(KeyManagementSystem::AwsKms, "aws_kms")]
+#[case::aws_secret_manager(KeyManagementSystem::AwsSecretManager, "aws_secret_manager")]
+#[case::google_secret_manager(KeyManagementSystem::GoogleSecretManager, "google_secret_manager")]
+#[case::google_kms(KeyManagementSystem::GoogleKms, "google_kms")]
+#[case::hashicorp_vault(KeyManagementSystem::HashicorpVault, "hashicorp_vault")]
+#[case::cyberark(KeyManagementSystem::Cyberark, "cyberark")]
+#[case::azure_key_vault(KeyManagementSystem::AzureKeyVault, "azure_key_vault")]
+#[case::local(KeyManagementSystem::Local, "local")]
+#[case::custom(KeyManagementSystem::Custom, "custom")]
+fn system_name_maps_every_key_management_system(
+    #[case] system: KeyManagementSystem,
+    #[case] expected: &str,
+) {
+    assert_eq!(system_name(system), expected);
+}
+
+#[test]
+fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
+    let mut selection = SelectingSecretManager::default();
+    assert_eq!(selection.active_manager(), None);
+    let vault = EnvironmentSnapshot {
+        values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
+    };
+    selection
+        .initialize(KeyManagementSystem::HashicorpVault, &vault)
+        .expect("vault credentials select a manager");
+    assert_eq!(
+        selection.active_manager(),
+        Some(KeyManagementSystem::HashicorpVault)
+    );
+    let local = selection
+        .initialize(KeyManagementSystem::Local, &vault)
+        .expect_err("local has no manager");
+    assert_eq!(local.message, "Invalid Key Management System selected");
+    assert_eq!(
+        selection.active_manager(),
+        Some(KeyManagementSystem::HashicorpVault)
+    );
+    let refused = selection
+        .initialize(
+            KeyManagementSystem::HashicorpVault,
+            &EnvironmentSnapshot::default(),
+        )
+        .expect_err("vault needs a credential");
+    assert_eq!(
+        refused.message,
+        "initializing the Vault secret manager failed"
+    );
+    assert_eq!(
+        selection.active_manager(),
+        Some(KeyManagementSystem::HashicorpVault)
+    );
+    selection.drop_active_manager();
+    assert_eq!(selection.active_manager(), None);
+}
+
+#[tokio::test]
+async fn cache_evictor_deletes_the_prefixed_key() {
+    let dual = dual_cache();
+    let key = format!("{CONFIG_CACHE_PREFIX}some_param");
+    let cache = ConfigParamCache {
+        cache: &dual,
+        ttl_seconds: 60.0_f64,
+    };
+    let evictor = CacheEvictor { cache: &cache };
+    dual.async_set_cache(
+        &key,
+        &Json::Text("cached".to_owned()),
+        CacheOptions {
+            ttl: Some(60.0_f64),
+            local_only: false,
+            refresh_ttl: false,
+        },
+    )
+    .await;
+    assert!(dual.async_get_cache(&key, false).await.is_some());
+    evictor
+        .evict_param("some_param")
+        .await
+        .expect("the key evicts");
+    assert!(dual.async_get_cache(&key, false).await.is_none());
+}
+
+#[tokio::test]
+async fn semantic_filter_slot_builds_with_the_resolved_config() {
+    let slot = SemanticFilterSlotReload::default();
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::clone(&runtime);
+    let config = SemanticFilterConfig {
+        enabled: true,
+        embedding_model: Some("embed".to_owned()),
+        top_k: Some(7_i64),
+        similarity_threshold: Some(0.8_f64),
+    };
+    assert!(slot.rebuild(&config, Some(&router)).await);
+    assert!(slot.is_ready());
+    let built = runtime.settings();
+    assert_eq!(built.len(), 1);
+    assert!(built[0].enabled);
+    assert_eq!(built[0].embedding_model, "embed");
+    assert_eq!(built[0].top_k, 7_usize);
+    assert_eq!(built[0].similarity_threshold, 0.8_f64);
+}
+
+#[tokio::test]
+async fn semantic_filter_slot_clears_and_refuses_without_enabled_or_router() {
+    let (logs, _guard) = capture_logs();
+    let slot = SemanticFilterSlotReload::default();
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::clone(&runtime);
+    let mut config = SemanticFilterConfig {
+        enabled: true,
+        embedding_model: None,
+        top_k: None,
+        similarity_threshold: None,
+    };
+    assert!(slot.rebuild(&config, Some(&router)).await);
+    assert!(!slot.rebuild(&config, None).await);
+    assert!(!slot.is_ready());
+    config.enabled = false;
+    assert!(!slot.rebuild(&config, Some(&router)).await);
+    assert!(!slot.is_ready());
+    assert_eq!(runtime.builds(), 1);
+    assert!(
+        logs.contents()
+            .contains("Cannot initialize semantic filter: llm_router is None")
+    );
+}
+
+#[tokio::test]
+async fn semantic_filter_slot_reports_a_failed_build() {
+    let (logs, _guard) = capture_logs();
+    let slot = SemanticFilterSlotReload::default();
+    let runtime = Arc::new(FakeRuntime::new(true));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::clone(&runtime);
+    let config = SemanticFilterConfig {
+        enabled: true,
+        embedding_model: None,
+        top_k: None,
+        similarity_threshold: None,
+    };
+    assert!(!slot.rebuild(&config, Some(&router)).await);
+    assert!(!slot.is_ready());
+    assert_eq!(runtime.builds(), 1);
+    assert!(
+        logs.contents()
+            .contains("Failed to initialize MCP semantic tool filter:")
+    );
+}
+
+#[tokio::test]
+async fn websearch_callbacks_register_a_marker_callback() {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let logging = proxy.logging;
+    let websearch = WebsearchCallbacks::new(logging.as_ref());
+    assert!(!websearch.is_registered());
+    assert!(callbacks::callbacks(logging.as_ref()).await.is_empty());
+    let params = WebsearchParams {
+        enabled_providers: vec!["bedrock".to_owned()],
+        search_tool_name: Some("search".to_owned()),
+        max_agentic_loops: None,
+    };
+    websearch.apply(Some(&params));
+    assert!(websearch.is_registered());
+    let stored = websearch
+        .state
+        .params
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(stored.as_ref(), Some(&params));
+    let listed = callbacks::callbacks(logging.as_ref()).await;
+    assert_eq!(listed.len(), 1);
+    let entry = &listed[0];
+    assert_eq!(entry.class_name(), "WebSearchInterceptionLogger");
+    assert_eq!(entry.overrides(), HookOverrides::default());
+    assert!(!entry.is_base_logger());
+    assert!(!entry.enforces_request_content());
+    assert!(!entry.use_native_lifecycle_hooks());
+    assert!(entry.guardrail().is_none());
+    websearch.apply(None);
+    assert!(!websearch.is_registered());
+    assert!(callbacks::callbacks(logging.as_ref()).await.is_empty());
+}

@@ -1,0 +1,437 @@
+#![cfg(test)]
+
+use std::sync::{Arc, PoisonError};
+
+use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_types::KeyManagementSystem;
+use betterlite_server::proxy_logging::state::callbacks;
+use betterlite_server_guardrails::guardrails::callback_caps::traits::ProxyCallback as _;
+use betterlite_server_ops::config_param_cache::CONFIG_CACHE_PREFIX;
+use betterlite_server_ops::db_settings_reload::ports::{
+    SecretManagerSelection as _, SemanticFilterReload as _,
+};
+use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+
+use super::support::{
+    BETA_HEADERS_PARAM, FakeRuntime, Harness, beta_config, cipher, dual_cache, json, json_data,
+    moment, sealed,
+};
+use crate::config_boot::test_support::capture_logs;
+
+#[tokio::test]
+async fn stored_beta_header_request_reloads_and_clears_its_flag() {
+    let harness = Harness::start(None).await;
+    let (logs, _guard) = capture_logs();
+    harness
+        .database()
+        .seed_setting(
+            BETA_HEADERS_PARAM,
+            r#"{"interval_hours":5,"force_reload":true}"#,
+        )
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_beta_headers().await;
+    assert_eq!(harness.beta.calls(), 1);
+    assert_eq!(
+        harness.periodic_reloads.last_beta_headers_reload(),
+        Some(moment(1))
+    );
+    assert_eq!(
+        beta_config(harness.database()).await,
+        Some(json_data(r#"{"force_reload":false,"interval_hours":5}"#))
+    );
+    let key = format!("{CONFIG_CACHE_PREFIX}{BETA_HEADERS_PARAM}");
+    assert!(dual.async_get_cache(&key, false).await.is_none());
+    reloads.reload_beta_headers().await;
+    assert_eq!(harness.beta.calls(), 1);
+    let text = logs.contents();
+    assert!(text.contains("Anthropic beta headers reload triggered by force reload flag"));
+    assert!(text.contains("Providers: 3"));
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_malformed_beta_config_logs_without_reloading() {
+    let harness = Harness::start(None).await;
+    let (logs, _guard) = capture_logs();
+    harness
+        .database()
+        .seed_setting(BETA_HEADERS_PARAM, r#"{"interval_hours":"two"}"#)
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_beta_headers().await;
+    assert_eq!(harness.beta.calls(), 0);
+    assert!(
+        logs.contents()
+            .contains("Error in _check_and_reload_anthropic_beta_headers:")
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn stored_sso_row_reaches_the_environment_overlay() {
+    let harness = Harness::start(None).await;
+    let cipher = cipher();
+    let row = format!(
+        r#"{{"google_client_id":"{}","role_mappings":"{}","ui_access_mode":"{}"}}"#,
+        sealed(cipher.as_ref(), "google-id"),
+        sealed(cipher.as_ref(), "roles"),
+        sealed(cipher.as_ref(), "ui-access"),
+    );
+    harness.database().seed_sso(&row).await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_sso_settings().await;
+    let guard = reloads.reloader.lock().await;
+    let settings = guard.environment.snapshot();
+    assert_eq!(
+        settings.values.get("GOOGLE_CLIENT_ID").map(String::as_str),
+        Some("google-id")
+    );
+    assert!(!settings.values.contains_key("ROLE_MAPPINGS"));
+    assert!(!settings.values.contains_key("UI_ACCESS_MODE"));
+    drop(guard);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn stored_vault_row_reaches_the_secret_manager() {
+    let harness = Harness::start(None).await;
+    let cipher = cipher();
+    let config = format!(
+        r#"{{"vault_addr":"https://vault.test","vault_token":"{}"}}"#,
+        sealed(cipher.as_ref(), "vault-token")
+    );
+    harness
+        .database()
+        .seed_override("hashicorp_vault", &config)
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_vault_config().await;
+    let guard = reloads.reloader.lock().await;
+    let settings = guard.environment.snapshot();
+    assert_eq!(
+        settings.values.get("HCP_VAULT_ADDR").map(String::as_str),
+        Some("https://vault.test")
+    );
+    assert_eq!(
+        settings.values.get("HCP_VAULT_TOKEN").map(String::as_str),
+        Some("vault-token")
+    );
+    assert_eq!(
+        guard.control.active_manager(),
+        Some(KeyManagementSystem::HashicorpVault)
+    );
+    assert!(guard.state.vault_last_config.is_some());
+    drop(guard);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn stored_cyberark_row_reaches_the_secret_manager() {
+    let harness = Harness::start(None).await;
+    let cipher = cipher();
+    let config = format!(
+        r#"{{"cyberark_api_base":"https://cyberark.test","cyberark_api_key":"{}"}}"#,
+        sealed(cipher.as_ref(), "cyberark-key")
+    );
+    harness.database().seed_override("cyberark", &config).await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_cyberark_config().await;
+    let guard = reloads.reloader.lock().await;
+    let settings = guard.environment.snapshot();
+    assert_eq!(
+        settings.values.get("CYBERARK_API_BASE").map(String::as_str),
+        Some("https://cyberark.test")
+    );
+    assert_eq!(
+        settings.values.get("CYBERARK_API_KEY").map(String::as_str),
+        Some("cyberark-key")
+    );
+    assert_eq!(
+        guard.control.active_manager(),
+        Some(KeyManagementSystem::Cyberark)
+    );
+    assert!(guard.state.cyberark_last_config.is_some());
+    drop(guard);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn stored_cache_settings_row_reaches_the_cache_runtime() {
+    let harness = Harness::start(None).await;
+    let cipher = cipher();
+    let row = format!(
+        r#"{{"type":"redis","host":"cache.test","password":"{}","redis_type":"node"}}"#,
+        sealed(cipher.as_ref(), "cache-secret")
+    );
+    harness.database().seed_cache(&row).await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_cache_settings().await;
+    assert_eq!(
+        harness.cache_reinit.calls(),
+        vec![
+            "init_cache".to_owned(),
+            "switch_on_response_caching".to_owned()
+        ]
+    );
+    let params = &harness.cache_reinit.params()[0];
+    assert_eq!(
+        params.get("host"),
+        Some(&Json::Text("cache.test".to_owned()))
+    );
+    assert_eq!(
+        params.get("password"),
+        Some(&Json::Text("cache-secret".to_owned()))
+    );
+    assert_eq!(params.get("redis_type"), None);
+    let stored = harness
+        .cache_settings
+        .last_params()
+        .expect("the params were stored");
+    assert_eq!(
+        stored.get("host"),
+        Some(&Json::Text("cache.test".to_owned()))
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn an_unchanged_cache_settings_row_skips_reinit() {
+    let harness = Harness::start(None).await;
+    harness
+        .database()
+        .seed_cache(r#"{"type":"redis","host":"cache.test"}"#)
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_cache_settings().await;
+    reloads.reload_cache_settings().await;
+    assert_eq!(
+        harness.cache_reinit.calls(),
+        vec![
+            "init_cache".to_owned(),
+            "switch_on_response_caching".to_owned()
+        ]
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn a_changed_cache_settings_row_reinits_the_cache_runtime() {
+    let harness = Harness::start(None).await;
+    harness
+        .database()
+        .seed_cache(r#"{"type":"redis","host":"cache.test"}"#)
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_cache_settings().await;
+    harness
+        .database()
+        .seed_cache(r#"{"type":"redis","host":"other.test"}"#)
+        .await;
+    reloads.reload_cache_settings().await;
+    assert_eq!(harness.cache_reinit.params().len(), 2);
+    assert_eq!(
+        harness.cache_reinit.params()[1].get("host"),
+        Some(&Json::Text("other.test".to_owned()))
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn an_unregistered_websearch_row_leaves_callbacks_empty() {
+    let harness = Harness::start(None).await;
+    let (logs, _guard) = capture_logs();
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_websearch_interception().await;
+    assert!(
+        callbacks::callbacks(harness.logging.as_ref())
+            .await
+            .is_empty()
+    );
+    assert!(logs.contents().is_empty());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn stored_websearch_row_registers_the_callback() {
+    let harness = Harness::start(None).await;
+    let (logs, _guard) = capture_logs();
+    harness
+        .database()
+        .seed_litellm(
+            r#"{"websearch_interception_params":{"enabled":true,"search_tool_name":"web-search"}}"#,
+        )
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_websearch_interception().await;
+    let listed = callbacks::callbacks(harness.logging.as_ref()).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].class_name(), "WebSearchInterceptionLogger");
+    let applied = reloads
+        .websearch
+        .state
+        .params
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .expect("the callback received its params");
+    assert_eq!(applied.enabled_providers, vec!["bedrock".to_owned()]);
+    assert_eq!(applied.search_tool_name.as_deref(), Some("web-search"));
+    let guard = reloads.reloader.lock().await;
+    assert_eq!(
+        guard.last_websearch,
+        Some(json(r#"{"enabled":true,"search_tool_name":"web-search"}"#))
+    );
+    drop(guard);
+    assert!(
+        logs.contents()
+            .contains("Web search interception reinitialized from DB")
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn disabled_websearch_row_unregisters_the_callback() {
+    let harness = Harness::start(None).await;
+    let (logs, _guard) = capture_logs();
+    harness
+        .database()
+        .seed_litellm(r#"{"websearch_interception_params":{"enabled":true}}"#)
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_websearch_interception().await;
+    assert_eq!(
+        callbacks::callbacks(harness.logging.as_ref()).await.len(),
+        1
+    );
+    harness
+        .database()
+        .seed_litellm(r#"{"websearch_interception_params":{"enabled":false}}"#)
+        .await;
+    reloads.reload_websearch_interception().await;
+    assert!(
+        callbacks::callbacks(harness.logging.as_ref())
+            .await
+            .is_empty()
+    );
+    assert!(logs.contents().contains("Web search interception disabled"));
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::clone(&runtime);
+    let harness = Harness::start(Some(router)).await;
+    let (logs, _guard) = capture_logs();
+    harness
+        .database()
+        .seed_litellm(
+            r#"{"mcp_semantic_tool_filter":{"enabled":true,"embedding_model":"text-embedding-3-large","top_k":5,"similarity_threshold":0.5}}"#,
+        )
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    assert!(!reloads.semantic_filter.is_ready());
+    reloads.reload_semantic_filter().await;
+    assert!(reloads.semantic_filter.is_ready());
+    let built = runtime.settings();
+    assert_eq!(built.len(), 1);
+    assert!(built[0].enabled);
+    assert_eq!(built[0].embedding_model, "text-embedding-3-large");
+    assert_eq!(built[0].top_k, 5_usize);
+    assert_eq!(built[0].similarity_threshold, 0.5_f64);
+    assert!(
+        logs.contents()
+            .contains("MCP Semantic Filter reinitialized from DB")
+    );
+    reloads.reload_semantic_filter().await;
+    assert_eq!(runtime.builds(), 1);
+    harness
+        .database()
+        .seed_litellm(r#"{"mcp_semantic_tool_filter":{"enabled":false}}"#)
+        .await;
+    reloads.reload_semantic_filter().await;
+    assert!(!reloads.semantic_filter.is_ready());
+    assert_eq!(runtime.builds(), 1);
+    assert!(logs.contents().contains("MCP Semantic Filter disabled"));
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn an_enabled_semantic_filter_without_a_router_stays_unready() {
+    let harness = Harness::start(None).await;
+    let (logs, _guard) = capture_logs();
+    harness
+        .database()
+        .seed_litellm(r#"{"mcp_semantic_tool_filter":{"enabled":true}}"#)
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_semantic_filter().await;
+    assert!(!reloads.semantic_filter.is_ready());
+    assert!(
+        logs.contents()
+            .contains("Cannot initialize semantic filter: llm_router is None")
+    );
+    reloads.reload_semantic_filter().await;
+    assert!(logs.contents().contains(
+        "Semantic filter settings unchanged, but hook is missing or uninitialized. Reinitializing."
+    ));
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_semantic_reloads_rebuild_once() {
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::clone(&runtime);
+    let harness = Harness::start(Some(router)).await;
+    harness
+        .database()
+        .seed_litellm(r#"{"mcp_semantic_tool_filter":{"enabled":true}}"#)
+        .await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let _results = tokio::join!(
+        reloads.reload_semantic_filter(),
+        reloads.reload_semantic_filter()
+    );
+    assert_eq!(runtime.builds(), 1);
+    assert_eq!(runtime.max_active(), 1);
+    assert!(reloads.semantic_filter.is_ready());
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn every_reload_logs_a_database_failure_instead_of_raising() {
+    let harness = Harness::unconnected(None);
+    let (logs, _guard) = capture_logs();
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    reloads.reload_beta_headers().await;
+    reloads.reload_sso_settings().await;
+    reloads.reload_cache_settings().await;
+    reloads.reload_semantic_filter().await;
+    reloads.reload_websearch_interception().await;
+    reloads.reload_vault_config().await;
+    reloads.reload_cyberark_config().await;
+    let text = logs.contents();
+    assert!(text.contains("Error in _check_and_reload_anthropic_beta_headers:"));
+    assert!(text.contains("ProxyConfig:_init_sso_settings_in_db - "));
+    assert!(text.contains("CacheSettingsManager::init_cache_settings_in_db - "));
+    assert!(text.contains("Error initializing semantic filter settings from DB:"));
+    assert!(text.contains("Error initializing web search interception settings from DB:"));
+    assert!(text.contains("Error loading Hashicorp Vault config override from DB:"));
+    assert!(text.contains("Error loading CyberArk config override from DB:"));
+}
