@@ -1,9 +1,9 @@
 use betterlite_bedrock::{
     batch_call::{error::BatchCallError, transport::ControlPlaneRequest},
-    file_content::FileContentError::{self, Bedrock, Header as ContentHeader},
+    file_content::FileContentError::{Bedrock, Header as ContentHeader},
     model_routes::ParamMap,
     responses::error::ResponsesError,
-    s3_listing::S3ListingError::{self, RetrievalUnsupported},
+    s3_listing::S3ListingError::RetrievalUnsupported,
 };
 
 use betterlite_oracle_helper_api::{
@@ -18,8 +18,8 @@ use betterlite_provider::{
         BedrockServicesResult as Output, DispatchError,
         fixtures::{Action, Fixture, Reply},
         native::NativeError::{
-            self, Content, Create, EndpointOverride, Header, Job, ListUnsupported, Listing,
-            PageLimit, Parameters, Rejected, Retrieve, Transport, Upload,
+            Content, Create, EndpointOverride, Header, Job, ListUnsupported, Listing, PageLimit,
+            Parameters, Rejected, Retrieve, Transport, Upload,
         },
     },
 };
