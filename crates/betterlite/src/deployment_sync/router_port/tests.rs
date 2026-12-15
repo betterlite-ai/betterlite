@@ -15,6 +15,7 @@ use betterlite_models::full_model_metadata::parameters::SupportedParameterSource
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
+use betterlite_router::deployment_identity::construct::ConstructionPolicy as _;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
 use betterlite_router::model_group_info::sources::{
     DeploymentInfo, GroupSources, ProviderAnswer, ProviderFailure, ProviderRequest,
@@ -32,6 +33,7 @@ use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use tokio::sync::Mutex;
 
+use super::catalog::LiveRuntime;
 use super::{HandleRouter, split_deployment};
 use crate::db_config_overlay::route_installer::tests::capture_logs;
 use crate::db_object_sync::search_tools::config::{ConfigSearchTool, ConfigSearchToolParams};
@@ -528,6 +530,27 @@ fn upsert_inherits_the_backend_cache_price() {
 }
 
 #[test]
+fn busy_environment_logs_the_skipped_router_operation_and_deployment() {
+    let (_handle, port) = router();
+    let (logs, _guard) = capture_logs();
+    let busy = port.environment.try_lock().unwrap();
+    port.build(build(Vec::new()));
+    drop(busy);
+    assert!(!port.exists());
+    assert!(logs.text().contains("build router"));
+
+    port.build(build(vec![deployment("chat", "old-id")]));
+    let held = port.environment.try_lock().unwrap();
+    assert!(!port.upsert_deployment(deployment("chat", "new-id")));
+    port.delete_deployment("old-id");
+    drop(held);
+    assert_eq!(port.model_ids(), BTreeSet::from(["old-id".to_owned()]));
+    let messages = logs.text();
+    assert!(messages.contains("upsert deployment new-id"));
+    assert!(messages.contains("delete deployment old-id"));
+}
+
+#[test]
 fn upsert_drops_invalid_deployments_without_changing_the_catalog() {
     let (handle, port) = router();
     port.build(build(vec![deployment("gpt-4o", "dep-1")]));
@@ -545,20 +568,6 @@ fn upsert_drops_invalid_deployments_without_changing_the_catalog() {
         Json::Text("no-such-provider/mystery".to_owned()),
     );
     assert!(!port.upsert_deployment(bad_provider));
-    let mut bad_window = deployment("gpt-4o", "dep-2");
-    set_info(
-        &mut bad_window,
-        "access_windows",
-        Json::Text("not-a-list".to_owned()),
-    );
-    assert!(!port.upsert_deployment(bad_window));
-    let mut bad_environment = deployment("gpt-4o", "dep-2");
-    set_info(
-        &mut bad_environment,
-        "supported_environments",
-        Json::Text("not-a-list".to_owned()),
-    );
-    assert!(!port.upsert_deployment(bad_environment));
 
     assert_eq!(port.model_ids(), BTreeSet::from(["dep-1".to_owned()]));
     let snapshot = handle.get().unwrap().catalog_snapshot();
@@ -566,7 +575,46 @@ fn upsert_drops_invalid_deployments_without_changing_the_catalog() {
 }
 
 #[test]
-fn upsert_uses_the_shared_environment_for_deployment_activity() {
+fn live_upsert_keeps_malformed_window_and_environment_metadata() {
+    let (handle, port) = router();
+    port.build(build(Vec::new()));
+    let mut bad_window = deployment("gpt-4o", "dep-2");
+    set_info(
+        &mut bad_window,
+        "access_windows",
+        Json::Text("not-a-list".to_owned()),
+    );
+    assert!(port.upsert_deployment(bad_window));
+    let mut bad_environment = deployment("gpt-4o", "dep-3");
+    set_info(
+        &mut bad_environment,
+        "supported_environments",
+        Json::Text("not-a-list".to_owned()),
+    );
+    assert!(port.upsert_deployment(bad_environment));
+    assert_eq!(
+        port.model_ids(),
+        BTreeSet::from(["dep-2".to_owned(), "dep-3".to_owned()])
+    );
+    let snapshot = handle.get().unwrap().catalog_snapshot();
+    for (id, field) in [
+        ("dep-2", "access_windows"),
+        ("dep-3", "supported_environments"),
+    ] {
+        let row = snapshot
+            .models
+            .iter()
+            .find(|spec| spec.id() == Some(id))
+            .unwrap();
+        assert_eq!(
+            row.model_info.get(field),
+            Some(&Json::Text("not-a-list".to_owned()))
+        );
+    }
+}
+
+#[test]
+fn live_upsert_preserves_deployments_for_other_environments() {
     let environment = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
     let (handle, port) = router_with_environment(environment);
     port.build(build(Vec::new()));
@@ -584,8 +632,47 @@ fn upsert_uses_the_shared_environment_for_deployment_activity() {
     );
 
     assert!(port.upsert_deployment(active));
-    assert!(!port.upsert_deployment(inactive));
-    assert_eq!(handle.get().unwrap().catalog_snapshot().models.len(), 1);
+    assert!(port.upsert_deployment(inactive));
+    let snapshot = handle.get().unwrap().catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 2);
+    let other = snapshot
+        .models
+        .iter()
+        .find(|spec| spec.id() == Some("inactive"))
+        .unwrap();
+    assert_eq!(
+        other.model_info.get("supported_environments"),
+        Some(&Json::List(vec![Json::Text("staging".to_owned())]))
+    );
+}
+
+#[test]
+fn construction_policy_checks_windows_and_environment_before_admission() {
+    let (handle, port) = router();
+    port.build(build(Vec::new()));
+    let installed = handle.get().unwrap();
+    let resolution = installed.lookup.resolution();
+    let policy = LiveRuntime {
+        router: &installed,
+        environment: Some("production"),
+        timezones: &port.timezones,
+        resolution: &resolution,
+    };
+    let mut info = JsonObject::new();
+    policy.check_access_windows(&info, "chat").unwrap();
+    assert!(policy.is_active_for_environment(&info).unwrap());
+    info.insert("access_windows".to_owned(), Json::Text("bad".to_owned()));
+    let error = policy.check_access_windows(&info, "chat").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("invalid model_info.access_windows")
+    );
+    info.insert(
+        "supported_environments".to_owned(),
+        Json::List(vec![Json::Text("staging".to_owned())]),
+    );
+    assert!(!policy.is_active_for_environment(&info).unwrap());
 }
 
 #[test]

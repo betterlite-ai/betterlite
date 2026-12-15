@@ -27,12 +27,11 @@ use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::RouterModelMetadata;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::proxy_router::handle::RouterHandle;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
-use super::{invalidate_router_caches, split_deployment};
+use super::{HandleRouter, invalidate_router_caches, split_deployment};
 
 struct NoFetch;
 
@@ -63,11 +62,11 @@ impl ModelInfoLookup for LiveLookup<'_> {
     }
 }
 
-struct LiveRuntime<'call, 'resolution> {
-    router: &'call ProxyRouter,
-    environment: Option<&'call str>,
-    timezones: &'call TimeZoneDatabase,
-    resolution: &'call ResolutionContext<'resolution>,
+pub(super) struct LiveRuntime<'call, 'resolution> {
+    pub(super) router: &'call ProxyRouter,
+    pub(super) environment: Option<&'call str>,
+    pub(super) timezones: &'call TimeZoneDatabase,
+    pub(super) resolution: &'call ResolutionContext<'resolution>,
 }
 
 #[rustfmt::skip]
@@ -86,13 +85,7 @@ impl ConstructionPolicy for LiveRuntime<'_, '_> {
 #[rustfmt::skip]
 impl CatalogEffects for LiveRuntime<'_, '_> {
     fn admit(&self, spec: &DeploymentSpec) -> Result<(), InvalidDeployment> {
-        // Live upserts bypass the construction checks that set_model_list runs.
-        self.check_access_windows(&spec.model_info, &spec.model_name)?;
-        if !self.is_active_for_environment(&spec.model_info)? {
-            return Err(InvalidDeployment::Rejected {
-                message: String::from("deployment is inactive in the current environment"),
-            });
-        }
+        // Only set_model_list runs the construction policy's window and environment checks.
         admit_provider(spec, self.resolution)
     }
 
@@ -181,17 +174,7 @@ impl LiveContext<'_> {
 }
 
 #[rustfmt::skip]
-pub(super) fn upsert_live(
-    handle: &RouterHandle,
-    deployment: JsonObject,
-    environment: &BTreeMap<String, String>,
-    secrets: &SecretLookup,
-    timezones: &TimeZoneDatabase,
-) -> bool {
-    let Some(router) = handle.get() else {
-        tracing::debug!("no router is installed; skipping the deployment upsert");
-        return false;
-    };
+pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> bool {
     let Some(parts) = split_deployment(deployment) else {
         return false;
     };
@@ -202,10 +185,18 @@ pub(super) fn upsert_live(
             return false;
         }
     };
+    let id = spec.id().unwrap_or_default();
+    let Some(router) = port.handle.get() else {
+        tracing::debug!(id, "no router is installed; skipping the deployment upsert");
+        return false;
+    };
+    let Some(environment) = port.environment_snapshot(format_args!("upsert deployment {id}")) else {
+        return false;
+    };
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let context = LiveContext { router: &router, environment, secrets, timezones };
+    let context = LiveContext { router: &router, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
     drop(registry);
     let Some(outcome) = edit.into_upsert() else {
@@ -227,21 +218,18 @@ pub(super) fn upsert_live(
 }
 
 #[rustfmt::skip]
-pub(super) fn delete_live(
-    handle: &RouterHandle,
-    id: &str,
-    environment: &BTreeMap<String, String>,
-    secrets: &SecretLookup,
-    timezones: &TimeZoneDatabase,
-) {
-    let Some(router) = handle.get() else {
-        tracing::debug!("no router is installed; skipping the deployment delete");
+pub(super) fn delete_live(port: &HandleRouter, id: &str) {
+    let Some(router) = port.handle.get() else {
+        tracing::debug!(id, "no router is installed; skipping the deployment delete");
+        return;
+    };
+    let Some(environment) = port.environment_snapshot(format_args!("delete deployment {id}")) else {
         return;
     };
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let context = LiveContext { router: &router, environment, secrets, timezones };
+    let context = LiveContext { router: &router, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Delete(id));
     drop(registry);
     let removed = edit.into_deleted();

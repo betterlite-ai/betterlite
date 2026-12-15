@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Arguments;
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
@@ -44,11 +45,11 @@ impl HandleRouter {
         }
     }
 
-    fn environment_snapshot(&self) -> Option<BTreeMap<String, String>> {
+    fn environment_snapshot(&self, operation: Arguments<'_>) -> Option<BTreeMap<String, String>> {
         match self.environment.try_lock() {
             Ok(environment) => Some(environment.clone()),
             Err(error) => {
-                tracing::error!(error = ?error, "the shared environment is busy; router sync was skipped");
+                tracing::error!(error = ?error, "the shared environment is busy; skipped {operation}");
                 None
             }
         }
@@ -76,7 +77,7 @@ impl DeploymentRouter for HandleRouter {
     }
 
     fn build(&self, build: RouterBuild) {
-        let Some(environment) = self.environment_snapshot() else { return };
+        let Some(environment) = self.environment_snapshot(format_args!("build router")) else { return };
         build::build_router(&self.handle, build, &environment, &self.secrets);
     }
 
@@ -85,13 +86,11 @@ impl DeploymentRouter for HandleRouter {
     }
 
     fn upsert_deployment(&self, deployment: JsonObject) -> bool {
-        let Some(environment) = self.environment_snapshot() else { return false };
-        catalog::upsert_live(&self.handle, deployment, &environment, &self.secrets, &self.timezones)
+        catalog::upsert_live(self, deployment)
     }
 
     fn delete_deployment(&self, id: &str) {
-        let Some(environment) = self.environment_snapshot() else { return };
-        catalog::delete_live(&self.handle, id, &environment, &self.secrets, &self.timezones);
+        catalog::delete_live(self, id);
     }
 
     fn with_settings_target(
