@@ -66,10 +66,10 @@ fn assert_ui_response(written: ConfigFieldUpdateResponse, message: &str) {
 fn valid_ui_value(name: &str) -> JsonValue {
     match name {
         "budget_exceeded_throttle_percentage" => json!(0.5_f64),
-        "enable_anthropic_prompt_caching" => json!(true),
+        "enable_anthropic_prompt_caching" | "openai_system_messages_first" | "budget_rollover" => {
+            json!(true)
+        }
         "anthropic_prompt_caching_ttl" => json!("1h"),
-        "openai_system_messages_first" => json!(true),
-        "budget_rollover" => json!(true),
         "max_ui_session_budget" => json!(2.5_f64),
         _ => panic!("unknown UI field {name}"),
     }
