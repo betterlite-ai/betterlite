@@ -2,32 +2,86 @@ use std::collections::BTreeMap;
 use std::num::FpCategory;
 use std::sync::Arc;
 
+use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::settings::JsonValue;
 
-use super::litellm_fields::UiLitellmField;
+use super::litellm_fields::{UI_FIELDS, UiLitellmField, default_value};
 use super::ports::ConfigFieldRuntime;
 use crate::config_overlay_port::runtime_overrides::RuntimeOverrides;
 
 const USER_URL_ALLOWED_HOSTS: &str = "user_url_allowed_hosts";
 const USER_URL_VALIDATION: &str = "user_url_validation";
 const PROVIDER_ALLOWED_HOSTS: &str = "provider_url_destination_allowed_hosts";
+const PROMPT_CACHING_FIELD: &str = "enable_anthropic_prompt_caching";
+const PROMPT_CACHING_TTL_FIELD: &str = "anthropic_prompt_caching_ttl";
+const PROMPT_CACHING_ENV: &str = "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING";
+const PROMPT_CACHING_TTL_ENV: &str = "LITELLM_ANTHROPIC_PROMPT_CACHING_TTL";
 
 pub struct LiveFieldRuntime {
     overrides: Arc<RuntimeOverrides>,
-    loaded_settings: BTreeMap<String, JsonValue>,
+    startup_values: BTreeMap<&'static str, JsonValue>,
 }
 
 impl LiveFieldRuntime {
     // loaded_settings is the config file's litellm_settings, which LiteLLM setattr's onto the module at load
     #[must_use]
-    pub const fn new(
+    pub fn new(
         overrides: Arc<RuntimeOverrides>,
         loaded_settings: BTreeMap<String, JsonValue>,
     ) -> Self {
+        let environment = process_environment();
+        let startup_values = resolve_startup_values(loaded_settings, &environment);
         Self {
             overrides,
-            loaded_settings,
+            startup_values,
         }
+    }
+}
+
+// Module attributes start at their defaults or the prompt-caching environment, then the file's litellm_settings replace them
+fn resolve_startup_values(
+    mut loaded_settings: BTreeMap<String, JsonValue>,
+    environment: &BTreeMap<String, String>,
+) -> BTreeMap<&'static str, JsonValue> {
+    UI_FIELDS
+        .into_iter()
+        .map(|field| {
+            let value = loaded_settings
+                .remove(field.name)
+                .unwrap_or_else(|| startup_value(field, environment));
+            (field.name, value)
+        })
+        .collect()
+}
+
+fn startup_value(field: UiLitellmField, environment: &BTreeMap<String, String>) -> JsonValue {
+    match field.name {
+        PROMPT_CACHING_FIELD => JsonValue::Bool(prompt_caching_enabled(environment)),
+        PROMPT_CACHING_TTL_FIELD => prompt_caching_ttl(environment),
+        _ => default_value(field),
+    }
+}
+
+// litellm/__init__.py reads LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING at import; betterlite_env::flag is the shared parser
+fn prompt_caching_enabled(environment: &BTreeMap<String, String>) -> bool {
+    let Some(value) = environment.get(PROMPT_CACHING_ENV) else {
+        return false;
+    };
+    match betterlite_env::flag(PROMPT_CACHING_ENV, value) {
+        Ok(Some(enabled)) => enabled,
+        Ok(None) | Err(_) => false,
+    }
+}
+
+// litellm/__init__.py reads LITELLM_ANTHROPIC_PROMPT_CACHING_TTL at import as "1h" or "5m", else leaving it unset
+fn prompt_caching_ttl(environment: &BTreeMap<String, String>) -> JsonValue {
+    match environment
+        .get(PROMPT_CACHING_TTL_ENV)
+        .map(|value| value.trim())
+    {
+        Some("5m") => JsonValue::String("5m".to_owned()),
+        Some("1h") => JsonValue::String("1h".to_owned()),
+        Some(_) | None => JsonValue::Null,
     }
 }
 
@@ -35,8 +89,8 @@ impl ConfigFieldRuntime for LiveFieldRuntime {
     fn ui_litellm_field(&self, field: UiLitellmField) -> JsonValue {
         self.overrides
             .get(field.name)
-            .or_else(|| self.loaded_settings.get(field.name).cloned())
-            .unwrap_or(JsonValue::Null)
+            .or_else(|| self.startup_values.get(field.name).cloned())
+            .unwrap_or_else(|| default_value(field))
     }
 
     fn set_ui_litellm_field(&self, field: UiLitellmField, value: JsonValue) {

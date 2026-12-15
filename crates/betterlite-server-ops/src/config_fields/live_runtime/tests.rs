@@ -23,7 +23,7 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use rstest::rstest;
 use serde_json::json;
 
-use super::LiveFieldRuntime;
+use super::{LiveFieldRuntime, PROMPT_CACHING_ENV, PROMPT_CACHING_TTL_ENV};
 use crate::config_fields::litellm_fields::{UI_FIELDS, UiLitellmField};
 use crate::config_fields::ports::{
     ConfigFieldCaller, ConfigFieldDatabase, ConfigFieldRowError, ConfigFieldRows,
@@ -50,6 +50,28 @@ fn admin_caller() -> ConfigFieldCaller {
         user_id: Some("admin-user".to_owned()),
         user_role: Some("proxy_admin".to_owned()),
         api_key: None,
+    }
+}
+
+fn assert_ui_response(written: ConfigFieldUpdateResponse, message: &str) {
+    match written {
+        ConfigFieldUpdateResponse::Ui(body) => {
+            assert_eq!(body.message, message);
+            assert_eq!(body.status, "success");
+        }
+        ConfigFieldUpdateResponse::Row(row) => panic!("a UI answer, got {row:?}"),
+    }
+}
+
+fn valid_ui_value(name: &str) -> JsonValue {
+    match name {
+        "budget_exceeded_throttle_percentage" => json!(0.5_f64),
+        "enable_anthropic_prompt_caching" => json!(true),
+        "anthropic_prompt_caching_ttl" => json!("1h"),
+        "openai_system_messages_first" => json!(true),
+        "budget_rollover" => json!(true),
+        "max_ui_session_budget" => json!(2.5_f64),
+        _ => panic!("unknown UI field {name}"),
     }
 }
 
@@ -207,6 +229,24 @@ struct TestEnv {
 }
 
 fn test_env(loaded_settings: BTreeMap<String, JsonValue>) -> TestEnv {
+    environment_test_env(loaded_settings, None, None)
+}
+
+fn environment_test_env(
+    loaded_settings: BTreeMap<String, JsonValue>,
+    prompt_caching: Option<&str>,
+    prompt_caching_ttl: Option<&str>,
+) -> TestEnv {
+    temp_env::with_vars(
+        [
+            (PROMPT_CACHING_ENV, prompt_caching),
+            (PROMPT_CACHING_TTL_ENV, prompt_caching_ttl),
+        ],
+        || build_test_env(loaded_settings),
+    )
+}
+
+fn build_test_env(loaded_settings: BTreeMap<String, JsonValue>) -> TestEnv {
     let overrides = Arc::new(RuntimeOverrides::default());
     let store = Arc::new(RecordingStore::default());
     let store_port: Arc<dyn ConfigStateDatabase> = Arc::<RecordingStore>::clone(&store);
@@ -259,14 +299,28 @@ fn provider_destination(host: &str) -> AllowedDestination {
 }
 
 #[test]
-fn live_runtime_ui_field_reads_loaded_settings_or_null() {
+fn live_runtime_ui_field_reads_loaded_settings_then_defaults() {
     let overrides = Arc::new(RuntimeOverrides::default());
     let loaded = BTreeMap::from([("budget_rollover".to_owned(), json!(true))]);
-    let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), loaded);
+    let runtime = LiveFieldRuntime::new(overrides, loaded);
     assert_eq!(
         runtime.ui_litellm_field(ui_field("budget_rollover")),
         json!(true)
     );
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("max_ui_session_budget")),
+        json!(1.0_f64)
+    );
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("budget_exceeded_throttle_percentage")),
+        JsonValue::Null
+    );
+}
+
+#[test]
+fn live_runtime_loaded_null_is_kept_over_defaults() {
+    let loaded = BTreeMap::from([("max_ui_session_budget".to_owned(), JsonValue::Null)]);
+    let runtime = LiveFieldRuntime::new(Arc::new(RuntimeOverrides::default()), loaded);
     assert_eq!(
         runtime.ui_litellm_field(ui_field("max_ui_session_budget")),
         JsonValue::Null
@@ -274,11 +328,19 @@ fn live_runtime_ui_field_reads_loaded_settings_or_null() {
 }
 
 #[test]
+fn live_runtime_unlisted_ui_field_falls_back_to_its_default() {
+    let mut field = ui_field("max_ui_session_budget");
+    field.name = "unlisted_ui_field";
+    let runtime = LiveFieldRuntime::new(Arc::new(RuntimeOverrides::default()), BTreeMap::new());
+    assert_eq!(runtime.ui_litellm_field(field), json!(1.0_f64));
+}
+
+#[test]
 fn live_runtime_ui_field_prefers_a_stored_value_over_loaded_settings() {
     let overrides = Arc::new(RuntimeOverrides::default());
     overrides.set("budget_rollover", JsonValue::Null);
     let loaded = BTreeMap::from([("budget_rollover".to_owned(), json!(true))]);
-    let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), loaded);
+    let runtime = LiveFieldRuntime::new(overrides, loaded);
     assert_eq!(
         runtime.ui_litellm_field(ui_field("budget_rollover")),
         JsonValue::Null
@@ -300,11 +362,133 @@ fn live_runtime_set_ui_field_writes_the_override_store() {
 fn live_runtime_every_ui_field_is_stored_in_the_overrides() {
     let overrides = Arc::new(RuntimeOverrides::default());
     let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), BTreeMap::new());
-    assert!(UI_FIELDS.iter().all(|field| {
-        let value = json!(7_i32);
-        runtime.set_ui_litellm_field(*field, value.clone());
-        overrides.get(field.name) == Some(value)
-    }));
+    let all_stored = UI_FIELDS.into_iter().all(|field| {
+        let expected = valid_ui_value(field.name);
+        runtime.set_ui_litellm_field(field, expected.clone());
+        let stored_value = overrides.get(field.name);
+        let live_value = runtime.ui_litellm_field(field);
+        stored_value == Some(expected.clone()) && live_value == expected
+    });
+    assert!(all_stored, "every UI field is stored and read back");
+}
+
+fn runtime_with_environment(
+    loaded: BTreeMap<String, JsonValue>,
+    prompt_caching: Option<&str>,
+    prompt_caching_ttl: Option<&str>,
+) -> LiveFieldRuntime {
+    temp_env::with_vars(
+        [
+            (PROMPT_CACHING_ENV, prompt_caching),
+            (PROMPT_CACHING_TTL_ENV, prompt_caching_ttl),
+        ],
+        || LiveFieldRuntime::new(Arc::new(RuntimeOverrides::default()), loaded),
+    )
+}
+
+#[test]
+fn live_runtime_ui_fields_read_prompt_caching_env() {
+    let runtime = runtime_with_environment(BTreeMap::new(), Some("true"), Some("1h"));
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("enable_anthropic_prompt_caching")),
+        json!(true)
+    );
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("anthropic_prompt_caching_ttl")),
+        json!("1h")
+    );
+}
+
+#[test]
+fn live_runtime_prompt_caching_env_accepts_case_and_five_minutes() {
+    let runtime = runtime_with_environment(BTreeMap::new(), Some("TRUE"), Some("5m"));
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("enable_anthropic_prompt_caching")),
+        json!(true)
+    );
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("anthropic_prompt_caching_ttl")),
+        json!("5m")
+    );
+}
+
+#[test]
+fn live_runtime_prompt_caching_env_trims_shared_parser_values() {
+    let runtime = runtime_with_environment(BTreeMap::new(), Some(" yes "), Some(" 1h "));
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("enable_anthropic_prompt_caching")),
+        json!(true)
+    );
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("anthropic_prompt_caching_ttl")),
+        json!("1h")
+    );
+}
+
+#[test]
+fn live_runtime_prompt_caching_env_ignores_unusable_values() {
+    let runtime = runtime_with_environment(BTreeMap::new(), Some("maybe"), Some("10m"));
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("enable_anthropic_prompt_caching")),
+        json!(false)
+    );
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("anthropic_prompt_caching_ttl")),
+        JsonValue::Null
+    );
+}
+
+#[test]
+fn live_runtime_file_settings_replace_prompt_caching_env() {
+    let loaded = BTreeMap::from([
+        ("enable_anthropic_prompt_caching".to_owned(), json!(false)),
+        ("anthropic_prompt_caching_ttl".to_owned(), json!("5m")),
+    ]);
+    let runtime = runtime_with_environment(loaded, Some("true"), Some("1h"));
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("enable_anthropic_prompt_caching")),
+        json!(false)
+    );
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("anthropic_prompt_caching_ttl")),
+        json!("5m")
+    );
+}
+
+#[test]
+fn live_runtime_loaded_null_replaces_prompt_caching_env() {
+    let loaded = BTreeMap::from([("anthropic_prompt_caching_ttl".to_owned(), JsonValue::Null)]);
+    let runtime = runtime_with_environment(loaded, Some("true"), Some("1h"));
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("enable_anthropic_prompt_caching")),
+        json!(true)
+    );
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("anthropic_prompt_caching_ttl")),
+        JsonValue::Null
+    );
+}
+
+#[test]
+fn live_runtime_override_replaces_prompt_caching_env() {
+    let overrides = Arc::new(RuntimeOverrides::default());
+    overrides.set("enable_anthropic_prompt_caching", json!(false));
+    overrides.set("anthropic_prompt_caching_ttl", json!("5m"));
+    let runtime = temp_env::with_vars(
+        [
+            (PROMPT_CACHING_ENV, Some("true")),
+            (PROMPT_CACHING_TTL_ENV, Some("1h")),
+        ],
+        || LiveFieldRuntime::new(overrides, BTreeMap::new()),
+    );
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("enable_anthropic_prompt_caching")),
+        json!(false)
+    );
+    assert_eq!(
+        runtime.ui_litellm_field(ui_field("anthropic_prompt_caching_ttl")),
+        json!("5m")
+    );
 }
 
 #[test]
@@ -457,14 +641,26 @@ fn live_runtime_ssrf_invalid_host_list_keeps_the_previous_policy() {
 #[test]
 fn live_runtime_ssrf_unrecognized_validation_keeps_the_policy() {
     let overrides = Arc::new(RuntimeOverrides::default());
-    overrides.set_user_url_validation(true);
+    overrides.set_user_url_validation(false);
     let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), BTreeMap::new());
     let unknown = BTreeMap::from([("user_url_validation".to_owned(), json!("maybe"))]);
     runtime.apply_ssrf_settings(&unknown);
-    assert_eq!(overrides.user_url_validation(), Some(true));
+    assert_eq!(overrides.user_url_validation(), Some(false));
     let null = BTreeMap::from([("user_url_validation".to_owned(), json!(null))]);
     runtime.apply_ssrf_settings(&null);
-    assert_eq!(overrides.user_url_validation(), Some(true));
+    assert_eq!(overrides.user_url_validation(), Some(false));
+}
+
+#[test]
+fn live_runtime_ssrf_unrecognized_validation_leaves_it_unset() {
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), BTreeMap::new());
+    let unknown = BTreeMap::from([("user_url_validation".to_owned(), json!("maybe"))]);
+    runtime.apply_ssrf_settings(&unknown);
+    assert_eq!(overrides.user_url_validation(), None);
+    let null = BTreeMap::from([("user_url_validation".to_owned(), json!(null))]);
+    runtime.apply_ssrf_settings(&null);
+    assert_eq!(overrides.user_url_validation(), None);
 }
 
 #[test]
@@ -580,10 +776,50 @@ async fn live_runtime_list_answers_the_runtime_ui_values() {
         .expect("the config list");
     let throttle = listed_entry(&listed, "budget_exceeded_throttle_percentage");
     assert_eq!(throttle.field_value, json!(0.5_f64));
+    assert_eq!(throttle.stored_in_db, Some(false));
     let system_first = listed_entry(&listed, "openai_system_messages_first");
     assert_eq!(system_first.field_value, json!(true));
+    assert_eq!(system_first.stored_in_db, Some(false));
+}
+
+#[tokio::test]
+async fn live_runtime_list_reports_defaults_for_unset_fields() {
+    let mut env = test_env(BTreeMap::new());
+    let listed = list_config_general_settings(services!(env), &admin_caller())
+        .await
+        .expect("the config list");
     let budget = listed_entry(&listed, "max_ui_session_budget");
-    assert_eq!(budget.field_value, JsonValue::Null);
+    assert_eq!(budget.field_value, json!(1.0_f64));
+    assert_eq!(budget.stored_in_db, None);
+    let prompt_caching = listed_entry(&listed, "enable_anthropic_prompt_caching");
+    assert_eq!(prompt_caching.field_value, json!(false));
+    assert_eq!(prompt_caching.stored_in_db, None);
+    let system_first = listed_entry(&listed, "openai_system_messages_first");
+    assert_eq!(system_first.field_value, json!(false));
+    assert_eq!(system_first.stored_in_db, None);
+    let rollover = listed_entry(&listed, "budget_rollover");
+    assert_eq!(rollover.field_value, json!(false));
+    assert_eq!(rollover.stored_in_db, None);
+    let throttle = listed_entry(&listed, "budget_exceeded_throttle_percentage");
+    assert_eq!(throttle.field_value, JsonValue::Null);
+    assert_eq!(throttle.stored_in_db, None);
+    let ttl = listed_entry(&listed, "anthropic_prompt_caching_ttl");
+    assert_eq!(ttl.field_value, JsonValue::Null);
+    assert_eq!(ttl.stored_in_db, None);
+}
+
+#[tokio::test]
+async fn live_runtime_list_reports_prompt_caching_env_values() {
+    let mut env = environment_test_env(BTreeMap::new(), Some("true"), Some("1h"));
+    let listed = list_config_general_settings(services!(env), &admin_caller())
+        .await
+        .expect("the config list");
+    let prompt_caching = listed_entry(&listed, "enable_anthropic_prompt_caching");
+    assert_eq!(prompt_caching.field_value, json!(true));
+    assert_eq!(prompt_caching.stored_in_db, Some(false));
+    let ttl = listed_entry(&listed, "anthropic_prompt_caching_ttl");
+    assert_eq!(ttl.field_value, json!("1h"));
+    assert_eq!(ttl.stored_in_db, Some(false));
 }
 
 #[tokio::test]
@@ -617,7 +853,8 @@ async fn live_runtime_update_sets_the_ui_field_in_the_store() {
 
 #[tokio::test]
 async fn live_runtime_reset_stores_the_default_in_the_override_store() {
-    let mut env = test_env(BTreeMap::new());
+    let loaded = BTreeMap::from([("max_ui_session_budget".to_owned(), json!(2.0_f64))]);
+    let mut env = test_env(loaded);
     let delete = ConfigFieldDelete {
         field_name: "max_ui_session_budget".to_owned(),
         config_type: ConfigType::GeneralSettings,
@@ -633,5 +870,46 @@ async fn live_runtime_reset_stores_the_default_in_the_override_store() {
         env.runtime
             .ui_litellm_field(ui_field("max_ui_session_budget")),
         json!(1.0_f64)
+    );
+}
+
+#[tokio::test]
+async fn live_runtime_ttl_update_then_reset_stores_an_explicit_null() {
+    let loaded = BTreeMap::from([("anthropic_prompt_caching_ttl".to_owned(), json!("5m"))]);
+    let mut env = test_env(loaded);
+    let update = ConfigFieldUpdate {
+        field_name: "anthropic_prompt_caching_ttl".to_owned(),
+        field_value: json!("1h"),
+        config_type: ConfigType::GeneralSettings,
+    };
+    let written = update_config_general_settings(services!(env), &admin_caller(), &update)
+        .await
+        .expect("the TTL update");
+    assert_ui_response(written, "Field anthropic_prompt_caching_ttl updated");
+    assert_eq!(
+        env.overrides.get("anthropic_prompt_caching_ttl"),
+        Some(json!("1h"))
+    );
+    assert_eq!(
+        env.runtime
+            .ui_litellm_field(ui_field("anthropic_prompt_caching_ttl")),
+        json!("1h")
+    );
+    let delete = ConfigFieldDelete {
+        field_name: "anthropic_prompt_caching_ttl".to_owned(),
+        config_type: ConfigType::GeneralSettings,
+    };
+    let written = delete_config_general_settings(services!(env), &admin_caller(), &delete)
+        .await
+        .expect("the TTL reset");
+    assert_ui_response(written, "Field anthropic_prompt_caching_ttl reset");
+    assert_eq!(
+        env.overrides.get("anthropic_prompt_caching_ttl"),
+        Some(JsonValue::Null)
+    );
+    assert_eq!(
+        env.runtime
+            .ui_litellm_field(ui_field("anthropic_prompt_caching_ttl")),
+        JsonValue::Null
     );
 }
