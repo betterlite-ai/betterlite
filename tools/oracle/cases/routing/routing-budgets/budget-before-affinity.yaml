@@ -1,0 +1,28 @@
+kind: probe
+name: budget-before-affinity
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_budgets:
+        deployments:
+          - {id: a, model: openai/gpt-4o}
+          - {id: b, model: anthropic/claude-3-haiku}
+        limit: 1
+        spends: {"deployment_spend:a:1d": 3}
+        tags: [paid]
+        remove: false
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      deployment_affinity:
+        model: gpt
+        deployments:
+          - {id: a, model: openai/gpt-4o}
+          - {id: b, model: anthropic/claude-3-haiku}
+        ttl_seconds: 600
+        defaults: [user_key]
+        steps:
+          - {kind: hook, now_millis: 0, metadata: {user_api_key_hash: key}, model_info: {id: a}}
+          - {kind: filter, now_millis: 1, metadata: {user_api_key_hash: key}, pool: [b]}
+compare: {}
