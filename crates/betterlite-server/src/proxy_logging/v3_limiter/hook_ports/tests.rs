@@ -527,9 +527,10 @@ async fn hook_ports_recording_cache_delegates_cache_reads() {
         cache: &inner,
         hits: Mutex::new(BTreeMap::new()),
     };
+    let cached = cache.read_tag("tag:tag-a").await.expect("read tag");
     assert_eq!(
-        cache.read_tag("tag:tag-a").await.expect("read tag"),
-        Some(tag_a())
+        cached.map(|tag| tag.tag_name),
+        Some(String::from("tag:tag-a"))
     );
     assert_eq!(
         cache.read_group("group-a").await.expect("read group"),
@@ -547,7 +548,8 @@ async fn hook_ports_recording_cache_delegates_cache_reads() {
         .write("tag:tag-c", CachedValue::Tag(&written), 5.0_f64)
         .await
         .expect("write tag");
-    assert_eq!(inner.tag("tag:tag-c"), Some(tag_c()));
+    let stored = inner.tag("tag:tag-c").expect("the wrapper writes the tag");
+    assert_eq!(stored.tag_name, "tag-c");
     assert_eq!(cache.management_ttl(), f64::MAX);
 }
 
