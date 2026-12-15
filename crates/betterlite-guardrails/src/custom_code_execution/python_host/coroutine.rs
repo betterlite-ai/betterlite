@@ -107,22 +107,15 @@ impl CoroutineDriver {
             Err(error) => return Step::Ready(Err(error)),
         };
         if self.wrapper.is_none() {
-            return Step::Ready(direct_value(&self.runtime, &object));
+            return Step::Ready(guard_operation(|| {
+                self.runtime
+                    .host
+                    .attach(|py| guardrail_from_object(object.bind(py)).map_err(Raised::Decode))
+            }));
         }
         self.phase = Some(Phase::Send(object));
         Step::Continue
     }
-}
-
-fn direct_value(
-    runtime: &Runtime,
-    object: &Py<PyAny>,
-) -> Result<GuardrailValue, SandboxError<RuntimeFailure>> {
-    guard_operation(|| {
-        runtime
-            .host
-            .attach(|py| guardrail_from_object(object.bind(py)).map_err(Raised::Decode))
-    })
 }
 
 impl Future for CoroutineDriver {
