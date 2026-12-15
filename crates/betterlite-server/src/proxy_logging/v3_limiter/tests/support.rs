@@ -94,11 +94,7 @@ struct GroupResolver;
 
 impl ModelGroupResolver for GroupResolver {
     fn resolve(&self, model: &str) -> Option<String> {
-        if model == "model-a" {
-            Some("group-a".to_owned())
-        } else {
-            None
-        }
+        (model == "model-a").then(|| "group-a".to_owned())
     }
 }
 
@@ -108,7 +104,7 @@ pub(super) struct StaticScript {
 
 #[async_trait::async_trait]
 impl CounterScript for StaticScript {
-    fn source(&self) -> &str {
+    fn source(&self) -> &'static str {
         "static test script"
     }
 
@@ -304,6 +300,88 @@ pub(super) fn assert_script_set_none(scripts: &ScriptSet) {
     assert!(scripts.batch_refund.is_none());
     assert!(scripts.batch_reserve.is_none());
     assert!(scripts.batch_scripts().is_none());
+}
+
+pub(super) fn assert_limiter_without_redis(limiter: &V3Limiter, settings: Settings) {
+    let assembly = &limiter.hook.assembly;
+    let closed = FailClosedPolicy {
+        enabled: settings.fail_closed,
+    };
+    assert_eq!(assembly.settings, settings);
+    assert_eq!(assembly.admission.window_size, settings.window_size);
+    assert_eq!(assembly.fail_closed, closed);
+    assert!(assembly.batch_limiter().is_none());
+    assert_eq!(assembly.gauges.fail_closed, closed);
+    assert_eq!(assembly.admission.fail_closed, closed);
+    assert_eq!(assembly.windows.cache.redis_cache_kind(), None);
+}
+
+pub(super) fn assert_window_scripts_absent(limiter: &V3Limiter) {
+    let windows = &limiter.hook.assembly.windows;
+    assert!(windows.rate_limiter_script.is_none());
+    assert!(windows.counter_read_script.is_none());
+    assert!(windows.request_batch.is_none());
+}
+
+pub(super) fn assert_gauge_scripts_absent(limiter: &V3Limiter) {
+    let gauges = &limiter.hook.assembly.gauges;
+    assert!(gauges.acquire_script.is_none());
+    assert!(gauges.release_script.is_none());
+    assert!(gauges.count_script.is_none());
+    assert!(gauges.release_batch.is_none());
+}
+
+pub(super) fn assert_adjust_scripts_absent(limiter: &V3Limiter) {
+    let adjustments = &limiter.hook.assembly.adjustments;
+    assert!(limiter.hook.assembly.check_and_increment_script.is_none());
+    assert!(limiter.hook.assembly.admission.refund_script.is_none());
+    assert!(adjustments.token_increment_script.is_none());
+    assert!(adjustments.guarded_token_script.is_none());
+    assert!(adjustments.post_call_batch.is_none());
+}
+
+pub(super) fn assert_limiter_settings(limiter: &V3Limiter) {
+    let assembly = &limiter.hook.assembly;
+    assert_eq!(assembly.settings.window_size, 123_i64);
+    assert!(assembly.settings.fail_closed);
+    assert!(!assembly.settings.tpm_reservation_enabled);
+    assert_eq!(assembly.admission.window_size, 123_i64);
+    let closed = FailClosedPolicy { enabled: true };
+    assert_eq!(assembly.fail_closed, closed);
+    assert_eq!(assembly.gauges.fail_closed, closed);
+    assert_eq!(assembly.admission.fail_closed, closed);
+    assert_eq!(limiter.hook.error_threshold_per_minute, 1_i64);
+}
+
+pub(super) fn assert_model_group_resolver(limiter: &V3Limiter) {
+    let group = Some("group-a".to_owned());
+    assert_eq!(limiter.hook.model_groups.resolve("model-a"), group);
+    assert_eq!(limiter.hook.assembly.model_groups.resolve("model-a"), group);
+    assert_eq!(limiter.hook.model_groups.resolve("other"), None);
+}
+
+pub(super) fn assert_shared_window_arcs(limiter: &V3Limiter) {
+    let assembly = &limiter.hook.assembly;
+    assert!(Arc::ptr_eq(&assembly.clock, &assembly.gauges.clock));
+    assert!(Arc::ptr_eq(&assembly.clock, &assembly.admission.clock));
+    assert!(Arc::ptr_eq(&assembly.windows, &assembly.admission.windows));
+    assert!(Arc::ptr_eq(
+        &assembly.windows,
+        &assembly.adjustments.windows
+    ));
+    assert!(Arc::ptr_eq(&assembly.gauges, &assembly.admission.gauges));
+    assert!(Arc::ptr_eq(
+        &assembly.windows.cache,
+        &assembly.adjustments.windows.cache
+    ));
+}
+
+pub(super) fn assert_clock_time_bounds(clock: &Arc<dyn LimiterClock>) {
+    let before = SystemTime::now();
+    let reported = clock.current_time();
+    let after = SystemTime::now();
+    assert!(reported >= before);
+    assert!(reported <= after);
 }
 
 pub(super) fn assert_shared(

@@ -12,6 +12,7 @@ use betterlite_cache::dual_cache::{CacheOptions, DualCache, DualCacheSettings};
 use betterlite_config::sections::rate_limiter_settings::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_enqueued_refund::record::ReservationRecord;
+use betterlite_core::api::batch_enqueued_refund::store::ReservationRecordScripts;
 use betterlite_core::api::batch_enqueued_refund::{BatchEnqueuedRefundError, EnqueuedTokenRefund};
 use betterlite_core::api::batch_enqueued_reserve::store::ReservationScripts;
 use betterlite_core::api::batch_enqueued_reserve::{
@@ -71,7 +72,7 @@ use super::scripts::{
     BatchScripts, POP_RESERVATION_SCRIPT, REFUND_ENQUEUED_TOKENS_SCRIPT,
     RESERVE_ENQUEUED_TOKENS_SCRIPT, SAVE_RESERVATION_SCRIPT, reply_to_script, reserve_reply,
 };
-use super::{HookPorts, ScriptSet, V3LimiterInputs, v3_limiter};
+use super::{HookPorts, ScriptSet, V3Limiter, V3LimiterInputs, v3_limiter};
 
 mod support;
 use support::*;
@@ -117,13 +118,7 @@ async fn v3_limiter_batch_pop_preserves_reply_bytes() {
             reply: ScriptReply::Nil,
         }),
     };
-    let popped = betterlite_core::api::batch_enqueued_refund::store::ReservationRecordScripts::pop(
-        &scripts,
-        "reservation",
-        60_i64,
-    )
-    .await
-    .unwrap();
+    let popped = scripts.pop("reservation", 60_i64).await.unwrap();
     assert_eq!(popped, Some(vec![0_u8, 255_u8, 42_u8]));
 }
 
@@ -132,32 +127,10 @@ fn v3_limiter_scripts_none_without_redis() {
     let cache = dual(None);
     let settings = Settings::default();
     let limiter = v3_limiter(inputs(settings, Arc::clone(&cache)));
-    let assembly = &limiter.hook.assembly;
-    let closed = FailClosedPolicy {
-        enabled: settings.fail_closed,
-    };
-    assert_eq!(assembly.settings, settings);
-    assert_eq!(assembly.admission.window_size, settings.window_size);
-    assert_eq!(assembly.fail_closed, closed);
-    assert!(assembly.batch_limiter().is_none());
-    assert_eq!(assembly.gauges.fail_closed, closed);
-    assert_eq!(assembly.admission.fail_closed, closed);
-    assert!(assembly.windows.rate_limiter_script.is_none());
-    assert!(assembly.windows.counter_read_script.is_none());
-    assert!(assembly.windows.request_batch.is_none());
-    assert!(assembly.check_and_increment_script.is_none());
-    assert!(assembly.gauges.acquire_script.is_none());
-    assert!(assembly.gauges.release_script.is_none());
-    assert!(assembly.gauges.count_script.is_none());
-    assert!(assembly.gauges.release_batch.is_none());
-    assert!(assembly.admission.refund_script.is_none());
-    assert!(assembly.adjustments.token_increment_script.is_none());
-    assert!(assembly.adjustments.guarded_token_script.is_none());
-    assert!(assembly.adjustments.post_call_batch.is_none());
-    assert!(assembly.adjustments.windows.rate_limiter_script.is_none());
-    assert!(assembly.adjustments.windows.counter_read_script.is_none());
-    assert!(assembly.adjustments.windows.request_batch.is_none());
-    assert_eq!(assembly.windows.cache.redis_cache_kind(), None);
+    assert_limiter_without_redis(&limiter, settings);
+    assert_window_scripts_absent(&limiter);
+    assert_gauge_scripts_absent(&limiter);
+    assert_adjust_scripts_absent(&limiter);
     let scripts = ScriptSet::new(&cache);
     assert_script_set_none(&scripts);
 }
@@ -496,38 +469,10 @@ async fn v3_limiter_usage_local_counter_in_window_store() {
 fn v3_limiter_assembly_gauges_and_adjustments_share_clock() {
     let cache = dual(None);
     let limiter = v3_limiter(tuned_inputs(Arc::clone(&cache)));
-    let assembly = &limiter.hook.assembly;
-    assert_eq!(assembly.settings.window_size, 123_i64);
-    assert!(assembly.settings.fail_closed);
-    assert!(!assembly.settings.tpm_reservation_enabled);
-    assert_eq!(assembly.admission.window_size, 123_i64);
-    let closed = FailClosedPolicy { enabled: true };
-    assert_eq!(assembly.fail_closed, closed);
-    assert_eq!(assembly.gauges.fail_closed, closed);
-    assert_eq!(assembly.admission.fail_closed, closed);
-    assert_eq!(limiter.hook.error_threshold_per_minute, 1_i64);
-    let group = Some("group-a".to_owned());
-    assert_eq!(limiter.hook.model_groups.resolve("model-a"), group);
-    assert_eq!(assembly.model_groups.resolve("model-a"), group);
-    assert_eq!(limiter.hook.model_groups.resolve("other"), None);
-    assert!(Arc::ptr_eq(&assembly.clock, &assembly.gauges.clock));
-    assert!(Arc::ptr_eq(&assembly.clock, &assembly.admission.clock));
-    assert!(Arc::ptr_eq(&assembly.windows, &assembly.admission.windows));
-    assert!(Arc::ptr_eq(
-        &assembly.windows,
-        &assembly.adjustments.windows
-    ));
-    assert!(Arc::ptr_eq(&assembly.gauges, &assembly.admission.gauges));
-    assert!(Arc::ptr_eq(
-        &assembly.windows.cache,
-        &assembly.adjustments.windows.cache
-    ));
-    let before = SystemTime::now();
-    let clock: &Arc<dyn LimiterClock> = &assembly.clock;
-    let reported = clock.current_time();
-    let after = SystemTime::now();
-    assert!(reported >= before);
-    assert!(reported <= after);
+    assert_limiter_settings(&limiter);
+    assert_model_group_resolver(&limiter);
+    assert_shared_window_arcs(&limiter);
+    assert_clock_time_bounds(&limiter.hook.assembly.clock);
 }
 
 #[tokio::test]

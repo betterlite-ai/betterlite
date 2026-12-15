@@ -49,13 +49,15 @@ impl CounterCache for UsageCachePorts {
         Some(map_entries(&stored, counter_from_json))
     }
     fn redis_cache_kind(&self) -> Option<RedisCacheKind> {
-        let guard = self
-            .cache
-            .redis_cache
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let redis = guard.as_ref()?;
-        Some(match redis.transport.family {
+        let family = {
+            let guard = self
+                .cache
+                .redis_cache
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.as_ref()?.transport.family
+        };
+        Some(match family {
             RedisCacheFamily::Standalone => RedisCacheKind::Standalone,
             RedisCacheFamily::Cluster => RedisCacheKind::Cluster,
         })
@@ -80,13 +82,16 @@ impl GaugeCache for UsageCachePorts {
 }
 #[async_trait::async_trait]
 impl UsageIncrements for UsageCachePorts {
-    async fn increment(&self, op: &IncrementOperation) {
-        let opts = cache_options(op.ttl.and_then(|s| s.to_f64()), false);
-        let step = op.increment_value;
-        let _counted = self.cache.async_increment_cache(&op.key, step, opts).await;
+    async fn increment(&self, operation: &IncrementOperation) {
+        let options = cache_options(operation.ttl.and_then(|seconds| seconds.to_f64()), false);
+        let step = operation.increment_value;
+        let _counted = self
+            .cache
+            .async_increment_cache(&operation.key, step, options)
+            .await;
     }
-    async fn increment_pipeline(&self, ops: &[IncrementOperation]) {
-        let plan: Vec<RedisPipelineIncrement> = ops.iter().map(pipeline_increment).collect();
+    async fn increment_pipeline(&self, operations: &[IncrementOperation]) {
+        let plan: Vec<RedisPipelineIncrement> = operations.iter().map(pipeline_increment).collect();
         let cache = &self.cache;
         let _results = cache.async_increment_cache_pipeline(&plan, false).await;
     }
@@ -102,8 +107,8 @@ pub struct UsageLocalStore {
     pub cache: Arc<DualCache<LocalMemoryOps>>,
 }
 impl EnqueuedLocalStore for UsageLocalStore {
-    fn counter(&mut self, key: &str) -> RefundResult<i64> {
-        match self.cache.get_cache(key, true) {
+    fn counter(&mut self, counter_key: &str) -> RefundResult<i64> {
+        match self.cache.get_cache(counter_key, true) {
             None | Some(Json::Null) => Ok(0),
             Some(Json::Number(number)) => number.as_i64().ok_or_else(|| {
                 BatchEnqueuedRefundError::from(BatchEnqueuedReserveError::StoredCounter)
@@ -116,35 +121,40 @@ impl EnqueuedLocalStore for UsageLocalStore {
             ),
         }
     }
-    fn set_counter(&mut self, key: &str, value: i64, ttl: i64) -> RefundResult<()> {
-        let options = cache_options(ttl.to_f64(), true);
+    fn set_counter(&mut self, counter_key: &str, value: i64, ttl_seconds: i64) -> RefundResult<()> {
+        let options = cache_options(ttl_seconds.to_f64(), true);
         let stored = Json::Number(Number::from(value));
-        self.cache.set_cache(key, &stored, options);
+        self.cache.set_cache(counter_key, &stored, options);
         Ok(())
     }
     fn delete(&mut self, key: &str) {
         let _deleted = self.cache.in_memory_cache.delete_cache(key);
     }
-    fn record(&mut self, key: &str) -> RefundResult<Option<Vec<u8>>> {
-        let Some(stored) = self.cache.get_cache(key, true) else {
+    fn record(&mut self, record_key: &str) -> RefundResult<Option<Vec<u8>>> {
+        let Some(stored) = self.cache.get_cache(record_key, true) else {
             return Ok(None);
         };
         match stored {
             Json::Text(text) => Ok(Some(text.into_bytes())),
-            other => serde_json::to_vec(&other).map(Some).map_err(|source| {
+            other @ Json::Null
+            | other @ Json::Bool(_)
+            | other @ Json::Number(_)
+            | other @ Json::List(_)
+            | other @ Json::Object(_) => serde_json::to_vec(&other).map(Some).map_err(|source| {
                 BatchEnqueuedRefundError::Encode {
                     source: Box::new(source),
                 }
             }),
         }
     }
-    fn set_record(&mut self, key: &str, record: &str, ttl: i64) -> RefundResult<()> {
+    fn set_record(&mut self, record_key: &str, record: &str, ttl_seconds: i64) -> RefundResult<()> {
         let encoded =
             serde_json::to_string(record).map_err(|source| BatchEnqueuedRefundError::Encode {
                 source: Box::new(source),
             })?;
-        let options = cache_options(ttl.to_f64(), true);
-        self.cache.set_cache(key, &Json::Text(encoded), options);
+        let options = cache_options(ttl_seconds.to_f64(), true);
+        self.cache
+            .set_cache(record_key, &Json::Text(encoded), options);
         Ok(())
     }
 }
@@ -153,10 +163,10 @@ pub struct UsageBatchTokenStore {
 }
 #[async_trait::async_trait]
 impl BatchEnqueuedTokenStore for UsageBatchTokenStore {
-    async fn save_reservation(&self, batch_id: &str, grant: &BatchGrant) -> RefundResult<()> {
+    async fn save_reservation(&self, batch_id: &str, reservation: &BatchGrant) -> RefundResult<()> {
         let input = BatchEnqueuedRefundInput::Save {
             batch_id: batch_id.to_owned(),
-            reservation: ReservationRecord::from(grant),
+            reservation: ReservationRecord::from(reservation),
         };
         let _outcome = self.service.run(&input).await?;
         Ok(())
@@ -171,9 +181,9 @@ impl BatchEnqueuedTokenStore for UsageBatchTokenStore {
         }
         Ok(None)
     }
-    async fn refund(&self, grant: &ReservationRecord) -> RefundResult<()> {
+    async fn refund(&self, reservation: &ReservationRecord) -> RefundResult<()> {
         let input = BatchEnqueuedRefundInput::Refund {
-            reservation: grant.clone(),
+            reservation: reservation.clone(),
         };
         let _outcome = self.service.run(&input).await?;
         Ok(())

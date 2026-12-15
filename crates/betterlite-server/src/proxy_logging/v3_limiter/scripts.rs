@@ -60,23 +60,23 @@ impl ReservationScripts for BatchScripts {
 
     async fn reserve(
         &self,
-        key: &str,
+        counter_key: &str,
         tokens: i64,
-        ttl: i64,
+        ttl_seconds: i64,
         limit: i64,
     ) -> ScriptResult<ReserveScriptReply> {
-        let keys = [key.to_owned()];
+        let keys = [counter_key.to_owned()];
         let args = [
             RedisScalar::Text(tokens.to_string()),
-            RedisScalar::Text(ttl.to_string()),
+            RedisScalar::Text(ttl_seconds.to_string()),
             RedisScalar::Text(limit.to_string()),
         ];
         let reply = self.reserve.run(&keys, &args).await?;
         reserve_reply(reply)
     }
 
-    async fn refund(&self, key: &str, tokens: i64) -> ScriptResult<()> {
-        let keys = [key.to_owned()];
+    async fn refund(&self, counter_key: &str, tokens: i64) -> ScriptResult<()> {
+        let keys = [counter_key.to_owned()];
         let args = [RedisScalar::Text(tokens.to_string())];
         let _reply = self.refund.run(&keys, &args).await?;
         Ok(())
@@ -84,19 +84,19 @@ impl ReservationScripts for BatchScripts {
 }
 
 impl ReservationRecordScripts for BatchScripts {
-    async fn save(&self, key: &str, record: &str, ttl: i64) -> ScriptResult<()> {
-        let keys = [key.to_owned()];
+    async fn save(&self, record_key: &str, record: &str, ttl_seconds: i64) -> ScriptResult<()> {
+        let keys = [record_key.to_owned()];
         let args = [
             RedisScalar::Text(record.to_owned()),
-            RedisScalar::Text(ttl.to_string()),
+            RedisScalar::Text(ttl_seconds.to_string()),
         ];
         let _reply = self.save.run(&keys, &args).await?;
         Ok(())
     }
 
-    async fn pop(&self, key: &str, ttl: i64) -> ScriptResult<Option<Vec<u8>>> {
-        let keys = [key.to_owned()];
-        let args = [RedisScalar::Text(ttl.to_string())];
+    async fn pop(&self, record_key: &str, ttl_seconds: i64) -> ScriptResult<Option<Vec<u8>>> {
+        let keys = [record_key.to_owned()];
+        let args = [RedisScalar::Text(ttl_seconds.to_string())];
         reply_bytes(self.pop.run(&keys, &args).await?)
     }
 }
@@ -140,14 +140,15 @@ pub struct RegisteredCounterScript {
 impl RegisteredCounterScript {
     #[must_use]
     pub fn new(cache: &DualCache<LocalMemoryOps>, source: &str) -> Option<Self> {
-        let guard = cache
-            .redis_cache
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let redis = guard.as_ref()?;
-        Some(Self {
-            script: redis.counters.async_register_script(source),
-        })
+        let script = {
+            let guard = cache
+                .redis_cache
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let redis = guard.as_ref()?;
+            redis.counters.async_register_script(source)
+        };
+        Some(Self { script })
     }
 }
 
