@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
@@ -35,6 +34,7 @@ use betterlite_provider::databricks_auth::error::{DatabricksError, SDK_API_BASE,
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
@@ -309,37 +309,36 @@ fn map_params_clamps_only_low_integer_output_tokens() {
     );
 }
 
-#[test]
-fn gpt5_sampling_params_are_rejected_or_dropped() {
+#[rstest]
+#[case::temperature("temperature", 0.5_f64)]
+#[case::top_p("top_p", 0.9_f64)]
+fn gpt5_sampling_params_are_rejected(#[case] name: &str, #[case] sample: f64) {
     let environment = BTreeMap::new();
     let request = provider(&environment, test_client());
-    for (name, value) in [
-        (
-            "temperature",
-            JsonValue::Number(serde_json::Number::from_f64(0.5_f64).expect("finite value")),
-        ),
-        (
-            "top_p",
-            JsonValue::Number(serde_json::Number::from_f64(0.9_f64).expect("finite value")),
-        ),
-    ] {
-        let params = Params::from([(String::from(name), value)]);
-        let error = request
-            .map_params(&params, "databricks/databricks-gpt-5-nano", false)
-            .expect_err("GPT-5 sampling is unsupported without none-effort capability");
-        let ResponsesParametersError::UnsupportedParams {
-            provider,
-            model,
-            params: unsupported,
-        } = error
-        else {
-            panic!("the route returns an unsupported-parameters error");
-        };
-        assert_eq!(provider, "databricks");
-        assert_eq!(model, "databricks-gpt-5-nano");
-        assert_eq!(unsupported, name);
-    }
+    let value = JsonValue::Number(
+        serde_json::Number::from_f64(sample).expect("the sample value is finite"),
+    );
+    let params = Params::from([(String::from(name), value)]);
+    let error = request
+        .map_params(&params, "databricks/databricks-gpt-5-nano", false)
+        .expect_err("GPT-5 sampling is unsupported without none-effort capability");
+    let ResponsesParametersError::UnsupportedParams {
+        provider,
+        model,
+        params: unsupported,
+    } = error
+    else {
+        panic!("the route returns an unsupported-parameters error");
+    };
+    assert_eq!(provider, "databricks");
+    assert_eq!(model, "databricks-gpt-5-nano");
+    assert_eq!(unsupported, name);
+}
 
+#[test]
+fn gpt5_sampling_params_are_dropped_when_requested() {
+    let environment = BTreeMap::new();
+    let request = provider(&environment, test_client());
     let params = Params::from([
         (
             String::from("temperature"),
@@ -355,7 +354,12 @@ fn gpt5_sampling_params_are_rejected_or_dropped() {
         .expect("drop_params removes unsupported sampling fields");
     assert!(!dropped.contains_key("temperature"));
     assert!(!dropped.contains_key("top_p"));
+}
 
+#[test]
+fn gpt5_none_effort_does_not_bypass_databricks_sampling_restrictions() {
+    let environment = BTreeMap::new();
+    let request = provider(&environment, test_client());
     let with_none_effort: Params =
         serde_json::from_str(r#"{"temperature":0.5,"reasoning":{"effort":"none"}}"#)
             .expect("the params parse");
@@ -471,8 +475,11 @@ fn provider_failures_keep_status_message_and_headers() {
     assert_eq!(dispatched.to_string(), "the api_key value must be a string");
 }
 
+#[rstest]
+#[case::temperature(r#"{"model":"cloud-gpt","input":"hello","temperature":0.5}"#)]
+#[case::top_p(r#"{"model":"cloud-gpt","input":"hello","top_p":0.9}"#)]
 #[tokio::test]
-async fn databricks_route_reaches_serving_endpoints_responses_once() {
+async fn databricks_route_reaches_serving_endpoints_responses_once(#[case] invalid_body: &str) {
     let upstream = serve(
         reply("200 OK", &[("content-type", "application/json")], RESPONSE),
         Duration::ZERO,
@@ -486,29 +493,19 @@ async fn databricks_route_reaches_serving_endpoints_responses_once() {
         upstream.address
     ))
     .expect("the config loads");
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
-    for body in [
-        r#"{"model":"cloud-gpt","input":"hello","temperature":0.5}"#,
-        r#"{"model":"cloud-gpt","input":"hello","top_p":0.9}"#,
-    ] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::post("/v1/responses")
-                    .header("authorization", "Bearer sk-cloud-test")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body))
-                    .expect("the request builds"),
-            )
-            .await
-            .expect("the route answers");
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
+    let app = router(state_for(&config), Router::new(), Router::new());
+    let invalid_response = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-cloud-test")
+                .header("content-type", "application/json")
+                .body(Body::from(invalid_body))
+                .expect("the request builds"),
+        )
+        .await
+        .expect("the route answers");
+    assert_eq!(invalid_response.status(), StatusCode::BAD_REQUEST);
     let response = app
         .oneshot(
             Request::post("/v1/responses")

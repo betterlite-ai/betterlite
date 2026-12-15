@@ -218,10 +218,10 @@ fn map_gpt_5_sampling_params(
     }
     if drop_params {
         if rejected_temperature {
-            params.shift_remove("temperature");
+            params.remove("temperature");
         }
         if rejected_top_p {
-            params.shift_remove("top_p");
+            params.remove("top_p");
         }
         return Ok(());
     }
