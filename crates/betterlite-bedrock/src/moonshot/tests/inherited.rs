@@ -24,9 +24,7 @@ fn gpt_choice_fields() {
     let response = decode(br#"{"choices":[
         {"finish_details":"max_tokens","flags":["a"],"message":{"role":"user","content":"<reasoning>x</reasoning>y"}},
         {"index":3,"finish_reason":"length","message":{"role":"","tool_calls":[{"function":{"name":"f","arguments":"{}"}}]}},
-        {"finish_reason":"stop","message":{"tool_calls":[{"id":"id","function":{"name":"g","arguments":"{}"}}]}},
-        {"finish_reason":"stop","finish_details":"length","message":{"tool_calls":[]}},
-        {"finish_details":"","message":{"role":"assistant","content":"ok"}}
+        {"finish_reason":"stop","message":{"tool_calls":[{"id":"id","function":{"name":"g","arguments":"{}"}}]}}
     ]}"#).unwrap();
     let first = &response.choices[0];
     assert_eq!(first.index, Some(0));
@@ -49,17 +47,28 @@ fn gpt_choice_fields() {
         response.choices[2].finish_reason.as_deref(),
         Some("tool_calls")
     );
-    assert_eq!(response.choices[3].finish_reason.as_deref(), Some("stop"));
-    let empty = response.choices[3].message.as_ref().unwrap();
-    assert!(empty.tool_calls.is_none());
-    let fallback = &response.choices[4];
-    assert_eq!(fallback.finish_reason.as_deref(), Some("stop"));
-    assert_eq!(fallback.provider_specific_fields.as_ref().unwrap().len(), 1);
     let message = other.message.as_ref().unwrap();
     assert_eq!(message.role.as_deref(), Some("assistant"));
     let tool = &message.tool_calls.as_ref().unwrap()[0];
     assert_eq!(tool.id, Some(Uuid::nil().to_string()));
     assert_eq!(tool.kind.as_deref(), Some("function"));
+}
+
+#[test]
+fn gpt_finish_fallbacks() {
+    let response = decode(
+        br#"{"choices":[
+        {"finish_reason":"stop","finish_details":"length","message":{"tool_calls":[]}},
+        {"finish_details":"","message":{"role":"assistant","content":"ok"}}
+    ]}"#,
+    )
+    .unwrap();
+    let first = &response.choices[0];
+    assert_eq!(first.finish_reason.as_deref(), Some("stop"));
+    assert!(first.message.as_ref().unwrap().tool_calls.is_none());
+    let fallback = &response.choices[1];
+    assert_eq!(fallback.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(fallback.provider_specific_fields.as_ref().unwrap().len(), 1);
 }
 
 #[test]

@@ -48,7 +48,7 @@ pub struct Message {
     pub tool_calls: Option<Vec<ToolCall>>,
     pub provider_specific_fields: Option<Object>,
     #[serde(default, rename = "reasoning_content", skip_serializing)]
-    raw_reasoning: ProviderField,
+    pub raw_reasoning: ProviderField,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub reasoning_content: Option<String>,
     #[serde(flatten)]
@@ -137,14 +137,14 @@ impl Message {
         self.tool_calls = self.tool_calls.take().filter(|calls| !calls.is_empty());
         for call in self.tool_calls.iter_mut().flatten() {
             call.id.get_or_insert_with(|| identifier().to_string());
-            call.kind.get_or_insert_with(|| {
-                if call.metadata.contains_key("custom") {
-                    "custom".to_owned()
-                } else {
-                    "function".to_owned()
-                }
-            });
+            let default_kind = if call.metadata.contains_key("custom") {
+                "custom"
+            } else {
+                "function"
+            };
+            call.kind.get_or_insert_with(|| default_kind.to_owned());
         }
+        // An explicit null suppresses both the reasoning alias and the inherited think-tag fallback.
         match mem::take(&mut self.raw_reasoning) {
             ProviderField::Text(text) => self.reasoning_content = Some(text),
             ProviderField::Null => {}
