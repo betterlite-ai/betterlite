@@ -9,7 +9,7 @@ use betterlite_logging::registry::{CallbackRegistry, Registration};
 use indexmap::IndexMap;
 use tokio::sync::RwLock;
 
-use self::access::{append_entries, logger_names, read_guard, write_guard};
+use self::access::{append_entries, logger_names, try_guard};
 use super::callbacks::{CallbackEntry, CallbackEvent, CallbackList, CallbackLists};
 
 mod access;
@@ -30,7 +30,9 @@ impl RegistryCallbackLists {
     where
         F: FnOnce(&mut CallbackRegistry, RegistryList, CallbackIdentity),
     {
-        let Some(mut registry) = write_guard(&self.registry) else {
+        let Some(mut registry) =
+            try_guard(self.registry.try_write(), "skipping the callback update")
+        else {
             return;
         };
         edit(&mut registry, mapped_list(list), entry_identity(entry));
@@ -39,7 +41,7 @@ impl RegistryCallbackLists {
 
 impl CallbackLists for RegistryCallbackLists {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
-        let Some(registry) = read_guard(&self.registry) else {
+        let Some(registry) = try_guard(self.registry.try_read(), "answering no entries") else {
             return Vec::new();
         };
         let known_loggers = logger_names(&registry);
@@ -58,7 +60,9 @@ impl CallbackLists for RegistryCallbackLists {
     }
 
     fn add_name(&self, list: CallbackList, name: &str) {
-        let Some(mut registry) = write_guard(&self.registry) else {
+        let Some(mut registry) =
+            try_guard(self.registry.try_write(), "skipping the callback update")
+        else {
             return;
         };
         let mapped = mapped_list(list);
@@ -74,7 +78,9 @@ impl CallbackLists for RegistryCallbackLists {
     }
 
     fn add_custom_logger(&self, name: &str, event: CallbackEvent) {
-        let Some(mut registry) = write_guard(&self.registry) else {
+        let Some(mut registry) =
+            try_guard(self.registry.try_write(), "skipping the callback update")
+        else {
             return;
         };
         let (mapped, phase) = match event {

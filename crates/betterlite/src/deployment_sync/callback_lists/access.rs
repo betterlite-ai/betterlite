@@ -3,7 +3,7 @@ use std::fmt::Debug;
 
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::{CallbackList as RegistryList, CallbackPhase};
-use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::RwLock;
 
 use crate::deployment_sync::callbacks::{CallbackEntry, CallbackList};
 
@@ -15,19 +15,7 @@ pub(super) fn logger_names(registry: &CallbackRegistry) -> BTreeSet<String> {
         .collect()
 }
 
-pub(super) fn write_guard(
-    registry: &RwLock<CallbackRegistry>,
-) -> Option<RwLockWriteGuard<'_, CallbackRegistry>> {
-    try_guard(registry.try_write(), "skipping the callback update")
-}
-
-pub(super) fn read_guard(
-    registry: &RwLock<CallbackRegistry>,
-) -> Option<RwLockReadGuard<'_, CallbackRegistry>> {
-    try_guard(registry.try_read(), "answering no entries")
-}
-
-fn try_guard<Guard, Error: Debug>(
+pub(super) fn try_guard<Guard, Error: Debug>(
     result: Result<Guard, Error>,
     operation: &'static str,
 ) -> Option<Guard> {
