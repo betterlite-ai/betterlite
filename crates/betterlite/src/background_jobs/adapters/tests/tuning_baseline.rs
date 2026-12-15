@@ -676,6 +676,37 @@ async fn a_locked_model_table_skips_the_gate_before_startup_stalls() {
 }
 
 #[tokio::test]
+async fn server_cancelled_model_reads_discard_the_connection() {
+    let (logs, _guard) = capture_logs();
+    let database = Database::new().await;
+    let client = database.store.session().await.unwrap();
+    // Exercise PostgreSQL's QUERY_CANCELED response independently of the
+    // race between the client timer and the server's statement timeout.
+    client
+        .batch_execute(
+            r#"
+            DROP TABLE "LiteLLM_ProxyModelTable";
+            CREATE FUNCTION cancel_read() RETURNS text LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'cancelled model read' USING ERRCODE = '57014';
+            END;
+            $$;
+            CREATE VIEW "LiteLLM_ProxyModelTable" AS SELECT cancel_read() AS model_id;
+            "#,
+        )
+        .await
+        .unwrap();
+    drop(client);
+    gate(&database, Vec::new()).enforce().await.unwrap();
+    assert!(
+        logs.contents()
+            .contains("timed out reading tuning model rows")
+    );
+    assert_eq!(database.store.pool.as_ref().unwrap().status().size, 0);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn a_missing_model_table_is_a_failed_read_not_a_timeout() {
     let (logs, _guard) = capture_logs();
     let database = Database::new().await;
