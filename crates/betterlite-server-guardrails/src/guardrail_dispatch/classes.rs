@@ -107,7 +107,7 @@ impl Pending<'_> {
         }
     }
     fn settled(
-        attempted: Result<&Arc<LiveCallback>, &DispatchError>,
+        attempted: Result<&Arc<LiveCallback>, DispatchError>,
         prior: Option<&Slot>,
         name: &str,
     ) -> Option<Arc<LiveCallback>> {

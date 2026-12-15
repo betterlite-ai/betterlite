@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::{Future, Ready, ready};
+use std::future::{Future, ready};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -56,7 +56,7 @@ impl DeploymentHookTarget for Probe {
         _key: &StampedKeyFields,
         _data: &mut BTreeMap<String, GuardrailValue>,
         _response: GuardrailValue,
-    ) -> Ready<Result<Option<GuardrailValue>, GuardrailFailure>> {
+    ) -> impl Future<Output = Result<Option<GuardrailValue>, GuardrailFailure>> + Send {
         ready(Ok(None))
     }
 }
