@@ -349,3 +349,65 @@ async fn callback_presidio_roundtrip() {
         .unwrap();
     assert_eq!(post, Some(body));
 }
+
+#[tokio::test]
+async fn callback_presidio_updates_request_and_restores_response() {
+    let settings = ports();
+    let held = runtime(&settings);
+    let params = concat!(
+        r#"{"guardrail":"presidio","mode":"pre_call","presidio_filter_scope":"input","#,
+        r#""default_on":true,"output_parse_pii":true,"mock_redacted_text":{"text":"MASKED","items":[]}}"#
+    );
+    install(&held, "pii", params).await;
+    let classes = Arc::new(GuardrailClasses::new(held, settings).unwrap());
+    let callbacks = classes.callbacks().callbacks().await;
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut data =
+        serde_json::from_str(r#"{"messages":[{"role":"user","content":"call me at 555-0100"}]}"#)
+            .unwrap();
+    let outcome = callbacks[0]
+        .pre_call(&key, &mut data, CallType::Acompletion)
+        .await
+        .unwrap();
+    assert_eq!(data["messages"][0]["content"], "MASKED");
+    assert_eq!(outcome, PreCallReturn::Data(data));
+    let mut context =
+        serde_json::from_str(r#"{"metadata":{"pii_tokens":{"<PHONE_NUMBER_1>":"555-0100"}}}"#)
+            .unwrap();
+    let answer = serde_json::from_str(concat!(
+        r#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-4o","#,
+        r#""choices":[{"index":0,"message":{"role":"assistant","content":"call <PHONE_NUMBER_1>"},"finish_reason":"stop"}]}"#
+    )).unwrap();
+    let restored = callbacks[1]
+        .post_call_success(&mut context, Some(&key), answer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        restored["choices"][0]["message"]["content"],
+        "call 555-0100"
+    );
+}
+
+#[tokio::test]
+async fn callback_reports_invalid_guardrail_fields() {
+    let classes = loaded_classes("policy", POLICY).await;
+    let callbacks = classes.callbacks().callbacks().await;
+    let callback = &callbacks[0];
+    let invalid_number = JsonMap::from_iter([(
+        "$serde_json::private::Number".to_owned(),
+        JsonValue::String("invalid".to_owned()),
+    )]);
+    let mut data = JsonMap::from_iter([("value".to_owned(), JsonValue::Object(invalid_number))]);
+    let error = callback
+        .moderation(&mut data, None, CallType::Acompletion)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProxyHookError::Http { status: 500, .. }));
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let headers = callback
+        .response_headers(&data, &key, &JsonValue::Null, &HeadersContext::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(headers, ProxyHookError::Http { status: 500, .. }));
+}
