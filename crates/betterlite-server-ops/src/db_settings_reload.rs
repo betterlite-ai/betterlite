@@ -197,7 +197,14 @@ impl<Client: DbReconnect + Send> SettingsReloader<Client> {
             tracing::error!("no semantic filter is installed for 'mcp_semantic_tool_filter'");
             return Ok(());
         };
-        if self.skip_semantic_rebuild(hook, stored_config).await {
+        if skip_semantic_rebuild(
+            self.last_semantic_filter.as_ref(),
+            self.semantic_readiness_timeout,
+            hook,
+            stored_config,
+        )
+        .await
+        {
             return Ok(());
         }
         let config = semantic_filter_config(stored_config)?;
@@ -211,33 +218,34 @@ impl<Client: DbReconnect + Send> SettingsReloader<Client> {
         self.last_semantic_filter = Some(stored.clone());
         Ok(())
     }
+}
 
-    async fn skip_semantic_rebuild<Router>(
-        &self,
-        filter: &dyn SemanticFilterReload<Router>,
-        config: &JsonMap,
-    ) -> bool
-    where
-        Router: ?Sized + Sync,
-    {
-        if !matches!(
-            self.last_semantic_filter.as_ref(),
-            Some(JsonValue::Object(previous)) if previous == config
-        ) {
-            return false;
-        }
-        let ready = timeout(self.semantic_readiness_timeout, filter.is_ready())
-            .await
-            .unwrap_or(false);
-        if ready {
-            tracing::debug!("Semantic filter settings unchanged, skipping reinitialization");
-            return true;
-        }
-        tracing::info!(
-            "Semantic filter settings unchanged, but hook is missing or uninitialized. Reinitializing."
-        );
-        false
+async fn skip_semantic_rebuild<Router>(
+    last_semantic_filter: Option<&JsonValue>,
+    semantic_readiness_timeout: Duration,
+    filter: &dyn SemanticFilterReload<Router>,
+    config: &JsonMap,
+) -> bool
+where
+    Router: ?Sized + Sync,
+{
+    if !matches!(
+        last_semantic_filter,
+        Some(JsonValue::Object(previous)) if previous == config
+    ) {
+        return false;
     }
+    let ready = timeout(semantic_readiness_timeout, filter.is_ready())
+        .await
+        .unwrap_or(false);
+    if ready {
+        tracing::debug!("Semantic filter settings unchanged, skipping reinitialization");
+        return true;
+    }
+    tracing::info!(
+        "Semantic filter settings unchanged, but hook is missing or uninitialized. Reinitializing."
+    );
+    false
 }
 
 fn reconfigure_websearch(
