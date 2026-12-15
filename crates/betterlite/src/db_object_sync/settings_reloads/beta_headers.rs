@@ -114,8 +114,7 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
     }
 }
 
-// ConfigRepository::set_param does not apply the schedule deadlines. Route the
-// force_reload upsert through the same bounded TableOps used for config reads.
+// ConfigRepository::set_param would clear force_reload without a statement deadline.
 pub(super) struct BoundedBetaRows<'view, 'ops, 'store, Rows> {
     pub(super) rows: Rows,
     pub(super) operations: &'view TableOps<'ops, StoreTableClient<'store>>,

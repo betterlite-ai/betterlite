@@ -20,7 +20,8 @@ use thiserror::Error;
 
 use self::overrides::apply_override;
 use self::ports::{
-    NoReconnect, SecretManagerSelection, SemanticFilterReload, SettingsRows, WebsearchInterception,
+    ConfigReadError, NoReconnect, OverrideReadError, SecretManagerSelection, SemanticFilterReload,
+    SettingsRows, WebsearchInterception,
 };
 use self::settings_value::{
     enabled_flag, litellm_settings_object, semantic_config, semantic_filter_config,
@@ -54,6 +55,10 @@ pub struct SettingsReloader<Client: Send = NoReconnect> {
 pub enum SettingsReloadError {
     #[error("could not read the settings row: {0}")]
     Database(#[from] DbError),
+    #[error(transparent)]
+    ConfigRow(#[from] ConfigReadError),
+    #[error(transparent)]
+    OverrideRow(#[from] OverrideReadError),
     #[error("a stored settings value is not valid JSON: {0}")]
     Json(#[from] serde_json::Error),
     #[error("litellm_settings is not a JSON object")]

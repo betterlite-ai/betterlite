@@ -733,3 +733,34 @@ async fn bounded_beta_rows_preserve_schedule_operations() {
     assert_eq!(schedule.last_run_at, Some(moment(4)));
     harness.close().await;
 }
+
+#[tokio::test]
+async fn vault_retry_reports_the_second_read_failure() {
+    let harness = Harness::start(None).await;
+    let database = harness.database();
+    database.seed_override("hashicorp_vault", "{}").await;
+    let session = database.handle.store.session().await.unwrap();
+    let fail_again = FAIL_FIRST_READ.replace(
+        "RETURN value;",
+        "RAISE EXCEPTION 'invalid data' USING ERRCODE = '22000';",
+    );
+    session.batch_execute(&fail_again).await.unwrap();
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let (logs, _guard) = capture_logs();
+    reloads.reload_vault_config().await;
+    let text = logs.contents();
+    assert!(text.contains("attempting reconnect-and-retry"));
+    assert!(text.contains("config override read failed: the database operation failed"));
+    assert!(
+        reloads
+            .reloader
+            .lock()
+            .await
+            .state
+            .vault_last_config
+            .is_none()
+    );
+    drop(session);
+    harness.close().await;
+}

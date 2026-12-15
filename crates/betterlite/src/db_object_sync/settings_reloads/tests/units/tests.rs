@@ -33,9 +33,10 @@ use betterlite_server_guardrails::guardrails::callback_caps::traits::{
 };
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
 use betterlite_server_ops::config_param_cache::{CONFIG_CACHE_PREFIX, ConfigParamCache};
+use betterlite_server_ops::db_settings_reload::SettingsReloadError;
 use betterlite_server_ops::db_settings_reload::ports::{
     SecretManagerSelection as _, SemanticFilterConfig, SemanticFilterReload as _,
-    WebsearchInterception as _,
+    SettingsRows as _, WebsearchInterception as _,
 };
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use rstest::rstest;
@@ -435,14 +436,15 @@ async fn read_failures_retain_the_cache_and_override_sources() {
     let harness = Harness::unconnected(None);
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
-    let cache = reloads.read_settings().await.unwrap_err();
+    let cache = SettingsReloadError::from(reloads.litellm_settings().await.unwrap_err());
     assert!(cache.source().unwrap().is::<ConfigParamCacheError>());
     let failed = reloads
-        .read_override(OverrideKind::CyberArk)
+        .config_override(OverrideKind::CyberArk)
         .await
         .unwrap_err();
-    assert!(failed.source().unwrap().is::<TableOpsError<Infallible>>());
     assert_eq!(failed.database.error_type, ErrorType::Other);
+    let error = SettingsReloadError::from(failed);
+    assert!(error.source().unwrap().is::<TableOpsError<Infallible>>());
 }
 
 #[tokio::test]
@@ -458,8 +460,14 @@ async fn override_read_classifies_pool_failures_without_losing_the_source() {
         .as_ref()
         .unwrap()
         .close();
+    let cache = reloads.litellm_settings().await.unwrap_err();
+    assert_eq!(cache.database.error_type, ErrorType::Connect);
+    assert!(matches!(
+        cache.source.database_source(),
+        Some(NativeDbError::Pool { .. })
+    ));
     let failed = reloads
-        .read_override(OverrideKind::HashicorpVault)
+        .config_override(OverrideKind::HashicorpVault)
         .await
         .unwrap_err();
     assert_eq!(failed.database.error_type, ErrorType::Connect);
@@ -473,4 +481,32 @@ async fn override_read_classifies_pool_failures_without_losing_the_source() {
         Some(NativeDbError::Pool { .. })
     ));
     harness.close().await;
+}
+
+#[tokio::test]
+async fn malformed_cached_settings_preserve_the_decoder_error() {
+    let harness = Harness::unconnected(None);
+    let dual = dual_cache();
+    let key = format!("{CONFIG_CACHE_PREFIX}litellm_settings");
+    let incomplete: Json = serde_json::from_str("{}").unwrap();
+    dual.async_set_cache(
+        &key,
+        &incomplete,
+        CacheOptions {
+            ttl: Some(60.0_f64),
+            local_only: false,
+            refresh_ttl: false,
+        },
+    )
+    .await;
+    let reloads = harness.reloads(&dual);
+    let failed = reloads.litellm_settings().await.unwrap_err();
+    assert_eq!(failed.database.error_type, ErrorType::Other);
+    let error = SettingsReloadError::from(failed);
+    let cache = error.source().unwrap();
+    assert!(matches!(
+        cache.downcast_ref::<ConfigParamCacheError>(),
+        Some(ConfigParamCacheError::Decode { .. })
+    ));
+    assert!(cache.source().unwrap().is::<serde_json::Error>());
 }

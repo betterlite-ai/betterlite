@@ -17,10 +17,11 @@ use betterlite_db::table_ops::rows::{RowDecoder, RowError};
 use betterlite_server_management::config_override_support::models::OverrideKind;
 use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
-use betterlite_server_ops::db_settings_reload::ports::SettingsRows;
+use betterlite_server_ops::db_settings_reload::ports::{
+    ConfigReadError, OverrideReadError, SettingsRowError, SettingsRows,
+};
 use serde::Deserialize;
 use std::convert::Infallible;
-use std::error::Error;
 
 use super::DatabaseSettingsReloads;
 use super::beta_headers::config_client;
@@ -28,54 +29,45 @@ use crate::deployment_sync::ports::DatabaseHandle;
 
 const LITELLM_SETTINGS_PARAM: &str = "litellm_settings";
 
-// SettingsRows accepts the retry classification alone. Keep the concrete cause
-// available to diagnostics before passing that classification to the retry policy.
-#[derive(Debug, thiserror::Error)]
-#[error("{database}")]
-pub(super) struct RowFailure<Source: Error + 'static> {
-    pub(super) database: DbError,
-    #[source]
-    source: Source,
+fn cache_failure(source: ConfigParamCacheError) -> ConfigReadError {
+    let database = if source
+        .database_source()
+        .is_some_and(is_native_transport_error)
+    {
+        fault(
+            ErrorType::Connect,
+            "settings database unavailable".to_owned(),
+        )
+    } else {
+        fault(ErrorType::Other, "settings cache read failed".to_owned())
+    };
+    Box::new(SettingsRowError { database, source })
 }
 
-impl<Source: Error + 'static> RowFailure<Source> {
-    fn report(self) -> DbError {
-        let failure: &(dyn Error + 'static) = &self;
-        tracing::debug!(error = failure, "settings row read failed");
-        self.database
-    }
+fn override_failure(source: TableOpsError<Infallible>) -> OverrideReadError {
+    let database = match &source {
+        TableOpsError::Timeout { .. } => fault(
+            ErrorType::Deadline,
+            "config override read timed out".to_owned(),
+        ),
+        TableOpsError::Database { source: driver } if is_native_transport_error(driver) => fault(
+            ErrorType::Connect,
+            "override database unavailable".to_owned(),
+        ),
+        TableOpsError::Database { .. }
+        | TableOpsError::NoDbConnected
+        | TableOpsError::MissingAttribute { .. }
+        | TableOpsError::Lookup { .. }
+        | TableOpsError::MissingField { .. }
+        | TableOpsError::WrongType { .. }
+        | TableOpsError::Encode { .. } => {
+            fault(ErrorType::Other, "config override read failed".to_owned())
+        }
+    };
+    Box::new(SettingsRowError { database, source })
 }
 
-impl From<ConfigParamCacheError> for RowFailure<ConfigParamCacheError> {
-    fn from(source: ConfigParamCacheError) -> Self {
-        let database = source
-            .database_source()
-            .map_or_else(|| fault(ErrorType::Other, source.to_string()), native_fault);
-        Self { database, source }
-    }
-}
-
-impl From<TableOpsError<Infallible>> for RowFailure<TableOpsError<Infallible>> {
-    fn from(source: TableOpsError<Infallible>) -> Self {
-        let database = match &source {
-            TableOpsError::Timeout { .. } => fault(
-                ErrorType::Deadline,
-                "config override read timed out".to_owned(),
-            ),
-            TableOpsError::Database { source: driver } => native_fault(driver),
-            TableOpsError::NoDbConnected
-            | TableOpsError::MissingAttribute { .. }
-            | TableOpsError::Lookup { .. }
-            | TableOpsError::MissingField { .. }
-            | TableOpsError::WrongType { .. }
-            | TableOpsError::Encode { .. } => fault(ErrorType::Other, source.to_string()),
-        };
-        Self { database, source }
-    }
-}
-
-// The management route readers own their sessions. GenericReads applies a
-// transaction-local statement deadline and discards a timed-out client.
+// Unlike the route readers, GenericReads bounds the statement and discards a timed-out client.
 struct OverrideFilter(OverrideKind);
 
 impl GenericFilter for OverrideFilter {
@@ -99,10 +91,9 @@ impl RowDecoder for OverrideRow {
     }
 }
 
-impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
-    pub(super) async fn read_settings(
-        &self,
-    ) -> Result<Option<JsonValue>, RowFailure<ConfigParamCacheError>> {
+#[async_trait]
+impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory> {
+    async fn litellm_settings(&self) -> Result<Option<JsonValue>, ConfigReadError> {
         let client = config_client(&self.handle);
         let operations = self.ports.operations(&client);
         let store = TableConfigParamStore {
@@ -111,34 +102,28 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
         let row = self
             .config_cache
             .get(&store, LITELLM_SETTINGS_PARAM)
-            .await?;
-        row.map(|found| serde_json::to_value(found.param_value))
+            .await
+            .map_err(cache_failure)?;
+        let value = row
+            .map(|found| serde_json::to_value(found.param_value))
             .transpose()
-            .map_err(|source| RowFailure::from(ConfigParamCacheError::Decode { source }))
-    }
-
-    pub(super) async fn read_override(
-        &self,
-        kind: OverrideKind,
-    ) -> Result<Option<JsonValue>, RowFailure<TableOpsError<Infallible>>> {
-        let client = config_client(&self.handle);
-        let operations = self.ports.operations(&client);
-        let row = operations.generic_row(OverrideFilter(kind)).await?;
-        Ok(row.and_then(|found| found.config_value))
-    }
-}
-
-#[async_trait]
-impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory> {
-    async fn litellm_settings(&self) -> Result<Option<JsonValue>, DbError> {
-        let row = self.read_settings().await.map_err(RowFailure::report)?;
+            .map_err(|source| cache_failure(ConfigParamCacheError::Decode { source }))?;
         // A request can finish indexing tools while the settings read is pending.
         self.semantic_filter.refresh_readiness().await;
-        Ok(row)
+        Ok(value)
     }
 
-    async fn config_override(&self, kind: OverrideKind) -> Result<Option<JsonValue>, DbError> {
-        self.read_override(kind).await.map_err(RowFailure::report)
+    async fn config_override(
+        &self,
+        kind: OverrideKind,
+    ) -> Result<Option<JsonValue>, OverrideReadError> {
+        let client = config_client(&self.handle);
+        let operations = self.ports.operations(&client);
+        let row = operations
+            .generic_row(OverrideFilter(kind))
+            .await
+            .map_err(override_failure)?;
+        Ok(row.and_then(|found| found.config_value))
     }
 }
 

@@ -5,11 +5,14 @@ use super::super::{
 };
 use crate::db_settings_reload::{
     SettingsReloader,
-    ports::{SecretManagerSelection, SettingsRows, WebsearchInterception},
+    ports::{
+        ConfigReadError, OverrideReadError, SecretManagerSelection, SettingsRows,
+        WebsearchInterception,
+    },
 };
 use async_trait::async_trait;
 use betterlite_config::sections::{settings::JsonValue, websearch_request_hooks::Settings};
-use betterlite_db::{database_faults::DbError, stored_cipher::DbCipher};
+use betterlite_db::stored_cipher::DbCipher;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_secrets::secret_codec::{
     Algorithm, CipherSettings, OsNonces, diagnostics::TracingDiagnostics,
@@ -35,11 +38,14 @@ struct Ports {
 }
 #[async_trait]
 impl SettingsRows for Ports {
-    async fn litellm_settings(&self) -> Result<Option<JsonValue>, DbError> {
+    async fn litellm_settings(&self) -> Result<Option<JsonValue>, ConfigReadError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(None)
     }
-    async fn config_override(&self, _kind: OverrideKind) -> Result<Option<JsonValue>, DbError> {
+    async fn config_override(
+        &self,
+        _kind: OverrideKind,
+    ) -> Result<Option<JsonValue>, OverrideReadError> {
         panic!("search reloads do not load secret managers")
     }
 }
