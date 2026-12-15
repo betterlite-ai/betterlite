@@ -4,7 +4,7 @@ mod deadline;
 pub mod global_spend;
 pub mod health_probe;
 pub mod proxy_budget;
-mod team_budget_requests;
+mod team_budget_rows;
 pub mod team_budgets;
 
 mod tests;

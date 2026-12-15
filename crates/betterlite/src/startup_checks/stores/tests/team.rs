@@ -243,6 +243,12 @@ async fn default_team_budget_updates_the_existing_budget_row() {
         budget_decimal(&case, "team-budget-1", "max_budget").await,
         Some(Decimal::new(40, 0))
     );
+    assert_eq!(
+        budget_text(&case, "team-budget-1", "updated_by")
+            .await
+            .as_deref(),
+        Some(LITELLM_PROXY_ADMIN_NAME)
+    );
     assert_eq!(query_i64(&case.store, COUNT_TEAM_BUDGETS_SQL).await, 1_i64);
     assert_eq!(
         membership_budget(&case, "user-new").await.as_deref(),
@@ -395,11 +401,8 @@ async fn failed_membership_backfill_leaves_team_metadata_intact() {
         .update_member_budget("team-1", Some(Decimal::new(40, 0)), &admin_token())
         .await
         .unwrap_err();
-    assert!(
-        error.message.contains("membership backfill rejected"),
-        "{}",
-        error.message
-    );
+    // tokio-postgres prints a database error as its kind only, so the trigger text stays in the cause chain
+    assert_eq!(error.message, "db error");
     assert_eq!(team_metadata(&case, TEAM_MEMBER_BUDGET_ID).await, None);
     assert_eq!(team_metadata(&case, "owner").await.as_deref(), Some("ops"));
     assert_eq!(membership_budget(&case, "user-missing").await, None);
@@ -483,5 +486,147 @@ async fn team_budget_deadline_bounds_an_exhausted_pool() {
         error.message
     );
     drop(held);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn default_team_budget_without_team_duration_leaves_reset_unset() {
+    let case = Case::new().await;
+    case.execute(SEED_TEAM_SQL).await;
+    case.execute(
+        r#"UPDATE "LiteLLM_TeamTable" SET "budget_duration" = NULL WHERE "team_id" = 'team-1'"#,
+    )
+    .await;
+    let caches = memory_caches();
+    team_budgets(&case, &caches)
+        .update_member_budget("team-1", Some(Decimal::new(25, 0)), &admin_token())
+        .await
+        .unwrap();
+    let budget_id = team_budget_id(&case).await;
+    assert_eq!(
+        budget_decimal(&case, &budget_id, "max_budget").await,
+        Some(Decimal::new(25, 0))
+    );
+    assert_eq!(
+        budget_text(&case, &budget_id, "budget_duration").await,
+        None
+    );
+    assert!(!budget_reset_is_set(&case, &budget_id).await);
+    assert_eq!(
+        budget_text(&case, &budget_id, "created_by")
+            .await
+            .as_deref(),
+        Some(LITELLM_PROXY_ADMIN_NAME)
+    );
+    assert_eq!(
+        budget_text(&case, &budget_id, "updated_by")
+            .await
+            .as_deref(),
+        Some(LITELLM_PROXY_ADMIN_NAME)
+    );
+    case.close().await;
+}
+
+#[tokio::test]
+async fn team_budget_rejects_negative_amount_on_create() {
+    let case = Case::new().await;
+    case.execute(SEED_TEAM_SQL).await;
+    let caches = memory_caches();
+    let error = team_budgets(&case, &caches)
+        .update_member_budget("team-1", Some(Decimal::new(-5, 0)), &admin_token())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "max_budget must be a non-negative finite number. Received: -5"
+    );
+    assert_eq!(query_i64(&case.store, COUNT_TEAM_BUDGETS_SQL).await, 0_i64);
+    assert_eq!(team_metadata(&case, TEAM_MEMBER_BUDGET_ID).await, None);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn team_budget_rejects_negative_amount_on_update() {
+    let case = Case::new().await;
+    case.execute(SEED_EXISTING_TEAM_BUDGET_SQL).await;
+    let caches = memory_caches();
+    let error = team_budgets(&case, &caches)
+        .update_member_budget("team-1", Some(Decimal::new(-1, 0)), &admin_token())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "max_budget must be a non-negative finite number. Received: -1"
+    );
+    assert_eq!(
+        budget_decimal(&case, "team-budget-1", "max_budget").await,
+        Some(Decimal::new(25, 0))
+    );
+    assert_eq!(team_budget_id(&case).await, "team-budget-1");
+    case.close().await;
+}
+
+#[tokio::test]
+async fn team_budget_rejects_invalid_duration() {
+    let case = Case::new().await;
+    case.execute(SEED_TEAM_SQL).await;
+    case.execute(
+        r#"UPDATE "LiteLLM_TeamTable" SET "budget_duration" = 'bogus' WHERE "team_id" = 'team-1'"#,
+    )
+    .await;
+    let caches = memory_caches();
+    let error = team_budgets(&case, &caches)
+        .update_member_budget("team-1", Some(Decimal::new(25, 0)), &admin_token())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "invalid budget_duration: use a format like '1h', '24h', '7d', or '30d'"
+    );
+    assert_eq!(query_i64(&case.store, COUNT_TEAM_BUDGETS_SQL).await, 0_i64);
+    assert_eq!(team_metadata(&case, TEAM_MEMBER_BUDGET_ID).await, None);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn team_budget_update_missing_row_is_an_error() {
+    let case = Case::new().await;
+    case.execute(
+        r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias", "metadata", "members_with_roles", "budget_duration")
+        VALUES ('team-1', 'Core Team', '{"team_member_budget_id":"gone-budget"}'::jsonb, '[]'::jsonb, '30d')"#,
+    )
+    .await;
+    let caches = memory_caches();
+    let error = team_budgets(&case, &caches)
+        .update_member_budget("team-1", Some(Decimal::new(25, 0)), &admin_token())
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "the matched budget row is missing");
+    assert_eq!(team_budget_id(&case).await, "gone-budget");
+    assert_eq!(query_i64(&case.store, COUNT_TEAM_BUDGETS_SQL).await, 0_i64);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn empty_member_budget_id_updates_row_without_backfill() {
+    let case = Case::new().await;
+    case.execute(
+        r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "max_budget", "created_by", "updated_by")
+        VALUES ('', 10, 'seed', 'seed');
+        INSERT INTO "LiteLLM_TeamTable" ("team_id", "team_alias", "metadata", "members_with_roles", "budget_duration")
+        VALUES ('team-1', 'Core Team', '{"team_member_budget_id":""}'::jsonb, '[{"user_id":"user-new","role":"user"}]'::jsonb, '30d')"#,
+    )
+    .await;
+    let caches = memory_caches();
+    team_budgets(&case, &caches)
+        .update_member_budget("team-1", Some(Decimal::new(15, 0)), &admin_token())
+        .await
+        .unwrap();
+    assert_eq!(
+        budget_decimal(&case, "", "max_budget").await,
+        Some(Decimal::new(15, 0))
+    );
+    assert_eq!(membership_budget(&case, "user-new").await, None);
+    assert_eq!(team_budget_id(&case).await, "");
     case.close().await;
 }

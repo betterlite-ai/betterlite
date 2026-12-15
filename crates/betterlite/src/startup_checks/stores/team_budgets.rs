@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -14,11 +14,10 @@ use betterlite_db::team_repository::repository::{TeamDatabase, TeamRepository};
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::member::Member;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_server_base::key_fields::values::Amount;
 use betterlite_server_base::team_access::access::{TeamAccess, TeamRole};
 use betterlite_server_base::team_access::caller::TeamCaller;
 use betterlite_server_base::team_access::error::TeamAccessError;
-use betterlite_server_management::proxy_request_contracts::budget::BudgetNewRequest;
+use betterlite_server_management::bulk_user_write::payload::default_member_budget_id;
 use betterlite_server_management::team_member_budgets::input::TEAM_MEMBER_BUDGET_ID;
 use betterlite_server_management::team_member_budgets::ports::BudgetIdGenerator;
 use betterlite_server_management::team_member_budgets::pure::{
@@ -31,20 +30,13 @@ use betterlite_server_management::team_org_move::eviction::{
 };
 use betterlite_server_management::team_org_move::validate::member_user_ids;
 use betterlite_server_management::team_update::steps::backfill_member_budget_rows;
-use betterlite_server_spend::budget_api::caller::Caller;
-use betterlite_server_spend::budget_api::postgres::PostgresBudgetStore;
-use betterlite_server_spend::budget_api::service::BudgetContext;
-use betterlite_server_spend::budget_api::values::{BudgetResetClock, ValuesMode};
-use betterlite_server_spend::team_budget_source::team_default_budget_id;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::stores::deadline::within_deadline;
-use crate::startup_checks::stores::team_budget_requests::{
-    budget_request, clear_budget_request, update_budget_request,
-};
+use crate::startup_checks::stores::team_budget_rows::BudgetRows;
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater;
 
 const TEAM_METADATA_SQL: &str = r#"UPDATE "LiteLLM_TeamTable"
@@ -102,70 +94,40 @@ impl DatabaseTeamBudgets {
         }
     }
 
+    fn rows(&self) -> BudgetRows<'_> {
+        BudgetRows {
+            database: &self.database,
+            reset: &self.reset,
+            zones: &self.zones,
+            now: self.clock.now(),
+            deadline_seconds: self.deadline_seconds,
+        }
+    }
+
     async fn write_budget(
         &self,
         existing: Option<&str>,
         team: &LiteLLMTeamTable,
         amount: Decimal,
     ) -> Result<String, PortError> {
-        let base = &team.fields.base;
-        let (mode, budget_id, request) = existing.map_or_else(
-            || {
-                let hex = self.ids.hex();
-                let budget_id = generated_budget_id(base.team_alias.as_deref(), &hex);
-                let duration = create_duration(base.budget_duration.as_deref(), None, false);
-                let request =
-                    budget_request(&budget_id, Some(Amount(amount)), duration, BTreeSet::new());
-                (ValuesMode::Create, budget_id, request)
-            },
-            |budget_id| {
-                (
-                    ValuesMode::Update,
-                    budget_id.to_owned(),
-                    update_budget_request(budget_id, amount),
-                )
-            },
-        );
-        self.submit_budget(mode, request).await?;
-        Ok(budget_id)
+        let rows = self.rows();
+        let Some(budget_id) = existing else {
+            let base = &team.fields.base;
+            let hex = self.ids.hex();
+            let created = generated_budget_id(base.team_alias.as_deref(), &hex);
+            let duration = create_duration(base.budget_duration.as_deref(), None, false);
+            rows.create(&created, amount, duration.as_deref()).await?;
+            return Ok(created);
+        };
+        rows.update(budget_id, Some(amount)).await?;
+        Ok(budget_id.to_owned())
     }
 
     async fn clear_budget(&self, existing: Option<&str>) -> Result<(), PortError> {
         let Some(budget_id) = existing else {
             return Ok(());
         };
-        self.submit_budget(ValuesMode::Update, clear_budget_request(budget_id))
-            .await
-    }
-
-    async fn submit_budget(
-        &self,
-        mode: ValuesMode,
-        request: BudgetNewRequest,
-    ) -> Result<(), PortError> {
-        let store = PostgresBudgetStore::new(Arc::clone(&self.database.store));
-        let caller = Caller {
-            user_id: None,
-            user_role: None,
-            admin_view: true,
-        };
-        let clock = BudgetResetClock {
-            now: self.clock.now(),
-            settings: &self.reset,
-            database: &self.zones,
-        };
-        within_deadline("team budget submit", self.deadline_seconds, async move {
-            BudgetContext {
-                store: Some(&store),
-                caller: &caller,
-            }
-            .write(mode, request, &clock)
-            .await
-            .map(|_row| ())
-            .map_err(PortError::from_error)
-        })
-        .await
-        .map_err(PortError::from_error)?
+        self.rows().update(budget_id, None).await
     }
 
     async fn write_team_metadata(
@@ -248,11 +210,13 @@ impl TeamMemberBudgetUpdater for DatabaseTeamBudgets {
         }
         let team = self.load_authorized_team(team_id).await?;
         let Some(amount) = max_budget_in_team else {
-            let existing = team_default_budget_id(team.fields.base.metadata.as_ref());
-            return self.clear_budget(existing).await;
+            let existing = default_member_budget_id(team.fields.base.metadata.as_ref());
+            return self.clear_budget(existing.as_deref()).await;
         };
-        let existing = team_default_budget_id(team.fields.base.metadata.as_ref());
-        let budget_id = self.write_budget(existing, &team, amount).await?;
+        let existing = default_member_budget_id(team.fields.base.metadata.as_ref());
+        let budget_id = self
+            .write_budget(existing.as_deref(), &team, amount)
+            .await?;
         if budget_id.is_empty() {
             return self.publish_budget(team_id, team, budget_id).await;
         }

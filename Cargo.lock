@@ -1015,7 +1015,6 @@ dependencies = [
  "betterlite-server-management",
  "betterlite-server-mcp",
  "betterlite-server-ops",
- "betterlite-server-spend",
  "betterlite-test-ports",
  "chrono",
  "clap",
