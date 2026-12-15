@@ -31,6 +31,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
+use rstest::rstest;
 use tokio::sync::Mutex;
 
 use super::catalog::LiveRuntime;
@@ -574,43 +575,22 @@ fn upsert_drops_invalid_deployments_without_changing_the_catalog() {
     assert_eq!(snapshot.models.len(), 1);
 }
 
-#[test]
-fn live_upsert_keeps_malformed_window_and_environment_metadata() {
+#[rstest]
+#[case::access_windows("access_windows")]
+#[case::supported_environments("supported_environments")]
+fn live_upsert_keeps_malformed_window_and_environment_metadata(#[case] field: &str) {
     let (handle, port) = router();
     port.build(build(Vec::new()));
-    let mut bad_window = deployment("gpt-4o", "dep-2");
-    set_info(
-        &mut bad_window,
-        "access_windows",
-        Json::Text("not-a-list".to_owned()),
-    );
-    assert!(port.upsert_deployment(bad_window));
-    let mut bad_environment = deployment("gpt-4o", "dep-3");
-    set_info(
-        &mut bad_environment,
-        "supported_environments",
-        Json::Text("not-a-list".to_owned()),
-    );
-    assert!(port.upsert_deployment(bad_environment));
-    assert_eq!(
-        port.model_ids(),
-        BTreeSet::from(["dep-2".to_owned(), "dep-3".to_owned()])
-    );
+    let mut entry = deployment("gpt-4o", "dep-2");
+    let malformed = Json::Text("not-a-list".to_owned());
+    set_info(&mut entry, field, malformed.clone());
+
+    assert!(port.upsert_deployment(entry));
+    assert_eq!(port.model_ids(), BTreeSet::from(["dep-2".to_owned()]));
     let snapshot = handle.get().unwrap().catalog_snapshot();
-    for (id, field) in [
-        ("dep-2", "access_windows"),
-        ("dep-3", "supported_environments"),
-    ] {
-        let row = snapshot
-            .models
-            .iter()
-            .find(|spec| spec.id() == Some(id))
-            .unwrap();
-        assert_eq!(
-            row.model_info.get(field),
-            Some(&Json::Text("not-a-list".to_owned()))
-        );
-    }
+    let row = snapshot.models.first().unwrap();
+    assert_eq!(row.id(), Some("dep-2"));
+    assert_eq!(row.model_info.get(field), Some(&malformed));
 }
 
 #[test]

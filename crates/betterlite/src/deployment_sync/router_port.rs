@@ -23,6 +23,7 @@ mod tests;
 
 pub struct HandleRouter {
     handle: Arc<RouterHandle>,
+    // Database overrides can change between syncs, so each operation needs a fresh snapshot.
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     secrets: SecretLookup,
     timezones: TimeZoneDatabase,
@@ -30,7 +31,6 @@ pub struct HandleRouter {
 
 impl HandleRouter {
     #[must_use]
-    // ast-grep-ignore: no-one-line-functions - B10298 wires this port over the shared router handle
     pub const fn new(
         handle: Arc<RouterHandle>,
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
