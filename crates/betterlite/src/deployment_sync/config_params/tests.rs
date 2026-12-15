@@ -19,8 +19,8 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::migration_ledger::lock::JitterSource as _;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::rows::ConfigParamRow;
+use betterlite_db::table_ops::{ConfigParamInvalidator, TableOpsError};
 use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use betterlite_server_ops::config_param_cache::store::ConfigParamStore;
 
@@ -422,5 +422,5 @@ async fn database_store_reports_the_missing_config_accessor() {
         | ConfigParamCacheError::Decode { .. } => panic!("expected a table error"),
     }
     let invalidator = NoopInvalidation;
-    invalidator.invalidate_param("general_settings").await;
+    ConfigParamInvalidator::invalidate_param(&invalidator, "general_settings").await;
 }

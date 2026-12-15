@@ -529,7 +529,7 @@ fn upsert_invalidates_the_access_groups_cache() {
     port.build(build(vec![first]));
     let installed = handle.get().unwrap();
     let before = access_groups(&installed);
-    assert_eq(before.len(), 1);
+    assert_eq!(before.len(), 1);
     assert_eq!(
         before.get("alpha").unwrap().first().map(String::as_str),
         Some("gpt-4o")

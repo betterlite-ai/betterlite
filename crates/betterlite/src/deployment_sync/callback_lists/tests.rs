@@ -15,7 +15,7 @@ use tokio::sync::RwLock;
 
 use super::RegistryCallbackLists;
 use crate::deployment_sync::callbacks::{
-    CallbackEntry, CallbackEvent, CallbackList, CallbackLists as _, CallbackState,
+    CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackState,
 };
 
 struct NamedLogger {

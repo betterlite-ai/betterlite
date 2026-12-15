@@ -11,10 +11,10 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use indexmap::IndexMap;
 
-use super::ports::RouterBuild;
 use super::split_deployment;
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
 use crate::db_object_sync::search_tools::merge::{merge_search_tools, router_entries};
+use crate::deployment_sync::ports::RouterBuild;
 
 // _update_llm_router's first load: Router(...) over the database deployments and search tools, installed while the handle is empty.
 #[rustfmt::skip]

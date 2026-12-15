@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 
+use crate::deployment_sync::ports::DeploymentRouter as _;
+
 use super::{
     apply_ok, assert_groups_error, build, deployment, groups_ok, json, lar1_error, latency_error,
     router, strategy_args_ok, strategy_ok, target_error, update, usage_error,

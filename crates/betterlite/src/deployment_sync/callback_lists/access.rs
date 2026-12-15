@@ -1,8 +1,6 @@
 use std::collections::BTreeSet;
 
-use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::{CallbackList as RegistryList, CallbackPhase};
 use tokio::sync::{RwLock, RwLockWriteGuard};
 
