@@ -11,9 +11,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_enqueued_reserve::response::BatchResponseView;
 use betterlite_core::routes::CallType;
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
-use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_logging::registry::CallbackRegistry;
@@ -49,7 +47,7 @@ use crate::api::proxy_endpoint_support::{
     DisconnectRelease as _, ParallelLimiterHook, ParallelLimiterHooks as _,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{FailureReply, PreCallReturn, ProxyCallback};
+use crate::guardrails::callback_caps::traits::{FailureReply, PreCallReturn};
 use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::proxy_logging::startup;
 use crate::proxy_logging::state::{ProxyLoggingError, callbacks};
@@ -83,7 +81,11 @@ fn increment(ops: &[IncrementOperation], key: &str) -> (f64, Option<i64>) {
     (found.increment_value, found.ttl)
 }
 
-fn nested<'a>(value: &'a JsonValue, first: &str, second: &str) -> Option<&'a JsonValue> {
+fn nested<'value>(
+    value: &'value JsonValue,
+    first: &str,
+    second: &str,
+) -> Option<&'value JsonValue> {
     let JsonValue::Object(top) = value else {
         return None;
     };
@@ -93,7 +95,7 @@ fn nested<'a>(value: &'a JsonValue, first: &str, second: &str) -> Option<&'a Jso
     hidden.get(second)
 }
 
-fn header_value<'a>(response: &'a JsonValue, name: &str) -> Option<&'a JsonValue> {
+fn header_value<'value>(response: &'value JsonValue, name: &str) -> Option<&'value JsonValue> {
     let Some(JsonValue::Object(headers)) = nested(response, "_hidden_params", "additional_headers")
     else {
         return None;

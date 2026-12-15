@@ -343,7 +343,7 @@ async fn limiter_batch_post_call_saves_and_refunds_terminal_statuses() {
 
 async fn assert_terminal_status(status: &str, refunded: bool) {
     let store = Arc::new(support::RecordingBatchStore::default());
-    let batch_store: Arc<dyn BatchEnqueuedTokenStore> = Arc::clone(&store);
+    let batch_store: Arc<dyn BatchEnqueuedTokenStore> = store.clone();
     let fixture = support::limiter_fixture_with_batch(batch_store);
     let auth = support::limited_auth();
     let mut data =
@@ -376,7 +376,7 @@ async fn assert_terminal_status(status: &str, refunded: bool) {
 #[tokio::test]
 async fn limiter_batch_post_call_ignores_non_batch_response() {
     let store = Arc::new(support::RecordingBatchStore::default());
-    let batch_store: Arc<dyn BatchEnqueuedTokenStore> = Arc::clone(&store);
+    let batch_store: Arc<dyn BatchEnqueuedTokenStore> = store.clone();
     let fixture = support::limiter_fixture_with_batch(batch_store);
     let auth = support::limited_auth();
     let mut data =

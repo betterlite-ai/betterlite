@@ -110,7 +110,7 @@ fn limiter_batch_response_view_parses_status_and_rejects_other_shapes() {
         "null",
         "5",
         r#""batch""#,
-        r#"{}"#,
+        "{}",
         r#"{"object":"other","id":"batch-1","status":"completed"}"#,
         r#"{"object":"batch","status":"completed"}"#,
         r#"{"object":"batch","id":5,"status":"completed"}"#,

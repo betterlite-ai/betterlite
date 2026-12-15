@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use betterlite_config::sections::rate_limiter_settings;
 use betterlite_rate_limit::concurrency_gauges::ConcurrencyGauges;
 use betterlite_rate_limit::fail_closed::FailClosedPolicy;
-use betterlite_rate_limit::limiter_assembly::RateLimiterAssembly;
+use betterlite_rate_limit::limiter_assembly::{CallTypeRateLimiter, RateLimiterAssembly};
 use betterlite_rate_limit::limiter_records::LimiterClock;
 use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
@@ -47,14 +47,14 @@ pub(crate) fn fake_limiter() -> FakeLimiter {
     let cache = Arc::new(FakeCache::new());
     let clock: Arc<dyn LimiterClock> = Arc::new(FixedClock);
     let windows = Arc::new(WindowStore {
-        cache: Arc::clone(&cache),
+        cache: cache.clone(),
         rate_limiter_script: None,
         counter_read_script: None,
         request_batch: None,
         check_and_increment_lock: Mutex::new(()),
     });
     let gauges = Arc::new(ConcurrencyGauges {
-        cache: Arc::clone(&cache),
+        cache: cache.clone(),
         clock: Arc::clone(&clock),
         acquire_script: None,
         release_script: None,
@@ -74,7 +74,7 @@ pub(crate) fn fake_limiter() -> FakeLimiter {
     });
     let adjustments = Arc::new(TokenAdjustments {
         windows: Arc::clone(&windows),
-        usage: Arc::clone(&cache),
+        usage: cache.clone(),
         post_call_batch: None,
         token_increment_script: None,
         guarded_token_script: None,
@@ -89,7 +89,7 @@ pub(crate) fn fake_limiter() -> FakeLimiter {
         admission,
         adjustments,
         model_groups: Box::new(NoPorts),
-        batch_limiter: Mutex::new(None),
+        batch_limiter: Mutex::<Option<Arc<dyn CallTypeRateLimiter>>>::new(None),
     });
     let hook = Arc::new(RateLimitPreCallHook {
         assembly,

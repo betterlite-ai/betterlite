@@ -7,14 +7,12 @@ pub mod shared;
 pub mod stashes;
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing_fakes {
-    include!("limiter/tests/testing_fakes.rs");
-}
+#[path = "limiter/tests/testing_fakes.rs"]
+pub(crate) mod testing_fakes;
 
 #[cfg(any(test, feature = "testing"))]
-pub(crate) mod testing_support {
-    include!("limiter/tests/testing_support.rs");
-}
+#[path = "limiter/tests/testing_support.rs"]
+pub(crate) mod testing_support;
 
 mod tests;
 
@@ -63,8 +61,8 @@ impl LimiterCallbackFactory<RateLimitPreCallHook> for V3LimiterCallbacks {
         let hook = Arc::new(V3Hook {
             shared: Arc::clone(&shared),
         });
-        let proxy_hook: Arc<dyn ProxyCallback> = Arc::clone(&hook);
-        let endpoint_hook: Arc<dyn EndpointPreCallHook> = Arc::clone(&hook);
+        let proxy_hook: Arc<dyn ProxyCallback> = hook.clone();
+        let endpoint_hook: Arc<dyn EndpointPreCallHook> = hook.clone();
         let success: Arc<dyn CallbackLogger> = Arc::new(V3SuccessLogger {
             shared: Arc::clone(&shared),
         });

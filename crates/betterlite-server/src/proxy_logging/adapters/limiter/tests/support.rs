@@ -133,7 +133,7 @@ pub(super) async fn admit_call_type(
     data: &mut JsonMap,
     call_type: CallType,
 ) -> Result<(), ProxyHookError> {
-    admit_with_endpoint(fixture, auth, data, call_type, EndpointType::Generic).await
+    admit_full(fixture, auth, data, call_type, EndpointType::Generic).await
 }
 
 pub(super) async fn admit_with_endpoint(
@@ -158,6 +158,7 @@ async fn admit_full(
         .endpoint_hook
         .pre_call_with_endpoint(auth, data, call_type, endpoint)
         .await
+        .map(|_| ())
 }
 
 pub(super) fn proxy_exception(error: ProxyHookError) -> ProxyException {
