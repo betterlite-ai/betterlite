@@ -36,7 +36,7 @@ pub(super) fn params(
         Some(ConfigValue::Object(object)) if !object.is_empty() => {
             resolve_cache_entries(object, secrets, environment)
         }
-        Some(ConfigValue::Object(_)) | None | Some(ConfigValue::Null) => {
+        Some(ConfigValue::Object(_) | ConfigValue::Null) | None => {
             redis_env_params(secrets, environment)
         }
         Some(

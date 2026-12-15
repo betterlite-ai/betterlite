@@ -55,6 +55,7 @@ async fn start_configured_registers_the_guardrail_and_returns_router_entry() {
         Some(GuardrailDefinitionLocation::Config)
     );
     assert!(handler.get_config_guardrail_by_id(id).is_some());
+    drop(handler);
 }
 
 #[tokio::test]
@@ -85,6 +86,7 @@ async fn start_configured_stops_on_hide_secrets_enterprise_guardrail() {
     );
     let handler = boot.runtime.handler().read().await;
     assert!(handler.list_in_memory_guardrails().is_empty());
+    drop(handler);
 }
 
 #[tokio::test]
@@ -115,6 +117,7 @@ async fn guardrail_environment_reaches_the_handler() {
     assert_eq!(entry.api_base.as_deref(), Some("https://guard.example"));
     let handler = boot.runtime.handler().read().await;
     let held = handler.list_in_memory_guardrails();
+    drop(handler);
     assert_eq!(held.len(), 1);
     let fields = &held[0].litellm_params.base.fields;
     assert_eq!(
@@ -136,6 +139,7 @@ async fn strict_guardrail_modes_skip_an_unsupported_event_hook() {
     assert!(entries.is_empty());
     let handler = boot.runtime.handler().read().await;
     assert!(handler.list_in_memory_guardrails().is_empty());
+    drop(handler);
 }
 
 #[tokio::test]
@@ -157,6 +161,7 @@ async fn the_environment_can_disable_strict_guardrail_modes() {
     );
     let handler = boot.runtime.handler().read().await;
     assert_eq!(handler.list_in_memory_guardrails().len(), 1);
+    drop(handler);
 }
 
 #[tokio::test]
@@ -171,6 +176,7 @@ async fn global_skip_tool_message_reaches_the_handler() {
     assert!(entries.is_empty());
     let handler = boot.runtime.handler().read().await;
     assert!(handler.list_in_memory_guardrails().is_empty());
+    drop(handler);
 }
 
 #[tokio::test]
@@ -185,6 +191,7 @@ async fn scan_only_tool_policy_starts_without_the_global_skip() {
     assert_eq!(entries.len(), 1);
     let handler = boot.runtime.handler().read().await;
     assert_eq!(handler.list_in_memory_guardrails().len(), 1);
+    drop(handler);
 }
 
 #[tokio::test]
@@ -198,6 +205,7 @@ async fn start_configured_without_guardrails_returns_an_empty_router_list() {
     assert!(entries.is_empty());
     let handler = boot.runtime.handler().read().await;
     assert!(handler.list_in_memory_guardrails().is_empty());
+    drop(handler);
 }
 
 #[test]

@@ -234,9 +234,8 @@ async fn cache_true_with_redis_without_a_target_stops_startup() {
     let mut config = config_from("{}");
     enable_cache(&mut config, object(vec![("type", text("redis"))]));
     let env = BootEnv::new(environment(&[]));
-    let error = match env.boot(&config) {
-        Ok(_) => panic!("the startup must stop"),
-        Err(error) => error,
+    let Err(error) = env.boot(&config) else {
+        panic!("the startup must stop");
     };
     assert!(matches!(
         &error,
@@ -273,9 +272,8 @@ fn cache_params_and_litellm_settings_shape_errors_stop_startup() {
     let mut config = config_from("{}");
     inject(&mut config, "litellm_settings", text("invalid"));
     let env = BootEnv::new(vars);
-    let boot_error = match env.boot(&config) {
-        Ok(_) => panic!("a non-object litellm_settings stops startup"),
-        Err(error) => error,
+    let Err(boot_error) = env.boot(&config) else {
+        panic!("a non-object litellm_settings stops startup");
     };
     assert!(matches!(boot_error, RouterBootError::LitellmSettingsShape));
     assert_eq!(boot_error.to_string(), "litellm_settings must be an object");

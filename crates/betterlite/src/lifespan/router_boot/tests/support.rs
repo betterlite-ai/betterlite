@@ -385,6 +385,6 @@ impl BootEnv {
 
 pub(crate) fn run_without_cache(env: &BootEnv, config: &mut Config) -> Result<(), RouterBootError> {
     let disabled = config_from("{}");
-    let cache = env.boot(&disabled).expect("the disabled cache boots");
+    let cache = env.boot(&disabled)?;
     env.run(config, &cache)
 }

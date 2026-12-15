@@ -119,18 +119,25 @@ pub fn boot_cache(inputs: CacheBootInputs<'_>) -> Result<CacheBoot, RouterBootEr
 }
 
 pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> {
-    models::run(inputs.config, inputs.secrets, inputs.environment)?;
-    let search_tools = search::entries(inputs.config, inputs.secrets, inputs.environment)?;
-    plugins::refuse_router_settings(inputs.config)?;
-    let cache_enabled = inputs.cache.runtime.slot.get().is_some();
-    let mut parts = RouterParts::from_config(inputs.config, cache_enabled);
+    let RouterBootInputs {
+        config,
+        secrets,
+        environment,
+        cache,
+        handle,
+    } = inputs;
+    models::run(config, secrets, environment)?;
+    let search_tools = search::entries(config, secrets, environment)?;
+    plugins::refuse_router_settings(config)?;
+    let cache_enabled = cache.runtime.slot.get().is_some();
+    let mut parts = RouterParts::from_config(config, cache_enabled);
     parts.search_tools = search_tools;
     let router = ProxyRouter::build(parts)?;
-    if !inputs.handle.install(router) {
+    if !handle.install(router) {
         warn!("RouterHandle already holds a router; startup router was not installed");
     }
-    if let Some(usage) = &inputs.cache.usage_redis
-        && let Some(installed) = inputs.handle.get()
+    if let Some(usage) = &cache.usage_redis
+        && let Some(installed) = handle.get()
         && !installed.attach_redis(Arc::clone(usage))
     {
         debug!("router already had a Redis cache attached");
