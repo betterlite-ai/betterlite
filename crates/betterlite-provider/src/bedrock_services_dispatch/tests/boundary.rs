@@ -168,10 +168,20 @@ async fn fixture_limits_uploads_to_embedding_records() {
     let probe = Probe;
     assert!(probe.is_batch_jsonl(Some("batch"), Some("application/jsonl"), Some(b"{}")));
     assert!(!probe.is_batch_jsonl(Some("assistants"), None, None));
-    assert!(probe.anthropic_params("test", &params).await.is_err());
-    assert!(probe.anthropic_body("test", &[], &params).await.is_err());
-    assert!(probe.nova_body("test", &[], &params).await.is_err());
-    assert!(probe.responses_to_chat(&Json::Null).await.is_err());
+    for rejection in [
+        probe.anthropic_params("test", &params).await.unwrap_err(),
+        probe
+            .anthropic_body("test", &[], &params)
+            .await
+            .unwrap_err(),
+        probe.nova_body("test", &[], &params).await.unwrap_err(),
+        probe.responses_to_chat(&Json::Null).await.unwrap_err(),
+    ] {
+        assert_eq!(
+            rejection.to_string(),
+            "batch fixture accepts embedding records only"
+        );
+    }
     assert!(
         probe
             .bedrock_model_info("test")

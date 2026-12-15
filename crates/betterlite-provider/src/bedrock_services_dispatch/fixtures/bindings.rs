@@ -36,35 +36,27 @@ impl ModelInfoLookup for Probe {
         })
     }
 }
+
+const EMBEDDINGS_ONLY: &str = "batch fixture accepts embedding records only";
+
 #[async_trait::async_trait]
 impl BatchFamilies for Probe {
-    async fn anthropic_params(&self, _model: &str, _params: &Params) -> Result<Params, Failure> {
-        Err(Failure::from("expected embeddings"))
+    async fn anthropic_params(&self, _: &str, _: &Params) -> Result<Params, Failure> {
+        Err(Failure::from(EMBEDDINGS_ONLY))
     }
-    async fn anthropic_body(
-        &self,
-        _model: &str,
-        _messages: &[Json],
-        _params: &Params,
-    ) -> Result<Json, Failure> {
-        Err(Failure::from("unexpected Claude call"))
+
+    async fn anthropic_body(&self, _: &str, _: &[Json], _: &Params) -> Result<Json, Failure> {
+        Err(Failure::from(EMBEDDINGS_ONLY))
     }
-    async fn nova_body(
-        &self,
-        _model: &str,
-        messages: &[Json],
-        params: &Params,
-    ) -> Result<Json, Failure> {
-        let detail = format!(
-            "embedding fixture received a Nova request with {} messages and {} options",
-            messages.len(),
-            params.len()
-        );
-        Err(Failure::from(detail))
+
+    async fn nova_body(&self, _: &str, _: &[Json], _: &Params) -> Result<Json, Failure> {
+        Err(Failure::from(EMBEDDINGS_ONLY))
     }
-    async fn responses_to_chat(&self, _body: &Json) -> Result<Json, Failure> {
-        Err(Failure::from("unexpected Responses conversion"))
+
+    async fn responses_to_chat(&self, _: &Json) -> Result<Json, Failure> {
+        Err(Failure::from(EMBEDDINGS_ONLY))
     }
+
     fn is_batch_jsonl(
         &self,
         purpose: Option<&str>,
