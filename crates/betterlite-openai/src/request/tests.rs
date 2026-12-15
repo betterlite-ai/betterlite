@@ -134,3 +134,81 @@ fn a_request_destination_stays_refused(#[case] name: &str) {
     let error = ChatRequest::parse(body.as_bytes()).unwrap_err();
     assert!(matches!(error, RequestError::Unsupported { name: refused } if refused == name));
 }
+
+#[test]
+fn extra_headers_stay_in_the_passthrough() {
+    let body = br#"{"model":"m","messages":[],"extra_headers":{"x-trace":"1"}}"#;
+    let request = ChatRequest::parse(body).unwrap();
+    let stored = request
+        .passthrough
+        .get("extra_headers")
+        .expect("the key stays in the passthrough");
+    assert_eq!(
+        stored.get("x-trace").and_then(|value| value.as_str()),
+        Some("1")
+    );
+    let null = ChatRequest::parse(br#"{"model":"m","messages":[],"extra_headers":null}"#).unwrap();
+    assert!(null.extra_headers().unwrap().is_none());
+    assert!(null.supplied_headers().unwrap().is_none());
+    assert_non_object_headers_are_refused();
+    let destination = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"api_base":"https://caller.example/v1"}"#,
+    )
+    .unwrap_err();
+    assert!(matches!(&destination, RequestError::Unsupported { name } if name == "api_base"));
+    assert_supplied_headers_merge();
+}
+
+fn assert_non_object_headers_are_refused() {
+    let number =
+        ChatRequest::parse(br#"{"model":"m","messages":[],"extra_headers":5}"#).unwrap_err();
+    assert!(matches!(number, RequestError::Body { .. }));
+    let keyed = ChatRequest::parse_with_api_key(
+        br#"{"model":"m","messages":[],"api_key":"sk","extra_headers":5}"#,
+    )
+    .unwrap_err();
+    assert!(matches!(keyed, RequestError::Body { .. }));
+    let body_headers =
+        ChatRequest::parse(br#"{"model":"m","messages":[],"headers":5}"#).unwrap_err();
+    assert!(matches!(body_headers, RequestError::Body { .. }));
+    let keyed_headers = ChatRequest::parse_with_api_key(
+        br#"{"model":"m","messages":[],"api_key":"sk","headers":5}"#,
+    )
+    .unwrap_err();
+    assert!(matches!(keyed_headers, RequestError::Body { .. }));
+}
+
+fn assert_supplied_headers_merge() {
+    let merged = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-shared":"from-headers","x-body":"body"},"extra_headers":{"x-shared":"from-extra","x-extra":"extra"}}"#,
+    )
+    .unwrap();
+    let supplied = merged.supplied_headers().unwrap().expect("both maps merge");
+    assert_eq!(
+        supplied.get("x-shared").map(String::as_str),
+        Some("from-extra")
+    );
+    assert_eq!(supplied.get("x-body").map(String::as_str), Some("body"));
+    assert_eq!(supplied.get("x-extra").map(String::as_str), Some("extra"));
+    let headers_only =
+        ChatRequest::parse(br#"{"model":"m","messages":[],"headers":{"x-shared":"body"}}"#)
+            .unwrap();
+    assert_eq!(
+        headers_only
+            .supplied_headers()
+            .unwrap()
+            .and_then(|headers| headers.get("x-shared").cloned()),
+        Some(String::from("body"))
+    );
+    let null_headers = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":null,"extra_headers":{"x":"1"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        null_headers
+            .supplied_headers()
+            .unwrap()
+            .and_then(|headers| headers.get("x").cloned()),
+        Some(String::from("1"))
+    );
+}
