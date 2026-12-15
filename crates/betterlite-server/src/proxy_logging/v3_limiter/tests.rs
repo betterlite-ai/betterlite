@@ -12,7 +12,7 @@ use betterlite_cache::dual_cache::{CacheOptions, DualCache, DualCacheSettings};
 use betterlite_config::sections::rate_limiter_settings::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_enqueued_refund::record::ReservationRecord;
-use betterlite_core::api::batch_enqueued_refund::store::ReservationRecordScripts;
+use betterlite_core::api::batch_enqueued_refund::store::ReservationRecordScripts as _;
 use betterlite_core::api::batch_enqueued_refund::{BatchEnqueuedRefundError, EnqueuedTokenRefund};
 use betterlite_core::api::batch_enqueued_reserve::store::ReservationScripts;
 use betterlite_core::api::batch_enqueued_reserve::{
@@ -535,6 +535,23 @@ async fn v3_limiter_batch_store_local_edge_cases() {
     redis_grant.backend = ReservationBackend::Redis;
     store.refund(&redis_grant).await.unwrap();
     assert_eq!(cache.get_cache(counter_key, true), Some(abc));
+}
+
+#[tokio::test]
+async fn v3_limiter_batch_store_pops_local_json_record() {
+    let cache = dual(None);
+    let limiter = v3_limiter(inputs(Settings::default(), Arc::clone(&cache)));
+    let record = memory_record(4_i64, "worker-a");
+    let stored: Json = serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+    let key = "batch_enqueued_token_reservation:json-record";
+    seed_local(&cache, key, &stored);
+    let popped = limiter
+        .batch_store
+        .pop_reservation("json-record")
+        .await
+        .unwrap();
+    assert_eq!(popped, Some(record));
+    assert!(cache.get_cache(key, true).is_none());
 }
 
 #[tokio::test]

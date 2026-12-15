@@ -45,8 +45,7 @@ use crate::proxy_logging::v3_limiter::caches::{
 };
 use crate::proxy_logging::v3_limiter::scripts::{
     BatchScripts, POP_RESERVATION_SCRIPT, REFUND_ENQUEUED_TOKENS_SCRIPT,
-    RESERVE_ENQUEUED_TOKENS_SCRIPT, RegisteredCounterScript, SAVE_RESERVATION_SCRIPT,
-    SystemLimiterClock,
+    RESERVE_ENQUEUED_TOKENS_SCRIPT, SAVE_RESERVATION_SCRIPT, SystemLimiterClock, script_registrar,
 };
 
 pub mod caches;
@@ -95,13 +94,10 @@ pub fn v3_limiter(inputs: V3LimiterInputs) -> V3Limiter {
         &clock,
         &scripts,
     );
-    let fail_closed = FailClosedPolicy {
-        enabled: settings.fail_closed,
-    };
     let assembly = Arc::new(RateLimiterAssembly {
         settings,
         clock,
-        fail_closed,
+        fail_closed: limits.gauges.fail_closed,
         windows: Arc::clone(&stores.windows),
         check_and_increment_script: scripts.check_increment.as_ref().map(Arc::clone),
         gauges: limits.gauges,
@@ -242,19 +238,20 @@ struct ScriptSet {
 
 impl ScriptSet {
     fn new(cache: &DualCache<LocalMemoryOps>) -> Self {
+        let register = script_registrar(cache);
         Self {
-            rate_limiter: register_script(cache, BATCH_RATE_LIMITER_SCRIPT),
-            counter_read: register_script(cache, BATCH_COUNTER_READ_SCRIPT),
-            token_increment: register_script(cache, TOKEN_INCREMENT_SCRIPT),
-            check_increment: register_script(cache, CHECK_SCRIPT),
-            guarded_token: register_script(cache, GUARDED_SCRIPT),
-            acquire: register_script(cache, PARALLEL_ACQUIRE_SCRIPT),
-            release: register_script(cache, PARALLEL_RELEASE_SCRIPT),
-            count: register_script(cache, PARALLEL_COUNT_SCRIPT),
-            batch_save: register_script(cache, SAVE_RESERVATION_SCRIPT),
-            batch_pop: register_script(cache, POP_RESERVATION_SCRIPT),
-            batch_refund: register_script(cache, REFUND_ENQUEUED_TOKENS_SCRIPT),
-            batch_reserve: register_script(cache, RESERVE_ENQUEUED_TOKENS_SCRIPT),
+            rate_limiter: register(BATCH_RATE_LIMITER_SCRIPT),
+            counter_read: register(BATCH_COUNTER_READ_SCRIPT),
+            token_increment: register(TOKEN_INCREMENT_SCRIPT),
+            check_increment: register(CHECK_SCRIPT),
+            guarded_token: register(GUARDED_SCRIPT),
+            acquire: register(PARALLEL_ACQUIRE_SCRIPT),
+            release: register(PARALLEL_RELEASE_SCRIPT),
+            count: register(PARALLEL_COUNT_SCRIPT),
+            batch_save: register(SAVE_RESERVATION_SCRIPT),
+            batch_pop: register(POP_RESERVATION_SCRIPT),
+            batch_refund: register(REFUND_ENQUEUED_TOKENS_SCRIPT),
+            batch_reserve: register(RESERVE_ENQUEUED_TOKENS_SCRIPT),
         }
     }
 
@@ -266,15 +263,6 @@ impl ScriptSet {
             reserve: Arc::clone(self.batch_reserve.as_ref()?),
         })
     }
-}
-
-fn register_script(
-    cache: &DualCache<LocalMemoryOps>,
-    source: &str,
-) -> Option<Arc<dyn CounterScript>> {
-    let registered = RegisteredCounterScript::new(cache, source)?;
-    let script: Arc<dyn CounterScript> = Arc::new(registered);
-    Some(script)
 }
 
 struct SharedModelGroups(Arc<dyn ModelGroupResolver>);

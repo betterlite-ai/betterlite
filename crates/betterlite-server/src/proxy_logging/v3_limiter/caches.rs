@@ -134,20 +134,17 @@ impl EnqueuedLocalStore for UsageLocalStore {
         let Some(stored) = self.cache.get_cache(record_key, true) else {
             return Ok(None);
         };
-        match stored {
-            Json::Text(text) => Ok(Some(text.into_bytes())),
-            other @ Json::Null
-            | other @ Json::Bool(_)
-            | other @ Json::Number(_)
-            | other @ Json::List(_)
-            | other @ Json::Object(_) => serde_json::to_vec(&other).map(Some).map_err(|source| {
-                BatchEnqueuedRefundError::Encode {
-                    source: Box::new(source),
-                }
-            }),
+        if let Json::Text(text) = stored {
+            return Ok(Some(text.into_bytes()));
         }
+        serde_json::to_vec(&stored)
+            .map(Some)
+            .map_err(|source| BatchEnqueuedRefundError::Encode {
+                source: Box::new(source),
+            })
     }
     fn set_record(&mut self, record_key: &str, record: &str, ttl_seconds: i64) -> RefundResult<()> {
+        // The memory cache decodes JSON on read, so quote the record to preserve its original text.
         let encoded =
             serde_json::to_string(record).map_err(|source| BatchEnqueuedRefundError::Encode {
                 source: Box::new(source),

@@ -133,22 +133,22 @@ fn reply_bytes(reply: ScriptReply) -> ScriptResult<Option<Vec<u8>>> {
     }
 }
 
-pub struct RegisteredCounterScript {
+struct RegisteredCounterScript {
     script: RegisteredScript,
 }
 
-impl RegisteredCounterScript {
-    #[must_use]
-    pub fn new(cache: &DualCache<LocalMemoryOps>, source: &str) -> Option<Self> {
-        let script = {
-            let guard = cache
-                .redis_cache
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            let redis = guard.as_ref()?;
-            redis.counters.async_register_script(source)
-        };
-        Some(Self { script })
+pub(super) fn script_registrar(
+    cache: &DualCache<LocalMemoryOps>,
+) -> impl Fn(&str) -> Option<Arc<dyn CounterScript>> {
+    let redis = cache
+        .redis_cache
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    move |source| {
+        let script = redis.as_ref()?.counters.async_register_script(source);
+        let registered: Arc<dyn CounterScript> = Arc::new(RegisteredCounterScript { script });
+        Some(registered)
     }
 }
 
