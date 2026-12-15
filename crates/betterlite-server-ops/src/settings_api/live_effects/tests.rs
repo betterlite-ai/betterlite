@@ -493,6 +493,7 @@ async fn seed_litellm(
 
 struct OverlapScenario {
     setup: Setup,
+    recorded: Arc<RecordingDatabase>,
     reached: Arc<Notify>,
     release: Arc<Notify>,
     margin: ConfigSnapshot,
@@ -523,6 +524,7 @@ async fn overlap_scenario(after_commit: bool) -> OverlapScenario {
     };
     OverlapScenario {
         setup,
+        recorded,
         reached,
         release,
         margin,
@@ -570,6 +572,114 @@ async fn live_effects_save_config_merges_overlapping_section_saves() {
     run_overlapping_saves(&mut scenario).await;
     let state = scenario.setup.config.lock().await;
     assert_merged_cost_state(&state);
+}
+
+#[tokio::test]
+async fn live_effects_save_config_keeps_the_last_committed_margin_save() {
+    let mut scenario = overlap_scenario(false).await;
+    scenario.switch.values = entries(
+        r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.9}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}}"#,
+    );
+    run_overlapping_saves(&mut scenario).await;
+    let raw = r#"{"cost_margin_config": {"openai": 0.5}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}"#;
+    assert_eq!(
+        scenario.recorded.stored(Section::LitellmSettings),
+        Some(entries(raw))
+    );
+    let state = scenario.setup.config.lock().await;
+    assert_eq!(
+        state.snapshot.get("litellm_settings"),
+        Some(&parse_json(raw))
+    );
+    assert_eq!(state.litellm_settings.resolved(), entries(raw));
+}
+
+fn set_litellm_setting(snapshot: &mut ConfigSnapshot, key: &str, value: JsonValue) {
+    let Some(JsonValue::Object(settings)) = snapshot.values.get_mut("litellm_settings") else {
+        panic!("a snapshot carries litellm_settings");
+    };
+    settings.insert(key.to_owned(), value);
+}
+
+#[tokio::test]
+async fn live_effects_save_config_preserves_switch_saved_after_reload() {
+    let recorded_events = events();
+    let recorded = Arc::new(RecordingDatabase::new(&recorded_events));
+    let database: Arc<dyn ConfigStateDatabase> = Arc::<RecordingDatabase>::clone(&recorded);
+    let mut setup = Setup::new();
+    setup.database = Some(database);
+    let starting = entries(
+        r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}}"#,
+    );
+    let stored = entries(
+        r#"{"cost_margin_config": {"openai": 0.1}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}"#,
+    );
+    setup.overlay = fixture_with(starting.clone(), None);
+    seed_litellm(&setup, recorded.as_ref(), stored).await;
+    setup.config.lock().await.snapshot = starting.clone();
+    let live = setup.cost();
+    let mut margin = live.reload_config().await.unwrap();
+    let mut switch = live.reload_config().await.unwrap();
+    set_litellm_setting(&mut switch.values, SWITCH_KEY, JsonValue::Bool(true));
+    live.save_config(&mut switch).await.unwrap();
+    set_litellm_setting(
+        &mut margin.values,
+        MARGIN_KEY,
+        parse_json(r#"{"openai": 0.5}"#),
+    );
+    live.save_config(&mut margin).await.unwrap();
+    let raw = r#"{"cost_margin_config": {"openai": 0.5}, "block_requests_for_models_without_pricing": true, "unrelated_setting": true}"#;
+    assert_eq!(
+        recorded.stored(Section::LitellmSettings),
+        Some(entries(raw))
+    );
+    let state = setup.config.lock().await;
+    assert_eq!(
+        state.snapshot.get("litellm_settings"),
+        Some(&parse_json(raw))
+    );
+    assert_eq!(state.litellm_settings.resolved(), entries(raw));
+}
+
+#[tokio::test]
+async fn live_effects_save_config_uses_staged_snapshot_without_baseline() {
+    let (setup, recorded, reached, release) = gated_setup(false);
+    let starting = entries(
+        r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}}"#,
+    );
+    let stored = entries(
+        r#"{"cost_margin_config": {"openai": 0.1}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}"#,
+    );
+    seed_litellm(&setup, recorded.as_ref(), stored).await;
+    setup.config.lock().await.snapshot = starting;
+    let mut snapshot = ConfigSnapshot {
+        values: entries(
+            r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.5}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}}"#,
+        ),
+        baseline: None,
+    };
+    let saving = setup.cost();
+    let mut save = saving.save_config(&mut snapshot);
+    assert!(save.as_mut().now_or_never().is_none());
+    timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the database save reaches the gate");
+    {
+        let mut live_state = setup.config.lock().await;
+        let Some(JsonValue::Object(settings)) = live_state.snapshot.get_mut("litellm_settings")
+        else {
+            panic!("the live snapshot carries litellm_settings");
+        };
+        settings.insert(SWITCH_KEY.to_owned(), JsonValue::Bool(true));
+    }
+    release.notify_one();
+    save.await.unwrap();
+    let state = setup.config.lock().await;
+    let raw = r#"{"cost_margin_config": {"openai": 0.5}, "block_requests_for_models_without_pricing": true, "unrelated_setting": true}"#;
+    assert_eq!(
+        state.snapshot.get("litellm_settings"),
+        Some(&parse_json(raw))
+    );
 }
 
 #[tokio::test]

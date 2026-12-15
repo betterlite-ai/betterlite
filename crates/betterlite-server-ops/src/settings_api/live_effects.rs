@@ -139,7 +139,10 @@ impl ConfigOverlayPort for LiveCostSettings {
         let ConfigSnapshot { values, baseline } = config.clone();
         let mut next = ConfigWithBaseline { values, baseline };
         let (mut staged, before_rows) = self.stage().await;
-        let before_snapshot = staged.snapshot.clone();
+        let before_snapshot = next
+            .baseline
+            .clone()
+            .unwrap_or_else(|| staged.snapshot.clone());
         let capture = self
             .inputs
             .database
