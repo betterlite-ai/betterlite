@@ -9,7 +9,6 @@ use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::router_guardrail_selection::error::GuardrailSelectionError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::bridge::merge_metadata;
 use super::metrics::GuardrailMetrics;
 use super::own_hook::run_own_hook;
 use super::sensitive_route::SensitiveRouting;
@@ -184,19 +183,9 @@ pub fn process_pre_call_response(
     match response {
         PreCallReturn::Unchanged => Ok(()),
         PreCallReturn::Data(mut replacement) => {
-            // The decorator appends records after the callback has returned its replacement.
-            let mut records = JsonMap::new();
             for key in ["metadata", "litellm_metadata"] {
-                if let Some(value) = data
-                    .get_mut(key)
-                    .and_then(JsonValue::as_object_mut)
-                    .and_then(|fields| fields.remove(RECORDS_KEY))
-                {
-                    let bucket = JsonMap::from_iter([(RECORDS_KEY.to_owned(), value)]);
-                    records.insert(key.to_owned(), JsonValue::Object(bucket));
-                }
+                carry_records(data, &mut replacement, key);
             }
-            merge_metadata(&mut replacement, &JsonMap::new(), &records);
             *data = replacement;
             Ok(())
         }
@@ -214,5 +203,34 @@ pub fn process_pre_call_response(
                 detail: JsonValue::Object(detail).to_string(),
             })
         }
+    }
+}
+
+// A callback can return a copy of the metadata it received, before the decorator
+// appends its invocation. Only skip the prefix already present in that copy.
+fn carry_records(data: &mut JsonMap, replacement: &mut JsonMap, key: &str) {
+    let Some(JsonValue::Array(recorded)) = data
+        .get_mut(key)
+        .and_then(JsonValue::as_object_mut)
+        .and_then(|fields| fields.remove(RECORDS_KEY))
+    else {
+        return;
+    };
+    let bucket = replacement.entry(key.to_owned()).or_insert(JsonValue::Null);
+    if !bucket.is_object() {
+        *bucket = JsonValue::Object(JsonMap::new());
+    }
+    let Some(fields) = bucket.as_object_mut() else {
+        return;
+    };
+    if let Some(JsonValue::Array(existing)) = fields.get_mut(RECORDS_KEY) {
+        let copied = existing
+            .iter()
+            .zip(&recorded)
+            .take_while(|(a, b)| a == b)
+            .count();
+        existing.extend(recorded.into_iter().skip(copied));
+    } else {
+        fields.insert(RECORDS_KEY.to_owned(), JsonValue::Array(recorded));
     }
 }

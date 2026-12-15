@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::time::SystemTime;
+
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_logging::prometheus_latency::guardrail_series::{
@@ -20,6 +23,7 @@ use crate::guardrails::hook_execution::metrics::{
     GuardrailMetrics as _, PrometheusGuardrails, run_guardrail_with_metrics,
 };
 use crate::guardrails::hook_execution::sensitive_route::handle_sensitive_data_route;
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
 // each record's status and mode, in the order the records were written
 fn records(data: &JsonMap) -> Vec<(JsonValue, JsonValue)> {
@@ -455,4 +459,42 @@ async fn a_route_without_a_model_or_guardrail_writes_nulls() {
         r#"{"model": "onprem", "metadata": {"sensitive_data_routing_applied": true, "sensitive_data_routing_original_model": null, "sensitive_data_routing_guardrail": null, "sensitive_data_routing_detection_info": {"entity": "SSN"}}}"#,
     );
     assert_eq!(data, expected);
+}
+
+struct FixedClock;
+
+impl InvocationClock for FixedClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH
+    }
+}
+
+#[tokio::test]
+async fn pre_call_replacement_preserves_equal_invocations() {
+    let mut setup = harness();
+    setup.execution.clock = Arc::new(FixedClock);
+    let mut data = map(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
+    for _ in 0..2 {
+        let callback = fake(
+            "ToolPermissionGuardrail",
+            Some(guardrail(Some(NAME))),
+            Answer::Replace(data.clone()),
+            &setup.log,
+        );
+        let answer = execute(&setup, &callback, GuardrailHook::PreCall, &mut data)
+            .await
+            .unwrap();
+        let HookAnswer::PreCall(replacement) = answer else {
+            panic!("expected pre-call data");
+        };
+        process_pre_call_response(replacement, &mut data, CallType::Acompletion).unwrap();
+    }
+    let Some(JsonValue::Array(entries)) =
+        metadata_field(&data, "standard_logging_guardrail_information")
+    else {
+        panic!("missing guardrail records");
+    };
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0], entries[1]);
+    assert_eq!(entries[0]["guardrail_status"], "success");
 }
