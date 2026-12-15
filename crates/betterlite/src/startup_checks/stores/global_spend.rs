@@ -62,8 +62,8 @@ pub(super) struct FetcherCache<'store> {
     pub(super) deadline_seconds: f64,
 }
 
-struct RequestCache {
-    auth: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+pub(super) struct RequestCache {
+    pub(super) auth: Arc<dyn StartupSpendCache>,
 }
 
 #[derive(Debug, Error)]
@@ -133,35 +133,23 @@ impl CacheBackend for RequestCache {
     }
 
     async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> CacheResult<()> {
-        let result = request_write(&self.auth, key, value, ttl).await;
-        result.map_err(|source| {
-            tracing::debug!(error = %source, "failed to cache request spend");
-            match source {
-                FetcherCacheError::Number(_) => BackendError::NotNumeric {
-                    key: key.to_owned(),
-                },
-                FetcherCacheError::Range(_) => BackendError::IncrementOutOfRange {
-                    key: key.to_owned(),
-                },
-                FetcherCacheError::Payload(_) => {
-                    BackendError::Unsupported("serialize request spend")
-                }
-                FetcherCacheError::Write(_) | FetcherCacheError::Deadline(_) => {
-                    BackendError::Unsupported("write request spend")
-                }
-            }
-        })
+        request_write(self.auth.as_ref(), key, value, ttl)
+            .await
+            .map_err(|source| BackendError::Adapter {
+                operation: "cache request spend",
+                source: Box::new(source),
+            })
     }
 }
 
-pub(super) async fn request_write(
-    auth: &AuthCache<DualCache<LocalMemoryOps>>,
+async fn request_write(
+    auth: &dyn StartupSpendCache,
     key: &str,
     value: CacheValue,
     ttl: Ttl,
 ) -> Result<(), FetcherCacheError> {
     let (payload, options) = prepare_spend(value, ttl)?;
-    auth.async_set(Some(key), &payload, options)
+    auth.write_spend(key, &payload, options)
         .await
         .map_err(FetcherCacheError::Write)
 }
@@ -196,9 +184,8 @@ impl DatabaseGlobalSpend {
     where
         Build: FnOnce(Arc<dyn CacheBackend>) -> GlobalSpendFetcher,
     {
-        let requests = RequestCache {
-            auth: Arc::clone(&cache),
-        };
+        let auth = Arc::clone(&cache);
+        let requests = RequestCache { auth };
         Self {
             fetcher: Arc::new(build(Arc::new(requests))),
             cache,
