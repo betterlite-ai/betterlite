@@ -37,12 +37,14 @@ use tokio_util::task::TaskTracker;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::startup_checks::presence::DatabasePresence;
-use crate::startup_checks::proxy_budget::{ProxyBudget, seed_proxy_budget};
+use crate::startup_checks::proxy_budget::{ProxyBudget, ProxyBudgetStore as _, seed_proxy_budget};
 use crate::startup_checks::spend::GlobalSpendFetch as _;
-use crate::startup_checks::stores::{
-    BudgetResetPolicy, DatabaseGlobalSpend, DatabaseHealthProbe, DatabaseProxyBudget,
-    DatabaseTeamBudgets, RegistryAgents,
-};
+use crate::startup_checks::stores::agents::RegistryAgents;
+use crate::startup_checks::stores::budget_reset::BudgetResetPolicy;
+use crate::startup_checks::stores::global_spend::DatabaseGlobalSpend;
+use crate::startup_checks::stores::health_probe::DatabaseHealthProbe;
+use crate::startup_checks::stores::proxy_budget::DatabaseProxyBudget;
+use crate::startup_checks::stores::team_budgets::DatabaseTeamBudgets;
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater as _;
 
 const COUNT_PROXY_SQL: &str =
@@ -190,7 +192,9 @@ async fn run_proxy_seed(
         budget_duration: Some("30d"),
         database: DatabasePresence::Present,
     };
-    seed_proxy_budget(&budget, Arc::clone(store), Arc::clone(reset), &tasks).unwrap();
+    let task_store = Arc::clone(store);
+    let task_reset = Arc::clone(reset);
+    seed_proxy_budget(&budget, task_store, task_reset, &tasks).unwrap();
     tasks.close();
     tasks.wait().await;
 }
@@ -408,21 +412,23 @@ async fn default_team_budget_reaches_membership_row() {
         .await,
         Some(3.5_f64)
     );
-    assert_eq!(budget_f64(&case, &budget_id).await, Some(25.0_f64));
+    assert_team_budget_row(&case, &budget_id).await;
+    case.close().await;
+}
+
+async fn assert_team_budget_row(case: &Case, budget_id: &str) {
+    assert_eq!(budget_f64(case, budget_id).await, Some(25.0_f64));
     assert_eq!(
-        budget_text(&case, &budget_id, "budget_duration")
+        budget_text(case, budget_id, "budget_duration")
             .await
             .as_deref(),
         Some("30d")
     );
-    assert!(budget_reset_is_set(&case, &budget_id).await);
+    assert!(budget_reset_is_set(case, budget_id).await);
     assert_eq!(
-        budget_text(&case, &budget_id, "created_by")
-            .await
-            .as_deref(),
+        budget_text(case, budget_id, "created_by").await.as_deref(),
         Some(LITELLM_PROXY_ADMIN_NAME)
     );
-    case.close().await;
 }
 
 #[tokio::test]
@@ -497,9 +503,9 @@ async fn health_probe_answers_unhealthy_on_a_closed_pool() {
 #[test]
 fn agent_lookup_answers_an_agent_added_after_build() {
     let registry = Arc::new(AgentRegistry::default());
-    let lookup = Arc::new(RegistryAgents::new(Arc::clone(&registry)));
-    let jwt_lookup: Arc<dyn AgentLookup> = Arc::clone(&lookup);
-    let handler_lookup: Arc<dyn HandlerAgentLookup> = lookup;
+    let jwt_lookup: Arc<dyn AgentLookup> = Arc::new(RegistryAgents::new(Arc::clone(&registry)));
+    let handler_lookup: Arc<dyn HandlerAgentLookup> =
+        Arc::new(RegistryAgents::new(Arc::clone(&registry)));
     assert!(jwt_lookup.get_agent_by_name("late_agent").is_none());
     let agent: AgentResponse = serde_json::from_str(
         r#"{"agent_id":"agent-1","agent_name":"late_agent","agent_card_params":{"model":"gpt-4o"}}"#,

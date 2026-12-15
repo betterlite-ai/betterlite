@@ -106,21 +106,23 @@ impl DatabaseTeamBudgets {
         amount: Decimal,
     ) -> Result<String, PortError> {
         let base = &team.fields.base;
-        let (mode, budget_id, request) = match existing {
-            Some(budget_id) => (
-                ValuesMode::Update,
-                budget_id.to_owned(),
-                update_budget_request(budget_id, amount),
-            ),
-            None => {
+        let (mode, budget_id, request) = existing.map_or_else(
+            || {
                 let hex = Uuid::new_v4().simple().to_string();
                 let budget_id = generated_budget_id(base.team_alias.as_deref(), &hex);
                 let duration = create_duration(base.budget_duration.as_deref(), None, false);
                 let request =
                     budget_request(&budget_id, Some(Amount(amount)), duration, BTreeSet::new());
                 (ValuesMode::Create, budget_id, request)
-            }
-        };
+            },
+            |budget_id| {
+                (
+                    ValuesMode::Update,
+                    budget_id.to_owned(),
+                    update_budget_request(budget_id, amount),
+                )
+            },
+        );
         self.submit_budget(mode, request).await?;
         Ok(budget_id)
     }
