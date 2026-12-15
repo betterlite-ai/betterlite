@@ -6,7 +6,9 @@ use crate::bedrock_dispatch::{BedrockChatResult, gateway::service_failure};
 use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
 use betterlite_bedrock::{
+    agentcore_response::error::AgentCoreResponseError,
     agentcore_stream::{AgentCoreStreamError, transport::PostRequest},
+    invoke_agent::error::InvokeAgentRequestError,
     invoke_agent_reply::wire::ModelResponse,
     model_routes::{ParamMap, ParamValue},
 };
@@ -14,7 +16,7 @@ use fixture::{inputs, send};
 use futures_util::TryStreamExt as _;
 use rstest::rstest;
 use secrecy::SecretString;
-use std::sync::Arc;
+use std::{error::Error, sync::Arc};
 const ARN: &str = "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test";
 const CORE: &str = r#"{"messages":[{"role":"user","content":"hello"}],"runtimeSessionId":"session-12345678901234567890123456789","qualifier":"live"}"#;
 const JSON: &str = r#"{"response":"answer"}"#;
@@ -121,10 +123,24 @@ async fn invalid_agent(source: &str, media: &'static str) {
     )
     .await;
     assert!(absent.is_none());
+    let Err(DispatchError::Operation(cause @ OperationError::Parameters { .. })) = error else {
+        panic!("missing parameter error")
+    };
     assert!(matches!(
-        error,
-        Err(DispatchError::Operation(OperationError::Parameters { .. }))
+        leaf(&cause),
+        Some(InvokeAgentRequestError::InvalidModelFormat)
     ));
+}
+
+fn leaf<T: Error + 'static>(error: &OperationError) -> Option<&T> {
+    let mut next = error.source();
+    while let Some(source) = next {
+        if let Some(cause) = source.downcast_ref::<T>() {
+            return Some(cause);
+        }
+        next = source.source();
+    }
+    None
 }
 
 async fn core(
@@ -174,9 +190,12 @@ async fn buffered() {
         .unwrap();
     assert_eq!(answer(sse).usage.unwrap().total_tokens, 7);
     let error = core(Surface::Chat, "application/json", "{", true).await;
+    let Err(DispatchError::Operation(cause @ OperationError::Decode { .. })) = error else {
+        panic!("missing decode error")
+    };
     assert!(matches!(
-        error,
-        Err(DispatchError::Operation(OperationError::Decode { .. }))
+        leaf(&cause),
+        Some(AgentCoreResponseError::Bedrock { status: 200, .. })
     ));
 }
 

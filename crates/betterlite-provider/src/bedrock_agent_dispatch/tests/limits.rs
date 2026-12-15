@@ -43,12 +43,17 @@ async fn platform_stream(#[case] status: u16) {
         request: serde_json::from_str(CLAUDE).unwrap(),
         control: ControlOptions::default(),
     };
-    let bytes = b"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"live\"}}\n\n".to_vec();
+    let events = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_a\",\"role\":\"assistant\",\"model\":\"claude\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"live\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+        "data: [DONE]\n\n"
+    );
     let fixture = Arc::new(Fixture {
         status,
         sent: Mutex::new(None),
         media: "text/event-stream",
-        bytes,
+        bytes: events.as_bytes().to_vec(),
     });
     let handler = Arc::clone(&fixture);
     let transport = Transport {
