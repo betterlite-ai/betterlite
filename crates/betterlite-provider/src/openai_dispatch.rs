@@ -140,7 +140,10 @@ fn chat_request(
         catalog,
         deployment,
     )?)?;
-    let supplied = header_helpers::supplied_headers(&chat.request)?;
+    let supplied = chat
+        .request
+        .supplied_headers()
+        .map_err(header_helpers::supplied_error)?;
     let mut headers = chat_headers(deployment, stream)?;
     header_helpers::chat_headers(&mut headers, supplied.as_ref(), deployment)?;
     let http = PreparedHttp {

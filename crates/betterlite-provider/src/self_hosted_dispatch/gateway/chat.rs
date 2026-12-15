@@ -70,7 +70,7 @@ pub(super) fn prepare(
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let headers = prepared_operation
+    let headers = operation
         .request
         .supplied_headers()
         .map_err(body::headers::supplied_error)?;
