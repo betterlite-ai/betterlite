@@ -16,6 +16,7 @@ use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
+use rstest::rstest;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -124,33 +125,28 @@ fn omitted_null_fields() {
     );
 }
 
-#[test]
-fn legacy_function_calls() {
-    let response = decode(
-        br#"{"choices":[
-        {"message":{"role":"assistant"}},
-        {"message":{"role":"assistant","function_call":null}},
-        {"message":{"role":"assistant","function_call":{"arguments":"{}"}}},
-        {"message":{"role":"assistant","function_call":{"name":"f","arguments":"42"}}}
-    ]}"#,
-    )
-    .unwrap();
-    let expected = [
-        "null",
-        "null",
-        r#"{"arguments":"{}","name":null}"#,
-        r#"{"arguments":"42","name":"f"}"#,
-    ];
-    assert_eq!(response.choices.len(), expected.len());
-    for (choice, call) in response.choices.iter().zip(expected) {
-        let wire = serde_json::to_string(&choice.message).unwrap();
-        let message: Object = serde_json::from_str(&wire).unwrap();
-        assert_eq!(
-            message["function_call"],
-            serde_json::from_str::<Json>(call).unwrap()
-        );
-        assert_eq!(message["provider_specific_fields"], Json::Null);
-    }
+#[rstest]
+#[case::absent(r#"{"role":"assistant"}"#, "null")]
+#[case::explicit_null(r#"{"role":"assistant","function_call":null}"#, "null")]
+#[case::missing_name(
+    r#"{"role":"assistant","function_call":{"arguments":"{}"}}"#,
+    r#"{"arguments":"{}","name":null}"#
+)]
+#[case::named(
+    r#"{"role":"assistant","function_call":{"name":"f","arguments":"42"}}"#,
+    r#"{"arguments":"42","name":"f"}"#
+)]
+fn legacy_function_calls(#[case] input: &str, #[case] expected: &str) {
+    let body = format!(r#"{{"choices":[{{"message":{input}}}]}}"#);
+    let response = decode(body.as_bytes()).unwrap();
+    assert_eq!(response.choices.len(), 1);
+    let wire = serde_json::to_string(&response.choices[0].message).unwrap();
+    let message: Object = serde_json::from_str(&wire).unwrap();
+    assert_eq!(
+        message["function_call"],
+        serde_json::from_str::<Json>(expected).unwrap()
+    );
+    assert_eq!(message["provider_specific_fields"], Json::Null);
 }
 
 #[test]
@@ -195,57 +191,56 @@ fn token_logprobs() {
     );
 }
 
-#[test]
-fn non_object_logprobs() {
-    for raw in [r#"["raw"]"#, r#""tokens""#, "0", "false"] {
-        let body =
-            format!(r#"{{"choices":[{{"message":{{"role":"assistant"}},"logprobs":{raw}}}]}}"#);
-        let response = decode(body.as_bytes()).unwrap();
-        let output = serde_json::to_string(&response.choices[0].logprobs).unwrap();
-        assert_eq!(output, raw);
-    }
+#[rstest]
+#[case::array(r#"["raw"]"#)]
+#[case::text(r#""tokens""#)]
+#[case::number("0")]
+#[case::boolean("false")]
+fn non_object_logprobs(#[case] raw: &str) {
+    let body = format!(r#"{{"choices":[{{"message":{{"role":"assistant"}},"logprobs":{raw}}}]}}"#);
+    let response = decode(body.as_bytes()).unwrap();
+    let output = serde_json::to_string(&response.choices[0].logprobs).unwrap();
+    assert_eq!(output, raw);
 }
 
-#[test]
-fn response_errors_precede_choices() {
-    let cases = [
-        (
-            r#"{"error":{"code":400,"message":"bad"},"choices":[]}"#,
-            400,
-            "bad",
-        ),
-        (r#"{"error":{"message":"failed"}}"#, 422, "failed"),
-        (r#"{"error":{"code":429}}"#, 429, "Error in response object"),
-        (r#"{"error":{"code":0,"message":""}}"#, 0, ""),
-        (
-            r#"{"error":{"message":{"reason":"bad"}}}"#,
-            422,
-            r#"{"reason": "bad"}"#,
-        ),
-        (r#"{"error":"failed"}"#, 422, "Error in response object"),
-        (r#"{"error":false}"#, 422, "Error in response object"),
-    ];
-    for (body, status, expected) in cases {
-        let ReplyError::Response {
-            status_code,
-            message,
-        } = decode(body.as_bytes()).unwrap_err()
-        else {
-            panic!("expected response object error for {body}");
-        };
-        assert_eq!(status_code, status);
-        assert_eq!(message, expected);
-    }
+#[rstest]
+#[case::with_choices(r#"{"error":{"code":400,"message":"bad"},"choices":[]}"#, 400, "bad")]
+#[case::message_only(r#"{"error":{"message":"failed"}}"#, 422, "failed")]
+#[case::code_only(r#"{"error":{"code":429}}"#, 429, "Error in response object")]
+#[case::zero_code(r#"{"error":{"code":0,"message":""}}"#, 0, "")]
+#[case::structured_message(
+    r#"{"error":{"message":{"reason":"bad"}}}"#,
+    422,
+    r#"{"reason": "bad"}"#
+)]
+#[case::text(r#"{"error":"failed"}"#, 422, "Error in response object")]
+#[case::boolean(r#"{"error":false}"#, 422, "Error in response object")]
+fn response_errors_precede_choices(
+    #[case] body: &str,
+    #[case] status: u16,
+    #[case] expected: &str,
+) {
+    let ReplyError::Response {
+        status_code,
+        message,
+    } = decode(body.as_bytes()).unwrap_err()
+    else {
+        panic!("expected response object error for {body}");
+    };
+    assert_eq!(status_code, status);
+    assert_eq!(message, expected);
 }
 
-#[test]
-fn empty_error_allows_choices() {
-    for error in ["null", r#""""#, "{}", r#"{"code":null,"message":""}"#] {
-        let body = format!(r#"{{"error":{error},"choices":[{{"message":{{"content":"ok"}}}}]}}"#);
-        let response = decode(body.as_bytes()).unwrap();
-        let message = response.choices[0].message.as_ref().unwrap();
-        assert_eq!(message.content.as_deref(), Some("ok"));
-    }
+#[rstest]
+#[case::explicit_null("null")]
+#[case::empty_text(r#""""#)]
+#[case::empty_object("{}")]
+#[case::blank_fields(r#"{"code":null,"message":""}"#)]
+fn empty_error_allows_choices(#[case] error: &str) {
+    let body = format!(r#"{{"error":{error},"choices":[{{"message":{{"content":"ok"}}}}]}}"#);
+    let response = decode(body.as_bytes()).unwrap();
+    let message = response.choices[0].message.as_ref().unwrap();
+    assert_eq!(message.content.as_deref(), Some("ok"));
 }
 
 #[test]

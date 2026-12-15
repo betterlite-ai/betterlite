@@ -112,14 +112,15 @@ async fn moonshot_response_error() {
     assert_eq!(service_failure(&error).unwrap().response().status, 429);
 }
 
+#[rstest]
+#[case::invalid_json("invalid JSON")]
+#[case::missing_choices(r#"{"error":{}}"#)]
 #[tokio::test]
-async fn moonshot_decode_errors() {
-    for body in ["invalid JSON", r#"{"error":{}}"#] {
-        let error = invoke_reply("invoke/moonshot.foo", body.as_bytes())
-            .await
-            .unwrap_err();
-        assert!(matches!(error, OperationError::Decode { .. }));
-    }
+async fn moonshot_decode_errors(#[case] body: &str) {
+    let error = invoke_reply("invoke/moonshot.foo", body.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OperationError::Decode { .. }));
 }
 
 #[tokio::test]
