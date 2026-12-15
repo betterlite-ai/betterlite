@@ -1,9 +1,9 @@
-use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::database_reencryption::MigrationError;
 use betterlite_db::database_reencryption::outcome::{
     MigrationFailure, MigrationOutcome, describe_outcome,
 };
 use betterlite_db::database_reencryption::runner::{MigrationRequest, migrate_if_requested};
+use betterlite_db::database_refresh::native::session_is_transport_error;
 use betterlite_db::database_refresh::native::{
     migration_from_session_error, migration_is_transport_error,
 };
@@ -19,7 +19,7 @@ fn session_failure(
     secrets: &[&SecretString],
     tolerated: bool,
 ) -> Result<Option<MigrationOutcome>, DatabaseStepError> {
-    if !(tolerated && is_native_transport_error(&source)) {
+    if !(tolerated && session_is_transport_error(&source)) {
         return Err(DatabaseStepError::Session {
             source: Box::new(source),
         });

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::SystemClock;
-use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_db::database_refresh::native::session_is_transport_error;
 use betterlite_db::db_lifecycle::health::HealthChecker;
 use betterlite_db::db_lifecycle::read_only::{ReadOnlyWriter, RecreateState};
 use betterlite_db::db_lifecycle::views::{
@@ -42,7 +42,7 @@ pub enum LifecycleDatabaseError {
 impl DatabaseFailure for LifecycleDatabaseError {
     fn is_connection_failure(&self) -> bool {
         match self {
-            Self::Database { source } => is_native_transport_error(source),
+            Self::Database { source } => session_is_transport_error(source),
             Self::Timeout => true,
         }
     }

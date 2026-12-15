@@ -80,7 +80,7 @@ async fn open_database_tolerates_a_preconnect_connection_failure() {
     let refused = RefusedPort::bind().unwrap();
     let url = database_url(refused.address.port());
     let environment = environment_map(&[("DATABASE_URL", url.as_str())]);
-    let config = load_config(REQUEST_TOLERATED, &[]);
+    let config = load_config(REQUEST_TOLERATED, &[("DISABLE_SCHEMA_UPDATE", "true")]);
     let (logs, _guard) = capture_logs();
     let opened = open_database(
         &config,
@@ -99,7 +99,7 @@ async fn open_database_fails_preconnect_without_the_outage_policy() {
     let refused = RefusedPort::bind().unwrap();
     let url = database_url(refused.address.port());
     let environment = environment_map(&[("DATABASE_URL", url.as_str())]);
-    let config = load_config("", &[]);
+    let config = load_config("", &[("DISABLE_SCHEMA_UPDATE", "true")]);
     let (logs, _guard) = capture_logs();
     let error = open_database(
         &config,
@@ -230,4 +230,30 @@ async fn finish_stops_tasks_and_errors_on_a_fatal_post_connect_failure() {
         panic!("expected a lifecycle failure");
     };
     assert!(source.is_connection_failure());
+}
+
+#[tokio::test]
+async fn unavailable_direct_url_stops_required_deployment() {
+    let fixture = provision_fixture(Vec::new()).await;
+    let refused = RefusedPort::bind().unwrap();
+    let direct = database_url(refused.address.port());
+    let environment = environment_map(&[
+        ("DATABASE_URL", fixture.options.url.expose_secret()),
+        ("DIRECT_URL", direct.as_str()),
+    ]);
+    let config = load_config(REQUEST_TOLERATED, &[]);
+    let error = open_database(
+        &config,
+        &environment,
+        None,
+        Arc::new(Availability::default()),
+    )
+    .await
+    .err()
+    .expect("deployment must fail");
+    let DatabaseStepError::Start { source } = error else {
+        panic!("expected a startup failure");
+    };
+    assert!(!source.is_connection_failure());
+    fixture.close_async().await.unwrap();
 }

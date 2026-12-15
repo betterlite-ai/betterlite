@@ -1,22 +1,16 @@
+use std::future::{Ready, ready};
 use std::io;
+use tokio::io::{AsyncWriteExt as _, DuplexStream, duplex};
+use tokio_postgres::tls::{NoTlsStream, TlsConnect};
 
 use betterlite_db::database_reencryption::MigrationError;
 use betterlite_db::database_refresh::native::{
     NativePoolError, migration_from_session_error, migration_is_transport_error,
-    recovery_is_transport_error,
 };
 use betterlite_db::database_tls::options::ConnectionOptionsError;
-use betterlite_db::database_tls::translation::TranslateError;
-use betterlite_db::database_url_policy::url_codec::UrlSplitError;
 use betterlite_db::db_lifecycle::DatabaseFailure as _;
 use betterlite_db::encryption_scan::ScanError;
-use betterlite_db::migration_ledger::baseline::BaselineError;
-use betterlite_db::migration_ledger::budget::BudgetError;
-use betterlite_db::migration_ledger::connection::ConnectionError;
-use betterlite_db::migration_ledger::inert::InertError;
-use betterlite_db::migration_ledger::lock::LockError;
-use betterlite_db::migration_ledger::recovery::RecoveryError as LedgerRecoveryError;
-use betterlite_db::migration_recovery::{RecoveryError, StepCause};
+use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -127,129 +121,6 @@ async fn native_pool_errors_detect_database_transport_failures() {
     assert_query(raise_error(store, "42P01").await, false);
     assert_query(refused_port_error().await, true);
     database.close().await;
-}
-
-fn assert_recovery_policy(errors: &[RecoveryError], expected: bool) {
-    for error in errors {
-        assert_eq!(recovery_is_transport_error(error), expected, "{error:?}");
-    }
-}
-
-fn recovery_setup_errors() -> Vec<RecoveryError> {
-    vec![
-        RecoveryError::DatabaseUrlRequired,
-        RecoveryError::DbPushRequested,
-        RecoveryError::Url {
-            source: UrlSplitError::InvalidIpv6Url,
-        },
-        RecoveryError::Translation {
-            source: TranslateError::MalformedPort {
-                value: String::from("x"),
-            },
-        },
-        RecoveryError::ConnectionOptions {
-            source: pgbouncer_flag(),
-        },
-        RecoveryError::Connection {
-            source: ConnectionError::Options {
-                source: pgbouncer_flag(),
-            },
-        },
-        RecoveryError::Connection {
-            source: ConnectionError::Pool {
-                source: BuildError::NoRuntimeSpecified,
-            },
-        },
-        RecoveryError::DeployConnection {
-            source: PoolError::NoRuntimeSpecified,
-        },
-        RecoveryError::Pool {
-            source: BuildError::NoRuntimeSpecified,
-        },
-        RecoveryError::DeployTimeout,
-    ]
-}
-
-#[test]
-fn recovery_setup_errors_are_permanent() {
-    let mut errors = recovery_setup_errors();
-    errors.extend([
-        RecoveryError::Lock(LockError::PrismaLockTimeout),
-        RecoveryError::Ledger(LedgerRecoveryError::CompletionMismatch),
-        RecoveryError::Inert(InertError::RollbackMismatch),
-        RecoveryError::Baseline(BaselineError::CustomHistory),
-        RecoveryError::Budget(BudgetError::ContentionExhausted),
-        RecoveryError::UnverifiedCompletion {
-            message: String::from("x"),
-        },
-        RecoveryError::AttemptsExhausted {
-            message: String::from("x"),
-        },
-    ]);
-    assert_recovery_policy(&errors, false);
-}
-
-async fn assert_recovery_sqlstate(store: &PostgresStore, code: &str, expected: bool) {
-    let open = PoolError::Backend(raise_error(store, code).await);
-    let deploy = PoolError::Backend(raise_error(store, code).await);
-    let step = StepCause::Database(raise_error(store, code).await);
-    let errors = [
-        RecoveryError::Connection {
-            source: ConnectionError::Open { source: open },
-        },
-        RecoveryError::DeployConnection { source: deploy },
-        RecoveryError::Database {
-            source: raise_error(store, code).await,
-        },
-        RecoveryError::InsufficientPrivileges {
-            message: String::from("x"),
-            source: step,
-        },
-    ];
-    assert_recovery_policy(&errors, expected);
-}
-
-#[test]
-fn recovery_pool_outages_are_transient() {
-    let closed = ConnectionError::Open {
-        source: PoolError::Closed,
-    };
-    let timeout = ConnectionError::Open {
-        source: PoolError::Timeout(TimeoutType::Create),
-    };
-    let outages = [
-        RecoveryError::Connection { source: closed },
-        RecoveryError::Connection { source: timeout },
-        RecoveryError::DeployConnection {
-            source: PoolError::Closed,
-        },
-        RecoveryError::DeployConnection {
-            source: PoolError::Timeout(TimeoutType::Wait),
-        },
-        RecoveryError::QueryTimeout { seconds: 5 },
-    ];
-    assert_recovery_policy(&outages, true);
-}
-
-#[tokio::test]
-async fn recovery_database_errors_follow_transport_policy() {
-    let database = ConfigDatabase::open(Vec::new()).await;
-    let store = &database.handle.store;
-    assert_recovery_sqlstate(store, "08006", true).await;
-    assert_recovery_sqlstate(store, "42P01", false).await;
-    database.close().await;
-
-    let refused = RecoveryError::ManualIntervention {
-        message: String::from("x"),
-        source: StepCause::Database(refused_port_error().await),
-    };
-    assert!(recovery_is_transport_error(&refused));
-    let malformed = String::from_utf8(vec![u8::MAX]).unwrap_err();
-    let invalid_sql = RecoveryError::ManualIntervention {
-        message: String::from("x"),
-        source: StepCause::Utf8(malformed.utf8_error()),
-    };
-    assert!(!recovery_is_transport_error(&invalid_sql));
 }
 
 fn assert_migration_policy(error: &MigrationError, expected: bool) {
@@ -369,7 +240,7 @@ fn startup_error_policy_delegates_to_causes() {
     let transport = StartupError::Unrecoverable {
         source: RecoveryError::QueryTimeout { seconds: 5 },
     };
-    assert_startup_policy(&transport, true);
+    assert_startup_policy(&transport, false);
     let permanent = StartupError::Unrecoverable {
         source: RecoveryError::DatabaseUrlRequired,
     };
@@ -428,4 +299,44 @@ fn lifecycle_database_errors_follow_transport_policy() {
         },
     };
     assert_lifecycle_policy(&backend, false);
+}
+
+struct RejectedCertificate;
+
+impl TlsConnect<DuplexStream> for RejectedCertificate {
+    type Stream = NoTlsStream;
+    type Error = io::Error;
+    type Future = Ready<Result<Self::Stream, Self::Error>>;
+
+    fn connect(self, _stream: DuplexStream) -> Self::Future {
+        ready(Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid peer certificate",
+        )))
+    }
+}
+
+async fn certificate_error() -> tokio_postgres::Error {
+    let (client, mut server) = duplex(64);
+    server.write_all(b"S").await.unwrap();
+    let config = "user=probe sslmode=require"
+        .parse::<tokio_postgres::Config>()
+        .unwrap();
+    let Err(error) = config.connect_raw(client, RejectedCertificate).await else {
+        panic!("certificate rejection must fail the connection");
+    };
+    assert!(error.to_string().contains("TLS"));
+    error
+}
+
+#[tokio::test]
+async fn certificate_rejection_is_permanent_but_refusal_is_transient() {
+    assert_open_pool(PoolError::Backend(certificate_error().await), false);
+    assert_open_pool(PoolError::Backend(refused_port_error().await), true);
+    let rejected = db_pool_error(PoolError::Backend(certificate_error().await));
+    let source = migration_from_session_error(rejected).unwrap_err();
+    assert_lifecycle_policy(&LifecycleDatabaseError::Database { source }, false);
+    let refused = db_pool_error(PoolError::Backend(refused_port_error().await));
+    assert_session_transport(refused);
+    assert_connect_pool(PoolError::Backend(certificate_error().await), false);
 }

@@ -1,5 +1,5 @@
 use std::error::Error as StdError;
-use std::io::Error as IoError;
+use std::io::{Error as IoError, ErrorKind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -7,11 +7,9 @@ use deadpool_postgres::{BuildError, Client, Manager, Pool, PoolError};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout as time_limit;
 
-use crate::database_faults::native::{NativeFault, classify_sqlstate, is_native_transport_error};
+use crate::database_faults::native::{NativeFault, classify_sqlstate};
 use crate::database_reencryption::MigrationError;
 use crate::database_tls::options::{ConnectionOptionsError, native_connection_options};
-use crate::migration_ledger::connection::ConnectionError;
-use crate::migration_recovery::{RecoveryError, StepCause};
 use crate::postgres_store::diagnostics::PoolFailure;
 use crate::postgres_store::errors::DbError;
 use crate::postgres_store::session::PostgresStore;
@@ -57,48 +55,40 @@ impl NativePoolError {
 }
 
 #[must_use]
-pub fn recovery_is_transport_error(error: &RecoveryError) -> bool {
+pub fn session_is_transport_error(error: &DbError) -> bool {
     match error {
-        RecoveryError::DatabaseUrlRequired
-        | RecoveryError::DbPushRequested
-        | RecoveryError::Url { .. }
-        | RecoveryError::Translation { .. }
-        | RecoveryError::ConnectionOptions { .. }
-        | RecoveryError::Pool { .. }
-        | RecoveryError::DeployTimeout
-        | RecoveryError::Lock(_)
-        | RecoveryError::Ledger(_)
-        | RecoveryError::Inert(_)
-        | RecoveryError::Baseline(_)
-        | RecoveryError::Budget(_)
-        | RecoveryError::UnverifiedCompletion { .. }
-        | RecoveryError::AttemptsExhausted { .. } => false,
-        RecoveryError::Connection { source } => connection_transport(source),
-        RecoveryError::DeployConnection { source } => pool_transport(source),
-        RecoveryError::Database { source } => postgres_transport(source),
-        RecoveryError::QueryTimeout { .. } => true,
-        RecoveryError::InsufficientPrivileges { source, .. }
-        | RecoveryError::ManualIntervention { source, .. } => step_cause_transport(source),
+        DbError::NoDbConnected => true,
+        DbError::Pool { source } => pool_transport(&source.driver),
+        DbError::Backend { source } => postgres_transport(&source.driver),
+        DbError::SqlState { code, .. } => {
+            classify_sqlstate(code) == NativeFault::ConnectionUnavailable
+        }
+        DbError::InvalidRecord { .. } | DbError::CreateNull | DbError::UniqueViolation { .. } => {
+            false
+        }
     }
 }
 
 #[must_use]
 pub fn migration_is_transport_error(error: &MigrationError) -> bool {
-    if let MigrationError::Read(source) | MigrationError::Write(source) = error {
-        return postgres_transport(source);
+    match error {
+        MigrationError::Read(source) | MigrationError::Write(source) => postgres_transport(source),
+        MigrationError::InvalidRow { source, .. } => {
+            source.as_ref().is_some_and(postgres_transport)
+        }
+        MigrationError::Connect(source) => pool_transport(&source.driver),
+        MigrationError::Decode(_)
+        | MigrationError::NotText
+        | MigrationError::Encrypt(_)
+        | MigrationError::Json(_)
+        | MigrationError::Logger(_)
+        | MigrationError::Unrebuildable => false,
     }
-    if let MigrationError::InvalidRow { source, .. } = error {
-        return source.as_ref().is_some_and(postgres_transport);
-    }
-    if let MigrationError::Connect(source) = error {
-        return pool_transport(&source.driver);
-    }
-    false
 }
 
 // Reuses the session-acquisition failure as a migration cause when it is a transport error.
 pub fn migration_from_session_error(error: DbError) -> Result<MigrationError, DbError> {
-    if !is_native_transport_error(&error) {
+    if !session_is_transport_error(&error) {
         return Err(error);
     }
     match error {
@@ -116,20 +106,6 @@ pub fn migration_from_session_error(error: DbError) -> Result<MigrationError, Db
         DbError::UniqueViolation { constraint, source } => {
             Err(DbError::UniqueViolation { constraint, source })
         }
-    }
-}
-
-fn connection_transport(error: &ConnectionError) -> bool {
-    match error {
-        ConnectionError::Options { .. } | ConnectionError::Pool { .. } => false,
-        ConnectionError::Open { source } => pool_transport(source),
-    }
-}
-
-fn step_cause_transport(cause: &StepCause) -> bool {
-    match cause {
-        StepCause::Database(source) => postgres_transport(source),
-        StepCause::Utf8(_) => false,
     }
 }
 
@@ -151,8 +127,20 @@ fn postgres_transport(error: &tokio_postgres::Error) -> bool {
 fn is_io_transport(error: &tokio_postgres::Error) -> bool {
     let mut current: Option<&(dyn StdError + 'static)> = error.source();
     while let Some(source) = current {
-        if source.downcast_ref::<IoError>().is_some() {
-            return true;
+        if let Some(io) = source.downcast_ref::<IoError>() {
+            return matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::NotConnected
+                    | ErrorKind::TimedOut
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NetworkDown
+            );
         }
         current = source.source();
     }
