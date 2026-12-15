@@ -66,7 +66,7 @@ pub(super) async fn open(
 pub(super) async fn finish(
     config: &Config,
     environment: &BTreeMap<String, String>,
-    mut running: Running,
+    running: Running,
     handle: DatabaseHandle,
 ) -> Result<OpenDatabase, DatabaseStepError> {
     let (lifecycle, failure) = lifecycle::start(config, environment, &handle).await;

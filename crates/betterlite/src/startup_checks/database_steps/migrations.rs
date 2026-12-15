@@ -25,8 +25,8 @@ fn session_failure(
         });
     }
     let cause =
-        migration_from_session_error(source).map_err(|source| DatabaseStepError::Session {
-            source: Box::new(source),
+        migration_from_session_error(source).map_err(|error| DatabaseStepError::Session {
+            source: Box::new(error),
         })?;
     let failure = MigrationFailure::from_cause(cause, secrets);
     let outcome = MigrationOutcome::Failed(failure);

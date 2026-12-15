@@ -91,14 +91,14 @@ impl PasswordStore for PostgresPasswords {
 
     async fn set_password(&self, user_id: &str, stored_hash: &str) -> Result<(), Self::Error> {
         let _attempt = self.attempted.fetch_add(1, Ordering::SeqCst);
-        let original = {
+        let snapshot = {
             let originals = self
                 .originals
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             originals.get(user_id).cloned()
         };
-        let Some(original) = original else {
+        let Some(original) = snapshot else {
             tracing::warn!(
                 "the password migration skipped a user without a stored password: {user_id}"
             );

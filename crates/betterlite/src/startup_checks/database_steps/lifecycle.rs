@@ -48,21 +48,25 @@ impl DatabaseFailure for LifecycleDatabaseError {
     }
 }
 
-pub struct DatabaseLifecycle {
+pub struct LifecycleWorkers {
     views: LifecycleViews,
     watchdog: LifecycleWatchdog,
     tasks: TaskTracker,
+}
+
+pub struct DatabaseLifecycle {
+    pub workers: LifecycleWorkers,
     pub state: Arc<ProxyState>,
 }
 
 impl DatabaseLifecycle {
     pub async fn stop(&self) {
-        self.watchdog.stop().await;
-        if self.views.task.stop().await {
+        self.workers.watchdog.stop().await;
+        if self.workers.views.task.stop().await {
             tracing::info!("Stopped the Prisma spend view setup task");
         }
-        self.tasks.close();
-        self.tasks.wait().await;
+        self.workers.tasks.close();
+        self.workers.tasks.wait().await;
     }
 }
 
@@ -71,9 +75,8 @@ fn start_views(
     database: &PostgresLifecycle,
     tasks: TaskTracker,
     reporter: Arc<dyn HealthFailureReporter>,
-    state: &Arc<ProxyState>,
+    sink: Arc<dyn ProxyStateSink>,
 ) -> LifecycleViews {
-    let sink: Arc<dyn ProxyStateSink> = Arc::<ProxyState>::clone(state);
     let health = HealthChecker {
         database: database.clone(),
         reporter,
@@ -153,7 +156,7 @@ pub(super) async fn start(
         &database,
         tasks.clone(),
         Arc::clone(&reporter),
-        &state,
+        Arc::<ProxyState>::clone(&state),
     );
     let watchdog = start_watchdog(config, &database, handle);
     views.start(&tasks);
@@ -165,9 +168,11 @@ pub(super) async fn start(
     };
     (
         DatabaseLifecycle {
-            views,
-            watchdog,
-            tasks,
+            workers: LifecycleWorkers {
+                views,
+                watchdog,
+                tasks,
+            },
             state,
         },
         startup_failure,

@@ -27,7 +27,7 @@ use super::LifecycleDatabaseError;
 const LIFECYCLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 const GATE_TABLE_PRESENT_SQL: &str = "SELECT to_regclass($1) IS NOT NULL AS present";
 const EXISTING_VIEWS_SQL: &str = "SELECT table_name::text AS table_name \
-FROM information_schema.views WHERE table_schema = $1";
+FROM information_schema.views WHERE table_schema = $1 AND table_name::text = ANY($2::text[])";
 type StoreOperation<'database, Output> =
     LifecycleFuture<'database, Result<Output, LifecycleDatabaseError>>;
 
@@ -123,11 +123,14 @@ type RawOperation<Output> =
         &'db str,
     ) -> LifecycleFuture<'db, Result<Output, tokio_postgres::Error>>;
 
-fn run_raw<'database, Output: Send + 'database>(
+fn run_raw<'database, Output>(
     store: &'database PostgresStore,
     query: &'database str,
     operation: RawOperation<Output>,
-) -> StoreOperation<'database, Output> {
+) -> StoreOperation<'database, Output>
+where
+    Output: Send + 'database,
+{
     Box::pin(async move {
         let client = database_operation(store.session()).await?;
         database_operation(operation(&client, query)).await
@@ -173,15 +176,12 @@ impl ViewCatalog for PostgresLifecycle {
     ) -> StoreOperation<'borrow, Vec<String>> {
         Box::pin(async move {
             let client = database_operation(self.store.session()).await?;
-            let records = database_operation(client.query(EXISTING_VIEWS_SQL, &[&schema])).await?;
-            let mut names = Vec::new();
-            for record in records {
-                let name: String = record.try_get(0)?;
-                if expected.contains(&name.as_str()) {
-                    names.push(name);
-                }
-            }
-            Ok(names)
+            let records =
+                database_operation(client.query(EXISTING_VIEWS_SQL, &[&schema, &expected])).await?;
+            records
+                .into_iter()
+                .map(|record| record.try_get(0).map_err(LifecycleDatabaseError::from))
+                .collect()
         })
     }
 }
