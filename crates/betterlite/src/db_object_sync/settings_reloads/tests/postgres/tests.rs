@@ -3,12 +3,15 @@
 use std::sync::{Arc, PoisonError};
 
 use crate::db_object_sync::settings_reloads::DatabaseSettingsReloads;
-use crate::db_object_sync::settings_reloads::beta_headers::{BoundedBetaRows, config_client};
+use crate::db_object_sync::settings_reloads::beta_headers::{
+    BoundedBetaRows, config_client, statement,
+};
 use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::reload_schedule::RELOAD_CONFIG_PARAM_NAME;
 use betterlite_db::reload_schedule::store::ScheduleDeadlines;
+use betterlite_db::table_ops::TableOpsError;
 use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server::proxy_logging::state::callbacks;
@@ -687,6 +690,38 @@ CREATE TRIGGER fail_beta_update BEFORE UPDATE ON "LiteLLM_Config"
     WHEN (OLD."param_name" = 'anthropic_beta_headers_reload_config')
     EXECUTE FUNCTION fail_beta_update();
 "#;
+
+#[tokio::test]
+async fn server_statement_timeout_maps_canceled_and_other_errors() {
+    let harness = Harness::start(None).await;
+    let session = harness.database().handle.store.session().await.unwrap();
+    session
+        .batch_execute("SET statement_timeout = '1ms'")
+        .await
+        .unwrap();
+    let canceled = statement(
+        "query",
+        Duration::from_secs(2),
+        session.query("SELECT pg_sleep(1)", &[]),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(canceled, TableOpsError::Timeout { .. }));
+    session
+        .batch_execute("SET statement_timeout = 0")
+        .await
+        .unwrap();
+    let ordinary = statement(
+        "query",
+        Duration::from_secs(2),
+        session.query("SELECT unknown_column", &[]),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(ordinary, TableOpsError::Database { .. }));
+    drop(session);
+    harness.close().await;
+}
 
 async fn beta_lock_wait_ends(store: &PostgresStore) -> bool {
     let observer = store.session().await.unwrap();

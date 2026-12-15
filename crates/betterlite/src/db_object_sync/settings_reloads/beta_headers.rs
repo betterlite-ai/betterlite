@@ -215,7 +215,7 @@ fn encode_beta_headers(value: &JsonData) -> Result<String, TableOpsError<Infalli
     })
 }
 
-async fn statement<Call, Output>(
+pub(super) async fn statement<Call, Output>(
     operation: &'static str,
     deadline: Duration,
     call: Call,
