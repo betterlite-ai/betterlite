@@ -335,11 +335,8 @@ async fn disabled_websearch_row_unregisters_the_callback() {
         .database()
         .seed_litellm(r#"{"websearch_interception_params":{"enabled":false}}"#)
         .await;
-    reloads
-        .config_cache
-        .evict("litellm_settings")
-        .await
-        .unwrap();
+    let cache = &reloads.config_cache;
+    cache.evict("litellm_settings").await.unwrap();
     reloads.reload_websearch_interception().await;
     assert!(
         callbacks::callbacks(harness.logging.as_ref())
@@ -383,11 +380,8 @@ async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
         .database()
         .seed_litellm(r#"{"mcp_semantic_tool_filter":{"enabled":false}}"#)
         .await;
-    reloads
-        .config_cache
-        .evict("litellm_settings")
-        .await
-        .unwrap();
+    let cache = &reloads.config_cache;
+    cache.evict("litellm_settings").await.unwrap();
     reloads.reload_semantic_filter().await;
     assert!(!reloads.semantic_filter.is_ready());
     assert_eq!(runtime.builds(), 1);
@@ -583,3 +577,49 @@ async fn null_cyberark_restores_deployment_credentials() {
     );
     harness.close().await;
 }
+
+#[tokio::test]
+async fn vault_read_retries_once_after_a_transport_failure() {
+    let harness = Harness::start(None).await;
+    let database = harness.database();
+    let config = format!(
+        r#"{{"vault_addr":"https://vault.test","vault_token":"{}"}}"#,
+        sealed(harness.cipher.as_ref(), "retry-token")
+    );
+    database.seed_override("hashicorp_vault", &config).await;
+    let session = database.handle.store.session().await.unwrap();
+    session.batch_execute(FAIL_FIRST_READ).await.unwrap();
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let (logs, _guard) = capture_logs();
+    reloads.reload_vault_config().await;
+    assert!(logs.contents().contains("attempting reconnect-and-retry"));
+    let attempts = session
+        .query_one("SELECT last_value FROM read_attempts", &[])
+        .await
+        .unwrap();
+    assert_eq!(attempts.try_get::<_, i64>(0).unwrap(), 2);
+    let live = harness.environment.lock().await;
+    assert_eq!(
+        live.get("HCP_VAULT_TOKEN").map(String::as_str),
+        Some("retry-token")
+    );
+    drop(live);
+    drop(session);
+    harness.close().await;
+}
+
+const FAIL_FIRST_READ: &str = r#"
+CREATE SEQUENCE read_attempts;
+CREATE FUNCTION read_override(value jsonb) RETURNS jsonb AS $$
+BEGIN
+    IF nextval('read_attempts') = 1 THEN
+        RAISE EXCEPTION 'transient database connection failure' USING ERRCODE = '08006';
+    END IF;
+    RETURN value;
+END;
+$$ LANGUAGE plpgsql;
+ALTER TABLE "LiteLLM_ConfigOverrides" RENAME TO original_overrides;
+CREATE VIEW "LiteLLM_ConfigOverrides" AS
+    SELECT config_type, read_override(config_value) AS config_value FROM original_overrides;
+"#;

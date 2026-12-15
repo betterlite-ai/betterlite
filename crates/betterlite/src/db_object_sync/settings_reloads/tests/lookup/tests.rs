@@ -9,6 +9,7 @@ use betterlite_secret_managers::secret_types::SecretAccessMode;
 use secrecy::ExposeSecret as _;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
+use tokio::task::JoinSet;
 
 use super::support::{Harness, dual_cache, sealed};
 
@@ -18,7 +19,8 @@ fn vault_reload_changes_the_deployment_lookup() {
     let harness = runtime.block_on(Harness::start(None));
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
-    let server = runtime.block_on(async {
+    let mut servers = JoinSet::new();
+    runtime.block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let config = format!(
@@ -31,11 +33,10 @@ fn vault_reload_changes_the_deployment_lookup() {
             .await;
         reloads.reload_vault_config().await;
         let app = vault_route();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
+        servers.spawn(async move { axum::serve(listener, app).await.unwrap() });
     });
     check_managed_lookup(&harness);
-    server.abort();
-    assert!(runtime.block_on(server).unwrap_err().is_cancelled());
+    runtime.block_on(servers.shutdown());
     runtime.block_on(async {
         harness
             .database()

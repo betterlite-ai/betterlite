@@ -1,14 +1,14 @@
-use betterlite_db::table_ops::DEFAULT_QUERY_TIMEOUT;
-use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_db::table_ops::DEFAULT_QUERY_TIMEOUT;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::secret_codec::StoredCipher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
+use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 use betterlite_server_management::config_override_support::state::OverrideRuntimeState;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
@@ -16,13 +16,14 @@ use betterlite_server_ops::cache_settings_read::stored::DatabaseCacheConfigStore
 use betterlite_server_ops::cache_settings_update::manager::{CacheReinit, CacheSettingsManager};
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::db_settings_reload::SettingsReloader;
-use betterlite_server_ops::db_settings_reload::ports::{NoReconnect, SemanticFilterReload};
+use betterlite_server_ops::db_settings_reload::ports::SemanticFilterReload;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use tokio::sync::Mutex as AsyncMutex;
 
 use self::beta_headers::{ReloadPorts, reload_beta_headers};
+use self::reconnect::PoolReconnect;
 use self::rows::{availability_snapshot, sso_settings};
 use self::secret_manager::SelectingSecretManager;
 use self::semantic_filter::SemanticFilterSlotReload;
@@ -31,6 +32,7 @@ use crate::deployment_sync::ports::DatabaseHandle;
 
 mod beta_headers;
 mod evictor;
+mod reconnect;
 mod rows;
 pub mod secret_manager;
 pub mod semantic_filter;
@@ -69,13 +71,13 @@ pub struct DatabaseSettingsReloads<'cache, Memory: MemoryCacheOps> {
     semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
     websearch: Arc<WebsearchCallbacks>,
     semantic_filter: Arc<SemanticFilterSlotReload>,
-    reloader: AsyncMutex<SettingsReloader<NoReconnect>>,
+    reloader: AsyncMutex<SettingsReloader<PoolReconnect>>,
 }
 
 impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     #[must_use]
     pub fn new(parts: DatabaseSettingsReloadsParts<'cache, Memory>) -> Self {
-        let reloader: SettingsReloader<NoReconnect> = SettingsReloader {
+        let reloader: SettingsReloader<PoolReconnect> = SettingsReloader {
             cipher: StoredCipher {
                 settings: parts.cipher.settings.clone(),
                 nonces: OsNonces,
@@ -85,7 +87,9 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             control: Box::new(parts.selection),
             warnings: Arc::try_unwrap(parts.warnings).unwrap_or_default(),
             state: OverrideRuntimeState::default(),
-            reconnect: None,
+            reconnect: Some(PoolReconnect {
+                store: Arc::clone(&parts.handle.store),
+            }),
             last_websearch: None,
             last_semantic_filter: None,
         };
@@ -129,18 +133,17 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_cache_settings(&self) {
-        let _guard = self.reloader.lock().await;
+        let mut reloader = self.reloader.lock().await;
         let store = DatabaseCacheConfigStore {
             store: Arc::clone(&self.handle.store),
             availability: availability_snapshot(&self.handle.availability),
         };
-        let reconnect: Option<&mut NoReconnect> = None;
         self.cache_settings
             .init_from_db(
                 &store,
                 self.cipher.as_ref(),
                 self.cache_reinit.as_ref(),
-                reconnect,
+                reloader.reconnect.as_mut(),
             )
             .await;
     }
