@@ -31,8 +31,12 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_redis::request_batch::scope::request_redis_batch_scope;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_router::redis_failure_policy::Settings as RedisPolicy;
+use betterlite_server_guardrails::failure_hook::ports::{CallInfo, Clock};
 use betterlite_server_ops::coord_redis_boot::build::build_from_env;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use betterlite_server_spend::spend_cache_update::alerts::SpendBudgetAlerts;
+use betterlite_server_spend::spend_cache_update::{UpdateDeps, UpdateInput, update_spend_cache};
+use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::sync::Semaphore;
@@ -43,7 +47,9 @@ use crate::startup_checks::spend::GlobalSpendFetch as _;
 use crate::startup_checks::stores::global_spend::{
     DatabaseGlobalSpend, FetcherCache, FetcherCacheError, RequestCache, StartupSpendCache,
 };
-use crate::startup_checks::stores::tests::support::{Case, FIXED_EPOCH_SECONDS, memory_caches};
+use crate::startup_checks::stores::tests::support::{
+    Case, FIXED_EPOCH_SECONDS, FixedClock, fixed_now, memory_caches,
+};
 
 struct GatedRows {
     spend: Option<Decimal>,
@@ -129,6 +135,17 @@ impl ProxyBudgetAlertSink for NoAlerts {
     fn schedule(&self, _alert: ProxyBudgetAlert) {}
 }
 
+#[async_trait]
+impl SpendBudgetAlerts for NoAlerts {
+    async fn projected_limit_exceeded(&self, _info: CallInfo) {}
+}
+
+impl Clock for FixedClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        self.0.fixed_offset()
+    }
+}
+
 #[tokio::test]
 async fn auth_cache_write_errors_keep_the_backend_cause() {
     let cache = FetcherCache {
@@ -178,16 +195,19 @@ async fn wide_number_conversion_fails_before_the_cache_write() {
     case.close().await;
 }
 
+#[rstest]
+#[case::above_maximum("1e19")]
+#[case::below_minimum("-1e19")]
 #[tokio::test]
-async fn cold_request_receives_spend_above_the_signed_integer_limit() {
+async fn cold_request_reuses_spend_outside_signed_integer_bounds(#[case] digits: &str) {
     let case = Case::new().await;
-    case.execute(
-        r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend") VALUES ('litellm-proxy-budget', 1e19)"#,
-    )
-    .await;
+    let total = Decimal::from_scientific(digits).unwrap();
+    let insert = format!(
+        r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend") VALUES ('litellm-proxy-budget', {total})"#
+    );
+    case.execute(&insert).await;
     let store = database_global_spend(&case);
     let source = Some(store.fetcher.as_ref());
-    let total = Decimal::from(10_000_000_000_000_000_000_u64);
     let spend = get_global_proxy_spend(Decimal::TEN, source, "admin", "token")
         .await
         .unwrap();
@@ -208,9 +228,64 @@ async fn cold_request_receives_spend_above_the_signed_integer_limit() {
     case.close().await;
 }
 
+async fn apply_response_cost(store: &DatabaseGlobalSpend, cost: Decimal) {
+    let user: Json = serde_json::from_str(r#"{"user_id":"user-1","spend":1}"#).unwrap();
+    store
+        .cache
+        .async_set(Some("user-1"), &user, WriteOptions::default())
+        .await
+        .unwrap();
+    let input = UpdateInput {
+        token: None,
+        user_id: Some("user-1".to_owned()),
+        end_user_id: None,
+        team_id: None,
+        response_cost: Some(cost),
+        span: None,
+        tags: None,
+    };
+    let cache = Arc::clone(&store.cache);
+    let deps = UpdateDeps {
+        cache,
+        alerts: Arc::new(NoAlerts),
+        tasks: TaskTracker::new(),
+        clock: Arc::new(FixedClock(fixed_now())),
+    };
+    update_spend_cache(&input, &deps).await.unwrap();
+    deps.tasks.close();
+    deps.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn response_cost_pushes_warmed_spend_above_the_budget_beyond_u64() {
+    let case = Case::new().await;
+    case.execute(
+        r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend") VALUES ('litellm-proxy-budget', 1e20)"#,
+    )
+    .await;
+    let store = database_global_spend(&case);
+    store.fetch_global_spend().await.unwrap();
+    let source = Some(store.fetcher.as_ref());
+    let budget = Decimal::from_scientific("1e20").unwrap();
+    let before = get_global_proxy_spend(budget, source, "admin", "token")
+        .await
+        .unwrap();
+    assert_eq!(before, Some(budget));
+    let cost = Decimal::from_str("1000000.00").unwrap();
+    apply_response_cost(&store, cost).await;
+    let after = get_global_proxy_spend(budget, source, "admin", "token")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after, budget.checked_add(cost).unwrap());
+    assert!(after > budget);
+    case.close().await;
+}
+
 #[rstest]
 #[case::unsigned_max(Decimal::from(u64::MAX))]
 #[case::decimal_max(Decimal::MAX)]
+#[case::decimal_min(Decimal::MIN)]
 #[tokio::test]
 async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Decimal) {
     let rows = Arc::new(StalledRows {
@@ -233,17 +308,20 @@ async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Deci
     assert_eq!(spend, Some(total));
 }
 
+#[rstest]
+#[case::maximum(i64::MAX)]
+#[case::minimum(i64::MIN)]
 #[tokio::test]
-async fn signed_maximum_stays_numeric_in_the_auth_cache() {
+async fn signed_integer_limits_stay_numeric_in_the_auth_cache(#[case] limit: i64) {
     let caches = memory_caches();
     let auth = Arc::clone(&caches.cache);
     let cache = RequestCache { auth };
     let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
-    let value = CacheValue::Text(i64::MAX.to_string());
+    let value = CacheValue::Text(limit.to_string());
     cache.async_set_cache(key, value, None).await.unwrap();
     assert_eq!(
         caches.cache.async_get(key, true).await,
-        Some(Json::Number(serde_json::Number::from(i64::MAX)))
+        Some(Json::Number(serde_json::Number::from(limit)))
     );
 }
 

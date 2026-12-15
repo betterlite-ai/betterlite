@@ -1014,6 +1014,7 @@ dependencies = [
  "betterlite-secrets",
  "betterlite-server",
  "betterlite-server-base",
+ "betterlite-server-guardrails",
  "betterlite-server-inference",
  "betterlite-server-management",
  "betterlite-server-mcp",
