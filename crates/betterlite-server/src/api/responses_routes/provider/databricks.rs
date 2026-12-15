@@ -71,7 +71,7 @@ impl<'env> DatabricksProvider<'env> {
         }
         self.source()
             .secret("DATABRICKS_API_KEY")
-            .map_err(dispatch_failure)
+            .map_err(|error| dispatch_failure(&error))
     }
 }
 
@@ -83,7 +83,8 @@ impl CreateConfig for DatabricksProvider<'_> {
         params: &CreateParams,
     ) -> Result<Headers, ConfigFailure> {
         let key = self.api_key(params.api_key.as_ref())?;
-        let env = databricks_environment(&self.source()).map_err(dispatch_failure)?;
+        let env =
+            databricks_environment(&self.source()).map_err(|error| dispatch_failure(&error))?;
         let pooled = Pooled {
             client: &self.client,
         };
@@ -104,7 +105,7 @@ impl CreateConfig for DatabricksProvider<'_> {
         params: &CreateParams,
     ) -> impl Future<Output = Result<String, ConfigFailure>> + Send {
         let result = databricks_environment(&self.source())
-            .map_err(dispatch_failure)
+            .map_err(|error| dispatch_failure(&error))
             .and_then(|env| {
                 DatabricksResponsesAPIConfig
                     .complete_url(params.api_base.as_deref(), &env)
@@ -162,7 +163,7 @@ impl CreateConfig for DatabricksProvider<'_> {
 impl ResponsesParamProvider for DatabricksProvider<'_> {
     type Error = ResponsesParametersError;
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "databricks"
     }
 
@@ -193,26 +194,19 @@ fn map_gpt_5_sampling_params(
     model: &str,
     drop_params: bool,
 ) -> Result<(), ResponsesParametersError> {
-    let model = model.rsplit('/').next().unwrap_or(model);
-    let catalog = CatalogCapabilities {
-        chat_models: BTreeSet::new(),
-        text_models: BTreeSet::new(),
-    };
-    if !matches!(
-        select_policy(model, &catalog),
-        ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search
-    ) {
+    let resolved_model = model.rsplit('/').next().unwrap_or(model);
+    if !is_gpt_5_model(resolved_model) {
         return Ok(());
     }
 
-    // Databricks GPT-5 cost entries do not declare supports_none_reasoning_effort.
-    let reasoning_effort_is_none = false;
     let rejected_temperature = params.get("temperature").is_some_and(|value| match value {
         JsonValue::Null => false,
-        JsonValue::Number(number) => number.as_f64() != Some(1.0),
-        _ => true,
-    }) && !reasoning_effort_is_none;
-    let rejected_top_p = params.contains_key("top_p") && !reasoning_effort_is_none;
+        JsonValue::Number(number) => number.as_f64() != Some(1.0_f64),
+        JsonValue::Bool(_) | JsonValue::Text(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
+            true
+        }
+    });
+    let rejected_top_p = params.contains_key("top_p");
     if !rejected_temperature && !rejected_top_p {
         return Ok(());
     }
@@ -225,17 +219,42 @@ fn map_gpt_5_sampling_params(
         }
         return Ok(());
     }
-    let rejected = match (rejected_temperature, rejected_top_p) {
-        (true, true) => "temperature, top_p",
-        (true, false) => "temperature",
-        (false, true) => "top_p",
-        (false, false) => return Ok(()),
+
+    Err(unsupported_gpt_5_sampling_error(
+        resolved_model,
+        rejected_temperature,
+        rejected_top_p,
+    ))
+}
+
+fn is_gpt_5_model(model: &str) -> bool {
+    let catalog = CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
     };
-    Err(ResponsesParametersError::UnsupportedParams {
+    matches!(
+        select_policy(model, &catalog),
+        ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search
+    )
+}
+
+fn unsupported_gpt_5_sampling_error(
+    model: &str,
+    rejected_temperature: bool,
+    rejected_top_p: bool,
+) -> ResponsesParametersError {
+    let rejected = if rejected_temperature && rejected_top_p {
+        "temperature, top_p"
+    } else if rejected_temperature {
+        "temperature"
+    } else {
+        "top_p"
+    };
+    ResponsesParametersError::UnsupportedParams {
         provider: String::from("databricks"),
         model: model.to_owned(),
         params: String::from(rejected),
-    })
+    }
 }
 
 impl CreateCapabilities for DatabricksProvider<'_> {
@@ -274,7 +293,7 @@ fn databricks_failure(error: DatabricksError) -> ConfigFailure {
     })
 }
 
-fn dispatch_failure(error: DispatchError) -> ConfigFailure {
+fn dispatch_failure(error: &DispatchError) -> ConfigFailure {
     ConfigFailure::new(EnvironmentError {
         message: error.to_string(),
     })

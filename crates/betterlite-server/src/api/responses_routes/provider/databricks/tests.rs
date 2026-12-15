@@ -5,7 +5,6 @@
 )]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -479,7 +478,9 @@ fn provider_failures_keep_status_message_and_headers() {
 #[case::temperature(r#"{"model":"cloud-gpt","input":"hello","temperature":0.5}"#)]
 #[case::top_p(r#"{"model":"cloud-gpt","input":"hello","top_p":0.9}"#)]
 #[tokio::test]
-async fn databricks_route_reaches_serving_endpoints_responses_once(#[case] invalid_body: &str) {
+async fn databricks_route_reaches_serving_endpoints_responses_once(
+    #[case] invalid_body: &'static str,
+) {
     let upstream = serve(
         reply("200 OK", &[("content-type", "application/json")], RESPONSE),
         Duration::ZERO,
