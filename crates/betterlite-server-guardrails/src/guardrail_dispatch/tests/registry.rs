@@ -330,12 +330,12 @@ async fn classes_invalid_reinit_restores_previous() {
 }
 
 #[tokio::test]
-async fn classes_failed_rename_does_not_restore_the_old_name() {
+async fn classes_failed_rename_restores_the_original_name() {
     let settings = ports();
     let held = runtime(&settings);
     install(&held, "tools", PERMISSION).await;
     let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), settings).unwrap());
-    assert!(classes.live("tools").await.is_some());
+    let original = classes.live("tools").await.unwrap();
     held.handler()
         .write()
         .await
@@ -344,10 +344,21 @@ async fn classes_failed_rename_does_not_restore_the_old_name() {
             GuardrailDefinitionLocation::Db,
         )
         .unwrap();
-    assert!(classes.live("tools").await.is_none());
-    assert!(classes.by_name("guard-tools").await.is_none());
+    assert!(Arc::ptr_eq(
+        &original,
+        &classes.live("tools").await.unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+        &original,
+        &classes.by_name("guard-tools").await.unwrap()
+    ));
     assert!(classes.by_name("renamed").await.is_none());
-    assert!(classes.callbacks().callbacks().await.is_empty());
+    let listed = classes.callbacks().callbacks().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].guardrail().unwrap().guardrail_name(),
+        Some("guard-tools")
+    );
 }
 
 #[tokio::test]

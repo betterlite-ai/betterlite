@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::iter;
 use std::mem;
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::third_party_init_b::typesafe::initialize_typesafe;
 use futures_util::future::BoxFuture;
-use tokio::sync::{OnceCell, RwLock};
+use tokio::sync::RwLock;
 
 use super::callback::LiveCallback;
 use super::error::DispatchError;
@@ -23,9 +24,8 @@ mod entry;
 pub(super) mod pending;
 
 use entry::Entry;
-use pending::{Pending, resolve};
+use pending::{BuildCallback, Pending};
 
-pub(super) type Slot = Arc<OnceCell<Arc<LiveCallback>>>;
 type Cache = BTreeMap<String, Entry>;
 struct LiveSource<R: GuardrailRows>(Arc<GuardrailClasses<R>>);
 pub struct GuardrailClasses<R: GuardrailRows> {
@@ -67,29 +67,29 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     }
     #[must_use]
     pub async fn pipeline(&self) -> RegisteredGuardrails {
-        let entries = resolved(self.pending().await)
+        let entries = self
+            .resolved()
             .await
             .into_iter()
-            .map(|(_id, callback)| RegisteredEntry(callback))
+            .map(|callback| RegisteredEntry(callback))
             .collect();
         RegisteredGuardrails(entries)
     }
     #[must_use]
     pub async fn live(&self, id: &str) -> Option<Arc<LiveGuardrail>> {
-        let callback = resolved(self.pending().await)
+        let (_, pending) = self
+            .pending()
             .await
             .into_iter()
-            .find(|(key, _callback)| key == id)?
-            .1;
-        Some(Arc::clone(&callback.live))
+            .find(|(key, _group)| key == id)?;
+        let callbacks = pending.resolve().await;
+        Some(Arc::clone(&callbacks.first()?.live))
     }
     pub(super) async fn selected(&self, name: &str) -> Option<Arc<LiveCallback>> {
-        for (_id, callback) in resolved(self.pending().await).await {
-            if callback.base.settings.guardrail_name.as_deref() == Some(name) {
-                return Some(callback);
-            }
-        }
-        None
+        self.resolved()
+            .await
+            .into_iter()
+            .find(|callback| callback.base.settings.guardrail_name.as_deref() == Some(name))
     }
     #[must_use]
     // ast-grep-ignore: no-padded-one-line-functions - the task names GuardrailClasses::by_name for B3682 get_initialized_guardrail_callback
@@ -113,61 +113,43 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
         cache: &mut Cache,
     ) -> Vec<(String, Pending<'ports>)> {
         let mut old = mem::take(cache);
-        let mut callbacks = handler.all_callbacks();
-        let mut listed = Vec::new();
-        let mut siblings = Vec::new();
-        for row in handler.list_in_memory_guardrails() {
-            let Some(callback) = callbacks.next() else {
-                break;
-            };
+        let rows = handler.list_in_memory_guardrails();
+        let mut siblings = handler.all_callbacks().skip(rows.len());
+        let mut listed = Vec::with_capacity(rows.len());
+        for (row, primary) in rows.into_iter().zip(handler.all_callbacks()) {
             let Some(id) = row.guardrail_id.clone() else {
                 continue;
             };
-            let mut entry = Entry::reconcile(old.remove(&id), row, callback);
-            let siblings_ready = entry.siblings.iter().all(|slot| slot.get().is_some());
-            if entry.primary.get().is_some() && siblings_ready {
-                entry.fallback = None;
+            let entry = Entry::reconcile(old.remove(&id), row, primary);
+            let group = iter::once(primary).chain(siblings.by_ref().take(entry.siblings));
+            let mut builds = Vec::new();
+            for callback in group {
+                if entry.slot.current.get().is_none() {
+                    builds.push(self.prepare(callback, &entry.row));
+                }
             }
-            let prior = entry.fallback.as_deref();
-            let prior_primary = prior.map(|prior_entry| Arc::clone(&prior_entry.primary));
-            let prior_siblings = prior.map_or_else(Vec::new, |source| source.siblings.clone());
-            let primary = Arc::clone(&entry.primary);
-            let prepared = self.prepare(callback, &entry.row, primary, prior_primary);
-            listed.push((id.clone(), prepared));
-            for (index, sibling_slot) in entry.siblings.iter().enumerate() {
-                let old_sibling = prior_siblings.get(index).cloned();
-                siblings.push((id.clone(), Arc::clone(sibling_slot), old_sibling));
-            }
-            cache.insert(id, entry);
-        }
-        for ((id, slot, prior), callback) in siblings.into_iter().zip(callbacks) {
-            if let Some(entry) = cache.get(&id) {
-                listed.push((id, self.prepare(callback, &entry.row, slot, prior)));
-            }
+            let pending = Pending {
+                name: entry.row.guardrail_name.clone(),
+                slot: Arc::clone(&entry.slot),
+                builds,
+            };
+            cache.insert(id.clone(), entry);
+            listed.push((id, pending));
         }
         listed
     }
+
     fn prepare<'ports>(
         &'ports self,
         callback: &GuardrailCallback,
         row: &Guardrail,
-        slot: Slot,
-        prior: Option<Slot>,
-    ) -> Pending<'ports> {
-        let name = row.guardrail_name.clone();
-        if let Some(ready) = slot.get() {
-            return Pending::Ready {
-                callback: Arc::clone(ready),
-                prior,
-                name,
-            };
-        }
+    ) -> BuildCallback<'ports> {
         // TypeSafe's compression marker still builds its compactor from the resolved row.
         let build: Build<'ports> = if matches!(
             callback.spec,
             CallbackSpec::Compression(CompressionKind::Typesafe)
         ) {
-            let args = initialize_typesafe(&row.litellm_params, Some(&name));
+            let args = initialize_typesafe(&row.litellm_params, Some(&row.guardrail_name));
             let settings = callback.base.clone();
             Box::pin(async move { self.ports.typesafe(&args?, settings) })
         } else {
@@ -176,55 +158,38 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
         let base = Arc::new(callback.base.clone());
         let token = self.ports.token.clone();
         let scoping = callback.scoping;
-        Pending::New {
-            slot,
-            prior,
-            name,
-            build: Box::pin(async move {
-                let live = Arc::new(build.await?);
-                Ok(Arc::new(LiveCallback {
-                    live,
-                    base,
-                    token,
-                    scoping,
-                }))
-            }),
-        }
-    }
-    async fn resolved_callbacks(&self) -> Vec<Arc<dyn ProxyCallback>> {
-        resolved(self.pending().await)
-            .await
-            .into_iter()
-            .map(|(_id, callback)| -> Arc<dyn ProxyCallback> { callback })
-            .collect()
-    }
-}
-pub(super) async fn resolved(
-    pending: Vec<(String, Pending<'_>)>,
-) -> Vec<(String, Arc<LiveCallback>)> {
-    let mut resolutions = Vec::with_capacity(pending.len());
-    for (id, callback) in pending {
-        resolutions.push(resolve(callback, id).await);
-    }
-    let failed_ids: BTreeSet<_> = resolutions
-        .iter()
-        .filter(|resolution| resolution.failed)
-        .map(|resolution| resolution.id.clone())
-        .collect();
-    resolutions
-        .into_iter()
-        .filter_map(|resolution| {
-            let callback = if failed_ids.contains(&resolution.id) {
-                resolution.previous
-            } else {
-                resolution.callback
-            }?;
-            Some((resolution.id, callback))
+        Box::pin(async move {
+            let live = Arc::new(build.await?);
+            Ok(Arc::new(LiveCallback {
+                live,
+                base,
+                token,
+                scoping,
+            }))
         })
-        .collect()
+    }
+
+    async fn resolved(&self) -> Vec<Arc<LiveCallback>> {
+        let mut primaries = Vec::new();
+        let mut siblings = Vec::new();
+        for (_id, pending) in self.pending().await {
+            let mut callbacks = pending.resolve().await.into_iter();
+            primaries.extend(callbacks.next());
+            siblings.extend(callbacks);
+        }
+        primaries.extend(siblings);
+        primaries
+    }
 }
 impl<R: GuardrailRows + 'static> ProxyCallbackSource for LiveSource<R> {
     fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
-        Box::pin(self.0.resolved_callbacks())
+        Box::pin(async {
+            self.0
+                .resolved()
+                .await
+                .into_iter()
+                .map(|callback| -> Arc<dyn ProxyCallback> { callback })
+                .collect()
+        })
     }
 }

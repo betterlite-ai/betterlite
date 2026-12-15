@@ -1,77 +1,63 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::future::BoxFuture;
+use tokio::sync::OnceCell;
 
 use super::super::callback::LiveCallback;
 use super::super::error::DispatchError;
-use super::Slot;
 
-pub(in crate::guardrail_dispatch) enum Pending<'ports> {
-    Ready {
-        callback: Arc<LiveCallback>,
-        prior: Option<Slot>,
-        name: String,
-    },
-    New {
-        slot: Slot,
-        prior: Option<Slot>,
-        build: BoxFuture<'ports, Result<Arc<LiveCallback>, DispatchError>>,
-        name: String,
-    },
+type Callbacks = Vec<Arc<LiveCallback>>;
+pub(in crate::guardrail_dispatch) type BuildCallback<'ports> =
+    BoxFuture<'ports, Result<Arc<LiveCallback>, DispatchError>>;
+
+pub(in crate::guardrail_dispatch) struct Slot {
+    pub(in crate::guardrail_dispatch) current: OnceCell<Callbacks>,
+    pub(in crate::guardrail_dispatch) previous: Mutex<Callbacks>,
 }
 
-pub(super) struct Resolution {
-    pub(super) id: String,
-    pub(super) callback: Option<Arc<LiveCallback>>,
-    pub(super) previous: Option<Arc<LiveCallback>>,
-    pub(super) failed: bool,
-}
-
-pub(super) async fn resolve(pending: Pending<'_>, id: String) -> Resolution {
-    match pending {
-        Pending::Ready {
-            callback,
-            prior,
-            name,
-        } => Resolution {
-            id,
-            callback: Some(callback),
-            previous: previous_callback(prior.as_ref(), &name),
-            failed: false,
-        },
-        Pending::New {
-            slot,
-            prior,
-            build,
-            name,
-        } => {
-            let attempted = slot.get_or_try_init(|| build).await;
-            let previous = previous_callback(prior.as_ref(), &name);
-            match attempted {
-                Ok(callback) => Resolution {
-                    id,
-                    callback: Some(Arc::clone(callback)),
-                    previous,
-                    failed: false,
-                },
-                Err(error) => {
-                    tracing::error!(guardrail=%name,%error,"guardrail initialization failed");
-                    Resolution {
-                        id,
-                        callback: None,
-                        previous,
-                        failed: true,
-                    }
-                }
-            }
-        }
+impl Slot {
+    pub(super) fn working(&self) -> Callbacks {
+        let previous = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
+        self.current.get().unwrap_or(&previous).clone()
     }
 }
 
-fn previous_callback(prior: Option<&Slot>, name: &str) -> Option<Arc<LiveCallback>> {
-    prior.and_then(|old| {
-        old.get()
-            .filter(|callback| callback.base.settings.guardrail_name.as_deref() == Some(name))
-            .cloned()
-    })
+pub(in crate::guardrail_dispatch) struct Pending<'ports> {
+    pub(in crate::guardrail_dispatch) name: String,
+    pub(in crate::guardrail_dispatch) slot: Arc<Slot>,
+    pub(in crate::guardrail_dispatch) builds: Vec<BuildCallback<'ports>>,
+}
+
+impl Pending<'_> {
+    pub(in crate::guardrail_dispatch) async fn resolve(self) -> Callbacks {
+        if let Some(ready) = self.slot.current.get() {
+            return ready.clone();
+        }
+        // Presidio's primary and output hooks must become visible in the same generation.
+        let result = self
+            .slot
+            .current
+            .get_or_try_init(|| async move {
+                let mut callbacks = Vec::with_capacity(self.builds.len());
+                for build in self.builds {
+                    callbacks.push(build.await?);
+                }
+                Ok::<_, DispatchError>(callbacks)
+            })
+            .await;
+        match result {
+            Ok(ready) => {
+                self.slot
+                    .previous
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
+                ready.clone()
+            }
+            Err(error) => {
+                tracing::error!(guardrail = %self.name, %error, "guardrail initialization failed");
+                self.slot.working()
+            }
+        }
+    }
 }

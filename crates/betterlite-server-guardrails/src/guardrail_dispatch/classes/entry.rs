@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::OnceCell;
 
 use betterlite_config::sections::guardrail_params::records::Guardrail;
@@ -6,29 +6,32 @@ use betterlite_guardrails::guardrail_initializers::presidio::initialize_presidio
 use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
 use betterlite_guardrails::guardrail_registry::changed::params_changed;
 
-use super::Slot;
+use super::pending::Slot;
 
 pub(super) struct Entry {
     pub(super) row: Guardrail,
-    pub(super) primary: Slot,
-    pub(super) siblings: Vec<Slot>,
-    pub(super) fallback: Option<Box<Entry>>,
+    pub(super) slot: Arc<Slot>,
+    pub(super) siblings: usize,
 }
 
 fn same_guardrail(entry: &Entry, row: &Guardrail) -> bool {
     if params_changed(Some(&entry.row), row).unwrap_or_else(|error| {
-        tracing::error!(%error,"cannot compare guardrails, replacing instance");
+        tracing::error!(%error, "cannot compare guardrails, replacing instance");
         true
     }) || entry.row.guardrail_info != row.guardrail_info
     {
         return false;
     }
+    // TypeSafe distinguishes explicit fail_closed from the same value supplied by default.
     let old_fields = entry.row.litellm_params.base.sent_fields();
     let new_fields = row.litellm_params.base.sent_fields();
     match (old_fields, new_fields) {
-        (Ok(before), Ok(after)) => before == after,
+        (Ok(before), Ok(after)) => {
+            before.contains_key("unreachable_fallback")
+                == after.contains_key("unreachable_fallback")
+        }
         (Err(error), _) | (_, Err(error)) => {
-            tracing::error!(%error,"cannot compare guardrails, replacing instance");
+            tracing::error!(%error, "cannot compare guardrails, replacing instance");
             false
         }
     }
@@ -39,32 +42,30 @@ impl Entry {
         row: Guardrail,
         callback: &GuardrailCallback,
     ) -> Self {
-        let candidate = match previous {
+        let saved = match previous {
             Some(entry) if same_guardrail(&entry, &row) => return entry,
-            other => other,
+            Some(entry) => entry.slot.working(),
+            None => Vec::new(),
         };
-        let mut prior = candidate.and_then(|mut entry| match entry.primary.get() {
-            Some(_) => Some(entry),
-            None => entry.fallback.take().map(|inner| *inner),
-        });
-        if let Some(entry) = &mut prior {
-            entry.fallback = None;
-        }
-        // Only Presidio expands into siblings. The handler exposes them after all primaries.
-        let mut siblings = Vec::new();
-        if matches!(callback.spec, CallbackSpec::Presidio(_)) {
+        // The handler lists siblings after all primaries. Only Presidio expands into siblings.
+        let siblings = if matches!(callback.spec, CallbackSpec::Presidio(_)) {
             match initialize_presidio(&row.litellm_params, Some(&row.guardrail_name)) {
-                Ok(roles) => {
-                    siblings.extend(roles.iter().skip(1).map(|_role| Arc::new(OnceCell::new())));
+                Ok(roles) => roles.len().saturating_sub(1),
+                Err(error) => {
+                    tracing::error!(%error, "cannot recover Presidio roles");
+                    0
                 }
-                Err(error) => tracing::error!(%error,"cannot recover Presidio roles"),
             }
-        }
+        } else {
+            0
+        };
         Self {
             row,
-            primary: Arc::new(OnceCell::new()),
+            slot: Arc::new(Slot {
+                current: OnceCell::new(),
+                previous: Mutex::new(saved),
+            }),
             siblings,
-            fallback: prior.map(Box::new),
         }
     }
 }
