@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::error::Error as StdError;
 use std::io;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -6,7 +7,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::migration_ledger::lock::JitterSource;
-use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::postgres_store::table_client::StoreTableClient;
@@ -20,8 +20,6 @@ use betterlite_db::tool_spend::RetryPause;
 use betterlite_server_ops::config_param_cache::store::{
     ConfigParamStore as _, TableConfigParamStore,
 };
-use deadpool_postgres::tokio_postgres::Error as PgError;
-use deadpool_postgres::{PoolError, TimeoutType};
 
 pub(super) async fn read_config_param(
     store: &PostgresStore,
@@ -57,30 +55,16 @@ pub(super) async fn read_config_param(
 }
 
 #[must_use]
-pub(super) fn into_db_error(error: TableOpsError<Infallible>) -> DbError<RowError> {
+pub(crate) fn into_db_error(error: TableOpsError<Infallible>) -> DbError<RowError> {
     match error {
         TableOpsError::NoDbConnected => DbError::NoDbConnected,
         TableOpsError::Database { source } => source,
         TableOpsError::Lookup { source } => match source {},
-        TableOpsError::Timeout {
-            operation: "acquire",
-            ..
-        } => DbError::Pool {
-            source: PoolFailure {
-                driver: PoolError::Timeout(TimeoutType::Wait),
-            },
-        },
-        TableOpsError::Timeout { .. } => DbError::Backend {
-            source: DriverError {
-                driver: PgError::__private_api_timeout(),
-            },
-        },
-        TableOpsError::Encode { source, .. } => DbError::InvalidRecord {
-            source: RowError::Json(source),
-        },
         table_error @ (TableOpsError::MissingAttribute { .. }
         | TableOpsError::MissingField { .. }
-        | TableOpsError::WrongType { .. }) => DbError::InvalidRecord {
+        | TableOpsError::WrongType { .. }
+        | TableOpsError::Encode { .. }
+        | TableOpsError::Timeout { .. }) => DbError::InvalidRecord {
             source: RowError::Json(serde_json::Error::io(io::Error::other(
                 PreservedTableError {
                     source: table_error,
@@ -88,6 +72,20 @@ pub(super) fn into_db_error(error: TableOpsError<Infallible>) -> DbError<RowErro
             ))),
         },
     }
+}
+
+#[must_use]
+pub(super) fn preserved_table_error(
+    error: &DbError<RowError>,
+) -> Option<&TableOpsError<Infallible>> {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(error);
+    while let Some(cause) = current {
+        if let Some(table) = cause.downcast_ref::<TableOpsError<Infallible>>() {
+            return Some(table);
+        }
+        current = cause.source();
+    }
+    None
 }
 
 // The legacy ConfigRowReader error only carries RowError; keep the table error reachable as the typed source.

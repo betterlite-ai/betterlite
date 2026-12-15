@@ -1,0 +1,242 @@
+use super::failure::Failure;
+use super::usage::UsageRecord;
+use betterlite_bedrock::{
+    converse_events::response::{ConverseChunk, ConverseDelta},
+    converse_usage::Usage as ConverseUsage,
+    invoke_events::DecoderClock,
+};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat_choices::{
+    stream::chunk_parser,
+    wire::{StreamDelta, StreamReply},
+};
+use betterlite_openai::stream::chunk::{Chunk, ChunkError};
+use betterlite_streaming::stream_chunk_shaping::records::{GenericChunk, JsonValue, Usage};
+use betterlite_streaming::stream_chunk_shaping::{
+    ChunkShaper,
+    decision::{is_chunk_non_empty, strip_role_from_delta},
+    records::{ChunkResponseObject, StreamChunk},
+    usage_totals::{calculate_total_usage, record_usage_only_chunk},
+};
+use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
+use serde::Serialize;
+use serde_json::Number;
+
+#[derive(Serialize)]
+pub(super) struct Frame<Delta, Tokens> {
+    id: Option<String>,
+    model: Option<String>,
+    choices: [Choice<Delta>; 1],
+    usage: Option<Tokens>,
+}
+
+#[derive(Serialize)]
+struct Choice<Delta> {
+    delta: Delta,
+    index: i64,
+    finish_reason: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct TextDelta {
+    content: String,
+    tool_calls: Option<[JsonValue; 1]>,
+}
+
+impl<Delta, Tokens> Frame<Delta, Tokens> {
+    const fn new(
+        id: Option<String>,
+        model: Option<String>,
+        choice: Choice<Delta>,
+        usage: Option<Tokens>,
+    ) -> Self {
+        Self {
+            id,
+            model,
+            choices: [choice],
+            usage,
+        }
+    }
+}
+
+impl From<ConverseChunk> for Frame<ConverseDelta, ConverseUsage> {
+    fn from(chunk: ConverseChunk) -> Self {
+        let choice = Choice {
+            delta: chunk.delta,
+            index: chunk.index,
+            finish_reason: chunk.finish_reason,
+        };
+        Self::new(Some(chunk.id), Some(chunk.model), choice, chunk.usage)
+    }
+}
+
+impl From<GenericChunk> for Frame<TextDelta, Usage> {
+    fn from(chunk: GenericChunk) -> Self {
+        let delta = TextDelta {
+            content: chunk.text,
+            tool_calls: chunk.tool_use.map(|tool| [tool]),
+        };
+        let index = chunk.index.unwrap_or_default();
+        let finish_reason = chunk.is_finished.then_some(chunk.finish_reason);
+        Self::new(
+            None,
+            None,
+            Choice {
+                delta,
+                index,
+                finish_reason,
+            },
+            chunk.usage,
+        )
+    }
+}
+
+pub(super) fn stop(model: String, clock: DecoderClock) -> Result<StreamReply, Failure> {
+    let choice = Choice {
+        delta: StreamDelta::default(),
+        index: 0,
+        finish_reason: Some(String::from("stop")),
+    };
+    let frame = Frame::<_, Usage>::new(None, Some(model), choice, None);
+    let raw = serde_json::to_value(frame).map_err(Failure::Encode)?;
+    chunk_parser(&raw, clock.next_id, clock.now).map_err(Failure::Chunk)
+}
+
+#[rustfmt::skip]
+pub(super) fn apply_identity(reply: &mut StreamReply, shaper: &mut ChunkShaper) {
+    let id = shaper.response_id.get_or_insert_with(|| reply.id.clone());
+    reply.id.clone_from(id);
+    reply.created = *shaper.created.get_or_insert(reply.created);
+}
+
+pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Result<bool, Failure> {
+    let mut chunk: StreamChunk =
+        serde_json::from_slice(&serde_json::to_vec(reply).map_err(Failure::Encode)?)
+            .map_err(Failure::Decode)?;
+    let delta = chunk
+        .choices
+        .first()
+        .map_or_else(Default::default, |choice| choice.delta.clone());
+    let finishes = reply
+        .choices
+        .iter()
+        .any(|choice| choice.finish_reason.is_some());
+    let emit =
+        finishes || is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default());
+    if emit {
+        strip_role_from_delta(shaper, &mut chunk);
+        let role = chunk
+            .choices
+            .first()
+            .and_then(|choice| choice.delta.role.clone());
+        if let Some(choice) = reply.choices.first_mut() {
+            choice.delta.role = role;
+        }
+    }
+    if reply.usage.take().is_some() {
+        record_usage_summary(shaper, chunk);
+    }
+    Ok(emit)
+}
+
+const CACHE_CREATION: &str = "cache_creation_input_tokens";
+const CACHE_READ: &str = "cache_read_input_tokens";
+
+// LiteLLM's streamed usage keeps the counts and cache counters an earlier event reported, so the summary starts from them.
+fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
+    let earlier = shaper
+        .chunks
+        .first()
+        .and_then(|summary| summary.usage.as_ref());
+    let previous = earlier.map(|usage| UsageCounts {
+        prompt: Some(usage.prompt_tokens),
+        completion: Some(usage.completion_tokens),
+        cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
+        cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
+    });
+    let incoming = chunk.usage.as_ref().map(|usage| UsageCounts {
+        prompt: Some(usage.prompt_tokens),
+        completion: Some(usage.completion_tokens),
+        cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
+        cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
+    });
+    let counts = absorb_usage_counts(previous.unwrap_or_default(), incoming.unwrap_or_default());
+    record_usage_only_chunk(shaper, chunk);
+    let mut total = calculate_total_usage(&shaper.chunks);
+    total.prompt_tokens = counts.prompt.unwrap_or(total.prompt_tokens);
+    total.completion_tokens = counts.completion.unwrap_or(total.completion_tokens);
+    total.total_tokens = total.prompt_tokens.saturating_add(total.completion_tokens);
+    if let Some(count) = counts.cache_creation {
+        total.extra.insert(
+            String::from(CACHE_CREATION),
+            JsonValue::Number(Number::from(count)),
+        );
+    }
+    if let Some(count) = counts.cache_read {
+        total.extra.insert(
+            String::from(CACHE_READ),
+            JsonValue::Number(Number::from(count)),
+        );
+    }
+    shaper.chunks.truncate(1);
+    if let Some(summary) = shaper.chunks.first_mut() {
+        summary.usage = Some(total);
+    }
+}
+
+pub(super) fn usage(
+    chunk: StreamChunk,
+    shaper: &mut ChunkShaper,
+    clock: DecoderClock,
+) -> Result<StreamReply, Failure> {
+    let raw = serde_json::to_value(chunk).map_err(Failure::Encode)?;
+    let mut reply = chunk_parser(&raw, clock.next_id, clock.now)?;
+    apply_identity(&mut reply, shaper);
+    Ok(reply)
+}
+
+// The typed delta rejects every key outside its seven, so a provider's other ones leave the relayed chunk.
+#[rustfmt::skip]
+const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
+
+// Bedrock's usage carries details the typed reader rejects, so that origin lifts it aside and grafts it back after the parse.
+#[derive(Clone, Copy, Debug)]
+pub enum UsageMode {
+    Typed,
+    Grafted,
+}
+
+pub fn frame(
+    event: &[u8],
+    model: &str,
+    include_usage: bool,
+    mode: UsageMode,
+) -> Result<Option<Json>, ChunkError> {
+    let mut body: JsonObject = serde_json::from_slice(event)?;
+    let usage = match mode {
+        UsageMode::Typed => None,
+        UsageMode::Grafted => body.shift_remove("usage"),
+    };
+    if let Some(Json::List(choices)) = body.get_mut("choices") {
+        for choice in choices {
+            let Json::Object(fields) = choice else {
+                continue;
+            };
+            if let Some(Json::Object(delta)) = fields.get_mut("delta") {
+                delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
+            }
+        }
+    }
+    let Some(chunk) = Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)? else {
+        return Ok(None);
+    };
+    let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
+    if include_usage && let Some(raw @ Json::Object(_)) = usage {
+        let mut record: UsageRecord = serde_json::from_value(serde_json::to_value(&raw)?)?;
+        record.fill_completion_details();
+        let projected: Json = serde_json::from_value(serde_json::to_value(record)?)?;
+        reply.insert(String::from("usage"), projected);
+    }
+    Ok(Some(Json::Object(reply)))
+}

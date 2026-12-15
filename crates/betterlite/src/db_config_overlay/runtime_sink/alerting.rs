@@ -7,10 +7,12 @@ use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_redact::structured::REDACTED;
-use betterlite_server::proxy_logging::state::{ProxyLoggingError, ProxyLoggingUpdate};
+use betterlite_server::proxy_logging::state::{
+    ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate, values,
+};
 use serde::Deserialize;
+use serde::de::value::MapDeserializer;
 
 #[derive(thiserror::Error)]
 pub(super) enum AlertingError {
@@ -44,9 +46,9 @@ impl fmt::Debug for AlertingError {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("the {name} alerting destination is not supported")]
+#[error("alerting destination {position} is not supported")]
 pub(super) struct UnsupportedDestinationError {
-    name: String,
+    position: usize,
 }
 
 pub(super) struct AlertingInput<'value> {
@@ -107,6 +109,17 @@ pub(super) fn convert(input: &AlertingInput<'_>) -> Result<Converted, AlertingEr
     })
 }
 
+pub(super) fn apply_converted(
+    logging: &ProxyLogging,
+    converted: Converted,
+) -> Result<(), AlertingError> {
+    for warning in converted.unsupported {
+        tracing::error!("[Non-Blocking Error] {warning}");
+    }
+    values::update_values(logging, converted.update)
+        .map_err(|source| AlertingError::Apply { source })
+}
+
 fn parse_setting<'value, T>(
     field: &'static str,
     setting: Option<&'value JsonValue>,
@@ -126,19 +139,23 @@ fn parse_args(setting: Option<&JsonValue>) -> Result<Option<RawAlertingArgs>, Al
     let Some(raw) = setting.filter(|entry| !entry.is_null()) else {
         return Ok(None);
     };
-    if !raw.is_object() {
+    let JsonValue::Object(fields) = raw else {
         return RawAlertingArgs::deserialize(raw)
             .map(Some)
             .map_err(|source| AlertingError::Parse {
                 field: "alerting_args",
                 source,
             });
-    }
-    let text = normalize_args_text(raw).map_err(|source| AlertingError::Parse {
-        field: "alerting_args",
-        source,
-    })?;
-    serde_json::from_str(&text)
+    };
+    let replacements: Vec<Option<JsonValue>> = fields
+        .iter()
+        .map(|(key, value)| normalized_args_value(key, value))
+        .collect();
+    let entries = fields
+        .iter()
+        .zip(&replacements)
+        .map(|((key, value), replacement)| (key.as_str(), replacement.as_ref().unwrap_or(value)));
+    RawAlertingArgs::deserialize(MapDeserializer::<_, serde_json::Error>::new(entries))
         .map(Some)
         .map_err(|source| AlertingError::Parse {
             field: "alerting_args",
@@ -146,37 +163,21 @@ fn parse_args(setting: Option<&JsonValue>) -> Result<Option<RawAlertingArgs>, Al
         })
 }
 
-fn normalize_args_text(raw: &JsonValue) -> Result<String, serde_json::Error> {
-    let JsonValue::Object(fields) = raw else {
-        return serde_json::to_string(raw);
+fn normalized_args_value(key: &str, value: &JsonValue) -> Option<JsonValue> {
+    let JsonValue::Number(number) = value else {
+        return None;
     };
-    let mut entries = Vec::with_capacity(fields.len());
-    for (key, value) in fields {
-        let encoded_key = serde_json::to_string(key)?;
-        let encoded_value = normalized_field_text(key, value)?;
-        entries.push(format!("{encoded_key}:{encoded_value}"));
+    if key == "log_to_console" {
+        return None;
     }
-    Ok(format!("{{{}}}", entries.join(",")))
-}
-
-fn normalized_field_text(key: &str, value: &JsonValue) -> Result<String, serde_json::Error> {
-    match value {
-        JsonValue::Number(number) if is_money_field(key) => {
-            serde_json::to_string(&number.to_string())
-        }
-        JsonValue::Number(number) if key == "log_to_console" => serde_json::to_string(number),
-        JsonValue::Number(number) => {
-            let text = number
-                .as_f64()
-                .map_or_else(|| number.to_string(), |rounded| rounded.to_string());
-            serde_json::to_string(&text)
-        }
-        JsonValue::Null
-        | JsonValue::Bool(_)
-        | JsonValue::String(_)
-        | JsonValue::Array(_)
-        | JsonValue::Object(_) => serde_json::to_string(value),
-    }
+    let text = if is_money_field(key) {
+        number.to_string()
+    } else {
+        number
+            .as_f64()
+            .map_or_else(|| number.to_string(), |rounded| rounded.to_string())
+    };
+    Some(JsonValue::String(text))
 }
 
 fn is_money_field(key: &str) -> bool {
@@ -194,25 +195,15 @@ fn split_destinations(
 ) -> (Vec<AlertDestination>, Vec<UnsupportedDestinationError>) {
     let mut supported = Vec::new();
     let mut unsupported = Vec::new();
-    for name in names {
+    for (index, name) in names.iter().enumerate() {
         match destination(name) {
             Some(parsed) => supported.push(parsed),
             None => unsupported.push(UnsupportedDestinationError {
-                name: redact_destination(name),
+                position: index.saturating_add(1),
             }),
         }
     }
     (supported, unsupported)
-}
-
-fn redact_destination(name: &str) -> String {
-    if name.contains("://") {
-        return REDACTED.to_owned();
-    }
-    Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_or_else(
-        |_| REDACTED.to_owned(),
-        |redactor| redactor.redact_string(name),
-    )
 }
 
 fn destination(name: &str) -> Option<AlertDestination> {

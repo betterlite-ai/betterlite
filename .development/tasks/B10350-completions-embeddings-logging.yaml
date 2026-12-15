@@ -1,0 +1,77 @@
+id: B10350
+title: /v1/completions and /v1/embeddings log success and failure on the request's state
+description: >-
+  LiteLLM's atext_completion and aembedding go through the same @client exits as chat. A served call logs success
+  through _dispatch_success_logging (utils.py L1347-L1432), deferred behind the post-call hook when post-call
+  guardrails are active and the request does not stream; a failed call logs through the except branch (L2208-L2224).
+  The completions handler then runs post_call_failure_hook and raises a ProxyException that carries only the call id
+  header (proxy_server.py L12258-L12273), and embeddings goes through _handle_llm_api_exception (L12388-L12395). A
+  streamed text completion is a TextCompletionStreamWrapper over a chat CustomStreamWrapper (utils.py L7325): the
+  inner wrapper logs the assembled chat response when the stream ends and dispatches the failure handlers with
+  partial usage when it breaks. The outer wrapper is never armed for deferred logging, since the proxy arms only
+  CustomStreamWrapper objects and the anthropic_messages and aresponses routes, and a client that leaves early bills
+  nothing, since it has no `chunks` for the disconnect cleanup to read. After B8803 both routes hold the request's
+  state from the pre-call, and nothing logs on it. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Text completion (routes/completions.rs and routes/completions/). A full reply runs B10346's full-reply exit with
+  `SuccessResult::Other` of the response's JSON, with the same deferral rule around B8803's post_call_success_hook. A
+  failed call runs B10353's call step, then its hook step, and answers the route's own failure response with the call
+  id header, ignoring any replacement as LiteLLM does. A PreCallError runs the hook step with no logging object. The
+  stream relay (routes/completions/streaming.rs) records the chat chunks it decodes in B8633's ChunkLog; when the
+  upstream ends without an error it assembles them with B8633's ChatRequestLogging assembly and dispatches through
+  B10346's shared spawn, never parking. An upstream error mid-stream runs B10353's stream step and the hook step.
+
+
+  Embeddings (routes/embeddings.rs and routes/embeddings/). A served call runs the full-reply exit with
+  `SuccessResult::Embeddings`, deferred the same way. A failed call runs B10353's call step and then its route step; a
+  PreCallError runs the route step with no logging object.
+
+
+  Tests. In routes/completions/tests/ (names start with `completions_log_`), with a recording success and failure
+  logger: a full reply logs success once with the request's litellm_call_id; a stream logs once at its end with the
+  summed usage of its chunks; a client that drops mid-stream logs nothing; an upstream 500 logs one failure and runs a
+  recording proxy callback's failure hook once. In routes/embeddings/tests/ (names start with `embeddings_log_`): a
+  served call logs success once; with a post_call guardrail registered the log waits for the hook; an upstream 500
+  logs one failure and runs the failure hook once.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/routes/completions/**
+    - crates/betterlite-server/src/routes/embeddings.rs
+    - crates/betterlite-server/src/routes/embeddings/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7325-L7402
+    why: The text completion stream wraps a chat stream wrapper, which does the logging.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12258-L12273
+    why: The completions handler runs the failure hook and answers with the call id header only.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12388-L12395
+    why: The embeddings handler fails through _handle_llm_api_exception.
+dod:
+  - text: Served text completions, text completion streams and embeddings log success once on the request's own state.
+    proof: [completions-log-tests, embeddings-log-tests]
+  - text: A failed text completion or embeddings call logs its failure once and runs post_call_failure_hook.
+    proof: [completions-log-tests, embeddings-log-tests]
+checks:
+  optional: []
+  commands:
+    - id: completions-log-tests
+      why: a text completion or its stream never logs, logs twice, or a failed call skips the failure hook
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::.*completions_log_/)'
+    - id: embeddings-log-tests
+      why: an embeddings call never logs, ignores the deferral, or a failed call skips the failure hook
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::.*embeddings_log_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The success exit and its deferral: B10346. The failure exit: B10353. The chunk log and its assembly: B8633."
+  - "The pre-call step and the call hooks on these routes: B8803."
+pitfalls:
+  - "Do not arm deferred logging on the text completion stream; LiteLLM never arms it."
+  - "Record the chat chunks before they become text frames; the assembly reads chat deltas."
+  - "Call B8633's assembly, do not write a second one."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

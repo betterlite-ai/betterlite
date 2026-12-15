@@ -1,154 +1,38 @@
 use std::convert::Infallible;
-use std::fmt::Display;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_db::table_ops::{FailureFuture, FailureSink, TableFailureEvent, TableOpsError};
 use betterlite_db::tool_spend::RetryPause;
+use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
-use betterlite_models::decisions::Json;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_redact::structured::REDACTED;
-use betterlite_server::proxy_logging::state::{ProxyLogging, values};
+use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use indexmap::IndexMap;
 
 use crate::config_boot::alerting::{AlertingPort, AlertingUpdate};
 use crate::config_boot::error::ConfigBootError;
-use crate::db_config_overlay::state::{ConfigRowReader, RuntimeEffect, RuntimeSink};
+use crate::db_config_overlay::state::ConfigRowReader;
 
 mod alerting;
-mod rows;
+mod effects;
+pub mod redaction;
+pub(crate) mod rows;
 mod tests;
 
-use alerting::{AlertingError, AlertingInput, Converted, convert, parse_names};
+use alerting::{AlertingInput, apply_converted, convert};
+use redaction::AlertRedactor;
 
 pub struct LiveRuntimeSink {
     pub logging: Arc<ProxyLogging>,
     pub overrides: Arc<RuntimeOverrides>,
-}
-
-#[derive(Clone, Copy)]
-enum AlertingField {
-    Args,
-    Types,
-    Webhook,
-}
-
-impl LiveRuntimeSink {
-    fn alerting_threshold(&self) -> f64 {
-        self.logging
-            .slack_alerting()
-            .snapshot()
-            .settings
-            .alerting_threshold_seconds
-    }
-
-    fn apply_alerting(&self, values: Vec<JsonValue>) {
-        match parse_names(values) {
-            Ok(names) => {
-                let input = AlertingInput {
-                    alerting: Some(names.as_slice()),
-                    alerting_threshold: None,
-                    alert_types: None,
-                    alerting_args: None,
-                    alert_to_webhook_url: None,
-                    alert_type_config: None,
-                };
-                self.apply_alerting_input(&input);
-            }
-            Err(error) => tracing::error!("{error}"),
-        }
-    }
-
-    fn apply_alerting_field(&self, field: AlertingField, value: &JsonValue) {
-        let input = match field {
-            AlertingField::Args => AlertingInput {
-                alerting: None,
-                alerting_threshold: Some(self.alerting_threshold()),
-                alert_types: None,
-                alerting_args: Some(value),
-                alert_to_webhook_url: None,
-                alert_type_config: None,
-            },
-            AlertingField::Types => AlertingInput {
-                alerting: None,
-                alerting_threshold: None,
-                alert_types: Some(value),
-                alerting_args: None,
-                alert_to_webhook_url: None,
-                alert_type_config: None,
-            },
-            AlertingField::Webhook => AlertingInput {
-                alerting: None,
-                alerting_threshold: None,
-                alert_types: None,
-                alerting_args: None,
-                alert_to_webhook_url: Some(value),
-                alert_type_config: None,
-            },
-        };
-        self.apply_alerting_input(&input);
-    }
-
-    fn apply_alerting_input(&self, input: &AlertingInput<'_>) {
-        match convert(input) {
-            Ok(converted) => log_error(apply_converted(&self.logging, converted)),
-            Err(error) => tracing::error!("{error}"),
-        }
-    }
-}
-
-fn apply_converted(logging: &ProxyLogging, converted: Converted) -> Result<(), AlertingError> {
-    for warning in converted.unsupported {
-        tracing::error!("[Non-Blocking Error] {warning}");
-    }
-    values::update_values(logging, converted.update)
-        .map_err(|source| AlertingError::Apply { source })
-}
-
-fn log_error<E>(result: Result<(), E>)
-where
-    E: Display,
-{
-    if let Err(error) = result {
-        tracing::error!("{error}");
-    }
-}
-
-impl RuntimeSink for LiveRuntimeSink {
-    fn apply(&self, effect: RuntimeEffect) {
-        match effect {
-            RuntimeEffect::Alerting(values) => self.apply_alerting(values),
-            RuntimeEffect::AlertingArgs(value) => {
-                self.apply_alerting_field(AlertingField::Args, &value);
-            }
-            RuntimeEffect::AlertTypes(value) => {
-                self.apply_alerting_field(AlertingField::Types, &value);
-            }
-            RuntimeEffect::AlertToWebhookUrl(value) => {
-                self.apply_alerting_field(AlertingField::Webhook, &value);
-            }
-            RuntimeEffect::LitellmSetting { key, value } => {
-                self.overrides.set(key, value);
-            }
-            RuntimeEffect::UserUrlAllowedHosts(hosts) => {
-                log_error(self.overrides.set_user_url_allowed_hosts(hosts));
-            }
-            RuntimeEffect::UserUrlValidation(enabled) => {
-                self.overrides.set_user_url_validation(enabled);
-            }
-            RuntimeEffect::ProviderUrlAllowedHosts(hosts) => {
-                log_error(self.overrides.set_provider_url_allowed_hosts(hosts));
-            }
-        }
-    }
 }
 
 pub struct DatabaseConfigRows {
@@ -184,8 +68,25 @@ impl ConfigRowReader for DatabaseConfigRows {
     }
 }
 
+#[must_use]
+pub fn is_row_transport_failure(error: &DbError<RowError>) -> bool {
+    rows::preserved_table_error(error).map_or_else(
+        || is_native_transport_error(error),
+        |table| {
+            matches!(
+                table,
+                TableOpsError::Timeout {
+                    operation: "acquire",
+                    ..
+                }
+            )
+        },
+    )
+}
+
 pub struct ProxyLoggingFailureSink {
     pub logging: Arc<ProxyLogging>,
+    pub redactor: Arc<AlertRedactor>,
 }
 
 impl FailureSink<Infallible> for ProxyLoggingFailureSink {
@@ -199,11 +100,10 @@ impl FailureSink<Infallible> for ProxyLoggingFailureSink {
         }
         let mut message = event.error.to_string();
         message.extend(event.traceback.chars().take(1000));
-        let redacted = redact_failure_message(&message);
+        let redacted = self.redactor.redact(&message);
         let alert_message = format!("DB read/write call failed: {redacted}");
-        let logging = Arc::clone(&self.logging);
         Box::pin(async move {
-            let metadata: IndexMap<String, Json> = IndexMap::new();
+            let metadata = IndexMap::new();
             let alert = Alert {
                 message: &alert_message,
                 level: AlertLevel::High,
@@ -214,18 +114,22 @@ impl FailureSink<Infallible> for ProxyLoggingFailureSink {
                 api_base: None,
                 kwargs: &metadata,
             };
-            if let Err(error) = logging.slack_alerting().send_alert(alert).await {
+            if let Err(error) = self.logging.slack_alerting().send_alert(alert).await {
                 tracing::error!("the db failure alert could not be sent: {error}");
+            }
+            if has_sentry_destination(self.logging.as_ref()) {
+                tracing::error!(
+                    "the db failure alert could not be sent: Missing SENTRY_DSN from environment"
+                );
             }
         })
     }
 }
 
-fn redact_failure_message(text: &str) -> String {
-    Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_or_else(
-        |_| REDACTED.to_owned(),
-        |redactor| redactor.redact_string(text),
-    )
+fn has_sentry_destination(logging: &ProxyLogging) -> bool {
+    logging
+        .alerting()
+        .is_some_and(|destinations| destinations.contains(&AlertDestination::Sentry))
 }
 
 pub struct ProxyLoggingAlerts {

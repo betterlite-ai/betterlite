@@ -1,19 +1,18 @@
 id: B8613
-title: Guardrail classes in Started, and the proxy and collector run through the lifespan
+title: Guardrail classes in Started and in Shared
 description: >-
   This is the last part of the lifespan handoff. B10286 to B10299 build the production startup and shutdown steps,
   the config load, router and guardrail boot, the sync wiring and the start and stop halves with every shared value in
-  `Started`. Two things are left: the live guardrail classes, which need B8666, and switching the binary from calling
-  betterlite-server's `server::run` directly (crates/betterlite/src/main.rs `serve`) to B8375's proxy CLI over the
-  lifespan. The switch goes last, so the proxy that ships runs LiteLLM's startup and shutdown with its guardrails
-  dispatching.
+  `Started`, and B8610 hands those values to the server and runs every binary through the lifespan. One thing is left:
+  the live guardrail classes, which need B8666. This task builds them once in the lifespan and hands them to the server
+  as `Shared.guardrails.classes`.
 
 
   Started contract. `Started` is a struct in lifespan/started.rs; each public field below is the only instance, and
   later code clones the Arc. B10298 makes every field except `guardrail_classes`, which this task adds as
   `guardrail_classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>` (betterlite-server-guardrails guardrail_dispatch).
 
-  `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime, the spend report jobs and B8610's server tasks);
+  `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime and the spend report jobs; the server keeps its own request tracker);
   `store_slot: Arc<std::sync::OnceLock<Arc<PostgresStore>>>` and `availability: Arc<Availability>` (betterlite-db, made
   first, since load_config builds the guardrail rows and the audit repository before the database opens; the slot is
   filled once right after it opens); `database: Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same
@@ -70,35 +69,42 @@ description: >-
   `GuardrailClasses::new(Arc::clone(&started.guardrail_runtime), ports)` once; its error stops startup with the
   guardrail name, as a NotBuilt kind must. Wrap it in an Arc, hand `classes.callbacks()` (a live source that reads the
   handler on every call) to B8399's `add_guardrail_callbacks` on the one ProxyLogging, and keep it in
-  `Started.guardrail_classes` for SharedGuardrails.classes. The lifespan never calls init_callbacks.
+  `Started.guardrail_classes`. The lifespan never calls init_callbacks.
+
+
+  Shared. Add `guardrail_classes` to B8610's StartupOutputs (server/inputs.rs) and to `Started::outputs` (lifespan/handoff.rs),
+  and `classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>` to SharedGuardrails (state/shared.rs), cloned from it,
+  so B8790 fills its embedder slot and the policy routes reuse it. `StartupOutputs::in_memory` builds the classes over
+  its own runtime with in-memory ports.
+
+
+  Policy runtime. After B9320 the config load step holds one PolicyRuntime (crates/betterlite-server-ops/src/policy_runtime.rs)
+  over the live policy and attachment handles. Keep it as `Started.policies: Arc<PolicyRuntime>`, taken from the config load
+  output in lifespan.rs, add `policies` to StartupOutputs and to `Started::outputs`, and add `policies: Arc<PolicyRuntime>` to
+  Shared (state/shared.rs), cloned from it, so B10345's deferral port reads the policy handle there.
+  `StartupOutputs::in_memory` builds one over empty registries and no database.
 
 
   Add betterlite-context to the [dependencies] of crates/betterlite/Cargo.toml for DualLocalCache.
 
 
-  Binary. main.rs runs the proxy through `proxy_cli::run_cli` with the process arguments and environment and a
-  `CliParts` whose startup, shutdown and serve are B10294's `ProductionStartup` and `ProductionShutdown` and
-  `RealProxyServe`, built from the loaded config; the tracing subscriber gets a reload layer whose handle
-  ProductionStartup takes for apply_verbose_levels. The collector subcommand B10297 added to the proxy CLI replaces
-  collector::Cli's: main.rs no longer parses collector::Cli, and the collector keeps B1709's `PendingHandler` as its
-  spend event handler, since no production SpendEventHandler exists yet. Remove the `serve` function and its direct
-  `server::run` call.
-
-
   Tests in lifespan/guardrail_classes/tests.rs (names start with `handoff_`): build_classes passes the executor's
   client and the Started secret lookup; a guardrail added to the runtime after start is answered by the callback
   source ProxyLogging holds; a config naming a NotBuilt guardrail kind stops startup with its name; and
-  Started.guardrail_classes is the Arc ProxyLogging's source reads. proxy_cli tests assert run_cli with production
-  parts reaches the lifespan rather than RunError::Unavailable. No oracle case: the order is not visible to a client.
+  Started.guardrail_classes is the Arc ProxyLogging's source reads. In state/shared/tests.rs (names start with
+  `shared_classes_`): Shared.guardrails.classes is Arc::ptr_eq with the StartupOutputs value. Names starting with `shared_policies_`: Shared.policies is Arc::ptr_eq with the StartupOutputs value, and a policy added through it is visible through Started.policies. No oracle case: the order is not visible to a client.
 scope:
   paths:
-    - crates/betterlite/src/main.rs
+    - crates/betterlite/Cargo.toml
     - crates/betterlite/src/lifespan.rs
     - crates/betterlite/src/lifespan/started.rs
     - crates/betterlite/src/lifespan/guardrail_classes.rs
     - crates/betterlite/src/lifespan/guardrail_classes/**
-    - crates/betterlite/src/proxy_cli/deps.rs
-    - crates/betterlite/src/proxy_cli/tests/launch.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7008-L7018
@@ -108,23 +114,28 @@ references:
 dod:
   - text: GuardrailClasses is built once over the Started runtime with B8666's ClassPorts in lifespan/guardrail_classes.rs, its callbacks reach ProxyLogging, and Started carries it.
     proof: [handoff-tests]
-  - text: main.rs runs the proxy and the collector through run_cli with the production lifespan steps.
-    proof: [binary-lifespan]
+  - text: Shared.guardrails.classes is the one GuardrailClasses Started holds.
+    proof: [shared-classes]
+  - text: Shared.policies is the one PolicyRuntime the config load built, so B10345 reads the live policy registry.
+    proof: [shared-policies]
 checks:
   optional: []
   commands:
     - id: handoff-tests
       why: the classes are built twice or before the guardrails load, a NotBuilt kind starts anyway, or ProxyLogging reads a stale source
       run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::guardrail_classes::.*handoff_/)'
-    - id: binary-lifespan
-      why: main.rs still calls server::run directly or run_cli with production parts answers Unavailable
-      run: grep -q 'run_cli' crates/betterlite/src/main.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^proxy_cli::/) | test(/^lifespan::/)'
+    - id: shared-classes
+      why: Shared builds its own GuardrailClasses or lacks the field
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_classes_/)'
+    - id: shared-policies
+      why: Shared lacks the policy runtime or builds a second one
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_policies_/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Every startup and shutdown step, the shared values and their order: B10286 to B10299. The Shared fields: B8610."
+  - "Every startup and shutdown step, the shared values and their order: B10286 to B10299. The other Shared fields, the hand-off and running the binaries through the lifespan: B8610."
   - "The vendor guardrail kinds, their hook ports and the MCP JWT signer initializer that fills Started.jwt_signer: B10300 to B10303. Filling the embedder slot: B8790."
-  - "Routing plugin resolution in place of B10296's refusal: B363. The policy runtime in place of B10295's refusal: B9320. McpRegistry and VectorStores: B9997 and B9998."
+  - "Routing plugin resolution in place of B10296's refusal: B363. The policy runtime in place of B10295's refusal: B9320; this task only carries it into Started and Shared. McpRegistry and VectorStores: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot, from app::callbacks::start."
 pitfalls:
   - "GuardrailClasses::new plans every callback the handler holds, so building it before start_configured sees an empty handler and lets a NotBuilt kind through."

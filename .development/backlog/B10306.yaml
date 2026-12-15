@@ -1,0 +1,13 @@
+id: B10306
+milestone: M8 platform
+title: Cisco AI Defense, PANW Prisma AIRS, Microsoft Purview and Straiker guardrails run as held guardrails
+status: todo
+depends_on: [B10300, B10305, B8666, B8521]
+file: tasks/B10306-inspect-vendor-kinds.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

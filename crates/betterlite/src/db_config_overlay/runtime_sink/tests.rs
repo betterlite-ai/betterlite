@@ -1,7 +1,9 @@
 #![cfg(test)]
 
+mod redaction;
+mod row_errors;
+
 use std::convert::Infallible;
-use std::error::Error as StdError;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,32 +18,33 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
-use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
+use betterlite_db::postgres_store::diagnostics::PoolFailure;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::table_ops::rows::RowError;
 use betterlite_db::table_ops::{
     FailureFuture, FailureSink, OperationCallType, TableFailureEvent, TableOpsError,
 };
 use betterlite_db::tool_spend::RetryPause;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_redact::secret::MINIMUM_CUSTOM_KEY_LENGTH;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use chrono::{DateTime, Utc};
 use clap::Parser;
-use deadpool_postgres::{Manager, Pool, PoolError, Runtime, TimeoutType};
-use rstest::rstest;
+use deadpool_postgres::{Manager, Pool, PoolError, Runtime};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
 
-use super::alerting::AlertingError;
-use super::rows::into_db_error;
-use super::{DatabaseConfigRows, LiveRuntimeSink, ProxyLoggingAlerts, ProxyLoggingFailureSink};
+use super::redaction::AlertRedactor;
+use super::{
+    DatabaseConfigRows, LiveRuntimeSink, ProxyLoggingAlerts, ProxyLoggingFailureSink,
+    is_row_transport_failure,
+};
 use crate::config_boot::alerting::load_alerting_settings;
 use crate::config_boot::test_support::capture_logs;
 use crate::db_config_overlay::state::{ConfigRowReader as _, RuntimeEffect, RuntimeSink as _};
@@ -52,7 +55,6 @@ const SEEDED_NAME: &str = "general_settings";
 const SEEDED_VALUE: &str = r#"{"master_key": "sk-db"}"#;
 const RICH_NAME: &str = "litellm_settings";
 const RICH_VALUE: &str = r#"{"nothing": null, "enabled": true, "ratio": 1.5, "label": "text", "items": [false, 2, null, {"deep": ["x"]}], "empty": {}}"#;
-const SECRET_TOKEN: &str = "sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[derive(Parser)]
 struct Environment {
@@ -110,6 +112,10 @@ impl Case {
 
 fn parse(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
+}
+
+fn default_redactor() -> Arc<AlertRedactor> {
+    Arc::new(AlertRedactor::new(MINIMUM_CUSTOM_KEY_LENGTH))
 }
 
 fn live_sink() -> (LiveRuntimeSink, Arc<ProxyLogging>, Arc<RuntimeOverrides>) {
@@ -251,36 +257,13 @@ async fn unsupported_alerting_destinations_are_reported_without_dropping_support
         logging.alerting(),
         Some(vec![AlertDestination::Email, AlertDestination::Slack])
     );
-    assert!(
-        logs.contents()
-            .contains("[Non-Blocking Error] the pagerduty alerting destination is not supported")
-    );
-}
-
-#[tokio::test]
-async fn unsupported_alerting_destination_urls_are_redacted_in_warnings() {
-    let (logs, _guard) = capture_logs();
-    let (sink, logging, _) = live_sink();
-    let leaked = format!("https://hooks.example.test/services/T000/B000?token={SECRET_TOKEN}");
-    let names = vec![
-        JsonValue::String("pagerduty".to_owned()),
-        JsonValue::String(leaked),
-        JsonValue::String("slack".to_owned()),
-    ];
-    sink.apply(RuntimeEffect::Alerting(names));
-    assert_eq!(logging.alerting(), Some(vec![AlertDestination::Slack]));
     let text = logs.contents();
-    assert!(
-        text.contains("[Non-Blocking Error] the pagerduty alerting destination is not supported")
-    );
-    assert!(text.contains("the REDACTED alerting destination is not supported"));
-    assert!(!text.contains(SECRET_TOKEN));
-    assert!(!text.contains("hooks.example.test"));
-    assert!(!text.contains("token="));
+    assert!(text.contains("[Non-Blocking Error] alerting destination 2 is not supported"));
+    assert!(!text.contains("pagerduty"));
 }
 
 #[tokio::test]
-async fn an_unsupported_only_alerting_effect_clears_destinations_and_reports_the_name() {
+async fn an_unsupported_only_alerting_effect_clears_destinations_and_reports_the_position() {
     let (logs, _guard) = capture_logs();
     let (sink, logging, _) = live_sink();
     sink.apply(RuntimeEffect::Alerting(vec![JsonValue::String(
@@ -291,10 +274,9 @@ async fn an_unsupported_only_alerting_effect_clears_destinations_and_reports_the
         "pagerduty".to_owned(),
     )]));
     assert_eq!(logging.alerting(), Some(Vec::new()));
-    assert!(
-        logs.contents()
-            .contains("[Non-Blocking Error] the pagerduty alerting destination is not supported")
-    );
+    let text = logs.contents();
+    assert!(text.contains("[Non-Blocking Error] alerting destination 1 is not supported"));
+    assert!(!text.contains("pagerduty"));
 }
 
 #[tokio::test]
@@ -371,32 +353,6 @@ async fn an_alert_to_webhook_url_effect_updates_the_webhook_map() {
 }
 
 #[tokio::test]
-async fn a_malformed_webhook_setting_does_not_log_its_token() {
-    let (logs, _guard) = capture_logs();
-    let (sink, logging, _) = live_sink();
-    sink.apply(RuntimeEffect::Alerting(vec![JsonValue::String(
-        "slack".to_owned(),
-    )]));
-    sink.apply(RuntimeEffect::AlertToWebhookUrl(parse(
-        r#"{"budget_alerts": "https://example.test/valid"}"#,
-    )));
-    let leaked = format!("https://example.test/hook?token={SECRET_TOKEN}");
-    sink.apply(RuntimeEffect::AlertToWebhookUrl(JsonValue::String(leaked)));
-    let snapshot = logging.slack_alerting().snapshot();
-    let Some(webhooks) = snapshot.settings.alert_to_webhook_url else {
-        panic!("the previous webhook map is kept");
-    };
-    let Some(WebhookUrl::Single(url)) = webhooks.get(&AlertType::BudgetAlerts) else {
-        panic!("the previous budget webhook is kept");
-    };
-    assert_eq!(url.expose_secret(), "https://example.test/valid");
-    let text = logs.contents();
-    assert!(text.contains("the alert_to_webhook_url setting could not be read"));
-    assert!(!text.contains(SECRET_TOKEN));
-    assert!(!text.contains("hook?token"));
-}
-
-#[tokio::test]
 async fn invalid_alerting_effects_are_logged_and_change_nothing() {
     let (logs, _guard) = capture_logs();
     let (sink, logging, _) = live_sink();
@@ -449,75 +405,16 @@ async fn a_numeric_log_to_console_alerting_argument_is_rejected() {
     let (logs, _guard) = capture_logs();
     let (sink, logging, _) = live_sink();
     sink.apply(RuntimeEffect::AlertingArgs(parse(
+        r#"{"log_to_console": true}"#,
+    )));
+    assert!(logging.alerting_args().log_to_console);
+    sink.apply(RuntimeEffect::AlertingArgs(parse(
         r#"{"log_to_console": 1}"#,
     )));
-    assert!(!logging.alerting_args().log_to_console);
-    assert!(
-        logs.contents()
-            .contains("the alerting settings could not be applied")
-    );
-}
-
-#[tokio::test]
-async fn a_malformed_webhook_boot_error_redacts_its_token_in_debug() {
-    let logging = proxy_logging().unwrap().logging;
-    let alerts = ProxyLoggingAlerts {
-        logging: Arc::clone(&logging),
-    };
-    let leaked = format!("https://example.test/hook?token={SECRET_TOKEN}");
-    let settings = parse(&format!(
-        r#"{{"alerting":["slack"],"alert_to_webhook_url":"{leaked}"}}"#
-    ));
-    let error = load_alerting_settings(&settings, &alerts).unwrap_err();
-    assert_eq!(error.to_string(), "updating the alerting settings failed");
-    let debug = format!("{error:?}");
-    assert!(debug.contains("AlertingError::Parse"));
-    assert!(debug.contains("alert_to_webhook_url"));
-    assert!(debug.contains("REDACTED"));
-    assert!(!debug.contains(SECRET_TOKEN));
-    assert!(!debug.contains("hook?token"));
-    let source = error.source().expect("the alerting error is the source");
-    let parse_error = source
-        .downcast_ref::<AlertingError>()
-        .expect("the source is the typed alerting error");
-    assert!(matches!(
-        parse_error,
-        AlertingError::Parse { field, .. } if *field == "alert_to_webhook_url"
-    ));
-    assert!(parse_error.source().is_some());
-    assert_eq!(logging.alerting(), None);
-}
-
-#[tokio::test]
-async fn a_non_object_alerting_args_boot_error_redacts_its_token_in_debug() {
-    let logging = proxy_logging().unwrap().logging;
-    let alerts = ProxyLoggingAlerts {
-        logging: Arc::clone(&logging),
-    };
-    let leaked = format!("https://example.test/hook?token={SECRET_TOKEN}");
-    let settings = parse(&format!(
-        r#"{{"alerting":["slack"],"alerting_args":"{leaked}"}}"#
-    ));
-    let error = load_alerting_settings(&settings, &alerts).unwrap_err();
-    let debug = format!("{error:?}");
-    assert!(debug.contains("AlertingError::Parse"));
-    assert!(debug.contains("alerting_args"));
-    assert!(!debug.contains(SECRET_TOKEN));
-    assert!(!debug.contains("hook?token"));
-    let source = error.source().expect("the alerting error is the source");
-    let parse_error = source
-        .downcast_ref::<AlertingError>()
-        .expect("the source is the typed alerting error");
-    assert!(matches!(
-        parse_error,
-        AlertingError::Parse { field, .. } if *field == "alerting_args"
-    ));
-    assert!(
-        parse_error
-            .source()
-            .and_then(|cause| cause.downcast_ref::<serde_json::Error>())
-            .is_some()
-    );
+    assert!(logging.alerting_args().log_to_console);
+    let text = logs.contents();
+    assert!(text.contains("the alerting_args setting could not be read"));
+    assert!(!text.contains("the alerting settings could not be applied"));
 }
 
 #[test]
@@ -655,9 +552,8 @@ async fn a_custom_alerting_logger_is_refused_and_boot_continues() {
     assert!(text.contains(
         "[Non-Blocking Error] Error initializing custom logger: initializing a custom alerting logger failed"
     ));
-    assert!(
-        text.contains("[Non-Blocking Error] the pagerduty alerting destination is not supported")
-    );
+    assert!(text.contains("[Non-Blocking Error] alerting destination 2 is not supported"));
+    assert!(!text.contains("pagerduty"));
 }
 
 #[tokio::test]
@@ -715,6 +611,7 @@ async fn a_missing_database_reports_the_failure_and_raises_one_alert() {
         Duration::from_millis(10),
         Arc::new(ProxyLoggingFailureSink {
             logging: Arc::clone(&logging),
+            redactor: default_redactor(),
         }),
     );
     let error = reader.config_param(SEEDED_NAME).await.unwrap_err();
@@ -762,127 +659,6 @@ async fn a_stored_decimal_alerting_threshold_is_applied_exactly() {
 }
 
 #[tokio::test]
-async fn an_exhausted_pool_timeout_is_a_database_transport_failure() {
-    let case = Case::with_pool(1, Some(Duration::from_millis(20))).await;
-    let held = case.store.session().await.unwrap();
-    let reader = row_reader(
-        Arc::clone(&case.store),
-        Duration::from_millis(10),
-        Arc::new(NoFailures),
-    );
-    let error = reader.config_param(SEEDED_NAME).await.unwrap_err();
-    assert!(is_native_transport_error(&error));
-    assert!(matches!(
-        error,
-        DbError::Pool {
-            source: PoolFailure {
-                driver: PoolError::Timeout(TimeoutType::Wait),
-            },
-        }
-    ));
-    drop(reader);
-    drop(held);
-    case.close().await;
-}
-
-#[test]
-fn a_table_acquisition_timeout_maps_to_a_database_transport_failure() {
-    let error = into_db_error(TableOpsError::<Infallible>::Timeout {
-        operation: "acquire",
-        deadline: Duration::from_secs(10),
-    });
-    assert!(is_native_transport_error(&error));
-    assert!(matches!(
-        error,
-        DbError::Pool {
-            source: PoolFailure {
-                driver: PoolError::Timeout(TimeoutType::Wait),
-            },
-        }
-    ));
-}
-
-#[rstest]
-#[case::begin("begin")]
-#[case::deadline("deadline")]
-#[case::query("query")]
-#[case::commit("commit")]
-fn query_and_transaction_timeouts_are_not_pool_acquisition_timeouts(
-    #[case] operation: &'static str,
-) {
-    let error = into_db_error(TableOpsError::<Infallible>::Timeout {
-        operation,
-        deadline: Duration::from_secs(30),
-    });
-    assert!(!is_native_transport_error(&error));
-    assert!(matches!(
-        error,
-        DbError::Backend {
-            source: DriverError { .. }
-        }
-    ));
-}
-
-#[test]
-fn table_encoding_errors_keep_their_json_cause() {
-    let parse_error = serde_json::from_str::<i64>("not-a-number").unwrap_err();
-    let message = parse_error.to_string();
-    let error = into_db_error(TableOpsError::<Infallible>::Encode {
-        column: "param_value",
-        source: parse_error,
-    });
-    let DbError::InvalidRecord {
-        source: RowError::Json(source),
-    } = error
-    else {
-        panic!("expected a JSON row error");
-    };
-    assert_eq!(source.to_string(), message);
-}
-
-fn typed_table_cause(error: &DbError<RowError>) -> Option<&TableOpsError<Infallible>> {
-    let mut current: Option<&(dyn StdError + 'static)> = Some(error);
-    while let Some(cause) = current {
-        if let Some(table) = cause.downcast_ref::<TableOpsError<Infallible>>() {
-            return Some(table);
-        }
-        current = cause.source();
-    }
-    None
-}
-
-#[test]
-fn structural_table_errors_keep_their_typed_cause() {
-    let missing_attribute = into_db_error(TableOpsError::<Infallible>::MissingAttribute {
-        name: "litellm_config".to_owned(),
-    });
-    assert!(matches!(
-        missing_attribute,
-        DbError::InvalidRecord {
-            source: RowError::Json(_)
-        }
-    ));
-    assert!(matches!(
-        typed_table_cause(&missing_attribute),
-        Some(TableOpsError::MissingAttribute { name }) if name.as_str() == "litellm_config"
-    ));
-    let missing_field = into_db_error(TableOpsError::<Infallible>::MissingField {
-        field: "param_name",
-    });
-    assert!(matches!(
-        typed_table_cause(&missing_field),
-        Some(TableOpsError::MissingField { field }) if *field == "param_name"
-    ));
-    let wrong_type = into_db_error(TableOpsError::<Infallible>::WrongType {
-        column: "param_value",
-    });
-    assert!(matches!(
-        typed_table_cause(&wrong_type),
-        Some(TableOpsError::WrongType { column }) if *column == "param_value"
-    ));
-}
-
-#[tokio::test]
 async fn a_failed_row_read_raises_the_configured_database_alert() {
     let case = Case::new().await;
     case.store.pool.as_ref().unwrap().close();
@@ -893,10 +669,12 @@ async fn a_failed_row_read_raises_the_configured_database_alert() {
         Duration::from_millis(250),
         Arc::new(ProxyLoggingFailureSink {
             logging: Arc::clone(&logging),
+            redactor: default_redactor(),
         }),
     );
     let error = reader.config_param(SEEDED_NAME).await.unwrap_err();
     assert!(is_native_transport_error(&error));
+    assert!(is_row_transport_failure(&error));
     assert!(matches!(
         error,
         DbError::Pool {
@@ -923,6 +701,7 @@ async fn a_database_update_switches_failure_alerts_on_and_off_for_the_same_reade
         Duration::from_millis(10),
         Arc::new(ProxyLoggingFailureSink {
             logging: Arc::clone(&logging),
+            redactor: default_redactor(),
         }),
     );
     sink.apply(RuntimeEffect::AlertTypes(parse(r#"["budget_alerts"]"#)));
@@ -955,25 +734,31 @@ async fn a_database_update_switches_failure_alerts_on_and_off_for_the_same_reade
 }
 
 #[tokio::test]
-async fn the_failure_sink_redacts_secret_diagnostics_for_database_alerts() {
+async fn a_sentry_only_database_alert_reports_the_missing_sentry_sdk() {
+    let (logs, _guard) = capture_logs();
     let (sink, logging, _) = live_sink();
-    configure_database_alerts(&sink);
+    sink.apply(RuntimeEffect::Alerting(vec![JsonValue::String(
+        "sentry".to_owned(),
+    )]));
+    sink.apply(RuntimeEffect::AlertTypes(parse(r#"["db_exceptions"]"#)));
     let failures = ProxyLoggingFailureSink {
         logging: Arc::clone(&logging),
+        redactor: default_redactor(),
     };
-    let error = TableOpsError::<Infallible>::MissingAttribute {
-        name: SECRET_TOKEN.to_owned(),
-    };
-    let traceback = format!("LiteLLM Prisma Client Exception get_generic_data: {SECRET_TOKEN}");
+    let error = TableOpsError::<Infallible>::NoDbConnected;
     let failure = failures.record(TableFailureEvent {
         call_type: OperationCallType::GetGenericData,
         error: &error,
-        traceback,
-        duration: Duration::from_millis(40),
+        traceback: String::new(),
+        duration: Duration::from_millis(5),
     });
     failure.await;
-    let messages = pending_alert_messages(&logging);
-    assert_eq!(messages.len(), 1_usize);
-    assert!(!messages[0].contains(SECRET_TOKEN));
-    assert!(messages[0].contains("REDACTED"));
+    assert_eq!(logging.alerting(), Some(vec![AlertDestination::Sentry]));
+    assert!(pending_alert_messages(&logging).is_empty());
+    let text = logs.contents();
+    assert!(
+        text.contains(
+            "the db failure alert could not be sent: Missing SENTRY_DSN from environment"
+        )
+    );
 }
