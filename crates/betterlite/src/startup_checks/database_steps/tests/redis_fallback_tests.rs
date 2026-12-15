@@ -180,10 +180,15 @@ async fn encoded_string_settings_decode_and_respect_the_limits() {
 #[tokio::test]
 async fn encoded_setting_at_the_byte_limit_decodes() {
     let database = config_database(&block_json(6381)).await;
-    let pattern = r#"{{"coordination_redis": {{"port": 6381}}, "padding": "{}"}}"#;
-    let base = format!(pattern, "");
+    let base = format!(
+        r#"{{"coordination_redis": {{"port": 6381}}, "padding": "{}"}}"#,
+        ""
+    );
     let padding = MAX_CONFIG_VALUE_BYTES - base.len();
-    let exact = format!(pattern, "x".repeat(padding));
+    let exact = format!(
+        r#"{{"coordination_redis": {{"port": 6381}}, "padding": "{}"}}"#,
+        "x".repeat(padding)
+    );
     assert_eq!(exact.len(), MAX_CONFIG_VALUE_BYTES);
     execute_sql(&database.handle.store, UPDATE_ENCODED, &[&exact]).await;
     let flags = Availability::default();
