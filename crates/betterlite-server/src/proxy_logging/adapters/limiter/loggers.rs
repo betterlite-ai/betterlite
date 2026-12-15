@@ -81,7 +81,7 @@ impl V3SuccessLogger {
             },
         };
         self.shared.settlement().log_success_event(&callback).await;
-        self.shared.stashes.finish_success_logger(call_id);
+        self.shared.stashes.finish_success(call_id, false);
     }
 }
 

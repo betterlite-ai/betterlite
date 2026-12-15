@@ -39,7 +39,7 @@ fn hook_error(error: &PreCallHookError) -> ProxyHookError {
             rate_limit_headers(rate_limited.headers.as_ref()),
         ),
         Some(PreCallHookRejection::Unverifiable(unverifiable)) => unverifiable_error(unverifiable),
-        None => internal_error(error.to_string()),
+        None => proxy_error(500, error.to_string(), BTreeMap::new()),
     }
 }
 
@@ -58,7 +58,7 @@ fn unverifiable_error(unverifiable: &RateLimitUnverifiableError) -> ProxyHookErr
                 "the fail-closed rate-limit rejection carries status {} that HTTP cannot carry: {source}",
                 unverifiable.status_code
             );
-            internal_error(message)
+            proxy_error(500, message, BTreeMap::new())
         }
     }
 }
@@ -78,12 +78,11 @@ fn rate_limit_headers(headers: Option<&HeaderMap>) -> BTreeMap<String, String> {
         .collect()
 }
 
-#[must_use]
-pub fn internal_error(message: String) -> ProxyHookError {
-    proxy_error(500, message, BTreeMap::new())
-}
-
-fn proxy_error(status: u16, message: String, headers: BTreeMap<String, String>) -> ProxyHookError {
+pub(crate) fn proxy_error(
+    status: u16,
+    message: String,
+    headers: BTreeMap<String, String>,
+) -> ProxyHookError {
     let code = status.to_string();
     let exception = ProxyException {
         message,

@@ -581,7 +581,7 @@ impl LimiterCallbackFactory<FakeLimiter> for RecordingLimiterFactory {
             failure: fake_logger("limiter_failure"),
             proxy_hook: stub_callback("limiter_hook"),
             endpoint_hook: Arc::new(StubEndpointHook),
-            release: V3Release::inactive(),
+            release: V3Release::default(),
         }
     }
 }

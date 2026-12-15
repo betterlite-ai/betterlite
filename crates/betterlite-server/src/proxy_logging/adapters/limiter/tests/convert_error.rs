@@ -9,9 +9,9 @@ fn limiter_cap_endpoint_maps_decisions_and_generic() {
         (EndpointType::Tinyfish, CapEndpoint::Generic),
         (EndpointType::Generic, CapEndpoint::Generic),
     ];
-    for (endpoint, expected) in cases {
-        assert_eq!(cap_endpoint(endpoint), expected);
-    }
+    cases
+        .into_iter()
+        .for_each(|(endpoint, expected)| assert_eq!(cap_endpoint(endpoint), expected));
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn limiter_batch_response_view_parses_status_and_rejects_other_shapes() {
         ("IN_PROGRESS", BatchStatus::InProgress),
         ("paused", BatchStatus::Validating),
     ];
-    for (status, expected) in cases {
+    cases.into_iter().for_each(|(status, expected)| {
         let wire = format!(r#"{{"object":"batch","id":"batch-1","status":"{status}"}}"#);
         let view = batch_response_view(&support::json_value(&wire)).expect("the batch view parses");
         assert_eq!(
@@ -105,7 +105,7 @@ fn limiter_batch_response_view_parses_status_and_rejects_other_shapes() {
                 status: expected,
             }
         );
-    }
+    });
     let invalid = [
         "null",
         "5",
@@ -117,9 +117,9 @@ fn limiter_batch_response_view_parses_status_and_rejects_other_shapes() {
         r#"{"object":"batch","id":"batch-1"}"#,
         r#"{"object":"batch","id":"batch-1","status":5}"#,
     ];
-    for wire in invalid {
-        assert!(batch_response_view(&support::json_value(wire)).is_none());
-    }
+    invalid
+        .into_iter()
+        .for_each(|wire| assert!(batch_response_view(&support::json_value(wire)).is_none()));
 }
 
 #[test]
@@ -154,7 +154,7 @@ fn limiter_hidden_params_helpers_handle_missing_and_non_object_fields() {
         Some(&Json::Text(String::from("keep")))
     );
     let _replaced = headers.insert(String::from("x-test"), Json::Text(String::from("yes")));
-    write_hidden_additional_headers(&mut existing, &headers).expect("the headers write");
+    write_hidden_headers(&mut existing, &headers).expect("the headers write");
     assert_eq!(
         header_value(&existing, "x-test").and_then(JsonValue::as_str),
         Some("yes")
@@ -164,14 +164,13 @@ fn limiter_hidden_params_helpers_handle_missing_and_non_object_fields() {
         Some("keep")
     );
     let mut plain = support::json_value(r#"{"id":"r"}"#);
-    write_hidden_additional_headers(&mut plain, &headers).expect("a missing hidden field is kept");
+    write_hidden_headers(&mut plain, &headers).expect("a missing hidden field is kept");
     assert_eq!(plain, support::json_value(r#"{"id":"r"}"#));
     let mut scalar = support::json_value("7");
-    write_hidden_additional_headers(&mut scalar, &headers).expect("a scalar response is kept");
+    write_hidden_headers(&mut scalar, &headers).expect("a scalar response is kept");
     assert_eq!(scalar, support::json_value("7"));
     let mut wrong_hidden = support::json_value(r#"{"_hidden_params":"bad"}"#);
-    write_hidden_additional_headers(&mut wrong_hidden, &headers)
-        .expect("a non-object hidden field is kept");
+    write_hidden_headers(&mut wrong_hidden, &headers).expect("a non-object hidden field is kept");
     assert_eq!(
         wrong_hidden,
         support::json_value(r#"{"_hidden_params":"bad"}"#)
@@ -230,7 +229,7 @@ fn limiter_gate_error_maps_unverifiable_rejections() {
         (429_u16, "rate_limit_error"),
         (503_u16, "internal_server_error"),
     ];
-    for (status, error_type) in cases {
+    cases.into_iter().for_each(|(status, error_type)| {
         let detail = BTreeMap::from([(String::from("error"), String::from("details"))]);
         let error = unverifiable_error(status, detail);
         let exception = support::proxy_exception(gate_error(RateLimitPreCallError::Hook(error)));
@@ -243,7 +242,7 @@ fn limiter_gate_error_maps_unverifiable_rejections() {
         );
         assert_eq!(exception.error_type, error_type);
         assert!(exception.headers.is_empty());
-    }
+    });
     let empty = unverifiable_error(503_u16, BTreeMap::new());
     let exception = support::proxy_exception(gate_error(RateLimitPreCallError::Hook(empty)));
     assert_eq!(exception.message, UNVERIFIABLE_MESSAGE);
@@ -276,7 +275,11 @@ fn limiter_gate_error_maps_other_hook_error_and_internal_error() {
     assert_eq!(exception.code, "500");
     assert_eq!(exception.openai_code.as_deref(), Some("500"));
     assert_eq!(exception.error_type, "internal_server_error");
-    let exception = support::proxy_exception(internal_error(String::from("the hook broke")));
+    let exception = support::proxy_exception(proxy_error(
+        500,
+        String::from("the hook broke"),
+        BTreeMap::new(),
+    ));
     assert_eq!(exception.message, "the hook broke");
     assert_eq!(exception.code, "500");
     assert_eq!(exception.openai_code.as_deref(), Some("500"));

@@ -16,7 +16,8 @@ const ADDITIONAL_HEADERS: &str = "additional_headers";
 const BATCH_OBJECT: &str = "batch";
 
 pub fn read_request_data(data: &JsonMap) -> Result<RequestData, ConvertError> {
-    serde_json::from_value(JsonValue::Object(data.clone())).map_err(ConvertError::Read)
+    let value = JsonValue::Object(data.clone());
+    serde_json::from_value(value).map_err(ConvertError::Read)
 }
 
 pub fn write_request_data(request: &RequestData, data: &mut JsonMap) -> Result<(), ConvertError> {
@@ -43,7 +44,8 @@ pub const fn cap_endpoint(endpoint: EndpointType) -> CapEndpoint {
 
 #[must_use]
 pub fn data_field_usage(data: &JsonMap, field: &str) -> Option<Usage> {
-    data.get(field).and_then(usage_from_value)
+    let value = data.get(field)?;
+    usage_from_value(value)
 }
 
 #[must_use]
@@ -100,7 +102,10 @@ pub fn batch_response_view(response: &JsonValue) -> Option<BatchResponseView> {
 
 #[must_use]
 pub fn response_has_hidden_params(response: &JsonValue) -> bool {
-    matches!(response, JsonValue::Object(fields) if fields.contains_key(HIDDEN_PARAMS))
+    let JsonValue::Object(fields) = response else {
+        return false;
+    };
+    fields.contains_key(HIDDEN_PARAMS)
 }
 
 // ensure_response_additional_headers: create the hidden params and headers objects when they are missing
@@ -128,7 +133,7 @@ pub fn hidden_additional_headers(response: &mut JsonValue) -> AdditionalHeaders 
         .unwrap_or_default()
 }
 
-pub fn write_hidden_additional_headers(
+pub fn write_hidden_headers(
     response: &mut JsonValue,
     headers: &AdditionalHeaders,
 ) -> Result<(), ConvertError> {

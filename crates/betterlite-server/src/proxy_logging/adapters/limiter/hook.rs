@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
@@ -21,10 +22,9 @@ use crate::guardrails::callback_caps::traits::{
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
 use crate::proxy_logging::adapters::limiter::convert::{
     batch_response_view, cap_endpoint, data_field_usage, hidden_additional_headers,
-    read_request_data, response_has_hidden_params, write_hidden_additional_headers,
-    write_request_data,
+    read_request_data, response_has_hidden_params, write_hidden_headers, write_request_data,
 };
-use crate::proxy_logging::adapters::limiter::error::{gate_error, internal_error};
+use crate::proxy_logging::adapters::limiter::error::{gate_error, proxy_error};
 use crate::proxy_logging::adapters::limiter::shared::{CLASS_NAME, HookShared};
 
 // _PROXY_MaxParallelRequestsHandler_v3: one object is both the proxy callback and the endpoint pre-call hook
@@ -50,7 +50,7 @@ impl EndpointPreCallHook for V3Hook {
             Ok(request) => request,
             Err(error) => {
                 let _removed = self.shared.stashes.remove(call_id.as_deref());
-                return Err(internal_error(error.to_string()));
+                return Err(proxy_error(500, error.to_string(), BTreeMap::new()));
             }
         };
         let state = RequestRateLimitState { stash: slot };
@@ -70,7 +70,7 @@ impl EndpointPreCallHook for V3Hook {
         }
         if let Err(error) = write_request_data(&request_data, data) {
             let _removed = self.shared.stashes.remove(call_id.as_deref());
-            return Err(internal_error(error.to_string()));
+            return Err(proxy_error(500, error.to_string(), BTreeMap::new()));
         }
         Ok(PreCallReturn::Unchanged)
     }
@@ -130,7 +130,7 @@ impl ProxyCallback for V3Hook {
         let mut updated = response;
         self.settle_success(&slot, call_id.as_deref(), &mut updated)
             .await;
-        self.shared.stashes.finish_success_hook(call_id.as_deref());
+        self.shared.stashes.finish_success(call_id.as_deref(), true);
         Ok(Some(updated))
     }
 
@@ -192,7 +192,7 @@ impl V3Hook {
                 .await;
         }
         if let Some(additional) = headers
-            && let Err(error) = write_hidden_additional_headers(response, &additional)
+            && let Err(error) = write_hidden_headers(response, &additional)
         {
             tracing::warn!(%error, "the limiter response headers could not be written");
         }

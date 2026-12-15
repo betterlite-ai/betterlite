@@ -8,7 +8,7 @@ use crate::api::proxy_endpoint_support::DisconnectRelease;
 use crate::proxy_logging::adapters::limiter::shared::HookShared;
 
 // the disconnect release finds the request's stash by call id and frees only its parallel slot
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct V3Release {
     shared: Option<Arc<HookShared>>,
 }
@@ -19,12 +19,6 @@ impl V3Release {
         Self {
             shared: Some(shared),
         }
-    }
-
-    #[must_use]
-    #[cfg(test)]
-    pub(crate) const fn inactive() -> Self {
-        Self { shared: None }
     }
 }
 

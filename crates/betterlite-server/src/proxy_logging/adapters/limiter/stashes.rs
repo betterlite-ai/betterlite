@@ -42,12 +42,9 @@ impl RequestStashes {
 
     #[must_use]
     pub fn slot(&self, call_id: Option<&str>) -> RequestStashSlot {
-        let Some(id) = call_id else {
-            return RequestStashSlot::default();
-        };
         let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries
-            .get(id)
+        call_id
+            .and_then(|id| entries.get(id))
             .map_or_else(RequestStashSlot::default, |entry| entry.slot.clone())
     }
 
@@ -59,18 +56,11 @@ impl RequestStashes {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries
             .remove(id)
-            .map_or_else(RequestStashSlot::default, |entry| entry.slot)
+            .map(|entry| entry.slot)
+            .unwrap_or_default()
     }
 
-    pub fn finish_success_hook(&self, call_id: Option<&str>) {
-        self.finish_success(call_id, SuccessSide::Hook);
-    }
-
-    pub fn finish_success_logger(&self, call_id: Option<&str>) {
-        self.finish_success(call_id, SuccessSide::Logger);
-    }
-
-    fn finish_success(&self, call_id: Option<&str>, side: SuccessSide) {
+    pub fn finish_success(&self, call_id: Option<&str>, hook_side: bool) {
         let Some(id) = call_id else {
             return;
         };
@@ -78,25 +68,21 @@ impl RequestStashes {
         let Some(entry) = entries.get_mut(id) else {
             return;
         };
-        match side {
-            SuccessSide::Hook => entry.success_hook = true,
-            SuccessSide::Logger => entry.success_logger = true,
+        if hook_side {
+            entry.success_hook = true;
+        } else {
+            entry.success_logger = true;
         }
         if entry.success_hook && entry.success_logger {
             let _removed = entries.remove(id);
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_empty()
     }
-}
-
-enum SuccessSide {
-    Hook,
-    Logger,
 }

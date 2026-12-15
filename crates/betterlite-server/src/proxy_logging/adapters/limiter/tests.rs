@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod support;
 mod support_guardrails;
 
@@ -35,10 +37,10 @@ use indexmap::IndexMap;
 
 use super::convert::{
     batch_response_view, cap_endpoint, data_field_usage, decision_usage, hidden_additional_headers,
-    read_request_data, response_has_hidden_params, response_usage, write_hidden_additional_headers,
+    read_request_data, response_has_hidden_params, response_usage, write_hidden_headers,
     write_request_data,
 };
-use super::error::{gate_error, internal_error};
+use super::error::{gate_error, proxy_error};
 use super::loggers::logger_identity;
 use super::release::V3Release;
 use super::shared::CLASS_NAME;
@@ -130,24 +132,15 @@ fn unverifiable_error(status: u16, detail: BTreeMap<String, String>) -> PreCallH
     ))
 }
 
-async fn log_success(fixture: &support::LimiterFixture, log_event: LoggerEvent) {
-    fixture
-        .set
-        .callbacks
-        .success
-        .async_log_success_event(Arc::new(log_event))
-        .await
-        .expect("the success event logs");
-}
-
-async fn log_failure(fixture: &support::LimiterFixture, log_event: LoggerEvent) {
-    fixture
-        .set
-        .callbacks
-        .failure
-        .async_log_failure_event(Arc::new(log_event))
-        .await
-        .expect("the failure event logs");
+async fn log_event(fixture: &support::LimiterFixture, success: bool, recorded: LoggerEvent) {
+    let callbacks = &fixture.set.callbacks;
+    let event = Arc::new(recorded);
+    let answer = if success {
+        callbacks.success.async_log_success_event(event).await
+    } else {
+        callbacks.failure.async_log_failure_event(event).await
+    };
+    answer.expect("the limiter event logs");
 }
 
 async fn success_hook(
@@ -222,24 +215,24 @@ fn limiter_request_stashes_claim_reuses_and_removes_slots() {
 fn limiter_request_stashes_finish_success_once_both_sides_run() {
     let stashes = RequestStashes::default();
     let _ = stashes.claim(Some("call-1"));
-    stashes.finish_success_hook(Some("call-1"));
+    stashes.finish_success(Some("call-1"), true);
     assert!(!stashes.is_empty());
-    stashes.finish_success_hook(Some("call-1"));
-    stashes.finish_success_logger(Some("call-1"));
+    stashes.finish_success(Some("call-1"), true);
+    stashes.finish_success(Some("call-1"), false);
     assert!(stashes.is_empty());
     let _ = stashes.claim(Some("call-2"));
-    stashes.finish_success_logger(Some("call-2"));
+    stashes.finish_success(Some("call-2"), false);
     assert!(!stashes.is_empty());
-    stashes.finish_success_logger(Some("call-2"));
-    stashes.finish_success_hook(Some("call-2"));
+    stashes.finish_success(Some("call-2"), false);
+    stashes.finish_success(Some("call-2"), true);
     assert!(stashes.is_empty());
-    stashes.finish_success_hook(Some("missing"));
-    stashes.finish_success_logger(Some("missing"));
-    stashes.finish_success_hook(None);
-    stashes.finish_success_logger(None);
+    stashes.finish_success(Some("missing"), true);
+    stashes.finish_success(Some("missing"), false);
+    stashes.finish_success(None, true);
+    stashes.finish_success(None, false);
     let _ = stashes.claim(Some("call-3"));
-    stashes.finish_success_hook(None);
-    stashes.finish_success_logger(Some("call-3"));
+    stashes.finish_success(None, true);
+    stashes.finish_success(Some("call-3"), false);
     assert!(!stashes.is_empty());
     let _ = stashes.remove(Some("call-3"));
     assert!(stashes.is_empty());
@@ -311,8 +304,9 @@ async fn limiter_admitted_request_slot_released_and_tpm_counted_by_success_logge
     assert_eq!(reserved(&slot), 10_i64);
     assert_eq!(fixture.cache.active_slots(), 1_usize);
     fixture.cache.clear_increments();
-    log_success(
+    log_event(
         &fixture,
+        true,
         usage_event(Some("call-1"), Some(RESPONSE_USAGE), None),
     )
     .await;
@@ -346,8 +340,9 @@ async fn limiter_success_logger_first_then_hook_clears_stash() {
     support::admit(&fixture, &auth, &mut data)
         .await
         .expect("the request admits");
-    log_success(
+    log_event(
         &fixture,
+        true,
         usage_event(Some("call-1"), Some(RESPONSE_USAGE), None),
     )
     .await;
@@ -379,8 +374,9 @@ async fn limiter_success_hook_first_then_logger_clears_stash() {
     )
     .await;
     assert!(!fixture.set.stashes.is_empty());
-    log_success(
+    log_event(
         &fixture,
+        true,
         usage_event(Some("call-1"), Some(RESPONSE_USAGE), None),
     )
     .await;
@@ -397,7 +393,7 @@ async fn limiter_failed_call_refunds_tokens_through_failure_logger() {
         .await
         .expect("the request admits");
     fixture.cache.clear_increments();
-    log_failure(&fixture, usage_event(Some("call-1"), None, None)).await;
+    log_event(&fixture, false, usage_event(Some("call-1"), None, None)).await;
     assert_eq!(fixture.cache.active_slots(), 0_usize);
     assert!(fixture.set.stashes.is_empty());
     let ops = fixture.cache.increments();
@@ -406,9 +402,9 @@ async fn limiter_failed_call_refunds_tokens_through_failure_logger() {
         increment(&ops, "{api_key:key-1}:tokens"),
         (-10.0_f64, Some(60))
     );
-    log_failure(&fixture, usage_event(Some("call-1"), None, None)).await;
+    log_event(&fixture, false, usage_event(Some("call-1"), None, None)).await;
     assert_eq!(fixture.cache.increments().len(), 1_usize);
-    log_failure(&fixture, usage_event(None, None, None)).await;
+    log_event(&fixture, false, usage_event(None, None, None)).await;
     assert_eq!(fixture.cache.increments().len(), 1_usize);
 }
 
@@ -422,8 +418,9 @@ async fn limiter_failure_logger_refunds_partial_usage() {
         .await
         .expect("the request admits");
     fixture.cache.clear_increments();
-    log_failure(
+    log_event(
         &fixture,
+        false,
         usage_event(Some("call-1"), None, Some(PARTIAL_USAGE)),
     )
     .await;
@@ -457,7 +454,7 @@ async fn limiter_post_call_failure_hook_refunds_without_failure_logger() {
         increment(&ops, "{api_key:key-1}:tokens"),
         (-10.0_f64, Some(60))
     );
-    log_failure(&fixture, usage_event(Some("call-1"), None, None)).await;
+    log_event(&fixture, false, usage_event(Some("call-1"), None, None)).await;
     assert_eq!(fixture.cache.increments().len(), 1_usize);
 }
 
@@ -503,8 +500,9 @@ async fn limiter_two_concurrent_requests_keep_separate_stashes() {
     fixture.cache.clear_increments();
     let mut payload = support::payload(Some("call-1"));
     payload.metadata.user_api_key_hash = Some(String::from("key-1"));
-    log_success(
+    log_event(
         &fixture,
+        true,
         support::event(
             support::with_usage(payload, Some(RESPONSE_USAGE), None),
             IndexMap::new(),
@@ -531,7 +529,7 @@ async fn limiter_two_concurrent_requests_keep_separate_stashes() {
     fixture.cache.clear_increments();
     let mut payload = support::payload(Some("call-2"));
     payload.metadata.user_api_key_hash = Some(String::from("key-2"));
-    log_failure(&fixture, support::event(payload, IndexMap::new())).await;
+    log_event(&fixture, false, support::event(payload, IndexMap::new())).await;
     assert_eq!(fixture.cache.active_slots(), 0_usize);
     assert!(fixture.set.stashes.is_empty());
     let ops = fixture.cache.increments();
@@ -591,7 +589,7 @@ async fn limiter_disconnect_releases_only_named_call_id() {
         .expect("the second call releases");
     assert_eq!(fixture.cache.active_slots(), 0_usize);
     assert!(fixture.set.stashes.is_empty());
-    let inactive = V3Release::inactive();
+    let inactive = V3Release::default();
     inactive
         .release_on_disconnect(&auth, Some("call-1"))
         .await

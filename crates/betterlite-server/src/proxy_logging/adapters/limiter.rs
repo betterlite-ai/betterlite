@@ -16,7 +16,6 @@ pub(crate) mod testing_support {
     include!("limiter/tests/testing_support.rs");
 }
 
-#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;

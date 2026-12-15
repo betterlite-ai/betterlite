@@ -333,37 +333,44 @@ async fn limiter_batch_post_call_saves_and_refunds_terminal_statuses() {
         ("finalizing", false),
         ("paused", false),
     ];
-    for (status, refunded) in cases {
-        let store = Arc::new(support::RecordingBatchStore::default());
-        let batch_store: Arc<dyn BatchEnqueuedTokenStore> = Arc::clone(&store);
-        let fixture = support::limiter_fixture_with_batch(batch_store);
-        let auth = support::limited_auth();
-        let mut data =
-            support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-        support::admit(&fixture, &auth, &mut data)
-            .await
-            .expect("the request admits");
-        let slot = fixture.set.stashes.slot(Some("call-1"));
-        let stash = slot.get().expect("the slot holds a stash");
-        stash
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .batch_enqueued_reservation = Some(support::batch_reservation(500_i64));
-        let wire = format!(r#"{{"object":"batch","id":"batch-1","status":"{status}"}}"#);
-        let _updated = success_hook(&fixture, &mut data, &auth, support::json_value(&wire)).await;
-        assert_eq!(store.saved(), vec![String::from("batch-1")]);
-        let refunded_records = store.refunded();
-        assert_eq!(refunded_records.len(), usize::from(refunded));
-        if refunded {
-            let record = refunded_records
-                .first()
-                .expect("the terminal status refunds");
-            assert_eq!(record.tokens, 500_i64);
-        }
-        let state = stash.state.lock().unwrap_or_else(PoisonError::into_inner);
-        assert!(state.batch_enqueued_reservation.is_none());
+    futures_util::future::join_all(
+        cases
+            .into_iter()
+            .map(|(status, refunded)| assert_terminal_status(status, refunded)),
+    )
+    .await;
+}
+
+async fn assert_terminal_status(status: &str, refunded: bool) {
+    let store = Arc::new(support::RecordingBatchStore::default());
+    let batch_store: Arc<dyn BatchEnqueuedTokenStore> = Arc::clone(&store);
+    let fixture = support::limiter_fixture_with_batch(batch_store);
+    let auth = support::limited_auth();
+    let mut data =
+        support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
+    support::admit(&fixture, &auth, &mut data)
+        .await
+        .expect("the request admits");
+    let slot = fixture.set.stashes.slot(Some("call-1"));
+    let stash = slot.get().expect("the slot holds a stash");
+    stash
+        .state
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .batch_enqueued_reservation = Some(support::batch_reservation(500_i64));
+    let wire = format!(r#"{{"object":"batch","id":"batch-1","status":"{status}"}}"#);
+    let _updated = success_hook(&fixture, &mut data, &auth, support::json_value(&wire)).await;
+    assert_eq!(store.saved(), vec![String::from("batch-1")]);
+    let refunded_records = store.refunded();
+    assert_eq!(refunded_records.len(), usize::from(refunded));
+    if refunded {
+        let record = refunded_records
+            .first()
+            .expect("the terminal status refunds");
+        assert_eq!(record.tokens, 500_i64);
     }
+    let state = stash.state.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(state.batch_enqueued_reservation.is_none());
 }
 
 #[tokio::test]
