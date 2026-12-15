@@ -101,12 +101,27 @@ async fn read(id: String, url: &str) {
     assert_eq!(only(&get).url, url);
     assert_eq!(binary.response.body, b"hello\0world");
     assert_eq!(binary.response.request.method, "GET");
+    read_errors(id).await;
+}
+async fn read_errors(id: String) {
     let denied = fixture(403, "denied");
-    assert!(matches!(denied.execute(&Action::Content(id)).await,
-        Err(DispatchError::Native(source)) if matches!(*source,NativeError::Content(FileContentError::Bedrock{status:403,..}))));
+    let denied_error = denied.execute(&Action::Content(id)).await.unwrap_err();
+    let DispatchError::Native(denied_source) = denied_error else {
+        panic!("expected native error")
+    };
+    assert!(matches!(
+        *denied_source,
+        NativeError::Content(FileContentError::Bedrock { status: 403, .. })
+    ));
     let metadata = Fixture::default();
-    assert!(matches!(metadata.execute(&Action::Metadata).await,
-        Err(DispatchError::Native(source)) if matches!(*source,NativeError::Listing(S3ListingError::RetrievalUnsupported))));
+    let metadata_error = metadata.execute(&Action::Metadata).await.unwrap_err();
+    let DispatchError::Native(metadata_source) = metadata_error else {
+        panic!("expected native error")
+    };
+    assert!(matches!(
+        *metadata_source,
+        NativeError::Listing(S3ListingError::RetrievalUnsupported)
+    ));
     assert!(metadata.sent().is_empty());
 }
 
@@ -166,6 +181,9 @@ async fn delete(id: &str) {
             .unwrap()
             .contains("Credential=delete-user/")
     );
+    foreign_rejection().await;
+}
+async fn foreign_rejection() {
     let foreign = "s3://other/base/litellm-bedrock-files-test.jsonl".to_owned();
     let denied = Fixture::default();
     let error = denied
@@ -175,7 +193,8 @@ async fn delete(id: &str) {
     assert!(
         matches!(error,DispatchError::Native(source) if matches!(source.as_ref(),NativeError::Listing(cause) if cause.status_code()==Some(400)))
     );
-    assert!(denied.execute(&Action::Content(foreign)).await.is_err());
+    let content_error = denied.execute(&Action::Content(foreign)).await.unwrap_err();
+    assert!(matches!(content_error, DispatchError::Native(_)));
     assert!(denied.sent().is_empty());
 }
 

@@ -150,7 +150,7 @@ async fn agent(model: &str, surface: Surface) {
             BedrockAgentResult::Chat(BedrockChatResult::Complete(_), _)
         )),
         Surface::Messages => {
-            assert!(matches!(*result,BedrockAgentResult::Messages(raw,_) if raw.body==b"native"))
+            assert!(matches!(*result,BedrockAgentResult::Messages(raw,_) if raw.body==b"native"));
         }
     }
 }
