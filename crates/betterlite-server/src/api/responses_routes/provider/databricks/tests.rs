@@ -337,6 +337,14 @@ fn gpt5_sampling_params_are_rejected_or_dropped() {
         .expect("drop_params removes unsupported sampling fields");
     assert!(!dropped.contains_key("temperature"));
     assert!(!dropped.contains_key("top_p"));
+
+    let with_none_effort: Params =
+        serde_json::from_str(r#"{"temperature":0.5,"reasoning":{"effort":"none"}}"#)
+            .expect("the params parse");
+    assert!(matches!(
+        request.map_params(&with_none_effort, "databricks/databricks-gpt-5-nano", false),
+        Err(ResponsesParametersError::UnsupportedParams { .. })
+    ));
 }
 
 #[test]

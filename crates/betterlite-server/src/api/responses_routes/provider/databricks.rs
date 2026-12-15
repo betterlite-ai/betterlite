@@ -206,19 +206,7 @@ fn map_gpt_5_sampling_params(
     }
 
     // Databricks GPT-5 cost entries do not declare supports_none_reasoning_effort.
-    let supports_none = false;
-    let reasoning_effort_is_none = supports_none
-        && params
-            .get("reasoning")
-            .and_then(|value| match value {
-                JsonValue::Object(reasoning) => reasoning.get("effort"),
-                _ => None,
-            })
-            .and_then(|value| match value {
-                JsonValue::Text(effort) => Some(effort.as_str()),
-                _ => None,
-            })
-            == Some("none");
+    let reasoning_effort_is_none = false;
     let rejected_temperature = params.get("temperature").is_some_and(|value| match value {
         JsonValue::Null => false,
         JsonValue::Number(number) => number.as_f64() != Some(1.0),
