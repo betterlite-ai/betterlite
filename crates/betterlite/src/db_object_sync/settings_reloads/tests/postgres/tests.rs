@@ -2,12 +2,18 @@
 
 use std::sync::{Arc, PoisonError};
 
+use crate::db_object_sync::settings_reloads::DatabaseSettingsReloads;
+use crate::db_object_sync::settings_reloads::beta_headers::config_client;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server::proxy_logging::state::callbacks;
 use betterlite_server_ops::config_param_cache::CONFIG_CACHE_PREFIX;
+use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
 use betterlite_server_ops::db_settings_reload::ports::SemanticFilterReload as _;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+use std::time::Duration;
+use tokio::time::timeout;
 
 use super::support::{
     BETA_HEADERS_PARAM, FakeRuntime, Harness, beta_config, cipher, dual_cache, json, json_data,
@@ -124,6 +130,15 @@ async fn stored_vault_row_reaches_the_secret_manager() {
     );
     assert!(guard.state.vault_last_config.is_some());
     drop(guard);
+    harness
+        .database()
+        .seed_override("hashicorp_vault", "null")
+        .await;
+    reloads.reload_vault_config().await;
+    let cleared = reloads.reloader.lock().await;
+    assert_eq!(cleared.control.active_manager(), None);
+    assert!(cleared.state.vault_last_config.is_none());
+    drop(cleared);
     harness.close().await;
 }
 
@@ -155,6 +170,12 @@ async fn stored_cyberark_row_reaches_the_secret_manager() {
     );
     assert!(guard.state.cyberark_last_config.is_some());
     drop(guard);
+    harness.database().seed_override("cyberark", "null").await;
+    reloads.reload_cyberark_config().await;
+    let cleared = reloads.reloader.lock().await;
+    assert_eq!(cleared.control.active_manager(), None);
+    assert!(cleared.state.cyberark_last_config.is_none());
+    drop(cleared);
     harness.close().await;
 }
 
@@ -316,6 +337,11 @@ async fn disabled_websearch_row_unregisters_the_callback() {
         .database()
         .seed_litellm(r#"{"websearch_interception_params":{"enabled":false}}"#)
         .await;
+    reloads
+        .config_cache
+        .evict("litellm_settings")
+        .await
+        .unwrap();
     reloads.reload_websearch_interception().await;
     assert!(
         callbacks::callbacks(harness.logging.as_ref())
@@ -359,6 +385,11 @@ async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
         .database()
         .seed_litellm(r#"{"mcp_semantic_tool_filter":{"enabled":false}}"#)
         .await;
+    reloads
+        .config_cache
+        .evict("litellm_settings")
+        .await
+        .unwrap();
     reloads.reload_semantic_filter().await;
     assert!(!reloads.semantic_filter.is_ready());
     assert_eq!(runtime.builds(), 1);
@@ -431,4 +462,83 @@ async fn every_reload_logs_a_database_failure_instead_of_raising() {
     assert!(text.contains("Error initializing web search interception settings from DB:"));
     assert!(text.contains("Error loading Hashicorp Vault config override from DB:"));
     assert!(text.contains("Error loading CyberArk config override from DB:"));
+}
+
+#[tokio::test]
+async fn both_search_loaders_use_prefetched_settings() {
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let harness = Harness::start(Some(router)).await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    harness.database().seed_litellm(
+        r#"{"websearch_interception_params":{"enabled":true},"mcp_semantic_tool_filter":{"enabled":true}}"#,
+    ).await;
+    prefetch_settings(&reloads).await;
+    harness.database().seed_litellm("{}").await;
+    reloads.reload_websearch_interception().await;
+    reloads.reload_semantic_filter().await;
+    assert_eq!(runtime.builds(), 1);
+    assert_eq!(
+        callbacks::callbacks(harness.logging.as_ref()).await.len(),
+        2
+    );
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn both_search_loaders_respect_a_prefetched_miss() {
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let harness = Harness::start(Some(router)).await;
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    prefetch_settings(&reloads).await;
+    harness.database().seed_litellm(
+        r#"{"websearch_interception_params":{"enabled":true},"mcp_semantic_tool_filter":{"enabled":true}}"#,
+    ).await;
+    reloads.reload_semantic_filter().await;
+    reloads.reload_websearch_interception().await;
+    assert_eq!(runtime.builds(), 0);
+    assert!(
+        callbacks::callbacks(harness.logging.as_ref())
+            .await
+            .is_empty()
+    );
+    harness.close().await;
+}
+
+async fn prefetch_settings(reloads: &DatabaseSettingsReloads<'_, LocalMemoryOps>) {
+    let client = config_client(&reloads.handle);
+    let operations = reloads.ports.operations(&client);
+    let store = TableConfigParamStore {
+        operations: &operations,
+    };
+    reloads
+        .config_cache
+        .prefetch(&store, &["litellm_settings".to_owned()])
+        .await;
+}
+
+#[tokio::test]
+async fn stalled_override_read_releases_the_reloader() {
+    let harness = Harness::start(None).await;
+    let dual = dual_cache();
+    let mut reloads = harness.reloads(&dual);
+    let (logs, _guard) = capture_logs();
+    let mut session = harness.database().handle.store.session().await.unwrap();
+    let transaction = session.transaction().await.unwrap();
+    transaction
+        .batch_execute(r#"LOCK TABLE "LiteLLM_ConfigOverrides" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .unwrap();
+    reloads.override_timeout = Duration::from_millis(50);
+    timeout(Duration::from_secs(2), reloads.reload_vault_config())
+        .await
+        .unwrap();
+    assert!(logs.contents().contains("config override read timed out"));
+    drop(reloads.reloader.try_lock().unwrap());
+    transaction.rollback().await.unwrap();
+    drop(session);
+    harness.close().await;
 }

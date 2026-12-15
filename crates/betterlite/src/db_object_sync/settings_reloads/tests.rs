@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+#[path = "tests/alerts/tests.rs"]
+mod alerts;
 #[path = "tests/postgres/tests.rs"]
 mod postgres;
 #[path = "semantic_filter/tests.rs"]

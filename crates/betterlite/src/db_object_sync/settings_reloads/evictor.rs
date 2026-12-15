@@ -17,7 +17,7 @@ impl<Memory: MemoryCacheOps> ConfigParamEvictor for CacheEvictor<'_, '_, Memory>
                 .await
                 .map_err(|source| EvictError::Io {
                     param_name: param_name.to_owned(),
-                    source: io::Error::other(source.to_string()),
+                    source: io::Error::other(source),
                 })
         })
     }

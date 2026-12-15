@@ -1,4 +1,7 @@
+use betterlite_db::table_ops::DEFAULT_QUERY_TIMEOUT;
+use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_db::stored_cipher::DbCipher;
@@ -19,8 +22,8 @@ use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use tokio::sync::Mutex as AsyncMutex;
 
-use self::beta_headers::reload_beta_headers;
-use self::rows::{availability_snapshot, settings_rows, sso_settings};
+use self::beta_headers::{ReloadPorts, reload_beta_headers};
+use self::rows::{availability_snapshot, sso_settings};
 use self::secret_manager::SelectingSecretManager;
 use self::semantic_filter::SemanticFilterSlotReload;
 use self::websearch::WebsearchCallbacks;
@@ -44,12 +47,15 @@ pub struct DatabaseSettingsReloadsParts<'cache, Memory: MemoryCacheOps> {
     pub cipher: Arc<DbCipher>,
     pub warnings: Arc<Warnings>,
     pub config_cache: Arc<ConfigParamCache<'cache, Memory>>,
+    pub alerts: Arc<ProxyAlerts>,
     pub proxy_logging: Arc<ProxyLogging>,
     pub semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
 }
 
 pub struct DatabaseSettingsReloads<'cache, Memory: MemoryCacheOps> {
     handle: DatabaseHandle,
+    ports: ReloadPorts,
+    override_timeout: Duration,
     periodic_reloads: Arc<PeriodicReloads>,
     reload_sources: ReloadSources,
     cache_settings: Arc<CacheSettingsManager>,
@@ -82,6 +88,10 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
         let websearch = WebsearchCallbacks::new(parts.proxy_logging.as_ref());
         Self {
             handle: parts.handle,
+            ports: ReloadPorts {
+                alerts: parts.alerts,
+            },
+            override_timeout: DEFAULT_QUERY_TIMEOUT,
             periodic_reloads: parts.periodic_reloads,
             reload_sources: parts.reload_sources,
             cache_settings: parts.cache_settings,
@@ -99,6 +109,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
         let _guard = self.reloader.lock().await;
         reload_beta_headers(
             &self.handle,
+            &self.ports,
             &self.periodic_reloads,
             &self.reload_sources,
             self.config_cache.as_ref(),
@@ -132,13 +143,12 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn reload_semantic_filter(&self) {
-        let rows = settings_rows(&self.handle);
         let filter: &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> =
             &self.semantic_filter;
         self.reloader
             .lock()
             .await
-            .reload_semantic_filter(&rows, Some(filter), self.semantic_filter_router.as_ref())
+            .reload_semantic_filter(self, Some(filter), self.semantic_filter_router.as_ref())
             .await;
     }
 
@@ -146,23 +156,15 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
         self.reloader
             .lock()
             .await
-            .reload_websearch(&settings_rows(&self.handle), &self.websearch)
+            .reload_websearch(self, &self.websearch)
             .await;
     }
 
     pub async fn reload_vault_config(&self) {
-        self.reloader
-            .lock()
-            .await
-            .reload_vault(&settings_rows(&self.handle))
-            .await;
+        self.reloader.lock().await.reload_vault(self).await;
     }
 
     pub async fn reload_cyberark_config(&self) {
-        self.reloader
-            .lock()
-            .await
-            .reload_cyberark(&settings_rows(&self.handle))
-            .await;
+        self.reloader.lock().await.reload_cyberark(self).await;
     }
 }

@@ -48,6 +48,7 @@ use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
 
+use super::alerts::{RecordedAlerts, proxy_alerts};
 use crate::db_object_sync::settings_reloads::{
     DatabaseSettingsReloads, DatabaseSettingsReloadsParts,
 };
@@ -233,6 +234,7 @@ impl Harness {
                 cache: dual,
                 ttl_seconds: 60.0_f64,
             }),
+            alerts: proxy_alerts(&Arc::new(RecordedAlerts::default())),
             proxy_logging: Arc::clone(&self.logging),
             semantic_filter_router: self.router.clone(),
         })

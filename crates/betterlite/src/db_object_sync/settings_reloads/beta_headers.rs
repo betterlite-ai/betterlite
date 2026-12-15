@@ -13,6 +13,8 @@ use betterlite_db::table_ops::{
     TableOps, TablePorts, TableSettings,
 };
 use betterlite_db::tool_spend::TokioPause;
+use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
+use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
 use betterlite_server_ops::periodic_reloads::PeriodicReloadChecks;
@@ -34,12 +36,24 @@ impl JitterSource for ZeroJitter {
     }
 }
 
-#[derive(Default)]
-struct SilentSink;
+pub(super) struct ReloadPorts {
+    pub(super) alerts: Arc<ProxyAlerts>,
+}
 
-impl FailureSink<Infallible> for SilentSink {
-    fn record(&self, _event: TableFailureEvent<'_, Infallible>) -> FailureFuture<'_> {
-        Box::pin(async {})
+impl FailureSink<Infallible> for ReloadPorts {
+    fn record(&self, event: TableFailureEvent<'_, Infallible>) -> FailureFuture<'_> {
+        let error = ProxyHookError::Other(event.error.to_string());
+        let TableFailureEvent {
+            duration,
+            call_type,
+            traceback,
+            ..
+        } = event;
+        Box::pin(async move {
+            self.alerts
+                .failure_handler(&error, duration, call_type.as_str(), &traceback)
+                .await;
+        })
     }
 }
 
@@ -52,45 +66,47 @@ impl ConfigParamInvalidator for NoopInvalidator {
     }
 }
 
-#[derive(Default)]
-pub(super) struct ReloadPorts {
-    clock: SystemWriteClock,
-    jitter: ZeroJitter,
-    pause: TokioPause,
-    sink: SilentSink,
-    invalidator: NoopInvalidator,
+pub(super) fn config_client(handle: &DatabaseHandle) -> StoreTableClient<'_> {
+    StoreTableClient {
+        store: handle.store.as_ref(),
+        attributes: CONFIG_ATTRIBUTES,
+    }
 }
 
 impl ReloadPorts {
     pub(super) const fn table_ports(&self) -> TablePorts<'_, Infallible> {
         TablePorts {
-            clock: &self.clock,
-            jitter: &self.jitter,
-            pause: &self.pause,
-            sink: &self.sink,
-            invalidator: &self.invalidator,
+            clock: &SystemWriteClock,
+            jitter: &ZeroJitter,
+            pause: &TokioPause,
+            sink: self,
+            invalidator: &NoopInvalidator,
+        }
+    }
+
+    pub(super) fn operations<'view, 'store>(
+        &'view self,
+        client: &'view StoreTableClient<'store>,
+    ) -> TableOps<'view, StoreTableClient<'store>> {
+        TableOps {
+            database: Some(WriterPinnedClient::Writer(client)),
+            ports: self.table_ports(),
+            settings: TableSettings::default(),
         }
     }
 }
 
 pub(super) async fn reload_beta_headers<Memory>(
     handle: &DatabaseHandle,
+    ports: &ReloadPorts,
     reloads: &Arc<PeriodicReloads>,
     sources: &ReloadSources,
     config_cache: &ConfigParamCache<'_, Memory>,
 ) where
     Memory: MemoryCacheOps,
 {
-    let ports = ReloadPorts::default();
-    let table_client = StoreTableClient {
-        store: handle.store.as_ref(),
-        attributes: CONFIG_ATTRIBUTES,
-    };
-    let operations = TableOps {
-        database: Some(WriterPinnedClient::Writer(&table_client)),
-        ports: ports.table_ports(),
-        settings: TableSettings::default(),
-    };
+    let table_client = config_client(handle);
+    let operations = ports.operations(&table_client);
     let evictor = CacheEvictor {
         cache: config_cache,
     };
