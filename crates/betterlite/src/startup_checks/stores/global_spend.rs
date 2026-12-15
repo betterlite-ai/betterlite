@@ -30,8 +30,8 @@ use crate::startup_checks::stores::deadline::{
 };
 
 pub struct DatabaseGlobalSpend {
-    pub fetcher: Arc<GlobalSpendFetcher>,
-    pub(super) cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+    pub(crate) fetcher: Arc<GlobalSpendFetcher>,
+    pub(crate) cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
 }
 
 #[async_trait]
