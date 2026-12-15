@@ -114,7 +114,7 @@ impl LifecycleDatabase for SourcedDatabase {
     }
 
     fn writer_is_read_only(&self) -> LifecycleFuture<'_, Result<bool, SourcedFailure>> {
-        Box::pin(async { Ok::<bool, SourcedFailure>(false) })
+        Box::pin(async { Ok(false) })
     }
 
     fn writer_unavailable(&self) -> bool {
@@ -122,7 +122,7 @@ impl LifecycleDatabase for SourcedDatabase {
     }
 
     fn spend_logs_row_count(&self) -> LifecycleFuture<'_, Result<Option<i64>, SourcedFailure>> {
-        Box::pin(async { Ok::<Option<i64>, SourcedFailure>(None) })
+        Box::pin(async { Ok(None) })
     }
 }
 
