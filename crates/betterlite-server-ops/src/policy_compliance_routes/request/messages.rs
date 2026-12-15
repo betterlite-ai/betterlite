@@ -2,7 +2,6 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
-// Validate the AllMessageValues union without replacing B5471's open records.
 // Guardrails and the agent need the original messages, including provider fields.
 pub(super) fn validate(rows: &[GuardrailMessage]) -> Result<(), serde_json::Error> {
     serde_json::to_value(rows)
@@ -10,6 +9,7 @@ pub(super) fn validate(rows: &[GuardrailMessage]) -> Result<(), serde_json::Erro
         .map(drop)
 }
 
+// LiteLLM's AllMessageValues union makes required fields depend on the role.
 #[derive(Deserialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
 enum Message {

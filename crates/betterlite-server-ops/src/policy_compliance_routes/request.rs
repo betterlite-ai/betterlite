@@ -1,14 +1,14 @@
 mod messages;
 
+use betterlite_core::passthrough_guardrail::errors::PassthroughPayloadError;
 use betterlite_core::passthrough_guardrail::wire::parse_request_data;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_server_base::json_body::{BodyError, decode_body};
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::value::RawValue;
-use serde_with::{DefaultOnNull, DeserializeAs, serde_as};
+use serde_with::{DefaultOnNull, FromInto, TryFromInto, serde_as};
 
 use super::error::ComplianceRequestError;
 
@@ -22,11 +22,13 @@ pub struct TestPoliciesRequest {
     #[serde_as(as = "DefaultOnNull")]
     pub guardrail_names: Vec<String>,
     #[serde(default)]
-    #[serde_as(as = "DefaultOnNull<Vec<InputObject>>")]
+    #[serde_as(as = "DefaultOnNull<Vec<TryFromInto<InputObject>>>")]
     pub inputs_list: Vec<GuardrailApiInputs>,
-    #[serde(default, deserialize_with = "request_data")]
+    #[serde(default)]
+    #[serde_as(as = "DefaultOnNull<TryFromInto<RequestData>>")]
     pub request_data: Object,
-    #[serde(default = "default_input_type", deserialize_with = "input_type")]
+    #[serde(default = "default_input_type")]
+    #[serde_as(as = "FromInto<InputDirection>")]
     pub input_type: GuardrailInputType,
     pub agent_id: Option<String>,
 }
@@ -35,22 +37,20 @@ const fn default_input_type() -> GuardrailInputType {
     GuardrailInputType::Request
 }
 
-fn input_type<'de, D>(deserializer: D) -> Result<GuardrailInputType, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Option::<GuardrailInputType>::deserialize(deserializer)
-        .map(|kind| kind.unwrap_or_else(default_input_type))
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum InputDirection {
+    Set(GuardrailInputType),
+    Null,
 }
 
-fn request_data<'de, D>(deserializer: D) -> Result<Object, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let Some(raw) = Option::<&RawValue>::deserialize(deserializer)? else {
-        return Ok(Object::new());
-    };
-    parse_request_data(raw.get()).map_err(D::Error::custom)
+impl From<InputDirection> for GuardrailInputType {
+    fn from(direction: InputDirection) -> Self {
+        match direction {
+            InputDirection::Set(kind) => kind,
+            InputDirection::Null => default_input_type(),
+        }
+    }
 }
 
 // Flatten forces a map here, since serde also accepts positional arrays for a struct.
@@ -60,16 +60,28 @@ struct InputObject {
     inputs: GuardrailApiInputs,
 }
 
-impl<'de> DeserializeAs<'de, GuardrailApiInputs> for InputObject {
-    fn deserialize_as<D>(deserializer: D) -> Result<GuardrailApiInputs, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let Self { inputs } = Self::deserialize(deserializer)?;
-        if let Some(rows) = &inputs.structured_messages {
-            messages::validate(rows).map_err(D::Error::custom)?;
+impl TryFrom<InputObject> for GuardrailApiInputs {
+    type Error = serde_json::Error;
+
+    fn try_from(item: InputObject) -> Result<Self, Self::Error> {
+        // A bad message anywhere in the batch must prevent dispatch of even the first item.
+        if let Some(rows) = &item.inputs.structured_messages {
+            messages::validate(rows)?;
         }
-        Ok(inputs)
+        Ok(item.inputs)
+    }
+}
+
+// The shared parser needs raw JSON to retain decimals under arbitrary_precision.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct RequestData(Box<RawValue>);
+
+impl TryFrom<RequestData> for Object {
+    type Error = PassthroughPayloadError;
+
+    fn try_from(data: RequestData) -> Result<Self, Self::Error> {
+        parse_request_data(data.0.get())
     }
 }
 

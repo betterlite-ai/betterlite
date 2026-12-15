@@ -35,8 +35,7 @@ const REJECTION: &str = "response_rejection";
 pub mod response;
 use response::{Choice, Usage};
 
-// model_dump(exclude_unset=True) keeps explicit nulls at every level. B004's
-// client projection supplies usage defaults and drops some of these fields.
+// B004's client projection would drop explicit nulls and supply absent usage fields.
 #[apply(Option<Option<_>> => #[serde(default, with = "double_option", skip_serializing_if = "Option::is_none")])]
 #[derive(Deserialize, Serialize)]
 pub struct AgentResponse {
@@ -48,6 +47,7 @@ pub struct AgentResponse {
     pub usage: Option<Option<Usage>>,
     pub system_fingerprint: Option<Option<String>>,
     pub service_tier: Option<Option<String>>,
+    // Providers can add model-specific fields outside the chat completion schema.
     #[serde(flatten)]
     pub passthrough: JsonObject,
 }
