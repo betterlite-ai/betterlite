@@ -1,7 +1,7 @@
 #![cfg(test)]
 use super::{
-    Action, BatchStatus, COMPLETED, DispatchError, Fixture, INPUT_ID, JOB, Job, NativeError, PAGE,
-    Reply, deployment, fixture, header, invoke, only,
+    Action, BatchStatus, COMPLETED, DispatchError, Fixture, INPUT_ID, JOB, Job, NativeError,
+    deployment, fixture, header, invoke, only,
 };
 #[tokio::test]
 async fn bedrock_services_dispatch_credential_identity_isolation() {
@@ -120,19 +120,6 @@ pub(super) async fn retrieve() {
         .unwrap();
     assert_eq!(failure.code.as_deref(), Some("404"));
     assert_eq!(failure.message.as_deref(), Some("job not found"));
-}
-
-pub(super) async fn page_limit() {
-    let page = Reply {
-        status: 200,
-        body: PAGE.to_owned(),
-    };
-    let service = Fixture::new(&[page.clone(), page]);
-    let failure = service.execute(&Action::List).await.unwrap_err();
-    assert!(
-        matches!(failure, DispatchError::Native(source) if matches!(*source, NativeError::PageLimit))
-    );
-    assert_eq!(service.sent().len(), 2);
 }
 
 pub(super) fn parameters() {

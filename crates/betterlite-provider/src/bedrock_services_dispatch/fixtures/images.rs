@@ -1,4 +1,4 @@
-use super::super::PrepareError;
+use super::super::{PrepareError, ResponsesCall};
 use super::{DispatchError, Fixture, Images, Operation, Output, Probe, dispatch};
 use crate::{
     bedrock_interactive_dispatch::responses, bedrock_other_dispatch::test_support::source::Source,
@@ -6,7 +6,10 @@ use crate::{
 use betterlite_bedrock::{
     model_routes::ParamMap, responses::request::FetchMode, signing::target::RegionInputs,
 };
-use betterlite_models::params::ParameterError;
+use betterlite_models::{
+    params::ParameterError,
+    resolution::{ResolutionContext, ResolutionRequest},
+};
 use betterlite_openai::{
     reasoning_models::DropParams,
     response_input::{ResponsesInput, ResponsesItem},
@@ -21,7 +24,7 @@ use std::{
     future::ready,
     time::{Duration, UNIX_EPOCH},
 };
-const RESPONSES: &str = "openai.gpt-oss-120b";
+const REQUEST_MODEL: &str = "bedrock/openai.gpt-oss-120b";
 
 impl Images {
     fn lookup(&self, url: &str, batch: bool) -> Result<String, ImageFetchError> {
@@ -72,6 +75,7 @@ pub(super) async fn run(
     url: &str,
     data: Option<&str>,
     batch: bool,
+    resolution: &ResolutionContext<'_>,
 ) -> Result<Output, DispatchError> {
     let image = Json::Object(IndexMap::from([
         ("type".to_owned(), Json::Text("input_image".to_owned())),
@@ -103,13 +107,14 @@ pub(super) async fn run(
         params: &params,
         model_info: None,
     };
-    respond(fixture, body, &model_cost, fetcher, mode).await
+    respond(fixture, resolution, body, &model_cost, fetcher, mode).await
 }
 
-async fn respond(
-    fixture: &Fixture,
-    body: responses::BodyRequest<'_>,
-    model_cost: &ParamMap,
+async fn respond<'call>(
+    fixture: &'call Fixture,
+    resolution: &'call ResolutionContext<'call>,
+    body: responses::BodyRequest<'call>,
+    model_cost: &'call ParamMap,
     fetcher: Images,
     mode: FetchMode,
 ) -> Result<Output, DispatchError> {
@@ -127,12 +132,17 @@ async fn respond(
         now: UNIX_EPOCH,
     };
     let mut capabilities = Probe;
-    let call = responses::Operation {
+    let call = ResponsesCall {
+        request: ResolutionRequest {
+            model: REQUEST_MODEL,
+            custom_llm_provider: None,
+            api_base: None,
+            api_key: None,
+        },
+        context: resolution,
         aws,
         body,
-        model: Some(RESPONSES),
         model_cost,
-        fetcher: (),
         capabilities: &mut capabilities,
         drop_params: DropParams {
             global: false,
@@ -140,7 +150,9 @@ async fn respond(
         },
         bundled: BundledReasoningModels::default(),
         deadline: Duration::from_secs(10),
+        mode,
+        transport: fixture,
     };
-    let operation = Operation::<Probe, Probe>::Responses(Box::new(call), mode, fixture);
+    let operation = Operation::<Probe, Probe>::Responses(Box::new(call));
     dispatch(operation, &Source::new(Probe::identity()), fixture, fetcher).await
 }

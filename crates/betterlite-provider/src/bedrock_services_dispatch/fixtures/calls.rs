@@ -207,30 +207,20 @@ impl Settings {
             completion_window: completion_window.to_owned(),
             metadata: Json::Object(IndexMap::new()),
         };
-        let inputs = create_inputs(self, id, environment, completion_window, original);
+        let inputs = CreateInputs {
+            input_file_id: Some(id),
+            completion_window: Some(completion_window),
+            deployment_params: &self.config,
+            environment,
+            secrets: &self.secrets,
+            job_prefix: None,
+            unique_id: "11111111",
+            region_inputs: RegionInputs::default(),
+            now: self.now,
+            original: Box::new(original),
+            clock: &|| TIME,
+        };
         Ok(Native::Create(prepared, inputs))
-    }
-}
-
-fn create_inputs<'call>(
-    settings: &'call Settings,
-    id: &'call str,
-    environment: &'call BTreeMap<String, String>,
-    completion_window: &'call str,
-    original: OriginalBatchRequest,
-) -> CreateInputs<'call> {
-    CreateInputs {
-        input_file_id: Some(id),
-        completion_window: Some(completion_window),
-        deployment_params: &settings.config,
-        environment,
-        secrets: &settings.secrets,
-        job_prefix: None,
-        unique_id: "11111111",
-        region_inputs: RegionInputs::default(),
-        now: settings.now,
-        original: Box::new(original),
-        clock: &|| TIME,
     }
 }
 
@@ -257,7 +247,7 @@ where
     };
     let listing = FileAction::List {
         purpose: Some("batch"),
-        max_pages: NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN),
+        max_pages: NonZeroUsize::new(4).unwrap_or(NonZeroUsize::MIN),
     };
     let file;
     let call = match action {
@@ -278,7 +268,7 @@ where
         Action::Job(job) => settings.job(job),
         Action::ListBatches => Native::ListBatches,
         Action::Images { url, data, batch } => {
-            return images::run(fixture, url, data.as_deref(), *batch).await;
+            return images::run(fixture, url, data.as_deref(), *batch, resolution).await;
         }
     };
     let operation = Operation::<Probe, Probe>::Native(Box::new(call));

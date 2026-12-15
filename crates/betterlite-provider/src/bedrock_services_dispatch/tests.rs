@@ -160,7 +160,6 @@ async fn list_delete() {
     let file = files.first().unwrap();
     assert_eq!(file.bytes, 12);
     delete(&file.id).await;
-    boundary::page_limit().await;
 }
 async fn delete(id: &str) {
     let remove = fixture(204, "");

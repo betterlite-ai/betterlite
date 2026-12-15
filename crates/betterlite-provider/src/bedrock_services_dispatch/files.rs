@@ -160,12 +160,14 @@ where
     if request.optional_params.contains_key("s3_endpoint_url") {
         return Err(NativeError::EndpointOverride);
     }
-    let empty = Params::new();
+    if let Some(name) = request.optional_params.keys().next() {
+        return Err(NativeError::UnsupportedParameter { name: name.clone() });
+    }
     let mut params = Params::clone(&*request.litellm_params);
     let mut files = Files {
         headers,
         request: S3FilesRequest {
-            optional_params: &empty,
+            optional_params: request.optional_params,
             litellm_params: &mut params,
             access: request.access,
             environment: request.environment,

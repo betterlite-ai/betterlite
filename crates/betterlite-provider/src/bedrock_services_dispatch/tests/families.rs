@@ -72,6 +72,8 @@ async fn images(mode: FetchMode) {
     assert!(body.contains(inline));
     assert!(!body.contains(remote));
     assert!(!body.contains("background"));
+    assert!(body.contains(r#""model": "openai.gpt-oss-120b""#));
+    assert!(!body.contains("bedrock/openai.gpt-oss-120b"));
     assert_eq!(run.sent().len(), 1);
     let refuse = Fixture::default();
     let denied = Action::Images {

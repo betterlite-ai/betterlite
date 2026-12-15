@@ -65,6 +65,15 @@ fn mapped(parameters: &ParameterMapping) -> Params {
         .collect()
 }
 
+fn reject_sts(params: &Params) -> Result<(), NativeError> {
+    if params.contains_key("aws_sts_endpoint") {
+        return Err(NativeError::UnsupportedParameter {
+            name: "aws_sts_endpoint".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 pub(super) async fn upload<Lookup, Source, Client>(
     prepared: BedrockServicesPrepared,
     inputs: UploadInputs<'_, Lookup>,
@@ -76,12 +85,18 @@ where
     Source: CredentialSource,
     Client: ControlPlaneTransport,
 {
-    let optional = mapped(&prepared.parameters);
-    if optional.contains_key("s3_endpoint_url") {
+    let request_params = mapped(&prepared.parameters);
+    if request_params.contains_key("s3_endpoint_url") {
         return Err(NativeError::EndpointOverride);
     }
+    reject_sts(&request_params)?;
+    inputs.litellm_params.insert(
+        "model".to_owned(),
+        RequestValue::Text(prepared.model.model.clone()),
+    );
+    let optional = Params::new();
     let mut request = CreateFileRequest {
-        model: &prepared.model.model,
+        model: "",
         file: inputs.file,
         purpose: inputs.purpose,
         optional_params: &optional,
@@ -124,6 +139,7 @@ where
     Client: ControlPlaneTransport,
 {
     let params = mapped(&prepared.parameters);
+    reject_sts(&params)?;
     let request_params =
         raw_params(&params).map_err(|error| ParameterError::Encode { source: error })?;
     let request = CreateBatchInput {
@@ -139,21 +155,7 @@ where
         region_inputs: inputs.region_inputs,
         now: inputs.now,
     };
-    create_request(request, *inputs.original, inputs.clock, source, client).await
-}
-
-async fn create_request<Source, Client>(
-    input: CreateBatchInput<'_>,
-    original: OriginalBatchRequest,
-    clock: &(dyn Fn() -> i64 + Sync),
-    source: &Source,
-    client: &Client,
-) -> Result<Output, NativeError>
-where
-    Source: CredentialSource,
-    Client: ControlPlaneTransport,
-{
-    let signed = transform_create_batch_request(input, |settings, region| {
+    let signed = transform_create_batch_request(request, |settings, region| {
         source.resolve(settings.clone(), region.to_owned())
     })
     .await?;
@@ -167,6 +169,6 @@ where
     if !(200..300).contains(&reply.status) {
         return Err(NativeError::Rejected(reply));
     }
-    let batch = create_batch_reply(&reply.body, original, clock)?;
+    let batch = create_batch_reply(&reply.body, *inputs.original, inputs.clock)?;
     Ok(Output::Created(Box::new(batch)))
 }

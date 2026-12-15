@@ -14,6 +14,7 @@ use betterlite_bedrock::{
     bedrock_model_capabilities::ModelInfoLookup,
     credentials::CredentialSource,
     file_content::HttpxBinaryResponseContent,
+    model_routes::ParamMap,
     responses::request::FetchMode,
 };
 use betterlite_models::{
@@ -30,12 +31,13 @@ use betterlite_models::{
 use betterlite_openai::{
     batches::records::BatchObject,
     files::records::{FileDeleted, FileObject},
-    response_params::capabilities::ResponsesCapabilities,
+    reasoning_models::DropParams,
+    response_params::{bundled::BundledReasoningModels, capabilities::ResponsesCapabilities},
 };
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use futures_util::FutureExt as _;
 use native::{Native, NativeError};
-use std::{convert::Infallible, error::Error, fmt};
+use std::{convert::Infallible, error::Error, fmt, time::Duration};
 
 pub mod composition;
 mod files;
@@ -84,16 +86,24 @@ impl fmt::Debug for PrepareError {
     }
 }
 
+fn resolve_bedrock(
+    request: &ResolutionRequest<'_>,
+    context: &ResolutionContext<'_>,
+) -> Result<ResolvedModel, PrepareError> {
+    let model = resolve(request, context)?;
+    if model.provider != ProviderIdentity::Known(ProviderId::Bedrock) {
+        return Err(PrepareError::Provider);
+    }
+    Ok(model)
+}
+
 impl BedrockServicesRequest {
     pub fn prepare(
         request: &ResolutionRequest<'_>,
         context: &ResolutionContext<'_>,
         options: &Options<'_>,
     ) -> Result<BedrockServicesPrepared, PrepareError> {
-        let model = resolve(request, context)?;
-        if model.provider != ProviderIdentity::Known(ProviderId::Bedrock) {
-            return Err(PrepareError::Provider);
-        }
+        let model = resolve_bedrock(request, context)?;
         let parameters = map_listed_parameters(
             options.supported,
             &model.model,
@@ -121,6 +131,20 @@ impl fmt::Debug for BedrockServicesResult {
     }
 }
 
+pub struct ResponsesCall<'call, Capabilities> {
+    pub request: ResolutionRequest<'call>,
+    pub context: &'call ResolutionContext<'call>,
+    pub aws: responses::AwsRequest<'call>,
+    pub body: responses::BodyRequest<'call>,
+    pub model_cost: &'call ParamMap,
+    pub capabilities: &'call mut Capabilities,
+    pub drop_params: DropParams,
+    pub bundled: BundledReasoningModels,
+    pub deadline: Duration,
+    pub mode: FetchMode,
+    pub transport: &'call dyn LeafTransport,
+}
+
 pub enum Operation<'call, Lookup, Capabilities, SessionError = Infallible>
 where
     SessionError: Error + 'static,
@@ -132,11 +156,7 @@ where
         &'call Deployment,
         Transport<'call>,
     ),
-    Responses(
-        Box<responses::Operation<'call, (), Capabilities>>,
-        FetchMode,
-        &'call dyn LeafTransport,
-    ),
+    Responses(Box<ResponsesCall<'call, Capabilities>>),
     Passthrough(passthrough::RunFuture<'call>),
     Search(search::RunFuture<'call>),
     Vector(vector_retrieve::RunFuture<'call>),
@@ -193,8 +213,42 @@ where
                 .map_err(Box::new)?;
             return Ok(BedrockServicesResult::Agent(Box::new(result)));
         }
-        Operation::Responses(call, mode, transport) => {
-            Leaf::Responses(Box::pin(media::bind(*call, mode, fetcher).run(transport)))
+        Operation::Responses(call) => {
+            let ResponsesCall {
+                request,
+                context,
+                aws,
+                body,
+                model_cost,
+                capabilities,
+                drop_params,
+                bundled,
+                deadline,
+                mode,
+                transport,
+            } = *call;
+            let resolved = resolve_bedrock(&request, context)
+                .map_err(|error| DispatchError::Prepare(Box::new(error)))?;
+            let operation = responses::Operation {
+                aws,
+                body,
+                model: Some(&resolved.model),
+                model_cost,
+                fetcher: (),
+                capabilities,
+                drop_params,
+                bundled,
+                deadline,
+            };
+            let result = media::bind(operation, mode, fetcher)
+                .run(transport)
+                .await
+                .map_err(|error| {
+                    DispatchError::Interactive(Box::new(BedrockInteractiveError::Responses(error)))
+                })?;
+            return Ok(BedrockServicesResult::Interactive(Box::new(
+                BedrockInteractiveResult::Responses(result),
+            )));
         }
         Operation::Passthrough(run) => Leaf::Passthrough(run),
         Operation::Search(run) => Leaf::Search(run),

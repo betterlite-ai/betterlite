@@ -27,7 +27,10 @@ use betterlite_bedrock::{
     embedding_jobs::{logging::StatusLogger, status::StatusServices, transport::StatusTransport},
     file_content::FileContentError,
     request_policy::Params,
-    s3_listing::{S3ListingError, requests::S3FilesRequest},
+    s3_listing::{
+        S3ListingError,
+        requests::{S3FilesRequest, retrieve_file},
+    },
 };
 use betterlite_models::params::ParameterError;
 use futures_util::{FutureExt as _, future::BoxFuture};
@@ -89,6 +92,8 @@ pub enum NativeError {
     Header,
     #[error("request-supplied S3 endpoint is not allowed")]
     EndpointOverride,
+    #[error("request-supplied parameter {name} is not allowed")]
+    UnsupportedParameter { name: String },
     #[error("S3 page limit exceeded")]
     PageLimit,
     #[error("invalid Bedrock parameters")]
@@ -124,9 +129,7 @@ impl<Lookup: ModelInfoLookup> Native<'_, Lookup> {
         Client: ControlPlaneTransport + ControlPlaneFactory,
     {
         let batch = match self {
-            Self::Metadata => {
-                return Err(NativeError::Listing(S3ListingError::RetrievalUnsupported));
-            }
+            Self::Metadata => match retrieve_file()? {},
             Self::Files(request, action, headers) => {
                 return files::execute(&request, action, headers, source, client)
                     .boxed()
