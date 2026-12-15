@@ -1,8 +1,10 @@
 macro_rules! callback_names {
-    ($($variant:ident => $name:literal),+ $(,)?) => {
+    (aliases { $($alias_variant:ident => $alias_name:literal),* $(,)? }
+     names { $($variant:ident => $name:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum CallbackName {
-            $($variant),+
+            $($variant,)+
+            $($alias_variant),*
         }
 
         impl CallbackName {
@@ -14,12 +16,17 @@ macro_rules! callback_names {
                     .iter()
                     .copied()
                     .find(|callback| callback.as_str() == name)
+                    .or_else(|| match name {
+                        $($alias_name => Some(Self::$alias_variant),)*
+                        _ => None,
+                    })
             }
 
             #[must_use]
             pub const fn as_str(self) -> &'static str {
                 match self {
-                    $(Self::$variant => $name),+
+                    $(Self::$variant => $name,)+
+                    $(Self::$alias_variant => $alias_name),*
                 }
             }
         }
@@ -28,6 +35,10 @@ macro_rules! callback_names {
 
 // one table per name, since a hand-written 73 arm match breaks the 40 line function limit
 callback_names! {
+    aliases {
+        WebsearchInterception => "websearch_interception",
+    }
+    names {
     Lago => "lago",
     Openmeter => "openmeter",
     Logfire => "logfire",
@@ -101,4 +112,5 @@ callback_names! {
     Sumologic => "sumologic",
     QualifireEval => "qualifire_eval",
     Ramp => "ramp",
+    }
 }
