@@ -107,7 +107,7 @@ pub(super) async fn run(
         params: &params,
         model_info: None,
     };
-    respond(fixture, resolution, body, &model_cost, fetcher, mode).await
+    respond(fixture, resolution, body, &model_cost, (fetcher, mode)).await
 }
 
 async fn respond<'call>(
@@ -115,9 +115,9 @@ async fn respond<'call>(
     resolution: &'call ResolutionContext<'call>,
     body: responses::BodyRequest<'call>,
     model_cost: &'call ParamMap,
-    fetcher: Images,
-    mode: FetchMode,
+    images: (Images, FetchMode),
 ) -> Result<Output, DispatchError> {
+    let (fetcher, mode) = images;
     let aws = responses::AwsRequest {
         credentials: Probe::identity(),
         api_base: None,

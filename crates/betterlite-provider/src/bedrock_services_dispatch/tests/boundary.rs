@@ -1,7 +1,7 @@
 #![cfg(test)]
 use super::{
-    Action, BatchStatus, COMPLETED, DispatchError, Fixture, INPUT_ID, JOB, Job, NativeError,
-    deployment, fixture, header, invoke, only,
+    Action, BatchStatus, COMPLETED, DispatchError, INPUT_ID, JOB, Job, NativeError, deployment,
+    fixture, header, invoke, only,
 };
 #[tokio::test]
 async fn bedrock_services_dispatch_credential_identity_isolation() {

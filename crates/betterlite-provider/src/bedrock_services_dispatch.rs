@@ -184,6 +184,40 @@ impl<SessionError: Error + 'static> fmt::Debug for DispatchError<SessionError> {
     }
 }
 
+async fn run_responses<'call, Capabilities, SessionError, Fetcher>(
+    call: Box<ResponsesCall<'call, Capabilities>>,
+    fetcher: Fetcher,
+) -> Result<BedrockServicesResult, DispatchError<SessionError>>
+where
+    Capabilities: ResponsesCapabilities + Send,
+    SessionError: Error + Send + 'static,
+    Fetcher: RemoteMediaFetcher + Send + Sync + 'call,
+{
+    let pending = *call;
+    let resolved = resolve_bedrock(&pending.request, pending.context)
+        .map_err(|error| DispatchError::Prepare(Box::new(error)))?;
+    let operation = responses::Operation {
+        aws: pending.aws,
+        body: pending.body,
+        model: Some(&resolved.model),
+        model_cost: pending.model_cost,
+        fetcher: (),
+        capabilities: pending.capabilities,
+        drop_params: pending.drop_params,
+        bundled: pending.bundled,
+        deadline: pending.deadline,
+    };
+    let result = media::bind(operation, pending.mode, fetcher)
+        .run(pending.transport)
+        .await
+        .map_err(|error| {
+            DispatchError::Interactive(Box::new(BedrockInteractiveError::Responses(error)))
+        })?;
+    Ok(BedrockServicesResult::Interactive(Box::new(
+        BedrockInteractiveResult::Responses(result),
+    )))
+}
+
 pub async fn dispatch<'call, Lookup, Capabilities, SessionError, Source, Client, Fetcher>(
     operation: Operation<'call, Lookup, Capabilities, SessionError>,
     source: &Source,
@@ -213,43 +247,7 @@ where
                 .map_err(Box::new)?;
             return Ok(BedrockServicesResult::Agent(Box::new(result)));
         }
-        Operation::Responses(call) => {
-            let ResponsesCall {
-                request,
-                context,
-                aws,
-                body,
-                model_cost,
-                capabilities,
-                drop_params,
-                bundled,
-                deadline,
-                mode,
-                transport,
-            } = *call;
-            let resolved = resolve_bedrock(&request, context)
-                .map_err(|error| DispatchError::Prepare(Box::new(error)))?;
-            let operation = responses::Operation {
-                aws,
-                body,
-                model: Some(&resolved.model),
-                model_cost,
-                fetcher: (),
-                capabilities,
-                drop_params,
-                bundled,
-                deadline,
-            };
-            let result = media::bind(operation, mode, fetcher)
-                .run(transport)
-                .await
-                .map_err(|error| {
-                    DispatchError::Interactive(Box::new(BedrockInteractiveError::Responses(error)))
-                })?;
-            return Ok(BedrockServicesResult::Interactive(Box::new(
-                BedrockInteractiveResult::Responses(result),
-            )));
-        }
+        Operation::Responses(call) => return run_responses(call, fetcher).await,
         Operation::Passthrough(run) => Leaf::Passthrough(run),
         Operation::Search(run) => Leaf::Search(run),
         Operation::Vector(run) => Leaf::VectorRetrieve(run),

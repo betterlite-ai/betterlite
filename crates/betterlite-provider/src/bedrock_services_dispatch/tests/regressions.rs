@@ -55,6 +55,17 @@ const UUID: Uuid = Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5555);
 const MODEL: &str = "bedrock/amazon.titan-embed-text-v2:0";
 const MODEL_ARN: &str =
     "arn:aws:bedrock:eu-west-1:123456789012:foundation-model/amazon.titan-embed-text-v2:0";
+static CLOCK: fn() -> i64 = || 1_704_067_200;
+
+type SourceCall = (Option<String>, Option<String>, String);
+
+fn upload_file(record: &str) -> FileData {
+    FileData::Tuple3 {
+        filename: Some("input.jsonl".to_owned()),
+        content: FileBody::Bytes(record.as_bytes().to_vec()),
+        content_type: Some("application/jsonl".to_owned()),
+    }
+}
 
 fn now() -> SystemTime {
     UNIX_EPOCH
@@ -272,11 +283,11 @@ fn duplicate_action(action: &FileAction<'static>) -> FileAction<'static> {
 
 #[derive(Default)]
 struct RecordingSource {
-    calls: Mutex<Vec<(Option<String>, Option<String>, String)>>,
+    calls: Mutex<Vec<SourceCall>>,
 }
 
 impl RecordingSource {
-    fn calls(&self) -> Vec<(Option<String>, Option<String>, String)> {
+    fn calls(&self) -> Vec<SourceCall> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -298,11 +309,14 @@ impl CredentialSource for RecordingSource {
     }
 }
 
-async fn native_result<Resolver: CredentialSource>(
+async fn native_result<Resolver>(
     native: Native<'_, Probe>,
     source: &Resolver,
     fixture: &Fixture,
-) -> Result<Output, DispatchError> {
+) -> Result<Output, DispatchError>
+where
+    Resolver: CredentialSource,
+{
     dispatch(
         Operation::<Probe, Probe>::Native(Box::new(native)),
         source,
@@ -547,14 +561,12 @@ async fn create_composition_uses_resolved_model_and_mapped_parameters() {
     );
     let deployment = raw_params(&trusted_fields()).unwrap();
     let secrets = SecretLookup::environment_only();
-    let clock = || 1_704_067_200;
     let native = create_native(
         prepared,
         &deployment,
         &setup.environment,
         &secrets,
         RegionInputs::default(),
-        &clock,
     );
     let fixture = fixture(200, r#"{"jobArn":"prefixed-model","status":"InProgress"}"#);
     let source = Source::new(Probe::identity());
@@ -575,7 +587,6 @@ fn create_native<'call>(
     environment: &'call BTreeMap<String, String>,
     secrets: &'call SecretLookup,
     region_inputs: RegionInputs<'call>,
-    clock: &'call (dyn Fn() -> i64 + Sync),
 ) -> Native<'call, Probe> {
     let original = OriginalBatchRequest {
         input_file_id: INPUT_ID.to_owned(),
@@ -596,19 +607,22 @@ fn create_native<'call>(
             region_inputs,
             now: now(),
             original: Box::new(original),
-            clock,
+            clock: &CLOCK,
         },
     )
 }
+
+#[derive(Clone, Copy)]
+struct UploadEnv<'call>(&'call SecretLookup, &'call ResolutionContext<'call>);
 
 fn upload_native<'call>(
     prepared: BedrockServicesPrepared,
     file: &'call FileData,
     fields: &'call mut Params,
-    secrets: &'call SecretLookup,
-    resolution: &'call ResolutionContext<'call>,
+    env: UploadEnv<'call>,
     region_inputs: RegionInputs<'call>,
 ) -> Native<'call, Probe> {
+    let UploadEnv(secrets, resolution) = env;
     let environment = resolution.environment;
     let context = BatchRecordContext {
         aliases: environment,
@@ -644,18 +658,13 @@ async fn upload_rejects_request_supplied_endpoint_override() {
     );
     let mut fields = trusted_fields();
     let secrets = SecretLookup::environment_only();
-    let file = FileData::Tuple3 {
-        filename: Some("input.jsonl".to_owned()),
-        content: FileBody::Bytes(RECORD.as_bytes().to_vec()),
-        content_type: Some("application/jsonl".to_owned()),
-    };
+    let file = upload_file(RECORD);
     let resolution = setup.resolution();
     let native = upload_native(
         prepared,
         &file,
         &mut fields,
-        &secrets,
-        &resolution,
+        UploadEnv(&secrets, &resolution),
         RegionInputs::default(),
     );
     let fixture = fixture(200, "");
@@ -678,18 +687,13 @@ async fn upload_uses_shared_destination_and_deployment_credentials() {
     );
     let mut fields = trusted_fields();
     let secrets = SecretLookup::environment_only();
-    let file = FileData::Tuple3 {
-        filename: Some("input.jsonl".to_owned()),
-        content: FileBody::Bytes(RECORD.as_bytes().to_vec()),
-        content_type: Some("application/jsonl".to_owned()),
-    };
+    let file = upload_file(RECORD);
     let resolution = setup.resolution();
     let native = upload_native(
         prepared,
         &file,
         &mut fields,
-        &secrets,
-        &resolution,
+        UploadEnv(&secrets, &resolution),
         RegionInputs::default(),
     );
     let fixture = fixture(200, "");
@@ -710,24 +714,18 @@ async fn upload_uses_shared_destination_and_deployment_credentials() {
 
 #[tokio::test]
 async fn upload_selects_environment_region_for_model_arn_and_transforms_model() {
-    let setup = Context {
-        environment: BTreeMap::from([("AWS_REGION_NAME".to_owned(), "us-east-1".to_owned())]),
-        catalog: ModelCatalog::default(),
-        known: BTreeSet::default(),
-        custom: BTreeSet::default(),
-    };
-    let prepared = prepared(&setup, &format!("bedrock/{MODEL_ARN}"), r#"{}"#, &[]);
+    let mut setup = Context::default();
+    setup
+        .environment
+        .insert("AWS_REGION_NAME".to_owned(), "us-east-1".to_owned());
+    let prepared = prepared(&setup, &format!("bedrock/{MODEL_ARN}"), "{}", &[]);
     assert_eq!(prepared.model.model, MODEL_ARN);
     let mut fields = trusted_fields();
-    assert!(fields.remove("aws_region_name").is_some());
+    assert!(fields.shift_remove("aws_region_name").is_some());
     let secrets = SecretLookup::environment_only();
     let record =
         r#"{"custom_id":"row","url":"/v1/embeddings","body":{"model":"mystery","input":"hello"}}"#;
-    let file = FileData::Tuple3 {
-        filename: Some("input.jsonl".to_owned()),
-        content: FileBody::Bytes(record.as_bytes().to_vec()),
-        content_type: Some("application/jsonl".to_owned()),
-    };
+    let file = upload_file(record);
     let resolution = setup.resolution();
     let region_inputs = RegionInputs {
         environment_region_name: Some("us-east-1"),
@@ -738,8 +736,7 @@ async fn upload_selects_environment_region_for_model_arn_and_transforms_model() 
         prepared,
         &file,
         &mut fields,
-        &secrets,
-        &resolution,
+        UploadEnv(&secrets, &resolution),
         region_inputs,
     );
     let fixture = fixture(200, "");
@@ -770,18 +767,13 @@ async fn upload_rejects_request_supplied_sts_endpoint() {
     );
     let mut fields = role_fields();
     let secrets = SecretLookup::environment_only();
-    let file = FileData::Tuple3 {
-        filename: Some("input.jsonl".to_owned()),
-        content: FileBody::Bytes(RECORD.as_bytes().to_vec()),
-        content_type: Some("application/jsonl".to_owned()),
-    };
+    let file = upload_file(RECORD);
     let resolution = setup.resolution();
     let native = upload_native(
         prepared,
         &file,
         &mut fields,
-        &secrets,
-        &resolution,
+        UploadEnv(&secrets, &resolution),
         RegionInputs::default(),
     );
     let fixture = fixture(200, "");
@@ -807,14 +799,12 @@ async fn create_rejects_request_supplied_sts_endpoint() {
     );
     let deployment = raw_params(&role_fields()).unwrap();
     let secrets = SecretLookup::environment_only();
-    let clock = || 1_704_067_200;
     let native = create_native(
         prepared,
         &deployment,
         &setup.environment,
         &secrets,
         RegionInputs::default(),
-        &clock,
     );
     let fixture = fixture(200, r#"{"jobArn":"rejected","status":"InProgress"}"#);
     let source = RecordingSource::default();
@@ -831,21 +821,16 @@ async fn create_rejects_request_supplied_sts_endpoint() {
 #[tokio::test]
 async fn upload_uses_trusted_sts_endpoint_for_role_deployment() {
     let setup = Context::default();
-    let prepared = prepared(&setup, MODEL, r#"{}"#, &[]);
+    let prepared = prepared(&setup, MODEL, "{}", &[]);
     let mut fields = role_fields();
     let secrets = SecretLookup::environment_only();
-    let file = FileData::Tuple3 {
-        filename: Some("input.jsonl".to_owned()),
-        content: FileBody::Bytes(RECORD.as_bytes().to_vec()),
-        content_type: Some("application/jsonl".to_owned()),
-    };
+    let file = upload_file(RECORD);
     let resolution = setup.resolution();
     let native = upload_native(
         prepared,
         &file,
         &mut fields,
-        &secrets,
-        &resolution,
+        UploadEnv(&secrets, &resolution),
         RegionInputs::default(),
     );
     let fixture = fixture(200, "");
@@ -866,17 +851,15 @@ async fn upload_uses_trusted_sts_endpoint_for_role_deployment() {
 #[tokio::test]
 async fn create_uses_trusted_sts_endpoint_for_role_deployment() {
     let setup = Context::default();
-    let prepared = prepared(&setup, MODEL, r#"{}"#, &[]);
+    let prepared = prepared(&setup, MODEL, "{}", &[]);
     let deployment = raw_params(&role_fields()).unwrap();
     let secrets = SecretLookup::environment_only();
-    let clock = || 1_704_067_200;
     let native = create_native(
         prepared,
         &deployment,
         &setup.environment,
         &secrets,
         RegionInputs::default(),
-        &clock,
     );
     let fixture = fixture(200, r#"{"jobArn":"role-job","status":"InProgress"}"#);
     let source = RecordingSource::default();

@@ -36,7 +36,6 @@ pub struct UploadInputs<'call, Lookup> {
     pub context: BatchRecordContext<'call, Lookup>,
     pub created: i64,
 }
-
 pub struct CreateInputs<'call> {
     pub input_file_id: Option<&'call str>,
     pub completion_window: Option<&'call str>,
@@ -74,10 +73,13 @@ fn reject_sts(params: &Params) -> Result<(), NativeError> {
     Ok(())
 }
 
-async fn send_control<Client: ControlPlaneTransport>(
+async fn send_control<Client>(
     client: &Client,
     request: ControlPlaneRequest,
-) -> Result<ControlPlaneReply, NativeError> {
+) -> Result<ControlPlaneReply, NativeError>
+where
+    Client: ControlPlaneTransport,
+{
     let reply = client.send(request).await?;
     if (200..300).contains(&reply.status) {
         Ok(reply)
