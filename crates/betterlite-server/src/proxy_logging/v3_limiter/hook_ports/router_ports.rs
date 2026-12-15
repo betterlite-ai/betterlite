@@ -95,7 +95,7 @@ impl DeploymentSnapshot for HandleDeploymentSnapshot {
         let specs = queries
             .lookup
             .get_model_list(None, None)
-            .map_err(|_| SnapshotError::Unreadable)?;
+            .map_err(|_failure| SnapshotError::Unreadable)?;
         let mut rows = Vec::with_capacity(specs.len());
         for spec in specs {
             rows.push(Json::Object(spec.to_json()));

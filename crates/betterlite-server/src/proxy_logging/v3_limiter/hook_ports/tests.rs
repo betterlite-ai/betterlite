@@ -91,7 +91,7 @@ struct RecordingTagCache {
 }
 
 impl RecordingTagCache {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             tags: Mutex::new(BTreeMap::new()),
             registries: Mutex::new(BTreeMap::new()),
