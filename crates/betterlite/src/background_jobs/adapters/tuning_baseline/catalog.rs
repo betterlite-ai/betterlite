@@ -62,19 +62,19 @@ pub(super) async fn load(store: &PostgresTuningBaselineStore) -> Option<Vec<Prox
         }
     };
     drop(client);
-    rows.iter()
-        .map(|row| {
-            let text: &str = row
-                .try_get(0)
-                .inspect_err(|error| {
-                    tracing::error!("Error getting new models from DB - {error}");
-                })
-                .ok()?;
-            serde_json::from_str(text)
-                .inspect_err(|error| {
-                    tracing::error!("Error getting new models from DB - {error}");
-                })
-                .ok()
+    rows.iter().map(decode_model).collect()
+}
+
+fn decode_model(row: &Row) -> Option<ProxyModelTable> {
+    let text: &str = row
+        .try_get(0)
+        .inspect_err(|error| {
+            tracing::error!("Error getting new models from DB - {error}");
         })
-        .collect()
+        .ok()?;
+    serde_json::from_str(text)
+        .inspect_err(|error| {
+            tracing::error!("Error getting new models from DB - {error}");
+        })
+        .ok()
 }

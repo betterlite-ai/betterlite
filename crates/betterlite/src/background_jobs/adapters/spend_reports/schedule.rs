@@ -12,7 +12,7 @@ use tokio::time::sleep;
 
 use super::{SpendReportsParts, run_report};
 use crate::job_scheduler::runner::{Inner, JobRecord};
-use crate::job_scheduler::{JobFn, SchedulerState};
+use crate::job_scheduler::{Clock, JobFn, SchedulerState};
 use crate::scheduled_job_stagger::timing::log_job_submitted;
 use crate::scheduled_job_stagger::{NextRunTime, Trigger};
 
@@ -138,13 +138,8 @@ fn report_record(
     }
 }
 
-pub(super) async fn run_spend_job(
-    parts: SpendReportsParts,
-    job: SpendJobSettings,
-    schedule: ReportSchedule,
-) {
-    let clock = Arc::clone(&parts.clock);
-    let mut runner = Inner {
+fn report_runner(clock: Arc<dyn Clock>) -> Inner {
+    Inner {
         state: SchedulerState::Running,
         jobs: BTreeMap::new(),
         tasks: JoinSet::new(),
@@ -154,12 +149,17 @@ pub(super) async fn run_spend_job(
         listeners: vec![Box::new(move |event| {
             log_job_submitted(event, &|| clock.now());
         })],
-    };
-    let mut next_fire = first_fire(
-        job.first_run_delay_seconds,
-        schedule.base.as_ref(),
-        parts.clock.now(),
-    );
+    }
+}
+
+pub(super) async fn run_spend_job(
+    parts: SpendReportsParts,
+    job: SpendJobSettings,
+    schedule: ReportSchedule,
+) {
+    let mut runner = report_runner(Arc::clone(&parts.clock));
+    let trigger = schedule.base.as_ref();
+    let mut next_fire = first_fire(job.first_run_delay_seconds, trigger, parts.clock.now());
     while !parts.tasks.is_closed() {
         runner.reap();
         let Some(next) = next_fire else {
@@ -181,8 +181,7 @@ pub(super) async fn run_spend_job(
         runner.dispatch_due(&parts.clock, parts.defaults);
         // Retry the same occurrence if a backwards clock correction left the record pending.
         if runner.jobs.is_empty() {
-            next_fire = schedule
-                .base
+            next_fire = trigger
                 .next_fire_time(Some(last), now)
                 .filter(|after| (Excluded(last), Unbounded).contains(after));
         }
