@@ -15,6 +15,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
+use betterlite_core::api::messages_native_execute::seams::PreRequestHook as _;
 use betterlite_core::routes::CallType;
 use betterlite_db::database_faults::ErrorType;
 use betterlite_db::database_faults::reconnect::DbReconnect as _;
@@ -417,6 +418,7 @@ async fn websearch_callbacks_install_a_request_hook() {
     };
     websearch.apply(Some(&params));
     assert!(websearch.is_registered());
+    assert_eq!(websearch.callback_name(), "WebSearchInterceptionLogger");
     let listed = callbacks::callbacks(logging.as_ref()).await;
     assert_eq!(listed.len(), 1);
     let entry = &listed[0];
