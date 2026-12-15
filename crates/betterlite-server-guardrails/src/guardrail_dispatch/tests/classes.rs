@@ -61,3 +61,26 @@ async fn classes_presidio_resolution_rolls_back_every_callback_after_one_failure
             .all(|(_id, item)| Arc::ptr_eq(item, &previous))
     );
 }
+
+#[tokio::test]
+async fn classes_presidio_resolution_does_not_restore_callback_for_different_guardrail_name() {
+    let previous = callback("old-name");
+    let previous_slot = Arc::new(OnceCell::new());
+    assert!(previous_slot.set(previous).is_ok());
+    let failed_slot = Arc::new(OnceCell::new());
+    let build: BoxFuture<'static, Result<Arc<LiveCallback>, DispatchError>> =
+        Box::pin(async { Err(DispatchError::NotBuilt { kind: "test" }) });
+
+    let resolved = resolved(vec![(
+        "guardrail-id".to_owned(),
+        Pending::New {
+            slot: failed_slot,
+            prior: Some(previous_slot),
+            build,
+            name: "new-name".to_owned(),
+        },
+    )])
+    .await;
+
+    assert!(resolved.is_empty());
+}
