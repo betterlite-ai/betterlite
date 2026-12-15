@@ -26,6 +26,7 @@ use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use betterlite_server_ops::redis_cache_wiring::hooks::CallIdGenerator;
 use betterlite_test_ports::refused_port::RefusedPort;
 use chrono::{DateTime, FixedOffset, TimeDelta};
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tokio::time::{Instant, sleep};
 
@@ -907,8 +908,11 @@ async fn open_beside_refused_writer(
     (config, environment, opened)
 }
 
+#[rstest]
+#[case::reader_reachable(false)]
+#[case::both_unavailable(true)]
 #[tokio::test]
-async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections() {
+async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections(#[case] down: bool) {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let reader = config_database(&block_json(port)).await;
@@ -930,13 +934,11 @@ async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections()
         .unwrap()
         .unwrap();
     assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
-    for (down, expected) in [(false, Some(Some(i64::from(port)))), (true, None)] {
-        flags.writer_unavailable.store(down, Ordering::SeqCst);
-        flags.reader_unavailable.store(down, Ordering::SeqCst);
-        let picked = select_usage_redis(Some(client), &config, &resolve, &wiring, &attach).await;
-        let port_seen = picked.unwrap().map(|redis| redis.transport.settings.port);
-        assert_eq!(port_seen, expected);
-    }
+    flags.writer_unavailable.store(down, Ordering::SeqCst);
+    flags.reader_unavailable.store(down, Ordering::SeqCst);
+    let picked = select_usage_redis(Some(client), &config, &resolve, &wiring, &attach).await;
+    let port_seen = picked.unwrap().map(|redis| redis.transport.settings.port);
+    assert_eq!(port_seen, (!down).then_some(Some(i64::from(port))));
     opened.lifecycle.stop().await;
     opened.running.shutdown().await;
     reader.close().await;
