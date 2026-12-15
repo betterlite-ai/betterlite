@@ -286,6 +286,9 @@ async fn postgres_policy_create_applies_defaults_and_publishes() {
     assert_eq!(generated.version_number, Some(1_i32));
     assert_eq!(generated.version_status.as_deref(), Some("production"));
     assert_eq!(generated.is_latest, Some(true));
+    assert_eq!(generated.condition, Some(JsonObject::new()));
+    assert_eq!(generated.guardrails_add, Some(Vec::new()));
+    assert_eq!(generated.guardrails_remove, Some(Vec::new()));
     case.close().await;
 }
 
