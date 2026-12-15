@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
-use betterlite_db::database_faults::{DbError as Fault, ErrorType};
+use betterlite_db::database_faults::ErrorType;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::reload_schedule::evictor::ConfigParamEvictor as _;
@@ -70,11 +70,11 @@ fn availability_snapshot_copies_both_flags() {
 #[test]
 fn native_fault_maps_transport_errors_to_connect() {
     let transport: NativeDbError = NativeDbError::NoDbConnected;
-    let fault: Fault = native_fault(&transport);
+    let fault = native_fault(&transport);
     assert_eq!(fault.error_type, ErrorType::Connect);
     assert!(fault.message.contains("No DB Connected"));
     let other: NativeDbError = NativeDbError::CreateNull;
-    let other_fault: Fault = native_fault(&other);
+    let other_fault = native_fault(&other);
     assert_eq!(other_fault.error_type, ErrorType::Other);
     assert_eq!(other_fault.message, "create returned no model");
 }
@@ -181,7 +181,7 @@ async fn semantic_filter_slot_builds_with_the_resolved_config() {
     assert!(built[0].enabled);
     assert_eq!(built[0].embedding_model, "embed");
     assert_eq!(built[0].top_k, 7_usize);
-    assert_eq!(built[0].similarity_threshold, 0.8_f64);
+    assert_eq!(built[0].similarity_threshold.to_bits(), 0.8_f64.to_bits());
 }
 
 #[tokio::test]

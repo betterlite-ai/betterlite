@@ -348,7 +348,7 @@ async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
     assert!(built[0].enabled);
     assert_eq!(built[0].embedding_model, "text-embedding-3-large");
     assert_eq!(built[0].top_k, 5_usize);
-    assert_eq!(built[0].similarity_threshold, 0.5_f64);
+    assert_eq!(built[0].similarity_threshold.to_bits(), 0.5_f64.to_bits());
     assert!(
         logs.contents()
             .contains("MCP Semantic Filter reinitialized from DB")

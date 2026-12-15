@@ -214,13 +214,13 @@ impl Harness {
         &self,
         dual: &'cache DualCache<LocalMemoryOps>,
     ) -> DatabaseSettingsReloads<'cache, LocalMemoryOps> {
-        let handle = match &self.database {
-            Some(database) => database.handle.clone(),
-            None => DatabaseHandle {
+        let handle = self.database.as_deref().map_or_else(
+            || DatabaseHandle {
                 store: Arc::new(PostgresStore { pool: None }),
                 availability: Arc::new(Availability::default()),
             },
-        };
+            |database| database.handle.clone(),
+        );
         DatabaseSettingsReloads::new(DatabaseSettingsReloadsParts {
             handle,
             periodic_reloads: Arc::clone(&self.periodic_reloads),
@@ -456,8 +456,8 @@ impl SemanticFilterRuntime for FakeRuntime {
         }
         {
             let mut built = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
-            built.push(settings.clone());
-        }
+            built.push(settings.clone())
+        };
         yield_now().await;
         self.active.fetch_sub(1, Ordering::SeqCst);
         if self.fail {
