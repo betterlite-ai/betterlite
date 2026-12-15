@@ -21,7 +21,6 @@ use betterlite_rate_limit::token_adjustments::store::UsageIncrements;
 use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use num_traits::ToPrimitive as _;
-use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Number;
 
 use crate::proxy_logging::v3_limiter::scripts::BatchScripts;
@@ -206,22 +205,12 @@ fn pipeline_increment(op: &IncrementOperation) -> RedisPipelineIncrement {
         ttl: op.ttl,
     }
 }
-fn json_from<T>(value: &T) -> Option<Json>
-where
-    T: Serialize + ?Sized,
-{
-    serde_json::from_str(&serde_json::to_string(value).ok()?).ok()
-}
-fn json_into<T>(value: &Json) -> Option<T>
-where
-    T: DeserializeOwned,
-{
-    serde_json::from_str(&serde_json::to_string(value).ok()?).ok()
-}
 fn counter_from_json(value: &Json) -> Option<CacheCounterValue> {
     match value {
         Json::Text(text) => Some(CacheCounterValue::Text(text.clone())),
-        Json::List(_) => json_into::<Vec<u8>>(value).map(CacheCounterValue::Bytes),
+        Json::List(_) => serde_json::from_str(&serde_json::to_string(value).ok()?)
+            .ok()
+            .map(CacheCounterValue::Bytes),
         Json::Number(number) => counter_number_from_json(number),
         Json::Null | Json::Bool(_) | Json::Object(_) => None,
     }
@@ -240,10 +229,10 @@ fn counter_to_json(value: &CacheCounterValue) -> Option<Json> {
         return Number::from_f64(*float).map(Json::Number);
     }
     if let CacheCounterValue::Text(text) = value {
-        return json_from(text);
+        return serde_json::from_str(&serde_json::to_string(text).ok()?).ok();
     }
     if let CacheCounterValue::Bytes(bytes) = value {
-        return json_from(bytes);
+        return serde_json::from_str(&serde_json::to_string(bytes).ok()?).ok();
     }
     None
 }
@@ -251,11 +240,15 @@ fn gauge_from_json(value: &Json) -> Option<GaugeCacheValue> {
     let Json::Object(_) = value else {
         return counter_from_json(value).map(GaugeCacheValue::Counter);
     };
-    json_into(value).map(GaugeCacheValue::Registry)
+    serde_json::from_str(&serde_json::to_string(value).ok()?)
+        .ok()
+        .map(GaugeCacheValue::Registry)
 }
 fn gauge_to_json(value: &GaugeCacheValue) -> Option<Json> {
     match value {
-        GaugeCacheValue::Registry(registry) => json_from(registry),
+        GaugeCacheValue::Registry(registry) => {
+            serde_json::from_str(&serde_json::to_string(registry).ok()?).ok()
+        }
         GaugeCacheValue::Counter(counter) => counter_to_json(counter),
     }
 }
