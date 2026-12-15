@@ -127,6 +127,7 @@ description: >-
   body comparison the oracle runs by default shows no `headers` field.
 scope:
   paths:
+    - "crates/betterlite-openai/src/chat/tests.rs"
     - crates/betterlite-openai/src/request.rs
     - crates/betterlite-openai/src/request/tests.rs
     - crates/betterlite-openai/fuzz/corpus/chat_request/extra-headers-*
