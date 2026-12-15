@@ -12,6 +12,7 @@ use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSet
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use futures_util::FutureExt as _;
 use std::convert::Infallible;
+use std::mem;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -327,7 +328,7 @@ async fn readiness_reports_failures_with_their_probe_duration() {
         Some(lifecycle::LifecycleDatabaseError::Timeout)
     ));
     active.stop().await;
-    let events = reporter.0.lock().unwrap();
+    let events = mem::take(&mut *reporter.0.lock().unwrap());
     assert_eq!(events.len(), 2);
     let expected = Duration::from_secs(5)..Duration::from_millis(5_010);
     assert!(events.iter().all(|event| event.message

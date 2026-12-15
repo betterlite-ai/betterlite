@@ -52,10 +52,10 @@ pub(super) fn pool(
     let current = generation.map_or_else(
         || store.pool.clone(),
         |service| {
-            service
-                .snapshot()
-                .handle
-                .and_then(|handle| handle.store().pool)
+            // An empty generation must not fall back to a potentially retired pool.
+            let snapshot = service.snapshot();
+            let handle = snapshot.handle?;
+            handle.store().pool
         },
     );
     current.ok_or(LifecycleDatabaseError::Database {
