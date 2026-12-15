@@ -63,14 +63,12 @@ pub enum DatabaseFailureRef<'failure> {
 impl DatabaseFailureRef<'_> {
     #[must_use]
     pub fn is_transport_error(&self) -> bool {
-        // The shared driver classifier also accepts certificate rejection as a connection failure.
         match self {
             Self::Session(DbError::Pool { source })
             | Self::Migration(MigrationError::Connect(source)) => pool_transport(&source.driver),
             Self::Session(DbError::Backend { source }) => postgres_transport(&source.driver),
             Self::Session(error) => is_native_transport_error(error),
             Self::Migration(error) => {
-                // Reads, writes and invalid rows expose the driver directly as their source.
                 let driver = error.source().and_then(|cause| cause.downcast_ref());
                 driver.is_some_and(postgres_transport)
             }
@@ -78,7 +76,6 @@ impl DatabaseFailureRef<'_> {
     }
 }
 
-// Reuses the session-acquisition failure as a migration cause when it is a transport error.
 pub fn migration_from_session_error(error: DbError) -> Result<MigrationError, DbError> {
     if !DatabaseFailureRef::Session(&error).is_transport_error() {
         return Err(error);
@@ -140,7 +137,6 @@ pub struct NativePool {
 }
 
 impl NativePool {
-    // Checkout and SQL share a deadline. Each beat can acquire a new session after an outage.
     fn beat<'db, T, F, Fut>(&'db self, run: F) -> HeartbeatFuture<'db, T, NativePoolError>
     where
         F: FnOnce(PostgresDatabase<Client>) -> Fut + Send + 'db,
@@ -258,30 +254,34 @@ impl HeartbeatDatabase for NativePool {
     type Error = NativePoolError;
     fn upsert<'db>(
         &'db self,
-        worker: &'db str,
-        host: &'db str,
+        worker_id: &'db str,
+        hostname: &'db str,
     ) -> HeartbeatFuture<'db, (), Self::Error> {
-        self.beat(move |db| async move { db.upsert(worker, host).await })
+        self.beat(move |db| async move { db.upsert(worker_id, hostname).await })
     }
-    fn prune(&self, seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
-        self.beat(move |db| async move { db.prune(seconds).await })
+    fn prune(&self, retention_seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
+        self.beat(move |db| async move { db.prune(retention_seconds).await })
     }
-    fn deregister<'db>(&'db self, worker: &'db str) -> HeartbeatFuture<'db, (), Self::Error> {
-        self.beat(move |db| async move { db.deregister(worker).await })
+    fn deregister<'d>(&'d self, worker_id: &'d str) -> HeartbeatFuture<'d, (), Self::Error> {
+        self.beat(move |db| async move { db.deregister(worker_id).await })
     }
     fn count_live_workers(
         &self,
-        seconds: f64,
+        window_seconds: f64,
     ) -> HeartbeatFuture<'_, Vec<Option<i32>>, Self::Error> {
-        self.beat(move |db| async move { db.count_live_workers(seconds).await })
+        self.beat(move |db| async move { db.count_live_workers(window_seconds).await })
     }
 }
 
 #[must_use]
-pub fn recovery_pool<T: RefreshTrigger, C: StdError + Send + Sync + 'static>(
+pub fn recovery_pool<T, C>(
     generation: &PoolGeneration<NativePoolProvider, T, C>,
     expected: Option<u64>,
-) -> Option<Pool> {
+) -> Option<Pool>
+where
+    T: RefreshTrigger,
+    C: StdError + Send + Sync + 'static,
+{
     let _guard = generation.replacement_lock.try_lock().ok()?;
     let observed = generation.observe();
     let pool = observed.handle?;
