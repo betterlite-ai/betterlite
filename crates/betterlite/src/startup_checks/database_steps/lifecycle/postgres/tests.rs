@@ -399,9 +399,9 @@ async fn serving_pool_generation_reaches_the_health_target() {
         .acquire_recreate_gate(None)
         .await
         .expect("the recreate gate is free");
-    let started = Instant::now();
+    let blocked_started = Instant::now();
     target.wait_for_replacement(settle).await;
-    let waited = started.elapsed();
+    let waited = blocked_started.elapsed();
     assert!(waited >= settle, "{waited:?}");
     assert!(waited < settle.saturating_add(Duration::from_secs(2)));
     drop(hold);
