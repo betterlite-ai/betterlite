@@ -6,11 +6,8 @@ use thiserror::Error;
 pub enum JobBodyError {
     #[error("{message}")]
     Message { message: String },
-    #[error("invalid cleanup duration: {source}")]
-    Duration {
-        #[source]
-        source: DurationError,
-    },
+    #[error(transparent)]
+    Duration(#[from] DurationError),
     #[error("the spend update was cancelled by shutdown")]
     Cancelled,
 }

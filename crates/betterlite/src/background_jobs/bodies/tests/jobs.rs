@@ -30,11 +30,12 @@ use serde_json::Number;
 
 use super::super::adapters::{
     AlertSenderAdapter, DurationAdapter, FallbackSourceAdapter, FlushPassAdapter, LogsAdapter,
-    PhasesAdapter, RowsAdapter, TagAdapter, cleanup_general_settings,
+    PhasesAdapter, RowsAdapter, TagAdapter,
 };
 use super::super::error::JobBodyError;
 use super::super::inputs::{JobBodyInputs, SpendFlushInputs};
 use super::super::job_handles;
+use super::super::jobs::spend_cleanup::SharedCleanupClock;
 use super::super::locks::SharedLockCache;
 use super::support::{
     Case, FixedClock, FixedSpendCleanupClock, QuietService, RecordingAlert, RecordingDeletedHook,
@@ -124,7 +125,10 @@ impl Fakes {
             ui_cleanup_clock: Arc::new(FixedClock::at_fixed_now()),
             ui_cleanup_batch_size: 10,
             cleanup_partitions: Arc::<RecordingPartitions>::clone(&self.partitions),
-            cleanup_clock: Arc::new(FixedSpendCleanupClock(fixed_now())),
+            cleanup_clock: Arc::new(FixedSpendCleanupClock::at(
+                tokio::time::Instant::now(),
+                fixed_now(),
+            )),
             prometheus_registry: Arc::clone(&self.registry),
             cleanup_timezone: None,
         }
@@ -140,6 +144,11 @@ fn settings_from_yaml(yaml: &str) -> SettingsStore {
     let mut store = general_settings();
     store.load_yaml(values);
     store
+}
+
+fn cleanup_settings_for_test(store: &SettingsStore) -> CleanupGeneralSettings {
+    let resolved = JsonValue::Object(store.resolved().into_iter().collect());
+    serde_json::from_value(resolved).unwrap()
 }
 
 #[tokio::test]
@@ -560,7 +569,7 @@ fn cleanup_general_settings_deserializes_supported_scalars() {
         "\"maximum_health_check_retention_period\":true",
         "}"
     );
-    let general = cleanup_general_settings(&settings_from_yaml(yaml)).unwrap();
+    let general = cleanup_settings_for_test(&settings_from_yaml(yaml));
     assert_eq!(
         general.batch_size,
         Some(SettingValue::Number(Number::from(25_i64)))
@@ -581,6 +590,18 @@ fn cleanup_general_settings_deserializes_supported_scalars() {
 }
 
 #[test]
+fn shared_cleanup_clock_forwards() {
+    use betterlite_db::spend_retention::batches::deadline::MonotonicClock as _;
+    use betterlite_db::spend_retention::runner::clock::CleanupClock as _;
+
+    let monotonic = tokio::time::Instant::now();
+    let wall = chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0).unwrap();
+    let clock = SharedCleanupClock(Arc::new(FixedSpendCleanupClock::at(monotonic, wall)));
+    assert_eq!(clock.now(), monotonic);
+    assert_eq!(clock.utc_now(), wall);
+}
+
+#[test]
 fn cleanup_general_settings_deserializes_nested_values_and_ignores_unknown_keys() {
     let yaml = concat!(
         "{",
@@ -591,7 +612,7 @@ fn cleanup_general_settings_deserializes_nested_values_and_ignores_unknown_keys(
         "\"unrelated_key\":\"x\"",
         "}"
     );
-    let general = cleanup_general_settings(&settings_from_yaml(yaml)).unwrap();
+    let general = cleanup_settings_for_test(&settings_from_yaml(yaml));
     assert!(matches!(
         general.batch_timeout,
         Some(SettingValue::Nested(_))
@@ -613,7 +634,7 @@ fn cleanup_general_settings_deserializes_nested_values_and_ignores_unknown_keys(
 
 #[test]
 fn cleanup_general_settings_defaults_when_empty() {
-    let general = cleanup_general_settings(&general_settings()).unwrap();
+    let general = cleanup_settings_for_test(&general_settings());
     assert_eq!(general, CleanupGeneralSettings::default());
 }
 
@@ -622,7 +643,10 @@ fn duration_adapter_parses_specs_with_injected_clock_and_preserves_errors() {
     let adapter = DurationAdapter {
         timezone: None,
         database: TimeZoneDatabase::none(),
-        clock: Arc::new(FixedSpendCleanupClock(fixed_now())),
+        clock: Arc::new(FixedSpendCleanupClock::at(
+            tokio::time::Instant::now(),
+            fixed_now(),
+        )),
     };
     assert_eq!(adapter.duration_seconds("2h").unwrap(), 7200_i64);
     assert_eq!(adapter.duration_seconds("1d").unwrap(), 86_400_i64);
@@ -632,9 +656,7 @@ fn duration_adapter_parses_specs_with_injected_clock_and_preserves_errors() {
     );
     assert!(matches!(
         adapter.duration_seconds("not-a-duration").unwrap_err(),
-        JobBodyError::Duration {
-            source: DurationError::InvalidFormat { .. }
-        }
+        JobBodyError::Duration(DurationError::InvalidFormat { .. })
     ));
 }
 

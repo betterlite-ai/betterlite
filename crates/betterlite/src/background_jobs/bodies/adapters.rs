@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_config::sections::settings::{JsonValue, SettingsStore};
 use betterlite_core::duration::seconds::duration_in_seconds;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::budget_sweep::phase::{PhaseRunner, ResetPhase};
@@ -9,11 +8,13 @@ use betterlite_db::reload_schedule::ReloadSchedule;
 use betterlite_db::spend_flush::redis::leader::dispatch::SpendFlushPass;
 use betterlite_db::spend_flush::redis::tags::DailyTagCommit;
 use betterlite_db::spend_flush::service::{ServiceFuture, SpendLogsService};
-use betterlite_db::spend_partitions::catalog::RemainingBudget;
-use betterlite_db::spend_partitions::manager::PartitionMaintenanceError;
-use betterlite_db::spend_retention::batches::settings::{CleanupGeneralSettings, DurationParser};
-use betterlite_db::spend_retention::runner::clock::CleanupClock as SpendCleanupClock;
-use betterlite_db::spend_retention::runner::partitions::PartitionMaintenance;
+use betterlite_db::spend_partitions::{
+    catalog::RemainingBudget, manager::PartitionMaintenanceError,
+};
+use betterlite_db::spend_retention::batches::settings::DurationParser;
+use betterlite_db::spend_retention::runner::{
+    clock::CleanupClock as SpendCleanupClock, partitions::PartitionMaintenance,
+};
 use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_logging::alert_dispatch::Alert;
 use betterlite_server_management::model_alerts::ModelAlertSender;
@@ -28,6 +29,8 @@ use super::ports::{
     DailyTagCommitPort, FallbackMetricPort, ModelAlertPort, PartitionPort, ReloadRowsPort,
     ResetPhasePort, SpendFlushPassPort, SpendLogsPort,
 };
+
+type JobResult<T> = Result<T, JobBodyError>;
 
 pub(super) struct FlushPassAdapter(pub(super) Arc<dyn SpendFlushPassPort>);
 
@@ -76,7 +79,7 @@ pub(super) struct PhasesAdapter(pub(super) Arc<dyn ResetPhasePort>);
 impl PhaseRunner for PhasesAdapter {
     type Failure = JobBodyError;
 
-    async fn run(&mut self, phase: ResetPhase) -> Result<(), JobBodyError> {
+    async fn run(&mut self, phase: ResetPhase) -> JobResult<()> {
         self.0.run(phase).await
     }
 }
@@ -86,23 +89,23 @@ pub(super) struct RowsAdapter(pub(super) Arc<dyn ReloadRowsPort>);
 impl ReloadConfigRows for RowsAdapter {
     type Error = JobBodyError;
 
-    async fn read_schedule(&self) -> Result<Option<ReloadSchedule>, JobBodyError> {
+    async fn read_schedule(&self) -> JobResult<Option<ReloadSchedule>> {
         self.0.read_schedule().await
     }
 
-    async fn record_run(&self, ran_at: DateTime<Utc>) -> Result<(), JobBodyError> {
+    async fn record_run(&self, ran_at: DateTime<Utc>) -> JobResult<()> {
         self.0.record_run(ran_at).await
     }
 
-    async fn read_beta_headers(&self) -> Result<Option<ConfigParamRow>, JobBodyError> {
+    async fn read_beta_headers(&self) -> JobResult<Option<ConfigParamRow>> {
         self.0.read_beta_headers().await
     }
 
-    async fn write_beta_headers(&self, value: JsonData) -> Result<(), JobBodyError> {
+    async fn write_beta_headers(&self, value: JsonData) -> JobResult<()> {
         self.0.write_beta_headers(value).await
     }
 
-    async fn evict_beta_headers(&self) -> Result<(), JobBodyError> {
+    async fn evict_beta_headers(&self) -> JobResult<()> {
         self.0.evict_beta_headers().await
     }
 }
@@ -113,7 +116,7 @@ pub(super) struct FallbackSourceAdapter(pub(super) Arc<dyn FallbackMetricPort>);
 impl FallbackMetricSource for FallbackSourceAdapter {
     type Error = JobBodyError;
 
-    async fn fallback_metric(&self) -> Result<String, JobBodyError> {
+    async fn fallback_metric(&self) -> JobResult<String> {
         self.0.fallback_metric().await
     }
 }
@@ -124,7 +127,7 @@ pub(super) struct AlertSenderAdapter(pub(super) Arc<dyn ModelAlertPort>);
 impl ModelAlertSender for AlertSenderAdapter {
     type Error = JobBodyError;
 
-    async fn send_alert(&self, alert: Alert<'_>) -> Result<(), JobBodyError> {
+    async fn send_alert(&self, alert: Alert<'_>) -> JobResult<()> {
         self.0.send_alert(alert).await
     }
 }
@@ -167,13 +170,6 @@ impl DurationParser for DurationAdapter {
             &self.database,
         )
         .map(|duration| duration.seconds)
-        .map_err(|source| JobBodyError::Duration { source })
+        .map_err(JobBodyError::from)
     }
-}
-
-pub(super) fn cleanup_general_settings(
-    store: &SettingsStore,
-) -> Result<CleanupGeneralSettings, serde_json::Error> {
-    let resolved = JsonValue::Object(store.resolved().into_iter().collect());
-    serde_json::from_value(resolved)
 }

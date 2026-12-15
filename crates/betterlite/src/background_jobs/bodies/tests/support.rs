@@ -172,17 +172,23 @@ impl FixedClock {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct FixedSpendCleanupClock(pub(super) DateTime<Utc>);
+pub(super) struct FixedSpendCleanupClock(Instant, DateTime<Utc>);
+
+impl FixedSpendCleanupClock {
+    pub(super) fn at(monotonic: Instant, wall: DateTime<Utc>) -> Self {
+        Self(monotonic, wall)
+    }
+}
 
 impl MonotonicClock for FixedSpendCleanupClock {
     fn now(&self) -> Instant {
-        Instant::now()
+        self.0
     }
 }
 
 impl SpendCleanupClock for FixedSpendCleanupClock {
     fn utc_now(&self) -> DateTime<Utc> {
-        self.0
+        self.1
     }
 }
 
