@@ -149,10 +149,8 @@ async fn execute(input: &Input) -> HelperResult {
 }
 
 fn captured(sent: &PostRequest) -> HelperResult {
-    let headers = &sent.headers;
-    let auth = headers
-        .get("authorization")
-        .and_then(|value| value.to_str().ok());
+    let header = |name: &str| sent.headers.get(name)?.to_str().ok();
+    let auth = header("authorization");
     let service = auth.and_then(|value| value.split('/').nth(3));
     let body: ParamMap = serde_json::from_slice(&sent.body)?;
     let names = [
@@ -161,7 +159,7 @@ fn captured(sent: &PostRequest) -> HelperResult {
         "anthropic-workspace-id",
         "x-amzn-bedrock-agentcore-runtime-session-id",
     ];
-    let selected = names.map(|name| headers.get(name).and_then(|value| value.to_str().ok()));
+    let selected = names.map(header);
     Ok(json!({
         "url":sent.url.as_str(),"service":service,"jwt":auth==Some("Bearer fixture"),"headers":selected,
         "body":body,"stream":sent.stream,
