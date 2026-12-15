@@ -620,13 +620,9 @@ async fn live_effects_save_config_preserves_switch_saved_after_reload() {
     let live = setup.cost();
     let mut margin = live.reload_config().await.unwrap();
     let mut switch = live.reload_config().await.unwrap();
-    set_litellm_setting(&mut switch.values, SWITCH_KEY, JsonValue::Bool(true));
+    set_litellm_setting(&mut switch, SWITCH_KEY, JsonValue::Bool(true));
     live.save_config(&mut switch).await.unwrap();
-    set_litellm_setting(
-        &mut margin.values,
-        MARGIN_KEY,
-        parse_json(r#"{"openai": 0.5}"#),
-    );
+    set_litellm_setting(&mut margin, MARGIN_KEY, parse_json(r#"{"openai": 0.5}"#));
     live.save_config(&mut margin).await.unwrap();
     let raw = r#"{"cost_margin_config": {"openai": 0.5}, "block_requests_for_models_without_pricing": true, "unrelated_setting": true}"#;
     assert_eq!(
