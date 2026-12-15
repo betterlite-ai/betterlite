@@ -15,7 +15,7 @@ use betterlite_auth::auth_model_budgets::global_spend::{
 use betterlite_auth::auth_model_budgets::rows::SpendReadError;
 use betterlite_auth::spend_writes::source::SourceSpendCache;
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
-use betterlite_cache::backend::{BASE_DEFAULT_TTL_SECONDS, BackendError};
+use betterlite_cache::backend::{BASE_DEFAULT_TTL_SECONDS, BackendError, CacheBackend as _};
 use betterlite_cache::coordinator::{AsyncCacheProtocol as _, EventDrivenCacheCoordinator};
 use betterlite_cache::dual_cache::DualCacheError;
 use betterlite_config::sections::redis_failure_policy::Settings as BreakerSettings;
@@ -41,7 +41,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::startup_checks::spend::GlobalSpendFetch as _;
 use crate::startup_checks::stores::global_spend::{
-    DatabaseGlobalSpend, FetcherCache, FetcherCacheError, StartupSpendCache, request_write,
+    DatabaseGlobalSpend, FetcherCache, FetcherCacheError, RequestCache, StartupSpendCache,
 };
 use crate::startup_checks::stores::tests::support::{Case, FIXED_EPOCH_SECONDS, memory_caches};
 
@@ -140,6 +140,11 @@ async fn auth_cache_write_errors_keep_the_backend_cause() {
         .async_set_cache(GLOBAL_PROXY_SPEND_CACHE_KEY, value, None)
         .await
         .unwrap_err();
+    assert_rejected_write(&error);
+}
+
+fn assert_rejected_write(error: &FetcherCacheError) {
+    assert!(matches!(error, FetcherCacheError::Write(_)));
     let source = error
         .source()
         .unwrap()
@@ -231,11 +236,11 @@ async fn request_cache_preserves_every_digit_of_a_wide_total(#[case] total: Deci
 #[tokio::test]
 async fn signed_maximum_stays_numeric_in_the_auth_cache() {
     let caches = memory_caches();
+    let auth = Arc::clone(&caches.cache);
+    let cache = RequestCache { auth };
     let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
     let value = CacheValue::Text(i64::MAX.to_string());
-    request_write(&caches.cache, key, value, None)
-        .await
-        .unwrap();
+    cache.async_set_cache(key, value, None).await.unwrap();
     assert_eq!(
         caches.cache.async_get(key, true).await,
         Some(Json::Number(serde_json::Number::from(i64::MAX)))
@@ -321,6 +326,21 @@ async fn spend_encoding_preserves_number_and_serialization_errors(#[case] value:
     case.close().await;
 }
 
+fn adapter_cause(error: &BackendError) -> &FetcherCacheError {
+    assert!(matches!(
+        error,
+        BackendError::Adapter {
+            operation: "cache request spend",
+            ..
+        }
+    ));
+    error
+        .source()
+        .unwrap()
+        .downcast_ref::<FetcherCacheError>()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn request_cache_rejects_bad_spend_without_replacing_the_total() {
     let rows = Arc::new(StalledRows {
@@ -335,37 +355,44 @@ async fn request_cache_rejects_bad_spend_without_replacing_the_total() {
         .await
         .unwrap();
     let invalid = CacheValue::Text("bad".to_owned());
-    let cause = request_write(&store.cache, key, invalid.clone(), None)
-        .await
-        .unwrap_err();
+    let error = cache.async_set_cache(key, invalid, None).await.unwrap_err();
+    let cause = adapter_cause(&error);
     assert!(matches!(cause, FetcherCacheError::Number(_)));
     assert!(cause.source().unwrap().is::<serde_json::Error>());
-    let error = cache.async_set_cache(key, invalid, None).await.unwrap_err();
-    let BackendError::NotNumeric { key: rejected } = error else {
-        panic!("request spend must report the invalid number");
-    };
-    assert_eq!(rejected, key);
     let remaining = cache.async_get_cache(key).await.unwrap();
     assert_eq!(remaining, Some(CacheValue::Text("12.5".to_owned())));
 }
 
 #[tokio::test]
 async fn request_write_distinguishes_range_and_encoding_failures() {
-    let caches = memory_caches();
+    let cache = RequestCache {
+        auth: memory_caches().cache,
+    };
     let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
     let wide = CacheValue::Text(format!("{}0", Decimal::MAX));
-    let range = request_write(&caches.cache, key, wide, None)
-        .await
-        .unwrap_err();
+    let overflow = cache.async_set_cache(key, wide, None).await.unwrap_err();
+    let range = adapter_cause(&overflow);
     assert!(matches!(range, FetcherCacheError::Range(_)));
     assert!(range.source().unwrap().is::<rust_decimal::Error>());
     let bytes = CacheValue::Bytes(vec![1_u8]);
-    let payload = request_write(&caches.cache, key, bytes, None)
-        .await
-        .unwrap_err();
+    let encoding = cache.async_set_cache(key, bytes, None).await.unwrap_err();
+    let payload = adapter_cause(&encoding);
     assert!(matches!(payload, FetcherCacheError::Payload(_)));
     assert!(payload.source().unwrap().is::<serde_json::Error>());
-    assert_eq!(caches.cache.async_get(key, true).await, None);
+    assert_eq!(cache.async_get_cache(key).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn request_cache_retains_the_auth_cache_write_cause() {
+    let cache = RequestCache {
+        auth: Arc::new(CacheFault::RejectWrite),
+    };
+    let input = CacheValue::Text("9".to_owned());
+    let error = cache
+        .async_set_cache(GLOBAL_PROXY_SPEND_CACHE_KEY, input, None)
+        .await
+        .unwrap_err();
+    assert_rejected_write(adapter_cause(&error));
 }
 
 #[tokio::test]
