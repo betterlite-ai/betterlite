@@ -7,9 +7,11 @@ pub mod shared;
 pub mod stashes;
 
 #[cfg(any(test, feature = "testing"))]
+#[path = "limiter/tests/testing_fakes.rs"]
 pub(crate) mod testing_fakes;
 
 #[cfg(any(test, feature = "testing"))]
+#[path = "limiter/tests/testing_support.rs"]
 pub(crate) mod testing_support;
 
 #[cfg(test)]
