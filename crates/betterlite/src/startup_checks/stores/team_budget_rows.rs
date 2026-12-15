@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 use axum::http::StatusCode;
 use betterlite_auth::auth_user_lookup::ports::PortError;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::ResetClocks;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::backend;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::management_guards::amounts::Amount as LimitAmount;
@@ -12,6 +14,7 @@ use betterlite_server_management::key_patch_fields::soft_budget::validate_budget
 use betterlite_server_management::model_group_budget::budget::{
     BudgetClock, BudgetFields, reset_at_for,
 };
+use betterlite_server_management::team_member_budgets::input::TEAM_MEMBER_BUDGET_ID;
 use chrono::{DateTime, Utc};
 use deadpool_postgres::Transaction;
 use jiff::tz::TimeZoneDatabase;
@@ -217,4 +220,19 @@ fn validate_duration(duration: Option<&str>, clock: &BudgetClock<'_>) -> Result<
         clock.database,
     )
     .map_err(PortError::from_error)
+}
+
+pub(super) fn existing_budget_id(metadata: Option<&BTreeMap<String, JsonData>>) -> Option<&str> {
+    let stored = metadata?;
+    match stored.get(TEAM_MEMBER_BUDGET_ID) {
+        Some(JsonData::String(budget_id)) => Some(budget_id.as_str()),
+        Some(
+            JsonData::Null
+            | JsonData::Bool(_)
+            | JsonData::Number(_)
+            | JsonData::Array(_)
+            | JsonData::Object(_),
+        )
+        | None => None,
+    }
 }

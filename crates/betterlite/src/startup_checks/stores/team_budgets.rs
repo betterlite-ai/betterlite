@@ -34,7 +34,9 @@ use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::stores::deadline::{
     deadline_budget, statement_timeout_millis, within_deadline,
 };
-use crate::startup_checks::stores::team_budget_rows::{BudgetChange, BudgetRows};
+use crate::startup_checks::stores::team_budget_rows::{
+    BudgetChange, BudgetRows, existing_budget_id,
+};
 use crate::startup_checks::stores::team_memberships::TeamMembershipSync as _;
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater;
 
@@ -54,21 +56,6 @@ pub struct DatabaseTeamBudgets {
     pub invalidation: Arc<AuthInvalidation>,
     pub inflight: Arc<MembershipInflight<MembershipLoad>>,
     pub deadline_seconds: f64,
-}
-
-fn existing_budget_id(metadata: Option<&BTreeMap<String, JsonData>>) -> Option<&str> {
-    let stored = metadata?;
-    match stored.get(TEAM_MEMBER_BUDGET_ID) {
-        Some(JsonData::String(budget_id)) => Some(budget_id.as_str()),
-        Some(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_),
-        )
-        | None => None,
-    }
 }
 
 impl DatabaseTeamBudgets {
