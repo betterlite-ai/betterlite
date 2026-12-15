@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::OnceCell;
 
 use betterlite_config::sections::guardrail_params::records::Guardrail;
@@ -44,7 +44,11 @@ impl Entry {
     ) -> Self {
         let saved = match previous {
             Some(entry) if same_guardrail(&entry, &row) => return entry,
-            Some(entry) => entry.slot.working(),
+            Some(entry) => {
+                let slot = entry.slot;
+                let fallback = slot.previous.lock().unwrap_or_else(PoisonError::into_inner);
+                slot.current.get().unwrap_or(&fallback).clone()
+            }
             None => Vec::new(),
         };
         // The handler lists siblings after all primaries. Only Presidio expands into siblings.

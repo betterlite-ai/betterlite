@@ -15,13 +15,6 @@ pub(in crate::guardrail_dispatch) struct Slot {
     pub(in crate::guardrail_dispatch) previous: Mutex<Callbacks>,
 }
 
-impl Slot {
-    pub(super) fn working(&self) -> Callbacks {
-        let previous = self.previous.lock().unwrap_or_else(PoisonError::into_inner);
-        self.current.get().unwrap_or(&previous).clone()
-    }
-}
-
 pub(in crate::guardrail_dispatch) struct Pending<'ports> {
     pub(in crate::guardrail_dispatch) name: String,
     pub(in crate::guardrail_dispatch) slot: Arc<Slot>,
@@ -56,7 +49,13 @@ impl Pending<'_> {
             }
             Err(error) => {
                 tracing::error!(guardrail = %self.name, %error, "guardrail initialization failed");
-                self.slot.working()
+                // A concurrent retry may have published a new set and cleared the fallback.
+                let previous = self
+                    .slot
+                    .previous
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                self.slot.current.get().unwrap_or(&previous).clone()
             }
         }
     }
