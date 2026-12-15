@@ -688,3 +688,35 @@ fn retrieval_option_defaults() {
     assert!(!explicit.ignore_prompt_manager_model);
     assert!(!explicit.ignore_optional_params);
 }
+
+#[tokio::test]
+async fn retrieval_redacts_provider_secrets() {
+    let mut fixture = Fixture::new();
+    fixture.mode = Some(Json::Text("error".to_owned()));
+    let store = fixture.store(
+        "vs_a",
+        "500 Internal Server Error",
+        "Bearer abcdefghij1234567890",
+    );
+    let HookError::Search(failure) = fixture.run().await.unwrap_err() else {
+        panic!("expected failed grounding")
+    };
+    store.finish().unwrap();
+    assert_eq!(failure.failures.first().unwrap().error, "REDACTED");
+    assert!(failure.message.ends_with("vs_a: REDACTED"));
+    assert_eq!(
+        fixture.log.diagnostics,
+        [
+            "Vector store search failed for vector_store_id=vs_a, continuing without its context: REDACTED"
+        ]
+    );
+    assert_eq!(
+        fixture.log.model_call_details.get(SEARCH_FAILURES),
+        Some(
+            &serde_json::from_str(
+                r#"[{"vector_store_id":"vs_a","custom_llm_provider":"openai","error":"REDACTED"}]"#
+            )
+            .unwrap()
+        )
+    );
+}
