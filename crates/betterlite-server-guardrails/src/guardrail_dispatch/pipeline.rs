@@ -51,6 +51,106 @@ async fn selected_callback<'classes, R: GuardrailRows + 'static>(
     callback.ok_or_else(|| GuardrailFailure::Other(format!("Guardrail '{name}' not found")))
 }
 
+enum OwnHookCall<'call> {
+    Pre(OwnPreCall<'call>),
+    Post(OwnPostCall<'call>),
+}
+
+enum OwnHookResult {
+    Pre(Result<PreCallOutcome, GuardrailFailure>),
+    Post(Result<Option<GuardrailValue>, GuardrailFailure>),
+}
+
+async fn dispatch_own_hook<'classes, R: GuardrailRows + 'static>(
+    classes: &'classes GuardrailClasses<R>,
+    call: OwnHookCall<'classes>,
+) -> Result<OwnHookResult, GuardrailFailure> {
+    let (name, pipeline) = match &call {
+        OwnHookCall::Pre(call) => (call.guardrail_name, call.callback),
+        OwnHookCall::Post(call) => (call.guardrail_name, call.callback),
+    };
+    let selected = selected_callback(classes, pipeline, name).await?;
+    let callback = selected.callback();
+    let should_record = matches!(
+        callback.live.as_ref(),
+        LiveGuardrail::SemanticGuard(_) | LiveGuardrail::ToolPermission(_)
+    );
+
+    match call {
+        OwnHookCall::Pre(call) => {
+            if !should_record {
+                return callback
+                    .live
+                    .pre_call(call.data, call.call_type)
+                    .await
+                    .map(OwnHookResult::Pre);
+            }
+            let started = GuardrailInvocation::begin(
+                GuardrailHookName::PreCall,
+                call.data,
+                None,
+                classes.ports.clock.now(),
+            );
+            let outcome = callback.live.pre_call(call.data, call.call_type).await;
+            let recorded = match &outcome {
+                Ok(PreCallOutcome::Data(data)) => Ok(Some(GuardrailValue::Object(data.clone()))),
+                Ok(PreCallOutcome::Text(text)) => Ok(Some(GuardrailValue::Text(text.clone()))),
+                Ok(PreCallOutcome::Unchanged | PreCallOutcome::Failure(_)) => Ok(None),
+                Err(failure) => Err(failure),
+            };
+            if let Err(error) = close_record(
+                callback,
+                call.data,
+                started,
+                recorded,
+                classes.ports.clock.as_ref(),
+                classes.ports.sink.as_ref(),
+            ) {
+                tracing::warn!("the guardrail hook call was not recorded: {error}");
+            }
+            let outcome = match outcome {
+                Ok(PreCallOutcome::Data(_)) => Ok(PreCallOutcome::Data(call.data.clone())),
+                other => other,
+            };
+            Ok(OwnHookResult::Pre(outcome))
+        }
+        OwnHookCall::Post(call) => {
+            if !should_record {
+                return callback
+                    .live
+                    .post_call_success(call.data, call.response.as_mut())
+                    .await
+                    .map(OwnHookResult::Post);
+            }
+            let started = GuardrailInvocation::begin(
+                GuardrailHookName::PostCallSuccess,
+                call.data,
+                None,
+                classes.ports.clock.now(),
+            );
+            let outcome = callback
+                .live
+                .post_call_success(call.data, call.response.as_mut())
+                .await;
+            let recorded = match &outcome {
+                Ok(response) => Ok(response.as_ref().cloned()),
+                Err(failure) => Err(failure),
+            };
+            if let Err(error) = close_record(
+                callback,
+                call.data,
+                started,
+                recorded,
+                classes.ports.clock.as_ref(),
+                classes.ports.sink.as_ref(),
+            ) {
+                tracing::warn!("the guardrail hook call was not recorded: {error}");
+            }
+            Ok(OwnHookResult::Post(outcome))
+        }
+    }
+}
+
 impl GuardrailContract for LiveGuardrail {
     async fn apply_guardrail(
         &self,
@@ -76,40 +176,11 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         call: OwnPreCall<'entry>,
     ) -> HookFuture<'entry, Result<PreCallOutcome, GuardrailFailure>> {
         Box::pin(async move {
-            let selected = selected_callback(self, call.callback, call.guardrail_name).await?;
-            let callback = selected.callback();
-            if !matches!(
-                callback.live.as_ref(),
-                LiveGuardrail::SemanticGuard(_) | LiveGuardrail::ToolPermission(_)
-            ) {
-                return callback.live.pre_call(call.data, call.call_type).await;
-            }
-            let started = GuardrailInvocation::begin(
-                GuardrailHookName::PreCall,
-                call.data,
-                None,
-                self.ports.clock.now(),
-            );
-            let outcome = callback.live.pre_call(call.data, call.call_type).await;
-            let recorded = match &outcome {
-                Ok(PreCallOutcome::Data(data)) => Ok(Some(GuardrailValue::Object(data.clone()))),
-                Ok(PreCallOutcome::Text(text)) => Ok(Some(GuardrailValue::Text(text.clone()))),
-                Ok(PreCallOutcome::Unchanged | PreCallOutcome::Failure(_)) => Ok(None),
-                Err(failure) => Err(failure),
-            };
-            if let Err(error) = close_record(
-                &callback,
-                call.data,
-                started,
-                recorded,
-                self.ports.clock.as_ref(),
-                self.ports.sink.as_ref(),
-            ) {
-                tracing::warn!("the guardrail hook call was not recorded: {error}");
-            }
-            match outcome {
-                Ok(PreCallOutcome::Data(_)) => Ok(PreCallOutcome::Data(call.data.clone())),
-                other => other,
+            match dispatch_own_hook(self, OwnHookCall::Pre(call)).await? {
+                OwnHookResult::Pre(result) => result,
+                OwnHookResult::Post(_) => {
+                    unreachable!("pre-call dispatch returned post-call output")
+                }
             }
         })
     }
@@ -118,42 +189,12 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         call: OwnPostCall<'hook>,
     ) -> HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>> {
         Box::pin(async move {
-            let selected = selected_callback(self, call.callback, call.guardrail_name).await?;
-            let callback = selected.callback();
-            if !matches!(
-                callback.live.as_ref(),
-                LiveGuardrail::SemanticGuard(_) | LiveGuardrail::ToolPermission(_)
-            ) {
-                return callback
-                    .live
-                    .post_call_success(call.data, call.response.as_mut())
-                    .await;
+            match dispatch_own_hook(self, OwnHookCall::Post(call)).await? {
+                OwnHookResult::Post(result) => result,
+                OwnHookResult::Pre(_) => {
+                    unreachable!("post-call dispatch returned pre-call output")
+                }
             }
-            let started = GuardrailInvocation::begin(
-                GuardrailHookName::PostCallSuccess,
-                call.data,
-                None,
-                self.ports.clock.now(),
-            );
-            let outcome = callback
-                .live
-                .post_call_success(call.data, call.response.as_mut())
-                .await;
-            let recorded = match &outcome {
-                Ok(response) => Ok(response.as_ref().cloned()),
-                Err(failure) => Err(failure),
-            };
-            if let Err(error) = close_record(
-                &callback,
-                call.data,
-                started,
-                recorded,
-                self.ports.clock.as_ref(),
-                self.ports.sink.as_ref(),
-            ) {
-                tracing::warn!("the guardrail hook call was not recorded: {error}");
-            }
-            outcome
         })
     }
 }
