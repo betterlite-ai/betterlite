@@ -104,6 +104,7 @@ impl LiveCostSettings {
             store_model_in_db: state.store_model_in_db,
             snapshot: state.snapshot.clone(),
         };
+        drop(state);
         (staged, before_rows)
     }
 }

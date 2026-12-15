@@ -560,14 +560,16 @@ fn assert_merged_cost_state(state: &ProxyConfigState) {
 async fn live_effects_save_config_reconciles_persisted_row_after_commit() {
     let mut scenario = overlap_scenario(true).await;
     run_overlapping_saves(&mut scenario).await;
-    assert_merged_cost_state(&scenario.setup.config.lock().await);
+    let state = scenario.setup.config.lock().await;
+    assert_merged_cost_state(&state);
 }
 
 #[tokio::test]
 async fn live_effects_save_config_merges_overlapping_section_saves() {
     let mut scenario = overlap_scenario(false).await;
     run_overlapping_saves(&mut scenario).await;
-    assert_merged_cost_state(&scenario.setup.config.lock().await);
+    let state = scenario.setup.config.lock().await;
+    assert_merged_cost_state(&state);
 }
 
 #[tokio::test]

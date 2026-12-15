@@ -57,7 +57,9 @@ fn merge_saved_object(
     }
     if let Some(current_value) = current.get_mut(key) {
         merge_snapshot_section(current_value, previous, saved);
-    } else if previous.is_none() {
+        return;
+    }
+    if previous.is_none() {
         current.insert(key.to_owned(), saved.clone());
     }
 }
