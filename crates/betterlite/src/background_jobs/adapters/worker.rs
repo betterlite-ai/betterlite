@@ -53,6 +53,7 @@ where
         .spawn(work)
         .map_err(|source| OffRuntimeError::Start { source })?;
     running.push(handle);
+    drop(running);
     Ok(())
 }
 

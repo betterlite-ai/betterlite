@@ -612,7 +612,7 @@ fn shutdown_cannot_miss_a_worker_during_registration() {
         observed.recv_timeout(wait).unwrap();
         runtime.block_on(async {
             let draining = timeout(Duration::from_millis(50), workers.shutdown()).await;
-            assert!(draining.is_err());
+            draining.unwrap_err();
             release.send(()).unwrap();
             timeout(wait, workers.shutdown()).await.unwrap().unwrap();
         });
