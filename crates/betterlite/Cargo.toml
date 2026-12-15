@@ -38,6 +38,7 @@ betterlite-router = { path = "../betterlite-router" }
 betterlite-router-ports = { path = "../betterlite-router-ports" }
 betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
+betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server = { path = "../betterlite-server" }
 betterlite-server-base = { path = "../betterlite-server-base" }
 betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
@@ -91,7 +92,6 @@ rstest = "=0.27.0"
 serde.workspace = true
 serde_json = "1.0.145"
 tokio = { workspace = true, features = ["test-util", "time"] }
-tokio-postgres.workspace = true
 
 [[bin]]
 name = "betterlite-metrics-server"

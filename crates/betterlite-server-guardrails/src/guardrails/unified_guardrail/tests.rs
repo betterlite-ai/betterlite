@@ -26,6 +26,7 @@ use betterlite_guardrails::streaming_rewrite::callback::StepCallback;
 use betterlite_guardrails::streaming_rewrite::step::{
     StepOutcome, StreamingStep, run_streaming_step,
 };
+use rstest::rstest;
 
 use crate::guardrails::anthropic_translation::process_stream::error::ProcessStreamError;
 use crate::guardrails::chat_guardrail_translation::rewrites::error::RewriteError;
@@ -37,8 +38,8 @@ use crate::guardrails::unified_chat::chat::ChatTranslation;
 use crate::guardrails::unified_chat::responses::ResponsesTranslationError;
 use crate::guardrails::unified_guardrail::failures::AdapterFailure as _;
 use crate::guardrails::unified_guardrail::tests::support::{
-    DeliveringTranslation, FixedStamp, NoHook, capture_logs, no_call, principal,
-    registry_with_assembler, value,
+    DeliveringTranslation, FakeGuardrail, FixedStamp, NoHook, blocked, capture_logs, no_call,
+    object, principal, registry, registry_with_assembler, value,
 };
 use crate::guardrails::unified_guardrail::translation::UnifiedTranslation;
 
@@ -393,4 +394,98 @@ async fn pipeline_step_discards_a_two_choice_tool_rewrite() {
     assert!(logged.contains("WARN"), "{logged}");
     assert!(logged.contains("guardrail=\"pii\""), "{logged}");
     assert!(logged.contains(reason), "{logged}");
+}
+
+#[rstest]
+#[case::ocr(CallType::Ocr)]
+#[case::aocr(CallType::Aocr)]
+fn ocr_call_types_resolve_to_the_ocr_translation(#[case] call_type: CallType) {
+    let built = registry();
+    let entry = built.get(call_type).unwrap();
+    assert!(matches!(&entry.translation, UnifiedTranslation::Ocr(_)));
+    assert!(!entry.chat_completions);
+}
+
+#[rstest]
+#[case::ocr(CallType::Ocr)]
+#[case::aocr(CallType::Aocr)]
+#[tokio::test]
+async fn ocr_input_messages_reach_the_guardrail(#[case] call_type: CallType) {
+    let built = registry();
+    let guardrail = FakeGuardrail::masking();
+    let mut data = object(
+        r#"{"model": "mistral-ocr-latest", "document": {"type": "document_url", "document_url": "secret"}}"#,
+    );
+    built
+        .get(call_type)
+        .unwrap()
+        .translation
+        .process_input_messages(&mut data, &support::applied(&guardrail), None)
+        .await
+        .unwrap();
+    assert_eq!(guardrail.seen_texts(), vec![vec![String::from("secret")]]);
+    let seen = guardrail.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen.first().unwrap().input_type,
+        GuardrailInputType::Request
+    );
+}
+
+#[rstest]
+#[case::ocr(CallType::Ocr)]
+#[case::aocr(CallType::Aocr)]
+#[tokio::test]
+async fn ocr_output_pages_are_rewritten(#[case] call_type: CallType) {
+    let built = registry();
+    let guardrail = FakeGuardrail::masking();
+    let response = value(r#"{"model": "mistral-ocr-latest", "pages": [{"markdown": "secret"}]}"#);
+    let checked = built
+        .get(call_type)
+        .unwrap()
+        .translation
+        .process_output_response(response, &support::applied(&guardrail), no_call())
+        .await
+        .unwrap();
+    assert_eq!(guardrail.seen_texts(), vec![vec![String::from("secret")]]);
+    assert_eq!(
+        checked,
+        value(r#"{"model": "mistral-ocr-latest", "pages": [{"markdown": "[masked]"}]}"#)
+    );
+}
+
+#[rstest]
+#[case::ocr(CallType::Ocr)]
+#[case::aocr(CallType::Aocr)]
+#[tokio::test]
+async fn ocr_guardrail_failures_come_back_unchanged(#[case] call_type: CallType) {
+    let built = registry();
+    let guardrail = FakeGuardrail::failing(blocked());
+    let response = value(r#"{"pages": [{"markdown": "secret"}]}"#);
+    let failure = built
+        .get(call_type)
+        .unwrap()
+        .translation
+        .process_output_response(response, &support::applied(&guardrail), no_call())
+        .await
+        .unwrap_err();
+    assert_eq!(failure, blocked());
+}
+
+#[rstest]
+#[case::ocr(CallType::Ocr)]
+#[case::aocr(CallType::Aocr)]
+#[tokio::test]
+async fn ocr_streaming_scan_stays_a_noop(#[case] call_type: CallType) {
+    let built = registry();
+    let guardrail = FakeGuardrail::failing(blocked());
+    let mut frames = Vec::new();
+    built
+        .get(call_type)
+        .unwrap()
+        .translation
+        .process_streaming_response(&mut frames, &support::applied(&guardrail), no_call())
+        .await
+        .unwrap();
+    assert!(guardrail.seen().is_empty());
 }
