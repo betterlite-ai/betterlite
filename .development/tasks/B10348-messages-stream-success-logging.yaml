@@ -18,15 +18,28 @@ description: >-
   implements StreamSeams: route_streaming_logging returns the future of the server's one StreamLoggingRouter
   (`state.shared.pass_through_logging`, B8640's PassThroughRuntime, its streaming.router) over a StreamLoggingInput
   built from the RouteStreamingLogging fields, as LiteLLM routes the anthropic endpoint type. The gateway never calls
-  streaming_response_iterator, since B3609's relay owns chunk_processor, so its Response type is std::convert::Infallible. StreamDeps takes that seams value, one
-  `LoggingWorker<LoggingJob>` started once with the gateway host and stopped with the server's other logging workers,
-  fresh StreamSlots per request, the runtime's clock and its PassThroughEndpointLogging.
+  streaming_response_iterator, so its Response type is std::convert::Infallible. GatewayMessagesDispatch::new
+  (gateway.rs) puts what every stream needs into GatewayParts once: the server's `Arc<Shared>`, read per stream for
+  pass_through_logging since B8640 fills that OnceLock at startup, `state.shared.http.tracker`, and one
+  `LoggingWorker<LoggingJob>` it starts there. StreamDeps takes the seams value, that worker, fresh StreamSlots per
+  request, the runtime's clock and its PassThroughEndpointLogging.
+
+
+  Why not the core relay. start_relay (crates/betterlite-core/src/api/messages_native_stream.rs) drives
+  MessagesStreamLogging from its pump (messages_native_stream/pump.rs L91 and L231), but it takes a MessagesChunkSource
+  and runs its own client queue and failure logging. The gateway's HostSseStream is a MessagesExecuteStream that
+  B7980's SharedStreamGenerator consumes, and moving it onto the relay would replace the whole client stream path, so
+  HostSseStream makes the same calls the pump makes.
 
 
   The request's state. The StreamLoggingObject the port builds for a stream logs the request's own LoggingState,
   the one B10347 records upstream_request and httpx_response on: its call id, model, metadata and the pre-call's
   writes must reach the payload. B7980's injector reads that state during the stream, so hand it to the
   StreamLoggingObject only once the upstream stream has ended, after the last chunk went through the generator.
+  LoggingState is neither Clone nor Default and the object owns its state by value, so the port builds the
+  StreamLoggingObject at stream start with an empty slot; at the end it swaps the state out of the request's Arc with
+  std::mem::replace against host::logging_state's placeholder and puts it, with a default CorrelationContext, into the
+  slot before handle_streaming_logging or bill_collected_chunks runs.
 
 
   The stream. HostSseStream keeps every raw upstream chunk (bytes as received, before any translation) and calls
@@ -66,9 +79,11 @@ out_of_scope:
   - "Arming deferred logging for /v1/messages streams when post-call guardrails are active (B10334's Native producer) and firing it: no task arms it for this route yet; the architect assigns it."
   - "A bridged /v1/messages stream (a non-Anthropic deployment through bridge.rs): LiteLLM logs it through the chat stream wrapper, and no task wires that here yet; the architect assigns it."
   - "The prediction and tracing cases that read this log: B9280 and B110."
+  - "Stopping the gateway's stream logging worker at shutdown so queued logs flush, next to server.rs's logging.pipeline.stop(): the architect assigns it."
 pitfalls:
   - "Collect the upstream bytes, not the translated client frames; the pass-through handler parses Anthropic SSE."
   - "A dropped body and a clean end must not both bill; whichever comes first wins."
+  - "Nothing may read the request's Arc after the swap, since it then holds the placeholder."
 review_level: standard
 budget:
   max_changed_lines: 1500

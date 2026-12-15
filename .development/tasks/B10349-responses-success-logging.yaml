@@ -2,8 +2,8 @@ id: B10349
 title: /v1/responses calls log success on the request's state, full replies at the call's end and streams at their terminal event
 description: >-
   LiteLLM's aresponses goes through the @client exit like chat (utils.py L1347-L1432), and a streamed create logs from
-  ResponsesAPIStreamingIterator when the terminal event arrives (_run_post_success_hooks, responses/streaming_iterator.py
-  L809-L885): async_success_handler on the worker with the completed response, parked instead when deferred logging
+  ResponsesAPIStreamingIterator when the terminal event arrives (_log_completed_response, responses/streaming_iterator.py
+  L534-L576): async_success_handler on the worker with the completed response, parked instead when deferred logging
   is armed. betterlite logs neither. api/responses_routes/dispatch.rs moves PreCallOutput.logging into Pipeline,
   create() takes it out for provider.invoke and drops it after the call, so no state is left to log on. B10251's core
   port already does the stream half: log_completed_response (crates/betterlite-core/src/api/responses_stream_hooks/logging.rs
@@ -14,18 +14,18 @@ description: >-
 
   Keep the state. Pipeline::create puts the LoggingState back into its slot after provider.invoke, success or not,
   and dispatch::execute returns it next to the result, so handler.rs's complete() holds the request's state after
-  the call. Wrap it in `Arc<Mutex<LoggingState>>` there for the exits below.
+  the call. Wrap it in `Arc<Mutex<LoggingState>>` there, build B10346's SuccessExit from CreateState.server, and hand
+  both down: AnswerRequest (answer.rs) gains the Arc and the exit, so answer() and stream::answer() reach them.
 
 
   Full replies. A `ResponsesResult::Responses` runs B10346's full-reply exit with `SuccessResult::Other` of the
-  stamped response's JSON, with B10346's deferral rule around the route's post-call hook. Raw, Live and Synthetic
-  results do not take this exit.
+  stamped response's JSON. This route runs no post_call_success_hook yet, so the exit fires as soon as the call
+  answers and the deferral flag stays unset. Raw, Live and Synthetic results do not take this exit.
 
 
   Streams. In api/responses_routes/stream/success.rs, `StreamSuccess` holds the request's state and implements
   ResponsesStreamSuccessTarget: dispatch_success_handlers goes through B10346's shared spawn on the tracker,
-  async_success_handler and success_handler run B250's handlers on the state with
-  `logging_wiring::Slot::wiring(state).success` (B10313), and deferred_armed answers whether B10334's ParkedStream on
+  async_success_handler and success_handler run B250's handlers on the state with the SuccessExit's handler, and deferred_armed answers whether B10334's ParkedStream on
   the state holds an on_complete. In stream.rs, when the payload loop sees the terminal event, call
   log_completed_response once with ResponsesStreamHooks whose success is that target and whose other ports stay empty,
   the stream's ResponsesStreamBaseState with completed_response set to the terminal event, and Dispatch::Spawned. A
@@ -37,6 +37,7 @@ description: >-
   once with the terminal event's response; a stream cut before its terminal event and an upstream 500 reach it never.
 scope:
   paths:
+    - crates/betterlite-server/src/api/responses_routes/answer.rs
     - crates/betterlite-server/src/api/responses_routes/dispatch.rs
     - crates/betterlite-server/src/api/responses_routes/handler.rs
     - crates/betterlite-server/src/api/responses_routes/stream.rs
@@ -45,7 +46,7 @@ scope:
     - crates/betterlite-server/src/api/responses_routes/tests/**
   lint_tables: false
 references:
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L809-L885
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L534-L576
     why: A streamed create logs its terminal event once, or parks it when deferred logging is armed.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1432
     why: The success exit a full aresponses reply takes.
