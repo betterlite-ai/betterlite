@@ -137,20 +137,14 @@ async fn write_budget_query(
     } = query;
     match write {
         BudgetRowWrite::Create {
-            budget_duration,
+            budget_duration: duration,
             reset_at,
             ..
         } => {
             transaction
                 .execute(
                     INSERT_BUDGET,
-                    &[
-                        &budget_id,
-                        &budget_text,
-                        &budget_duration,
-                        &reset_at,
-                        &actor,
-                    ],
+                    &[&budget_id, &budget_text, &duration, &reset_at, &actor],
                 )
                 .await
                 .map_err(backend::<Infallible>)
