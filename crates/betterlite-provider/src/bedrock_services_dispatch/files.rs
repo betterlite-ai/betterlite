@@ -147,7 +147,7 @@ const fn reborrow<'borrow>(request: &'borrow mut S3FilesRequest<'_>) -> S3FilesR
 }
 
 pub(super) async fn execute<Source, Client>(
-    request: &mut S3FilesRequest<'_>,
+    request: &S3FilesRequest<'_>,
     action: FileAction<'_>,
     headers: &Params,
     source: &Source,

@@ -127,8 +127,8 @@ impl<Lookup: ModelInfoLookup> Native<'_, Lookup> {
             Self::Metadata => {
                 return Err(NativeError::Listing(S3ListingError::RetrievalUnsupported));
             }
-            Self::Files(mut request, action, headers) => {
-                return files::execute(&mut request, action, headers, source, client)
+            Self::Files(request, action, headers) => {
+                return files::execute(&request, action, headers, source, client)
                     .boxed()
                     .await;
             }

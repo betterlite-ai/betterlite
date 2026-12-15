@@ -106,17 +106,17 @@ pub(super) async fn retrieve() {
         matches!(error,DispatchError::Native(source) if matches!(source.as_ref(),NativeError::Retrieve(_)))
     );
     let missing = fixture(404, r#"{"jobArn":"native-id","message":"job not found"}"#);
-    let Output::Batch(batch) = missing
+    let Output::Batch(failed) = missing
         .execute(&Action::Job(Job::Retrieve(JOB.to_owned())))
         .await
         .unwrap()
     else {
         panic!("expected error batch")
     };
-    let failure = batch
+    let failure = failed
         .errors
         .and_then(|errors| errors.data)
-        .and_then(|mut data| data.drain(..).next())
+        .and_then(|data| data.into_iter().next())
         .unwrap();
     assert_eq!(failure.code.as_deref(), Some("404"));
     assert_eq!(failure.message.as_deref(), Some("job not found"));

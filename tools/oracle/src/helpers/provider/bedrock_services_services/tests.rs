@@ -9,7 +9,12 @@ fn helper_seeds_select_bedrock_services_services() {
     let directory = fs::read_dir(Path::new(ORACLE_DIR).join("fuzz/corpus/helper_case")).unwrap();
     let mut seeds = directory
         .map(|entry| entry.unwrap())
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(name))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|file| file.starts_with(name))
+        })
         .peekable();
     assert!(seeds.peek().is_some());
     seeds.for_each(|entry| {

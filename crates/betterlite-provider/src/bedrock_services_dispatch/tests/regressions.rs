@@ -39,6 +39,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     num::NonZeroUsize,
     str,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -218,14 +219,18 @@ impl FilesCase {
 fn xml_page(start: usize, count: usize, continuation: Option<&str>) -> String {
     let mut xml = String::from("<ListBucketResult>");
     for index in start..start.saturating_add(count) {
-        xml.push_str(&format!(
+        write!(
+            xml,
             "<Contents><Key>base/litellm-bedrock-files-{index}.jsonl</Key><Size>1</Size></Contents>"
-        ));
+        )
+        .unwrap();
     }
     if let Some(token) = continuation {
-        xml.push_str(&format!(
+        write!(
+            xml,
             "<NextContinuationToken>{token}</NextContinuationToken>"
-        ));
+        )
+        .unwrap();
     }
     xml.push_str("</ListBucketResult>");
     xml
@@ -246,8 +251,8 @@ fn limit_pages(last_count: usize) -> Vec<Reply> {
 
 fn duplicate_action(action: &FileAction<'static>) -> FileAction<'static> {
     match action {
-        FileAction::Content(id) => FileAction::Content(*id),
-        FileAction::Delete(id) => FileAction::Delete(*id),
+        FileAction::Content(id) => FileAction::Content(id),
+        FileAction::Delete(id) => FileAction::Delete(id),
         FileAction::List { purpose, max_pages } => FileAction::List {
             purpose: *purpose,
             max_pages: *max_pages,
@@ -266,6 +271,30 @@ async fn native_result(
         Images::default(),
     )
     .await
+}
+
+fn assert_credentials_stay_private(params: &Params, error: &DispatchError) {
+    let text = format!("{params:?} {error:?}");
+    assert!(
+        !text.contains("Authorization"),
+        "leaked Authorization in {text}"
+    );
+    assert!(
+        !text.contains("X-Amz-Security-Token"),
+        "leaked X-Amz-Security-Token in {text}"
+    );
+    assert!(
+        !text.contains("temporary-session-token"),
+        "leaked temporary-session-token in {text}"
+    );
+    assert!(
+        !text.contains("_s3_signed_request_headers"),
+        "leaked _s3_signed_request_headers in {text}"
+    );
+    assert!(
+        !text.contains("_s3_list_files"),
+        "leaked _s3_list_files in {text}"
+    );
 }
 
 #[tokio::test]
@@ -297,27 +326,7 @@ async fn temporary_credentials_stay_out_of_caller_params_on_page_limit() {
     );
     let after: Vec<String> = case.caller.keys().cloned().collect();
     assert_eq!(after, before);
-    let text = format!("{:?} {error:?}", case.caller);
-    assert!(
-        !text.contains("Authorization"),
-        "leaked Authorization in {text}"
-    );
-    assert!(
-        !text.contains("X-Amz-Security-Token"),
-        "leaked X-Amz-Security-Token in {text}"
-    );
-    assert!(
-        !text.contains("temporary-session-token"),
-        "leaked temporary-session-token in {text}"
-    );
-    assert!(
-        !text.contains("_s3_signed_request_headers"),
-        "leaked _s3_signed_request_headers in {text}"
-    );
-    assert!(
-        !text.contains("_s3_list_files"),
-        "leaked _s3_list_files in {text}"
-    );
+    assert_credentials_stay_private(&case.caller, &error);
 }
 
 async fn assert_endpoint_override_rejected(action: FileAction<'static>, reply: Reply) {
@@ -495,6 +504,37 @@ async fn create_composition_uses_resolved_model_and_mapped_parameters() {
     assert!(body.contains(r#""tags": [{"key": "env", "value": "prod"}]"#));
 }
 
+fn upload_native<'call>(
+    prepared: BedrockServicesPrepared,
+    file: &'call FileData,
+    fields: &'call mut Params,
+    secrets: &'call SecretLookup,
+    resolution: &'call ResolutionContext<'call>,
+) -> Native<'call, Probe> {
+    let environment = resolution.environment;
+    let context = BatchRecordContext {
+        aliases: environment,
+        families: &Probe,
+        lookup: &Probe,
+        resolution,
+    };
+    Native::Upload(
+        prepared,
+        UploadInputs {
+            file: Some(file),
+            purpose: Some(CreatePurpose::Batch),
+            litellm_params: fields,
+            environment,
+            secrets,
+            region_inputs: RegionInputs::default(),
+            id: UUID,
+            now: now(),
+            context,
+            created: 1_704_067_200,
+        },
+    )
+}
+
 #[tokio::test]
 async fn upload_composition_uses_resolved_model_and_mapped_parameters() {
     let setup = Context::default();
@@ -511,27 +551,7 @@ async fn upload_composition_uses_resolved_model_and_mapped_parameters() {
         content_type: Some("application/jsonl".to_owned()),
     };
     let resolution = setup.resolution();
-    let context = BatchRecordContext {
-        aliases: &setup.environment,
-        families: &Probe,
-        lookup: &Probe,
-        resolution: &resolution,
-    };
-    let native = Native::Upload(
-        prepared,
-        UploadInputs {
-            file: Some(&file),
-            purpose: Some(CreatePurpose::Batch),
-            litellm_params: &mut fields,
-            environment: &setup.environment,
-            secrets: &secrets,
-            region_inputs: RegionInputs::default(),
-            id: UUID,
-            now: now(),
-            context,
-            created: 1_704_067_200,
-        },
-    );
+    let native = upload_native(prepared, &file, &mut fields, &secrets, &resolution);
     let fixture = fixture(200, "");
     let Output::Uploaded(uploaded) = native_result(native, &fixture).await.unwrap() else {
         panic!("expected uploaded file")
@@ -569,27 +589,7 @@ async fn upload_rejects_request_supplied_endpoint_override() {
         content_type: Some("application/jsonl".to_owned()),
     };
     let resolution = setup.resolution();
-    let context = BatchRecordContext {
-        aliases: &setup.environment,
-        families: &Probe,
-        lookup: &Probe,
-        resolution: &resolution,
-    };
-    let native = Native::Upload(
-        prepared,
-        UploadInputs {
-            file: Some(&file),
-            purpose: Some(CreatePurpose::Batch),
-            litellm_params: &mut fields,
-            environment: &setup.environment,
-            secrets: &secrets,
-            region_inputs: RegionInputs::default(),
-            id: UUID,
-            now: now(),
-            context,
-            created: 1_704_067_200,
-        },
-    );
+    let native = upload_native(prepared, &file, &mut fields, &secrets, &resolution);
     let fixture = fixture(200, "");
     let error = native_result(native, &fixture).await.unwrap_err();
     assert!(

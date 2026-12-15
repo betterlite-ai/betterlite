@@ -66,8 +66,8 @@ fn project(output: Output, sent: &[ControlPlaneRequest]) -> HelperResult {
             Ok(json!({"url":content.response.request.url,"body":content.response.body}))
         }
         Output::Files(entries) => {
-            let queries = queries(sent)?;
-            Ok(json!({"files":entries,"queries":queries}))
+            let rows = queries(sent)?;
+            Ok(json!({"files":entries,"queries":rows}))
         }
         Output::Deleted(file) => Ok(json!(file)),
         Output::Created(job) => {
@@ -93,53 +93,58 @@ fn queries(sent: &[ControlPlaneRequest]) -> HelperResult {
     if sent.is_empty() {
         return Err(Error::other("missing Bedrock request")).or_value_error();
     }
-    let mut queries = Vec::with_capacity(sent.len());
+    let mut rows = Vec::with_capacity(sent.len());
     for request in sent {
         let url = Url::parse(&request.url).or_value_error()?;
         let query: BTreeMap<String, String> = url
             .query_pairs()
             .map(|(name, value)| (name.into_owned(), value.into_owned()))
             .collect();
-        queries.push(query);
+        rows.push(query);
     }
-    Ok(json!(queries))
+    Ok(json!(rows))
 }
 
 fn failure(error: DispatchError) -> HelperResult {
-    if let DispatchError::Native(boxed) = &error {
-        let native = boxed.as_ref();
-        if let NativeError::ListUnsupported { .. } = native {
-            return Ok(json!({"supported":false}));
-        }
-        if let NativeError::Listing(cause) = native {
-            if matches!(cause, S3ListingError::RetrievalUnsupported) {
+    if let DispatchError::Native(native) = &error {
+        let row = match native.as_ref() {
+            NativeError::ListUnsupported { .. } => return Ok(json!({"supported":false})),
+            NativeError::Listing(S3ListingError::RetrievalUnsupported) => {
                 return Ok(json!({"unsupported":true}));
             }
-            return Ok(
-                json!({"error":{"status":cause.status_code(),"type":null,"param":null,"code":null}}),
-            );
-        }
-        if let NativeError::Content(FileContentError::Bedrock { status, .. }) = native {
-            return Ok(
-                json!({"error":{"status":Some(*status),"type":null,"param":null,"code":null}}),
-            );
-        }
-        if let NativeError::Job(cause) = native {
-            if let BatchCallError::Client { status, code, .. } = cause {
-                return Ok(
-                    json!({"error":{"status":Some(*status),"type":null,"param":null,"code":code.clone()}}),
-                );
+            NativeError::Listing(cause) => Some((cause.status_code(), None)),
+            NativeError::Content(FileContentError::Bedrock { status, .. }) => {
+                Some((Some(*status), None))
             }
-            return Ok(json!({"error":{"status":None,"type":null,"param":null,"code":None}}));
-        }
-        if matches!(native, NativeError::Retrieve(_) | NativeError::PageLimit) {
-            return Ok(json!({"error":{"status":None,"type":null,"param":null,"code":None}}));
+            NativeError::Job(BatchCallError::Client { status, code, .. }) => {
+                Some((Some(*status), code.clone()))
+            }
+            NativeError::Content(FileContentError::Header(_))
+            | NativeError::Job(_)
+            | NativeError::Retrieve(_)
+            | NativeError::PageLimit => Some((None, None)),
+            NativeError::Upload(_)
+            | NativeError::Header
+            | NativeError::EndpointOverride
+            | NativeError::Parameters(_)
+            | NativeError::Create(_)
+            | NativeError::Transport(_)
+            | NativeError::Rejected(_) => None,
+        };
+        if let Some((status, code)) = row {
+            return Ok(json!({
+                "error": {"status": status, "type": null, "param": null, "code": code}
+            }));
         }
     }
-    if matches!(&error,DispatchError::Interactive(cause) if matches!(
-        cause.as_ref(),
-        BedrockInteractiveError::Responses(OperationError::Leaf(ResponsesError::Fetch(_)))
-    )) {
+    if matches!(
+        &error,
+        DispatchError::Interactive(cause)
+            if matches!(
+                cause.as_ref(),
+                BedrockInteractiveError::Responses(OperationError::Leaf(ResponsesError::Fetch(_)))
+            )
+    ) {
         return Ok(json!({"error":"fetch"}));
     }
     Err(error).or_value_error()

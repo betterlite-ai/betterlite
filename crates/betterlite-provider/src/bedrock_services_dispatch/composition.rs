@@ -56,9 +56,11 @@ fn mapped(parameters: &ParameterMapping) -> Params {
         .standard
         .iter()
         .chain(&parameters.provider_fields)
-        .map(|(name, value)| match value.as_str() {
-            Some(text) => (name.clone(), RequestValue::Text(text.to_owned())),
-            None => (name.clone(), RequestValue::Raw(value.to_string())),
+        .map(|(name, value)| {
+            value.as_str().map_or_else(
+                || (name.clone(), RequestValue::Raw(value.to_string())),
+                |text| (name.clone(), RequestValue::Text(text.to_owned())),
+            )
         })
         .collect()
 }
@@ -122,7 +124,8 @@ where
     Client: ControlPlaneTransport,
 {
     let params = mapped(&prepared.parameters);
-    let request_params = raw_params(&params).map_err(|source| ParameterError::Encode { source })?;
+    let request_params =
+        raw_params(&params).map_err(|error| ParameterError::Encode { source: error })?;
     let request = CreateBatchInput {
         model: &prepared.model.model,
         input_file_id: inputs.input_file_id,
