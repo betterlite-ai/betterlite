@@ -6,6 +6,7 @@ use betterlite_config::sections::{presidio_runtime, xecguard_runtime};
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
+use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
@@ -36,6 +37,7 @@ use crate::guardrails::callback_caps::traits::HookOverrides;
 
 pub struct ClassPorts {
     pub client: ProxiedClient,
+    pub token: PreCallToken,
     pub secrets: Arc<dyn SecretLookup + Send + Sync>,
     pub embedder: EmbedderSlot,
     pub tool_cache: Arc<DualLocalCache>,
@@ -160,21 +162,27 @@ impl LiveGuardrail {
         call_type: &str,
     ) -> Result<PreCallOutcome, GuardrailFailure> {
         match self {
-            Self::ToolPermission(guard) => pre_call_hook(guard, data, &BTreeSet::new())?,
-            Self::Presidio(guard) => guard.pre_call(data, call_type).await?,
+            Self::ToolPermission(guard) => {
+                pre_call_hook(guard, data, &BTreeSet::new())?;
+                Ok(PreCallOutcome::Data(data.clone()))
+            }
+            Self::Presidio(guard) => {
+                guard.pre_call(data, call_type).await?;
+                Ok(PreCallOutcome::Data(data.clone()))
+            }
             Self::SemanticGuard(guard) => {
                 guard
                     .0
                     .async_pre_call_hook(data, call_type, &guard.1)
                     .await?;
+                Ok(PreCallOutcome::Unchanged)
             }
             Self::ToolPolicy(_)
             | Self::Compression
             | Self::VigilGuard(_)
             | Self::Typesafe(_)
-            | Self::Xecguard(_) => {}
+            | Self::Xecguard(_) => Ok(PreCallOutcome::Unchanged),
         }
-        Ok(PreCallOutcome::Unchanged)
     }
 
     pub async fn post_call_success(
@@ -251,13 +259,7 @@ impl LiveGuardrail {
     }
 
     // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
-    pub const fn moderation(
-        &self,
-        _data: &mut Object,
-        _call_type: &str,
-    ) -> Result<(), GuardrailFailure> {
-        Ok(())
-    }
+    pub const fn moderation(&self, _data: &mut Object, _call_type: &str) {}
 
     // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
     pub const fn post_call_failure(
@@ -265,8 +267,8 @@ impl LiveGuardrail {
         _data: &mut Object,
         _original_exception: &ProxyHookError,
         _traceback: Option<&str>,
-    ) -> Result<Option<HttpException>, GuardrailFailure> {
-        Ok(None)
+    ) -> Option<HttpException> {
+        None
     }
 
     // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
@@ -274,7 +276,7 @@ impl LiveGuardrail {
         &self,
         _data: &Object,
         _response: &GuardrailValue,
-    ) -> Result<BTreeMap<String, String>, GuardrailFailure> {
-        Ok(BTreeMap::new())
+    ) -> BTreeMap<String, String> {
+        BTreeMap::new()
     }
 }

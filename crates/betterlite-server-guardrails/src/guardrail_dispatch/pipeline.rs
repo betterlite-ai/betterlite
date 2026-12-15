@@ -15,8 +15,16 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_records::error::GuardrailRecordError;
+use betterlite_guardrails::guardrail_records::invocation::{
+    GuardrailHookName, GuardrailInvocation,
+};
+use betterlite_guardrails::guardrail_records::record::GuardrailRecordContext;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use std::sync::Arc;
+use std::time::SystemTime;
+
+use crate::guardrails::catalog_apply::ports::NoSpans;
 
 impl GuardrailContract for LiveGuardrail {
     async fn apply_guardrail(
@@ -43,9 +51,37 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         call: OwnPreCall<'entry>,
     ) -> HookFuture<'entry, Result<PreCallOutcome, GuardrailFailure>> {
         Box::pin(async move {
-            match self.by_name(call.guardrail_name).await {
-                Some(live) => live.pre_call(call.data, call.call_type).await,
-                None => Ok(PreCallOutcome::Unchanged),
+            let Some(callback) = self.selected(call.guardrail_name).await else {
+                return Err(GuardrailFailure::Other(format!(
+                    "Guardrail '{}' not found",
+                    call.guardrail_name
+                )));
+            };
+            if !matches!(
+                callback.live.as_ref(),
+                LiveGuardrail::SemanticGuard(_) | LiveGuardrail::ToolPermission(_)
+            ) {
+                return callback.live.pre_call(call.data, call.call_type).await;
+            }
+            let started = GuardrailInvocation::begin(
+                GuardrailHookName::PreCall,
+                call.data,
+                None,
+                SystemTime::now(),
+            );
+            let outcome = callback.live.pre_call(call.data, call.call_type).await;
+            let recorded = match &outcome {
+                Ok(PreCallOutcome::Data(data)) => Ok(Some(GuardrailValue::Object(data.clone()))),
+                Ok(PreCallOutcome::Text(text)) => Ok(Some(GuardrailValue::Text(text.clone()))),
+                Ok(PreCallOutcome::Unchanged | PreCallOutcome::Failure(_)) => Ok(None),
+                Err(failure) => Err(failure),
+            };
+            if let Err(error) = close_record(&callback, call.data, started, recorded) {
+                tracing::warn!("the guardrail hook call was not recorded: {error}");
+            }
+            match outcome {
+                Ok(PreCallOutcome::Data(_)) => Ok(PreCallOutcome::Data(call.data.clone())),
+                other => other,
             }
         })
     }
@@ -54,12 +90,65 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         call: OwnPostCall<'hook>,
     ) -> HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>> {
         Box::pin(async move {
-            let Some(live) = self.by_name(call.guardrail_name).await else {
-                return Ok(None);
+            let Some(callback) = self.selected(call.guardrail_name).await else {
+                return Err(GuardrailFailure::Other(format!(
+                    "Guardrail '{}' not found",
+                    call.guardrail_name
+                )));
             };
-            live.post_call_success(call.data, call.response.as_mut())
-                .await
+            if !matches!(
+                callback.live.as_ref(),
+                LiveGuardrail::SemanticGuard(_) | LiveGuardrail::ToolPermission(_)
+            ) {
+                return callback
+                    .live
+                    .post_call_success(call.data, call.response.as_mut())
+                    .await;
+            }
+            let started = GuardrailInvocation::begin(
+                GuardrailHookName::PostCallSuccess,
+                call.data,
+                None,
+                SystemTime::now(),
+            );
+            let outcome = callback
+                .live
+                .post_call_success(call.data, call.response.as_mut())
+                .await;
+            let recorded = match &outcome {
+                Ok(response) => Ok(response.as_ref().cloned()),
+                Err(failure) => Err(failure),
+            };
+            if let Err(error) = close_record(&callback, call.data, started, recorded) {
+                tracing::warn!("the guardrail hook call was not recorded: {error}");
+            }
+            outcome
         })
+    }
+}
+
+fn close_record(
+    callback: &LiveCallback,
+    data: &mut Object,
+    started: Result<GuardrailInvocation, GuardrailRecordError>,
+    outcome: Result<Option<GuardrailValue>, &GuardrailFailure>,
+) -> Result<(), GuardrailRecordError> {
+    let invocation = started?;
+    let sink = NoSpans;
+    let mut context = GuardrailRecordContext {
+        base: &callback.base,
+        request_data: data,
+        log_target: None,
+        sink: &sink,
+    };
+    match outcome {
+        Ok(response) => {
+            invocation.finish_success(&mut context, response.as_ref(), SystemTime::now())
+        }
+        Err(failure) => {
+            invocation.finish_failure(&mut context, failure.clone(), SystemTime::now())?;
+            Ok(())
+        }
     }
 }
 

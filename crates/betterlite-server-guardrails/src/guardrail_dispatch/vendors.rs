@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
-use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::presidio_runtime::{
     PresidioDefaults, PresidioGuard, PresidioGuardParams,
 };
@@ -17,9 +17,10 @@ use betterlite_guardrails::vigil_guard::handler_protocol::{
 };
 use betterlite_guardrails::vigil_guard::transient::TransportError;
 use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError as HttpTransportError;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
 use futures_util::future::BoxFuture;
 use http::{HeaderMap, Method, StatusCode};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -30,9 +31,37 @@ use super::live::{Build, ClassPorts, LiveGuardrail};
 use betterlite_guardrails::hook_registry::{kind::HookKind, wire};
 use betterlite_guardrails::third_party_hooks_a::conduct;
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
-
-struct VigilPost(ProxiedClient);
-
+struct VigilPost {
+    base: ProxiedClient,
+    clients: Mutex<BTreeMap<Duration, ProxiedClient>>,
+}
+impl VigilPost {
+    const fn new(base: ProxiedClient) -> Self {
+        Self {
+            base,
+            clients: Mutex::new(BTreeMap::new()),
+        }
+    }
+    fn client(&self, connect: Duration) -> Result<ProxiedClient, TransportError> {
+        if connect == self.base.limits.connect_timeout {
+            return Ok(self.base.clone());
+        }
+        let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = clients.get(&connect) {
+            return Ok(cached.clone());
+        }
+        let limits = TransportLimits {
+            connect_timeout: connect,
+            ..self.base.limits
+        };
+        let mut built =
+            ProxiedClient::build(base_builder().http1_only(), &self.base.policy, limits)
+                .map_err(|_error| TransportError::Other)?;
+        built.network_mock = self.base.network_mock;
+        clients.insert(connect, built.clone());
+        Ok(built)
+    }
+}
 const fn map_transport(error: &HttpTransportError) -> TransportError {
     match error {
         HttpTransportError::Connect(_) => TransportError::Connect,
@@ -60,7 +89,6 @@ const fn map_transport(error: &HttpTransportError) -> TransportError {
         | HttpTransportError::RedirectBody => TransportError::Other,
     }
 }
-
 impl AsyncPostHandler for VigilPost {
     fn post<'call>(
         &'call self,
@@ -80,10 +108,10 @@ impl AsyncPostHandler for VigilPost {
             }),
             (Err(_), _) | (_, Err(_)) => Err(TransportError::Other),
         };
+        let client = self.client(timeout.connect);
         Box::pin(async move {
             let outbound = request?;
-            let answer = self
-                .0
+            let answer = client?
                 .send_buffered(outbound)
                 .await
                 .map_err(|error| map_transport(&error))?;
@@ -96,7 +124,6 @@ impl AsyncPostHandler for VigilPost {
         })
     }
 }
-
 // Fail at startup for a registered spec without a runtime, before accepting requests.
 macro_rules! vendor_dispatch {
     ($($variant:ident => $wire:ident),+ $(,)?) => {
@@ -142,7 +169,6 @@ macro_rules! vendor_dispatch {
         }
     };
 }
-
 impl ClassPorts {
     vendor_dispatch! {
         Aim => AIM,
@@ -189,19 +215,16 @@ impl ClassPorts {
         Dynamoai => DYNAMOAI,
         Enkryptai => ENKRYPTAI,
     }
-
     fn fallback_secret(&self, present: bool, key: &str) -> Option<SecretString> {
         if present {
             return None;
         }
         self.secrets.get_secret_str(key)
     }
-
     fn fallback_text(&self, present: bool, key: &str) -> Option<String> {
         self.fallback_secret(present, key)
             .map(|value| value.expose_secret().to_owned())
     }
-
     fn vigil(&self, args: VigilGuardArgs) -> Result<LiveGuardrail, DispatchError> {
         let defaults = Settings {
             api_base: self.fallback_text(args.api_base.is_some(), URL_VARIABLE),
@@ -212,11 +235,10 @@ impl ClassPorts {
             defaults,
             supported_event_hooks: None,
             strict_modes: false,
-            handler: Arc::new(VigilPost(self.client.clone())),
+            handler: Arc::new(VigilPost::new(self.client.clone())),
         })?;
         Ok(LiveGuardrail::VigilGuard(Box::new(guard)))
     }
-
     pub(super) fn typesafe(
         &self,
         args: &TypeSafeArgs,
@@ -232,7 +254,6 @@ impl ClassPorts {
             self.client.client.clone(),
         )?)))
     }
-
     pub(super) async fn presidio(
         &self,
         args: PresidioArgs,
@@ -257,7 +278,7 @@ impl ClassPorts {
                 let params = PresidioGuardParams {
                     defaults,
                     settings: &settings,
-                    logging_only: base.event_hook_is_event_type(GuardrailEventHooks::LoggingOnly),
+                    logging_only: false,
                     callback_role: Some(args.role),
                 };
                 PresidioGuard::new(&args, &params, base, client)

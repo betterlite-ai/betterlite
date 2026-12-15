@@ -12,6 +12,8 @@ use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::{PreCallMarkers as _, PreCallToken};
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
+use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -32,6 +34,18 @@ pub struct LiveCallback {
     pub(super) live: Arc<LiveGuardrail>,
     pub(super) base: Arc<GuardrailBase>,
     pub(super) token: PreCallToken,
+    pub(super) scoping: CallbackScoping,
+}
+
+impl LiveCallback {
+    #[must_use]
+    pub const fn skip_flags(&self) -> GuardrailSkipFlags {
+        GuardrailSkipFlags {
+            skip_system_message: self.scoping.skip_system_message,
+            skip_tool_message: self.scoping.skip_tool_message,
+            scan_only_tool_results: self.scoping.scan_only_tool_results,
+        }
+    }
 }
 
 impl From<GuardrailEvent> for GuardrailEventHooks {
@@ -98,6 +112,9 @@ impl GuardrailCallback for LiveCallback {
             tracing::error!("failed to record pre-call guardrail marker");
         }
     }
+    fn skip_flags(&self) -> GuardrailSkipFlags {
+        LiveCallback::skip_flags(self)
+    }
 }
 
 #[async_trait]
@@ -152,11 +169,13 @@ impl ProxyCallback for LiveCallback {
         _user_api_key_dict: Option<&UserAPIKeyAuth>,
         call_type: CallType,
     ) -> Result<(), ProxyHookError> {
-        let mut fields: OpaqueParams = convert(&JsonValue::Object(data.clone()))?;
-        let call = call_type_name(call_type).unwrap_or_default();
-        let verdict = self.live.moderation(&mut fields.0, &call);
-        *data = convert(&fields)?;
-        verdict.map_err(|failure| proxy_error(&failure))
+        let mut fields = read_fields(data)?;
+        self.live.moderation(
+            &mut fields.0,
+            &call_type_name(call_type).unwrap_or_default(),
+        );
+        write_fields(&fields, data)?;
+        Ok(())
     }
     async fn post_call_success(
         &self,
@@ -190,11 +209,7 @@ impl ProxyCallback for LiveCallback {
             .live
             .post_call_failure(&mut fields.0, original, traceback);
         write_fields(&fields, data)?;
-        outcome
-            .map_err(|failure| proxy_error(&failure))?
-            .map_or(Ok(FailureReply::Original), |exception| {
-                Ok(FailureReply::Replace(exception))
-            })
+        Ok(outcome.map_or(FailureReply::Original, FailureReply::Replace))
     }
     async fn response_headers(
         &self,
@@ -205,9 +220,7 @@ impl ProxyCallback for LiveCallback {
     ) -> Result<BTreeMap<String, String>, ProxyHookError> {
         let fields = read_fields(data)?;
         let body: GuardrailValue = convert(response)?;
-        self.live
-            .response_headers(&fields.0, &body)
-            .map_err(|failure| proxy_error(&failure))
+        Ok(self.live.response_headers(&fields.0, &body))
     }
 }
 
