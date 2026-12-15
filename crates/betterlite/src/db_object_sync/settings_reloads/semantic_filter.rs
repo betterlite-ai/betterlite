@@ -21,6 +21,9 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::{
 };
 use futures_util::future::BoxFuture;
 
+#[cfg(test)]
+mod tests;
+
 struct HeldHook {
     hook: Arc<SemanticToolFilterHook>,
     ready: bool,

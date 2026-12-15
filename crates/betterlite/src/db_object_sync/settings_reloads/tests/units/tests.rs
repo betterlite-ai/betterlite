@@ -6,8 +6,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_cache::dual_cache::CacheOptions;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
+use betterlite_core::routes::CallType;
 use betterlite_db::database_faults::ErrorType;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
@@ -17,7 +20,10 @@ use betterlite_models::decisions::Json;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server::proxy_logging::state::callbacks;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
-use betterlite_server_guardrails::guardrails::callback_caps::traits::HookOverrides;
+use betterlite_server_guardrails::guardrails::callback_caps::traits::{
+    HeaderHooks, HeadersContext, HookOverrides, PostCallHooks, PreCallReturn, RequestHooks,
+    StreamingHooks,
+};
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
 use betterlite_server_ops::config_param_cache::{CONFIG_CACHE_PREFIX, ConfigParamCache};
 use betterlite_server_ops::db_settings_reload::ports::{
@@ -186,6 +192,57 @@ async fn semantic_filter_slot_builds_with_the_resolved_config() {
     let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].class_name(), "SemanticToolFilterHook");
+    assert_eq!(
+        listed[0].overrides(),
+        HookOverrides {
+            apply_guardrail: false,
+            filter_listed_models: false,
+            request: RequestHooks {
+                pre_call: true,
+                moderation: false,
+            },
+            post_call: PostCallHooks::default(),
+            headers: HeaderHooks {
+                response_headers: true,
+                accepts_call_info: false,
+            },
+            streaming: StreamingHooks::default(),
+        }
+    );
+    assert!(!listed[0].is_base_logger());
+    assert!(!listed[0].enforces_request_content());
+    assert!(!listed[0].use_native_lifecycle_hooks());
+    assert!(listed[0].guardrail().is_none());
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+        .expect("the empty auth fixture builds");
+    let mut request = betterlite_openai::openai_base_config::Object::new();
+    assert_eq!(
+        listed[0]
+            .pre_call(&principal, &mut request, CallType::Completion)
+            .await
+            .expect("requests without tools pass through"),
+        PreCallReturn::Unchanged
+    );
+    let mut metadata = betterlite_openai::openai_base_config::Object::new();
+    metadata.insert(
+        "litellm_semantic_filter_stats".to_owned(),
+        JsonValue::String("3->2".to_owned()),
+    );
+    let mut request = betterlite_openai::openai_base_config::Object::new();
+    request.insert("metadata".to_owned(), JsonValue::Object(metadata));
+    let headers = listed[0]
+        .response_headers(
+            &request,
+            &principal,
+            &JsonValue::Null,
+            &HeadersContext::default(),
+        )
+        .await
+        .expect("semantic filter headers are returned");
+    assert_eq!(
+        headers.get("x-litellm-semantic-filter").map(String::as_str),
+        Some("3->2")
+    );
 }
 
 #[tokio::test]
@@ -205,7 +262,11 @@ async fn semantic_filter_slot_clears_and_refuses_without_enabled_or_router() {
     assert_eq!(callbacks::callbacks(proxy.logging.as_ref()).await.len(), 1);
     assert!(!slot.rebuild(&config, None).await);
     assert!(!slot.is_ready());
-    assert!(callbacks::callbacks(proxy.logging.as_ref()).await.is_empty());
+    assert!(
+        callbacks::callbacks(proxy.logging.as_ref())
+            .await
+            .is_empty()
+    );
     config.enabled = false;
     assert!(!slot.rebuild(&config, Some(&router)).await);
     assert!(!slot.is_ready());
@@ -231,7 +292,11 @@ async fn semantic_filter_slot_reports_a_failed_build() {
     };
     assert!(!slot.rebuild(&config, Some(&router)).await);
     assert!(!slot.is_ready());
-    assert!(callbacks::callbacks(proxy.logging.as_ref()).await.is_empty());
+    assert!(
+        callbacks::callbacks(proxy.logging.as_ref())
+            .await
+            .is_empty()
+    );
     assert_eq!(runtime.builds(), 1);
     assert!(
         logs.contents()
