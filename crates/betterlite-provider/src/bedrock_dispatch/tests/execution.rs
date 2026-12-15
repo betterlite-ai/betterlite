@@ -62,7 +62,7 @@ model_list:
       aws_region_name: us-west-2
 ";
 
-pub(super) fn deployment() -> Deployment {
+pub(crate) fn deployment() -> Deployment {
     let environment = BTreeMap::from([
         ("AWS_EC2_METADATA_DISABLED".to_owned(), "true".to_owned()),
         (
