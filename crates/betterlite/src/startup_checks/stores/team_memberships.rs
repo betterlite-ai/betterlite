@@ -114,6 +114,13 @@ impl MembershipRows<'_> {
     }
 }
 
+const CREATE_MISSING: &str = r#"INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id, budget_id)
+    SELECT member.user_id, $1, $3 FROM unnest($2::text[]) AS member(user_id)
+    ON CONFLICT (user_id, team_id) DO NOTHING"#;
+
+const HEAL_NULLS: &str = r#"UPDATE "LiteLLM_TeamMembership" SET budget_id = $2
+    WHERE team_id = $1 AND budget_id IS NULL"#;
+
 #[async_trait]
 impl TeamMembershipBackfill for MembershipRows<'_> {
     async fn memberships(
@@ -141,10 +148,8 @@ impl TeamMembershipBackfill for MembershipRows<'_> {
         user_ids: &[String],
         budget_id: &str,
     ) -> Result<u64, TeamMemberBudgetError> {
-        let sql = r#"INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id, budget_id)
-            SELECT member.user_id, $1, $3 FROM unnest($2::text[]) AS member(user_id)
-            ON CONFLICT (user_id, team_id) DO NOTHING"#;
-        self.execute(sql, &[&team_id, &user_ids, &budget_id]).await
+        self.execute(CREATE_MISSING, &[&team_id, &user_ids, &budget_id])
+            .await
     }
 
     async fn heal_nulls(
@@ -152,8 +157,6 @@ impl TeamMembershipBackfill for MembershipRows<'_> {
         team_id: &str,
         budget_id: &str,
     ) -> Result<u64, TeamMemberBudgetError> {
-        let sql = r#"UPDATE "LiteLLM_TeamMembership" SET budget_id = $2
-            WHERE team_id = $1 AND budget_id IS NULL"#;
-        self.execute(sql, &[&team_id, &budget_id]).await
+        self.execute(HEAL_NULLS, &[&team_id, &budget_id]).await
     }
 }

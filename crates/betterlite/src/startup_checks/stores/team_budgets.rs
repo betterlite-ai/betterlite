@@ -53,30 +53,39 @@ pub struct DatabaseTeamBudgets {
     pub deadline_seconds: f64,
 }
 
+#[derive(Clone, Copy)]
+enum TeamRead {
+    Authorize,
+    Refresh,
+}
+
 impl DatabaseTeamBudgets {
     async fn read_team(
         &self,
-        operation: &'static str,
         team_id: &str,
-    ) -> Result<Option<LiteLLMTeamTable>, PortError> {
+        purpose: TeamRead,
+    ) -> Result<LiteLLMTeamTable, PortError> {
         let models = PostgresTeamModels {
             store: self.database.store.as_ref(),
+        };
+        let operation = match purpose {
+            TeamRead::Authorize => "team budget find team",
+            TeamRead::Refresh => "team budget metadata reread",
         };
         let record = within_deadline(operation, self.deadline_seconds, models.find_team(team_id))
             .await
             .map_err(PortError::from_error)?
             .map_err(PortError::from_error)?;
-        decode_team_record(record.as_ref()).map_err(PortError::from_error)
-    }
-
-    async fn load_authorized_team(&self, team_id: &str) -> Result<LiteLLMTeamTable, PortError> {
-        let Some(team) = self.read_team("team budget find team", team_id).await? else {
+        let decoded = decode_team_record(record.as_ref()).map_err(PortError::from_error)?;
+        if matches!(purpose, TeamRead::Refresh) {
+            return decoded.ok_or_else(|| PortError::new("Team doesn't exist. Got=None"));
+        }
+        let Some(team) = decoded else {
             if self.caller.user_role != Some(UserRole::ProxyAdmin) {
                 return Err(PortError::from_error(TeamAccessError::Denied));
             }
-            return Err(PortError::new(&format!(
-                "Team not found, passed team_id={team_id}"
-            )));
+            let message = format!("Team not found, passed team_id={team_id}");
+            return Err(PortError::new(&message));
         };
         let role = within_deadline(
             "team budget authorization",
@@ -125,10 +134,7 @@ impl DatabaseTeamBudgets {
         if persisted.as_deref() != Some(team_id) {
             return Err(PortError::new("Team doesn't exist. Got=None"));
         }
-        let team = self
-            .read_team("team budget metadata reread", team_id)
-            .await?
-            .ok_or_else(|| PortError::new("Team doesn't exist. Got=None"))?;
+        let team = self.read_team(team_id, TeamRead::Refresh).await?;
         self.sync_access_groups(team_id).await?;
         let mut cached = LiteLLMTeamTableCachedObj {
             team,
@@ -214,7 +220,7 @@ impl TeamMemberBudgetUpdater for DatabaseTeamBudgets {
         if !is_valid(admin_token, Some(&self.expected_admin_token)) {
             return Err(PortError::from_error(TeamAccessError::Denied));
         }
-        let mut team = self.load_authorized_team(team_id).await?;
+        let mut team = self.read_team(team_id, TeamRead::Authorize).await?;
         let rows = self.rows();
         let Some(amount) = max_budget_in_team else {
             let existing = existing_budget_id(team.fields.base.metadata.as_ref());
