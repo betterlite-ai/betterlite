@@ -279,5 +279,5 @@ pitfalls:
   - "B036's failure.rs posts target.rs's supplied_headers as the logged headers, so keep that function's name and return type and change only its body."
 review_level: security
 budget:
-  max_changed_lines: 580
+  max_changed_lines: 700
   max_new_expects: 0
