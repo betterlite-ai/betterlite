@@ -899,10 +899,10 @@ async fn live_runtime_ttl_update_then_reset_stores_an_explicit_null() {
         field_name: "anthropic_prompt_caching_ttl".to_owned(),
         config_type: ConfigType::GeneralSettings,
     };
-    let written = delete_config_general_settings(services!(env), &admin_caller(), &delete)
+    let reset_response = delete_config_general_settings(services!(env), &admin_caller(), &delete)
         .await
         .expect("the TTL reset");
-    assert_ui_response(written, "Field anthropic_prompt_caching_ttl reset");
+    assert_ui_response(reset_response, "Field anthropic_prompt_caching_ttl reset");
     assert_eq!(
         env.overrides.get("anthropic_prompt_caching_ttl"),
         Some(JsonValue::Null)
