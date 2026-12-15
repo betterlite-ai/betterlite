@@ -43,8 +43,7 @@ pub(crate) struct FakeLimiter {
     pub(crate) cache: Arc<FakeCache>,
 }
 
-fn fake_admission(cache: &Arc<FakeCache>) -> Arc<WindowedAdmission> {
-    let clock: Arc<dyn LimiterClock> = Arc::new(FixedClock);
+fn fake_stores(cache: &Arc<FakeCache>) -> (Arc<WindowStore>, Arc<ConcurrencyGauges>) {
     let windows = Arc::new(WindowStore {
         cache: Arc::<FakeCache>::clone(cache),
         rate_limiter_script: None,
@@ -54,7 +53,7 @@ fn fake_admission(cache: &Arc<FakeCache>) -> Arc<WindowedAdmission> {
     });
     let gauges = Arc::new(ConcurrencyGauges {
         cache: Arc::<FakeCache>::clone(cache),
-        clock: Arc::clone(&clock),
+        clock: Arc::new(FixedClock),
         acquire_script: None,
         release_script: None,
         count_script: None,
@@ -62,33 +61,35 @@ fn fake_admission(cache: &Arc<FakeCache>) -> Arc<WindowedAdmission> {
         fail_closed: FailClosedPolicy::default(),
         check_and_increment_lock: AsyncMutex::new(()),
     });
-    Arc::new(WindowedAdmission {
-        window_size: 60,
-        clock,
-        fail_closed: FailClosedPolicy::default(),
-        windows,
-        refund_script: None,
-        gauges,
-        slot_ids: Arc::new(UniqueSlotIds::default()),
-    })
+    (windows, gauges)
 }
 
 fn fake_assembly(cache: &Arc<FakeCache>) -> Arc<RateLimiterAssembly> {
-    let admission = fake_admission(cache);
+    let settings = rate_limiter_settings::Settings::default();
+    let (windows, gauges) = fake_stores(cache);
+    let admission = Arc::new(WindowedAdmission {
+        window_size: settings.window_size,
+        clock: Arc::clone(&gauges.clock),
+        fail_closed: gauges.fail_closed,
+        windows: Arc::clone(&windows),
+        refund_script: None,
+        gauges: Arc::clone(&gauges),
+        slot_ids: Arc::new(UniqueSlotIds::default()),
+    });
     let adjustments = Arc::new(TokenAdjustments {
-        windows: Arc::clone(&admission.windows),
+        windows: Arc::clone(&windows),
         usage: Arc::<FakeCache>::clone(cache),
         post_call_batch: None,
         token_increment_script: None,
         guarded_token_script: None,
     });
     Arc::new(RateLimiterAssembly {
-        settings: rate_limiter_settings::Settings::default(),
-        clock: Arc::clone(&admission.clock),
-        fail_closed: FailClosedPolicy::default(),
-        windows: Arc::clone(&admission.windows),
+        settings,
+        clock: Arc::clone(&gauges.clock),
+        fail_closed: gauges.fail_closed,
+        windows,
         check_and_increment_script: None,
-        gauges: Arc::clone(&admission.gauges),
+        gauges,
         admission,
         adjustments,
         model_groups: Box::new(NoPorts),
