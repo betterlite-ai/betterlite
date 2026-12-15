@@ -54,50 +54,29 @@ mod tests;
 #[derive(Debug, Error)]
 pub enum DatabaseStepError {
     #[error("the database startup could not be prepared")]
-    Prepare {
-        #[source]
-        source: Box<LockError>,
-    },
+    Prepare { source: Box<LockError> },
     #[error("the database startup failed")]
-    Start {
-        #[source]
-        source: Box<StartupError>,
-    },
+    Start { source: Box<StartupError> },
     #[error("the database startup opened no connection pool")]
     NoPool,
     #[error("the database session could not be opened")]
-    Session {
-        #[source]
-        source: Box<DbError>,
-    },
+    Session { source: Box<DbError> },
     #[error("the stored values could not be migrated: {source}")]
     StoredValues {
-        #[source]
         source: Box<stored_values::StoredValuesFailure>,
     },
     #[error("the password migration failed")]
     Passwords {
-        #[source]
         source: Box<PasswordError<passwords::PasswordStoreError>>,
     },
     #[error("the agent grant migration failed")]
-    AgentGrants {
-        #[source]
-        source: Box<AgentRegistryError>,
-    },
+    AgentGrants { source: Box<AgentRegistryError> },
     #[error("the coordination Redis selection failed")]
-    Redis {
-        #[source]
-        source: Box<CoordRedisError>,
-    },
+    Redis { source: Box<CoordRedisError> },
     #[error("the Redis service event hooks could not start")]
-    RedisHooks {
-        #[source]
-        source: Box<ServiceEventHooksError>,
-    },
+    RedisHooks { source: Box<ServiceEventHooksError> },
     #[error("the database lifecycle startup failed")]
     Lifecycle {
-        #[source]
         source: Box<lifecycle::LifecycleDatabaseError>,
     },
 }

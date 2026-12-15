@@ -12,19 +12,10 @@ use crate::deployment_sync::ports::DatabaseHandle;
 pub(super) async fn persisted_redis_block(
     handle: &DatabaseHandle,
 ) -> Option<CoordinationRedisBlock> {
+    let flags = &handle.availability;
     let availability = Availability {
-        reader_unavailable: AtomicBool::new(
-            handle
-                .availability
-                .reader_unavailable
-                .load(Ordering::Relaxed),
-        ),
-        writer_unavailable: AtomicBool::new(
-            handle
-                .availability
-                .writer_unavailable
-                .load(Ordering::Relaxed),
-        ),
+        reader_unavailable: AtomicBool::new(flags.reader_unavailable.load(Ordering::Relaxed)),
+        writer_unavailable: AtomicBool::new(flags.writer_unavailable.load(Ordering::Relaxed)),
     };
     let settings = DatabaseGeneralSettingsStore {
         store: Arc::clone(&handle.store),
