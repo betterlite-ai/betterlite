@@ -9,17 +9,9 @@ description: >-
   B083 owns POST /v1/audio/transcriptions and /audio/transcriptions; B085 owns POST /v2/rerank,
   /v1/rerank and /rerank. Call their existing routes without registering any path or alias again.
 
-  Add only composition tests and HTTP fixtures here. Declare the tests from
-  crates/betterlite-server-ops/src/cloud_ml_parity.rs and put them in cloud_ml_parity/tests.rs.
-  The rstest function cloud_routes_keep_aliases boots the production application with its real
-  startup inputs and drives one named case for each of the eight aliases above against a local
-  upstream. Assert that the route table builds without duplicate registration and every request
-  reaches the intended Responses, rerank or multipart transcription operation once. Reuse the
-  existing server fixture builders; no test may mount a replacement router or inject a fake
-  provider operation. There is no new parser, configuration section, provider registry or
-  application startup callback in this task.
+  Each wiring has its unit test next to it, and the HTTP cases below boot the real gateway, so there is no separate composition test: a route registered twice panics at boot. There is no new parser, configuration section, provider registry or application startup callback in this task.
 
-  Add kind: http cases under tools/oracle/cases/providers/cloud-ml-endpoints/. All cases boot the
+  Add kind: http_scenario cases under tools/oracle/cases/providers/cloud-ml-endpoints/. All cases boot the
   real application with general_settings.master_key=sk-cloud-test, no database, one configured
   deployment per operation and router_settings.num_retries=0. Use separate model aliases cloud-gpt,
   cloud-rerank and cloud-audio whose litellm_params.model values are respectively
@@ -47,6 +39,7 @@ description: >-
   upstream 400 and compares the actual proxy error type, param and string code without replacing
   the Responses handler's error mapping.
 
+  B8636 writes the three rerank cases below, since the cloud-rerank alias resolves only through its rerank router port; this task wires the Watsonx rerank operation and proves it with unit tests.
   watsonx-rerank-aliases sends query q, documents [a,b], top_n 1, return_documents true and
   max_tokens_per_doc 16 to all three rerank aliases, with a deployment project_id and WATSONX_TOKEN
   plus an explicit fixture API key required by the rerank credential resolver. The provider POST
@@ -78,10 +71,22 @@ description: >-
   All production behavior in these references already has an owner, including B9220's concrete
   Watsonx audio binding. This final part owns the missing end-to-end proof: allow about 150 native
   composition-test lines and 500 HTTP case/fixture lines, with no new LiteLLM function body.
+
+  Architect, 12-12: the three operations exist in betterlite-provider (watsonx_transcription, watsonx_rerank, databricks_responses) but no route reaches them yet: the server audio routes allow only five transcription slugs and ServerTranscription answers Unsupported for a Watsonx target, rerank_operations/choice.rs returns NotWired for Watsonx, and ResponsesConfigs has no Databricks branch. Wire each existing operation into its existing route here, with a unit test per wiring next to it, then prove them with the cases below. Call the installed operations; don't write a second client.
+
+  Architect, 12-15: the three wirings are in (61e2267f154, 2324e8ff7b5). Your blocked report was right on all three points. The cloud-rerank alias needs B8636's router port, so the three watsonx-rerank cases and the rerank alias moved to B8636, which now depends on this task. The new-http-cases check now expects kind: http_scenario, the tag the oracle accepts. The composition test is gone, since betterlite-server-ops cannot boot the application; the wiring-tests check runs your unit tests instead, and the plan change that wrote this note removed the empty server-ops placeholder module. Move the rerank route test from audio_routes/production/rerank_operations/tests.rs to crates/betterlite-server/src/api/rerank_routes/operations/tests.rs, now in scope.
 scope:
   paths:
-    - crates/betterlite-server-ops/src/cloud_ml_parity.rs
-    - crates/betterlite-server-ops/src/cloud_ml_parity/**
+    - crates/betterlite-server/src/api/audio_routes/production.rs
+    - crates/betterlite-server/src/api/audio_routes/production/**
+    - crates/betterlite-provider/src/api/rerank_operations/choice.rs
+    - crates/betterlite-provider/src/api/rerank_operations/choice/**
+    - crates/betterlite-server/src/api/rerank_routes/operations.rs
+    - crates/betterlite-server/src/api/rerank_routes/operations/**
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite-server/src/api/responses_routes/provider/**
+    - crates/betterlite-core/src/api/responses_routes/configs.rs
+    - crates/betterlite-core/src/api/responses_routes/configs/**
     - tools/oracle/cases/providers/cloud-ml-endpoints/**
     - tools/oracle/fixtures/multipart-oracle/cloud-ml/**
   lint_tables: false
@@ -111,36 +116,33 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rerank_endpoints/endpoints.py#L27-L136
     why: Existing B085 aliases, authentication and rerank error envelope.
 dod:
-  - text: The production application mounts each of the eight existing aliases once and reaches the intended provider operation without a replacement router or fake provider.
-    proof: [composition-tests, oracle, new-http-cases]
+  - text: The Responses and audio aliases reach the intended provider operation once through the production application, without a replacement router or fake provider.
+    proof: [wiring-tests, oracle, new-http-cases]
   - text: Databricks Responses uses all existing aliases, preserves streaming events, performs OAuth before the PAT overwrite and retains the proxy's provider-error envelope.
     proof: [oracle, new-http-cases]
-  - text: Watsonx rerank retains its three aliases, mapped request fields, result order and usage, and distinguishes missing project credentials from an upstream failure.
-    proof: [oracle, new-http-cases]
+  - text: A Watsonx rerank target reaches the installed watsonx rerank operation through rerank_operations/choice.rs and the rerank route, maps the request fields, result order and usage, and refuses a missing project before the request.
+    proof: [wiring-tests]
   - text: Watsonx audio sends the correct multipart file and id/version fields, allows absent project/space, removes only response model and preserves the audio route's error mapping.
-    proof: [composition-tests, oracle, new-http-cases]
+    proof: [wiring-tests, oracle, new-http-cases]
   - text: Every reused endpoint rejects an unauthenticated request before any provider call, with the pinned status, error type, param, code and headers.
     proof: [oracle, new-http-cases]
 checks:
   optional: []
   commands:
-    - id: composition-tests
-      why: One of the endpoint families is still disconnected from the production application or an alias is registered twice.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::cloud_routes_keep_aliases(::|$)/)'
+    - id: wiring-tests
+      why: One of the three wirings no longer reaches its installed operation, or its unit test is gone.
+      run: cargo nextest run --locked -p betterlite-provider -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_operations::choice::watsonx::/) | test(/^api::rerank_routes::operations::/) | test(/^api::audio_routes::production::transcription::/) | test(/^api::responses_routes::provider::(configs|databricks)::/)'
     - id: new-http-cases
       why: The remainder has no new HTTP cases or its audio upload fixture is missing.
       run: >-
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/providers/cloud-ml-endpoints)" &&
         test -f tools/oracle/fixtures/multipart-oracle/cloud-ml/sample.wav &&
-        ! grep -L '^kind: http$' tools/oracle/cases/providers/cloud-ml-endpoints/*.yaml | grep -q .
+        ! grep -L '^kind: http_scenario$' tools/oracle/cases/providers/cloud-ml-endpoints/*.yaml | grep -q .
 oracle_cases:
   - tools/oracle/cases/providers/cloud-ml-endpoints/databricks-responses-aliases.yaml
   - tools/oracle/cases/providers/cloud-ml-endpoints/databricks-responses-stream.yaml
   - tools/oracle/cases/providers/cloud-ml-endpoints/databricks-responses-auth.yaml
   - tools/oracle/cases/providers/cloud-ml-endpoints/databricks-responses-provider-error.yaml
-  - tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-rerank-aliases.yaml
-  - tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-rerank-no-project.yaml
-  - tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-rerank-provider-error.yaml
   - tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-audio-aliases.yaml
   - tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-audio-space.yaml
   - tools/oracle/cases/providers/cloud-ml-endpoints/watsonx-audio-no-project.yaml
@@ -148,6 +150,7 @@ oracle_cases:
   - tools/oracle/cases/providers/cloud-ml-endpoints/cloud-endpoints-no-key.yaml
 deviations: []
 out_of_scope:
+  - "The three Watsonx rerank alias cases (watsonx-rerank-aliases, watsonx-rerank-no-project, watsonx-rerank-provider-error) and the cloud-rerank alias: B8636, since the alias resolves only through its rerank router port."
   - "B8330 owns _complete_oci, _complete_databricks, _complete_snowflake, their completion/embedding arms, OCI stream sends, Databricks OAuth transport and Responses binding; its existing chat/embedding cases remain there."
   - "B8331 owns _complete_sap, _complete_sagemaker_chat, _complete_sagemaker, _complete_watsonx, _complete_watsonx_text, their completion/embedding arms, Watsonx rerank binding and the shared environment/transport inputs; B9220 owns the additional Watsonx audio binding."
   - "B8332 owns _complete_replicate, _complete_huggingface, _complete_predibase, Hugging Face embedding/rerank binding and their HTTP cases; B6042 owns text_completion's Hugging Face branch at main.py L7574-L7600."
@@ -166,4 +169,4 @@ pitfalls:
   - "Use B900's normalized multipart comparison because the boundary is generated independently in each proxy."
   - "An upstream status must pass through the actual audio or rerank handler before comparison because those handlers wrap errors differently."
 review_level: standard
-budget: {max_changed_lines: 1500, max_new_expects: 0}
+budget: {max_changed_lines: 2200, max_new_expects: 0}
