@@ -1,0 +1,249 @@
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+
+use betterlite_cache::backend::memory::{MemoryCacheOps as _, local::LocalMemoryOps};
+use betterlite_cache::batch_reads::{BatchReadOptions, BatchReads as _};
+use betterlite_cache::dual_cache::{CacheOptions, DualCache};
+use betterlite_cache::types::pipeline::RedisPipelineIncrement;
+use betterlite_core::api::batch_enqueued_refund::{
+    BatchEnqueuedRefundError, BatchEnqueuedRefundInput, BatchEnqueuedRefundResult,
+    EnqueuedTokenRefund, record::ReservationRecord, store::EnqueuedLocalStore,
+};
+use betterlite_core::api::batch_enqueued_reserve::{
+    BatchEnqueuedTokenReservation, store::BatchEnqueuedReserveError,
+};
+use betterlite_models::decisions::Json;
+use betterlite_rate_limit::concurrency_gauges::cache::{GaugeCache, GaugeCacheValue};
+use betterlite_rate_limit::limiter_records::CacheCounterValue;
+use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
+use betterlite_rate_limit::rate_limit_window_store::{CounterCache, RedisCacheKind};
+use betterlite_rate_limit::token_adjustments::store::UsageIncrements;
+use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
+use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use num_traits::ToPrimitive as _;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Number;
+
+use crate::proxy_logging::v3_limiter::scripts::BatchScripts;
+
+pub type RefundResult<T> = Result<T, BatchEnqueuedRefundError>;
+pub type BatchGrant = BatchEnqueuedTokenReservation;
+pub type CounterEntries = Vec<Option<CacheCounterValue>>;
+pub type GaugeEntries = Vec<Option<GaugeCacheValue>>;
+pub struct UsageCachePorts {
+    pub cache: Arc<DualCache<LocalMemoryOps>>,
+}
+#[async_trait::async_trait]
+impl CounterCache for UsageCachePorts {
+    async fn get_cache(&self, key: &str, local_only: bool) -> Option<CacheCounterValue> {
+        counter_from_json(&self.cache.async_get_cache(key, local_only).await?)
+    }
+    async fn set_cache(&self, key: &str, value: CacheCounterValue, ttl: i64, local_only: bool) {
+        if let Some(json) = counter_to_json(&value) {
+            let options = cache_options(ttl.to_f64(), local_only);
+            self.cache.async_set_cache(key, &json, options).await;
+        }
+    }
+    async fn batch_get_cache(&self, keys: &[String], local_only: bool) -> Option<CounterEntries> {
+        let options = batch_options(local_only);
+        let stored = self.cache.async_batch_get_cache(keys, options).await?;
+        Some(map_entries(&stored, counter_from_json))
+    }
+    fn redis_cache_kind(&self) -> Option<RedisCacheKind> {
+        let guard = self
+            .cache
+            .redis_cache
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let redis = guard.as_ref()?;
+        Some(match redis.transport.family {
+            RedisCacheFamily::Standalone => RedisCacheKind::Standalone,
+            RedisCacheFamily::Cluster => RedisCacheKind::Cluster,
+        })
+    }
+}
+#[async_trait::async_trait]
+impl GaugeCache for UsageCachePorts {
+    async fn get(&self, key: &str, local_only: bool) -> Option<GaugeCacheValue> {
+        gauge_from_json(&self.cache.async_get_cache(key, local_only).await?)
+    }
+    async fn set(&self, key: &str, value: GaugeCacheValue, ttl: Duration, local_only: bool) {
+        if let Some(json) = gauge_to_json(&value) {
+            let options = cache_options(Some(ttl.as_secs_f64()), local_only);
+            self.cache.async_set_cache(key, &json, options).await;
+        }
+    }
+    async fn batch_get(&self, keys: &[String], local_only: bool) -> Option<GaugeEntries> {
+        let options = batch_options(local_only);
+        let stored = self.cache.async_batch_get_cache(keys, options).await?;
+        Some(map_entries(&stored, gauge_from_json))
+    }
+}
+#[async_trait::async_trait]
+impl UsageIncrements for UsageCachePorts {
+    async fn increment(&self, op: &IncrementOperation) {
+        let opts = cache_options(op.ttl.and_then(|s| s.to_f64()), false);
+        let step = op.increment_value;
+        let _counted = self.cache.async_increment_cache(&op.key, step, opts).await;
+    }
+    async fn increment_pipeline(&self, ops: &[IncrementOperation]) {
+        let plan: Vec<RedisPipelineIncrement> = ops.iter().map(pipeline_increment).collect();
+        let cache = &self.cache;
+        let _results = cache.async_increment_cache_pipeline(&plan, false).await;
+    }
+    async fn set_local_counter(&self, key: &str, value: f64, ttl: Option<i64>) {
+        if let Some(number) = Number::from_f64(value) {
+            let options = cache_options(ttl.and_then(|seconds| seconds.to_f64()), true);
+            let stored = Json::Number(number);
+            self.cache.async_set_cache(key, &stored, options).await;
+        }
+    }
+}
+pub struct UsageLocalStore {
+    pub cache: Arc<DualCache<LocalMemoryOps>>,
+}
+impl EnqueuedLocalStore for UsageLocalStore {
+    fn counter(&mut self, key: &str) -> RefundResult<i64> {
+        match self.cache.get_cache(key, true) {
+            None | Some(Json::Null) => Ok(0),
+            Some(Json::Number(number)) => number.as_i64().ok_or_else(|| {
+                BatchEnqueuedRefundError::from(BatchEnqueuedReserveError::StoredCounter)
+            }),
+            Some(Json::Text(text)) => text.parse::<i64>().ok().ok_or_else(|| {
+                BatchEnqueuedRefundError::from(BatchEnqueuedReserveError::StoredCounter)
+            }),
+            Some(Json::Bool(_) | Json::List(_) | Json::Object(_)) => Err(
+                BatchEnqueuedRefundError::from(BatchEnqueuedReserveError::StoredCounter),
+            ),
+        }
+    }
+    fn set_counter(&mut self, key: &str, value: i64, ttl: i64) -> RefundResult<()> {
+        let options = cache_options(ttl.to_f64(), true);
+        let stored = Json::Number(Number::from(value));
+        self.cache.set_cache(key, &stored, options);
+        Ok(())
+    }
+    fn delete(&mut self, key: &str) {
+        let _deleted = self.cache.in_memory_cache.delete_cache(key);
+    }
+    fn record(&mut self, key: &str) -> RefundResult<Option<Vec<u8>>> {
+        let Some(stored) = self.cache.get_cache(key, true) else {
+            return Ok(None);
+        };
+        match stored {
+            Json::Text(text) => Ok(Some(text.into_bytes())),
+            other => serde_json::to_vec(&other).map(Some).map_err(|source| {
+                BatchEnqueuedRefundError::Encode {
+                    source: Box::new(source),
+                }
+            }),
+        }
+    }
+    fn set_record(&mut self, key: &str, record: &str, ttl: i64) -> RefundResult<()> {
+        let encoded =
+            serde_json::to_string(record).map_err(|source| BatchEnqueuedRefundError::Encode {
+                source: Box::new(source),
+            })?;
+        let options = cache_options(ttl.to_f64(), true);
+        self.cache.set_cache(key, &Json::Text(encoded), options);
+        Ok(())
+    }
+}
+pub struct UsageBatchTokenStore {
+    pub service: EnqueuedTokenRefund<BatchScripts, UsageLocalStore>,
+}
+#[async_trait::async_trait]
+impl BatchEnqueuedTokenStore for UsageBatchTokenStore {
+    async fn save_reservation(&self, batch_id: &str, grant: &BatchGrant) -> RefundResult<()> {
+        let input = BatchEnqueuedRefundInput::Save {
+            batch_id: batch_id.to_owned(),
+            reservation: ReservationRecord::from(grant),
+        };
+        let _outcome = self.service.run(&input).await?;
+        Ok(())
+    }
+    async fn pop_reservation(&self, batch_id: &str) -> RefundResult<Option<ReservationRecord>> {
+        let input = BatchEnqueuedRefundInput::Pop {
+            batch_id: batch_id.to_owned(),
+        };
+        let outcome = self.service.run(&input).await?;
+        if let BatchEnqueuedRefundResult::Popped(record) = outcome {
+            return Ok(record);
+        }
+        Ok(None)
+    }
+    async fn refund(&self, grant: &ReservationRecord) -> RefundResult<()> {
+        let input = BatchEnqueuedRefundInput::Refund {
+            reservation: grant.clone(),
+        };
+        let _outcome = self.service.run(&input).await?;
+        Ok(())
+    }
+}
+const fn cache_options(ttl: Option<f64>, local_only: bool) -> CacheOptions {
+    CacheOptions {
+        ttl,
+        local_only,
+        refresh_ttl: false,
+    }
+}
+const fn batch_options(local_only: bool) -> BatchReadOptions {
+    BatchReadOptions {
+        local_only,
+        throttle_redis: true,
+    }
+}
+fn map_entries<T>(stored: &[Option<Json>], convert: fn(&Json) -> Option<T>) -> Vec<Option<T>> {
+    stored
+        .iter()
+        .map(|entry| entry.as_ref().and_then(convert))
+        .collect()
+}
+fn pipeline_increment(op: &IncrementOperation) -> RedisPipelineIncrement {
+    RedisPipelineIncrement {
+        key: op.key.clone(),
+        increment_value: op.increment_value,
+        ttl: op.ttl,
+    }
+}
+fn json_from<T: Serialize + ?Sized>(value: &T) -> Option<Json> {
+    serde_json::to_string(value)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Json>(&text).ok())
+}
+fn json_into<T: DeserializeOwned>(value: &Json) -> Option<T> {
+    serde_json::to_string(value)
+        .ok()
+        .and_then(|text| serde_json::from_str::<T>(&text).ok())
+}
+fn counter_from_json(value: &Json) -> Option<CacheCounterValue> {
+    match value {
+        Json::Number(number) => match number.as_i64() {
+            Some(whole) => Some(CacheCounterValue::Int(whole)),
+            None => number.as_f64().map(CacheCounterValue::Float),
+        },
+        Json::Text(text) => Some(CacheCounterValue::Text(text.clone())),
+        Json::List(_) => json_into::<Vec<u8>>(value).map(CacheCounterValue::Bytes),
+        Json::Null | Json::Bool(_) | Json::Object(_) => None,
+    }
+}
+fn counter_to_json(value: &CacheCounterValue) -> Option<Json> {
+    match value {
+        CacheCounterValue::Int(whole) => Some(Json::Number(Number::from(*whole))),
+        CacheCounterValue::Float(float) => Number::from_f64(*float).map(Json::Number),
+        CacheCounterValue::Text(text) => Some(Json::Text(text.clone())),
+        CacheCounterValue::Bytes(bytes) => json_from(bytes),
+    }
+}
+fn gauge_from_json(value: &Json) -> Option<GaugeCacheValue> {
+    let Json::Object(_) = value else {
+        return counter_from_json(value).map(GaugeCacheValue::Counter);
+    };
+    json_into(value).map(GaugeCacheValue::Registry)
+}
+fn gauge_to_json(value: &GaugeCacheValue) -> Option<Json> {
+    match value {
+        GaugeCacheValue::Registry(registry) => json_from(registry),
+        GaugeCacheValue::Counter(counter) => counter_to_json(counter),
+    }
+}
