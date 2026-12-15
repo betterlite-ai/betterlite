@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use betterlite_auth::auth_invalidation::clock::InvalidationClock;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::compute_budget_reset_at;
@@ -8,24 +11,22 @@ use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 
 pub struct BudgetResetPolicy {
-    settings: BudgetResetSettings,
-    database: TimeZoneDatabase,
-}
-
-impl BudgetResetPolicy {
-    #[must_use]
-    // ast-grep-ignore: no-one-line-functions - B10294 wires this fixed constructor
-    pub const fn new(settings: BudgetResetSettings, database: TimeZoneDatabase) -> Self {
-        Self { settings, database }
-    }
+    pub settings: BudgetResetSettings,
+    pub database: TimeZoneDatabase,
+    pub clock: Arc<dyn InvalidationClock>,
 }
 
 impl ResetSchedule for BudgetResetPolicy {
     type Failure = DurationError;
 
     fn next_reset_at(&self, budget_duration: &str) -> Result<DateTime<Utc>, Self::Failure> {
-        compute_budget_reset_at(budget_duration, &self.settings, Utc::now(), &self.database)
-            .map(|reset| reset.instant)
+        compute_budget_reset_at(
+            budget_duration,
+            &self.settings,
+            self.clock.now(),
+            &self.database,
+        )
+        .map(|reset| reset.instant)
     }
 }
 

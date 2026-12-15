@@ -6,15 +6,7 @@ use betterlite_auth::jwt_claims::handler::AgentLookup as HandlerAgentLookup;
 use betterlite_auth::jwt_keys::agent::AgentLookup;
 
 pub struct RegistryAgents {
-    registry: Arc<AgentRegistry>,
-}
-
-impl RegistryAgents {
-    #[must_use]
-    // ast-grep-ignore: no-one-line-functions - B10294 wires this fixed constructor
-    pub const fn new(registry: Arc<AgentRegistry>) -> Self {
-        Self { registry }
-    }
+    pub registry: Arc<AgentRegistry>,
 }
 
 impl AgentLookup for RegistryAgents {
