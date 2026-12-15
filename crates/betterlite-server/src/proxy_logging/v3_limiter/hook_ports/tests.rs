@@ -11,9 +11,7 @@ use betterlite_auth::auth_cache::payload::PayloadError;
 use betterlite_auth::auth_tag_budgets::cache::{CachedValue, TagBudgetCache};
 use betterlite_auth::auth_tag_budgets::groups::ModelAccessGroupBudget;
 use betterlite_auth::auth_tag_budgets::rows::BudgetRows;
-use betterlite_auth::rejection_provider::{
-    DeploymentSnapshot as _, ProviderResolution as _, SnapshotError,
-};
+use betterlite_auth::rejection_provider::SnapshotError;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
@@ -26,16 +24,10 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_rate_limit::identity_descriptors::agent_registry::AgentPolicyRegistry as _;
-use betterlite_rate_limit::limiter_records::{
-    ModelGroupResolver as _, TagRateLimit, TagRateLimitResolver as _,
-};
-use betterlite_rate_limit::request_scopes::deployment_health::{
-    DeploymentHealthSource as _, DeploymentRef,
-};
+use betterlite_rate_limit::limiter_records::{TagRateLimit, TagRateLimitResolver as _};
+use betterlite_rate_limit::request_scopes::deployment_health::DeploymentRef;
 use betterlite_rate_limit::token_estimation::services::{
-    GenAiTranslation as _, GenAiTranslationRequest, InputTokenCounter as _, ResponsesInput as _,
-    ResponsesInputRequest, TokenCounterRequest,
+    GenAiTranslationRequest, ResponsesInput as _, ResponsesInputRequest, TokenCounterRequest,
 };
 use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::routing_state::Settings as CounterSettings;
@@ -487,7 +479,7 @@ async fn hook_ports_tags_resolve_limits_through_cache() {
         pool: Some(pool.clone()),
     });
     let cache = Arc::new(RecordingTagCache::new());
-    let tag_cache: Arc<dyn TagBudgetCache> = Arc::clone(&cache);
+    let tag_cache: Arc<dyn TagBudgetCache> = Arc::<RecordingTagCache>::clone(&cache);
     let ports = ports_for(
         Arc::new(RouterHandle::default()),
         Some(store),
@@ -525,7 +517,7 @@ async fn hook_ports_tags_without_store_ignore_cache_and_answer_empty() {
     )
     .expect("the tag fixture parses");
     cache.seed("tag:tag-a", tag);
-    let tag_cache: Arc<dyn TagBudgetCache> = Arc::clone(&cache);
+    let tag_cache: Arc<dyn TagBudgetCache> = Arc::<RecordingTagCache>::clone(&cache);
     let ports = ports_for(
         Arc::new(RouterHandle::default()),
         None,
@@ -552,7 +544,7 @@ async fn hook_ports_tags_fail_open_on_cache_read_error() {
 #[tokio::test]
 async fn hook_ports_tags_fail_open_on_store_failure() {
     let cache = Arc::new(RecordingTagCache::new());
-    let tag_cache: Arc<dyn TagBudgetCache> = Arc::clone(&cache);
+    let tag_cache: Arc<dyn TagBudgetCache> = Arc::<RecordingTagCache>::clone(&cache);
     let ports = ports_for(
         Arc::new(RouterHandle::default()),
         Some(Arc::new(PostgresStore { pool: None })),
@@ -567,15 +559,15 @@ async fn hook_ports_tags_fail_open_on_store_failure() {
 #[tokio::test]
 async fn hook_ports_store_rows_report_missing_database() {
     let cache = Arc::new(RecordingTagCache::new());
-    let tag_cache: Arc<dyn TagBudgetCache> = Arc::clone(&cache);
+    let tag_cache: Arc<dyn TagBudgetCache> = Arc::<RecordingTagCache>::clone(&cache);
     let rows: Arc<dyn BudgetRows<TagTable>> = Arc::new(StoreTagRows { store: None });
     let resolver = HookTagResolver {
         database: true,
         tag_cache,
         rows,
     };
-    let resolved = resolver.resolve(&[String::from("tag-a")]).await;
-    assert!(resolved.is_empty());
+    let limits = resolver.resolve(&[String::from("tag-a")]).await;
+    assert!(limits.is_empty());
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
 }
 
