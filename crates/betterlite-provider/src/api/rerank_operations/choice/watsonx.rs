@@ -188,49 +188,34 @@ fn authenticate(
 }
 
 fn failure(error: &WatsonxRerankError, model: &str, provider: &str) -> Box<RawException> {
-    match error {
-        WatsonxRerankError::Watsonx(inner) => inner_failure(inner, model, provider),
-        other @ (WatsonxRerankError::Json(_)
-        | WatsonxRerankError::Parse(_)
-        | WatsonxRerankError::Reply(_)
-        | WatsonxRerankError::ReplyField { .. }
-        | WatsonxRerankError::NotText { .. }
-        | WatsonxRerankError::InvalidDocuments
-        | WatsonxRerankError::NoResults { .. }) => {
-            Box::new(value_failure(&other.to_string(), model, provider))
-        }
-    }
-}
-
-fn inner_failure(error: &WatsonxError, model: &str, provider: &str) -> Box<RawException> {
-    match error {
-        WatsonxError::Api {
-            status_code,
-            message,
-            ..
-        } => Box::new(provider_failure(
+    let WatsonxRerankError::Watsonx(boxed) = error else {
+        return Box::new(value_failure(&error.to_string(), model, provider));
+    };
+    let watsonx = boxed.as_ref();
+    if let WatsonxError::Api {
+        status_code,
+        message,
+        ..
+    } = watsonx
+    {
+        return Box::new(provider_failure(
             *status_code,
             message,
             model,
             provider,
             "WatsonxError",
-        )),
-        WatsonxError::IamStatus { status, .. } => Box::new(provider_failure(
+        ));
+    }
+    if let WatsonxError::IamStatus { status, .. } = watsonx {
+        return Box::new(provider_failure(
             *status,
-            &error.to_string(),
+            &watsonx.to_string(),
             model,
             provider,
             "WatsonxError",
-        )),
-        other @ (WatsonxError::IamApiKeyRequired
-        | WatsonxError::InvalidField { .. }
-        | WatsonxError::InvalidHeader { .. }
-        | WatsonxError::IamUrl(_)
-        | WatsonxError::IamTransport(_)
-        | WatsonxError::IamReply(_)
-        | WatsonxError::IamReplyField { .. }
-        | WatsonxError::Cache(_)) => Box::new(value_failure(&other.to_string(), model, provider)),
+        ));
     }
+    Box::new(value_failure(&error.to_string(), model, provider))
 }
 
 // the wall clock only seeds the Watsonx token cache, whose TTL no test in this module can read
