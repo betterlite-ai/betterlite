@@ -195,6 +195,26 @@ impl DatabaseTeamBudgets {
             .await
             .map_err(PortError::from_error)
     }
+
+    async fn evict_memberships(&self, team_id: &str, roster: &[Member]) -> Result<(), PortError> {
+        let user_ids = member_user_ids(roster);
+        if user_ids.is_empty() {
+            return Ok(());
+        }
+        let eviction = AuthMembershipEviction {
+            invalidation: self.invalidation.as_ref(),
+            inflight: self.inflight.as_ref(),
+        };
+        let evicted = within_deadline(
+            "team budget evict memberships",
+            self.deadline_seconds,
+            // ast-grep-ignore: no-long-names
+            evict_created_membership_caches(&user_ids, team_id, &eviction),
+        )
+        .await
+        .map_err(PortError::from_error)?;
+        evicted.map_err(PortError::from_error)
+    }
 }
 
 #[async_trait]
@@ -223,22 +243,7 @@ impl TeamMemberBudgetUpdater for DatabaseTeamBudgets {
         let roster = &team.fields.base.members_with_roles;
         self.backfill_memberships(team_id, roster, &budget_id)
             .await?;
-        let user_ids = member_user_ids(roster);
-        if !user_ids.is_empty() {
-            let eviction = AuthMembershipEviction {
-                invalidation: self.invalidation.as_ref(),
-                inflight: self.inflight.as_ref(),
-            };
-            let evicted = within_deadline(
-                "team budget evict memberships",
-                self.deadline_seconds,
-                // ast-grep-ignore: no-long-names
-                evict_created_membership_caches(&user_ids, team_id, &eviction),
-            )
-            .await
-            .map_err(PortError::from_error)?;
-            evicted.map_err(PortError::from_error)?;
-        }
+        self.evict_memberships(team_id, roster).await?;
         self.publish_budget(team_id, team, budget_id).await
     }
 }
