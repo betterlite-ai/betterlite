@@ -33,6 +33,7 @@ use betterlite_server_ops::periodic_reloads::config_rows::ReloadConfigRows as _;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+use serde_json::Number;
 
 use super::super::adapters::{
     AlertSenderAdapter, DurationAdapter, FallbackSourceAdapter, FlushPassAdapter, LogsAdapter,
@@ -97,19 +98,19 @@ impl Fakes {
         handle: DatabaseHandle,
         spend_runtime: Option<Arc<SpendRuntime>>,
     ) -> JobBodyInputs {
-        let settings: CurrentGeneralSettings = Arc::new(|| general_settings());
+        let settings: CurrentGeneralSettings = Arc::new(general_settings);
         JobBodyInputs {
             budget_reset_settings: reset_settings(),
-            budget_phases: Arc::clone(&self.phases),
+            budget_phases: Arc::<RecordingPhases>::clone(&self.phases),
             database: handle,
-            spend_lock: Arc::clone(&self.lock),
+            spend_lock: Arc::<RecordingLock>::clone(&self.lock),
             spend_runtime,
             spend_flush: SpendFlushInputs {
-                redis_pass: Arc::clone(&self.redis_pass),
-                memory_pass: Arc::clone(&self.memory_pass),
-                redis_tags: Arc::clone(&self.redis_tags),
-                memory_tags: Arc::clone(&self.memory_tags),
-                logs: Arc::clone(&self.logs),
+                redis_pass: Arc::<RecordingPass>::clone(&self.redis_pass),
+                memory_pass: Arc::<RecordingPass>::clone(&self.memory_pass),
+                redis_tags: Arc::<RecordingTag>::clone(&self.redis_tags),
+                memory_tags: Arc::<RecordingTag>::clone(&self.memory_tags),
+                logs: Arc::<RecordingLogs>::clone(&self.logs),
             },
             current_general_settings: settings,
             environment: BTreeMap::new(),
@@ -117,9 +118,9 @@ impl Fakes {
             tasks: tracker(),
             periodic_reloads: Arc::new(PeriodicReloads::new(&catalog_provenance(), fixed_now())),
             reload_sources: reload_sources(),
-            reload_rows: Arc::clone(&self.rows),
-            fallback_metric: Arc::clone(&self.metric),
-            model_alert: Arc::clone(&self.alert),
+            reload_rows: Arc::<RecordingRows>::clone(&self.rows),
+            fallback_metric: Arc::<RecordingMetric>::clone(&self.metric),
+            model_alert: Arc::<RecordingAlert>::clone(&self.alert),
             key_regenerator: Arc::new(RecordingRegenerator),
             rotated_hook: Arc::new(RecordingRotatedHook),
             key_rotation_settings: rotation_settings(),
@@ -129,14 +130,14 @@ impl Fakes {
             deleted_key_hook: Arc::new(RecordingDeletedHook),
             ui_cleanup_clock: Arc::new(FixedClock::at_fixed_now()),
             ui_cleanup_batch_size: 10,
-            cleanup_partitions: Arc::clone(&self.partitions),
+            cleanup_partitions: Arc::<RecordingPartitions>::clone(&self.partitions),
             prometheus_registry: Arc::clone(&self.registry),
             cleanup_timezone: None,
         }
     }
 
     fn lock(&self) -> Arc<dyn SpendLockManager> {
-        Arc::clone(&self.lock)
+        Arc::<RecordingLock>::clone(&self.lock)
     }
 }
 
@@ -188,7 +189,7 @@ async fn handles_update_spend_failure_stops_before_logs() {
     let fakes = Fakes::new(None);
     let failing = RecordingPass::failing();
     let mut inputs = fakes.inputs(handle_without_database(), None);
-    inputs.spend_flush.memory_pass = Arc::clone(&failing);
+    inputs.spend_flush.memory_pass = Arc::<RecordingPass>::clone(&failing);
     let handles = job_handles(inputs);
     (handles.update_spend)().await;
     assert_eq!(failing.calls.load(Ordering::SeqCst), 1);
@@ -245,16 +246,16 @@ async fn handles_daily_tag_cancellation_completes_without_panicking() {
 async fn handles_monitor_absent_without_runtime_and_when_disabled() {
     let fakes = Fakes::new(None);
     let absent = job_handles(fakes.inputs(handle_without_database(), None));
-    assert!(matches!(absent.spend_logs_monitor, None));
+    assert!(absent.spend_logs_monitor.is_none());
     let spend_runtime = runtime(false, Some(true));
     let disabled =
         job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&spend_runtime))));
-    assert!(matches!(disabled.spend_logs_monitor, None));
+    assert!(disabled.spend_logs_monitor.is_none());
     spend_runtime.shutdown(&QuietService).await.unwrap();
     let null_switch = runtime(false, None);
     let null_handles =
         job_handles(fakes.inputs(handle_without_database(), Some(Arc::clone(&null_switch))));
-    assert!(matches!(null_handles.spend_logs_monitor, None));
+    assert!(null_handles.spend_logs_monitor.is_none());
     null_switch.shutdown(&QuietService).await.unwrap();
 }
 
@@ -481,7 +482,7 @@ async fn handles_cleanup_malformed_environment_skips_run() {
     );
     let handles = job_handles(inputs);
     (handles.cleanup)().await;
-    assert!(matches!(fakes.registry.get(RUNS_METRIC), None));
+    assert!(fakes.registry.get(RUNS_METRIC).is_none());
     assert!(fakes.lock.events().is_empty());
 }
 
@@ -559,7 +560,7 @@ fn cleanup_general_settings_reads_every_known_key() {
     let general = cleanup_general_settings(&settings_from_yaml(yaml));
     assert_eq!(
         general.batch_size,
-        Some(SettingValue::Number(serde_json::Number::from(25_i64)))
+        Some(SettingValue::Number(Number::from(25_i64)))
     );
     assert_eq!(
         general.max_batches,
@@ -600,7 +601,7 @@ fn duration_adapter_parses_and_rejects_specs() {
     };
     assert_eq!(adapter.duration_seconds("2h").unwrap(), 7200_i64);
     assert_eq!(adapter.duration_seconds("1d").unwrap(), 86_400_i64);
-    assert!(matches!(adapter.duration_seconds("not-a-duration"), Err(_)));
+    assert!(adapter.duration_seconds("not-a-duration").is_err());
 }
 
 #[tokio::test]
@@ -616,7 +617,7 @@ async fn adapters_forward_every_port_method() {
             param_value: JsonData::Null,
         }),
     );
-    let rows_adapter = RowsAdapter(Arc::clone(&rows));
+    let rows_adapter = RowsAdapter(Arc::<RecordingRows>::clone(&rows));
     assert_eq!(
         rows_adapter
             .read_schedule()
@@ -647,7 +648,7 @@ async fn adapters_forward_every_port_method() {
     assert_eq!(rows.beta_writes.load(Ordering::SeqCst), 1);
     assert_eq!(rows.beta_evicts.load(Ordering::SeqCst), 1);
     let logs = RecordingLogs::with_queued(4);
-    let logs_adapter = LogsAdapter(Arc::clone(&logs));
+    let logs_adapter = LogsAdapter(Arc::<RecordingLogs>::clone(&logs));
     assert_eq!(logs_adapter.recover_parked_logs().await, 1);
     assert_eq!(logs_adapter.queued_transactions(), 4);
     logs_adapter.update_spend_logs().await.unwrap();
@@ -656,26 +657,23 @@ async fn adapters_forward_every_port_method() {
     assert_eq!(logs.update.load(Ordering::SeqCst), 1);
     assert_eq!(logs.run.load(Ordering::SeqCst), 1);
     let phases = RecordingPhases::new();
-    let mut phases_adapter = PhasesAdapter(Arc::clone(&phases));
+    let mut phases_adapter = PhasesAdapter(Arc::<RecordingPhases>::clone(&phases));
     phases_adapter.run(ResetPhase::Teams).await.unwrap();
     assert_eq!(phases.calls(), vec!["teams"]);
     let failing_pass = RecordingPass::failing();
-    let pass_adapter = FlushPassAdapter(Arc::clone(&failing_pass));
-    assert!(matches!(pass_adapter.commit_spend_updates(4).await, Err(_)));
+    let pass_adapter = FlushPassAdapter(Arc::<RecordingPass>::clone(&failing_pass));
+    assert!(pass_adapter.commit_spend_updates(4).await.is_err());
     assert_eq!(failing_pass.retries.lock().unwrap().clone(), vec![4_u32]);
     let tag = RecordingTag::cancelling();
-    let tag_adapter = TagAdapter(Arc::clone(&tag));
-    assert!(matches!(
-        tag_adapter.commit_daily_tag_spend(5).await,
-        Err(_)
-    ));
+    let tag_adapter = TagAdapter(Arc::<RecordingTag>::clone(&tag));
+    assert!(tag_adapter.commit_daily_tag_spend(5).await.is_err());
     assert_eq!(tag.retries.lock().unwrap().clone(), vec![5_u32]);
     let metric = RecordingMetric::succeeding();
-    let source = FallbackSourceAdapter(Arc::clone(&metric));
+    let source = FallbackSourceAdapter(Arc::<RecordingMetric>::clone(&metric));
     assert_eq!(source.fallback_metric().await.unwrap(), "fallback total: 3");
     assert_eq!(metric.calls.load(Ordering::SeqCst), 1);
     let alert_sink = RecordingAlert::new();
-    let sender = AlertSenderAdapter(Arc::clone(&alert_sink));
+    let sender = AlertSenderAdapter(Arc::<RecordingAlert>::clone(&alert_sink));
     let metadata: IndexMap<String, Json> = IndexMap::new();
     let alert = Alert {
         message: "hello",
@@ -695,13 +693,16 @@ async fn adapters_forward_every_port_method() {
 async fn shared_lock_cache_owns_and_deletes_keys() {
     let shared = RecordingLock::new(Some(true));
     let cache = SharedLockCache {
-        shared: Arc::clone(&shared),
+        shared: Arc::<RecordingLock>::clone(&shared),
         owners: Mutex::new(BTreeMap::new()),
     };
-    assert!(matches!(
-        cache.get_owner("cronjob_lock:demo").await.unwrap(),
-        None
-    ));
+    assert!(
+        cache
+            .get_owner("cronjob_lock:demo")
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         cache
             .set_owner_if_absent("cronjob_lock:demo", "pod-owner", 42_i64)
@@ -712,13 +713,16 @@ async fn shared_lock_cache_owns_and_deletes_keys() {
         cache.get_owner("cronjob_lock:demo").await.unwrap(),
         Some(b"pod-owner".to_vec())
     );
-    assert!(matches!(cache.compare_and_delete_script(), None));
+    assert!(cache.compare_and_delete_script().is_none());
     assert_eq!(cache.delete("cronjob_lock:demo").await.unwrap(), 1);
     assert_eq!(cache.delete("cronjob_lock:demo").await.unwrap(), 0);
-    assert!(matches!(
-        cache.get_owner("cronjob_lock:demo").await.unwrap(),
-        None
-    ));
+    assert!(
+        cache
+            .get_owner("cronjob_lock:demo")
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         shared.events(),
         vec![
@@ -744,7 +748,7 @@ async fn shared_lock_cache_owns_and_deletes_keys() {
     );
     let unavailable = RecordingLock::new(None);
     let unavailable_cache = SharedLockCache {
-        shared: Arc::clone(&unavailable),
+        shared: Arc::<RecordingLock>::clone(&unavailable),
         owners: Mutex::new(BTreeMap::new()),
     };
     assert!(

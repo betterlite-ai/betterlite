@@ -31,15 +31,14 @@ impl CloudZeroScheduler for CloudZeroCapture {
     }
 }
 
-type Pending<L: ?Sized> = Mutex<Option<(Arc<L>, ScheduleTrigger)>>;
+type Pending<L> = Mutex<Option<(Arc<L>, ScheduleTrigger)>>;
+type Stored = Result<(), JobBodyError>;
 
-fn store_trigger<L: ?Sized>(
-    slot: &Pending<L>,
-    logger: Arc<L>,
-    trigger: ScheduleTrigger,
-) -> Result<(), JobBodyError> {
+fn store_trigger<L>(slot: &Pending<L>, logger: Arc<L>, trigger: ScheduleTrigger)
+where
+    L: ?Sized,
+{
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
-    Ok(())
 }
 
 pub(super) struct FocusCapture<F: FocusEngineFactory>(pub(super) Pending<FocusLogger<F>>);
@@ -47,12 +46,9 @@ pub(super) struct FocusCapture<F: FocusEngineFactory>(pub(super) Pending<FocusLo
 impl<F: FocusEngineFactory> FocusScheduler<F> for FocusCapture<F> {
     type Error = JobBodyError;
 
-    fn add_job(
-        &self,
-        logger: Arc<FocusLogger<F>>,
-        trigger: ScheduleTrigger,
-    ) -> Result<(), JobBodyError> {
-        store_trigger(&self.0, logger, trigger)
+    fn add_job(&self, logger: Arc<FocusLogger<F>>, trigger: ScheduleTrigger) -> Stored {
+        store_trigger(&self.0, logger, trigger);
+        Ok(())
     }
 }
 
@@ -61,12 +57,9 @@ pub(super) struct VantageCapture(pub(super) Pending<dyn VantageExportLogger>);
 impl VantageScheduler for VantageCapture {
     type Error = JobBodyError;
 
-    fn add_job(
-        &self,
-        logger: Arc<dyn VantageExportLogger>,
-        trigger: ScheduleTrigger,
-    ) -> Result<(), JobBodyError> {
-        store_trigger(&self.0, logger, trigger)
+    fn add_job(&self, logger: Arc<dyn VantageExportLogger>, trigger: ScheduleTrigger) -> Stored {
+        store_trigger(&self.0, logger, trigger);
+        Ok(())
     }
 }
 
@@ -83,8 +76,9 @@ impl<F: MavvrikEngineFactory> MavvrikScheduler<F> for MavvrikCapture<F> {
         _job_id: &str,
         trigger: ScheduleTrigger,
         _replace_existing: bool,
-    ) -> Result<(), JobBodyError> {
-        store_trigger(&self.0, logger, trigger)
+    ) -> Stored {
+        store_trigger(&self.0, logger, trigger);
+        Ok(())
     }
 }
 

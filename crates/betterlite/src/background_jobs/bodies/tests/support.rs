@@ -1,3 +1,4 @@
+use std::future::pending;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -670,7 +671,7 @@ pub(super) struct FakeCostMapSource;
 
 impl ModelCostMapSource for FakeCostMapSource {
     fn refetch_cost_map(&self) -> CostMapFuture<'_> {
-        Box::pin(std::future::pending::<ReloadOutcome>())
+        Box::pin(pending::<ReloadOutcome>())
     }
 }
 
@@ -678,7 +679,7 @@ pub(super) struct FakeBetaHeadersSource;
 
 impl BetaHeadersSource for FakeBetaHeadersSource {
     fn reload(&self) -> BetaMatrixFuture<'_> {
-        Box::pin(std::future::pending::<Arc<BetaMatrix>>())
+        Box::pin(pending::<Arc<BetaMatrix>>())
     }
 }
 

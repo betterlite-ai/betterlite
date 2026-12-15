@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -39,7 +39,7 @@ use super::support::{
     Case, FakeError, FakeTransport, FixedClock, RecordingLease, cipher, fixed_now,
     handle_without_database,
 };
-use crate::background_jobs::ports::{SpendExportKind, VantageSetup};
+use crate::background_jobs::ports::{SpendExportKind, SpendExports as _, VantageSetup};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::scheduled_job_stagger::Trigger;
 
@@ -75,7 +75,7 @@ impl FocusExporter for FakeFocusEngine {
         _limit: Option<i64>,
     ) -> impl Future<Output = Result<(), FakeError>> + Send {
         self.0.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(Ok(()))
+        ready(Ok(()))
     }
 
     fn export_window(
@@ -84,7 +84,7 @@ impl FocusExporter for FakeFocusEngine {
         _limit: Option<i64>,
     ) -> impl Future<Output = Result<(), FakeError>> + Send {
         self.0.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(Ok(()))
+        ready(Ok(()))
     }
 }
 
@@ -121,18 +121,18 @@ struct FakeMavvrikEngine(Arc<AtomicUsize>);
 impl MavvrikExporter for FakeMavvrikEngine {
     type Error = FakeError;
 
-    async fn metrics_marker(&self) -> Result<MetricsMarker, FakeError> {
-        Ok(MetricsMarker::Epoch(fixed_now().timestamp()))
+    fn metrics_marker(&self) -> impl Future<Output = Result<MetricsMarker, FakeError>> + Send {
+        ready(Ok(MetricsMarker::Epoch(fixed_now().timestamp())))
     }
 
-    async fn usage_rows(
+    fn usage_rows(
         &self,
         _limit: i64,
         _start_time: DateTime<Utc>,
         _end_time: DateTime<Utc>,
-    ) -> Result<Vec<UsageRow>, FakeError> {
+    ) -> impl Future<Output = Result<Vec<UsageRow>, FakeError>> + Send {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Err(FakeError)
+        ready(Err(FakeError))
     }
 
     fn payload(&self, _rows: &[UsageRow]) -> Result<Vec<u8>, FakeError> {
@@ -143,13 +143,13 @@ impl MavvrikExporter for FakeMavvrikEngine {
         Ok(String::from("mavvrik.csv"))
     }
 
-    async fn deliver(
+    fn deliver(
         &self,
         _content: &[u8],
         _window: &FocusTimeWindow,
         _filename: &str,
-    ) -> Result<(), FakeError> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), FakeError>> + Send {
+        ready(Ok(()))
     }
 }
 
@@ -161,7 +161,7 @@ impl MavvrikEngineFactory for FakeMavvrikFactory {
     }
 }
 
-fn empty_env() -> BTreeMap<String, String> {
+const fn empty_env() -> BTreeMap<String, String> {
     BTreeMap::new()
 }
 
@@ -193,10 +193,7 @@ fn focus_logger(
     Arc::new(logger)
 }
 
-fn vantage_logger(
-    factory: FakeFocusFactory,
-    logger: Arc<VantageLoggers>,
-) -> Arc<dyn VantageExportLogger> {
+fn vantage_logger(factory: FakeFocusFactory, loggers: &VantageLoggers) {
     let logger_value = VantageLogger::new(
         &empty_env(),
         VantageLoggerParams {
@@ -217,8 +214,7 @@ fn vantage_logger(
     .ok()
     .unwrap();
     let export_logger: Arc<dyn VantageExportLogger> = Arc::new(logger_value);
-    logger.register(Arc::clone(&export_logger), VantageCallbackList::Callbacks);
-    export_logger
+    loggers.register(export_logger, VantageCallbackList::Callbacks);
 }
 
 fn cloudzero_logger(
@@ -319,7 +315,7 @@ async fn export_setup_reports_cloudzero_from_config_callbacks() {
 #[tokio::test]
 async fn export_cloudzero_job_runs_when_configured_and_is_absent_otherwise() {
     let absent = base_exports(handle_without_database());
-    assert!(matches!(absent.job(SpendExportKind::CloudZero).await, None));
+    assert!(absent.job(SpendExportKind::CloudZero).await.is_none());
     let lease = Arc::new(RecordingLease::granting());
     let mut configured = base_exports(handle_without_database());
     configured.callbacks = vec![String::from("cloudzero")];
@@ -327,7 +323,7 @@ async fn export_cloudzero_job_runs_when_configured_and_is_absent_otherwise() {
     let job = configured.job(SpendExportKind::CloudZero).await.unwrap();
     assert_eq!(job.id, EXPORT_JOB_NAME);
     assert!(!job.replace_existing);
-    let _ = job.trigger.next_fire_time(None, fixed_now()).unwrap();
+    assert!(job.trigger.next_fire_time(None, fixed_now()).is_some());
     (job.run)().await;
     assert_eq!(lease.acquired.load(Ordering::SeqCst), 1);
     assert_eq!(lease.released.load(Ordering::SeqCst), 1);
@@ -343,7 +339,7 @@ async fn export_cloudzero_job_runs_when_configured_and_is_absent_otherwise() {
 #[tokio::test]
 async fn export_focus_job_needs_logger_and_runs_engine_once() {
     let absent = base_exports(handle_without_database());
-    assert!(matches!(absent.job(SpendExportKind::Focus).await, None));
+    assert!(absent.job(SpendExportKind::Focus).await.is_none());
     let counter = Arc::new(AtomicUsize::new(0));
     let factory = FakeFocusFactory::counting(Arc::clone(&counter));
     let mut exports = base_exports(handle_without_database());
@@ -355,21 +351,20 @@ async fn export_focus_job_needs_logger_and_runs_engine_once() {
     let job = exports.job(SpendExportKind::Focus).await.unwrap();
     assert_eq!(job.id, FOCUS_USAGE_DATA_JOB_NAME);
     assert!(!job.replace_existing);
-    let _ = job.trigger.next_fire_time(None, fixed_now()).unwrap();
+    assert!(job.trigger.next_fire_time(None, fixed_now()).is_some());
     (job.run)().await;
     assert_eq!(counter.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
 async fn export_focus_job_is_absent_for_unsupported_frequency() {
-    let counter = Arc::new(AtomicUsize::new(0));
-    let factory = FakeFocusFactory::counting(Arc::clone(&counter));
+    let factory = FakeFocusFactory::counting(Arc::new(AtomicUsize::new(0)));
     let mut exports = base_exports(handle_without_database());
     exports.focus_loggers = vec![RegisteredFocusLogger {
         logger: focus_logger(factory, "weekly", None),
         logger_type: FocusLoggerType::Focus,
     }];
-    assert!(matches!(exports.job(SpendExportKind::Focus).await, None));
+    assert!(exports.job(SpendExportKind::Focus).await.is_none());
 }
 
 #[tokio::test]
@@ -377,14 +372,14 @@ async fn export_vantage_job_runs_registered_logger_once() {
     let counter = Arc::new(AtomicUsize::new(0));
     let factory = FakeFocusFactory::counting(Arc::clone(&counter));
     let loggers = Arc::new(VantageLoggers::new());
-    let _ = vantage_logger(factory, Arc::clone(&loggers));
+    vantage_logger(factory, &loggers);
     let mut exports = base_exports(handle_without_database());
-    exports.vantage_loggers = Arc::clone(&loggers);
+    exports.vantage_loggers = loggers;
     exports.callbacks = vec![String::from("vantage")];
     let job = exports.job(SpendExportKind::Vantage).await.unwrap();
     assert_eq!(job.id, VANTAGE_USAGE_DATA_JOB_NAME);
     assert!(!job.replace_existing);
-    let _ = job.trigger.next_fire_time(None, fixed_now()).unwrap();
+    assert!(job.trigger.next_fire_time(None, fixed_now()).is_some());
     (job.run)().await;
     assert_eq!(counter.load(Ordering::SeqCst), 1);
 }
@@ -392,13 +387,13 @@ async fn export_vantage_job_runs_registered_logger_once() {
 #[tokio::test]
 async fn export_vantage_job_is_absent_without_setup() {
     let exports = base_exports(handle_without_database());
-    assert!(matches!(exports.job(SpendExportKind::Vantage).await, None));
+    assert!(exports.job(SpendExportKind::Vantage).await.is_none());
 }
 
 #[tokio::test]
 async fn export_mavvrik_job_runs_lazy_logger_once() {
     let absent = base_exports(handle_without_database());
-    assert!(matches!(absent.job(SpendExportKind::Mavvrik).await, None));
+    assert!(absent.job(SpendExportKind::Mavvrik).await.is_none());
     let counter = Arc::new(AtomicUsize::new(0));
     let mut exports = base_exports(handle_without_database());
     exports.callbacks = vec![String::from("mavvrik")];
@@ -406,7 +401,7 @@ async fn export_mavvrik_job_runs_lazy_logger_once() {
     let job = exports.job(SpendExportKind::Mavvrik).await.unwrap();
     assert_eq!(job.id, "mavvrik_focus_export_usage_data");
     assert!(job.replace_existing);
-    let _ = job.trigger.next_fire_time(None, fixed_now()).unwrap();
+    assert!(job.trigger.next_fire_time(None, fixed_now()).is_some());
     (job.run)().await;
     assert_eq!(counter.load(Ordering::SeqCst), 1);
 }
@@ -442,7 +437,7 @@ async fn export_register_vantage_from_db_adds_logger() {
     let case = Case::new().await;
     let empty = base_exports(case.handle());
     empty.register_vantage_from_db().await;
-    assert_eq!(empty.vantage_loggers.snapshot().len(), 0);
+    assert!(empty.vantage_loggers.snapshot().is_empty());
     let seed_handle = case.handle();
     seed_vantage(&seed_handle).await;
     let handle = case.handle();
@@ -475,32 +470,32 @@ async fn export_register_vantage_from_db_adds_logger() {
 async fn export_register_vantage_from_db_without_database_does_nothing() {
     let exports = base_exports(handle_without_database());
     exports.register_vantage_from_db().await;
-    assert_eq!(exports.vantage_loggers.snapshot().len(), 0);
+    assert!(exports.vantage_loggers.snapshot().is_empty());
 }
 
-#[tokio::test]
-async fn export_triggers_reject_invalid_shapes_and_accept_valid() {
-    assert!(matches!(interval_trigger(-1_i64), None));
-    assert!(matches!(interval_trigger(60_i64), Some(_)));
+#[test]
+fn export_triggers_reject_invalid_shapes_and_accept_valid() {
+    assert!(interval_trigger(-1_i64).is_none());
+    assert!(interval_trigger(60_i64).is_some());
     let origin = fixed_now();
-    assert!(matches!(
+    assert!(
         schedule_trigger(ScheduleTrigger::Cron {
             hour: None,
             minute: 0,
             second: 1,
-        }),
-        None
-    ));
-    assert!(matches!(
+        })
+        .is_none()
+    );
+    assert!(
         schedule_trigger(ScheduleTrigger::Cron {
             hour: None,
             minute: 0,
             second: 0,
         })
         .unwrap()
-        .next_fire_time(None, origin),
-        Some(_)
-    ));
+        .next_fire_time(None, origin)
+        .is_some()
+    );
     assert_eq!(
         schedule_trigger(ScheduleTrigger::Cron {
             hour: Some(9),
@@ -512,9 +507,6 @@ async fn export_triggers_reject_invalid_shapes_and_accept_valid() {
         Some(Utc.with_ymd_and_hms(2026, 1, 16, 9, 30, 0).unwrap())
     );
     let interval = schedule_trigger(ScheduleTrigger::Interval { seconds: 120 }).unwrap();
-    assert!(matches!(interval.next_fire_time(None, origin), Some(_)));
-    assert!(matches!(
-        schedule_trigger(ScheduleTrigger::Interval { seconds: -5 }),
-        None
-    ));
+    assert!(interval.next_fire_time(None, origin).is_some());
+    assert!(schedule_trigger(ScheduleTrigger::Interval { seconds: -5 }).is_none());
 }

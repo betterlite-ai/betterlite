@@ -21,6 +21,7 @@ pub type JobBodyError = error::JobBodyError;
 pub type JobBodyInputs = inputs::JobBodyInputs;
 pub type SpendFlushInputs = inputs::SpendFlushInputs;
 
+#[must_use]
 pub fn job_handles(inputs: inputs::JobBodyInputs) -> BackgroundJobHandles {
     let (update_spend, update_daily_tag_spend, spend_logs_monitor) = spend_handles(&inputs);
     let key_rotation = key_rotation_factory(&inputs);

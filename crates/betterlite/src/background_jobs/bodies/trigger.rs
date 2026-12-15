@@ -29,12 +29,12 @@ pub(super) fn schedule_trigger(trigger: ScheduleTrigger) -> Option<Box<dyn Trigg
                 );
                 return None;
             }
-            let expression = match hour {
-                Some(hour) => format!("{minute} {hour} * * *"),
-                None => format!("{minute} * * * *"),
-            };
+            let expression = hour.map_or_else(
+                || format!("{minute} * * * *"),
+                |cron_hour| format!("{minute} {cron_hour} * * *"),
+            );
             match CronTrigger::from_crontab(&expression, CronZone::Utc) {
-                Ok(trigger) => Some(Box::new(trigger)),
+                Ok(cron) => Some(Box::new(cron)),
                 Err(error) => {
                     tracing::error!(%error, "the export cron trigger could not be built");
                     None

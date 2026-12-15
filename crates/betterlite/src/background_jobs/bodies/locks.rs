@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -24,9 +25,12 @@ pub(super) struct SharedLockCache {
 }
 
 impl LockCache for SharedLockCache {
-    async fn get_owner(&self, key: &str) -> Result<Option<Vec<u8>>, LockCacheError> {
+    fn get_owner(
+        &self,
+        key: &str,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, LockCacheError>> + Send {
         let owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(owners.get(key).map(|owner| owner.as_bytes().to_vec()))
+        ready(Ok(owners.get(key).map(|owner| owner.as_bytes().to_vec())))
     }
 
     async fn set_owner_if_absent(
@@ -43,13 +47,12 @@ impl LockCache for SharedLockCache {
                 true,
             )
             .await;
+        let denied = acquired == Some(false);
         let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
-        if acquired == Some(false) {
-            owners.insert(key.to_owned(), DENIED_OWNER.to_owned());
-            return Ok(false);
-        }
-        owners.insert(key.to_owned(), owner.to_owned());
-        Ok(true)
+        let stored_owner = if denied { DENIED_OWNER } else { owner };
+        owners.insert(key.to_owned(), stored_owner.to_owned());
+        drop(owners);
+        Ok(!denied)
     }
 
     async fn delete(&self, key: &str) -> Result<i64, LockCacheError> {
@@ -58,6 +61,7 @@ impl LockCache for SharedLockCache {
             .await;
         let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
         let removed = owners.remove(key).is_some();
+        drop(owners);
         Ok(i64::from(removed))
     }
 
