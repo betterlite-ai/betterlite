@@ -1,0 +1,158 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant as WallInstant};
+
+use super::{Runtime, SdkSuggestModel, SuggestModelRequest, arguments};
+use betterlite_config::{proxy::ProxyPolicy, types::ProxyTrust};
+use betterlite_core::api::chat_agentic_loop::{
+    ChatLoopResult, LoggingHandle, fake_stream::FakeStreamPort as _,
+};
+use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::decisions::Json;
+use betterlite_models::params::{ChatParameters, ParameterPolicy};
+use betterlite_openai::chat::ChatRequest;
+use betterlite_policy::policy_suggester::{DEFAULT_MODEL, SUGGEST_TEMPERATURE, suggest_tool};
+use betterlite_sdk::call_wrapper::ports::{IdSource as _, WrapperClock as _};
+use betterlite_sdk::completion_call::ports::{ModelFacts as _, Sleeper as _};
+use betterlite_sdk::completion_request::args::JsonObject;
+use betterlite_sdk::completion_request::call::PreparedTimeout;
+use betterlite_sdk::completion_request::ports::{
+    CompletionTimeout as _, ModelMetadata as _, ParameterMappingRequest, PromptManagement as _,
+    PromptRequest, TimeoutRequest,
+};
+use chrono::Utc;
+use serde_json::value::RawValue;
+use tokio::time::Instant;
+use uuid::Uuid;
+
+fn model() -> SdkSuggestModel {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    SdkSuggestModel::new(client, BTreeMap::new())
+}
+
+#[test]
+fn sdk_model_drop_policy() {
+    let client = model();
+    let request = SuggestModelRequest {
+        model: DEFAULT_MODEL.to_owned(),
+        system_prompt: String::new(),
+        user_prompt: String::new(),
+        tool: suggest_tool(),
+        temperature: SUGGEST_TEMPERATURE,
+    };
+    let args = arguments(&request).unwrap();
+    assert_eq!(args["drop_params"], Json::Bool(true));
+    assert_eq!(args["stream"], Json::Bool(false));
+    let parameters: ChatParameters =
+        serde_json::from_str(r#"{"model":"unused","tools":[],"temperature":0.2}"#).unwrap();
+    let mapping = client
+        .parameter_mapping(&ParameterMappingRequest {
+            model: "gpt-5-search-api",
+            custom_llm_provider: "openai",
+            base_model: None,
+            parameters: &parameters,
+            policy: &ParameterPolicy {
+                drop_params: true,
+                additional_drop_params: Vec::new(),
+                allowed_openai_params: Vec::new(),
+            },
+        })
+        .unwrap();
+    assert_eq!(mapping.dropped_fields, ["temperature", "tools"]);
+    assert!(mapping.provider_fields.is_empty());
+    let info = client.model_info(DEFAULT_MODEL, "openai").unwrap();
+    assert_eq!(info["model"], DEFAULT_MODEL);
+    assert!(client.model_info("unlisted", "openai").is_none());
+    let policy = client.chat_policy(DEFAULT_MODEL, "openai", None);
+    assert!(policy.mapper.is_none());
+    assert!(!policy.translates_developer_role);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sdk_runtime() {
+    let runtime = Runtime(
+        WallInstant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap(),
+    );
+    assert_ne!(runtime.next_call_id(), runtime.next_call_id());
+    Uuid::parse_str(&runtime.next_call_id()).unwrap();
+    assert!(runtime.monotonic() >= Duration::from_secs(1));
+    let before = Utc::now();
+    assert!(runtime.now() >= before);
+    let start = Instant::now();
+    runtime.sleep(Duration::from_secs(1)).await;
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    let timeout = runtime
+        .resolve(&TimeoutRequest {
+            model_timeout: None,
+            timeout: None,
+            request_timeout: None,
+            configured_request_timeout: None,
+            custom_llm_provider: "openai",
+        })
+        .unwrap();
+    assert_eq!(timeout, PreparedTimeout::Seconds(6000.0));
+    let raw = RawValue::from_string(String::from("{}")).unwrap();
+    let response =
+        runtime.wrap_model_response(raw, DEFAULT_MODEL, "openai", &LoggingHandle::Absent);
+    assert!(matches!(response,ChatLoopResult::Response(body) if body.get()=="{}"));
+}
+
+fn prompt() -> PromptRequest {
+    PromptRequest {
+        model: DEFAULT_MODEL.to_owned(),
+        messages: Vec::new(),
+        non_default_params: JsonObject::new(),
+        prompt_id: None,
+        prompt_variables: None,
+        prompt_label: None,
+        prompt_version: None,
+    }
+}
+
+#[tokio::test]
+async fn sdk_direct_prompts() {
+    let client = model();
+    let runtime = &client.runtime;
+    assert!(!runtime.should_run(None, &JsonObject::new(), None));
+    assert_eq!(
+        runtime
+            .get_chat_completion_prompt(prompt())
+            .await
+            .unwrap()
+            .model,
+        DEFAULT_MODEL
+    );
+    assert_eq!(
+        runtime
+            .async_completion_prompt(prompt())
+            .await
+            .unwrap()
+            .model,
+        DEFAULT_MODEL
+    );
+}
+
+#[tokio::test]
+async fn sdk_rejects_streaming() {
+    let client = model();
+    let request: ChatRequest = serde_json::from_str(r#"{"stream":true,"messages":[]}"#).unwrap();
+    assert!(matches!(
+        client.chat.prepare(&request),
+        Err(ChatFailure::Mismatched)
+    ));
+    let input = ChatCallInput {
+        deployment: client.deployment(DEFAULT_MODEL).unwrap(),
+        request: &request,
+    };
+    assert!(matches!(
+        client.chat.stream(input, ControlOptions::default()).await,
+        Err(ChatFailure::Mismatched)
+    ));
+}
