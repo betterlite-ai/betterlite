@@ -20,7 +20,7 @@ use super::support::{
 };
 use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
 use crate::guardrails::pipeline_executor::error::PipelineExecError;
-use crate::guardrails::pipeline_executor::hooks::StepGuardrail;
+use crate::guardrails::pipeline_executor::hooks::{PipelineGuardrail as _, StepGuardrail};
 use crate::guardrails::pipeline_executor::step::run_step;
 
 fn metadata(data: &RequestData) -> &BTreeMap<String, GuardrailValue> {

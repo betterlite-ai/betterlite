@@ -9,7 +9,8 @@ use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use futures_util::future::BoxFuture;
 use tokio::sync::OnceCell;
 
-use super::super::classes::{Pending, resolved};
+use super::super::classes::pending::Pending;
+use super::super::classes::resolved;
 use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrail_dispatch::error::DispatchError;
 use crate::guardrail_dispatch::live::LiveGuardrail;
@@ -28,8 +29,7 @@ fn callback(name: &str) -> Arc<LiveCallback> {
 #[tokio::test]
 async fn classes_presidio_resolution_rolls_back_every_callback_after_one_failure() {
     let previous = callback("guard-pii");
-    let previous_slot = Arc::new(OnceCell::new());
-    assert!(previous_slot.set(Arc::clone(&previous)).is_ok());
+    let previous_slot = Arc::new(OnceCell::from(Arc::clone(&previous)));
     let replacement = callback("guard-pii");
     let failed_slot = Arc::new(OnceCell::new());
     let build: BoxFuture<'static, Result<Arc<LiveCallback>, DispatchError>> =
@@ -65,8 +65,7 @@ async fn classes_presidio_resolution_rolls_back_every_callback_after_one_failure
 #[tokio::test]
 async fn classes_presidio_resolution_does_not_restore_callback_for_different_guardrail_name() {
     let previous = callback("old-name");
-    let previous_slot = Arc::new(OnceCell::new());
-    assert!(previous_slot.set(previous).is_ok());
+    let previous_slot = Arc::new(OnceCell::from(previous));
     let failed_slot = Arc::new(OnceCell::new());
     let build: BoxFuture<'static, Result<Arc<LiveCallback>, DispatchError>> =
         Box::pin(async { Err(DispatchError::NotBuilt { kind: "test" }) });

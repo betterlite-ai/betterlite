@@ -12,8 +12,7 @@ use super::{
     PERMISSION, POLICY, SEMANTIC, install, install_named, ports, runtime, semantic_classes,
 };
 use crate::guardrails::pipeline_executor::hooks::{
-    OwnGuardrailHooks as _, OwnPostCall, OwnPreCall, PipelineGuardrail,
-    PipelineGuardrailLookup as _,
+    OwnGuardrailHooks as _, OwnPostCall, OwnPreCall, PipelineGuardrailLookup as _,
 };
 
 fn records(data: &BTreeMap<String, GuardrailValue>) -> Vec<GuardrailValue> {
@@ -69,13 +68,19 @@ async fn pipeline_own_hooks() {
     let settings = ports();
     let held = runtime(&settings);
     install(&held, "one", PERMISSION).await;
-    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let classes = GuardrailClasses::new(Arc::clone(&held), settings).unwrap();
+    let selected = classes.pipeline().await.find("guard-one").unwrap();
+    held.handler()
+        .write()
+        .await
+        .delete_in_memory_guardrail("one");
+    assert!(classes.by_name("guard-one").await.is_none());
     let mut data = denied_request();
     let key = BTreeMap::new();
     let pre = classes
         .pre_call(OwnPreCall {
             guardrail_name: "guard-one",
-            callback: None,
+            callback: Some(selected.as_ref()),
             data: &mut data,
             user_api_key_dict: &key,
             call_type: "acompletion",
@@ -90,7 +95,7 @@ async fn pipeline_own_hooks() {
     let post = classes
         .post_call_success(OwnPostCall {
             guardrail_name: "guard-one",
-            callback: None,
+            callback: Some(selected.as_ref()),
             data: &mut post_data,
             user_api_key_dict: &key,
             response: &mut response,
@@ -103,6 +108,41 @@ async fn pipeline_own_hooks() {
             ..
         })
     ));
+}
+
+#[tokio::test]
+async fn pipeline_undecorated_hooks_leave_metadata_alone() {
+    let settings = ports();
+    let held = runtime(&settings);
+    install(&held, "policy", POLICY).await;
+    let classes = GuardrailClasses::new(held, settings).unwrap();
+    let key = BTreeMap::new();
+    let mut data = message_request();
+    let pre = classes
+        .pre_call(OwnPreCall {
+            guardrail_name: "guard-policy",
+            callback: None,
+            data: &mut data,
+            user_api_key_dict: &key,
+            call_type: "acompletion",
+        })
+        .await
+        .unwrap();
+    assert!(matches!(pre, PreCallOutcome::Unchanged));
+    let mut response = Some(denied_response());
+    let post = classes
+        .post_call_success(OwnPostCall {
+            guardrail_name: "guard-policy",
+            callback: None,
+            data: &mut data,
+            user_api_key_dict: &key,
+            response: &mut response,
+        })
+        .await
+        .unwrap();
+    assert_eq!(post, None);
+    assert_eq!(data, message_request());
+    assert_eq!(response, Some(denied_response()));
 }
 
 #[tokio::test]
