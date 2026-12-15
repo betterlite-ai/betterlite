@@ -48,6 +48,7 @@ use betterlite_rate_limit::token_estimation::services::{
     ResponsesInputRequest, TokenCounterRequest, TranslatedChat,
 };
 use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
+use betterlite_redis::cache_primitives::protocol::RedisScalar;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::connect::{RedisCacheOptions, connect};
 use betterlite_redis::redis_client_reuse::breaker::{BreakerAdmission, BreakerOpen};
@@ -171,6 +172,25 @@ impl ModelGroupResolver for GroupResolver {
         } else {
             None
         }
+    }
+}
+
+struct StaticScript {
+    reply: ScriptReply,
+}
+
+#[async_trait::async_trait]
+impl CounterScript for StaticScript {
+    fn source(&self) -> &str {
+        "static test script"
+    }
+
+    async fn run(
+        &self,
+        _keys: &[String],
+        _args: &[RedisScalar],
+    ) -> Result<ScriptReply, RedisCountersError> {
+        Ok(self.reply.clone())
     }
 }
 
@@ -455,6 +475,33 @@ fn v3_limiter_reserve_reply_conversion() {
         ScriptReply::Int(2_i64),
         ScriptReply::Int(3_i64),
     ]));
+}
+
+#[tokio::test]
+async fn v3_limiter_batch_pop_preserves_reply_bytes() {
+    let reply = ScriptReply::Bytes(vec![0_u8, 255_u8, 42_u8]);
+    let scripts = BatchScripts {
+        save: Arc::new(StaticScript {
+            reply: ScriptReply::Nil,
+        }),
+        pop: Arc::new(StaticScript {
+            reply: reply.clone(),
+        }),
+        refund: Arc::new(StaticScript {
+            reply: ScriptReply::Nil,
+        }),
+        reserve: Arc::new(StaticScript {
+            reply: ScriptReply::Nil,
+        }),
+    };
+    let popped = betterlite_core::api::batch_enqueued_refund::store::ReservationRecordScripts::pop(
+        &scripts,
+        "reservation",
+        60_i64,
+    )
+    .await
+    .unwrap();
+    assert_eq!(popped, Some(vec![0_u8, 255_u8, 42_u8]));
 }
 
 #[test]
