@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_views::contracts::SupportsRawQueries as _;
 use betterlite_db::db_lifecycle::LifecycleDatabase as _;
 use betterlite_db::db_lifecycle::views::ViewCatalog as _;
 use betterlite_db::postgres_store::errors::DbError;
@@ -92,6 +93,117 @@ async fn existing_views_returns_only_expected_view_names() {
         .unwrap();
 
     assert_eq!(views, vec![String::from("expected_view")]);
+    drop(lifecycle);
+    pool.close();
+    yield_now().await;
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn spend_logs_row_count_matches_the_postgres_estimate() {
+    let configured = configured_url();
+    let mut provision = PostgresFixture::provision_with_statements(configured.as_ref(), Vec::new());
+    let fixture = provision.resolve().await.unwrap();
+    let config = fixture.options.url.expose_secret().parse().unwrap();
+    let pool = Pool::builder(Manager::new(config, NoTls))
+        .max_size(1)
+        .build()
+        .unwrap();
+    let lifecycle = PostgresLifecycle {
+        store: Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        }),
+        availability: Arc::new(Availability::default()),
+    };
+
+    let session = lifecycle.store.session().await.unwrap();
+    session
+        .batch_execute(
+            "DROP TABLE IF EXISTS \"LiteLLM_SpendLogs\"; CREATE TABLE \"LiteLLM_SpendLogs\" (id BIGINT); INSERT INTO \"LiteLLM_SpendLogs\" VALUES (1), (2), (3), (4), (5); ANALYZE \"LiteLLM_SpendLogs\"",
+        )
+        .await
+        .unwrap();
+    drop(session);
+
+    let raw = lifecycle
+        .query_raw("SELECT reltuples::BIGINT AS reltuples FROM pg_class WHERE oid = '\"LiteLLM_SpendLogs\"'::regclass")
+        .await
+        .unwrap();
+    let expected = raw
+        .first()
+        .and_then(|row| row.columns.get("reltuples"))
+        .copied()
+        .flatten();
+    assert_eq!(expected, Some(5));
+    assert_eq!(lifecycle.spend_logs_row_count().await.unwrap(), expected);
+
+    drop(lifecycle);
+    pool.close();
+    yield_now().await;
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn raw_query_returns_bigint_columns_and_nulls() {
+    let configured = configured_url();
+    let mut provision = PostgresFixture::provision_with_statements(configured.as_ref(), Vec::new());
+    let fixture = provision.resolve().await.unwrap();
+    let config = fixture.options.url.expose_secret().parse().unwrap();
+    let pool = Pool::builder(Manager::new(config, NoTls))
+        .max_size(1)
+        .build()
+        .unwrap();
+    let lifecycle = PostgresLifecycle {
+        store: Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        }),
+        availability: Arc::new(Availability::default()),
+    };
+
+    let rows = lifecycle
+        .query_raw("SELECT 42::BIGINT AS answer, NULL::BIGINT AS missing")
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].columns.get("answer"), Some(&Some(42)));
+    assert_eq!(rows[0].columns.get("missing"), Some(&None));
+
+    drop(lifecycle);
+    pool.close();
+    yield_now().await;
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn gate_table_presence_tracks_table_creation() {
+    let configured = configured_url();
+    let mut provision = PostgresFixture::provision_with_statements(configured.as_ref(), Vec::new());
+    let fixture = provision.resolve().await.unwrap();
+    let config = fixture.options.url.expose_secret().parse().unwrap();
+    let pool = Pool::builder(Manager::new(config, NoTls))
+        .max_size(1)
+        .build()
+        .unwrap();
+    let lifecycle = PostgresLifecycle {
+        store: Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        }),
+        availability: Arc::new(Availability::default()),
+    };
+
+    let session = lifecycle.store.session().await.unwrap();
+    session
+        .batch_execute("DROP TABLE IF EXISTS \"LiteLLM_SpendLogs\"")
+        .await
+        .unwrap();
+    assert!(!lifecycle.gate_table_present().await.unwrap());
+    session
+        .batch_execute("CREATE TABLE \"LiteLLM_SpendLogs\" (id BIGINT)")
+        .await
+        .unwrap();
+    assert!(lifecycle.gate_table_present().await.unwrap());
+
+    drop(session);
     drop(lifecycle);
     pool.close();
     yield_now().await;
