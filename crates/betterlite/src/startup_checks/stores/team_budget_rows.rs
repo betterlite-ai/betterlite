@@ -1,8 +1,11 @@
+use std::convert::Infallible;
+
 use axum::http::StatusCode;
 use betterlite_auth::auth_user_lookup::ports::PortError;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::postgres_store::errors::backend;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::management_guards::amounts::Amount as LimitAmount;
 use betterlite_server_base::management_guards::duration::validate_budget_duration;
 use betterlite_server_management::key_patch_fields::soft_budget::validate_budget;
@@ -10,6 +13,7 @@ use betterlite_server_management::model_group_budget::budget::{
     BudgetClock, BudgetFields, reset_at_for,
 };
 use chrono::{DateTime, Utc};
+use deadpool_postgres::Transaction;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
@@ -79,9 +83,9 @@ impl BudgetRows<'_> {
     }
 
     async fn submit(&self, budget_id: &str, write: BudgetRowWrite) -> Result<(), PortError> {
-        let duration = self.deadline_seconds;
         let timeout = statement_timeout_millis(
-            deadline_budget("team budget submit", duration).map_err(PortError::from_error)?,
+            deadline_budget("team budget submit", self.deadline_seconds)
+                .map_err(PortError::from_error)?,
         );
         let budget_text = match &write {
             BudgetRowWrite::Create { max_budget, .. } => Some(max_budget.normalize().to_string()),
@@ -89,58 +93,107 @@ impl BudgetRows<'_> {
                 max_budget.map(|amount| amount.normalize().to_string())
             }
         };
-        let budget_id = budget_id.to_owned();
         let actor = self.actor.to_owned();
-        let database = &self.database;
-        within_deadline("team budget submit", duration, async move {
-            let mut client = database.store.session().await.map_err(PortError::from_error)?;
-            let transaction = client.transaction().await.map_err(PortError::from_error)?;
-            let limits = format!(
-                "SET LOCAL statement_timeout = {timeout}; SET LOCAL lock_timeout = {timeout}"
-            );
-            transaction.batch_execute(&limits).await.map_err(PortError::from_error)?;
-            match write {
-                BudgetRowWrite::Create {
-                    budget_duration,
-                    reset_at,
-                    ..
-                } => {
-                    transaction
-                        .execute(
-                            "INSERT INTO \"LiteLLM_BudgetTable\" \
-                             (\"budget_id\", \"max_budget\", \"budget_duration\", \"budget_reset_at\", \"created_by\", \"updated_by\") \
-                             VALUES ($1, $2::text::double precision, $3, $4::text::timestamp, $5, $5)",
-                            &[&budget_id, &budget_text, &budget_duration, &reset_at, &actor],
-                        )
-                        .await
-                        .map_err(backend::<std::convert::Infallible>)
-                        .map_err(PortError::from_error)?;
-                }
-                BudgetRowWrite::Update(_) => {
-                    update_budget_row(&transaction, &budget_id, &budget_text, &actor).await?;
-                }
-            }
-            transaction.commit().await.map_err(backend::<std::convert::Infallible>).map_err(PortError::from_error)
-        })
+        let budget_id = budget_id.to_owned();
+        within_deadline(
+            "team budget submit",
+            self.deadline_seconds,
+            write_budget_row(
+                self.database.store.as_ref(),
+                timeout,
+                &budget_id,
+                budget_text,
+                &actor,
+                write,
+            ),
+        )
         .await
         .map_err(PortError::from_error)?
     }
 }
 
-async fn update_budget_row(
-    transaction: &tokio_postgres::Transaction<'_>,
+async fn write_budget_row(
+    store: &PostgresStore,
+    timeout: u32,
     budget_id: &str,
-    budget_text: &Option<String>,
+    budget_text: Option<String>,
+    actor: &str,
+    write: BudgetRowWrite,
+) -> Result<(), PortError> {
+    let mut client = store.session().await.map_err(PortError::from_error)?;
+    let transaction = client.transaction().await.map_err(PortError::from_error)?;
+    let limits =
+        format!("SET LOCAL statement_timeout = {timeout}; SET LOCAL lock_timeout = {timeout}");
+    transaction
+        .batch_execute(&limits)
+        .await
+        .map_err(PortError::from_error)?;
+    match write {
+        BudgetRowWrite::Create {
+            budget_duration,
+            reset_at,
+            ..
+        } => {
+            insert_budget_row(
+                &transaction,
+                budget_id,
+                budget_text,
+                budget_duration,
+                reset_at,
+                actor,
+            )
+            .await?
+        }
+        BudgetRowWrite::Update(_) => {
+            update_budget_row(&transaction, budget_id, budget_text, actor).await?
+        }
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(backend::<Infallible>)
+        .map_err(PortError::from_error)
+}
+
+async fn insert_budget_row(
+    transaction: &Transaction<'_>,
+    budget_id: &str,
+    budget_text: Option<String>,
+    duration: Option<String>,
+    reset_at: Option<String>,
+    actor: &str,
+) -> Result<(), PortError> {
+    transaction
+        .execute(
+            "INSERT INTO \"LiteLLM_BudgetTable\" \
+             (\"budget_id\", \"max_budget\", \"budget_duration\", \"budget_reset_at\", \"created_by\", \"updated_by\") \
+             VALUES ($1, $2::text::double precision, $3, $4::text::timestamp, $5, $5)",
+            &[&budget_id, &budget_text, &duration, &reset_at, &actor],
+        )
+        .await
+        .map_err(backend::<Infallible>)
+        .map_err(PortError::from_error)?;
+    Ok(())
+}
+
+async fn update_budget_row(
+    transaction: &Transaction<'_>,
+    budget_id: &str,
+    budget_text: Option<String>,
     actor: &str,
 ) -> Result<(), PortError> {
     let changed = transaction
         .execute(
             "UPDATE \"LiteLLM_BudgetTable\" SET \"max_budget\" = $2::text::double precision, \"updated_by\" = $3 WHERE \"budget_id\" = $1",
-            &[&budget_id, budget_text, &actor],
+            &[&budget_id, &budget_text, &actor],
         )
         .await
-        .map_err(backend::<std::convert::Infallible>)
+        .map_err(backend::<Infallible>)
         .map_err(PortError::from_error)?;
+    ensure_budget_row_changed(changed)
+}
+
+fn ensure_budget_row_changed(changed: u64) -> Result<(), PortError> {
     if changed == 0 {
         return Err(PortError::new(BUDGET_ROW_MISSING));
     }

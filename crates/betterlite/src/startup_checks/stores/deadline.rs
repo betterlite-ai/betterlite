@@ -3,6 +3,7 @@ use std::time::{Duration, TryFromFloatSecsError};
 
 use betterlite_db::spend_retention::batches::deadline::MAX_TIMEOUT_MS;
 use thiserror::Error;
+use tokio::time::error::Elapsed;
 use tokio::time::timeout;
 
 #[derive(Debug, Error)]
@@ -12,7 +13,7 @@ pub(super) enum StoreDeadlineError {
         operation: &'static str,
         deadline_seconds: f64,
         #[source]
-        source: tokio::time::error::Elapsed,
+        source: Elapsed,
     },
     #[error("{operation} has an unrepresentable deadline of {deadline_seconds}s")]
     Unrepresentable {

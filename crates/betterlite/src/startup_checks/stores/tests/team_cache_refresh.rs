@@ -7,6 +7,7 @@ use crate::startup_checks::stores::tests::team::{
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater as _;
 use betterlite_auth::auth_cache::WriteOptions;
 use betterlite_auth::auth_invalidation::keys::InvalidationKey;
+use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_models::decisions::Json;
 use betterlite_server_management::team_member_budgets::input::TEAM_MEMBER_BUDGET_ID;
 use rust_decimal::Decimal;
@@ -30,6 +31,24 @@ CREATE TRIGGER rename_team_on_update BEFORE UPDATE ON "LiteLLM_TeamTable"
 FOR EACH ROW EXECUTE FUNCTION rename_team_on_update();
 "#;
 
+fn assert_team_relations(entry: &LiteLLMTeamTableCachedObj) {
+    let model = entry
+        .team
+        .fields
+        .litellm_model_table
+        .as_ref()
+        .expect("the refreshed team keeps its model relation");
+    assert_eq!(model.id, Some(7_i64));
+    assert_eq!(model.created_by, "seed");
+    let permission = entry
+        .team
+        .fields
+        .object_permission
+        .as_ref()
+        .expect("the refreshed team keeps its object permission relation");
+    assert_eq!(permission.object_permission_id, "op-1");
+}
+
 #[tokio::test]
 async fn team_budget_update_refreshes_cached_team_with_relations() {
     let case = Case::new().await;
@@ -47,21 +66,7 @@ async fn team_budget_update_refreshes_cached_team_with_relations() {
         metadata_text(&entry, TEAM_MEMBER_BUDGET_ID),
         Some(budget_id.as_str())
     );
-    let model = entry
-        .team
-        .fields
-        .litellm_model_table
-        .as_ref()
-        .expect("the refreshed team keeps its model relation");
-    assert_eq!(model.id, Some(7_i64));
-    assert_eq!(model.created_by, "seed");
-    let permission = entry
-        .team
-        .fields
-        .object_permission
-        .as_ref()
-        .expect("the refreshed team keeps its object permission relation");
-    assert_eq!(permission.object_permission_id, "op-1");
+    assert_team_relations(&entry);
     case.close().await;
 }
 
@@ -94,26 +99,7 @@ async fn clearing_member_budget_refreshes_stale_related_team() {
         metadata_text(&refreshed, TEAM_MEMBER_BUDGET_ID),
         Some("team-budget-1")
     );
-    assert_eq!(
-        refreshed
-            .team
-            .fields
-            .litellm_model_table
-            .as_ref()
-            .unwrap()
-            .id,
-        Some(7_i64)
-    );
-    assert_eq!(
-        refreshed
-            .team
-            .fields
-            .object_permission
-            .as_ref()
-            .unwrap()
-            .object_permission_id,
-        "op-1"
-    );
+    assert_team_relations(&refreshed);
     case.close().await;
 }
 

@@ -11,7 +11,7 @@ use betterlite_auth::auth_model_budgets::global_spend::{
     ProxyBudgetAlertSink, ProxyBudgetRows, get_global_proxy_spend,
 };
 use betterlite_auth::auth_model_budgets::rows::SpendReadError;
-use betterlite_cache::backend::memory::MemoryCacheOps;
+use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::{CacheBackend, CacheResult, Ttl};
 use betterlite_cache::coordinator::EventDrivenCacheCoordinator;
 use betterlite_context::local_ttl_cache::CacheValue;
@@ -299,8 +299,8 @@ async fn global_spend_warmup_and_authenticated_request_share_one_read() {
     let cache = Arc::new(SharedAuthCacheBackend {
         cache: Arc::clone(&auth_cache.cache),
     });
-    let cache: Arc<dyn CacheBackend> = cache;
-    let fetcher = global_spend(rows_port, Arc::clone(&cache), 5.0_f64);
+    let cache_backend: Arc<dyn CacheBackend> = cache;
+    let fetcher = global_spend(rows_port, Arc::clone(&cache_backend), 5.0_f64);
     let store = DatabaseGlobalSpend {
         fetcher: Arc::clone(&fetcher),
     };
@@ -317,7 +317,10 @@ async fn global_spend_warmup_and_authenticated_request_share_one_read() {
     warm.unwrap();
     assert_eq!(request.unwrap(), Some(Decimal::new(125, 1)));
     assert_eq!(rows.calls.load(Ordering::SeqCst), 1_usize);
-    assert_eq!(cached_spend(cache.as_ref()).await, Decimal::new(125, 1));
+    assert_eq!(
+        cached_spend(cache_backend.as_ref()).await,
+        Decimal::new(125, 1)
+    );
     assert_eq!(
         auth_cache
             .cache

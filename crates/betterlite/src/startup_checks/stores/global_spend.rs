@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_cache::backend::AuthCacheTier;
-use betterlite_auth::auth_cache::{AuthCache, WriteOptions};
+use betterlite_auth::auth_cache::{AuthCache, WriteOptions, WriteTtl};
 use betterlite_auth::auth_model_budgets::global_spend::{
     GlobalSpendFetcher, PROXY_BUDGET_LOOKUP, ProxyBudgetRows,
 };
@@ -41,10 +41,10 @@ impl<T: AuthCacheTier + 'static> CacheBackend for SharedAuthCacheBackend<T> {
     }
 
     async fn async_get_cache(&self, key: &str) -> Result<Option<CacheValue>, BackendError> {
-        match self.cache.async_get(key, false).await {
-            Some(value) => decode_shared_cache_value(value).map(Some),
-            None => Ok(None),
-        }
+        self.cache.async_get(key, false).await.map_or_else(
+            || Ok(None),
+            |value| decode_shared_cache_value(value).map(Some),
+        )
     }
 
     #[rustfmt::skip]
@@ -82,19 +82,22 @@ where
         .map_err(|_source| BackendError::Unsupported(error))
 }
 
-async fn set_shared_auth_cache<T: AuthCacheTier + 'static>(
+async fn set_shared_auth_cache<T>(
     cache: &AuthCache<T>,
     key: &str,
     value: CacheValue,
     ttl: Ttl,
-) -> Result<(), BackendError> {
+) -> Result<(), BackendError>
+where
+    T: AuthCacheTier + 'static,
+{
     let json = encode_shared_cache_value(value)?;
     cache
         .async_set(
             Some(key),
             &json,
             WriteOptions {
-                ttl: ttl.map(|seconds| betterlite_auth::auth_cache::WriteTtl { seconds }),
+                ttl: ttl.map(|seconds| WriteTtl { seconds }),
                 local_only: false,
                 refresh_ttl: false,
             },

@@ -34,6 +34,7 @@ use crate::startup_checks::stores::deadline::{
     deadline_budget, statement_timeout_millis, within_deadline,
 };
 use crate::startup_checks::stores::team_budget_rows::{BudgetChange, BudgetRows};
+use crate::startup_checks::stores::team_memberships::TeamMembershipSync as _;
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater;
 
 #[derive(Debug, thiserror::Error)]
@@ -134,40 +135,27 @@ impl DatabaseTeamBudgets {
         let deadline_seconds = self.deadline_seconds;
         let metadata_text =
             serde_json::to_string(&JsonData::Object(metadata)).map_err(PortError::from_error)?;
-        let updated_team_id = within_deadline(
-            "team budget metadata write",
+        let persisted_team_id = update_team_metadata(
+            &self.database,
+            team_id,
+            &metadata_text,
+            now,
             deadline_seconds,
-            async {
-                let mut client = self.database.store.session().await.map_err(PortError::from_error)?;
-                let transaction = client.transaction().await.map_err(PortError::from_error)?;
-                let timeout_ms = statement_timeout_millis(
-                    deadline_budget("team budget metadata write", deadline_seconds)
-                        .map_err(PortError::from_error)?,
-                );
-                let limits = format!(
-                    "SET LOCAL statement_timeout = {timeout_ms}; SET LOCAL lock_timeout = {timeout_ms}"
-                );
-                transaction.batch_execute(&limits).await.map_err(PortError::from_error)?;
-                let row = transaction
-                    .query_opt(
-                        "UPDATE \"LiteLLM_TeamTable\" SET \"metadata\" = $2::text::jsonb, \"updated_at\" = $3 WHERE \"team_id\" = $1 RETURNING \"team_id\"",
-                        &[&team_id, &metadata_text, &now.naive_utc()],
-                    )
-                    .await
-                    .map_err(PortError::from_error)?;
-                let Some(row) = row else {
-                    return Ok(None);
-                };
-                let updated: String = row.try_get(0).map_err(PortError::from_error)?;
-                transaction.commit().await.map_err(PortError::from_error)?;
-                Ok(Some(updated))
-            },
         )
-        .await
-        .map_err(PortError::from_error)??;
-        let Some(updated_team_id) = updated_team_id.filter(|updated| updated == team_id) else {
+        .await?;
+        let Some(persisted_team_id) = persisted_team_id.filter(|value| value == team_id) else {
             return Err(PortError::new("Team doesn't exist. Got=None"));
         };
+        self.refresh_published_team(team_id, &persisted_team_id, deadline_seconds)
+            .await
+    }
+
+    async fn refresh_published_team(
+        &self,
+        team_id: &str,
+        persisted_team_id: &str,
+        deadline_seconds: f64,
+    ) -> Result<(), PortError> {
         let repository = TeamRepository {
             database: TeamDatabase {
                 db: self.database.store.as_ref(),
@@ -178,7 +166,7 @@ impl DatabaseTeamBudgets {
         let team = within_deadline(
             "team budget metadata reread",
             deadline_seconds,
-            repository.find_by_id(&updated_team_id),
+            repository.find_by_id(persisted_team_id),
         )
         .await
         .map_err(PortError::from_error)?
@@ -210,6 +198,46 @@ impl DatabaseTeamBudgets {
         .map_err(PortError::from_error)?
         .map_err(PortError::from_error)
     }
+}
+
+async fn update_team_metadata(
+    database: &DatabaseHandle,
+    team_id: &str,
+    metadata_text: &str,
+    now: DateTime<Utc>,
+    deadline_seconds: f64,
+) -> Result<Option<String>, PortError> {
+    within_deadline(
+            "team budget metadata write",
+            deadline_seconds,
+            async {
+                let mut client = database.store.session().await.map_err(PortError::from_error)?;
+                let transaction = client.transaction().await.map_err(PortError::from_error)?;
+                let timeout_ms = statement_timeout_millis(
+                    deadline_budget("team budget metadata write", deadline_seconds)
+                        .map_err(PortError::from_error)?,
+                );
+                let limits = format!(
+                    "SET LOCAL statement_timeout = {timeout_ms}; SET LOCAL lock_timeout = {timeout_ms}"
+                );
+                transaction.batch_execute(&limits).await.map_err(PortError::from_error)?;
+                let record = transaction
+                    .query_opt(
+                        "UPDATE \"LiteLLM_TeamTable\" SET \"metadata\" = $2::text::jsonb, \"updated_at\" = $3 WHERE \"team_id\" = $1 RETURNING \"team_id\"",
+                        &[&team_id, &metadata_text, &now.naive_utc()],
+                    )
+                    .await
+                    .map_err(PortError::from_error)?;
+                let Some(record) = record else {
+                    return Ok(None);
+                };
+                let updated: String = record.try_get(0).map_err(PortError::from_error)?;
+                transaction.commit().await.map_err(PortError::from_error)?;
+                Ok(Some(updated))
+            },
+        )
+        .await
+        .map_err(PortError::from_error)?
 }
 
 #[async_trait]

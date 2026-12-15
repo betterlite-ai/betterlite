@@ -5,7 +5,7 @@ use std::time::Duration;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_BUDGET_NAME;
 use rust_decimal::Decimal;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tokio_util::task::TaskTracker;
 
 use crate::startup_checks::presence::DatabasePresence;
@@ -18,6 +18,13 @@ use crate::startup_checks::stores::tests::support::{
 const COUNT_PROXY_SQL: &str =
     r#"SELECT COUNT(*) FROM "LiteLLM_UserTable" WHERE "user_id" = 'litellm-proxy-budget'"#;
 const PROXY_MAX_TEXT_SQL: &str = r#"SELECT "max_budget"::text FROM "LiteLLM_UserTable" WHERE "user_id" = 'litellm-proxy-budget'"#;
+
+async fn assert_proxy_budget_amount(case: &Case, amount: Decimal) {
+    assert_eq!(
+        query_decimal(&case.store, PROXY_MAX_TEXT_SQL).await,
+        Some(amount)
+    );
+}
 const PROXY_SPEND_TEXT_SQL: &str =
     r#"SELECT "spend"::text FROM "LiteLLM_UserTable" WHERE "user_id" = 'litellm-proxy-budget'"#;
 const PROXY_DURATION_SQL: &str =
@@ -133,10 +140,7 @@ async fn proxy_budget_invalid_duration_writes_nothing() {
         .await
         .unwrap_err();
     assert_eq!(existing_error.message, "invalid budget duration");
-    assert_eq!(
-        query_decimal(&case.store, PROXY_MAX_TEXT_SQL).await,
-        Some(Decimal::new(25, 0))
-    );
+    assert_proxy_budget_amount(&case, Decimal::new(25, 0)).await;
     assert!(query_bool(&case.store, PROXY_RESET_LATER_SQL).await);
     case.close().await;
 }
@@ -318,7 +322,7 @@ async fn proxy_budget_keeps_a_shorter_configured_lock_timeout() {
         reset: proxy_reset(),
         deadline_seconds: 2.0_f64,
     };
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     let error = store
         .upsert_proxy_budget(LITELLM_PROXY_BUDGET_NAME, Decimal::new(90, 0), "30d")
         .await
@@ -326,10 +330,7 @@ async fn proxy_budget_keeps_a_shorter_configured_lock_timeout() {
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(error.message, "db error");
     holder.batch_execute("ROLLBACK").await.unwrap();
-    assert_eq!(
-        query_decimal(&case.store, PROXY_MAX_TEXT_SQL).await,
-        Some(Decimal::new(25, 0))
-    );
+    assert_proxy_budget_amount(&case, Decimal::new(25, 0)).await;
     proxy_store.pool.as_ref().unwrap().close();
     drop(holder);
     case.close().await;

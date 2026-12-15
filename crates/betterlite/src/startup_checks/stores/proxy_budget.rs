@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
 use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::postgres_store::session::PostgresStore;
+use deadpool_postgres::Transaction;
 use rust_decimal::Decimal;
 
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -85,6 +86,14 @@ async fn run_transaction(
         )
         .await
         .map_err(PortError::from_error)?;
+    execute_proxy_write(&transaction, write).await?;
+    transaction.commit().await.map_err(PortError::from_error)
+}
+
+async fn execute_proxy_write(
+    transaction: &Transaction<'_>,
+    write: ProxyWrite<'_>,
+) -> Result<(), PortError> {
     match write {
         ProxyWrite::Upsert {
             user_id,
@@ -107,7 +116,7 @@ async fn run_transaction(
                 .map_err(PortError::from_error)?;
         }
     }
-    transaction.commit().await.map_err(PortError::from_error)
+    Ok(())
 }
 
 #[async_trait]
