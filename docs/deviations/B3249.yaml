@@ -12,8 +12,8 @@ deviations:
   - what: Invalid definition names, parameter objects, guardrail types and default_on values return HTTP 422.
     why: Explicit field validation prevents malformed definitions from causing an internal server error.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L1185-L1195
-  - what: Preview checks the text size across all definitions against the shared JSON byte limit and returns 422 when exceeded.
-    why: Each definition can echo the entire text. A small input with many definitions could exhaust memory when encoded.
+  - what: Preview returns 422 when the repeated input text or the serialized response exceeds the shared 16 MiB JSON limit.
+    why: Each definition can echo or expand the text through masking. Counting encoded results as they arrive prevents a small request from retaining an unbounded response.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L1191-L1198
   - what: The template route uses an injected runner to build and apply a temporary content filter.
     why: The server shares its guardrail classes across routes. Preview must leave the registry untouched.

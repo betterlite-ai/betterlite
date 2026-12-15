@@ -6,6 +6,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_guardrails::content_filter_inputs::images::{
     ImageDescriptionCompletion as _, ImageDescriptionRequest,
 };
@@ -91,7 +92,9 @@ async fn preview_actions_in_order() {
     let request = decode_template_test(MIXED).unwrap();
     let results = TemplatePreview(Arc::new(Fake))
         .preview(request.guardrail_definitions, &request.text)
-        .await;
+        .await
+        .unwrap()
+        .results;
     assert_eq!(overall_action(&results), Action::Blocked);
     let entries = results
         .iter()
@@ -276,7 +279,9 @@ async fn preview_ignores_non_preview_settings() {
     .unwrap();
     let results = TemplatePreview(Arc::new(classes::offline()))
         .preview(request.guardrail_definitions, &request.text)
-        .await;
+        .await
+        .unwrap()
+        .results;
     assert_eq!(results[0].action, Action::Masked);
     assert_eq!(results[0].output_text, "[LETTERS_REDACTED]");
     assert_eq!(results[1].action, Action::Blocked);
@@ -297,7 +302,9 @@ async fn preview_unsupported_and_unknown() {
     .unwrap();
     let results = TemplatePreview(Arc::new(Fake))
         .preview(request.guardrail_definitions, &request.text)
-        .await;
+        .await
+        .unwrap()
+        .results;
     assert_eq!(overall_action(&results), Action::Unsupported);
     assert_eq!(results.len(), 3);
     assert_eq!(results[0].guardrail_name, "named");
@@ -325,4 +332,83 @@ fn route_bounds_repeated_text() {
     assert_eq!(accepted.guardrail_definitions.len(), 1024);
     text.push('x');
     decode_template_test(input(&text).as_bytes()).unwrap_err();
+}
+
+#[tokio::test]
+async fn route_rejects_repeated_expanding_masks() {
+    let definition = format!(
+        r#"{{"litellm_params":{{"guardrail":"litellm_content_filter","patterns":[{{"pattern_type":"regex","pattern":"a","name":"letters","action":"MASK"}}],"pattern_redaction_format":"{}"}}}}"#,
+        "x".repeat(1000)
+    );
+    let body = format!(
+        r#"{{"text":"{}","guardrail_definitions":[{}]}}"#,
+        "ab".repeat(900),
+        vec![definition; 20].join(",")
+    );
+    let request = Request::post("/policy/templates/test")
+        .body(Body::from(body))
+        .unwrap();
+    let router = routes(
+        TemplatePreview(Arc::new(classes::offline())),
+        Arc::new(|message, _location| panic!("unexpected proxy failure {message}")),
+    );
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let error = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(
+        error.starts_with(
+            r#"{"detail":[{"type":"value_error","loc":["body","guardrail_definitions"]"#
+        )
+    );
+    assert!(error.contains("16777216"));
+}
+
+#[tokio::test]
+async fn preview_counts_json_escaping_separators_and_envelope() {
+    let preview = TemplatePreview(Arc::new(Fake));
+    let input = br#"{"text":"","guardrail_definitions":[{},{},{}]}"#;
+    let request = decode_template_test(input).unwrap();
+    let empty = preview
+        .preview(request.guardrail_definitions, "")
+        .await
+        .unwrap();
+    let remaining = ApiLimits::default()
+        .max_json_bytes
+        .checked_sub(serde_json::to_vec(&empty).unwrap().len())
+        .unwrap();
+    let mut exact = decode_template_test(input).unwrap();
+    let per_result = remaining.checked_div(3).unwrap();
+    let text = format!("\n{}", "x".repeat(per_result.checked_sub(2).unwrap()));
+    exact.guardrail_definitions[0]
+        .guardrail_name
+        .push_str(&"y".repeat(remaining.checked_rem(3).unwrap()));
+    let answer = preview
+        .preview(exact.guardrail_definitions, &text)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&answer).unwrap().len(),
+        ApiLimits::default().max_json_bytes
+    );
+    let mut over = decode_template_test(input).unwrap();
+    over.guardrail_definitions[0].guardrail_name = format!("{}x", answer.results[0].guardrail_name);
+    preview
+        .preview(over.guardrail_definitions, &text)
+        .await
+        .unwrap_err();
+}
+
+#[tokio::test]
+async fn preview_stops_before_running_the_next_filter_over_budget() {
+    let request = decode_template_test(
+        br#"{"text":"","guardrail_definitions":[{},{},{},{"litellm_params":{"guardrail":"litellm_content_filter"}}]}"#,
+    )
+    .unwrap();
+    // Each escaped control byte takes six JSON bytes. Reaching the final definition calls Fake.
+    let text = "\0".repeat(0x0010_0000);
+    let response = TemplatePreview(Arc::new(Fake))
+        .preview(request.guardrail_definitions, &text)
+        .await;
+    assert!(response.unwrap_err().to_string().contains("16777216"));
 }

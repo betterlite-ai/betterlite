@@ -50,10 +50,15 @@ pub fn decode_template_test(
         .text
         .len()
         .saturating_mul(request.guardrail_definitions.len());
+    check_size(known_bytes)?;
+    Ok(request)
+}
+
+pub(super) fn check_size(known_bytes: usize) -> Result<(), BodyError> {
     ApiLimits::default()
         .check(ApiBoundariesInput::Json(JsonBoundary { known_bytes }))
         .map_err(|error| {
             BodyError::value_error(&["body", "guardrail_definitions"], error.to_string())
         })?;
-    Ok(request)
+    Ok(())
 }

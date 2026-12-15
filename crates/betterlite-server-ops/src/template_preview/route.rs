@@ -1,9 +1,8 @@
-use std::{convert::Infallible, panic::Location, sync::Arc};
+use std::{panic::Location, sync::Arc};
 
 use super::{
-    overall::{Action, overall_action},
     request::decode_template_test,
-    run::{ContentFilterRunner, GuardrailTestResultEntry, TemplatePreview},
+    run::{ContentFilterRunner, TemplatePreview},
 };
 use axum::{
     Extension, Json, Router,
@@ -15,19 +14,13 @@ use axum::{
 use betterlite_config::sections::request_body::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::{auth_context::AuthContext, error_body::denial_response};
 use betterlite_server_management::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
-use serde::Serialize;
-
-#[derive(Serialize)]
-struct TestPolicyTemplateResponse<'text> {
-    overall_action: Action,
-    results: Vec<GuardrailTestResultEntry<'text>>,
-}
 
 // B8790 binds the server's exception handler and its shared diagnostics at mount time.
 pub type ProxyHandler = dyn Fn(&str, &'static Location<'static>) -> ProxyException + Send + Sync;
@@ -87,14 +80,14 @@ where
     };
     let text = &request.text;
     let answer = management_endpoint_wrapper(call, deps, async {
-        let results = state
+        state
             .preview
             .preview(request.guardrail_definitions, text)
-            .await;
-        Ok::<_, ManagementFailure<Infallible>>(TestPolicyTemplateResponse {
-            overall_action: overall_action(&results),
-            results,
-        })
+            .await
+            .map_err(|error| ManagementFailure {
+                exception: failure_facts("RequestValidationError", error.to_string(), Some(422)),
+                error,
+            })
     })
     .await;
     answer.map(Json).into_response()
