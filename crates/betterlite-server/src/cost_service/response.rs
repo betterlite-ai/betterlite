@@ -169,14 +169,14 @@ where
             return None;
         }
         let explicit_pricing = billing.custom_pricing == Some(true) || billing.base_model.is_some();
-        let region = if explicit_pricing { None } else { region };
+        let kept_region = if explicit_pricing { None } else { region };
         if provider.is_none() {
-            return Some(self.resolved_target(model, region));
+            return Some(self.resolved_target(model, kept_region));
         }
         Some(PrefetchTarget {
             model,
             provider,
-            region,
+            region: kept_region,
         })
     }
 
@@ -222,16 +222,19 @@ fn rebind_typed(
     provider: &mut Option<String>,
     region: &mut Option<String>,
 ) -> bool {
-    let current = provider.take();
-    let Rebind::Name(next) = hidden_name(current, hidden, "custom_llm_provider", true) else {
+    let previous_provider = provider.take();
+    let Rebind::Name(provider_override) =
+        hidden_name(previous_provider, hidden, "custom_llm_provider", true)
+    else {
         return false;
     };
-    *provider = next;
-    let current = region.take();
-    let Rebind::Name(next) = hidden_name(current, hidden, "region_name", false) else {
+    *provider = provider_override;
+    let previous_region = region.take();
+    let Rebind::Name(region_override) = hidden_name(previous_region, hidden, "region_name", false)
+    else {
         return false;
     };
-    *region = next;
+    *region = region_override;
     true
 }
 

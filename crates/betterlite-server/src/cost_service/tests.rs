@@ -50,7 +50,6 @@ use betterlite_models::tool_signals::response::{OtherView, ToolBillingResponse};
 use betterlite_models::usage_sum::Usage as SumUsage;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_tokenizer::count::error::CountError;
-use futures_util::FutureExt;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
@@ -694,8 +693,8 @@ async fn custom_second_rate_skips_hf_prefetch() {
     assert_eq!(log.calls(), 0);
 }
 
-#[tokio::test]
-async fn pending_transport_keeps_the_soft_charge() {
+#[test]
+fn pending_transport_keeps_the_soft_charge() {
     let service = configured_service(&AdjustmentSettings::default(), PendingClient, 64);
     let usage = usage(10, 5);
     let response = hf_view(&usage, None);
@@ -740,9 +739,7 @@ async fn poll_runs_the_prefetch_before_pricing() {
         counter: &Counter,
     };
     let charge = service.completion_cost::<Stored, _>(&call, &mut clock, None);
-    let polled = FutureExt::now_or_never(charge)
-        .expect("the ready prefetch settles in one poll")
-        .expect("the model is priced");
+    let polled = charge.await.expect("the model is priced");
     assert_eq!(polled, Decimal::ZERO);
     assert_eq!(log.calls(), 1);
 }

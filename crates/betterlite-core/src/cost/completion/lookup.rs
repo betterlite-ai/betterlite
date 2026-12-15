@@ -139,6 +139,7 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         })
     }
 
+    #[must_use]
     pub fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: &self.catalog,
