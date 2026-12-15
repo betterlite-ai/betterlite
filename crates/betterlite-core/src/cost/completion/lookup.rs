@@ -124,9 +124,14 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         hf: HfConfigClient<Client>,
         cache: ModelInfoCache,
     ) -> Result<Self, LookupError> {
-        let catalog = Arc::new(ModelCatalog::parse(model_cost, UnknownFields::Warn)?);
-        let base = CatalogLookup::new(model_cost, catalog, settings)?;
-        Ok(Self { hf, cache, ..base })
+        Ok(Self {
+            map: ModelCostMap::parse(model_cost)?,
+            catalog: Arc::new(ModelCatalog::parse(model_cost, UnknownFields::Warn)?),
+            settings,
+            hf,
+            cache,
+            keys: Mutex::new(ModelCostKeys::default()),
+        })
     }
 
     pub fn resolution(&self) -> ResolutionContext<'_> {
