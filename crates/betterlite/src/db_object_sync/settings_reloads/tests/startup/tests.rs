@@ -76,6 +76,35 @@ async fn unchanged_reload_uses_request_time_index_readiness() {
     assert!(!harness.semantic_filter.is_ready());
     reloads.reload_semantic_filter().await;
     assert_eq!(runtime.builds(), 2);
+    reloads
+        .config_cache
+        .evict("litellm_settings")
+        .await
+        .unwrap();
+    let mut session = harness.database().handle.store.session().await.unwrap();
+    let transaction = session.transaction().await.unwrap();
+    transaction
+        .batch_execute(r#"LOCK TABLE "LiteLLM_Config" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .unwrap();
+    let reload = reloads.reload_semantic_filter();
+    tokio::pin!(reload);
+    tokio::select! {
+        biased;
+        () = &mut reload => panic!("settings read completed while the table was locked"),
+        () = tokio::task::yield_now() => {}
+    }
+    index_tools(&harness).await;
+    assert!(runtime.ready.load(Ordering::SeqCst));
+    transaction.rollback().await.unwrap();
+    drop(session);
+    reload.await;
+    assert!(harness.semantic_filter.is_ready());
+    assert_eq!(runtime.builds(), 2);
+    harness.close().await;
+}
+
+async fn index_tools(harness: &Harness) {
     let listed = callbacks::callbacks(harness.logging.as_ref()).await;
     let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let mut request: RequestObject = serde_json::from_str(
@@ -86,11 +115,6 @@ async fn unchanged_reload_uses_request_time_index_readiness() {
         .pre_call(&principal, &mut request, CallType::Aresponses)
         .await
         .unwrap();
-    assert!(runtime.ready.load(Ordering::SeqCst));
-    reloads.reload_semantic_filter().await;
-    assert!(harness.semantic_filter.is_ready());
-    assert_eq!(runtime.builds(), 2);
-    harness.close().await;
 }
 
 #[rstest]
@@ -106,7 +130,7 @@ async fn intercepts_native_bedrock_web_search(#[case] call_type: CallType, #[cas
     let listed = callbacks::callbacks(harness.logging.as_ref()).await;
     let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let mut request: RequestObject = serde_json::from_str(
-        r#"{"litellm_params":{"custom_llm_provider":"bedrock"},"tools":[{"type":"web_search_20250305","name":"web_search"}],"stream":true}"#,
+        r#"{"model":"bedrock/anthropic.claude-v2","tools":[{"type":"web_search_20250305","name":"web_search"}],"stream":true}"#,
     ).unwrap();
     let result = listed[0]
         .pre_call(&principal, &mut request, call_type)
@@ -115,6 +139,7 @@ async fn intercepts_native_bedrock_web_search(#[case] call_type: CallType, #[cas
     let PreCallReturn::Data(changed) = result else {
         panic!("native tool was not rewritten");
     };
+    assert!(!changed.contains_key("litellm_params"));
     let tool = &changed["tools"][0];
     assert_eq!(tool.pointer(name).unwrap(), "litellm_web_search");
     assert_eq!(changed["stream"], false);

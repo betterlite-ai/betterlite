@@ -6,7 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as RequestObject;
-use betterlite_prompts::arguments::json::Object as HookObject;
+use betterlite_prompts::arguments::json::{Json, Object as HookObject};
 use betterlite_server::proxy_logging::state::callbacks::add_proxy_callbacks;
 use betterlite_server::proxy_logging::state::{ProxyCallbackSource, ProxyLogging};
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
@@ -15,7 +15,8 @@ use betterlite_server_guardrails::guardrails::callback_caps::traits::{
     RequestHooks, StreamingHooks,
 };
 use betterlite_server_ops::db_settings_reload::ports::WebsearchInterception;
-use betterlite_websearch::websearch_request_hooks::WebSearchInterceptionLogger;
+use betterlite_websearch::websearch_request_hooks::provider::deployment_provider;
+use betterlite_websearch::websearch_request_hooks::{WebSearchError, WebSearchInterceptionLogger};
 use futures_util::future::BoxFuture;
 
 pub struct WebsearchCallbacks {
@@ -102,7 +103,7 @@ impl ProxyCallback for WebSearchCallback {
             call_type,
             CallType::AnthropicMessages | CallType::AanthropicMessages
         ) {
-            self.logger.async_pre_request_hook(&input)
+            self.messages(input)
         } else {
             self.logger
                 .async_pre_call_deployment_hook(&input, Some(call_type))
@@ -138,5 +139,27 @@ impl ProxyCallback for WebSearchCallback {
 
     fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
         None
+    }
+}
+
+impl WebSearchCallback {
+    fn messages(&self, mut input: HookObject) -> Result<Option<HookObject>, WebSearchError> {
+        let Some(provider) = deployment_provider(&input)? else {
+            return self.logger.async_pre_request_hook(&input);
+        };
+        // The Messages hook expects the resolved deployment provider in litellm_params.
+        let key = "litellm_params";
+        let mut params = HookObject::new();
+        params.insert("custom_llm_provider".to_owned(), Json::Text(provider));
+        let original = input.insert(key.to_owned(), Json::Object(params));
+        let Some(mut output) = self.logger.async_pre_request_hook(&input)? else {
+            return Ok(None);
+        };
+        if let Some(value) = original {
+            output.insert(key.to_owned(), value);
+        } else {
+            output.shift_remove(key);
+        }
+        Ok(Some(output))
     }
 }

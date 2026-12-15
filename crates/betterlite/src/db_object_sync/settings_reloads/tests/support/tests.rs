@@ -57,11 +57,14 @@ use tokio::task::yield_now;
 use tokio_postgres::NoTls;
 use tokio_postgres::types::ToSql;
 
-use super::alerts::{RecordedAlerts, proxy_alerts};
+use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
+use crate::db_config_overlay::runtime_sink::redaction::AlertRedactor;
 use crate::db_object_sync::settings_reloads::{
     DatabaseSettingsReloads, DatabaseSettingsReloadsParts,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
+use betterlite_db::key_user_writes::retry::SystemWriteClock;
+use betterlite_db::tool_spend::TokioPause;
 
 pub(crate) const BETA_HEADERS_PARAM: &str = "anthropic_beta_headers_reload_config";
 const CIPHER_KEY: &str = "b10287-test-signing-key";
@@ -262,7 +265,12 @@ impl Harness {
                 cache: dual,
                 ttl_seconds: 60.0_f64,
             }),
-            alerts: proxy_alerts(&Arc::new(RecordedAlerts::default())),
+            clock: Arc::new(SystemWriteClock),
+            pause: Arc::new(TokioPause),
+            failures: Arc::new(ProxyLoggingFailureSink {
+                logging: Arc::clone(&self.logging),
+                redactor: Arc::new(AlertRedactor::default()),
+            }),
             websearch: Arc::clone(&self.websearch),
             semantic_filter: Arc::clone(&self.semantic_filter),
             semantic_filter_router: self.router.clone(),

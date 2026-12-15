@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use betterlite_cache::backend::memory::MemoryCacheOps;
+use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::DEFAULT_QUERY_TIMEOUT;
-use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
+use betterlite_db::tool_spend::RetryPause;
 use betterlite_server_management::config_override_support::environment::RuntimeEnvironment;
 use betterlite_server_management::config_override_support::state::OverrideRuntimeState;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
@@ -49,7 +51,9 @@ pub struct DatabaseSettingsReloadsParts<'cache, Memory: MemoryCacheOps> {
     pub config_cache: Arc<ConfigParamCache<'cache, Memory>>,
     pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub selection: SelectingSecretManager,
-    pub alerts: Arc<ProxyAlerts>,
+    pub clock: Arc<dyn WriteClock>,
+    pub pause: Arc<dyn RetryPause>,
+    pub failures: Arc<ProxyLoggingFailureSink>,
     pub websearch: Arc<WebsearchCallbacks>,
     pub semantic_filter: Arc<SemanticFilterSlotReload>,
     pub semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
@@ -89,7 +93,9 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             handle: parts.handle,
             environment: parts.environment,
             ports: ReloadPorts {
-                alerts: parts.alerts,
+                clock: parts.clock,
+                pause: parts.pause,
+                failures: parts.failures,
             },
             override_timeout: DEFAULT_QUERY_TIMEOUT,
             periodic_checks: PeriodicReloadChecks {
@@ -133,7 +139,6 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
         let filter: &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> =
             self.semantic_filter.as_ref();
         let reloader = &mut *self.reloader.lock().await;
-        self.semantic_filter.refresh_readiness().await;
         reloader
             .reload_semantic_filter(self, Some(filter), self.semantic_filter_router.as_ref())
             .await;

@@ -1,20 +1,18 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
+use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
-use betterlite_db::key_user_writes::retry::SystemWriteClock;
+use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::migration_ledger::lock::JitterSource;
 use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_db::table_ops::access::CONFIG_ATTRIBUTE;
 use betterlite_db::table_ops::{
-    ConfigParamInvalidator, FailureFuture, FailureSink, InvalidateFuture, TableFailureEvent,
-    TableOps, TablePorts, TableSettings,
+    ConfigParamInvalidator, InvalidateFuture, TableOps, TablePorts, TableSettings,
 };
-use betterlite_db::tool_spend::TokioPause;
-use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
-use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
+use betterlite_db::tool_spend::RetryPause;
 use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
 use betterlite_server_ops::periodic_reloads::config_rows::DatabaseReloadConfigRows;
 
@@ -34,24 +32,9 @@ impl JitterSource for ZeroJitter {
 }
 
 pub(super) struct ReloadPorts {
-    pub(super) alerts: Arc<ProxyAlerts>,
-}
-
-impl FailureSink<Infallible> for ReloadPorts {
-    fn record(&self, event: TableFailureEvent<'_, Infallible>) -> FailureFuture<'_> {
-        let error = ProxyHookError::Other(event.error.to_string());
-        let TableFailureEvent {
-            duration,
-            call_type,
-            traceback,
-            ..
-        } = event;
-        Box::pin(async move {
-            self.alerts
-                .failure_handler(&error, duration, call_type.as_str(), &traceback)
-                .await;
-        })
-    }
+    pub(super) clock: Arc<dyn WriteClock>,
+    pub(super) pause: Arc<dyn RetryPause>,
+    pub(super) failures: Arc<ProxyLoggingFailureSink>,
 }
 
 #[derive(Default)]
@@ -71,12 +54,12 @@ pub(super) fn config_client(handle: &DatabaseHandle) -> StoreTableClient<'_> {
 }
 
 impl ReloadPorts {
-    pub(super) const fn table_ports(&self) -> TablePorts<'_, Infallible> {
+    pub(super) fn table_ports(&self) -> TablePorts<'_, Infallible> {
         TablePorts {
-            clock: &SystemWriteClock,
+            clock: self.clock.as_ref(),
             jitter: &ZeroJitter,
-            pause: &TokioPause,
-            sink: self,
+            pause: self.pause.as_ref(),
+            sink: self.failures.as_ref(),
             invalidator: &NoopInvalidator,
         }
     }

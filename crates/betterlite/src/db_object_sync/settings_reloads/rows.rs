@@ -38,6 +38,8 @@ impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory
             .get(&store, LITELLM_SETTINGS_PARAM)
             .await
             .map_err(|source| fault(ErrorType::Other, source.to_string()))?;
+        // A request can finish indexing tools while the settings read is pending.
+        self.semantic_filter.refresh_readiness().await;
         row.map(|found| serde_json::to_value(found.param_value))
             .transpose()
             .map_err(|source| fault(ErrorType::Other, source.to_string()))

@@ -37,10 +37,8 @@ use betterlite_server_ops::db_settings_reload::ports::{
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use rstest::rstest;
 
-use super::alerts::{RecordedAlerts, proxy_alerts};
 use super::support::{FakeRuntime, Harness, dual_cache};
 use crate::config_boot::test_support::capture_logs;
-use crate::db_object_sync::settings_reloads::beta_headers::ReloadPorts;
 use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
 use crate::db_object_sync::settings_reloads::rows::{availability_snapshot, native_fault};
 use crate::db_object_sync::settings_reloads::secret_manager::{
@@ -80,10 +78,10 @@ async fn reconnect_uses_policy_defaults_and_checks_the_pool() {
 
 #[tokio::test]
 async fn table_ports_use_the_noop_retry_helpers() {
-    let reload_ports = ReloadPorts {
-        alerts: proxy_alerts(&Arc::new(RecordedAlerts::default())),
-    };
-    let table = reload_ports.table_ports();
+    let harness = Harness::unconnected(None);
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let table = reloads.ports.table_ports();
     assert_eq!(table.jitter.uniform_nanos(500), 0);
     let error: TableOpsError<Infallible> = TableOpsError::NoDbConnected;
     let event = TableFailureEvent {
