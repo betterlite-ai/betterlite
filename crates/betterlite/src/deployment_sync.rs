@@ -15,7 +15,6 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_cache::backend::AuthCacheTier;
@@ -31,7 +30,6 @@ use betterlite_server_inference::router_preview_validation::catalog::{
 };
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_reload::cache::ReconcileOutcome as ServerReconcileOutcome;
-use tokio::time::timeout;
 
 use self::callbacks::CallbackState;
 use self::error::DeploymentSyncError;
@@ -127,21 +125,10 @@ impl DeploymentSync {
         router_sync::add_deployments(self, &rows, &environment)
     }
 
-    // The tuning gate reads the same model rows without reconciling or respecting object-load flags.
-    pub async fn read_model_catalog(
-        &self,
-        db: Option<PrismaClient<'_>>,
-        deadline: Duration,
-    ) -> Option<Vec<ProxyModelTable>> {
-        let read = self.ports.rows.read_model_rows(db);
-        let Ok(found) = timeout(deadline, read).await else {
-            tracing::error!("timed out reading tuning model rows after {deadline:?}");
-            return None;
-        };
-        let rows = found?;
-        let catalog = build_auto_router_catalog(&rows, self.data.cipher.as_ref());
+    // A successful tuning read updates the preview catalog even when model loading is disabled.
+    pub(crate) fn refresh_model_catalog(&self, rows: &[ProxyModelTable]) {
+        let catalog = build_auto_router_catalog(rows, self.data.cipher.as_ref());
         *lock(&self.catalog) = catalog;
-        Some(rows)
     }
 
     // start_config_sync_subscriber: only with Redis and only while none is running

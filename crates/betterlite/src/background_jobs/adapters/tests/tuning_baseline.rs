@@ -661,8 +661,35 @@ async fn a_locked_model_table_skips_the_gate_before_startup_stalls() {
             .contains("timed out reading tuning model rows")
     );
     assert!(logs.contents().contains("gate not enforced this boot"));
+    // The other slot still holds the lock. A recycled connection with an abandoned
+    // SELECT would leave this borrower waiting behind it.
+    assert_eq!(database.store.pool.as_ref().unwrap().status().size, 1);
+    timeout(Duration::from_secs(5), async {
+        let fresh = database.store.session().await.unwrap();
+        fresh.query_one("SELECT 1", &[]).await.unwrap();
+    })
+    .await
+    .unwrap();
     held.batch_execute("ROLLBACK").await.unwrap();
     drop(held);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn a_missing_model_table_is_a_failed_read_not_a_timeout() {
+    let (logs, _guard) = capture_logs();
+    let database = Database::new().await;
+    let client = database.store.session().await.unwrap();
+    client
+        .batch_execute("DROP TABLE \"LiteLLM_ProxyModelTable\"")
+        .await
+        .unwrap();
+    drop(client);
+    gate(&database, Vec::new()).enforce().await.unwrap();
+    let output = logs.contents();
+    assert!(output.contains("Error getting new models from DB"));
+    assert!(output.contains("gate not enforced this boot"));
+    assert!(!output.contains("timed out reading tuning model rows"));
     database.close().await;
 }
 

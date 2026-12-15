@@ -18,6 +18,7 @@ use deadpool_postgres::Object as PooledClient;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 
+mod catalog;
 mod decrypt;
 
 use super::super::ports::TuningGate;
@@ -42,12 +43,10 @@ pub struct PostgresTuningBaselineStore {
 }
 
 impl PostgresTuningBaselineStore {
-    async fn acquire(&self) -> Result<PooledClient, PortError> {
-        let session = timeout(self.settings.acquire_timeout, self.store.session())
+    async fn acquire(&self, deadline: Duration) -> Result<PooledClient, PortError> {
+        let session = timeout(deadline, self.store.session())
             .await
-            .map_err(|_elapsed| {
-                timeout_failure("tuning baseline acquire", self.settings.acquire_timeout)
-            })?;
+            .map_err(|_elapsed| timeout_failure("tuning baseline acquire", deadline))?;
         session.map_err(PortError::from_error)
     }
 }
@@ -62,7 +61,7 @@ fn timeout_failure(operation: &'static str, deadline: Duration) -> PortError {
 #[async_trait]
 impl TuningBaselineStore for PostgresTuningBaselineStore {
     async fn find_baseline(&self, param_name: &str) -> Result<Option<Json>, PortError> {
-        let client = self.acquire().await?;
+        let client = self.acquire(self.settings.acquire_timeout).await?;
         let found = match timeout(
             self.settings.query_timeout,
             client.query_opt(FIND_BASELINE_SQL, &[&param_name]),
@@ -98,7 +97,10 @@ impl TuningBaselineStore for PostgresTuningBaselineStore {
         param_name: &str,
         param_value: &str,
     ) -> Result<(), BaselineWriteError> {
-        let client = self.acquire().await.map_err(BaselineWriteError::Database)?;
+        let client = self
+            .acquire(self.settings.acquire_timeout)
+            .await
+            .map_err(BaselineWriteError::Database)?;
         let outcome = timeout(
             self.settings.query_timeout,
             client.execute(RECORD_BASELINE_SQL, &[&param_name, &param_value]),
@@ -175,24 +177,16 @@ fn deployments_from_config(model_list: &[Json]) -> Vec<Deployment> {
 #[async_trait]
 impl TuningGate for TuningBaseline {
     async fn enforce(&self) -> Result<(), StartupCheckError> {
-        let client = self
-            .parts
-            .database
-            .store
-            .pool
-            .as_ref()
-            .map(|_pool| self.parts.database.client());
-        let rows = self
-            .parts
-            .deployment_sync
-            .read_model_catalog(client, self.settings.query_timeout)
-            .await;
-        let configured = self.configured_deployments();
-        let stored = decrypt::database_deployments(&self.parts, rows).await?;
         let store = PostgresTuningBaselineStore {
             store: Arc::clone(&self.parts.database.store),
             settings: self.settings,
         };
+        let rows = catalog::load(&store).await;
+        if let Some(models) = &rows {
+            self.parts.deployment_sync.refresh_model_catalog(models);
+        }
+        let configured = self.configured_deployments();
+        let stored = decrypt::database_deployments(&self.parts, rows).await?;
         let _baselines = enforce_tuning_baseline(
             &store,
             &configured,
