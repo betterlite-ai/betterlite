@@ -74,20 +74,20 @@ async fn adapter_invokes_b8383() {
     let ports = Arc::new(Ports::default());
     let reload = Reloads::<()> {
         reloader: Mutex::new(SettingsReloader {
-            cipher: DbCipher {
+            cipher: Arc::new(DbCipher {
                 settings: CipherSettings {
                     signing_key: None,
                     algorithm: Algorithm::XSalsa20Poly1305,
                 },
                 nonces: OsNonces,
                 diagnostics: TracingDiagnostics,
-            },
+            }),
             environment: RuntimeEnvironment::default(),
             control: Box::new(Ports {
                 reads: AtomicUsize::new(0),
                 unexpected: Arc::clone(&ports.unexpected),
             }),
-            warnings: Warnings::default(),
+            warnings: Arc::new(Warnings::default()),
             state: OverrideRuntimeState::default(),
             reconnect: None,
             last_websearch: None,

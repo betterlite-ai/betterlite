@@ -349,12 +349,12 @@ where
     Client: Send,
 {
     SettingsReloader {
-        cipher: cipher(),
+        cipher: Arc::new(cipher()),
         environment: RuntimeEnvironment::default(),
         control: Box::new(FakeControl {
             control: control.clone(),
         }),
-        warnings: Warnings::default(),
+        warnings: Arc::new(Warnings::default()),
         state: OverrideRuntimeState::default(),
         reconnect,
         last_websearch: None,

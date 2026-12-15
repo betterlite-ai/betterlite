@@ -36,6 +36,10 @@ scope:
   paths:
     - crates/betterlite/src/db_object_sync/settings_reloads.rs
     - crates/betterlite/src/db_object_sync/settings_reloads/**
+    - crates/betterlite-server-ops/src/db_settings_reload.rs
+    - crates/betterlite-server-ops/src/db_settings_reload/tests/support.rs
+    - crates/betterlite-server-ops/src/search_settings_routes/tests/reload.rs
+    - deny.toml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8311-L8587

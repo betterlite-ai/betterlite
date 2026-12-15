@@ -7,6 +7,8 @@ mod sso;
 
 mod tests;
 
+use std::sync::Arc;
+
 use betterlite_auth::sso_mappings::repository::SsoSettingsRows;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::repository::TableError;
@@ -38,10 +40,10 @@ const SEMANTIC_FILTER_KEY: &str = "mcp_semantic_tool_filter";
 
 // One proxy's reload state: the last applied value of each row and everything the reloads act on.
 pub struct SettingsReloader<Client: Send = NoReconnect> {
-    pub cipher: DbCipher,
+    pub cipher: Arc<DbCipher>,
     pub environment: RuntimeEnvironment,
     pub control: Box<dyn SecretManagerSelection>,
-    pub warnings: Warnings,
+    pub warnings: Arc<Warnings>,
     pub state: OverrideRuntimeState,
     pub reconnect: Option<Client>,
     pub last_websearch: Option<JsonValue>,
