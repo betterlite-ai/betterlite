@@ -34,20 +34,13 @@ impl CloudZeroScheduler for CloudZeroCapture {
 type Pending<L> = Mutex<Option<(Arc<L>, ScheduleTrigger)>>;
 type Stored = Result<(), JobBodyError>;
 
-fn store_trigger<L>(slot: &Pending<L>, logger: Arc<L>, trigger: ScheduleTrigger)
-where
-    L: ?Sized,
-{
-    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
-}
-
 pub(super) struct FocusCapture<F: FocusEngineFactory>(pub(super) Pending<FocusLogger<F>>);
 
 impl<F: FocusEngineFactory> FocusScheduler<F> for FocusCapture<F> {
     type Error = JobBodyError;
 
     fn add_job(&self, logger: Arc<FocusLogger<F>>, trigger: ScheduleTrigger) -> Stored {
-        store_trigger(&self.0, logger, trigger);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
         Ok(())
     }
 }
@@ -58,7 +51,7 @@ impl VantageScheduler for VantageCapture {
     type Error = JobBodyError;
 
     fn add_job(&self, logger: Arc<dyn VantageExportLogger>, trigger: ScheduleTrigger) -> Stored {
-        store_trigger(&self.0, logger, trigger);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
         Ok(())
     }
 }
@@ -77,7 +70,7 @@ impl<F: MavvrikEngineFactory> MavvrikScheduler<F> for MavvrikCapture<F> {
         trigger: ScheduleTrigger,
         _replace_existing: bool,
     ) -> Stored {
-        store_trigger(&self.0, logger, trigger);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((logger, trigger));
         Ok(())
     }
 }
