@@ -45,12 +45,13 @@ pub enum NativePoolError {
 impl NativePoolError {
     #[must_use]
     pub fn is_connection_failure(&self) -> bool {
-        match self {
-            Self::Options { .. } | Self::Build { .. } => false,
-            Self::Open { source } => pool_transport(source),
-            Self::Timeout => true,
-            Self::Query { source } => postgres_transport(source),
+        if let Self::Open { source } = self {
+            return pool_transport(source);
         }
+        if let Self::Query { source } = self {
+            return postgres_transport(source);
+        }
+        matches!(self, Self::Timeout)
     }
 }
 
@@ -146,15 +147,14 @@ impl NativePool {
         Fut: Future<Output = Result<T, tokio_postgres::Error>> + Send + 'db,
     {
         Box::pin(async move {
-            let beat = async move {
+            time_limit(Duration::from_secs(5), async move {
                 let client = self.session().await?;
                 run(PostgresDatabase { client })
                     .await
                     .map_err(|source| NativePoolError::Query { source })
-            };
-            time_limit(Duration::from_secs(5), beat)
-                .await
-                .map_err(|_elapsed| NativePoolError::Timeout)?
+            })
+            .await
+            .map_err(|_elapsed| NativePoolError::Timeout)?
         })
     }
     #[must_use]
