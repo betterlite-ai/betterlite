@@ -35,6 +35,7 @@ use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
 use betterlite_server_ops::database_startup::serving::{Startup, StartupOutcome};
 use betterlite_server_ops::database_startup::state::DatabaseState;
 use betterlite_test_ports::refused_port::RefusedPort;
+use deadpool_postgres::Client;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::future::pending;
 use tokio::net::TcpListener;
@@ -42,7 +43,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use super::super::finish;
-use super::super::{DatabaseStepError, open_database};
+use super::super::{DatabaseStepError, OpenDatabase, open_database};
 use super::super::{lifecycle, settings};
 use super::support::capture_logs;
 use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
@@ -648,13 +649,18 @@ async fn stalled_writer_handshake_falls_back_to_reader() {
     reader.close().await;
 }
 
-#[tokio::test]
-async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_it() {
-    let writer = ConfigDatabase::open(vec![String::from(
-        r#"CREATE TABLE "LiteLLM_ProxyWorkerHeartbeat" (worker_id TEXT PRIMARY KEY, hostname TEXT, last_heartbeat_at TIMESTAMP)"#,
-    )]).await;
-    let reader = ConfigDatabase::open(Vec::new()).await;
-    let control = writer.handle.store.session().await.unwrap();
+const HEARTBEAT_ROWS: &str = r#"SELECT COUNT(*) FROM "LiteLLM_ProxyWorkerHeartbeat""#;
+
+async fn heartbeat_rows(control: &Client) -> i64 {
+    let row = control.query_one(HEARTBEAT_ROWS, &[]).await.unwrap();
+    row.get::<_, i64>(0)
+}
+
+async fn open_while_writer_refuses(
+    writer: &ConfigDatabase,
+    reader: &ConfigDatabase,
+    flags: &Arc<Availability>,
+) -> OpenDatabase {
     let admin = reader.handle.store.session().await.unwrap();
     let name = writer.fixture.options.config.get_dbname().unwrap();
     let alter = format!(r#"ALTER DATABASE "{name}" ALLOW_CONNECTIONS"#);
@@ -665,14 +671,22 @@ async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_i
     let env = environment_map(&[("DATABASE_URL", writer.fixture.options.url.expose_secret())]);
     let mut inputs = lifecycle_inputs();
     inputs.reader = Some(Arc::clone(&reader.handle.store));
-    let flags = Arc::new(Availability::default());
     let config = load_config("", &[("DISABLE_SCHEMA_UPDATE", "true")]);
-    let start = open_database(&config, &env, None, Arc::clone(&flags), inputs).await;
+    let start = open_database(&config, &env, None, Arc::clone(flags), inputs).await;
     admin.batch_execute(&format!("{alter} true")).await.unwrap();
-    drop(admin);
-    let opened = start.unwrap().unwrap();
+    start.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_it() {
+    let writer = ConfigDatabase::open(vec![String::from(
+        r#"CREATE TABLE "LiteLLM_ProxyWorkerHeartbeat" (worker_id TEXT PRIMARY KEY, hostname TEXT, last_heartbeat_at TIMESTAMP)"#,
+    )]).await;
+    let reader = ConfigDatabase::open(Vec::new()).await;
+    let control = writer.handle.store.session().await.unwrap();
+    let flags = Arc::new(Availability::default());
+    let opened = open_while_writer_refuses(&writer, &reader, &flags).await;
     assert!(flags.writer_unavailable.load(Ordering::SeqCst));
-    let count = r#"SELECT COUNT(*) FROM "LiteLLM_ProxyWorkerHeartbeat""#;
     let pool = opened.running.pool.as_ref().unwrap();
     control.batch_execute(r#"INSERT INTO "LiteLLM_ProxyWorkerHeartbeat" VALUES ('stale', 'old', NOW() - INTERVAL '1 day')"#).await.unwrap();
     assert_eq!(
@@ -681,12 +695,7 @@ async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_i
     );
     timeout(Duration::from_secs(75), async {
         while pool.count_live_workers(180.0).await.unwrap() == [Some(0_i32)]
-            || control
-                .query_one(count, &[])
-                .await
-                .unwrap()
-                .get::<_, i64>(0)
-                != 1
+            || heartbeat_rows(&control).await != 1
         {
             sleep(Duration::from_secs(1)).await;
         }
@@ -699,14 +708,7 @@ async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_i
     );
     opened.lifecycle.stop().await;
     opened.running.shutdown().await;
-    assert_eq!(
-        control
-            .query_one(count, &[])
-            .await
-            .unwrap()
-            .get::<_, i64>(0),
-        0
-    );
+    assert_eq!(heartbeat_rows(&control).await, 0);
     drop(control);
     reader.close().await;
     writer.close().await;

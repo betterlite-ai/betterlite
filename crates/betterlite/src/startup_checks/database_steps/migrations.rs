@@ -49,7 +49,10 @@ pub enum RotationOutcome {
 }
 type RotationResult = Result<Option<RotationOutcome>, DatabaseStepError>;
 
-async fn bounded<F: Future>(operation: Operation, future: F) -> Result<F::Output, Deadline> {
+async fn bounded<F>(operation: Operation, future: F) -> Result<F::Output, Deadline>
+where
+    F: Future,
+{
     let limit = match operation {
         Operation::Connect => Duration::from_secs(5),
         Operation::Read | Operation::Write => Duration::from_secs(10),

@@ -29,11 +29,11 @@ use chrono::{DateTime, FixedOffset, TimeDelta};
 use secrecy::ExposeSecret as _;
 use tokio::time::{Instant, sleep};
 
-use super::super::open_database;
 use super::super::{
     DatabaseStepError, RedisWiringInputs, build_buffer_redis, build_redis_wiring,
     select_usage_redis,
 };
+use super::super::{OpenDatabase, open_database};
 use super::support::capture_logs;
 use super::{CONFIG_TABLE, ConfigDatabase, config_database, load_config};
 use super::{environment_map, lifecycle_inputs};
@@ -890,21 +890,30 @@ async fn build_buffer_redis_reports_malformed_cluster_nodes() {
     assert!(matches!(*source, CoordRedisError::ClusterNodes { .. }));
 }
 
+async fn open_beside_refused_writer(
+    port: u16,
+    reader: &ConfigDatabase,
+    flags: &Arc<Availability>,
+) -> (Config, BTreeMap<String, String>, OpenDatabase) {
+    let url = format!("postgres://missing@127.0.0.1:{port}/postgres?sslmode=disable");
+    let environment = environment_map(&[("DATABASE_URL", &url)]);
+    let mut inputs = lifecycle_inputs();
+    inputs.reader = Some(Arc::clone(&reader.handle.store));
+    let config = load_config("", &[("DISABLE_SCHEMA_UPDATE", "true")]);
+    let opened = open_database(&config, &environment, None, Arc::clone(flags), inputs)
+        .await
+        .unwrap()
+        .unwrap();
+    (config, environment, opened)
+}
+
 #[tokio::test]
 async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let reader = config_database(&block_json(port)).await;
-    let url = format!("postgres://missing@127.0.0.1:{port}/postgres?sslmode=disable");
-    let environment = environment_map(&[("DATABASE_URL", &url)]);
-    let mut inputs = lifecycle_inputs();
-    inputs.reader = Some(Arc::clone(&reader.handle.store));
     let flags = Arc::new(Availability::default());
-    let config = load_config("", &[("DISABLE_SCHEMA_UPDATE", "true")]);
-    let opened = open_database(&config, &environment, None, Arc::clone(&flags), inputs)
-        .await
-        .unwrap()
-        .unwrap();
+    let (config, environment, opened) = open_beside_refused_writer(port, &reader, &flags).await;
     let client = opened.client();
     assert!(same_store(client.reader, reader.handle.store.as_ref()));
     assert!(same_store(client.writer, opened.handle.store.as_ref()));
@@ -921,21 +930,16 @@ async fn persisted_redis_reads_the_replica_when_the_writer_refuses_connections()
         .unwrap()
         .unwrap();
     assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
-    flags.writer_unavailable.store(false, Ordering::SeqCst);
-    assert!(
-        select_usage_redis(Some(client), &config, &resolve, &wiring, &attach)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    flags.writer_unavailable.store(true, Ordering::SeqCst);
-    flags.reader_unavailable.store(true, Ordering::SeqCst);
-    assert!(
-        select_usage_redis(Some(client), &config, &resolve, &wiring, &attach)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    for down in [false, true] {
+        flags.writer_unavailable.store(down, Ordering::SeqCst);
+        flags.reader_unavailable.store(down, Ordering::SeqCst);
+        assert!(
+            select_usage_redis(Some(client), &config, &resolve, &wiring, &attach)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
     opened.lifecycle.stop().await;
     opened.running.shutdown().await;
     reader.close().await;

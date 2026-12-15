@@ -123,7 +123,6 @@ impl HealthFailureReporter for Reports {
 }
 
 pub struct DatabaseLifecycle {
-    pub state: Arc<ProxyState>,
     cancel: CancellationToken,
     views: LifecycleViews,
     watchdog: LifecycleWatchdog,
@@ -251,7 +250,6 @@ pub(super) async fn start(
     let views = start_views(config, &database, &tasks, reports, &state);
     let watchdog = start_watchdog(config, &database, inputs.clock, url);
     let workers = DatabaseLifecycle {
-        state,
         cancel: database.cancel,
         views,
         watchdog,
