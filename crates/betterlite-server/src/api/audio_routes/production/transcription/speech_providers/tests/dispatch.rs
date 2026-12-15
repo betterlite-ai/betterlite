@@ -92,6 +92,7 @@ fn server_state(base: &str, model: &str) -> Arc<ServerState> {
             String::from("secret"),
         ),
         (String::from("AWS_REGION_NAME"), String::from("eu-west-1")),
+        (String::from("WATSONX_TOKEN"), String::from("envtoken")),
     ]);
     let config = ConfigLoader { lookup: environment.clone() }
         .load(&format!("model_list:\n  - model_name: model\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: key, timeout: 5}}\n"))
@@ -237,6 +238,11 @@ fn assert_speech_request(
 )]
 #[case::openai("openai/whisper-1", "/audio/transcriptions", r#"{"text":"hello"}"#)]
 #[case::soniox("soniox/soniox", "/v1/files", r#"{"tokens":[{"text":"hello"}]}"#)]
+#[case::watsonx(
+    "watsonx/whisper-large-v3-turbo",
+    "/ml/v1/audio/transcriptions",
+    r#"{"text":"hello"}"#
+)]
 #[tokio::test]
 async fn speech_providers_live_transcription(
     #[case] model: &str,
@@ -297,6 +303,17 @@ fn assert_transcription_request(upstream: &Upstream, model: &str, path: &str) {
             first.headers.get("content-type").unwrap(),
             "application/octet-stream"
         );
+    }
+    if model.starts_with("watsonx/") {
+        assert_eq!(first.query.as_deref(), Some("version=2024-03-13"));
+        assert_eq!(
+            first.headers.get("authorization").unwrap(),
+            "Bearer envtoken"
+        );
+        let body = str::from_utf8(&first.body).unwrap();
+        assert!(body.contains("name=\"model\""));
+        assert!(body.contains("whisper-large-v3-turbo"));
+        assert!(!body.contains("name=\"project_id\""));
     }
     drop(captured);
 }

@@ -32,11 +32,16 @@ use betterlite_models::resolution::{
 };
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 
+use self::configs::RouteConfigs;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
+
+mod configs;
+mod databricks;
 
 #[derive(Clone)]
 pub(super) struct Provider {
@@ -96,7 +101,7 @@ impl DeploymentHookDispatcher for Provider {
 }
 
 type RouteDeps<'call> =
-    ResponsesCreateDeps<'call, Provider, ResponsesConfigs<'call>, Provider, Continuation, ()>;
+    ResponsesCreateDeps<'call, Provider, RouteConfigs<'call>, Provider, Continuation, ()>;
 
 impl Provider {
     pub(super) async fn invoke(
@@ -111,7 +116,7 @@ impl Provider {
                 .subscription_runtime
                 .copilot_responses_supported(&self.deployment.litellm_model)
                 .await;
-        let configs = ResponsesConfigs {
+        let core = ResponsesConfigs {
             environment: &self.server.shared.environment,
             subscription: &self.server.subscription_runtime,
             copilot_native,
@@ -120,6 +125,12 @@ impl Provider {
                 transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
             },
         };
+        let configs = RouteConfigs::new(
+            core,
+            &self.server.shared.environment,
+            self.server.shared.client.clone(),
+            SecretLookup::environment_only(),
+        );
         let continuation = Continuation {
             provider: self.clone(),
             call_id: log.state.litellm_call_id.clone(),
@@ -141,7 +152,7 @@ impl Provider {
 
     fn create_deps<'call>(
         &'call self,
-        configs: &'call ResponsesConfigs<'call>,
+        configs: &'call RouteConfigs<'call>,
         continuation: &'call Continuation,
     ) -> RouteDeps<'call> {
         ResponsesCreateDeps {

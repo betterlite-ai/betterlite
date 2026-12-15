@@ -185,13 +185,19 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
                 mapped.insert(String::from("store"), JsonValue::Bool(false));
             }
         }
-        if self.kind != Kind::GithubCopilot
-            && let Some(JsonValue::Number(tokens)) = mapped.get_mut("max_output_tokens")
-            && let Some(count) = tokens.as_i64()
-        {
-            *tokens = serde_json::Number::from(count.max(i64::from(MIN_OUTPUT_TOKENS)));
+        if self.kind != Kind::GithubCopilot {
+            enforce_min_max_output_tokens(&mut mapped);
         }
         Ok(mapped)
+    }
+}
+
+// OpenAIResponsesAPIConfig._enforce_min_max_output_tokens clamps only integer values below the floor
+pub fn enforce_min_max_output_tokens(params: &mut Params) {
+    if let Some(JsonValue::Number(tokens)) = params.get_mut("max_output_tokens")
+        && let Some(count) = tokens.as_i64()
+    {
+        *tokens = serde_json::Number::from(count.max(i64::from(MIN_OUTPUT_TOKENS)));
     }
 }
 
