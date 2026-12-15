@@ -69,6 +69,20 @@ impl ModelInfoCache {
         }
     }
 
+    pub fn find(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+        api_base: Option<&str>,
+    ) -> Option<ModelInfoHandle> {
+        self.get(&CacheKey::for_request(&MetadataRequest {
+            model,
+            custom_llm_provider,
+            api_base,
+            api_key: None,
+        }))
+    }
+
     pub(crate) fn get(&self, key: &CacheKey) -> Option<ModelInfoHandle> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let cached = state
