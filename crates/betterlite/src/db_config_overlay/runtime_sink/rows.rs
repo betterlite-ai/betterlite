@@ -1,6 +1,4 @@
 use std::convert::Infallible;
-use std::error::Error as StdError;
-use std::fmt;
 use std::io;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -83,30 +81,19 @@ pub(super) fn into_db_error(error: TableOpsError<Infallible>) -> DbError<RowErro
         error @ (TableOpsError::MissingAttribute { .. }
         | TableOpsError::MissingField { .. }
         | TableOpsError::WrongType { .. }) => DbError::InvalidRecord {
-            source: preserved_row_error(error),
+            source: RowError::Json(serde_json::Error::io(io::Error::other(
+                PreservedTableError { source: error },
+            ))),
         },
     }
 }
 
 // The legacy ConfigRowReader error only carries RowError; keep the table error reachable as the typed source.
-fn preserved_row_error(error: TableOpsError<Infallible>) -> RowError {
-    let cause = PreservedTableError(error);
-    RowError::Json(serde_json::Error::io(io::Error::other(cause)))
-}
-
-#[derive(Debug)]
-struct PreservedTableError(TableOpsError<Infallible>);
-
-impl fmt::Display for PreservedTableError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
-    }
-}
-
-impl StdError for PreservedTableError {
-    fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        Some(&self.0)
-    }
+#[derive(Debug, thiserror::Error)]
+#[error("{source}")]
+struct PreservedTableError {
+    #[source]
+    source: TableOpsError<Infallible>,
 }
 
 fn json_value(data: JsonData) -> JsonValue {

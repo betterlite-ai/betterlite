@@ -32,6 +32,7 @@ use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverri
 use chrono::{DateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool, PoolError, Runtime, TimeoutType};
+use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::yield_now;
@@ -801,21 +802,25 @@ fn a_table_acquisition_timeout_maps_to_a_database_transport_failure() {
     ));
 }
 
-#[test]
-fn query_and_transaction_timeouts_are_not_pool_acquisition_timeouts() {
-    for operation in ["begin", "deadline", "query", "commit"] {
-        let error = into_db_error(TableOpsError::<Infallible>::Timeout {
-            operation,
-            deadline: Duration::from_secs(30),
-        });
-        assert!(!is_native_transport_error(&error));
-        assert!(matches!(
-            error,
-            DbError::Backend {
-                source: DriverError { .. }
-            }
-        ));
-    }
+#[rstest]
+#[case::begin("begin")]
+#[case::deadline("deadline")]
+#[case::query("query")]
+#[case::commit("commit")]
+fn query_and_transaction_timeouts_are_not_pool_acquisition_timeouts(
+    #[case] operation: &'static str,
+) {
+    let error = into_db_error(TableOpsError::<Infallible>::Timeout {
+        operation,
+        deadline: Duration::from_secs(30),
+    });
+    assert!(!is_native_transport_error(&error));
+    assert!(matches!(
+        error,
+        DbError::Backend {
+            source: DriverError { .. }
+        }
+    ));
 }
 
 #[test]

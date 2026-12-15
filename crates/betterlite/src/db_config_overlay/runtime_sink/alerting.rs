@@ -10,8 +10,7 @@ use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_redact::structured::REDACTED;
 use betterlite_server::proxy_logging::state::{ProxyLoggingError, ProxyLoggingUpdate};
-use serde::{Deserialize, Serialize, Serializer};
-use serde_json::Number;
+use serde::Deserialize;
 
 #[derive(thiserror::Error)]
 pub(super) enum AlertingError {
@@ -135,11 +134,10 @@ fn parse_args(setting: Option<&JsonValue>) -> Result<Option<RawAlertingArgs>, Al
                 source,
             });
     }
-    let text =
-        serde_json::to_string(&NormalizedArgs(raw)).map_err(|source| AlertingError::Parse {
-            field: "alerting_args",
-            source,
-        })?;
+    let text = normalize_args_text(raw).map_err(|source| AlertingError::Parse {
+        field: "alerting_args",
+        source,
+    })?;
     serde_json::from_str(&text)
         .map(Some)
         .map_err(|source| AlertingError::Parse {
@@ -148,60 +146,38 @@ fn parse_args(setting: Option<&JsonValue>) -> Result<Option<RawAlertingArgs>, Al
         })
 }
 
-struct NormalizedArgs<'value>(&'value JsonValue);
-
-impl Serialize for NormalizedArgs<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let JsonValue::Object(fields) = self.0 else {
-            return self.0.serialize(serializer);
-        };
-        let mut map = serializer.serialize_map(Some(fields.len()))?;
-        for (key, value) in fields {
-            map.serialize_entry(key, &NormalizedField { key, value })?;
-        }
-        map.end()
-    }
-}
-
-struct NormalizedField<'value> {
-    key: &'value str,
-    value: &'value JsonValue,
-}
-
-impl Serialize for NormalizedField<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match self.value {
-            JsonValue::Number(number) if is_money_field(self.key) => {
-                serializer.serialize_str(&number.to_string())
-            }
-            JsonValue::Number(number) if self.key == "log_to_console" => {
-                number.serialize(serializer)
-            }
-            JsonValue::Number(number) => normalized_number(number, serializer),
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::String(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_) => self.value.serialize(serializer),
-        }
-    }
-}
-
-fn normalized_number<S>(number: &Number, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    let text = match number.as_f64() {
-        Some(rounded) => rounded.to_string(),
-        None => number.to_string(),
+fn normalize_args_text(raw: &JsonValue) -> Result<String, serde_json::Error> {
+    let JsonValue::Object(fields) = raw else {
+        return serde_json::to_string(raw);
     };
-    serializer.serialize_str(&text)
+    let mut entries = Vec::with_capacity(fields.len());
+    for (key, value) in fields {
+        let encoded_key = serde_json::to_string(key)?;
+        let encoded_value = normalized_field_text(key, value)?;
+        entries.push(format!("{encoded_key}:{encoded_value}"));
+    }
+    Ok(format!("{{{}}}", entries.join(",")))
+}
+
+fn normalized_field_text(key: &str, value: &JsonValue) -> Result<String, serde_json::Error> {
+    match value {
+        JsonValue::Number(number) if is_money_field(key) => {
+            serde_json::to_string(&number.to_string())
+        }
+        JsonValue::Number(number) if key == "log_to_console" => serde_json::to_string(number),
+        JsonValue::Number(number) => {
+            let text = match number.as_f64() {
+                Some(rounded) => rounded.to_string(),
+                None => number.to_string(),
+            };
+            serde_json::to_string(&text)
+        }
+        JsonValue::Null
+        | JsonValue::Bool(_)
+        | JsonValue::String(_)
+        | JsonValue::Array(_)
+        | JsonValue::Object(_) => serde_json::to_string(value),
+    }
 }
 
 fn is_money_field(key: &str) -> bool {
