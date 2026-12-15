@@ -24,7 +24,7 @@ description: >-
 
 
   Route state (app/guardrails/routes.rs and routes/state.rs). `GuardrailRouteState` is built once in mount, never per
-  request, from `state.shared`: `runtime`, the `Arc<GuardrailRuntime<PostgresGuardrailRows>>` in
+  request, from `state.shared`: `runtime`, the `Arc<GuardrailRuntime<DatabaseGuardrailRows>>` in
   `shared.guardrails.runtime`; `mutation`, B3685's `MutationState` with B3685's review rows over `shared.db` and
   `database: None` when `shared.db` is None, which is how those routes answer without a database; `read_through`, one
   guardrail `RegistryReadThrough` from B10285's `guardrail_read_through(runtime, db_objects)` with B8612's

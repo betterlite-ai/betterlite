@@ -1,0 +1,62 @@
+#![cfg(test)]
+
+use super::token_attempt;
+use crate::routes::tests::{empty_config, state_for};
+use crate::state::audit_sink::Slot;
+use betterlite_router::routing_state_store::test_support::FakeRedis;
+use betterlite_router::routing_value_store::RouteKey;
+use betterlite_tokenizer::count::runtime::runtime_counter;
+use rust_decimal::Decimal;
+use std::{sync::Arc, time::Duration};
+use tokio::sync::oneshot;
+use tokio::task::yield_now;
+use tokio::time::{advance, resume, timeout};
+use tokio_util::task::TaskTracker;
+
+#[tokio::test(start_paused = true)]
+async fn server_drains_shared_counters() {
+    let redis = FakeRedis::try_start().await.unwrap();
+    let mut config = empty_config();
+    config.sections.routing_state.default_sync_interval = Duration::from_secs(60);
+    config.sections.routing_state_store.redis_host = Some("127.0.0.1".to_owned());
+    config.sections.routing_state_store.redis_port = Some(i64::from(redis.port()));
+    config.sections.model_rate_limits.enforce_model_rate_limits = true;
+    let state = state_for(&config);
+    let tasks = TaskTracker::new();
+    Slot::install(&state, &tasks).await;
+    let runtime = state.token_limits.as_ref().unwrap();
+    let client = Arc::new(state.shared.client.clone());
+    let counter = runtime_counter(&config, &client, &state.shared.bundled_catalog).unwrap();
+    drop(token_attempt(&state, Arc::new(counter)).unwrap());
+    let (release, pending) = oneshot::channel();
+    runtime.refunds.spawn(pending);
+    yield_now().await;
+    assert!(!runtime.refunds.is_closed());
+    tasks.close();
+    let wait = Duration::from_millis(150);
+    timeout(wait, tasks.wait()).await.unwrap_err();
+    assert!(runtime.refunds.is_closed());
+    let counters = &runtime.counters;
+    let ttl = Duration::from_secs(60);
+    let write = counters.increment_window_value("usage", Decimal::ONE, ttl);
+    write.await.unwrap();
+    resume();
+    release.send(()).unwrap();
+    timeout(Duration::from_secs(3), tasks.wait()).await.unwrap();
+    assert!(runtime.refunds.is_empty());
+    let remote = runtime.io.remote.as_ref().unwrap();
+    let key = RouteKey::parse("usage").unwrap();
+    assert_eq!(remote.get_ttl(&key).await.unwrap().value, Some(60));
+}
+
+#[tokio::test(start_paused = true)]
+async fn abandoned_startup_retires() {
+    let state = state_for(&empty_config());
+    let tasks = TaskTracker::new();
+    Slot::install(&state, &tasks).await;
+    yield_now().await;
+    drop(state);
+    advance(Duration::from_secs(1)).await;
+    yield_now().await;
+    assert!(tasks.is_empty());
+}

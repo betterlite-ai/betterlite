@@ -101,7 +101,7 @@ dod:
     llm_provider=openai,body={type:guardrail_intervention,param:null,code:guardrail_blocked}. Expect that
     same class,status=400,type=guardrail_intervention,param=null,code=guardrail_blocked and source message
     "litellm.BadRequestError: blocked"; later scans stop. This is outside the augmentation catch and never
-    becomes annotate-success. Other guardrail construction/mapping stays with B8666.
+    becomes annotate-success. Other guardrail construction/mapping stays with B8666 and, for vendor kinds, B10300 to B10303.
   proof: [retrieval-tests, oracle, python-adapter]
 - text: Every new vector_retrieval_context SDK seed replays through B2401, including zero-request fallbacks.
   proof: [sdk-corpus]

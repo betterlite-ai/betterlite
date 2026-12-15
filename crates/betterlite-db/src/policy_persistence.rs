@@ -12,6 +12,7 @@ pub mod policy_list;
 pub mod policy_resolve;
 pub mod policy_sync;
 pub mod policy_update;
+pub mod postgres_tables;
 mod request_pipeline;
 mod stored_policies;
 
