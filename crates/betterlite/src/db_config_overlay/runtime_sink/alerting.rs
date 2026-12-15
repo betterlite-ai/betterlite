@@ -40,7 +40,7 @@ pub(super) struct AlertingInput<'value> {
     pub(super) alert_type_config: Option<&'value JsonValue>,
 }
 
-impl<'value> AlertingInput<'value> {
+impl AlertingInput<'_> {
     #[must_use]
     pub(super) const fn empty() -> Self {
         Self {

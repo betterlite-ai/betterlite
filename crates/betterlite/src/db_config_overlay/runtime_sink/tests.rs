@@ -151,9 +151,10 @@ impl WriteClock for StepClock {
 
     fn instant(&self) -> Instant {
         let mut guard = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        let offset = self.step.saturating_mul(*guard);
-        let next = guard.saturating_add(1_u32);
-        *guard = next;
+        let current = *guard;
+        *guard = current.saturating_add(1_u32);
+        drop(guard);
+        let offset = self.step.saturating_mul(current);
         self.base.checked_add(offset).unwrap_or(self.base)
     }
 }
