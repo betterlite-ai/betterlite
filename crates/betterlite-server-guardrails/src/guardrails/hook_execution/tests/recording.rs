@@ -13,7 +13,9 @@ use super::support::{
 use super::{NAME, context, http, metadata_field, reroute, rerouted};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback};
-use crate::guardrails::hook_execution::execute::{GuardrailHook, HookAnswer, HookCall};
+use crate::guardrails::hook_execution::execute::{
+    GuardrailHook, HookAnswer, HookCall, process_pre_call_response,
+};
 use crate::guardrails::hook_execution::metrics::{
     GuardrailMetrics as _, PrometheusGuardrails, run_guardrail_with_metrics,
 };
@@ -54,6 +56,28 @@ async fn execute(
         context: context(Some(&user), CallType::Acompletion),
     };
     harness.execution.execute_guardrail_hook(call, data).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn pre_call_replacement_preserves_only_the_guardrail_records() {
+    let setup = harness();
+    let mut data = map(r#"{"metadata":{"custom":"before","removed":true}}"#);
+    let callback = fake(
+        "ToolPermissionGuardrail",
+        Some(guardrail(Some(NAME))),
+        Answer::Replace(map(r#"{"metadata":{"custom":"after"}}"#)),
+        &setup.log,
+    );
+    let answer = execute(&setup, &callback, GuardrailHook::PreCall, &mut data)
+        .await
+        .unwrap();
+    let HookAnswer::PreCall(replacement) = answer else {
+        panic!("expected pre-call data");
+    };
+    process_pre_call_response(replacement, &mut data, CallType::Acompletion).unwrap();
+    assert_eq!(records(&data), [(text("success"), text("pre_call"))]);
+    assert_eq!(metadata_field(&data, "custom"), Some(&text("after")));
+    assert_eq!(metadata_field(&data, "removed"), None);
 }
 
 #[rstest]

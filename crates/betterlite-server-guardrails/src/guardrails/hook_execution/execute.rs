@@ -15,6 +15,7 @@ use super::own_hook::run_own_hook;
 use super::sensitive_route::SensitiveRouting;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, PreCallReturn, ProxyCallback};
+use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::recorder::AppliedGuardrailRecorder;
 
@@ -183,7 +184,19 @@ pub fn process_pre_call_response(
     match response {
         PreCallReturn::Unchanged => Ok(()),
         PreCallReturn::Data(mut replacement) => {
-            merge_metadata(&mut replacement, &JsonMap::new(), data);
+            // The decorator appends records after the callback has returned its replacement.
+            let mut records = JsonMap::new();
+            for key in ["metadata", "litellm_metadata"] {
+                if let Some(value) = data
+                    .get_mut(key)
+                    .and_then(JsonValue::as_object_mut)
+                    .and_then(|fields| fields.remove(RECORDS_KEY))
+                {
+                    let bucket = JsonMap::from_iter([(RECORDS_KEY.to_owned(), value)]);
+                    records.insert(key.to_owned(), JsonValue::Object(bucket));
+                }
+            }
+            merge_metadata(&mut replacement, &JsonMap::new(), &records);
             *data = replacement;
             Ok(())
         }
