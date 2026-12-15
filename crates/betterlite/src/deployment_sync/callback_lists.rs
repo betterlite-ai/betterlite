@@ -113,14 +113,11 @@ impl CallbackLists for RegistryCallbackLists {
         settle_configured(&mut registry, name, event, displaced, outcome);
     }
 
+    #[rustfmt::skip]
     fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry) {
         self.edit_entry(list, entry, move |registry, mapped, identity| {
             if !registry.remove_from_list(&identity, mapped) {
-                tracing::debug!(
-                    callback = %identity.class_name,
-                    list = ?list,
-                    "the callback entry was not present in the list"
-                );
+                tracing::debug!(callback = %identity.class_name, list = ?list, "the callback entry was not present in the list");
             }
         });
     }

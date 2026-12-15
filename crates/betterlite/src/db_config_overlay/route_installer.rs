@@ -43,15 +43,10 @@ pub struct RouteInstaller {
 impl RouteInstaller {
     #[must_use]
     #[rustfmt::skip]
-    pub fn new(
-        state: Arc<PassThroughState>,
-        secrets: SecretLookup,
-        environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
-    ) -> Self {
-        let context = RouteContext { state, environment };
+    pub fn new(state: Arc<PassThroughState>, secrets: SecretLookup, environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> Self {
         Self {
-            context,
             secrets,
+            context: RouteContext { state, environment },
         }
     }
 }
