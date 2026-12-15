@@ -272,14 +272,31 @@ pub(crate) struct SyncHarness {
 impl SyncHarness {
     pub(crate) fn new() -> Self {
         let journal = Journal::default();
-        let overlay = Arc::new(AsyncMutex::new(overlay_with_general(&json_value("{}"))));
+        Self::with_parts(
+            Arc::new(RecordingRows {
+                journal: journal.clone(),
+            }),
+            overlay_with_general(&json_value("{}")),
+            journal,
+        )
+    }
+
+    pub(crate) fn with_rows(rows: Arc<dyn ModelRows>) -> Self {
+        let overlay = overlay_with_general(&json_value("{}"));
+        Self::with_rows_and_overlay(rows, overlay)
+    }
+
+    pub(crate) fn with_rows_and_overlay(rows: Arc<dyn ModelRows>, overlay: OverlayState) -> Self {
+        Self::with_parts(rows, overlay, Journal::default())
+    }
+
+    fn with_parts(rows: Arc<dyn ModelRows>, overlay: OverlayState, journal: Journal) -> Self {
+        let overlay = Arc::new(AsyncMutex::new(overlay));
         let ports = DeploymentSyncPorts {
             overlay,
             config: Arc::new(EmptyConfig),
             config_params: Arc::new(NoopParams),
-            rows: Arc::new(RecordingRows {
-                journal: journal.clone(),
-            }),
+            rows,
             ui_settings: Arc::new(RecordingUi {
                 journal: journal.clone(),
             }),

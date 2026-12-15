@@ -26,7 +26,7 @@ use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_server_inference::router_preview_validation::catalog::{
-    AutoRouterCatalog, AutoRouterCatalogEntry,
+    AutoRouterCatalog, AutoRouterCatalogEntry, build_auto_router_catalog,
 };
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_reload::cache::ReconcileOutcome as ServerReconcileOutcome;
@@ -123,6 +123,17 @@ impl DeploymentSync {
     pub async fn add_rows(&self, rows: Vec<ProxyModelTable>) -> Result<(), DeploymentSyncError> {
         let environment = self.data.environment.lock().await.clone();
         router_sync::add_deployments(self, &rows, &environment)
+    }
+
+    // The tuning gate reads the same model rows without reconciling or respecting object-load flags.
+    pub async fn read_model_rows_and_rebuild_catalog(
+        &self,
+        db: Option<PrismaClient<'_>>,
+    ) -> Option<Vec<ProxyModelTable>> {
+        let rows = self.ports.rows.read_model_rows(db).await?;
+        let catalog = build_auto_router_catalog(&rows, self.data.cipher.as_ref());
+        *lock(&self.catalog) = catalog;
+        Some(rows)
     }
 
     // start_config_sync_subscriber: only with Redis and only while none is running

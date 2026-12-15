@@ -23,6 +23,7 @@ mod decrypt;
 use super::super::ports::TuningGate;
 use crate::db_config_overlay::environ::Workers;
 use crate::db_config_overlay::state::OverlayState;
+use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::error::StartupCheckError;
 use crate::startup_checks::tuning::Deployment;
@@ -125,6 +126,7 @@ impl TuningBaselineStore for PostgresTuningBaselineStore {
 
 pub struct TuningBaselineParts {
     pub database: DatabaseHandle,
+    pub deployment_sync: Arc<DeploymentSync>,
     pub overlay: Arc<AsyncMutex<OverlayState>>,
     pub router: Arc<RouterHandle>,
     pub workers: Arc<Workers>,
@@ -170,7 +172,7 @@ fn deployments_from_config(model_list: &[Json]) -> Vec<Deployment> {
 impl TuningGate for TuningBaseline {
     async fn enforce(&self) -> Result<(), StartupCheckError> {
         let configured = self.configured_deployments();
-        let stored = decrypt::database_deployments(&self.parts).await;
+        let stored = decrypt::database_deployments(&self.parts).await?;
         let store = PostgresTuningBaselineStore {
             store: Arc::clone(&self.parts.database.store),
         };
