@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "each test drives the watsonx operation through the fixture and checks the upstream request and reply together"
+)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,7 +27,11 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 use serde_json::Number;
 
-use super::{map_options, send};
+use super::{RouteConfig, authenticate, map_options, send};
+use crate::api::rerank_contracts::{
+    BaseRerankConfig as _, OptionalRerankParams, ReturnDocuments as ProviderReturnDocuments,
+};
+use crate::enterprise_ml_dispatch::watsonx::rerank_config;
 
 const MODEL: &str = "cross-encoder/ms-marco-minilm-l-12-v2";
 const INIT: &str = r#"{"model":"rerank-test","call_type":"rerank","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
@@ -51,11 +59,11 @@ fn logging_state(redactor: &Redactor) -> LoggingState {
     .expect("the logging state builds")
 }
 
-fn options<'a>(
-    documents: &'a [RerankDocument],
-    non_default_params: &'a mut Params,
-) -> crate::api::rerank_contracts::OptionalRerankParams<'a> {
-    crate::api::rerank_contracts::OptionalRerankParams {
+fn options<'input>(
+    documents: &'input [RerankDocument],
+    non_default_params: &'input mut Params,
+) -> OptionalRerankParams<'input> {
+    OptionalRerankParams {
         model: MODEL,
         drop_params: false,
         query: "q",
@@ -63,7 +71,7 @@ fn options<'a>(
         custom_llm_provider: Some("watsonx"),
         top_n: Some(1),
         rank_fields: None,
-        return_documents: crate::api::rerank_contracts::ReturnDocuments::Value(true),
+        return_documents: ProviderReturnDocuments::Value(true),
         max_chunks_per_doc: None,
         max_tokens_per_doc: Some(16),
         instruction: None,
@@ -388,15 +396,13 @@ async fn invalid_api_version_fails_before_the_request() {
 #[test]
 fn supported_rerank_params_match_litellm() {
     let environment = BTreeMap::new();
-    let auth =
-        super::authenticate(&environment, proxied(), MODEL, "watsonx").expect("the auth builds");
-    let config = super::RouteConfig {
-        proxy: crate::enterprise_ml_dispatch::watsonx::rerank_config(&auth),
+    let auth = authenticate(&environment, proxied(), MODEL, "watsonx").expect("the auth builds");
+    let config = RouteConfig {
+        proxy: rerank_config(&auth),
         headers: Headers::new(),
         url: String::new(),
         body: Params::new(),
     };
-    use crate::api::rerank_contracts::BaseRerankConfig as _;
     assert_eq!(
         config.supported_rerank_params(MODEL),
         vec![

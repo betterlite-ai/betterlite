@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "each test drives the databricks provider or route through the fixture and checks the whole request and reply"
+)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -305,6 +309,8 @@ fn provider_metadata_and_default_hooks_reach_the_databricks_operation() {
             headers: &headers,
             optional_params: &optional,
             request_data: &body,
+            api_base: "http://databricks.example/serving-endpoints/",
+            api_key: None,
             model: "databricks-gpt-5-nano",
             stream: true,
             fake_stream: None,

@@ -6,6 +6,7 @@ use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
 use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
 use betterlite_core::api::transcription_call::target::InjectedTranscription;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::watsonx_audio::request::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::watsonx_auth::WatsonxAuth;
@@ -50,16 +51,7 @@ pub(super) async fn watsonx(
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
     let input = &operation.input;
     let (optional, litellm) = http::params(input)?;
-    let environment = WatsonxEnvironment::from_lookup(server.environment);
-    let auth = WatsonxAuth::new(
-        environment,
-        server.state.shared.client.clone(),
-        Arc::new(epoch_seconds),
-    )
-    .map_err(|error| DispatchFailure::Provider {
-        status: None,
-        message: error.to_string(),
-    })?;
+    let auth = watsonx_auth(server)?;
     let audio = ProviderAudioFile {
         filename: &input.file.filename,
         content: &input.file.file_content,
@@ -93,6 +85,21 @@ pub(super) async fn watsonx(
         .await
         .map_err(watsonx_failure)?;
     Ok(http::reply_answer(reply))
+}
+
+fn watsonx_auth(
+    server: &ServerTranscription<'_>,
+) -> Result<WatsonxAuth<ProxiedClient>, DispatchFailure> {
+    let environment = WatsonxEnvironment::from_lookup(server.environment);
+    WatsonxAuth::new(
+        environment,
+        server.state.shared.client.clone(),
+        Arc::new(epoch_seconds),
+    )
+    .map_err(|error| DispatchFailure::Provider {
+        status: None,
+        message: error.to_string(),
+    })
 }
 
 fn watsonx_failure(error: WatsonxTranscriptionError) -> DispatchFailure {

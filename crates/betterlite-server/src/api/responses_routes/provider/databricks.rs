@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, ready};
 
 use betterlite_context::non_default_params::Params;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
@@ -107,7 +107,7 @@ impl CreateConfig for DatabricksProvider<'_> {
                     .complete_url(params.api_base.as_deref(), &env)
                     .map_err(databricks_failure)
             });
-        std::future::ready(result)
+        ready(result)
     }
 
     fn transform_request(

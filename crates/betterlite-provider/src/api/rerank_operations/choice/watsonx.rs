@@ -64,13 +64,7 @@ pub async fn send(
     let auth = authenticate(environment, client.clone(), request.model, request.provider)?;
     let proxy = rerank_config(&auth);
     let mut options = request.optional_params.clone();
-    let resolved_headers = proxy
-        .validate_environment(request.headers.clone(), request.api_key, &mut options)
-        .await
-        .map_err(|error| failure(&error, request.model, request.provider))?;
-    let url = proxy
-        .get_complete_url(request.api_base, Some(&options))
-        .map_err(|error| failure(&error, request.model, request.provider))?;
+    let (resolved_headers, url) = prepare(&proxy, &request, &mut options).await?;
     let body = transform_rerank_request(request.model, &options, &auth.environment)
         .map_err(|error| failure(&error, request.model, request.provider))?;
     let config = RouteConfig {
@@ -101,6 +95,21 @@ pub async fn send(
         instruction: request.instruction,
     };
     send_via(&config, forwarded, logging, client, redactor).await
+}
+
+async fn prepare(
+    proxy: &WatsonxRerankConfig<'_, ProxiedClient>,
+    request: &SendRequest<'_>,
+    options: &mut Params,
+) -> Result<(Headers, String), Box<RawException>> {
+    let headers = proxy
+        .validate_environment(request.headers.clone(), request.api_key, options)
+        .await
+        .map_err(|error| failure(&error, request.model, request.provider))?;
+    let url = proxy
+        .get_complete_url(request.api_base, Some(options))
+        .map_err(|error| failure(&error, request.model, request.provider))?;
+    Ok((headers, url))
 }
 
 struct RouteConfig<'auth, T> {
@@ -180,36 +189,7 @@ fn authenticate(
 
 fn failure(error: &WatsonxRerankError, model: &str, provider: &str) -> Box<RawException> {
     match error {
-        WatsonxRerankError::Watsonx(inner) => match inner {
-            WatsonxError::Api {
-                status_code,
-                message,
-                ..
-            } => Box::new(provider_failure(
-                *status_code,
-                message,
-                model,
-                provider,
-                "WatsonxError",
-            )),
-            WatsonxError::IamStatus { status, .. } => Box::new(provider_failure(
-                *status,
-                &inner.to_string(),
-                model,
-                provider,
-                "WatsonxError",
-            )),
-            other @ (WatsonxError::IamApiKeyRequired
-            | WatsonxError::InvalidField { .. }
-            | WatsonxError::InvalidHeader { .. }
-            | WatsonxError::IamUrl(_)
-            | WatsonxError::IamTransport(_)
-            | WatsonxError::IamReply(_)
-            | WatsonxError::IamReplyField { .. }
-            | WatsonxError::Cache(_)) => {
-                Box::new(value_failure(&other.to_string(), model, provider))
-            }
-        },
+        WatsonxRerankError::Watsonx(inner) => inner_failure(inner, model, provider),
         other @ (WatsonxRerankError::Json(_)
         | WatsonxRerankError::Parse(_)
         | WatsonxRerankError::Reply(_)
@@ -219,6 +199,37 @@ fn failure(error: &WatsonxRerankError, model: &str, provider: &str) -> Box<RawEx
         | WatsonxRerankError::NoResults { .. }) => {
             Box::new(value_failure(&other.to_string(), model, provider))
         }
+    }
+}
+
+fn inner_failure(error: &WatsonxError, model: &str, provider: &str) -> Box<RawException> {
+    match error {
+        WatsonxError::Api {
+            status_code,
+            message,
+            ..
+        } => Box::new(provider_failure(
+            *status_code,
+            message,
+            model,
+            provider,
+            "WatsonxError",
+        )),
+        WatsonxError::IamStatus { status, .. } => Box::new(provider_failure(
+            *status,
+            &error.to_string(),
+            model,
+            provider,
+            "WatsonxError",
+        )),
+        other @ (WatsonxError::IamApiKeyRequired
+        | WatsonxError::InvalidField { .. }
+        | WatsonxError::InvalidHeader { .. }
+        | WatsonxError::IamUrl(_)
+        | WatsonxError::IamTransport(_)
+        | WatsonxError::IamReply(_)
+        | WatsonxError::IamReplyField { .. }
+        | WatsonxError::Cache(_)) => Box::new(value_failure(&other.to_string(), model, provider)),
     }
 }
 

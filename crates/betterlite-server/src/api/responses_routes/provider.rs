@@ -116,21 +116,7 @@ impl Provider {
                 .subscription_runtime
                 .copilot_responses_supported(&self.deployment.litellm_model)
                 .await;
-        let core = ResponsesConfigs {
-            environment: &self.server.shared.environment,
-            subscription: &self.server.subscription_runtime,
-            copilot_native,
-            normalize: |data| {
-                let params = transcode(&data).map_err(ConfigFailure::new)?;
-                transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
-            },
-        };
-        let configs = RouteConfigs::new(
-            core,
-            &self.server.shared.environment,
-            self.server.shared.client.clone(),
-            SecretLookup::environment_only(),
-        );
+        let configs = self.route_configs(copilot_native);
         let continuation = Continuation {
             provider: self.clone(),
             call_id: log.state.litellm_call_id.clone(),
@@ -148,6 +134,24 @@ impl Provider {
             log,
         )
         .await
+    }
+
+    fn route_configs(&self, copilot_native: bool) -> RouteConfigs<'_> {
+        let core = ResponsesConfigs {
+            environment: &self.server.shared.environment,
+            subscription: &self.server.subscription_runtime,
+            copilot_native,
+            normalize: |data| {
+                let params = transcode(&data).map_err(ConfigFailure::new)?;
+                transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
+            },
+        };
+        RouteConfigs::new(
+            core,
+            &self.server.shared.environment,
+            self.server.shared.client.clone(),
+            SecretLookup::environment_only(),
+        )
     }
 
     fn create_deps<'call>(

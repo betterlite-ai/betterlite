@@ -1,4 +1,8 @@
 #![cfg(test)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "the route tests boot the proxy and check the upstream multipart request and downstream reply in one scenario"
+)]
 
 use std::collections::BTreeMap;
 use std::str;
