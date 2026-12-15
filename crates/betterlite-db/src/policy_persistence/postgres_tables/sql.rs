@@ -101,22 +101,6 @@ impl TableStore<'_> {
         Ok(rows)
     }
 
-    pub(super) async fn one<B, Stored>(
-        &self,
-        binding: B,
-        sql: &str,
-        params: &[&(dyn ToSql + Sync)],
-        mode: WriteMode,
-    ) -> Result<Option<Stored>, PostgresTableError>
-    where
-        B: TableBinding,
-        Stored: DeserializeOwned,
-    {
-        let rows = self.rows(binding, sql, params, mode).await?;
-        let mut decoded = decode_rows::<Stored>(&rows)?;
-        Ok(decoded.pop())
-    }
-
     pub(super) async fn update_rows<B>(
         &self,
         binding: B,
