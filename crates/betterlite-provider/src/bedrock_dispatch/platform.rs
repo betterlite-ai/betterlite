@@ -46,10 +46,13 @@ fn workspace<'call>(input: &Inputs<'call>) -> Result<WorkspaceSources<'call>, Op
         environment: &platform.environment,
     })
 }
-#[rustfmt::skip]
-fn overrides( input: &Inputs<'_>, template: &mut ClaudeInvokeRequest<'_>, ) -> Result<(), OperationError> {
+fn platform_template<'call>(
+    input: &'call Inputs<'_>,
+    shared: &'call AnthropicRuntime,
+) -> Result<ClaudeInvokeRequest<'call>, OperationError> {
+    let mut template = claude(input, shared)?;
     if template.optional_params.contains_key(OVERRIDE_PARAMS_KEY) {
-        return Ok(());
+        return Ok(template);
     }
     let platform = &input.runtime.platform;
     let configured = platform
@@ -62,12 +65,12 @@ fn overrides( input: &Inputs<'_>, template: &mut ClaudeInvokeRequest<'_>, ) -> R
             .litellm_params
             .insert(OVERRIDE_PARAMS_KEY.to_owned(), convert(names)?);
     }
-    Ok(())
+    Ok(template)
 }
+
 #[rustfmt::skip]
 pub(super) async fn platform<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, env: &mut Environment<'env>, catalogs: &CatalogSources<'env>, ) -> Result<chat::ChatPrepared, OperationError> {
-    let mut template = claude(input, shared)?;
-    overrides(input, &mut template)?;
+    let template = platform_template(input, shared)?;
     let validated = validate(input, &template, env, catalogs).await?;
     let transform = chat::ChatRequest {
         model: template.model,
@@ -98,15 +101,12 @@ pub(super) async fn platform<'env>( input: &Inputs<'_>, shared: &AnthropicRuntim
         .map_err(|error| classified(error.status_code(), error))
 }
 
-pub(super) async fn native<'env>(
-    input: &Inputs<'_>,
-    shared: &AnthropicRuntime,
-    env: &mut Environment<'env>,
-    catalogs: &CatalogSources<'env>,
+fn native_request<'call>(
+    input: &'call Inputs<'_>,
+    shared: &'call AnthropicRuntime,
     validate_headers: NativeValidation,
-) -> Result<Body, OperationError> {
-    let mut template = claude(input, shared)?;
-    overrides(input, &mut template)?;
+) -> Result<(native::NativeRequest<'call>, native::NativeHeaders), OperationError> {
+    let template = platform_template(input, shared)?;
     let request = native::NativeRequest {
         model: template.model,
         messages: convert(template.messages)?,
@@ -124,6 +124,17 @@ pub(super) async fn native<'env>(
         workspace: workspace(input)?,
     })
     .map_err(|error| classified(error.status_code(), error))?;
+    Ok((request, headers))
+}
+
+pub(super) async fn native<'env>(
+    input: &Inputs<'_>,
+    shared: &AnthropicRuntime,
+    env: &mut Environment<'env>,
+    catalogs: &CatalogSources<'env>,
+    validate_headers: NativeValidation,
+) -> Result<Body, OperationError> {
+    let (request, headers) = native_request(input, shared, validate_headers)?;
     let mut sources = native::PlatformSources {
         environment: env,
         catalogs,
