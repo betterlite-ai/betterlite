@@ -250,7 +250,7 @@ async fn watchdog_probes_keep_the_ten_second_timeout() {
     inputs.health_check_disabled = true;
     let (active, failure) = start(&config, inputs, &handle, None, None).await;
     assert!(failure.is_none());
-    let watchdog = &active.workers.watchdog.database;
+    let watchdog = &active.watchdog.database;
     assert_eq!(watchdog.probe_timeout, Duration::from_secs(10));
     let routed = watchdog.probe_target();
     yield_now().await;
@@ -260,7 +260,7 @@ async fn watchdog_probes_keep_the_ten_second_timeout() {
         .await
         .unwrap_err();
     assert!(matches!(
-        active.workers.views.database.probe().await,
+        active.views.database.probe().await,
         Err(LifecycleDatabaseError::Timeout)
     ));
     active.stop().await;
@@ -308,5 +308,43 @@ async fn reconnect_observations_follow_the_reader_and_writer_flags() {
     assert!(Arc::ptr_eq(&target.store, &fallback.handle.unwrap()));
     let url = SecretString::from("postgres://localhost/writer");
     assert!(!target.recreate(&url, Some(1)).await.unwrap());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn recreation_retries_reader_and_falls_back_when_it_breaks() {
+    let writer = ConfigDatabase::open(Vec::new()).await;
+    let reader = ConfigDatabase::open(Vec::new()).await;
+    let mut target = lifecycle(&writer);
+    target.reader = Some(Arc::clone(&reader.handle.store));
+    let failed = &target.availability.reader_unavailable;
+    failed.store(true, Ordering::SeqCst);
+    let url = SecretString::from("postgres://localhost/writer");
+    assert!(target.recreate(&url, Some(0)).await.unwrap());
+    assert!(!failed.load(Ordering::SeqCst));
+    assert!(Arc::ptr_eq(
+        &target.probe_target().store,
+        &reader.handle.store
+    ));
+    reader.close().await;
+    assert!(target.recreate(&url, Some(0)).await.unwrap());
+    assert!(failed.load(Ordering::SeqCst));
+    assert!(Arc::ptr_eq(
+        &target.probe_target().store,
+        &writer.handle.store
+    ));
+    writer.close().await;
+}
+
+#[tokio::test]
+async fn stale_recovery_does_not_evict_a_healthy_writer() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let target = lifecycle(&database);
+    let pool = target.store.pool.as_ref().unwrap();
+    drop(pool.get().await.unwrap());
+    assert_eq!(pool.status().size, 1);
+    assert!(!target.recover_writer(Some(1)).await.unwrap());
+    assert_eq!(pool.status().size, 1);
+    assert!(target.recover_writer(Some(0)).await.unwrap());
     database.close().await;
 }

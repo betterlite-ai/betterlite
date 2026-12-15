@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::migrations::RotationOutcome;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -498,7 +499,7 @@ async fn run_migrations_needs_a_session() {
     )
     .await
     .expect_err("no pool opens no session");
-    assert!(matches!(failed, DatabaseStepError::Session { .. }));
+    assert!(matches!(failed, DatabaseStepError::Session(_)));
 }
 
 #[tokio::test]
@@ -522,7 +523,7 @@ async fn run_migrations_returns_the_runner_outcome() {
     .await
     .unwrap();
     assert!(matches!(
-        outcome,
+        outcome.map(reported),
         Some(MigrationOutcome::Nothing(
             NothingToMigrate::SaltKeyEncryptsStoredValues
         ))
@@ -547,9 +548,16 @@ async fn identical_master_keys_skip_storage() {
     .await
     .unwrap();
     assert!(matches!(
-        same_key_outcome,
+        same_key_outcome.map(reported),
         Some(MigrationOutcome::Nothing(
             NothingToMigrate::NothingLeftToMigrate
         ))
     ));
+}
+
+fn reported(outcome: RotationOutcome) -> MigrationOutcome {
+    match outcome {
+        RotationOutcome::Reported(value) => *value,
+        RotationOutcome::TimedOut(error) => panic!("unexpected deadline: {error}"),
+    }
 }

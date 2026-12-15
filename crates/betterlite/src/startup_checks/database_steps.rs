@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use self::migrations::{RotationOutcome, StoredValuesFailure};
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _, AgentRegistryError};
 use betterlite_config::sections::database_startup::startup::StartupSettings;
 use betterlite_config::types::Config;
-use betterlite_db::database_reencryption::outcome::MigrationOutcome;
+use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_reencryption::runner::MigrationRequest;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::migration_ledger::lock::LockError;
@@ -24,11 +25,18 @@ use betterlite_server_management::password_policy::hashing::{OsSalts, PasswordHa
 use betterlite_server_management::password_policy::migration::{
     MigrationError as PasswordError, migrate_passwords_to_scrypt,
 };
+use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisBlock;
+use betterlite_server_ops::coordination_redis_settings::store::{
+    DatabaseGeneralSettingsStore, persisted_settings,
+};
+
+use betterlite_db::database_refresh::handle::PoolHandle as _;
+use betterlite_db::db_lifecycle::DatabaseFailure as _;
 use betterlite_server_ops::coord_redis_boot::attach::UsageAttach;
 use betterlite_server_ops::coord_redis_boot::env_refs::ResolveContext;
 use betterlite_server_ops::coord_redis_boot::error::CoordRedisError;
 use betterlite_server_ops::coord_redis_boot::init::{buffer_redis, init_from_db};
-use betterlite_server_ops::database_startup::native::Running;
+use betterlite_server_ops::database_startup::native::{NativeDatabase, Running};
 use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
 use betterlite_server_ops::database_startup::serving::StartupError;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
@@ -38,47 +46,40 @@ use betterlite_server_ops::redis_cache_wiring::hooks::{
 use secrecy::SecretString;
 use thiserror::Error;
 
-use self::lifecycle::LifecycleInputs;
+use self::lifecycle::{LifecycleInputs, postgres::reader_available};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::ports::AgentGrantMigration;
 
 pub mod lifecycle;
-mod migrations;
-mod open;
+pub mod migrations;
 pub mod passwords;
-mod redis;
 pub mod settings;
-pub mod stored_values;
 mod tests;
 
 #[derive(Debug, Error)]
 pub enum DatabaseStepError {
     #[error("the database startup could not be prepared")]
-    Prepare { source: Box<LockError> },
+    Prepare(#[from] LockError),
     #[error("the database startup failed")]
-    Start { source: Box<StartupError> },
+    Start(#[from] Box<StartupError>),
     #[error("the database startup opened no connection pool")]
     NoPool,
+    #[error(transparent)]
+    Deadline(#[from] migrations::Deadline),
     #[error("the database session could not be opened")]
-    Session { source: Box<DbError> },
+    Session(#[from] Box<DbError>),
     #[error("the stored values could not be migrated: {source}")]
-    StoredValues {
-        source: Box<stored_values::StoredValuesFailure>,
-    },
+    StoredValues { source: Box<StoredValuesFailure> },
     #[error("the password migration failed")]
-    Passwords {
-        source: Box<PasswordError<passwords::PasswordStoreError>>,
-    },
+    Passwords(#[from] PasswordError<passwords::PasswordStoreError>),
     #[error("the agent grant migration failed")]
-    AgentGrants { source: Box<AgentRegistryError> },
+    AgentGrants(#[from] AgentRegistryError),
     #[error("the coordination Redis selection failed")]
-    Redis { source: Box<CoordRedisError> },
+    Redis(#[from] Box<CoordRedisError>),
     #[error("the Redis service event hooks could not start")]
-    RedisHooks { source: Box<ServiceEventHooksError> },
+    RedisHooks(#[from] ServiceEventHooksError),
     #[error("the database lifecycle startup failed")]
-    Lifecycle {
-        source: Box<lifecycle::LifecycleDatabaseError>,
-    },
+    Lifecycle(#[from] Box<lifecycle::LifecycleDatabaseError>),
 }
 
 pub struct OpenDatabase {
@@ -102,29 +103,79 @@ pub async fn open_database(
     availability: Arc<Availability>,
     inputs: LifecycleInputs,
 ) -> Result<Option<OpenDatabase>, DatabaseStepError> {
-    let mut startup_settings = StartupSettings::from_config(config);
-    startup_settings.database_url = settings::environment_url(environment, "DATABASE_URL");
-    startup_settings.direct_url = settings::environment_url(environment, "DIRECT_URL");
-    if startup_settings.database_url.is_none() {
+    let mut startup = StartupSettings::from_config(config);
+    let Some(url) = settings::environment_url(environment, "DATABASE_URL") else {
         return Ok(None);
+    };
+    startup.database_url = Some(url.clone());
+    startup.direct_url = settings::environment_url(environment, "DIRECT_URL");
+    let mut database = NativeDatabase::packaged(startup, refresh)?;
+    if let Some(reader) = &inputs.reader {
+        let connected = reader_available(reader, inputs.reader_generation.as_deref()).await;
+        database = database.with_reader_status(connected);
+        let reader_failed = &availability.reader_unavailable;
+        reader_failed.store(!connected, Ordering::SeqCst);
     }
-    open::open(config, inputs, startup_settings, refresh, availability).await
+    let mut running = match database.start().await {
+        Ok(running) => running,
+        Err(error) if settings::outage_tolerated(config) && error.is_connection_failure() => {
+            tracing::warn!(
+                "database connection failed before setup; continuing without a database because allow_requests_on_db_unavailable is enabled"
+            );
+            return Ok(None);
+        }
+        Err(error) => return Err(DatabaseStepError::Start(Box::new(error))),
+    };
+    let Some(pool) = &running.pool else {
+        running.close().await;
+        return Err(DatabaseStepError::NoPool);
+    };
+    let failed = &availability.writer_unavailable;
+    failed.store(!pool.is_connected(), Ordering::SeqCst);
+    let handle = DatabaseHandle {
+        store: Arc::new(pool.store()),
+        availability,
+    };
+    finish(config, inputs, running, handle, Some(url))
+        .await
+        .map(Some)
+}
+
+async fn finish(
+    config: &Config,
+    inputs: LifecycleInputs,
+    running: Running,
+    handle: DatabaseHandle,
+    url: Option<SecretString>,
+) -> Result<OpenDatabase, DatabaseStepError> {
+    let (lifecycle, failure) =
+        lifecycle::start(config, inputs, &handle, running.pool.as_ref(), url).await;
+    if let Some(source) = failure {
+        if !settings::outage_tolerated(config) || !source.is_connection_failure() {
+            lifecycle.stop().await;
+            running.shutdown().await;
+            return Err(DatabaseStepError::Lifecycle(Box::new(source)));
+        }
+        tracing::warn!(
+            "Retaining the connected Prisma client after a post-connect startup step failed: {source}. The DB health watchdog keeps probing and reconnects once the database recovers."
+        );
+    }
+    Ok(OpenDatabase {
+        running,
+        handle,
+        lifecycle,
+    })
 }
 
 pub async fn run_migrations(
     handle: &DatabaseHandle,
     config: &Config,
     resolved_master_key: Option<&SecretString>,
-) -> Result<Option<MigrationOutcome>, DatabaseStepError> {
-    let Some(previous_key) = config
-        .sections
-        .database_reencryption
-        .migrate_from_master_key
-        .as_ref()
+) -> Result<Option<RotationOutcome>, DatabaseStepError> {
+    let rotation = &config.sections.database_reencryption;
+    let (Some(previous_key), Some(master_key)) =
+        (&rotation.migrate_from_master_key, resolved_master_key)
     else {
-        return Ok(None);
-    };
-    let Some(master_key) = resolved_master_key else {
         return Ok(None);
     };
     let cipher = DbCipher {
@@ -135,9 +186,9 @@ pub async fn run_migrations(
     let request = MigrationRequest {
         previous_master_key: Some(previous_key),
         master_key: Some(master_key),
-        salt_key_is_set: config.sections.database_reencryption.salt_key_is_set,
+        salt_key_is_set: rotation.salt_key_is_set,
         cipher: &cipher,
-        max_depth: config.sections.database_reencryption.max_recurse_depth,
+        max_depth: rotation.max_recurse_depth,
     };
     let tolerated = settings::outage_tolerated(config);
     migrations::execute(handle, &request, [previous_key, master_key], tolerated).await
@@ -152,11 +203,7 @@ pub async fn migrate_passwords(handle: &DatabaseHandle) -> Result<String, Databa
         rewritten: AtomicUsize::new(0),
     };
     let hasher = PasswordHasher::new(OsSalts, passwords::PASSWORD_HASH_WORKERS);
-    let report = migrate_passwords_to_scrypt(&store, &hasher)
-        .await
-        .map_err(|source| DatabaseStepError::Passwords {
-            source: Box::new(source),
-        })?;
+    let report = migrate_passwords_to_scrypt(&store, &hasher).await?;
     if store.attempted.load(Ordering::SeqCst) == 0 {
         return Ok(report);
     }
@@ -170,43 +217,51 @@ pub async fn migrate_agent_grants(
     registry: &AgentRegistry,
     handle: &DatabaseHandle,
 ) -> Result<AgentGrantMigration, DatabaseStepError> {
-    let result = registry
-        .migrate_legacy_grant_ids(&handle.store)
-        .await
-        .map_err(|source| DatabaseStepError::AgentGrants {
-            source: Box::new(source),
-        })?;
+    let result = registry.migrate_legacy_grant_ids(&handle.store).await?;
     Ok(AgentGrantMigration {
         rewritten: result.rewritten,
         missed: result.missed,
     })
 }
 
+async fn redis_block(database: Option<PrismaClient<'_>>) -> Option<CoordinationRedisBlock> {
+    let client = database?;
+    let flags = client.availability;
+    let store = if flags.writer_unavailable.load(Ordering::SeqCst)
+        && !flags.reader_unavailable.load(Ordering::SeqCst)
+    {
+        client.reader
+    } else {
+        client.writer
+    };
+    let settings = DatabaseGeneralSettingsStore {
+        store: Arc::new(store.clone()),
+        availability: Availability::default(),
+    };
+    match persisted_settings(Some(&settings)).await {
+        Ok(Some(value)) => Some(CoordinationRedisBlock { value }),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!("Could not read coordination_redis from the database: {error}");
+            None
+        }
+    }
+}
+
 pub async fn select_usage_redis(
-    database: Option<&DatabaseHandle>,
+    database: Option<PrismaClient<'_>>,
     config: &Config,
     context: &ResolveContext<'_>,
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,
 ) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
-    let Some(handle) = database else {
+    let Some(block) = redis_block(database).await else {
         return Ok(None);
     };
-    let Some(block) = redis::persisted_redis_block(handle).await else {
-        return Ok(None);
-    };
-    let coordination = settings::coordination_settings(config)?;
-    init_from_db(
-        Some(&block),
-        &coordination.litellm_settings,
-        context,
-        wiring,
-        attach,
-    )
-    .await
-    .map_err(|source| DatabaseStepError::Redis {
-        source: Box::new(source),
-    })
+    let section = settings::coordination_settings(config)?.litellm_settings;
+    init_from_db(Some(&block), &section, context, wiring, attach)
+        .await
+        .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
 }
 
 pub async fn build_buffer_redis(
@@ -215,17 +270,10 @@ pub async fn build_buffer_redis(
     environment: &BTreeMap<String, String>,
     wiring: &RedisCacheWiring,
 ) -> Result<Option<Arc<RedisCache>>, DatabaseStepError> {
-    let coordination = settings::coordination_settings(config)?;
-    buffer_redis(
-        &coordination.general_settings,
-        usage_redis,
-        wiring,
-        environment,
-    )
-    .await
-    .map_err(|source| DatabaseStepError::Redis {
-        source: Box::new(source),
-    })
+    let settings = settings::coordination_settings(config)?;
+    buffer_redis(&settings.general_settings, usage_redis, wiring, environment)
+        .await
+        .map_err(|error| DatabaseStepError::Redis(Box::new(error)))
 }
 
 pub fn build_redis_wiring<Sink>(
@@ -235,28 +283,15 @@ pub fn build_redis_wiring<Sink>(
 where
     Sink: ServiceEventSink + 'static,
 {
-    let RedisWiringInputs {
-        factory,
-        sink,
-        success_clock,
-        call_ids,
-        breaker_clock,
-    } = inputs;
-    let hooks = ServiceEventHooks::start(sink, success_clock, call_ids).map_err(|source| {
-        DatabaseStepError::RedisHooks {
-            source: Box::new(source),
-        }
-    })?;
+    let hooks = ServiceEventHooks::start(inputs.sink, inputs.success_clock, inputs.call_ids)?;
+    let primitives = &config.sections.redis_cache_primitives;
     Ok(RedisCacheWiring {
-        factory,
+        factory: inputs.factory,
         store: Arc::new(RedisClientStore::new()),
         hooks: Arc::new(hooks),
         policy: RedisFailureSettings::from(&config.sections.redis_failure_policy),
-        clock: breaker_clock,
+        clock: inputs.breaker_clock,
         default_ttl: config.sections.redis_cache.default_ttl,
-        default_major_version: config
-            .sections
-            .redis_cache_primitives
-            .default_redis_major_version,
+        default_major_version: primitives.default_redis_major_version,
     })
 }

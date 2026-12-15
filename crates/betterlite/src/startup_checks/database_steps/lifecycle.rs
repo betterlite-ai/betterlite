@@ -10,7 +10,7 @@ use betterlite_db::auth_reconnect::request::ReconnectHistory;
 use betterlite_db::database_refresh::access::RefreshTrigger;
 use betterlite_db::database_refresh::generation::{Observation, PoolGeneration};
 use betterlite_db::database_refresh::native::{
-    NativePool, NativePoolProvider, session_is_transport_error,
+    NativePool, NativePoolProvider, recovery_pool, session_is_transport_error,
 };
 use betterlite_db::database_refresh::replacement::wait_for_pool_replacement;
 use betterlite_db::db_lifecycle::health::{HealthChecker, HealthFailure};
@@ -20,22 +20,24 @@ use betterlite_db::db_lifecycle::views::{
 };
 use betterlite_db::db_lifecycle::watchdog::{Watchdog, WatchdogSettings};
 use betterlite_db::db_lifecycle::{
-    DatabaseFailure, HealthFailureReporter, LifecycleFuture, ProxyStateSink, TrackedTask,
+    DatabaseFailure, HealthFailureReporter, LifecycleFuture, TrackedTask,
 };
 use betterlite_db::postgres_store::diagnostics::DriverError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use deadpool_postgres::Pool;
 use secrecy::SecretString;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use self::postgres::PostgresLifecycle;
-use self::reconnect::PostgresReconnect;
+use self::{postgres::PostgresLifecycle, reconnect::PostgresReconnect};
+use super::OpenDatabase;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::proxy_state::ProxyState;
+use betterlite_db::auxiliary_repository::repository::PrismaClient;
 
-mod postgres;
+pub(super) mod postgres;
 mod reconnect;
 
 pub(super) const LIFECYCLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -71,6 +73,7 @@ impl DatabaseFailure for LifecycleDatabaseError {
 
 pub trait ProbeGeneration: Send + Sync {
     fn snapshot(&self) -> Observation<NativePool>;
+    fn recovery_pool(&self, expected: Option<u64>) -> Option<Pool>;
     fn settle(&self, wait: Duration) -> LifecycleFuture<'_, ()>;
 }
 
@@ -79,6 +82,9 @@ where
     T: RefreshTrigger,
     C: Error + Send + Sync + 'static,
 {
+    fn recovery_pool(&self, expected: Option<u64>) -> Option<Pool> {
+        recovery_pool(self, expected)
+    }
     fn snapshot(&self) -> Observation<NativePool> {
         self.observe()
     }
@@ -108,26 +114,23 @@ struct Reports {
 impl HealthFailureReporter for Reports {
     fn report(&self, failure: HealthFailure) -> LifecycleFuture<'_, ()> {
         Box::pin(async move {
-            let callback = self.reporter.report(failure);
-            if let Some(Err(_elapsed)) = self
-                .cancel
-                .run_until_cancelled(timeout(LIFECYCLE_OPERATION_TIMEOUT, callback))
-                .await
-            {
+            let call = timeout(LIFECYCLE_OPERATION_TIMEOUT, self.reporter.report(failure));
+            if let Some(Err(_elapsed)) = self.cancel.run_until_cancelled(call).await {
                 tracing::warn!("database health failure reporting timed out");
             }
         })
     }
 }
 
-pub struct LifecycleWorkers {
+pub struct DatabaseLifecycle {
+    pub state: Arc<ProxyState>,
     cancel: CancellationToken,
     views: LifecycleViews,
     watchdog: LifecycleWatchdog,
     tasks: TaskTracker,
 }
 
-impl Drop for LifecycleWorkers {
+impl Drop for DatabaseLifecycle {
     fn drop(&mut self) {
         for task in [&self.watchdog.task, &self.views.task] {
             let slot = task.handle.lock().unwrap_or_else(PoisonError::into_inner);
@@ -140,44 +143,39 @@ impl Drop for LifecycleWorkers {
     }
 }
 
-pub struct DatabaseLifecycle {
-    pub workers: LifecycleWorkers,
-    pub state: Arc<ProxyState>,
-}
-
 impl DatabaseLifecycle {
     pub async fn stop(&self) {
-        self.workers.watchdog.stop().await;
-        if self.workers.views.task.stop().await {
+        self.watchdog.stop().await;
+        if self.views.task.stop().await {
             tracing::info!("Stopped the Prisma spend view setup task");
         }
-        self.workers.cancel.cancel();
-        self.workers.tasks.close();
-        self.workers.tasks.wait().await;
+        self.cancel.cancel();
+        self.tasks.close();
+        self.tasks.wait().await;
     }
 }
 
 fn start_views(
     config: &Config,
     database: &PostgresLifecycle,
-    tasks: TaskTracker,
+    tasks: &TaskTracker,
     reporter: Reports,
-    sink: Arc<dyn ProxyStateSink>,
+    state: &Arc<ProxyState>,
 ) -> LifecycleViews {
     let health = HealthChecker {
         database: database.clone(),
         reporter: Arc::new(reporter),
-        tasks,
+        tasks: tasks.clone(),
     };
     Arc::new(ViewSetup {
         database: database.clone(),
         health,
-        sink,
+        sink: Arc::<ProxyState>::clone(state),
         schema: config.sections.db_watchdog.database_schema.clone(),
         poll_interval: VIEW_SETUP_POLL_INTERVAL,
         deadline: VIEW_SETUP_DEADLINE,
         task: TrackedTask {
-            handle: Mutex::new(None),
+            handle: Mutex::default(),
         },
     })
 }
@@ -219,7 +217,7 @@ fn start_watchdog(
             reconnect_timeout: section.reconnect_timeout,
         },
         task: TrackedTask {
-            handle: Mutex::new(None),
+            handle: Mutex::default(),
         },
     })
 }
@@ -250,10 +248,10 @@ pub(super) async fn start(
         cancel,
         reporter: inputs.reporter,
     };
-    let sink: Arc<dyn ProxyStateSink> = Arc::<ProxyState>::clone(&state);
-    let views = start_views(config, &database, tasks.clone(), reports, sink);
+    let views = start_views(config, &database, &tasks, reports, &state);
     let watchdog = start_watchdog(config, &database, inputs.clock, url);
-    let workers = LifecycleWorkers {
+    let workers = DatabaseLifecycle {
+        state,
         cancel: database.cancel,
         views,
         watchdog,
@@ -266,5 +264,16 @@ pub(super) async fn start(
     } else {
         workers.views.health.run_health_check().await.err()
     };
-    (DatabaseLifecycle { workers, state }, startup_failure)
+    (workers, startup_failure)
+}
+
+impl OpenDatabase {
+    #[must_use]
+    pub fn client(&self) -> PrismaClient<'_> {
+        let db = &self.lifecycle.views.database;
+        PrismaClient {
+            reader: db.reader.as_deref().unwrap_or(&self.handle.store),
+            ..self.handle.client()
+        }
+    }
 }

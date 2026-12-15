@@ -45,7 +45,7 @@ where
         .map_err(LifecycleDatabaseError::from)
 }
 
-pub(super) fn pool(
+fn pool(
     store: &PostgresStore,
     generation: Option<&dyn ProbeGeneration>,
 ) -> Result<Pool, LifecycleDatabaseError> {
@@ -162,43 +162,43 @@ impl LifecycleDatabase for PostgresLifecycle {
     }
 }
 
-type RawOperation<Output> =
-    for<'db> fn(
-        &'db Client,
-        &'db str,
-    ) -> LifecycleFuture<'db, Result<Output, tokio_postgres::Error>>;
-
-fn run_raw<'database, Output>(
-    store: &'database PostgresStore,
-    query: &'database str,
-    operation: RawOperation<Output>,
-) -> StoreOperation<'database, Output>
-where
-    Output: Send + 'database,
-{
-    Box::pin(async move {
-        let client = database_operation(store.session()).await?;
-        database_operation(operation(&client, query)).await
-    })
+// Both startup and writer recreation must probe the current replica generation.
+pub(crate) async fn reader_available(
+    reader: &PostgresStore,
+    generation: Option<&dyn ProbeGeneration>,
+) -> bool {
+    let status = match pool(reader, generation) {
+        Ok(current) => database_operation(writer_select_one(&current)).await,
+        Err(error) => Err(error),
+    };
+    match status {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                "Failed to connect to read replica DB: {error}. Falling back to the writer for reads until the reader is reachable."
+            );
+            false
+        }
+    }
 }
 
 impl SupportsExecuteRaw for PostgresLifecycle {
     type Error = LifecycleDatabaseError;
 
-    fn execute_raw<'database>(
-        &'database self,
-        query: &'database str,
-    ) -> ExecuteFuture<'database, Self::Error> {
-        run_raw(&self.store, query, SupportsExecuteRaw::execute_raw)
+    fn execute_raw<'db>(&'db self, query: &'db str) -> ExecuteFuture<'db, Self::Error> {
+        Box::pin(async move {
+            let client = database_operation(self.store.session()).await?;
+            database_operation(<Client as SupportsExecuteRaw>::execute_raw(&client, query)).await
+        })
     }
 }
 
 impl SupportsRawQueries for PostgresLifecycle {
-    fn query_raw<'database>(
-        &'database self,
-        query: &'database str,
-    ) -> QueryFuture<'database, Self::Error> {
-        run_raw(&self.store, query, SupportsRawQueries::query_raw)
+    fn query_raw<'db>(&'db self, query: &'db str) -> QueryFuture<'db, Self::Error> {
+        Box::pin(async move {
+            let client = database_operation(self.store.session()).await?;
+            database_operation(<Client as SupportsRawQueries>::query_raw(&client, query)).await
+        })
     }
 }
 
@@ -228,6 +228,31 @@ impl ViewCatalog for PostgresLifecycle {
                 .map(|record| record.try_get(0).map_err(LifecycleDatabaseError::from))
                 .collect()
         })
+    }
+}
+
+impl PostgresLifecycle {
+    pub(super) async fn recover_writer(
+        &self,
+        expected: Option<u64>,
+    ) -> Result<bool, LifecycleDatabaseError> {
+        let selected = match &self.generation {
+            Some(service) => service.recovery_pool(expected),
+            None if expected == Some(0) => self.store.pool.clone(),
+            None => None,
+        };
+        let Some(writer) = selected else {
+            return Ok(false);
+        };
+        drop(writer.retain(|_client, _metrics| false));
+        let read_only = database_operation(read_only_probe(&writer)).await;
+        if expected != Some(self.generation()) {
+            return Ok(false);
+        }
+        if read_only? {
+            return Err(LifecycleDatabaseError::ReadOnly);
+        }
+        Ok(true)
     }
 }
 

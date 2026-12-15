@@ -14,7 +14,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use secrecy::SecretString;
 
 use super::LifecycleDatabaseError;
-use super::postgres::{PostgresLifecycle, pool};
+use super::postgres::{PostgresLifecycle, reader_available};
 use crate::proxy_state::{ProxyState, ProxyStateVariable};
 
 pub(super) struct PostgresReconnect {
@@ -67,16 +67,16 @@ impl ReconnectEngine for PostgresLifecycle {
         expected_generation: Option<u64>,
     ) -> PoolFuture<'_, bool, Self::Error> {
         Box::pin(async move {
-            if expected_generation != Some(self.generation()) {
+            if !self.recover_writer(expected_generation).await? {
                 return Ok(false);
             }
-            let writer = pool(&self.store, self.generation.as_deref())?;
-            // Only idle sessions can be evicted without disturbing the worker heartbeat.
-            drop(writer.retain(|_client, _metrics| false));
-            if self.writer_is_read_only().await? {
-                return Err(LifecycleDatabaseError::ReadOnly);
-            }
             self.mark_writer_recovered();
+            if let Some(reader) = &self.reader {
+                let ready = reader_available(reader, self.reader_generation.as_deref()).await;
+                self.availability
+                    .reader_unavailable
+                    .store(!ready, Ordering::SeqCst);
+            }
             Ok(true)
         })
     }

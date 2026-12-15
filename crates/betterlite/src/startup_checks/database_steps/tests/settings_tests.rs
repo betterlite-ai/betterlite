@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::reported;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::database_reencryption::MigrationError;
@@ -328,7 +329,7 @@ fn coordination_settings_reports_an_invalid_document() {
         ConfigObject::from([("litellm_settings".to_owned(), ConfigValue::Object(litellm))]);
     config.document.values = values;
     let error = settings::coordination_settings(&config).unwrap_err();
-    assert!(matches!(error, DatabaseStepError::Redis { .. }));
+    assert!(matches!(error, DatabaseStepError::Redis(_)));
     assert!(
         error
             .to_string()
@@ -356,7 +357,7 @@ async fn run_migrations_reencrypts_with_environment_master_key() {
         .await
         .unwrap();
     assert!(matches!(
-        outcome,
+        outcome.map(reported),
         Some(MigrationOutcome::Migrated {
             migrated: 1,
             remaining: 0
@@ -389,7 +390,7 @@ async fn run_migrations_prefers_the_configured_master_key() {
         .await
         .unwrap();
     assert!(matches!(
-        outcome,
+        outcome.map(reported),
         Some(MigrationOutcome::Migrated {
             migrated: 1,
             remaining: 0
@@ -425,7 +426,7 @@ async fn locked_rotation_row_times_out_and_never_commits() {
     )
     .await
     .unwrap();
-    let Some(MigrationOutcome::Failed(failure)) = result else {
+    let Some(MigrationOutcome::Failed(failure)) = result.map(reported) else {
         panic!("expected a database statement timeout");
     };
     let reason = "the database write failed (operation timed out)";
@@ -469,7 +470,7 @@ async fn rotation_commits_each_replacement_before_reporting_success() {
         .await
         .unwrap();
     assert!(matches!(
-        resumed,
+        resumed.map(reported),
         Some(MigrationOutcome::Migrated {
             migrated: 1,
             remaining: 0

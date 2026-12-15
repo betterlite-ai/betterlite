@@ -1,6 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
+use super::reported;
 use betterlite_config::types::Config;
 use betterlite_db::database_reencryption::MigrationError;
 use betterlite_db::database_reencryption::outcome::{MigrationFailure, MigrationOutcome};
@@ -8,10 +9,14 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use secrecy::SecretString;
 
-use super::super::stored_values::StoredValuesFailure;
+use super::super::migrations::{Operation, RotationOutcome, StoredValuesFailure};
 use super::super::{DatabaseStepError, run_migrations};
 use super::{ConfigDatabase, load_config};
 use crate::deployment_sync::ports::DatabaseHandle;
+use futures_util::FutureExt as _;
+use std::error::Error as _;
+use std::time::Duration;
+use tokio::time::error::Elapsed;
 
 fn migration_config(tolerated: bool) -> Config {
     let source = if tolerated {
@@ -52,7 +57,7 @@ async fn run_migrations_tolerates_a_session_transport_failure() {
     .await
     .unwrap()
     .expect("a tolerated failure yields an outcome");
-    let MigrationOutcome::Failed(failure) = outcome else {
+    let MigrationOutcome::Failed(failure) = reported(outcome) else {
         panic!("expected a failed migration outcome");
     };
     assert_eq!(failure.class, "ConnectError");
@@ -72,7 +77,7 @@ async fn run_migrations_tolerates_a_connection_read_failure() {
     .await
     .unwrap()
     .expect("a tolerated failure yields an outcome");
-    let MigrationOutcome::Failed(failure) = outcome else {
+    let MigrationOutcome::Failed(failure) = reported(outcome) else {
         panic!("expected a failed migration outcome");
     };
     let debug = format!("{failure:?}");
@@ -163,14 +168,26 @@ async fn exhausted_rotation_pool_obeys_the_outage_policy() {
     let outcome = run_migrations(&database.handle, &migration_config(true), Some(&key))
         .await
         .unwrap();
-    let Some(MigrationOutcome::Failed(failure)) = outcome else {
+    let Some(RotationOutcome::TimedOut(deadline)) = outcome else {
         panic!("expected a tolerated timeout");
     };
-    assert!(matches!(failure.cause, MigrationError::Connect(_)));
+    assert!(matches!(deadline.operation, Operation::Connect));
+    assert_eq!(deadline.limit, Duration::from_secs(5));
+    assert!(
+        deadline
+            .source()
+            .unwrap()
+            .downcast_ref::<Elapsed>()
+            .is_some()
+    );
     let error = run_migrations(&database.handle, &migration_config(false), Some(&key))
         .await
         .unwrap_err();
-    assert!(matches!(error, DatabaseStepError::Session { .. }));
+    let DatabaseStepError::Deadline(fatal) = error else {
+        panic!("expected a fatal timeout");
+    };
+    assert!(matches!(fatal.operation, Operation::Connect));
+    assert!(fatal.source().unwrap().downcast_ref::<Elapsed>().is_some());
     drop((first, second));
     database.close().await;
 }
@@ -215,5 +232,60 @@ async fn raised_timeout_text_is_not_a_migration_deadline() {
         panic!("expected a database read failure");
     };
     assert_eq!(source.0.message, "the database read failed");
+    database.close().await;
+}
+
+#[tokio::test]
+async fn translated_statement_timeout_obeys_the_migration_outage_policy() {
+    let database = ConfigDatabase::open(vec![
+        String::from("CREATE FUNCTION translated_read() RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(15); RETURN NULL; EXCEPTION WHEN query_canceled THEN RAISE EXCEPTION 'tempo limite excedido' USING ERRCODE = '57014'; END $$"),
+        String::from(r#"CREATE VIEW "LiteLLM_Config" AS SELECT 'probe'::text AS param_name, translated_read() AS param_value"#),
+    ]).await;
+    let outcome = run_migrations(
+        &database.handle,
+        &migration_config(true),
+        Some(&SecretString::from("current")),
+    )
+    .await
+    .unwrap();
+    let Some(MigrationOutcome::Failed(failure)) = outcome.map(reported) else {
+        panic!("expected a tolerated timeout");
+    };
+    assert!(failure.message.contains("operation timed out"));
+    let MigrationError::Read(driver) = failure.cause else {
+        panic!("expected a read failure");
+    };
+    assert_eq!(
+        driver.as_db_error().unwrap().message(),
+        "tempo limite excedido"
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn rotation_discards_the_session_on_a_client_read_deadline() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let client = database.handle.store.session().await.unwrap();
+    // Queue a query ahead of BEGIN so the server has not applied the local timeout yet.
+    let queued = Box::pin(client.batch_execute("SELECT pg_sleep(13)"));
+    assert!(queued.now_or_never().is_none());
+    drop(client);
+    let key = SecretString::from("current");
+    let outcome = run_migrations(&database.handle, &migration_config(true), Some(&key))
+        .await
+        .unwrap();
+    let Some(RotationOutcome::TimedOut(deadline)) = outcome else {
+        panic!("expected a client read timeout");
+    };
+    assert!(matches!(deadline.operation, Operation::Read));
+    assert_eq!(deadline.limit, Duration::from_secs(10));
+    assert!(
+        deadline
+            .source()
+            .unwrap()
+            .downcast_ref::<Elapsed>()
+            .is_some()
+    );
+    assert_eq!(database.pool.status().size, 0);
     database.close().await;
 }

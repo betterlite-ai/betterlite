@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_config::sections::database_startup::packaged;
 use betterlite_config::sections::database_startup::startup::{
@@ -11,9 +12,7 @@ use betterlite_db::migration_deploy::catalog::Migration;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_ledger::lock::{JitterSource, LockError, SystemJitter};
 use betterlite_db::migration_recovery::RecoveryError;
-use betterlite_db::worker_heartbeat::{
-    PostgresDatabase, ProxyWorkerHeartbeat, SystemWorkerIdentity,
-};
+use betterlite_db::worker_heartbeat::{ProxyWorkerHeartbeat, SystemWorkerIdentity};
 use secrecy::SecretString;
 
 use super::heartbeat::HeartbeatTask;
@@ -142,7 +141,7 @@ where
         Ok(Running {
             state: self.state,
             startup: Some(startup),
-            heartbeat,
+            heartbeat: Some(heartbeat),
             refresh: self.refresh.clone(),
             pool: Some(pool),
         })
@@ -155,26 +154,24 @@ where
     }
 }
 
-// A reader-only start keeps the writer pool for recovery without registering a heartbeat.
+const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 async fn open_pool(
     url: &SecretString,
     reader_connected: bool,
-) -> Result<(Arc<NativePool>, Option<HeartbeatTask>), StartupError> {
+) -> Result<(Arc<NativePool>, HeartbeatTask), StartupError> {
     let pool = match NativePoolProvider.build(url, None) {
         Ok(pool) => Arc::new(pool),
         Err(source) => return Err(StartupError::Pool { source }),
     };
-    let client = match pool.session().await {
-        Ok(client) => client,
-        Err(source) if reader_connected && source.is_connection_failure() => {
-            tracing::warn!("Writer unavailable, serving reads from the read replica: {source}");
-            return Ok((pool, None));
-        }
-        Err(source) => {
+    if let Err(source) = pool.connect(Some(CONNECT_LIMIT)).await {
+        if !reader_connected {
             pool.close();
             return Err(StartupError::Pool { source });
         }
-    };
+        tracing::warn!(
+            "Failed to connect to primary (writer) DB: {source}. Serving reads from the read replica until the writer recovers."
+        );
+    }
     let heartbeat = match ProxyWorkerHeartbeat::new(None, &SystemWorkerIdentity) {
         Ok(heartbeat) => heartbeat,
         Err(source) => {
@@ -182,9 +179,8 @@ async fn open_pool(
             return Err(StartupError::Heartbeat { source });
         }
     };
-    let task =
-        HeartbeatTask::start(Arc::new(heartbeat), Arc::new(PostgresDatabase { client })).await;
-    Ok((pool, Some(task)))
+    let task = HeartbeatTask::start(Arc::new(heartbeat), Arc::clone(&pool)).await;
+    Ok((pool, task))
 }
 
 // What a finished startup owns. B4448 reads the state; shutdown deregisters, drains and closes.

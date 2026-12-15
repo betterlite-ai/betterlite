@@ -1,9 +1,11 @@
+use super::super::lifecycle::ProbeGeneration as _;
 use betterlite_db::database_refresh::access::{RefreshFuture, RefreshTrigger};
 use betterlite_db::database_refresh::endpoint::DatabaseUrlSlot;
 use betterlite_db::database_refresh::generation::{GenerationOptions, PoolGeneration};
 use betterlite_db::database_refresh::replacement::recreate;
 use betterlite_db::db_lifecycle::health::HealthFailure;
 use betterlite_db::db_lifecycle::{HealthFailureReporter, LifecycleFuture};
+use betterlite_db::worker_heartbeat::HeartbeatDatabase as _;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
@@ -19,7 +21,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::task::yield_now;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::ConfigDatabase;
 use betterlite_config::types::Config;
@@ -35,10 +37,11 @@ use betterlite_server_ops::database_startup::state::DatabaseState;
 use betterlite_test_ports::refused_port::RefusedPort;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::future::pending;
+use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
-use super::super::open;
+use super::super::finish;
 use super::super::{DatabaseStepError, open_database};
 use super::super::{lifecycle, settings};
 use super::support::capture_logs;
@@ -135,7 +138,7 @@ async fn open_database_fails_preconnect_without_the_outage_policy() {
     .await
     .err()
     .expect("the connection failure stops startup");
-    let DatabaseStepError::Start { source } = error else {
+    let DatabaseStepError::Start(source) = error else {
         panic!("expected a startup failure");
     };
     assert!(source.is_connection_failure());
@@ -159,7 +162,7 @@ async fn open_database_rejects_a_permanent_preconnect_failure_when_tolerated() {
     .await
     .err()
     .expect("a setup failure stops startup even when outages are tolerated");
-    let DatabaseStepError::Start { source } = error else {
+    let DatabaseStepError::Start(source) = error else {
         panic!("expected a startup failure");
     };
     assert!(!source.is_connection_failure());
@@ -234,7 +237,7 @@ async fn finish_retains_the_database_on_a_tolerated_connection_failure() {
     let store = Arc::clone(&handle.store);
     let config = finish_config(true);
     let (logs, _guard) = capture_logs();
-    let opened = open::finish(&config, lifecycle_inputs(), running, handle, None)
+    let opened = finish(&config, lifecycle_inputs(), running, handle, None)
         .await
         .expect("the connected database is retained");
     assert!(logs.contents().contains(POST_CONNECT_WARNING));
@@ -256,7 +259,7 @@ async fn finish_stops_tasks_and_errors_on_a_fatal_post_connect_failure() {
     let (running, handle) = closed_pool_running(refused.address.port(), trait_refresh);
     let config = finish_config(false);
     let (logs, _guard) = capture_logs();
-    let error = open::finish(&config, lifecycle_inputs(), running, handle, None)
+    let error = finish(&config, lifecycle_inputs(), running, handle, None)
         .await
         .err()
         .expect("a fatal failure stops startup");
@@ -265,7 +268,7 @@ async fn finish_stops_tasks_and_errors_on_a_fatal_post_connect_failure() {
     assert!(text.contains("Stopped Prisma DB health watchdog"));
     assert!(text.contains("Stopped the Prisma spend view setup task"));
     assert!(!text.contains("Retaining the connected Prisma client"));
-    let DatabaseStepError::Lifecycle { source } = error else {
+    let DatabaseStepError::Lifecycle(source) = error else {
         panic!("expected a lifecycle failure");
     };
     assert!(source.is_connection_failure());
@@ -291,7 +294,7 @@ async fn unavailable_direct_url_stops_required_deployment() {
     .await
     .err()
     .expect("deployment must fail");
-    let DatabaseStepError::Start { source } = error else {
+    let DatabaseStepError::Start(source) = error else {
         panic!("expected a startup failure");
     };
     assert!(!source.is_connection_failure());
@@ -494,7 +497,7 @@ async fn startup_retains_the_reader_when_the_writer_is_refused() {
     .unwrap();
     assert!(availability.writer_unavailable.load(Ordering::SeqCst));
     assert!(!availability.reader_unavailable.load(Ordering::SeqCst));
-    assert!(opened.running.heartbeat.is_none());
+    assert!(opened.running.heartbeat.is_some());
     assert!(opened.handle.store.pool.is_some());
     opened.lifecycle.stop().await;
     opened.running.shutdown().await;
@@ -507,6 +510,7 @@ async fn startup_retains_the_writer_when_the_reader_is_unavailable() {
     let environment = environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())]);
     let mut inputs = lifecycle_inputs();
     inputs.reader = Some(unavailable_handle().store);
+    let (logs, _guard) = capture_logs();
     let availability = Arc::new(Availability::default());
     availability
         .writer_unavailable
@@ -523,6 +527,10 @@ async fn startup_retains_the_writer_when_the_reader_is_unavailable() {
     .unwrap();
     assert!(!availability.writer_unavailable.load(Ordering::SeqCst));
     assert!(availability.reader_unavailable.load(Ordering::SeqCst));
+    assert!(
+        logs.contents()
+            .contains("Falling back to the writer for reads")
+    );
     close_opened(opened, fixture).await;
 }
 
@@ -572,4 +580,165 @@ async fn stop_drains_pending_reports_without_waiting_for_the_callback() {
     drop(active);
     assert_eq!(Arc::strong_count(&entered), 1);
     assert_eq!(Arc::strong_count(&handle.store), 1);
+}
+
+#[tokio::test]
+async fn rejected_writer_login_keeps_a_healthy_reader_but_fails_with_two_bad_connections() {
+    let reader = ConfigDatabase::open(Vec::new()).await;
+    let raw = reader.fixture.options.url.expose_secret();
+    let (scheme, address) = raw.split_once("://").unwrap();
+    let host = address
+        .rsplit_once('@')
+        .map_or(address, |(_, endpoint)| endpoint);
+    let url = format!("{scheme}://b10292_missing_role:invalid@{host}");
+    let env = environment_map(&[("DATABASE_URL", &url)]);
+    let config = load_config("", &[("DISABLE_SCHEMA_UPDATE", "true")]);
+    let flags = Arc::new(Availability::default());
+    let mut inputs = lifecycle_inputs();
+    inputs.reader = Some(Arc::clone(&reader.handle.store));
+    let opened = open_database(&config, &env, None, Arc::clone(&flags), inputs)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(flags.writer_unavailable.load(Ordering::SeqCst));
+    opened.lifecycle.stop().await;
+    opened.running.shutdown().await;
+    let mut missing = lifecycle_inputs();
+    missing.reader = Some(unavailable_handle().store);
+    let error = open_database(&config, &env, None, flags, missing)
+        .await
+        .err()
+        .unwrap();
+    let DatabaseStepError::Start(source) = error else {
+        panic!("expected a writer login failure");
+    };
+    assert!(!source.is_connection_failure());
+    reader.close().await;
+}
+
+#[tokio::test]
+async fn stalled_writer_handshake_falls_back_to_reader() {
+    let reader = ConfigDatabase::open(Vec::new()).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = database_url(listener.local_addr().unwrap().port());
+    let env = environment_map(&[("DATABASE_URL", &url)]);
+    let config = load_config("", &[("DISABLE_SCHEMA_UPDATE", "true")]);
+    let flags = Arc::new(Availability::default());
+    let mut inputs = lifecycle_inputs();
+    inputs.reader = Some(Arc::clone(&reader.handle.store));
+    let start = open_database(&config, &env, None, Arc::clone(&flags), inputs);
+    let pending_connection = select(Box::pin(start), Box::pin(listener.accept()));
+    let Either::Right((connection, starting)) = timeout(Duration::from_secs(5), pending_connection)
+        .await
+        .unwrap()
+    else {
+        panic!("startup finished before PostgreSQL accepted the writer connection");
+    };
+    let (stalled, _peer) = connection.unwrap();
+    drop(listener);
+    let opened = timeout(Duration::from_secs(8), starting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(flags.writer_unavailable.load(Ordering::SeqCst));
+    assert!(!flags.reader_unavailable.load(Ordering::SeqCst));
+    drop(stalled);
+    opened.lifecycle.stop().await;
+    opened.running.shutdown().await;
+    reader.close().await;
+}
+
+#[tokio::test]
+async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_it() {
+    let writer = ConfigDatabase::open(vec![String::from(
+        r#"CREATE TABLE "LiteLLM_ProxyWorkerHeartbeat" (worker_id TEXT PRIMARY KEY, hostname TEXT, last_heartbeat_at TIMESTAMP)"#,
+    )]).await;
+    let reader = ConfigDatabase::open(Vec::new()).await;
+    let control = writer.handle.store.session().await.unwrap();
+    let admin = reader.handle.store.session().await.unwrap();
+    let name = writer.fixture.options.config.get_dbname().unwrap();
+    let alter = format!(r#"ALTER DATABASE "{name}" ALLOW_CONNECTIONS"#);
+    admin
+        .batch_execute(&format!("{alter} false"))
+        .await
+        .unwrap();
+    let env = environment_map(&[("DATABASE_URL", writer.fixture.options.url.expose_secret())]);
+    let mut inputs = lifecycle_inputs();
+    inputs.reader = Some(Arc::clone(&reader.handle.store));
+    let flags = Arc::new(Availability::default());
+    let config = load_config("", &[("DISABLE_SCHEMA_UPDATE", "true")]);
+    let start = open_database(&config, &env, None, Arc::clone(&flags), inputs).await;
+    admin.batch_execute(&format!("{alter} true")).await.unwrap();
+    drop(admin);
+    let opened = start.unwrap().unwrap();
+    assert!(flags.writer_unavailable.load(Ordering::SeqCst));
+    let count = r#"SELECT COUNT(*) FROM "LiteLLM_ProxyWorkerHeartbeat""#;
+    let pool = opened.running.pool.as_ref().unwrap();
+    control.batch_execute(r#"INSERT INTO "LiteLLM_ProxyWorkerHeartbeat" VALUES ('stale', 'old', NOW() - INTERVAL '1 day')"#).await.unwrap();
+    assert_eq!(
+        pool.count_live_workers(180.0).await.unwrap(),
+        vec![Some(0_i32)]
+    );
+    timeout(Duration::from_secs(75), async {
+        while pool.count_live_workers(180.0).await.unwrap() == [Some(0_i32)]
+            || control
+                .query_one(count, &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+                != 1
+        {
+            sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        pool.count_live_workers(180.0).await.unwrap(),
+        vec![Some(1_i32)]
+    );
+    opened.lifecycle.stop().await;
+    opened.running.shutdown().await;
+    assert_eq!(
+        control
+            .query_one(count, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    drop(control);
+    reader.close().await;
+    writer.close().await;
+}
+
+#[tokio::test]
+async fn recovery_declines_during_replacement_and_after_generation_changes() {
+    let fixture = provision_fixture(Vec::new()).await;
+    let pool = Arc::new(
+        NativePoolProvider
+            .build(&fixture.options.url, None)
+            .unwrap(),
+    );
+    let generation = pool_generation(pool);
+    assert!(generation.recovery_pool(Some(0)).is_some());
+    assert!(generation.recovery_pool(Some(1)).is_none());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled = SecretString::from(database_url(listener.local_addr().unwrap().port()));
+    let mut replacing = Box::pin(recreate(&generation, &stalled, None, Some(0)));
+    assert!(replacing.as_mut().now_or_never().is_none());
+    assert!(generation.recovery_pool(Some(0)).is_none());
+    drop(replacing);
+    drop(listener);
+    assert!(
+        recreate(&generation, &fixture.options.url, None, Some(0))
+            .await
+            .unwrap()
+    );
+    assert!(generation.recovery_pool(Some(0)).is_none());
+    assert!(generation.recovery_pool(Some(1)).is_some());
+    generation.observe().handle.unwrap().close();
+    generation.shutdown().await;
+    fixture.close_async().await.unwrap();
 }

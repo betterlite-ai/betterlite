@@ -1,3 +1,4 @@
+use crate::worker_heartbeat::{HeartbeatDatabase, HeartbeatFuture, PostgresDatabase};
 use std::error::Error as StdError;
 use std::io::{Error as IoError, ErrorKind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,11 +11,10 @@ use tokio::time::timeout as time_limit;
 use crate::database_faults::native::{NativeFault, classify_sqlstate, is_native_transport_error};
 use crate::database_reencryption::MigrationError;
 use crate::database_tls::options::{ConnectionOptionsError, native_connection_options};
-use crate::postgres_store::diagnostics::PoolFailure;
-use crate::postgres_store::errors::DbError;
-use crate::postgres_store::session::PostgresStore;
+use crate::postgres_store::{diagnostics::PoolFailure, errors::DbError, session::PostgresStore};
 
 use super::handle::{PoolFuture, PoolHandle, PoolProvider, PoolTransport};
+use super::{access::RefreshTrigger, generation::PoolGeneration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NativePoolError {
@@ -68,19 +68,13 @@ pub fn session_is_transport_error(error: &DbError) -> bool {
 
 #[must_use]
 pub fn migration_is_transport_error(error: &MigrationError) -> bool {
-    match error {
-        MigrationError::Read(source) | MigrationError::Write(source) => postgres_transport(source),
-        MigrationError::InvalidRow { source, .. } => {
-            source.as_ref().is_some_and(postgres_transport)
-        }
-        MigrationError::Connect(source) => pool_transport(&source.driver),
-        MigrationError::Decode(_)
-        | MigrationError::NotText
-        | MigrationError::Encrypt(_)
-        | MigrationError::Json(_)
-        | MigrationError::Logger(_)
-        | MigrationError::Unrebuildable => false,
+    if let MigrationError::Connect(failure) = error {
+        return pool_transport(&failure.driver);
     }
+    error
+        .source()
+        .and_then(|source| source.downcast_ref())
+        .is_some_and(postgres_transport)
 }
 
 // Reuses the session-acquisition failure as a migration cause when it is a transport error.
@@ -88,22 +82,17 @@ pub fn migration_from_session_error(error: DbError) -> Result<MigrationError, Db
     if !session_is_transport_error(&error) {
         return Err(error);
     }
-    match error {
-        DbError::NoDbConnected => Ok(MigrationError::Connect(PoolFailure {
-            driver: PoolError::Closed,
-        })),
-        DbError::Pool { source } => Ok(MigrationError::Connect(source)),
+    let driver = match error {
+        DbError::NoDbConnected => PoolError::Closed,
+        DbError::Pool { source } => source.driver,
         DbError::Backend { source } | DbError::SqlState { source, .. } => {
-            Ok(MigrationError::Connect(PoolFailure {
-                driver: PoolError::Backend(source.driver),
-            }))
+            PoolError::Backend(source.driver)
         }
-        DbError::InvalidRecord { source } => Err(DbError::InvalidRecord { source }),
-        DbError::CreateNull => Err(DbError::CreateNull),
-        DbError::UniqueViolation { constraint, source } => {
-            Err(DbError::UniqueViolation { constraint, source })
-        }
-    }
+        other @ (DbError::InvalidRecord { .. }
+        | DbError::CreateNull
+        | DbError::UniqueViolation { .. }) => return Err(other),
+    };
+    Ok(MigrationError::Connect(PoolFailure { driver }))
 }
 
 fn pool_transport(error: &PoolError) -> bool {
@@ -122,7 +111,7 @@ fn postgres_transport(error: &tokio_postgres::Error) -> bool {
 }
 
 fn is_io_transport(error: &tokio_postgres::Error) -> bool {
-    let mut current: Option<&(dyn StdError + 'static)> = error.source();
+    let mut current = error.source();
     while let Some(source) = current {
         if let Some(io) = source.downcast_ref::<IoError>() {
             return matches!(
@@ -150,6 +139,24 @@ pub struct NativePool {
 }
 
 impl NativePool {
+    // Checkout and SQL share a deadline. Each beat can acquire a new session after an outage.
+    fn beat<'db, T, F, Fut>(&'db self, run: F) -> HeartbeatFuture<'db, T, NativePoolError>
+    where
+        F: FnOnce(PostgresDatabase<Client>) -> Fut + Send + 'db,
+        Fut: Future<Output = Result<T, tokio_postgres::Error>> + Send + 'db,
+    {
+        Box::pin(async move {
+            let beat = async move {
+                let client = self.session().await?;
+                run(PostgresDatabase { client })
+                    .await
+                    .map_err(|source| NativePoolError::Query { source })
+            };
+            time_limit(Duration::from_secs(5), beat)
+                .await
+                .map_err(|_elapsed| NativePoolError::Timeout)?
+        })
+    }
     #[must_use]
     pub fn store(&self) -> PostgresStore {
         PostgresStore {
@@ -245,4 +252,38 @@ impl PoolProvider for NativePoolProvider {
             connected: AtomicBool::new(false),
         })
     }
+}
+
+impl HeartbeatDatabase for NativePool {
+    type Error = NativePoolError;
+    fn upsert<'db>(
+        &'db self,
+        worker: &'db str,
+        host: &'db str,
+    ) -> HeartbeatFuture<'db, (), Self::Error> {
+        self.beat(move |db| async move { db.upsert(worker, host).await })
+    }
+    fn prune(&self, seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
+        self.beat(move |db| async move { db.prune(seconds).await })
+    }
+    fn deregister<'db>(&'db self, worker: &'db str) -> HeartbeatFuture<'db, (), Self::Error> {
+        self.beat(move |db| async move { db.deregister(worker).await })
+    }
+    fn count_live_workers(
+        &self,
+        seconds: f64,
+    ) -> HeartbeatFuture<'_, Vec<Option<i32>>, Self::Error> {
+        self.beat(move |db| async move { db.count_live_workers(seconds).await })
+    }
+}
+
+#[must_use]
+pub fn recovery_pool<T: RefreshTrigger, C: StdError + Send + Sync + 'static>(
+    generation: &PoolGeneration<NativePoolProvider, T, C>,
+    expected: Option<u64>,
+) -> Option<Pool> {
+    let _guard = generation.replacement_lock.try_lock().ok()?;
+    let observed = generation.observe();
+    let pool = observed.handle?;
+    (Some(observed.generation) == expected).then(|| pool.pool.clone())
 }

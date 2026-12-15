@@ -73,9 +73,9 @@ pub(super) fn coordination_settings(
     config: &Config,
 ) -> Result<CoordinationRedisSettings, DatabaseStepError> {
     let value = json_object(&config.document.values);
-    CoordinationRedisSettings::from_config(&value).map_err(|source| DatabaseStepError::Redis {
-        source: Box::new(source),
-    })
+    CoordinationRedisSettings::from_config(&value)
+        .map_err(Box::new)
+        .map_err(DatabaseStepError::Redis)
 }
 
 fn json_object(fields: &ConfigObject) -> JsonValue {
