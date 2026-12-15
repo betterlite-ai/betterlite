@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{Request, State};
+use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_route_patterns::canonical::{
@@ -30,6 +32,7 @@ use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 use crate::virtual_key_auth::authenticate as virtual_key_authenticate;
+use crate::virtual_key_auth::authorize as virtual_key_authorize;
 
 #[path = "../routes/key_auth.rs"]
 pub mod key_auth;
@@ -40,6 +43,12 @@ mod tests;
 pub(crate) struct AuthSettings {
     pub master_key: Option<SecretString>,
     pub routes: Settings,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AuthDenial {
+    Http,
+    WebSocket,
 }
 
 pub(crate) async fn stage(
@@ -68,7 +77,7 @@ pub(crate) async fn stage(
         next.run(request).await
     } else {
         let failure_response: fn(&StageFailure) -> Response = failure_response_for(&path);
-        run_auth_stage(settings, request, next, failure_response).await
+        run_auth_stage(settings, request, next, failure_response, AuthDenial::Http).await
     }
 }
 
@@ -77,24 +86,64 @@ pub(crate) async fn run_auth_stage(
     request: Request,
     next: Next,
     failure_response: fn(&StageFailure) -> Response,
+    mode: AuthDenial,
 ) -> Response {
-    if let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() {
-        return Box::pin(virtual_key_authenticate(
-            state,
-            settings.master_key,
+    let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() else {
+        return Box::pin(super::authenticate(
+            State(settings.master_key),
             request,
             next,
             failure_response,
         ))
         .await;
+    };
+    match mode {
+        AuthDenial::Http => {
+            Box::pin(virtual_key_authenticate(
+                state,
+                settings.master_key,
+                request,
+                next,
+                failure_response,
+            ))
+            .await
+        }
+        AuthDenial::WebSocket => {
+            websocket_authorized(state, settings.master_key, request, next, failure_response).await
+        }
     }
-    Box::pin(super::authenticate(
-        State(settings.master_key),
+}
+
+async fn websocket_authorized(
+    state: Arc<ServerState>,
+    master_key: Option<SecretString>,
+    request: Request,
+    next: Next,
+    failure_response: fn(&StageFailure) -> Response,
+) -> Response {
+    match Box::pin(virtual_key_authorize(
+        state,
+        master_key,
         request,
-        next,
         failure_response,
     ))
     .await
+    {
+        Ok(authenticated) => next.run(authenticated).await,
+        Err(denied) => {
+            if let Some(failure) = denied.failure.as_deref() {
+                tracing::debug!(?failure, "the WebSocket key check was rejected");
+            }
+            empty_forbidden()
+        }
+    }
+}
+
+// uvicorn closes a WebSocket handshake before accept with an empty 403
+pub(crate) fn empty_forbidden() -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::FORBIDDEN;
+    response
 }
 
 fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {

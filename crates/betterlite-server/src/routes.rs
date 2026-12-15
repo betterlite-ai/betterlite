@@ -287,7 +287,7 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
         .merge(compliance_router::routes(&state))
         .merge(fallback_management::routes(&state))
         .route_layer(middleware::from_fn_with_state(
-            auth.clone(),
+            auth,
             auth_route_patterns::stage,
         ))
         .layer(Extension(outside_state));

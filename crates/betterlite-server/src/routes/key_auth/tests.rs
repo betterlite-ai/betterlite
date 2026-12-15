@@ -3,15 +3,19 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Json;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
@@ -37,18 +41,83 @@ async fn unkeyed_handler() -> StatusCode {
     StatusCode::OK
 }
 
+async fn sensitivity_handler(
+    Extension(_auth): Extension<UserAPIKeyAuth>,
+    headers: HeaderMap,
+) -> StatusCode {
+    if headers
+        .get("authorization")
+        .is_some_and(HeaderValue::is_sensitive)
+    {
+        StatusCode::OK
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
 #[derive(Deserialize)]
 struct EchoedAuth {
     api_key: Option<String>,
+    user_id: Option<String>,
 }
 
-fn state_with_master_key() -> Arc<ServerState> {
+struct VirtualKeyResolver {
+    token: UserAPIKeyAuth,
+}
+
+#[async_trait]
+impl MasterKeyResolver for VirtualKeyResolver {
+    async fn resolve(&self, _hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
+        Ok(self.token.clone())
+    }
+}
+
+fn state_from_yaml(source: &str) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("general_settings:\n  master_key: sk-master\n")
+    .load(source)
     .unwrap();
     state_for(&config)
+}
+
+fn state_with_master_key() -> Arc<ServerState> {
+    state_from_yaml("general_settings:\n  master_key: sk-master\n")
+}
+
+fn virtual_key_token(models: &[&str]) -> UserAPIKeyAuth {
+    let fields = BTreeMap::from([
+        (
+            "token".to_owned(),
+            JsonData::String("sk-test-hash".to_owned()),
+        ),
+        ("user_id".to_owned(), JsonData::String("user-1".to_owned())),
+        (
+            "models".to_owned(),
+            JsonData::Array(
+                models
+                    .iter()
+                    .map(|model| JsonData::String((*model).to_owned()))
+                    .collect(),
+            ),
+        ),
+    ]);
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+}
+
+fn state_with_virtual_key(models: &[&str]) -> Arc<ServerState> {
+    let mut state = state_with_master_key();
+    let resolver: Arc<dyn MasterKeyResolver> = Arc::new(VirtualKeyResolver {
+        token: virtual_key_token(models),
+    });
+    let slot = Arc::get_mut(&mut state).expect("the state is unshared");
+    slot.auth_key_validation.has_database = true;
+    *slot
+        .master_database_auth
+        .resolver
+        .lock()
+        .expect("the resolver slot locks") = Some(resolver);
+    state
 }
 
 fn keyed_router(state: &Arc<ServerState>, path: &str) -> Router {
@@ -86,7 +155,8 @@ async fn upgrade_response(
     path: &str,
     headers: &[(&str, &str)],
 ) -> Response {
-    keyed_router(state, path)
+    let route = path.split('?').next().unwrap_or(path);
+    keyed_router(state, route)
         .oneshot(upgrade_request(path, headers))
         .await
         .unwrap()
@@ -104,6 +174,13 @@ async fn assert_master_key_reached(response: Response) {
     let body = body_bytes(response).await;
     let echoed: EchoedAuth = serde_json::from_slice(&body).unwrap();
     assert_eq!(echoed.api_key.as_deref(), Some("litellm_proxy_master_key"));
+}
+
+async fn assert_virtual_key_reached(response: Response) {
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_bytes(response).await;
+    let echoed: EchoedAuth = serde_json::from_slice(&body).unwrap();
+    assert_eq!(echoed.user_id.as_deref(), Some("user-1"));
 }
 
 async fn assert_empty_forbidden(response: Response) {
@@ -220,11 +297,131 @@ async fn websocket_upgrade_headers_are_case_insensitive() {
     assert_master_key_reached(response).await;
 }
 
+#[tokio::test]
+async fn websocket_mixed_connection_tokens_reach_handler() {
+    let state = state_with_master_key();
+    let request = Request::get("/v1/realtime")
+        .header("connection", "keep-alive, Upgrade")
+        .header("upgrade", "WebSocket")
+        .header("sec-websocket-protocol", PROTOCOL_KEY)
+        .body(Body::empty())
+        .unwrap();
+    let response = keyed_router(&state, "/v1/realtime")
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_master_key_reached(response).await;
+}
+
+#[tokio::test]
+async fn websocket_unconfigured_litellm_header_is_ignored() {
+    let state = state_with_master_key();
+    let response = upgrade_response(
+        &state,
+        "/v1/realtime",
+        &[
+            ("authorization", "Bearer sk-master"),
+            ("x-litellm-api-key", "Bearer sk-other"),
+        ],
+    )
+    .await;
+    assert_master_key_reached(response).await;
+}
+
+#[tokio::test]
+async fn websocket_configured_litellm_header_selects_credential() {
+    let state = state_from_yaml(
+        "general_settings:\n  master_key: sk-master\n  litellm_key_header_name: x-litellm-api-key\n",
+    );
+    let response = upgrade_response(
+        &state,
+        "/v1/realtime",
+        &[
+            ("authorization", "Bearer sk-other"),
+            ("x-litellm-api-key", "Bearer sk-master"),
+        ],
+    )
+    .await;
+    assert_master_key_reached(response).await;
+}
+
+#[tokio::test]
+async fn websocket_configured_litellm_header_conflict_is_rejected() {
+    let state = state_from_yaml(
+        "general_settings:\n  master_key: sk-master\n  litellm_key_header_name: x-litellm-api-key\n",
+    );
+    let response = upgrade_response(
+        &state,
+        "/v1/realtime",
+        &[
+            ("authorization", "Bearer sk-master"),
+            ("x-litellm-api-key", "Bearer sk-other"),
+        ],
+    )
+    .await;
+    assert_empty_forbidden(response).await;
+}
+
+#[tokio::test]
+async fn websocket_non_ascii_authorization_rejects_with_valid_api_key() {
+    let state = state_with_master_key();
+    let authorization =
+        HeaderValue::from_bytes(b"\xff sk-master").expect("opaque bytes are a valid header value");
+    let request = Request::get("/v1/realtime")
+        .header("connection", "Upgrade")
+        .header("upgrade", "WebSocket")
+        .header("authorization", authorization)
+        .header("api-key", "sk-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = keyed_router(&state, "/v1/realtime")
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_empty_forbidden(response).await;
+}
+
+#[tokio::test]
+async fn websocket_synthesized_authorization_is_sensitive() {
+    let state = state_with_master_key();
+    let router = with_key_auth(
+        Router::new().route("/v1/realtime", get(sensitivity_handler)),
+        &state,
+    );
+    let response = router
+        .oneshot(subprotocol_upgrade("/v1/realtime"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn websocket_model_query_denies_unlisted_model() {
+    let state = state_with_virtual_key(&["gpt-allowed"]);
+    let credentials = [("sec-websocket-protocol", "openai-insecure-api-key.sk-test")];
+    let denied = upgrade_response(&state, "/v1/realtime?model=gpt-denied", &credentials).await;
+    assert_empty_forbidden(denied).await;
+    let allowed = upgrade_response(&state, "/v1/realtime?model=gpt-allowed", &credentials).await;
+    assert_virtual_key_reached(allowed).await;
+    let repeated = upgrade_response(
+        &state,
+        "/v1/realtime?model=gpt-denied&model=gpt-allowed",
+        &credentials,
+    )
+    .await;
+    assert_virtual_key_reached(repeated).await;
+}
+
 #[rstest]
 #[case::plain_get(Method::GET, &[])]
 #[case::plain_get_with_subprotocol(Method::GET, &[("sec-websocket-protocol", PROTOCOL_KEY)])]
 #[case::connection_only(Method::GET, &[
     ("connection", "Upgrade"),
+    ("sec-websocket-protocol", PROTOCOL_KEY),
+])]
+#[case::connection_token_is_not_upgrade(Method::GET, &[
+    ("connection", "keep-alive, upgraded"),
+    ("upgrade", "websocket"),
     ("sec-websocket-protocol", PROTOCOL_KEY),
 ])]
 #[case::upgrade_only(Method::GET, &[
