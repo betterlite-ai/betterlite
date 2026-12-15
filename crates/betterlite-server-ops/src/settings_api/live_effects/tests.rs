@@ -337,7 +337,7 @@ async fn live_effects_save_config_keeps_config_unlocked_during_database_io() {
         values: new_values.clone(),
         baseline: Some(old_section),
     };
-    let mut save = Box::pin(saving.save_config(&mut snapshot));
+    let mut save = saving.save_config(&mut snapshot);
     assert!(save.as_mut().now_or_never().is_none());
     timeout(Duration::from_secs(5), reached.notified())
         .await
@@ -448,7 +448,7 @@ async fn live_effects_save_config_keeps_concurrent_state_updates() {
         values: new_values,
         baseline: Some(old_section),
     };
-    let mut save = Box::pin(saving.save_config(&mut snapshot));
+    let mut save = saving.save_config(&mut snapshot);
     assert!(save.as_mut().now_or_never().is_none());
     timeout(Duration::from_secs(5), reached.notified())
         .await
