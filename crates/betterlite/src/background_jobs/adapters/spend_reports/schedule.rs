@@ -60,8 +60,7 @@ fn first_fire(
     )
 }
 
-// Submit one instance per wakeup. The dispatcher's 10,000-entry cap must never
-// split a single backlog into competing instances.
+// One instance per wakeup keeps the dispatcher's 10,000-entry cap from splitting a backlog.
 #[derive(Clone, Copy)]
 struct ReportBatch {
     first: DateTime<Utc>,
@@ -89,8 +88,7 @@ async fn run_batch(
         run_report(parts, job).await;
         return;
     }
-    // Recheck grace after each send. Consume Tokio's cooperative budget even
-    // when an entire chunk of overdue occurrences misses its grace period.
+    // Consume Tokio's cooperative budget even when every occurrence misses its grace period.
     let grace = i64::try_from(parts.defaults.misfire_grace_seconds)
         .ok()
         .and_then(TimeDelta::try_seconds);
@@ -181,8 +179,7 @@ pub(super) async fn run_spend_job(
         let record = report_record(&parts, job, Arc::clone(&schedule.base), batch);
         let _previous = runner.jobs.insert(job.id.to_owned(), record);
         runner.dispatch_due(&parts.clock, parts.defaults);
-        // A backwards correction between wakeup and dispatch can leave the
-        // one-shot record pending. Retry from the same first occurrence.
+        // Retry the same occurrence if a backwards clock correction left the record pending.
         if runner.jobs.is_empty() {
             next_fire = schedule
                 .base

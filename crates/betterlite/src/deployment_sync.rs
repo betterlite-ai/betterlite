@@ -26,7 +26,7 @@ use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_server_inference::router_preview_validation::catalog::{
-    AutoRouterCatalog, AutoRouterCatalogEntry, build_auto_router_catalog,
+    AutoRouterCatalog, AutoRouterCatalogEntry,
 };
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::model_reload::cache::ReconcileOutcome as ServerReconcileOutcome;
@@ -58,7 +58,7 @@ pub struct DeploymentSync {
     data: ReconcileData,
     master_key_set: bool,
     reconcile_lock: ModelReconcileLock,
-    catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
+    pub(crate) catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
     callbacks: Mutex<CallbackState>,
     router_settings: Mutex<RouterRuntimeSettings>,
     config_sync: SubscriberSlot,
@@ -123,12 +123,6 @@ impl DeploymentSync {
     pub async fn add_rows(&self, rows: Vec<ProxyModelTable>) -> Result<(), DeploymentSyncError> {
         let environment = self.data.environment.lock().await.clone();
         router_sync::add_deployments(self, &rows, &environment)
-    }
-
-    // A successful tuning read updates the preview catalog even when model loading is disabled.
-    pub(crate) fn refresh_model_catalog(&self, rows: &[ProxyModelTable]) {
-        let catalog = build_auto_router_catalog(rows, self.data.cipher.as_ref());
-        *lock(&self.catalog) = catalog;
     }
 
     // start_config_sync_subscriber: only with Redis and only while none is running

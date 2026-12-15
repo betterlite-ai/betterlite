@@ -661,8 +661,7 @@ async fn a_locked_model_table_skips_the_gate_before_startup_stalls() {
             .contains("timed out reading tuning model rows")
     );
     assert!(logs.contents().contains("gate not enforced this boot"));
-    // The other slot still holds the lock. A recycled connection with an abandoned
-    // SELECT would leave this borrower waiting behind it.
+    // The other slot still holds the lock, so the pool must replace the busy connection.
     assert_eq!(database.store.pool.as_ref().unwrap().status().size, 1);
     timeout(Duration::from_secs(5), async {
         let fresh = database.store.session().await.unwrap();
@@ -680,8 +679,7 @@ async fn server_cancelled_model_reads_discard_the_connection() {
     let (logs, _guard) = capture_logs();
     let database = Database::new().await;
     let client = database.store.session().await.unwrap();
-    // Exercise PostgreSQL's QUERY_CANCELED response independently of the
-    // race between the client timer and the server's statement timeout.
+    // Force QUERY_CANCELED without racing the client timer.
     client
         .batch_execute(
             r#"

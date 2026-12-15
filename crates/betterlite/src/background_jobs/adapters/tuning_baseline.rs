@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -13,6 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_router::router_predicates::lists::config_deployments;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server_inference::router_preview_validation::catalog::build_auto_router_catalog;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use deadpool_postgres::Object as PooledClient;
 use tokio::sync::Mutex as AsyncMutex;
@@ -183,7 +184,13 @@ impl TuningGate for TuningBaseline {
         };
         let rows = catalog::load(&store).await;
         if let Some(models) = &rows {
-            self.parts.deployment_sync.refresh_model_catalog(models);
+            let catalog = build_auto_router_catalog(models, self.parts.cipher.as_ref());
+            *self
+                .parts
+                .deployment_sync
+                .catalog
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = catalog;
         }
         let configured = self.configured_deployments();
         let stored = decrypt::database_deployments(&self.parts, rows).await?;
