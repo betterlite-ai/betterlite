@@ -7,16 +7,16 @@ use betterlite_db::{
     key_repository::TokenTableAccess, postgres_store::session::PostgresStore,
     team_repository::repository::TeamTable,
 };
+use betterlite_env::number;
 use betterlite_policy::records::{
     attachment::PolicyAttachmentCreateRequest, resolution::AttachmentImpactResponse,
 };
 use std::collections::HashSet;
 
 pub fn row_limit_from_env(value: Option<&str>) -> Result<u32, AttachmentImpactError> {
-    match value {
-        None | Some("") => Ok(1000),
-        Some(text) => Ok(text.trim().parse()?),
-    }
+    number("MAX_POLICY_ESTIMATE_IMPACT_ROWS", value.unwrap_or_default())
+        .map(|parsed| parsed.unwrap_or(1000))
+        .map_err(AttachmentImpactError::Limit)
 }
 
 #[derive(Clone)]
@@ -48,7 +48,8 @@ impl AttachmentImpact {
                 affected_teams_count: -1,
                 sample_keys: vec!["(global scope — affects all keys)".to_owned()],
                 sample_teams: vec!["(global scope — affects all teams)".to_owned()],
-                ..AttachmentImpactResponse::default()
+                unnamed_keys_count: 0,
+                unnamed_teams_count: 0,
             });
         }
         let tags = request.tags.as_deref().unwrap_or_default();
