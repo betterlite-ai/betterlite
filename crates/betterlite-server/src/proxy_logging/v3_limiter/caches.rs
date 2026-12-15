@@ -206,15 +206,17 @@ fn pipeline_increment(op: &IncrementOperation) -> RedisPipelineIncrement {
         ttl: op.ttl,
     }
 }
-fn json_from<T: Serialize + ?Sized>(value: &T) -> Option<Json> {
-    serde_json::to_string(value)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Json>(&text).ok())
+fn json_from<T>(value: &T) -> Option<Json>
+where
+    T: Serialize + ?Sized,
+{
+    serde_json::from_str(&serde_json::to_string(value).ok()?).ok()
 }
-fn json_into<T: DeserializeOwned>(value: &Json) -> Option<T> {
-    serde_json::to_string(value)
-        .ok()
-        .and_then(|text| serde_json::from_str::<T>(&text).ok())
+fn json_into<T>(value: &Json) -> Option<T>
+where
+    T: DeserializeOwned,
+{
+    serde_json::from_str(&serde_json::to_string(value).ok()?).ok()
 }
 fn counter_from_json(value: &Json) -> Option<CacheCounterValue> {
     match value {

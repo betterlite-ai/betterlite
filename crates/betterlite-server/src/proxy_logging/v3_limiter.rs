@@ -123,9 +123,9 @@ struct CacheStores {
 
 fn build_stores(cache: Arc<DualCache<LocalMemoryOps>>, scripts: &ScriptSet) -> CacheStores {
     let shared = Arc::new(UsageCachePorts { cache });
-    let counter: Arc<dyn CounterCache> = Arc::clone(&shared);
-    let gauge: Arc<dyn GaugeCache> = Arc::clone(&shared);
-    let usage: Arc<dyn UsageIncrements> = Arc::clone(&shared);
+    let counter: Arc<dyn CounterCache> = Arc::<UsageCachePorts>::clone(&shared);
+    let gauge: Arc<dyn GaugeCache> = Arc::<UsageCachePorts>::clone(&shared);
+    let usage: Arc<dyn UsageIncrements> = Arc::<UsageCachePorts>::clone(&shared);
     let windows = Arc::new(WindowStore {
         cache: Arc::clone(&counter),
         rate_limiter_script: scripts.rate_limiter.as_ref().map(Arc::clone),
