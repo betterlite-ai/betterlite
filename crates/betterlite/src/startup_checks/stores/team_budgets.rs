@@ -179,19 +179,7 @@ impl DatabaseTeamBudgets {
         .map_err(PortError::from_error)?
         .map_err(PortError::from_error)?
         .ok_or_else(|| PortError::new("Team doesn't exist. Got=None"))?;
-        let synced = within_deadline(
-            "team budget access group sync",
-            deadline_seconds,
-            sync_team_access_groups(
-                self.database.store.as_ref(),
-                self.invalidation.as_ref(),
-                team_id,
-            ),
-        )
-        .await
-        .map_err(PortError::from_error)?
-        .map_err(PortError::from_error);
-        synced?;
+        self.sync_access_groups(team_id, deadline_seconds).await?;
         let mut cached = LiteLLMTeamTableCachedObj {
             team,
             last_refreshed_at: None,
@@ -200,6 +188,25 @@ impl DatabaseTeamBudgets {
             "team budget cache refresh",
             deadline_seconds,
             self.invalidation.cache_team_object(team_id, &mut cached),
+        )
+        .await
+        .map_err(PortError::from_error)?
+        .map_err(PortError::from_error)
+    }
+
+    async fn sync_access_groups(
+        &self,
+        team_id: &str,
+        deadline_seconds: f64,
+    ) -> Result<(), PortError> {
+        within_deadline(
+            "team budget access group sync",
+            deadline_seconds,
+            sync_team_access_groups(
+                self.database.store.as_ref(),
+                self.invalidation.as_ref(),
+                team_id,
+            ),
         )
         .await
         .map_err(PortError::from_error)?
