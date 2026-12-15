@@ -170,8 +170,8 @@ async fn write_budget_query(
         } => {
             transaction
                 .execute(
-                    "INSERT INTO \"LiteLLM_BudgetTable\" \\
-                     (\"budget_id\", \"max_budget\", \"budget_duration\", \"budget_reset_at\", \"created_by\", \"updated_by\") \\
+                    "INSERT INTO \"LiteLLM_BudgetTable\" \
+                     (\"budget_id\", \"max_budget\", \"budget_duration\", \"budget_reset_at\", \"created_by\", \"updated_by\") \
                      VALUES ($1, $2::text::double precision, $3, $4::text::timestamp, $5, $5)",
                     &[&budget_id, &budget_text, &budget_duration, &reset_at, &actor],
                 )

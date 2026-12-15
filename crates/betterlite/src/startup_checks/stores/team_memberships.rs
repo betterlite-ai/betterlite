@@ -130,8 +130,8 @@ async fn update_membership_rows(
 ) -> Result<(), PortError> {
     transaction
         .execute(
-            "INSERT INTO \"LiteLLM_TeamMembership\" (\"user_id\", \"team_id\", \"budget_id\") \\
-             SELECT member.user_id, $1, $3 FROM unnest($2::TEXT[]) AS member(user_id) \\
+            "INSERT INTO \"LiteLLM_TeamMembership\" (\"user_id\", \"team_id\", \"budget_id\") \
+             SELECT member.user_id, $1, $3 FROM unnest($2::TEXT[]) AS member(user_id) \
              ON CONFLICT (\"user_id\", \"team_id\") DO NOTHING",
             &[&team_id, &members, &budget_id],
         )

@@ -76,11 +76,11 @@ async fn run_transaction(
             "SELECT \
                 set_config('statement_timeout', CASE \
                     WHEN current_setting('statement_timeout')::interval = interval '0' \
-                      OR current_setting('statement_timeout')::interval > $1::interval \
+                      OR current_setting('statement_timeout')::interval > $1::text::interval \
                     THEN $1 ELSE current_setting('statement_timeout') END, true), \
                 set_config('lock_timeout', CASE \
                     WHEN current_setting('lock_timeout')::interval = interval '0' \
-                      OR current_setting('lock_timeout')::interval > $1::interval \
+                      OR current_setting('lock_timeout')::interval > $1::text::interval \
                     THEN $1 ELSE current_setting('lock_timeout') END, true)",
             &[&timeout],
         )
