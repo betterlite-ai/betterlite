@@ -106,7 +106,7 @@ fn postgres_transport(error: &tokio_postgres::Error) -> bool {
         return classify_sqlstate(code) == NativeFault::ConnectionUnavailable;
     }
     error.is_closed()
-        || std::iter::successors(error.source(), |cause| cause.source())
+        || std::iter::successors(error.source(), |&cause| cause.source())
             .find_map(|cause| cause.downcast_ref::<IoError>())
             .is_some_and(|io| {
                 matches!(
