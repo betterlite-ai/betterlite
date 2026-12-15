@@ -1,6 +1,6 @@
-use std::error::Error as _;
+use std::collections::BTreeMap;
+use std::error::Error;
 use std::future::pending;
-use std::num::TryFromIntError;
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,10 +18,21 @@ use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::{BASE_DEFAULT_TTL_SECONDS, BackendError};
 use betterlite_cache::coordinator::{AsyncCacheProtocol as _, EventDrivenCacheCoordinator};
 use betterlite_cache::dual_cache::DualCacheError;
+use betterlite_config::sections::redis_failure_policy::Settings as BreakerSettings;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_models::decisions::Json;
+use betterlite_redis::cache_primitives::decode::CachedValue;
+use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
+use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
+use betterlite_redis::redis_client_reuse::store::RedisClientStore;
+use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_redis::request_batch::scope::request_redis_batch_scope;
+use betterlite_redis_fixture::server::RedisFixture;
+use betterlite_router::redis_failure_policy::Settings as RedisPolicy;
+use betterlite_server_ops::coord_redis_boot::build::build_from_env;
+use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::sync::Semaphore;
@@ -147,7 +158,7 @@ async fn auth_cache_write_errors_keep_the_backend_cause() {
 async fn wide_number_conversion_fails_before_the_cache_write() {
     let case = Case::new().await;
     let store = database_global_spend(&case);
-    let wide = CacheValue::Text(u64::MAX.to_string());
+    let wide = CacheValue::Text(format!("{}0", Decimal::MAX));
     let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
     let error = FetcherCache {
         cache: store.cache.as_ref(),
@@ -156,10 +167,106 @@ async fn wide_number_conversion_fails_before_the_cache_write() {
     .async_set_cache(key, wide, None)
     .await
     .unwrap_err();
-    assert!(matches!(error, FetcherCacheError::Wide(_)));
-    assert!(error.source().unwrap().is::<TryFromIntError>());
+    assert!(matches!(error, FetcherCacheError::Range(_)));
+    assert!(error.source().unwrap().is::<rust_decimal::Error>());
     assert_eq!(store.cache.async_get(key, false).await, None);
     case.close().await;
+}
+
+#[tokio::test]
+async fn cold_request_receives_spend_above_the_signed_integer_limit() {
+    let case = Case::new().await;
+    case.execute(
+        r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend") VALUES ('litellm-proxy-budget', 1e19)"#,
+    )
+    .await;
+    let store = database_global_spend(&case);
+    let source = Some(store.fetcher.as_ref());
+    let total = Decimal::from(10_000_000_000_000_000_000_u64);
+    let spend = get_global_proxy_spend(Decimal::TEN, source, "admin", "token")
+        .await
+        .unwrap();
+    assert_eq!(spend, Some(total));
+    case.execute(r#"DELETE FROM "LiteLLM_UserTable" WHERE "user_id" = 'litellm-proxy-budget'"#)
+        .await;
+    let hit = get_global_proxy_spend(Decimal::TEN, source, "admin", "token")
+        .await
+        .unwrap();
+    assert_eq!(hit, Some(total));
+    case.close().await;
+}
+
+#[tokio::test]
+async fn request_cache_preserves_every_digit_of_a_wide_total() {
+    let rows = Arc::new(StalledRows {
+        calls: AtomicUsize::new(0),
+    });
+    let store = global_spend(rows, 5.0_f64);
+    let cache = &store.fetcher.cache;
+    let total = Decimal::from(u64::MAX);
+    cache
+        .async_set_cache(
+            GLOBAL_PROXY_SPEND_CACHE_KEY,
+            CacheValue::Text(total.to_string()),
+            None,
+        )
+        .await
+        .unwrap();
+    let spend =
+        get_global_proxy_spend(Decimal::TEN, Some(store.fetcher.as_ref()), "admin", "token")
+            .await
+            .unwrap();
+    assert_eq!(spend, Some(total));
+}
+
+struct RedisEvents;
+
+impl ServiceHooks for RedisEvents {
+    fn success(&self, _event: &ServiceEvent) {}
+
+    fn failure(&self, _event: &ServiceEvent, _error: &(dyn Error + Send + Sync)) {}
+}
+
+#[tokio::test]
+async fn request_batches_the_redis_set_and_publishes_to_memory_immediately() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let env = BTreeMap::from([("REDIS_URL".to_owned(), fixture.as_ref().to_owned())]);
+    let wiring = RedisCacheWiring {
+        factory: Arc::new(LiveClientFactory::new(None)),
+        store: Arc::new(RedisClientStore::new()),
+        hooks: Arc::new(RedisEvents),
+        policy: RedisPolicy::from(&BreakerSettings::default()),
+        clock: Arc::new(|| Duration::ZERO),
+        default_ttl: BASE_DEFAULT_TTL_SECONDS,
+        default_major_version: 7,
+    };
+    let redis = Arc::new(build_from_env(&wiring, &env).await.unwrap().unwrap());
+    let rows = Arc::new(GatedRows {
+        spend: Some(Decimal::from(17_i64)),
+        started: Semaphore::new(0),
+        release: Semaphore::new(1),
+        calls: AtomicUsize::new(0),
+    });
+    let store = global_spend(rows, 5.0_f64);
+    store
+        .cache
+        .attach_redis_cache(Some(Arc::clone(&redis)), None);
+    let key = GLOBAL_PROXY_SPEND_CACHE_KEY;
+    let request =
+        get_global_proxy_spend(Decimal::TEN, Some(store.fetcher.as_ref()), "admin", "token");
+    let (batches, spend) = request_redis_batch_scope(Duration::from_secs(2), request).await;
+    assert_eq!(spend.unwrap(), Some(Decimal::from(17_i64)));
+    assert_eq!(batches.batch(&redis).pending(), 1);
+    assert_eq!(
+        store.cache.async_get(key, true).await,
+        Some(Json::Number(serde_json::Number::from(17_i64)))
+    );
+    assert_eq!(redis.async_get_cache(key).await.unwrap(), None);
+    batches.flush_all().await;
+    assert_eq!(
+        redis.async_get_cache(key).await.unwrap(),
+        Some(CachedValue::Number(serde_json::Number::from(17_i64)))
+    );
 }
 
 #[rstest]
