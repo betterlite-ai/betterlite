@@ -22,26 +22,103 @@ use uuid::Uuid;
 #[test]
 fn gpt_choice_fields() {
     let response = decode(br#"{"choices":[
-        {"finish_reason":"max_tokens","provider_specific_fields":{"kept":true},"message":{"content":"<reasoning>x</reasoning>y"}},
-        {"index":3,"message":{"tool_calls":[{"function":{"name":"f","arguments":"{}"}}]}}
+        {"finish_details":"max_tokens","flags":["a"],"message":{"role":"user","content":"<reasoning>x</reasoning>y"}},
+        {"index":3,"finish_reason":"length","message":{"role":"","tool_calls":[{"function":{"name":"f","arguments":"{}"}}]}},
+        {"finish_reason":"stop","message":{"tool_calls":[{"id":"id","function":{"name":"g","arguments":"{}"}}]}},
+        {"finish_reason":"stop","finish_details":"length","message":{"tool_calls":[]}},
+        {"finish_details":"","message":{"role":"assistant","content":"ok"}}
     ]}"#).unwrap();
     let first = &response.choices[0];
     assert_eq!(first.index, Some(0));
     assert_eq!(first.finish_reason.as_deref(), Some("length"));
     let native = first.provider_specific_fields.as_ref().unwrap();
-    assert_eq!(native["kept"], Json::Bool(true));
+    assert_eq!(
+        first.message.as_ref().unwrap().role.as_deref(),
+        Some("user")
+    );
+    assert_eq!(
+        native["flags"],
+        Json::List(vec![Json::Text("a".to_owned())])
+    );
+    assert_eq!(native["finish_details"].as_str(), Some("max_tokens"));
     assert_eq!(native["native_finish_reason"].as_str(), Some("max_tokens"));
     let other = &response.choices[1];
-    assert_eq!(other.index, Some(3));
-    assert_eq!(other.finish_reason.as_deref(), Some("tool_calls"));
+    assert_eq!(other.index, Some(1));
+    assert_eq!(other.finish_reason.as_deref(), Some("length"));
+    assert_eq!(
+        response.choices[2].finish_reason.as_deref(),
+        Some("tool_calls")
+    );
+    assert_eq!(response.choices[3].finish_reason.as_deref(), Some("stop"));
+    let empty = response.choices[3].message.as_ref().unwrap();
+    assert!(empty.tool_calls.is_none());
+    let fallback = &response.choices[4];
+    assert_eq!(fallback.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(fallback.provider_specific_fields.as_ref().unwrap().len(), 1);
     let message = other.message.as_ref().unwrap();
     assert_eq!(message.role.as_deref(), Some("assistant"));
-    let Json::List(calls) = &message.metadata["tool_calls"] else {
-        panic!("missing calls")
-    };
-    let tool = calls[0].as_object().unwrap();
-    assert_eq!(tool["id"], Json::Text(Uuid::nil().to_string()));
-    assert_eq!(tool["type"].as_str(), Some("function"));
+    let tool = &message.tool_calls.as_ref().unwrap()[0];
+    assert_eq!(tool.id, Some(Uuid::nil().to_string()));
+    assert_eq!(tool.kind.as_deref(), Some("function"));
+}
+
+#[test]
+fn gpt_standard_metadata() {
+    let response = decode(
+        br#"{"choices":[{"enhancements":{"extra":1},"logprobs":{"content":[]},
+        "message":{"role":"assistant","thinking_blocks":[],"audio":{"id":"a"},"images":[],
+        "tool_calls":[{"id":"one","custom":{"name":"f","input":"text"}}]}}]}"#,
+    )
+    .unwrap();
+    let choice = &response.choices[0];
+    let fields = choice.provider_specific_fields.as_ref().unwrap();
+    assert_eq!(fields["enhancements"], choice.metadata["enhancements"]);
+    assert!(choice.logprobs.is_some());
+    assert!(!fields.contains_key("logprobs"));
+    assert_eq!(choice.finish_reason.as_deref(), Some("tool_calls"));
+    let message = choice.message.as_ref().unwrap();
+    let extra = message.provider_specific_fields.as_ref().unwrap();
+    assert_eq!(
+        extra["thinking_blocks"],
+        message.metadata["thinking_blocks"]
+    );
+    assert_eq!(extra.len(), 1);
+    assert!(message.metadata.contains_key("audio"));
+    assert!(message.metadata.contains_key("images"));
+    let call = &message.tool_calls.as_ref().unwrap()[0];
+    assert_eq!(call.kind.as_deref(), Some("custom"));
+    assert_eq!(call.id.as_deref(), Some("one"));
+}
+
+#[test]
+fn gpt_provider_fields() {
+    let response = decode(br#"{"choices":[
+        {"flags":["a"],"message":{"role":"assistant","content":"plain","reasoning":"why","custom":"v","provider_specific_fields":{"stored":true,"custom":"old"}}},
+        {"message":{"role":null,"content":"<think>prior</think>text"}},
+        {"message":{"role":"user","content":"raw","reasoning_content":null,"reasoning":"ignored"}}
+    ]}"#).unwrap();
+    let first = &response.choices[0];
+    let message = first.message.as_ref().unwrap();
+    assert_eq!(message.reasoning_content.as_deref(), Some("why"));
+    let extra = message.provider_specific_fields.as_ref().unwrap();
+    assert_eq!(extra["stored"], Json::Bool(true));
+    assert_eq!(extra["custom"].as_str(), Some("v"));
+    assert_eq!(extra["reasoning"].as_str(), Some("why"));
+    let wire = serde_json::to_string(first).unwrap();
+    assert_eq!(wire.matches(r#""flags":"#).count(), 1);
+    assert_eq!(wire.matches(r#""custom":"#).count(), 1);
+    let parsed = response.choices[1].message.as_ref().unwrap();
+    assert_eq!(parsed.role.as_deref(), Some("assistant"));
+    assert_eq!(parsed.reasoning_content.as_deref(), Some("prior"));
+    assert_eq!(parsed.content.as_deref(), Some("text"));
+    assert_eq!(
+        response.choices[2]
+            .message
+            .as_ref()
+            .unwrap()
+            .reasoning_content,
+        None
+    );
 }
 
 fn logging_fixture() -> (Redactor, LoggingState) {

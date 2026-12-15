@@ -109,13 +109,23 @@ class Invoke(Protocol):
 class Message(TypedDict):
     role: str
     content: str | None
+    tool_calls: list[dict[str, JsonValue]] | None
+    provider_specific_fields: dict[str, JsonValue] | None
+    annotations: NotRequired[list[JsonValue]]
     reasoning_content: NotRequired[str | None]
+    reasoning: NotRequired[str]
+    custom: NotRequired[str]
 
 
 class Choice(TypedDict):
     index: int
     finish_reason: str
     message: Message
+    provider_specific_fields: dict[str, JsonValue]
+    logprobs: NotRequired[dict[str, JsonValue]]
+    flags: NotRequired[list[str]]
+    finish_details: NotRequired[str]
+    enhancements: NotRequired[dict[str, JsonValue]]
 
 
 class Usage(TypedDict):

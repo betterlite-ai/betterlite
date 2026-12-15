@@ -5,8 +5,10 @@ call:
     function: reply
     body: |
       {"model":"moonshot.kimi","id":"chatcmpl-fixed","created":42,"system_fingerprint":"fp-a","choices":[
-        {"index":0,"message":{"role":"assistant","content":"<reasoning>why</reasoning> done"},"finish_reason":"length"},
-        {"index":1,"message":{"role":"assistant","content":"plain"},"finish_reason":"stop"}
+        {"index":0,"flags":["a"],"message":{"role":"user","content":"<reasoning>why</reasoning> done","annotations":[],"custom":"v","provider_specific_fields":{"stored":true,"custom":"old"}},"finish_reason":"length"},
+        {"index":3,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"one","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"length"},
+        {"message":{"role":null,"content":"plain","reasoning":"thought"},"finish_details":"max_tokens"},
+        {"index":7,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"two","type":"function","function":{"name":"g","arguments":"{}"}}]},"finish_reason":"stop"}
       ],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}
 calls:
   - bedrock_moonshot: {function: error, status: 429, message: busy, headers: {retry-after: '7', x-request-id: fixture}}

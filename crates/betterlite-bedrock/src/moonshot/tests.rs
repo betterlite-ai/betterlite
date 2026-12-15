@@ -163,7 +163,7 @@ fn usage() {
         "usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#).unwrap();
     let fields: Object = serde_json::from_value(serde_json::to_value(result).unwrap()).unwrap();
     assert_eq!(fields,serde_json::from_str::<Object>(r#"{"id":"r","created":23,"model":"k","system_fingerprint":"fp","object":"chat.completion",
-        "choices":[{"index":0,"finish_reason":"length","message":{"role":"assistant","content":"OK","reasoning_content":"analysis","annotations":[]}}],
+        "choices":[{"index":0,"finish_reason":"length","provider_specific_fields":{},"message":{"role":"assistant","content":"OK","reasoning_content":"analysis","annotations":[],"tool_calls":null,"provider_specific_fields":null}}],
         "usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#).unwrap());
     let headers = ErrorHeaders::Http(vec![("retry-after".to_owned(), "5".to_owned())]);
     let failure = Config::ERROR_CLASS("slow".to_owned(), 429, headers.clone()).unwrap();
