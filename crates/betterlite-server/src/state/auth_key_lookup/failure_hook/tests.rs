@@ -102,6 +102,7 @@ struct AlertsHarness {
 
 fn alerts_with(alert_types: Vec<AlertType>) -> AlertsHarness {
     let service = Arc::new(RecordingService::default());
+    let service_logging: Arc<dyn ServiceLogging> = Arc::<RecordingService>::clone(&service);
     let tasks = TaskTracker::new();
     let alerts = Arc::new(ProxyAlerts {
         alerting: None,
@@ -111,7 +112,7 @@ fn alerts_with(alert_types: Vec<AlertType>) -> AlertsHarness {
         usage_cache: Arc::new(QuietUsage),
         slack: Arc::new(QuietSlack),
         email: None,
-        service_logging: Arc::clone(&service),
+        service_logging,
         sentry: None,
         redactor: None,
         clock: Arc::new(QuietClock),
