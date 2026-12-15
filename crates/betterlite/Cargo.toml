@@ -27,6 +27,7 @@ betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-policy = { path = "../betterlite-policy" }
+betterlite-prometheus = { path = "../betterlite-prometheus" }
 betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-provider = { path = "../betterlite-provider" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
@@ -45,10 +46,12 @@ betterlite-server-management = { path = "../betterlite-server-management" }
 betterlite-server-mcp = { path = "../betterlite-server-mcp" }
 betterlite-server-ops = { path = "../betterlite-server-ops" }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
+betterlite-server-spend = { path = "../betterlite-server-spend" }
 betterlite-websearch = { path = "../betterlite-websearch" }
 chrono = { workspace = true, features = ["clock"] }
 clap = { version = "4.6.7", features = ["derive", "env", "string"] }
 croner = "2.2.0"
+deadpool-postgres.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "std"] }
 hyper-util = { workspace = true, features = ["server-auto", "service", "tokio"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
