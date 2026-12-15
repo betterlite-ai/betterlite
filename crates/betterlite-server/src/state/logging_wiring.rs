@@ -46,6 +46,7 @@ impl Slot {
             Arc::clone(&state.shared.stream_assembler),
         )?);
         *installed = Some(Arc::clone(&built));
+        drop(installed);
         Ok(built)
     }
 }
