@@ -54,3 +54,7 @@ impl From<GuardrailFailure> for RunFailure {
         }
     }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("template previews accept text only")]
+pub(super) struct ImageUnsupported;

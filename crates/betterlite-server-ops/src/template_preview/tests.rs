@@ -6,14 +6,19 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use betterlite_guardrails::content_filter_inputs::images::{
+    ImageDescriptionCompletion as _, ImageDescriptionRequest,
+};
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_policy::template_catalog::TemplateRecord;
 use rstest::rstest;
-use serde_json::json;
 use std::borrow::Cow;
+use std::future::ready;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
 use super::error::RunFailure;
+use super::filter::TextOnly;
 use super::overall::{Action, overall_action};
 use super::request::decode_template_test;
 use super::route::routes;
@@ -21,33 +26,37 @@ use super::run::{
     ContentFilterParams, ContentFilterRunner, GuardrailTestResultEntry, TemplatePreview,
 };
 
+fn fixture(input: &str) -> TemplateRecord {
+    serde_json::from_str(input).unwrap()
+}
+
 struct Fake;
 
 impl ContentFilterRunner for Fake {
-    async fn run(
+    fn run(
         &self,
         params: &ContentFilterParams,
         text: &str,
-    ) -> Result<Vec<String>, RunFailure> {
+    ) -> impl Future<Output = Result<Vec<String>, RunFailure>> + Send {
         assert_eq!(text, "original");
-        match params.guardrail_name.as_str() {
+        ready(match params.guardrail_name.as_str() {
             "mask" => {
-                assert_eq!(params.patterns, Some(json!([{"name":"email"}])));
-                assert_eq!(params.blocked_words, Some(json!(["a"])));
-                assert_eq!(params.categories, Some(json!({"any":1_i32})));
+                assert_eq!(params.patterns, Some(fixture(r#"[{"name":"email"}]"#)));
+                assert_eq!(params.blocked_words, Some(fixture(r#"["a"]"#)));
+                assert_eq!(params.categories, Some(fixture(r#"{"any":1}"#)));
                 assert_eq!(params.pattern_redaction_format.as_deref(), Some("<hidden>"));
                 assert!(params.default_on);
                 Ok(vec!["masked".to_owned(), text.to_owned()])
             }
             "same" => Ok(vec![text.to_owned(), "ignored".to_owned()]),
             "block" => Err(RunFailure::Blocked {
-                detail: json!({"error":"denied","status":400_i32}),
+                detail: fixture(r#"{"error":"denied","status":400}"#),
             }),
             "plain" => Err(RunFailure::Blocked {
-                detail: json!("reason"),
+                detail: TemplateRecord::String("reason".to_owned()),
             }),
             "other" => Err(RunFailure::Blocked {
-                detail: json!({"error":2_i32}),
+                detail: fixture(r#"{"error":2}"#),
             }),
             "fail" => Err(RunFailure::Failed {
                 message: "oops".to_owned(),
@@ -61,7 +70,7 @@ impl ContentFilterRunner for Fake {
                 Ok(Vec::new())
             }
             name => panic!("unsupported guardrail reached runner: {name}"),
-        }
+        })
     }
 }
 
@@ -143,15 +152,26 @@ fn overall_each_adjacent_priority_both_orders() {
 }
 
 #[tokio::test]
+async fn preview_rejects_image_requests() {
+    let request = ImageDescriptionRequest {
+        model: String::new(),
+        system_prompt: "",
+        image_url: String::new(),
+    };
+    let error = TextOnly.describe(&request).await.unwrap_err();
+    assert_eq!(error.to_string(), "template previews accept text only");
+}
+
+#[tokio::test]
 async fn preview_real_temporary_filter() {
     let runner = classes::offline();
     let mut params = ContentFilterParams {
         guardrail_name: "temporary".to_owned(),
-        patterns: Some(
-            json!([{"pattern_type":"regex","pattern":"abc","name":"letters","action":"MASK"}]),
-        ),
-        blocked_words: Some(json!([{"keyword":"forbidden","action":"BLOCK"}])),
-        categories: Some(json!([])),
+        patterns: Some(fixture(
+            r#"[{"pattern_type":"regex","pattern":"abc","name":"letters","action":"MASK"}]"#,
+        )),
+        blocked_words: Some(fixture(r#"[{"keyword":"forbidden","action":"BLOCK"}]"#)),
+        categories: Some(fixture("[]")),
         pattern_redaction_format: Some("<{pattern_name}>".to_owned()),
         default_on: false,
     };
@@ -162,12 +182,12 @@ async fn preview_real_temporary_filter() {
         matches!(blocked,RunFailure::Blocked{detail} if detail["error"]=="Content blocked: keyword 'forbidden' detected")
     );
     assert!(runner.by_name("temporary").await.is_none());
-    params.patterns = Some(json!(true));
+    params.patterns = Some(TemplateRecord::Bool(true));
     assert!(matches!(
         runner.run(&params, "abc").await,
         Err(RunFailure::Failed { .. })
     ));
-    params.patterns = Some(json!([{"pattern_type":"bogus","action":"MASK"}]));
+    params.patterns = Some(fixture(r#"[{"pattern_type":"bogus","action":"MASK"}]"#));
     assert!(matches!(
         runner.run(&params, "abc").await,
         Err(RunFailure::Failed { .. })
@@ -300,9 +320,9 @@ fn route_bounds_repeated_text() {
     let definitions = vec!["{}"; 1024].join(",");
     let input =
         |text: &str| format!(r#"{{"text":"{text}","guardrail_definitions":[{definitions}]}}"#);
-    let mut text = "x".repeat(16_384);
+    let mut text = "x".repeat(0x4000);
     let accepted = decode_template_test(input(&text).as_bytes()).unwrap();
     assert_eq!(accepted.guardrail_definitions.len(), 1024);
     text.push('x');
-    assert!(decode_template_test(input(&text).as_bytes()).is_err());
+    decode_template_test(input(&text).as_bytes()).unwrap_err();
 }

@@ -46,8 +46,8 @@ impl AttachmentImpact {
             return Ok(AttachmentImpactResponse {
                 affected_keys_count: -1,
                 affected_teams_count: -1,
-                sample_keys: vec!["(global scope — affects all keys)".to_owned()],
-                sample_teams: vec!["(global scope — affects all teams)".to_owned()],
+                sample_keys: vec!["(global scope \u{2014} affects all keys)".to_owned()],
+                sample_teams: vec!["(global scope \u{2014} affects all teams)".to_owned()],
                 unnamed_keys_count: 0,
                 unnamed_teams_count: 0,
             });
@@ -123,7 +123,9 @@ pub(super) fn append_keys(
             if patterns.is_none() {
                 result.unnamed_keys_count = result.unnamed_keys_count.saturating_add(1);
             }
-        } else if !existing.contains(&row.alias)
+            continue;
+        }
+        if !existing.contains(&row.alias)
             && patterns.is_none_or(|items| matches_any(&row.alias, items))
         {
             names.push(row.alias);

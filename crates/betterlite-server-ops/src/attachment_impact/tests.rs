@@ -105,7 +105,7 @@ fn limit_values(#[case] value: Option<&str>, #[case] expected: u32) {
 #[case::fraction("1.2")]
 #[case::invalid("many")]
 fn limit_rejects_bad_text(#[case] value: &str) {
-    assert!(row_limit_from_env(Some(value)).is_err());
+    row_limit_from_env(Some(value)).unwrap_err();
 }
 
 #[derive(Parser)]
@@ -281,8 +281,8 @@ async fn estimate_no_reads() {
             affected_teams_count: -1,
             unnamed_keys_count: 0,
             unnamed_teams_count: 0,
-            sample_keys: vec!["(global scope — affects all keys)".to_owned()],
-            sample_teams: vec!["(global scope — affects all teams)".to_owned()]
+            sample_keys: vec!["(global scope \u{2014} affects all keys)".to_owned()],
+            sample_teams: vec!["(global scope \u{2014} affects all teams)".to_owned()]
         }
     );
     let models = decode_impact_request(br#"{"policy_name":"p","models":["*"]}"#).unwrap();
@@ -386,7 +386,7 @@ fn route_request_fields_and_defaults() {
     let explicit =
         decode_impact_request(br#"{"policy_name":"p","priority":0,"default":true,"models":["m"]}"#)
             .unwrap();
-    assert_eq!(explicit.priority, Some(0));
+    assert_eq!(explicit.priority, Some(0_i32));
     assert!(explicit.default);
     assert_eq!(explicit.models, Some(vec!["m".to_owned()]));
 }

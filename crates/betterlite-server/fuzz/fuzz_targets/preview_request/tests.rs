@@ -23,8 +23,8 @@ fn replay(root: &Path) -> usize {
             .as_encoded_bytes()
             .starts_with(b"invalid-")
         {
-            assert!(impact.is_err(), "{path:?}");
-            assert!(template.is_err(), "{path:?}");
+            impact.unwrap_err();
+            template.unwrap_err();
         }
         count = count.saturating_add(1);
     }

@@ -11,25 +11,25 @@ use betterlite_guardrails::{
     guardrail_registry::rows::GuardrailRows,
 };
 use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
-use std::{collections::BTreeMap, convert::Infallible};
+use std::collections::BTreeMap;
 use tokio::task::JoinSet;
 
 use super::{
-    error::{FilterError, RunFailure},
+    error::{FilterError, ImageUnsupported, RunFailure},
     run::{ContentFilterParams, ContentFilterRunner},
 };
 
 // The temporary class has no image router and never consults registered guardrails.
-enum TextOnly {}
+pub(super) struct TextOnly;
 
 #[async_trait]
 impl ImageDescriptionCompletion for TextOnly {
-    type Error = Infallible;
+    type Error = ImageUnsupported;
     async fn describe(
         &self,
         _request: &ImageDescriptionRequest,
     ) -> Result<ImageDescriptionResponse, Self::Error> {
-        match *self {}
+        Err(ImageUnsupported)
     }
 }
 

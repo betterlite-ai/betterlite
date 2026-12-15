@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::State,
-    response::{IntoResponse, Response},
+    response::{IntoResponse as _, Response},
     routing::post,
 };
 use http::StatusCode;

@@ -10,7 +10,7 @@ pub struct TestPolicyTemplateRequest {
     pub guardrail_definitions: Vec<Definition>,
     pub text: String,
     #[serde(flatten)]
-    _ignored: IgnoredAny,
+    pub ignored: IgnoredAny,
 }
 
 #[derive(Debug, Deserialize)]
@@ -21,7 +21,7 @@ pub struct Definition {
     pub litellm_params: Params,
     // Flatten forces map input even for positional arrays that would populate all the fields.
     #[serde(flatten)]
-    _ignored: IgnoredAny,
+    pub ignored: IgnoredAny,
 }
 
 fn default_guardrail_name() -> String {
@@ -38,7 +38,7 @@ pub struct Params {
     pub pattern_redaction_format: Option<String>,
     pub default_on: bool,
     #[serde(flatten)]
-    _ignored: IgnoredAny,
+    pub ignored: IgnoredAny,
 }
 
 pub fn decode_template_test(

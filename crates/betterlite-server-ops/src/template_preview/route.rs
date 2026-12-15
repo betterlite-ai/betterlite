@@ -9,7 +9,7 @@ use axum::{
     Extension, Json, Router,
     body::Bytes,
     extract::State,
-    response::{IntoResponse, Response},
+    response::{IntoResponse as _, Response},
     routing::post,
 };
 use betterlite_config::sections::request_body::Settings;
@@ -37,10 +37,13 @@ struct PreviewState<Runner> {
     handle_exception_on_proxy: Arc<ProxyHandler>,
 }
 
-pub fn routes<Runner: ContentFilterRunner>(
+pub fn routes<Runner>(
     preview: TemplatePreview<Runner>,
     handle_exception_on_proxy: Arc<ProxyHandler>,
-) -> Router {
+) -> Router
+where
+    Runner: ContentFilterRunner,
+{
     Router::new()
         .route("/policy/templates/test", post(test_template::<Runner>))
         .with_state(Arc::new(PreviewState {
@@ -49,11 +52,14 @@ pub fn routes<Runner: ContentFilterRunner>(
         }))
 }
 
-async fn test_template<Runner: ContentFilterRunner>(
+async fn test_template<Runner>(
     State(state): State<Arc<PreviewState<Runner>>>,
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
-) -> Response {
+) -> Response
+where
+    Runner: ContentFilterRunner,
+{
     let request = match decode_template_test(&body) {
         Ok(data) => data,
         Err(error) => return error.into_response(),
