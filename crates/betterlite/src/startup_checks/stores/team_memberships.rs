@@ -5,19 +5,25 @@ use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_user_lookup::ports::PortError;
 use betterlite_auth::membership_load::load::MembershipLoad;
 use betterlite_db::team_rows::member::Member;
+use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
+// ast-grep-ignore: no-long-names
+use betterlite_server_management::team_member_budgets::backfill::backfill_team_member_budget_entries as backfill_entries;
+use betterlite_server_management::team_member_budgets::error::{
+    MembershipDatabaseError, TeamMemberBudgetError,
+};
+use betterlite_server_management::team_member_budgets::input::RosterMember;
+use betterlite_server_management::team_member_budgets::ports::TeamMembershipBackfill;
 use betterlite_server_management::team_org_move::eviction::{
     MembershipCacheEviction,
     // ast-grep-ignore: no-long-names
     evict_created_membership_caches,
 };
 use betterlite_server_management::team_org_move::validate::member_user_ids;
-use betterlite_server_management::team_update::error::TeamUpdateError;
 use deadpool_postgres::Transaction;
+use tokio_postgres::types::ToSql;
 
-use crate::startup_checks::stores::deadline::{
-    deadline_budget, statement_timeout_millis, within_deadline,
-};
-use crate::startup_checks::stores::team_budgets::{DatabaseTeamBudgets, TeamUpdateFailure};
+use crate::startup_checks::stores::deadline::{begin_write, within_deadline};
+use crate::startup_checks::stores::team_budgets::DatabaseTeamBudgets;
 
 struct TeamMembershipEviction<'deps> {
     invalidation: &'deps AuthInvalidation,
@@ -37,112 +43,117 @@ impl MembershipCacheEviction for TeamMembershipEviction<'_> {
     }
 }
 
-#[async_trait]
-pub(super) trait TeamMembershipSync {
-    async fn sync_memberships(
-        &self,
-        team_id: &str,
-        roster: &[Member],
-        budget_id: &str,
-    ) -> Result<(), PortError>;
+pub(super) async fn sync_memberships(
+    budgets: &DatabaseTeamBudgets,
+    team_id: &str,
+    roster: &[Member],
+    budget_id: &str,
+) -> Result<(), PortError> {
+    if roster.is_empty() {
+        return Ok(());
+    }
+    let operation = "team budget backfill memberships";
+    let deadline = budgets.deadline_seconds;
+    let store = budgets.database.store.as_ref();
+    within_deadline(operation, deadline, async {
+        let mut client = store.session().await.map_err(PortError::from_error)?;
+        let rows = MembershipRows {
+            transaction: begin_write(&mut client, operation, deadline).await?,
+        };
+        let members: Vec<_> = roster.iter().map(RosterMember::Typed).collect();
+        backfill_entries(&rows, team_id, &members, budget_id)
+            .await
+            .map_err(PortError::from_error)?;
+        rows.transaction
+            .commit()
+            .await
+            .map_err(PortError::from_error)
+    })
+    .await
+    .map_err(PortError::from_error)??;
+    evict_members(budgets, team_id, roster).await
 }
 
-#[async_trait]
-impl TeamMembershipSync for DatabaseTeamBudgets {
-    async fn sync_memberships(
+async fn evict_members(
+    budgets: &DatabaseTeamBudgets,
+    team_id: &str,
+    roster: &[Member],
+) -> Result<(), PortError> {
+    let user_ids = member_user_ids(roster);
+    let eviction = TeamMembershipEviction {
+        invalidation: budgets.invalidation.as_ref(),
+        inflight: budgets.inflight.as_ref(),
+    };
+    within_deadline(
+        "team budget evict memberships",
+        budgets.deadline_seconds,
+        // ast-grep-ignore: no-long-names
+        evict_created_membership_caches(&user_ids, team_id, &eviction),
+    )
+    .await
+    .map_err(PortError::from_error)?
+    .map_err(PortError::from_error)
+}
+
+struct MembershipRows<'client> {
+    transaction: Transaction<'client>,
+}
+
+impl MembershipRows<'_> {
+    async fn execute(
         &self,
-        team_id: &str,
-        roster: &[Member],
-        budget_id: &str,
-    ) -> Result<(), PortError> {
-        if roster.is_empty() {
-            return Ok(());
-        }
-        let deadline_seconds = self.deadline_seconds;
-        let user_ids = member_user_ids(roster);
-        backfill_memberships(self, team_id, &user_ids, budget_id, deadline_seconds).await?;
-        if user_ids.is_empty() {
-            return Ok(());
-        }
-        let eviction = TeamMembershipEviction {
-            invalidation: self.invalidation.as_ref(),
-            inflight: self.inflight.as_ref(),
-        };
-        within_deadline(
-            "team budget evict memberships",
-            deadline_seconds,
-            // ast-grep-ignore: no-long-names
-            evict_created_membership_caches(&user_ids, team_id, &eviction),
-        )
-        .await
-        .map_err(PortError::from_error)?
-        .map_err(PortError::from_error)
+        sql: &str,
+        parameters: &[&(dyn ToSql + Sync)],
+    ) -> Result<u64, TeamMemberBudgetError> {
+        let changed = self
+            .transaction
+            .execute(sql, parameters)
+            .await
+            .map_err(MembershipDatabaseError::from)?;
+        Ok(changed)
     }
 }
 
-async fn backfill_memberships(
-    budgets: &DatabaseTeamBudgets,
-    team_id: &str,
-    user_ids: &[String],
-    budget_id: &str,
-    deadline_seconds: f64,
-) -> Result<(), PortError> {
-    let members = user_ids.to_vec();
-    let backfill = within_deadline(
-        "team budget backfill memberships",
-        deadline_seconds,
-        async {
-            let mut client = budgets
-                .database
-                .store
-                .session()
-                .await
-                .map_err(PortError::from_error)?;
-            let transaction = client.transaction().await.map_err(PortError::from_error)?;
-            let timeout_ms = statement_timeout_millis(
-                deadline_budget("team budget backfill memberships", deadline_seconds)
-                    .map_err(PortError::from_error)?,
-            );
-            let limits = format!(
-                "SET LOCAL statement_timeout = {timeout_ms}; SET LOCAL lock_timeout = {timeout_ms}"
-            );
-            transaction
-                .batch_execute(&limits)
-                .await
-                .map_err(PortError::from_error)?;
-            update_membership_rows(&transaction, team_id, &members, budget_id).await?;
-            transaction.commit().await.map_err(PortError::from_error)
-        },
-    )
-    .await
-    .map_err(PortError::from_error)?;
-    backfill.map_err(|error| {
-        PortError::from_error(TeamUpdateFailure(TeamUpdateError::plain(&error.message)))
-    })?;
-    Ok(())
-}
+#[async_trait]
+impl TeamMembershipBackfill for MembershipRows<'_> {
+    async fn memberships(
+        &self,
+        team_id: &str,
+    ) -> Result<Vec<LiteLLMTeamMembership>, TeamMemberBudgetError> {
+        let sql = r#"SELECT row_to_json(entry)::text FROM "LiteLLM_TeamMembership" AS entry WHERE team_id = $1"#;
+        let rows = self
+            .transaction
+            .query(sql, &[&team_id])
+            .await
+            .map_err(MembershipDatabaseError::from)?;
+        rows.iter()
+            .map(|row| {
+                let text: &str = row.try_get(0).map_err(MembershipDatabaseError::from)?;
+                serde_json::from_str(text).map_err(MembershipDatabaseError::from)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(TeamMemberBudgetError::from)
+    }
 
-async fn update_membership_rows(
-    transaction: &Transaction<'_>,
-    team_id: &str,
-    members: &[String],
-    budget_id: &str,
-) -> Result<(), PortError> {
-    transaction
-        .execute(
-            "INSERT INTO \"LiteLLM_TeamMembership\" (\"user_id\", \"team_id\", \"budget_id\") \
-             SELECT member.user_id, $1, $3 FROM unnest($2::TEXT[]) AS member(user_id) \
-             ON CONFLICT (\"user_id\", \"team_id\") DO NOTHING",
-            &[&team_id, &members, &budget_id],
-        )
-        .await
-        .map_err(PortError::from_error)?;
-    transaction
-        .execute(
-            "UPDATE \"LiteLLM_TeamMembership\" SET \"budget_id\" = $2 WHERE \"team_id\" = $1 AND \"budget_id\" IS NULL",
-            &[&team_id, &budget_id],
-        )
-        .await
-        .map_err(PortError::from_error)?;
-    Ok(())
+    async fn create_missing(
+        &self,
+        team_id: &str,
+        user_ids: &[String],
+        budget_id: &str,
+    ) -> Result<u64, TeamMemberBudgetError> {
+        let sql = r#"INSERT INTO "LiteLLM_TeamMembership" (user_id, team_id, budget_id)
+            SELECT member.user_id, $1, $3 FROM unnest($2::text[]) AS member(user_id)
+            ON CONFLICT (user_id, team_id) DO NOTHING"#;
+        self.execute(sql, &[&team_id, &user_ids, &budget_id]).await
+    }
+
+    async fn heal_nulls(
+        &self,
+        team_id: &str,
+        budget_id: &str,
+    ) -> Result<u64, TeamMemberBudgetError> {
+        let sql = r#"UPDATE "LiteLLM_TeamMembership" SET budget_id = $2
+            WHERE team_id = $1 AND budget_id IS NULL"#;
+        self.execute(sql, &[&team_id, &budget_id]).await
+    }
 }

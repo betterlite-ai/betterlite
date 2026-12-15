@@ -125,3 +125,39 @@ async fn membership_backfill_lock_failure_rolls_back_after_release() {
     assert_eq!(membership_budget(&case, "user-new").await, None);
     case.close().await;
 }
+
+#[tokio::test]
+async fn membership_backfill_inserts_only_missing_roster_members() {
+    let case = Case::new().await;
+    case.execute(SEED_TEAM_SQL).await;
+    case.execute(
+        r#"
+        CREATE FUNCTION check_new_member() RETURNS trigger AS $$
+        BEGIN
+            IF NEW.user_id <> 'user-new' THEN
+                RAISE EXCEPTION 'membership already exists';
+            END IF;
+            RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE TRIGGER check_new_member BEFORE INSERT ON "LiteLLM_TeamMembership"
+        FOR EACH ROW EXECUTE FUNCTION check_new_member();
+        "#,
+    )
+    .await;
+    let caches = memory_caches();
+    team_budgets(&case, &caches)
+        .update_member_budget("team-1", Some(Decimal::new(25, 0)), &admin_token())
+        .await
+        .unwrap();
+    let budget_id = team_budget_id(&case).await;
+    assert_eq!(
+        membership_budget(&case, "user-new").await.as_ref(),
+        Some(&budget_id)
+    );
+    assert_eq!(
+        membership_budget(&case, "user-old").await.as_ref(),
+        Some(&budget_id)
+    );
+    case.close().await;
+}
