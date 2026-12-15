@@ -302,10 +302,11 @@ async fn postgres_policy_create_applies_defaults_and_publishes() {
 }
 
 #[tokio::test]
-async fn postgres_policy_update_and_bulk_update_return_rows() {
+async fn postgres_policy_update_and_bulk_delete_return_rows_and_counts() {
     let case = Case::start().await;
     let policy = case.tables().policy_table();
     policy.create(clause(r#"{"policy_id":"p-1","policy_name":"pii","created_at":"2026-03-01T10:00:00Z","updated_at":"2026-03-01T10:00:00Z"}"#)).await.unwrap();
+    policy.create(clause(r#"{"policy_id":"p-2","policy_name":"pii","created_at":"2026-03-01T10:00:00Z","updated_at":"2026-03-01T10:00:00Z"}"#)).await.unwrap();
     let updated = policy
         .update(
             clause(r#"{"policy_id":"p-1"}"#),
@@ -323,7 +324,14 @@ async fn postgres_policy_update_and_bulk_update_return_rows() {
             )
             .await
             .unwrap(),
-        1
+        2
+    );
+    assert_eq!(
+        policy
+            .delete_many(clause(r#"{"policy_name":"pii"}"#))
+            .await
+            .unwrap(),
+        2
     );
     case.close().await;
 }
