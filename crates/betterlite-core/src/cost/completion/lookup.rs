@@ -3,9 +3,8 @@ use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_models::catalog::{CatalogError, ModelCatalog, UnknownFields};
-use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
-use betterlite_models::full_model_metadata::cache::{CacheInfo, ModelInfoCache};
+use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::full_model_metadata::{
     HelperQuery, HelperSources, get_model_info_helper_cached,
 };
@@ -79,7 +78,7 @@ pub struct CatalogLookup<Client = NoHfConfig> {
     catalog: Arc<ModelCatalog>,
     settings: LookupSettings,
     hf: HfConfigClient<Client>,
-    cache: ModelInfoCache,
+    pub cache: ModelInfoCache,
     keys: Mutex<ModelCostKeys>,
 }
 
@@ -134,20 +133,6 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             cache,
             keys: Mutex::new(ModelCostKeys::default()),
         })
-    }
-
-    #[must_use]
-    pub fn cache_info(&self) -> CacheInfo {
-        self.cache.cache_info()
-    }
-
-    #[must_use]
-    pub fn resolved_record(
-        &self,
-        model: &str,
-        provider: Option<&str>,
-    ) -> Option<BTreeMap<String, Json>> {
-        serde_json::from_str(self.resolved(model, provider)?.get()).ok()
     }
 
     pub fn resolution(&self) -> ResolutionContext<'_> {
@@ -213,7 +198,7 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         let _result = get_model_info_helper_cached(&query, &sources, &mut keys, &self.cache).await;
     }
 
-    pub(super) fn resolved(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
+    pub fn resolved(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
         if let Some(handle) = self.cache.find(model, provider, None) {
             let info = handle.lock().unwrap_or_else(PoisonError::into_inner);
             return to_raw_value(&*info).ok();

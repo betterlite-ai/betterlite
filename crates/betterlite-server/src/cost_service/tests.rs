@@ -176,19 +176,6 @@ fn usage(prompt: i64, completion: i64) -> Usage {
     }
 }
 
-fn view<'view>(
-    usage: &'view Usage,
-    hidden_params: Option<&'view IndexMap<String, Json>>,
-) -> ResponseView<'view> {
-    ResponseView::Typed(TypedResponse {
-        kind: ResponseKind::Chat,
-        model: Some("gpt-4o"),
-        usage: BillingUsage::Chat(usage),
-        service_tier: None,
-        hidden_params,
-    })
-}
-
 fn charge_inputs<'inputs>() -> ChargeInputs<'inputs> {
     ChargeInputs {
         passthrough_image: false,
@@ -267,7 +254,7 @@ fn header() -> IndexMap<String, Json> {
 async fn a_chat_call_is_priced_through_the_effective_lookup() {
     let service = service(&AdjustmentSettings::default());
     let usage = usage(10, 5);
-    let response = view(&usage, None);
+    let response = hf_response(&usage, None, "gpt-4o");
     let args = args(&response);
     let call = Call {
         args: &args,
@@ -290,7 +277,7 @@ async fn the_configured_discount_reaches_the_charge() {
         .insert("openai".to_owned(), AdjustmentEntry::Percent(dec("0.5")));
     let service = service(&adjustments);
     let usage = usage(10, 5);
-    let response = view(&usage, None);
+    let response = hf_response(&usage, None, "gpt-4o");
     let args = args(&response);
     let call = Call {
         args: &args,
@@ -307,7 +294,7 @@ async fn the_configured_discount_reaches_the_charge() {
 async fn a_cache_hit_costs_nothing() {
     let service = service(&AdjustmentSettings::default());
     let usage = usage(10, 5);
-    let response = view(&usage, None);
+    let response = hf_response(&usage, None, "gpt-4o");
     let args = args(&response);
     let call = Call {
         args: &args,
@@ -324,7 +311,7 @@ async fn the_provider_header_wins_over_the_token_prices() {
     let service = service(&AdjustmentSettings::default());
     let usage = usage(10, 5);
     let hidden = header();
-    let response = view(&usage, Some(&hidden));
+    let response = hf_response(&usage, Some(&hidden), "gpt-4o");
     let args = args(&response);
     let call = Call {
         args: &args,
@@ -391,7 +378,7 @@ fn the_slot_builds_the_shared_service_from_the_bundled_catalog() {
     assert_eq!(hf.base_url.as_str(), HF_CONFIG_BASE_URL);
     assert!(Arc::ptr_eq(&hf.client.policy, &state.http.policy));
     assert!(Arc::ptr_eq(&hf.client.deployments, &state.http.deployments));
-    assert_eq!(service.lookup.cache_info().maxsize, 7);
+    assert_eq!(service.lookup.cache.cache_info().maxsize, 7);
 }
 
 fn transport() -> ProxiedClient {
@@ -728,7 +715,7 @@ async fn pending_transport_keeps_the_soft_charge() {
 fn sync_charge_returns_the_known_price() {
     let service = service(&AdjustmentSettings::default());
     let usage = usage(10, 5);
-    let response = view(&usage, None);
+    let response = hf_response(&usage, None, "gpt-4o");
     let args = args(&response);
     let call = Call {
         args: &args,

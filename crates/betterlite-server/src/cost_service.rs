@@ -4,8 +4,9 @@ use std::time::SystemTime;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
 use betterlite_core::cost::call_price::policy::ProviderPricePolicy;
 use betterlite_core::cost::completion::args::{
-    ChargeInputs, CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
+    CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
 };
+use betterlite_core::cost::completion::completion_cost as completion_stage;
 use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
 use betterlite_core::cost::completion::reading;
@@ -202,7 +203,23 @@ where
         Target: CostBreakdownTarget + Send,
         Clock: FnMut() -> SystemTime + Send,
     {
-        response::CompletionCharge::new(self, call, clock, target)
+        let pricing: response::PricingFuture<'charge> =
+            match self.bound(call.args.billing.model, clock) {
+                Ok(bound) => {
+                    let bound_service = self;
+                    let bound_call = call;
+                    Box::pin(async move {
+                        let calculator = bound_service.calculator(&bound, bound_call.counter);
+                        completion_stage(&calculator, bound_call.args, clock, target).await
+                    })
+                }
+                Err(error) => Box::pin(async move { Err(error) }),
+            };
+        let prefetch: response::PrefetchFuture<'charge> =
+            Box::pin(self.prefetch_for_charge(call.args));
+        response::CompletionCharge {
+            stage: response::ChargeStage::Prefetch { prefetch, pricing },
+        }
     }
 }
 
@@ -225,14 +242,6 @@ const fn response_cost_view<'view>(
         }),
         Some(ResponseView::Other) | None => None,
     }
-}
-
-const fn custom_rates_settle(charge: &ChargeInputs<'_>) -> bool {
-    charge.custom_cost_per_token.is_some() || charge.custom_cost_per_second.is_some()
-}
-
-fn response_settles(response: Option<&ResponseView<'_>>, cache_hit: Option<bool>) -> bool {
-    cache_hit == Some(true) || provider_stated_cost(response)
 }
 
 fn provider_stated_cost(response: Option<&ResponseView<'_>>) -> bool {

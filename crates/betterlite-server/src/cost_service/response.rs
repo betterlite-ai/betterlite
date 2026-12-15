@@ -5,7 +5,6 @@ use std::task::{Context, Poll};
 use std::time::SystemTime;
 
 use betterlite_core::cost::completion::args::CompletionArgs;
-use betterlite_core::cost::completion::completion_cost as completion_stage;
 use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::context::{IdentityRequest, billing_model_name};
 use betterlite_core::cost::prepare::{CompletionBillingInput, ResponseView};
@@ -20,13 +19,14 @@ use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
-use super::{Call, CostService, custom_rates_settle, response_cost_view, response_settles};
+use super::{Call, CostService, provider_stated_cost, response_cost_view};
 
-type ChargeResult = Result<Decimal, CompletionCostError<ImagePolicyError>>;
-type PrefetchFuture<'charge> = Pin<Box<dyn Future<Output = ()> + Send + 'charge>>;
-type PricingFuture<'charge> = Pin<Box<dyn Future<Output = ChargeResult> + Send + 'charge>>;
+pub(super) type ChargeResult = Result<Decimal, CompletionCostError<ImagePolicyError>>;
+pub(super) type PrefetchFuture<'charge> = Pin<Box<dyn Future<Output = ()> + Send + 'charge>>;
+pub(super) type PricingFuture<'charge> =
+    Pin<Box<dyn Future<Output = ChargeResult> + Send + 'charge>>;
 
-enum ChargeStage<'charge> {
+pub(super) enum ChargeStage<'charge> {
     Prefetch {
         prefetch: PrefetchFuture<'charge>,
         pricing: PricingFuture<'charge>,
@@ -39,40 +39,10 @@ enum ChargeStage<'charge> {
 
 // The deferred charge: normal awaits finish the prefetch first, while B068's synchronous poll drops it and settles from cached or soft metadata.
 pub struct CompletionCharge<'charge> {
-    stage: ChargeStage<'charge>,
+    pub(super) stage: ChargeStage<'charge>,
 }
 
 impl<'charge> CompletionCharge<'charge> {
-    #[must_use]
-    pub(super) fn new<Target, Clock, Formulas, Client>(
-        service: &'charge CostService<Formulas, Client>,
-        call: &'charge Call<'charge, 'charge>,
-        clock: &'charge mut Clock,
-        target: Option<&'charge mut Target>,
-    ) -> Self
-    where
-        Target: CostBreakdownTarget + Send,
-        Clock: FnMut() -> SystemTime + Send,
-        Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
-        Client: ModelInfoClient + 'static,
-    {
-        let pricing: PricingFuture<'charge> = match service.bound(call.args.billing.model, clock) {
-            Ok(bound) => {
-                let bound_service = service;
-                let bound_call = call;
-                Box::pin(async move {
-                    let calculator = bound_service.calculator(&bound, bound_call.counter);
-                    completion_stage(&calculator, bound_call.args, clock, target).await
-                })
-            }
-            Err(error) => Box::pin(async move { Err(error) }),
-        };
-        let prefetch: PrefetchFuture<'charge> = Box::pin(service.prefetch_for_charge(call.args));
-        Self {
-            stage: ChargeStage::Prefetch { prefetch, pricing },
-        }
-    }
-
     #[must_use]
     pub fn now_or_never(self) -> Option<Result<Decimal, CompletionCostError<ImagePolicyError>>> {
         match self.stage {
@@ -140,7 +110,7 @@ where
     Clock: FnMut() -> SystemTime + Send,
 {
     let bound = service.bound(call.args.billing.model, clock)?;
-    if !response_settles(call.args.billing.response, cache_hit) {
+    if cache_hit != Some(true) && !provider_stated_cost(call.args.billing.response) {
         service.prefetch_for_charge(call.args).await;
     }
     let calculator = service.calculator(&bound, call.counter);
@@ -172,8 +142,10 @@ where
             .await;
     }
 
-    async fn prefetch_for_charge(&self, args: &CompletionArgs<'_>) {
-        if custom_rates_settle(&args.charge) {
+    pub(super) async fn prefetch_for_charge(&self, args: &CompletionArgs<'_>) {
+        if args.charge.custom_cost_per_token.is_some()
+            || args.charge.custom_cost_per_second.is_some()
+        {
             return;
         }
         self.prefetch_model_info(&args.billing).await;

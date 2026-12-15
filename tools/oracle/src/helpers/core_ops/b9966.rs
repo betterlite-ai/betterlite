@@ -111,7 +111,8 @@ impl Helper for Op {
             let record = names_for(&input.model, provider, None, &lookup, &resolution)
                 .ok()
                 .and_then(|names| {
-                    lookup.resolved_record(&names.model, Some(names.provider.as_str()))
+                    let raw = lookup.resolved(&names.model, Some(names.provider.as_str()))?;
+                    serde_json::from_str::<BTreeMap<String, Json>>(raw.get()).ok()
                 });
             Ok(serde_json::to_value(Output {
                 record,

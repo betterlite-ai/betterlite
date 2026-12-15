@@ -386,13 +386,17 @@ async fn prefetch_uses_the_price_key() {
 #[test]
 fn resolved_record_keeps_nested_values() {
     let lookup = lookup();
-    let tiered = lookup
-        .resolved_record("tiered-chat", Some("openai"))
+    let tiered_raw = lookup
+        .resolved("tiered-chat", Some("openai"))
         .expect("the tiered entry resolves");
+    let tiered: BTreeMap<String, Json> =
+        serde_json::from_str(tiered_raw.get()).expect("the tiered record parses");
     assert!(matches!(tiered.get("tiered_pricing"), Some(Json::List(tiers)) if tiers.len() == 2));
-    let tool = lookup
-        .resolved_record("tool-priced", Some("openai"))
+    let tool_raw = lookup
+        .resolved("tool-priced", Some("openai"))
         .expect("the tool entry resolves");
+    let tool: BTreeMap<String, Json> =
+        serde_json::from_str(tool_raw.get()).expect("the tool record parses");
     assert!(matches!(
         tool.get("search_context_cost_per_query"),
         Some(Json::Object(_))
