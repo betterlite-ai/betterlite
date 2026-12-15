@@ -1,7 +1,7 @@
 use super::{
     error::AttachmentImpactError,
     matching::{filter_by_tags, matches_any},
-    store::{Row, all_keys, all_teams, keys_by_alias, keys_in_teams},
+    store::{Row, Selection},
 };
 use betterlite_db::{
     key_repository::TokenTableAccess, postgres_store::session::PostgresStore,
@@ -57,10 +57,10 @@ impl AttachmentImpact {
         let keys = request.keys.as_deref().unwrap_or_default();
         let mut result = AttachmentImpactResponse::default();
         if !tags.is_empty() || !teams.is_empty() {
-            let rows = all_teams(self).await?;
+            let rows = Selection::AllTeams.fetch(self).await?;
             if !tags.is_empty() {
                 (result.sample_keys, result.unnamed_keys_count) =
-                    filter_by_tags(&all_keys(self).await?, tags);
+                    filter_by_tags(&Selection::AllKeys.fetch(self).await?, tags);
                 (result.sample_teams, result.unnamed_teams_count) = filter_by_tags(&rows, tags);
             }
             if !teams.is_empty() {
@@ -68,7 +68,7 @@ impl AttachmentImpact {
             }
         }
         if !keys.is_empty() {
-            let rows = keys_by_alias(self, keys).await?;
+            let rows = Selection::KeysByAlias(keys).fetch(self).await?;
             append_keys(&mut result, rows, Some(keys));
         }
         result.affected_keys_count =
@@ -102,7 +102,7 @@ impl AttachmentImpact {
             }
         }
         if !ids.is_empty() {
-            let members = keys_in_teams(self, &ids).await?;
+            let members = Selection::KeysInTeams(&ids).fetch(self).await?;
             append_keys(result, members, None);
             result.sample_teams.extend(names);
         }

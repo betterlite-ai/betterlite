@@ -34,64 +34,39 @@ async fn read(store: &PostgresStore, query: Query<'_>) -> Result<Vec<Row>, Attac
     Ok(result)
 }
 
-pub(super) async fn all_teams(
-    service: &AttachmentImpact,
-) -> Result<Vec<Row>, AttachmentImpactError> {
-    read(
-        &service.teams,
-        Query {
-            sql: TEAMS,
-            parameters: vec![&i64::from(service.row_limit)],
-        },
-    )
-    .await
+pub(super) enum Selection<'input> {
+    AllTeams,
+    AllKeys,
+    KeysInTeams(&'input [&'input str]),
+    KeysByAlias(&'input [String]),
 }
 
-pub(super) async fn all_keys(
-    service: &AttachmentImpact,
-) -> Result<Vec<Row>, AttachmentImpactError> {
-    read(
-        &service.keys,
-        Query {
-            sql: KEYS,
-            parameters: vec![&i64::from(service.row_limit)],
-        },
-    )
-    .await
-}
-
-pub(super) async fn keys_in_teams(
-    service: &AttachmentImpact,
-    ids: &[&str],
-) -> Result<Vec<Row>, AttachmentImpactError> {
-    let query = format!("{KEYS} WHERE team_id = ANY($2)");
-    read(
-        &service.keys,
-        Query {
-            sql: &query,
-            parameters: vec![&i64::from(service.row_limit), &ids],
-        },
-    )
-    .await
-}
-
-pub(super) async fn keys_by_alias(
-    service: &AttachmentImpact,
-    patterns: &[String],
-) -> Result<Vec<Row>, AttachmentImpactError> {
-    let filter = alias_filter(TokenColumn::KeyAlias, patterns);
-    let query = format!("{KEYS} WHERE {}", filter.condition);
-    let limit = i64::from(service.row_limit);
-    let mut params: Vec<&(dyn ToSql + Sync)> = vec![&limit];
-    for values in &filter.values {
-        params.push(values);
+impl Selection<'_> {
+    pub(super) async fn fetch(
+        &self,
+        service: &AttachmentImpact,
+    ) -> Result<Vec<Row>, AttachmentImpactError> {
+        let limit = i64::from(service.row_limit);
+        let mut parameters: Vec<&(dyn ToSql + Sync)> = vec![&limit];
+        let statement;
+        let aliases;
+        let (store, sql) = match self {
+            Self::AllTeams => (&service.teams, TEAMS),
+            Self::AllKeys => (&service.keys, KEYS),
+            Self::KeysInTeams(ids) => {
+                parameters.push(ids);
+                statement = format!("{KEYS} WHERE team_id = ANY($2)");
+                (&service.keys, statement.as_str())
+            }
+            Self::KeysByAlias(patterns) => {
+                aliases = alias_filter(TokenColumn::KeyAlias, patterns);
+                for values in &aliases.values {
+                    parameters.push(values);
+                }
+                statement = format!("{KEYS} WHERE {}", aliases.condition);
+                (&service.keys, statement.as_str())
+            }
+        };
+        read(store, Query { sql, parameters }).await
     }
-    read(
-        &service.keys,
-        Query {
-            sql: &query,
-            parameters: params,
-        },
-    )
-    .await
 }

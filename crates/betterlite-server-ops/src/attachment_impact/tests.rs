@@ -23,7 +23,7 @@ use super::estimate::{AttachmentImpact, append_keys, row_limit_from_env};
 use super::matching::{alias_filter, filter_by_tags, tags_of};
 use super::request::decode_impact_request;
 use super::route::routes;
-use super::store::{Row, all_keys, all_teams, keys_by_alias, keys_in_teams};
+use super::store::{Row, Selection};
 
 #[rstest]
 #[case::absent(None, &[])]
@@ -146,10 +146,14 @@ async fn database(limit: u32) -> (PostgresFixture, AttachmentImpact) {
 #[tokio::test]
 async fn store_newest_matching_rows_only() {
     let (fixture, impact) = database(2).await;
-    let teams = all_teams(&impact).await.unwrap();
-    let keys = all_keys(&impact).await.unwrap();
-    let members = keys_in_teams(&impact, &["t1", "t3"]).await.unwrap();
-    let aliases = keys_by_alias(&impact, &["tag", "a*"].map(str::to_owned))
+    let teams = Selection::AllTeams.fetch(&impact).await.unwrap();
+    let keys = Selection::AllKeys.fetch(&impact).await.unwrap();
+    let members = Selection::KeysInTeams(&["t1", "t3"])
+        .fetch(&impact)
+        .await
+        .unwrap();
+    let aliases = Selection::KeysByAlias(&["tag", "a*"].map(str::to_owned))
+        .fetch(&impact)
         .await
         .unwrap();
     let names = |rows: Vec<Row>| rows.into_iter().map(|row| row.alias).collect::<Vec<_>>();
@@ -177,12 +181,13 @@ async fn store_escaped_prefix_before_limit() {
         )
         .await
         .unwrap();
-    let matched = keys_by_alias(&impact, &[r"dev%_\*".to_owned()])
+    let matched = Selection::KeysByAlias(&[r"dev%_\*".to_owned()])
+        .fetch(&impact)
         .await
         .unwrap();
     assert_eq!(matched.len(), 1);
     assert_eq!(matched[0].alias, r"dev%_\one");
-    let nonnull = keys_by_alias(&impact, &[]).await.unwrap();
+    let nonnull = Selection::KeysByAlias(&[]).fetch(&impact).await.unwrap();
     assert_eq!(nonnull[0].alias, "dev%_five");
     drop(impact);
     fixture.close_async().await.unwrap();
@@ -432,5 +437,28 @@ async fn estimate_combines_tag_and_team_reads() {
     let by_team = service.estimate(&request).await.unwrap();
     assert_eq!(by_team.sample_keys, ["first", "first", "tag", "skip"]);
     drop(service);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn store_zero_limit_applies_to_every_selection() {
+    let (fixture, impact) = database(0).await;
+    assert!(Selection::AllTeams.fetch(&impact).await.unwrap().is_empty());
+    assert!(Selection::AllKeys.fetch(&impact).await.unwrap().is_empty());
+    assert!(
+        Selection::KeysInTeams(&["t3"])
+            .fetch(&impact)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        Selection::KeysByAlias(&["a*".to_owned()])
+            .fetch(&impact)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    drop(impact);
     fixture.close_async().await.unwrap();
 }
