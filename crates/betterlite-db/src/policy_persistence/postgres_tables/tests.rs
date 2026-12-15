@@ -115,11 +115,10 @@ fn ordered(column: &str, sort: PolicySort) -> PolicyOrder {
     PolicyOrder::from([(column.to_owned(), sort)])
 }
 
-async fn assert_unsupported_clause(
-    policy: &impl PolicyTable<PolicyRow>,
-    clause: PolicyClause,
-    name: &str,
-) {
+async fn assert_unsupported_clause<T>(policy: &T, clause: PolicyClause, name: &str)
+where
+    T: PolicyTable<PolicyRow>,
+{
     assert!(matches!(
         policy.find_many(Some(clause), None).await,
         Err(PostgresTableError::UnsupportedClause { clause }) if clause == name
