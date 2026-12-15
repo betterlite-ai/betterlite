@@ -343,7 +343,7 @@ fn bedrock_provider_unsupported_operation() {
 }
 #[test]
 fn bedrock_provider_secret_safe_failure() {
-    let mut input = call("moonshot.foo");
+    let mut input = call("deepseek_r1.foo");
     input.api_key = Some(SecretString::from("private-secret"));
     let err = compose(input, &Globals::default(), &catalog()).unwrap_err();
     assert!(!format!("{err:?} {err}").contains("private-secret"));

@@ -15,6 +15,7 @@ use rstest::rstest;
 #[case::ai21("ai21.foo", Tag::Ai21)]
 #[case::cohere("cohere.foo", Tag::Cohere)]
 #[case::mistral("mistral.foo", Tag::Mistral)]
+#[case::moonshot("moonshot.foo", Tag::Moonshot)]
 #[case::nova("amazon.nova", Tag::Nova)]
 #[case::qwen3("qwen3.foo", Tag::Qwen3)]
 #[case::qwen2("qwen2.foo", Tag::Qwen2)]
@@ -26,10 +27,9 @@ fn family_tag(#[case] model: &str, #[case] expected: Tag) {
     assert_eq!(answer.tag, expected);
 }
 
-#[rstest]
-#[case::moonshot("moonshot.foo")]
-#[case::deepseek("deepseek_r1.foo")]
-fn unavailable_invoke(#[case] model: &str) {
+#[test]
+fn unavailable_invoke() {
+    let model = "deepseek_r1.foo";
     let error = compose(call(model), &Globals::default(), &catalog()).unwrap_err();
     assert_eq!(
         error.to_string(),

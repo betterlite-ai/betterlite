@@ -17,6 +17,7 @@ use betterlite_bedrock::{
     invoke_agent_reply::{reply::transform_response, wire::ModelResponse},
     invoke_events::fake::FakeStream,
     invoke_response::{InvokeReply, InvokeReplyCall, RawInvokeReply, decode_invoke_reply},
+    moonshot::reply as moonshot,
     qwen_deepseek::{
         QwenProjection,
         reply::{Choice, Message, Reply, Usage},
@@ -31,7 +32,7 @@ use betterlite_logging::logging_pre_post::{args::RawBody, context::LogContext};
 use betterlite_models::{call_helpers::headers::AdditionalHeaders, decisions::Json};
 use betterlite_openai::{
     chat::{FunctionCall, choice_finish_reason, response::ChatResponse},
-    chat_choices::decode_chat_choices,
+    chat_choices::{decode_chat_choices, reply::ResponseReply},
     compatible_wire::{self, LogInput, ReplyOptions},
 };
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -58,6 +59,10 @@ pub(crate) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&Upstr
     let mut fields:Fields=if let Some(call_plan)=plan{
         let reply=RerankHttpReply{status:raw.status,headers,body:raw.body.clone()};
         convert(converse::response(input,shared,call_plan,reply,log)?)?
+    }else if input.call.tag == Tag::Moonshot {
+        let reply = ResponseReply { status: raw.status, body: &raw.body, headers: &headers.into_iter().collect() };
+        let args = LogInput { messages: convert(&input.chat.request.messages)?, data: RawBody::Object(data) };
+        convert(moonshot::transform_response(&reply, log, args, clock.next_id).map_err(malformed)?)?
     }else if matches!(input.call.tag,Tag::OpenAi|Tag::RuntimeChatCompletions)||input.call.target.is_none(){
         compatible(input,raw,data,log,json_mode)?
     }else{

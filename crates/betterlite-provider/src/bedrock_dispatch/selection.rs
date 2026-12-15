@@ -66,7 +66,7 @@ pub(super) fn select( model: &str, route: BedrockRoute, catalog: &CatalogCapabil
     let ChatConfigTag::Bedrock(tag) = selected.tag else {
         return Err(DispatchError::Selection);
     };
-    if matches!(tag, Tag::Moonshot | Tag::DeepSeekR1) {
+    if tag == Tag::DeepSeekR1 {
         return Err(DispatchError::Moonshot);
     }
     Ok(tag)
