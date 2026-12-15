@@ -1,7 +1,9 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_tag_budgets::cache::TagBudgetCache;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
@@ -10,7 +12,7 @@ use betterlite_tokenizer::count::Counter;
 use crate::proxy_logging::v3_limiter::HookPorts;
 use crate::proxy_router::handle::RouterHandle;
 
-use self::estimation_ports::{OwnedInputTokenCounter, OwnedResponsesInput, OwnedTranslation};
+use self::estimation_ports::{OwnedResponsesInput, OwnedTranslation};
 use self::router_ports::{
     HandleDeploymentHealth, HandleDeploymentSnapshot, HandleModelGroups, HandleProviderResolution,
 };
@@ -28,10 +30,13 @@ pub struct HookPortInputs {
     pub agents: Arc<AgentRegistry>,
     pub tokenizer: Arc<Counter>,
     pub failure_counters: Arc<RouterCounters<RoutingStateStore>>,
+    pub responses_cache: Arc<DualLocalCache>,
+    pub deadline_seconds: f64,
 }
 
 #[must_use]
 pub fn hook_ports(inputs: HookPortInputs) -> HookPorts {
+    let deadline = Duration::try_from_secs_f64(inputs.deadline_seconds).unwrap_or(Duration::MAX);
     HookPorts {
         agents: inputs.agents,
         health: Arc::new(HandleDeploymentHealth {
@@ -43,13 +48,13 @@ pub fn hook_ports(inputs: HookPortInputs) -> HookPorts {
             tag_cache: inputs.tag_cache,
             rows: Arc::new(StoreTagRows {
                 store: inputs.store,
+                deadline_seconds: inputs.deadline_seconds,
             }),
+            deadline,
         }),
         translation: Arc::new(OwnedTranslation::new(Arc::clone(&inputs.router))),
-        responses: Arc::new(OwnedResponsesInput::new()),
-        input_tokens: Arc::new(OwnedInputTokenCounter {
-            counter: inputs.tokenizer,
-        }),
+        responses: Arc::new(OwnedResponsesInput::new(inputs.responses_cache)),
+        input_tokens: inputs.tokenizer,
         native: Arc::new(HandleProviderResolution {
             router: Arc::clone(&inputs.router),
         }),

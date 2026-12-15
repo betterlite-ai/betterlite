@@ -1,12 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::genai_chat_input::TranslationContext;
 use betterlite_core::schema::SchemaLimits;
-use betterlite_core::shadow_requests::surfaces::environment::empty_cache;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -17,10 +15,9 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_rate_limit::token_estimation::services::responses::CachedResponsesInput;
 use betterlite_rate_limit::token_estimation::services::{
-    GenAiTranslation, GenAiTranslationRequest, InputTokenCounter, ResponsesInput,
-    ResponsesInputRequest, TokenCounterRequest, TranslatedChat,
+    GenAiTranslation, GenAiTranslationRequest, ResponsesInput, ResponsesInputRequest,
+    TranslatedChat,
 };
-use betterlite_tokenizer::count::Counter;
 
 use crate::proxy_router::handle::RouterHandle;
 
@@ -116,15 +113,15 @@ fn translate<'context>(
 }
 
 pub(super) struct OwnedResponsesInput {
-    pub(super) cache: Option<DualLocalCache>,
+    pub(super) cache: Arc<DualLocalCache>,
     pub(super) limits: ApiLimits,
 }
 
 impl OwnedResponsesInput {
     #[must_use]
-    pub(super) fn new() -> Self {
+    pub(super) fn new(cache: Arc<DualLocalCache>) -> Self {
         Self {
-            cache: empty_cache().ok(),
+            cache,
             limits: ApiLimits::default(),
         }
     }
@@ -132,24 +129,10 @@ impl OwnedResponsesInput {
 
 impl ResponsesInput for OwnedResponsesInput {
     fn transform_responses_api_input(&self, request: &ResponsesInputRequest<'_>) -> Vec<Json> {
-        let Some(cache) = self.cache.as_ref() else {
-            return Vec::new();
-        };
         let cached = CachedResponsesInput {
-            cache,
+            cache: self.cache.as_ref(),
             limits: self.limits,
         };
         cached.transform_responses_api_input(request)
-    }
-}
-
-pub(super) struct OwnedInputTokenCounter {
-    pub(super) counter: Arc<Counter>,
-}
-
-#[async_trait]
-impl InputTokenCounter for OwnedInputTokenCounter {
-    async fn count_tokens(&self, request: &TokenCounterRequest<'_>) -> Option<i64> {
-        self.counter.count_tokens(request).await
     }
 }

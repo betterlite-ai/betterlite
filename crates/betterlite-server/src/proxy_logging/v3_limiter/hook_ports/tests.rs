@@ -2,22 +2,33 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::auth_cache::AuthCacheError;
+use betterlite_auth::auth_cache::keys::TAG_REGISTRY_OVERFLOW;
 use betterlite_auth::auth_cache::payload::PayloadError;
+use betterlite_auth::auth_read::table::AuthReadError;
 use betterlite_auth::auth_tag_budgets::cache::{CachedValue, TagBudgetCache};
 use betterlite_auth::auth_tag_budgets::groups::ModelAccessGroupBudget;
+use betterlite_auth::auth_tag_budgets::registry::TAG_REGISTRY_TAKE;
 use betterlite_auth::auth_tag_budgets::rows::BudgetRows;
-use betterlite_auth::rejection_provider::SnapshotError;
+use betterlite_auth::end_user_registry::REGISTRY_ERROR_TTL;
+use betterlite_auth::rejection_provider::{
+    PROXY_LLM_PROVIDER_FALLBACK, resolve_llm_provider_for_rate_limit,
+};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::database_failures::Settings as DatabaseFailuresSettings;
 use betterlite_config::types::{Config, ProxyTrust};
-use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_context::local_ttl_cache::dual::{DualLocalCache, Ttl};
+use betterlite_core::shadow_requests::surfaces::environment::empty_cache;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
@@ -38,9 +49,9 @@ use betterlite_tokenizer::count::runtime::runtime_counter;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::time::timeout;
 use tokio_postgres::NoTls;
 
-use super::estimation_ports::OwnedResponsesInput;
 use super::tags::{HookTagResolver, StoreTagRows};
 use super::{HookPortInputs, hook_ports};
 use crate::proxy_logging::v3_limiter::HookPorts;
@@ -54,8 +65,14 @@ model_list:
   - model_name: "chat"
     litellm_params:
       model: "openai/gpt-4o-mini"
+      api_key: "sk-secret-router-key"
     model_info:
       id: "deployment-one"
+  - model_name: "other"
+    litellm_params:
+      model: "openai/gpt-4o-mini"
+    model_info:
+      id: "deployment-two"
 router_settings:
   model_group_alias:
     "chat-alias": "chat"
@@ -79,6 +96,7 @@ DELETE FROM "LiteLLM_BudgetTable";
 struct RecordingTagCache {
     tags: Mutex<BTreeMap<String, TagTable>>,
     registries: Mutex<BTreeMap<String, Json>>,
+    registry_ttls: Mutex<BTreeMap<String, f64>>,
     reads: Mutex<Vec<String>>,
 }
 
@@ -87,6 +105,7 @@ impl RecordingTagCache {
         Self {
             tags: Mutex::new(BTreeMap::new()),
             registries: Mutex::new(BTreeMap::new()),
+            registry_ttls: Mutex::new(BTreeMap::new()),
             reads: Mutex::new(Vec::new()),
         }
     }
@@ -99,6 +118,22 @@ impl RecordingTagCache {
     fn tag(&self, key: &str) -> Option<TagTable> {
         let tags = self.tags.lock().unwrap_or_else(PoisonError::into_inner);
         tags.get(key).cloned()
+    }
+
+    fn registry_answer(&self, key: &str) -> Option<Json> {
+        let registries = self
+            .registries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        registries.get(key).cloned()
+    }
+
+    fn registry_ttl(&self, key: &str) -> Option<f64> {
+        let ttls = self
+            .registry_ttls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        ttls.get(key).copied()
     }
 
     fn reads(&self) -> Vec<String> {
@@ -133,7 +168,7 @@ impl TagBudgetCache for RecordingTagCache {
         &self,
         key: &str,
         value: CachedValue<'_>,
-        _ttl: f64,
+        ttl: f64,
     ) -> Result<(), AuthCacheError> {
         match value {
             CachedValue::Tag(tag) => {
@@ -147,6 +182,12 @@ impl TagBudgetCache for RecordingTagCache {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 registries.insert(key.to_owned(), answer.clone());
+                drop(registries);
+                let mut ttls = self
+                    .registry_ttls
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                ttls.insert(key.to_owned(), ttl);
             }
         }
         Ok(())
@@ -226,20 +267,35 @@ fn tokenizer() -> Arc<Counter> {
     Arc::new(counter)
 }
 
-fn ports_for(
+fn responses_cache() -> Arc<DualLocalCache> {
+    Arc::new(empty_cache().expect("the responses cache builds"))
+}
+
+fn base_inputs(
     router: Arc<RouterHandle>,
     store: Option<Arc<PostgresStore>>,
     tag_cache: Arc<dyn TagBudgetCache>,
     counters: Arc<RouterCounters<RoutingStateStore>>,
-) -> HookPorts {
-    hook_ports(HookPortInputs {
+) -> HookPortInputs {
+    HookPortInputs {
         router,
         store,
         tag_cache,
         agents: Arc::new(AgentRegistry::default()),
         tokenizer: tokenizer(),
         failure_counters: counters,
-    })
+        responses_cache: responses_cache(),
+        deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
+    }
+}
+
+fn ports_for(
+    router: Arc<RouterHandle>,
+    store: Option<Arc<PostgresStore>>,
+    tag_cache: Arc<dyn TagBudgetCache>,
+    counters: Arc<RouterCounters<RoutingStateStore>>,
+) -> HookPorts {
+    hook_ports(base_inputs(router, store, tag_cache, counters))
 }
 
 fn empty_router_ports() -> HookPorts {
@@ -287,6 +343,16 @@ fn model_name(row: &Json) -> Option<&str> {
     Some(name.as_str())
 }
 
+fn expected_tag_limits() -> BTreeMap<String, TagRateLimit> {
+    BTreeMap::from([(
+        String::from("tag-a"),
+        TagRateLimit {
+            rpm_limit: Some(10_i64),
+            tpm_limit: Some(20_i64),
+        },
+    )])
+}
+
 #[tokio::test]
 async fn hook_ports_without_router_answers_empty_router_ports() {
     let counters = failure_counters(&empty_config());
@@ -324,12 +390,11 @@ async fn hook_ports_without_router_answers_empty_router_ports() {
 #[tokio::test]
 async fn hook_ports_follow_the_router_installed_on_the_same_handle() {
     let handle = Arc::new(RouterHandle::default());
-    let counters = failure_counters(&empty_config());
     let ports = ports_for(
         Arc::clone(&handle),
         None,
         Arc::new(RecordingTagCache::new()),
-        Arc::clone(&counters),
+        failure_counters(&empty_config()),
     );
     let router = router_from_config(&router_config(), bool::default());
     assert!(handle.install(router));
@@ -350,15 +415,43 @@ async fn hook_ports_follow_the_router_installed_on_the_same_handle() {
         .await
         .expect("the missing model answers");
     assert_eq!(missing, Some(Vec::new()));
-    counters
-        .increment_failures_for_minute("deployment-one")
-        .expect("the failure counter records");
+}
+
+#[tokio::test]
+async fn hook_ports_health_counts_failures_per_deployment() {
+    let handle = Arc::new(RouterHandle::default());
+    let counters = failure_counters(&empty_config());
+    let ports = ports_for(
+        Arc::clone(&handle),
+        None,
+        Arc::new(RecordingTagCache::new()),
+        Arc::clone(&counters),
+    );
+    let router = router_from_config(&router_config(), bool::default());
+    assert!(handle.install(router));
+    let before = ports
+        .health
+        .failures_this_minute("deployment-one")
+        .await
+        .expect("the failure read answers");
+    assert_eq!(before, 0_i64);
+    for _ in 0..2_u8 {
+        counters
+            .increment_failures_for_minute("deployment-one")
+            .expect("the failure counter records");
+    }
     let recorded = ports
         .health
         .failures_this_minute("deployment-one")
         .await
         .expect("the failure read answers");
-    assert_eq!(recorded, 1_i64);
+    assert_eq!(recorded, 2_i64);
+    let other = ports
+        .health
+        .failures_this_minute("deployment-two")
+        .await
+        .expect("the failure read answers");
+    assert_eq!(other, 0_i64);
 }
 
 #[tokio::test]
@@ -372,21 +465,75 @@ async fn hook_ports_router_snapshot_and_native_resolution_read_the_installed_rou
     );
     let router = router_from_config(&router_config(), bool::default());
     assert!(handle.install(router));
-    let snapshot = ports
-        .router
-        .as_ref()
-        .expect("the router port is installed")
+    let deployment_port = ports.router.as_ref().expect("the router port is installed");
+    let rows = deployment_port
         .model_list()
         .expect("the snapshot reads")
         .expect("the snapshot is present");
-    let names: Vec<&str> = snapshot.iter().filter_map(model_name).collect();
-    assert_eq!(names, vec!["chat-alias", "chat"]);
+    let names: Vec<&str> = rows.iter().filter_map(model_name).collect();
+    assert_eq!(names, vec!["chat", "other"]);
+    let expected = vec![
+        json(r#"{"model_name":"chat","litellm_params":{"model":"openai/gpt-4o-mini"}}"#),
+        json(r#"{"model_name":"other","litellm_params":{"model":"openai/gpt-4o-mini"}}"#),
+    ];
+    assert_eq!(rows.as_ref(), expected.as_slice());
+    let serialized = serde_json::to_string(rows.as_ref()).expect("the snapshot serializes");
+    assert!(!serialized.contains("sk-secret-router-key"));
+    assert!(!serialized.contains("api_key"));
     let resolved = ports
         .native
         .resolve("openai/gpt-4o-mini")
         .expect("the native resolution");
     assert_eq!(resolved.model, "gpt-4o-mini");
     assert_eq!(resolved.provider.slug(), "openai");
+}
+
+#[tokio::test]
+async fn hook_ports_rejection_attribution_reads_configured_deployments_only() {
+    let handle = Arc::new(RouterHandle::default());
+    let ports = ports_for(
+        Arc::clone(&handle),
+        None,
+        Arc::new(RecordingTagCache::new()),
+        failure_counters(&empty_config()),
+    );
+    let router = router_from_config(&router_config(), bool::default());
+    assert!(handle.install(router));
+    let deployment_port = ports.router.as_ref().expect("the router port is installed");
+    let configured = resolve_llm_provider_for_rate_limit(
+        Some("chat"),
+        ports.native.as_ref(),
+        deployment_port.as_ref(),
+    );
+    assert_eq!(
+        configured,
+        (String::from("gpt-4o-mini"), String::from("openai"))
+    );
+    let alias = resolve_llm_provider_for_rate_limit(
+        Some("chat-alias"),
+        ports.native.as_ref(),
+        deployment_port.as_ref(),
+    );
+    assert_eq!(
+        alias,
+        (
+            String::from("chat-alias"),
+            String::from(PROXY_LLM_PROVIDER_FALLBACK)
+        )
+    );
+}
+
+#[tokio::test]
+async fn hook_ports_translation_reads_the_installed_router() {
+    let handle = Arc::new(RouterHandle::default());
+    let ports = ports_for(
+        Arc::clone(&handle),
+        None,
+        Arc::new(RecordingTagCache::new()),
+        failure_counters(&empty_config()),
+    );
+    let router = router_from_config(&router_config(), bool::default());
+    assert!(handle.install(router));
     let contents = json(r#"[{"parts":[{"text":"hi"}]}]"#);
     let translated = ports
         .translation
@@ -463,10 +610,12 @@ async fn hook_ports_health_reports_a_malformed_alias_error() {
         .expect_err("the malformed alias fails");
     assert!(!error.message.is_empty());
     let snapshot = ports.router.as_ref().expect("the router port is installed");
-    assert!(matches!(
-        snapshot.model_list(),
-        Err(SnapshotError::Unreadable)
-    ));
+    let rows = snapshot
+        .model_list()
+        .expect("the snapshot reads")
+        .expect("the snapshot is present");
+    let names: Vec<&str> = rows.iter().filter_map(model_name).collect();
+    assert_eq!(names, vec!["chat", "other"]);
 }
 
 #[tokio::test]
@@ -484,15 +633,8 @@ async fn hook_ports_tags_resolve_limits_through_cache() {
         tag_cache,
         failure_counters(&empty_config()),
     );
-    let expected = BTreeMap::from([(
-        String::from("tag-a"),
-        TagRateLimit {
-            rpm_limit: Some(10_i64),
-            tpm_limit: Some(20_i64),
-        },
-    )]);
     let first = ports.tags.resolve(&[String::from("tag-a")]).await;
-    assert_eq!(first, expected);
+    assert_eq!(first, expected_tag_limits());
     let cached = cache.tag("tag:tag-a").expect("the resolved tag is cached");
     assert_eq!(cached.tag_name, "tag-a");
     let budget = cached
@@ -500,9 +642,14 @@ async fn hook_ports_tags_resolve_limits_through_cache() {
         .expect("the cached tag keeps its budget");
     assert_eq!(budget.rpm_limit, Some(10_i64));
     assert_eq!(budget.tpm_limit, Some(20_i64));
+    assert_eq!(
+        cache.registry_answer("tag_registry"),
+        Some(Json::List(vec![Json::Text(String::from("tag-a"))]))
+    );
+    assert_eq!(cache.registry_ttl("tag_registry"), Some(f64::MAX));
     run_sql(&pool, DELETE_SQL).await;
     let second = ports.tags.resolve(&[String::from("tag-a")]).await;
-    assert_eq!(second, expected);
+    assert_eq!(second, expected_tag_limits());
     pool.close();
     fixture.close_async().await.expect("the fixture closes");
 }
@@ -558,15 +705,61 @@ async fn hook_ports_tags_fail_open_on_store_failure() {
 async fn hook_ports_store_rows_report_missing_database() {
     let cache = Arc::new(RecordingTagCache::new());
     let tag_cache: Arc<dyn TagBudgetCache> = Arc::<RecordingTagCache>::clone(&cache);
-    let rows: Arc<dyn BudgetRows<TagTable>> = Arc::new(StoreTagRows { store: None });
+    let rows: Arc<dyn BudgetRows<TagTable>> = Arc::new(StoreTagRows {
+        store: None,
+        deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
+    });
+    let failure = rows
+        .registry_rows(TAG_REGISTRY_TAKE)
+        .await
+        .expect_err("the missing store fails the registry read");
+    assert!(matches!(
+        failure.source.as_ref(),
+        AuthReadError::Repository(DbError::NoDbConnected)
+    ));
     let resolver = HookTagResolver {
         database: true,
         tag_cache,
         rows,
+        deadline: Duration::from_secs(10),
     };
     let limits = resolver.resolve(&[String::from("tag-a")]).await;
     assert!(limits.is_empty());
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
+    assert_eq!(
+        cache.registry_answer("tag_registry"),
+        Some(Json::Text(String::from(TAG_REGISTRY_OVERFLOW)))
+    );
+    assert_eq!(cache.registry_ttl("tag_registry"), Some(REGISTRY_ERROR_TTL));
+}
+
+#[tokio::test]
+async fn hook_ports_tags_fail_open_when_pool_checkout_stalls() {
+    let (fixture, pool) = database().await;
+    run_sql(&pool, SEED_SQL).await;
+    let held = pool.get().await.expect("the held fixture client");
+    let cache = Arc::new(RecordingTagCache::new());
+    let mut inputs = base_inputs(
+        Arc::new(RouterHandle::default()),
+        Some(Arc::new(PostgresStore {
+            pool: Some(pool.clone()),
+        })),
+        Arc::<RecordingTagCache>::clone(&cache),
+        failure_counters(&empty_config()),
+    );
+    inputs.deadline_seconds = 0.2_f64;
+    let ports = hook_ports(inputs);
+    let resolved = timeout(
+        Duration::from_secs(5),
+        ports.tags.resolve(&[String::from("tag-a")]),
+    )
+    .await
+    .expect("the tag lookup finishes within the configured deadline");
+    assert!(resolved.is_empty());
+    assert!(cache.reads().contains(&String::from("tag:tag-a")));
+    drop(held);
+    pool.close();
+    fixture.close_async().await.expect("the fixture closes");
 }
 
 #[test]
@@ -579,6 +772,8 @@ fn hook_ports_agents_answer_registered_policy() {
         agents: Arc::clone(&agents),
         tokenizer: tokenizer(),
         failure_counters: failure_counters(&empty_config()),
+        responses_cache: responses_cache(),
+        deadline_seconds: DatabaseFailuresSettings::default().deadline_seconds,
     });
     assert!(ports.agents.agent_by_id("agent-1").is_none());
     let agent: AgentResponse = serde_json::from_str(
@@ -645,15 +840,55 @@ fn hook_ports_responses_wrap_cached_input() {
             instructions: None,
         });
     assert!(skipped.is_empty());
-    let uncached = OwnedResponsesInput {
-        cache: None,
-        limits: ApiLimits::default(),
-    };
-    let missing = uncached.transform_responses_api_input(&ResponsesInputRequest {
-        input: &input,
-        instructions: None,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_ports_responses_replay_cached_tool_calls_to_the_counter() {
+    let cache = responses_cache();
+    let definition = serde_json::from_str::<CacheValue>(
+        r#"{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"query\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"}}"#,
+    )
+    .expect("the cached tool call fixture parses");
+    cache.set("call-1", definition, Ttl::Absent);
+    let ports = hook_ports(HookPortInputs {
+        responses_cache: Arc::clone(&cache),
+        ..base_inputs(
+            Arc::new(RouterHandle::default()),
+            None,
+            Arc::new(RecordingTagCache::new()),
+            failure_counters(&empty_config()),
+        )
     });
-    assert!(missing.is_empty());
+    let input = json(r#"[{"type":"function_call_output","call_id":"call-1","output":"result"}]"#);
+    let messages = ports
+        .responses
+        .transform_responses_api_input(&ResponsesInputRequest {
+            input: &input,
+            instructions: None,
+        });
+    assert_eq!(
+        messages,
+        vec![
+            json(
+                r#"{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"query\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"},"index":0}]}"#
+            ),
+            json(r#"{"role":"tool","content":"result","tool_call_id":"call-1"}"#),
+        ]
+    );
+    let replayed_tokens = count_messages(&ports, &messages).await;
+    let tool_messages = vec![json(
+        r#"{"role":"tool","content":"result","tool_call_id":"call-1"}"#,
+    )];
+    let result_tokens = count_messages(&ports, &tool_messages).await;
+    assert!(replayed_tokens > result_tokens);
+}
+
+async fn count_messages(ports: &HookPorts, messages: &[Json]) -> i64 {
+    ports
+        .input_tokens
+        .count_tokens(&token_request(Some(messages), None))
+        .await
+        .expect("the messages are counted")
 }
 
 #[tokio::test(flavor = "multi_thread")]

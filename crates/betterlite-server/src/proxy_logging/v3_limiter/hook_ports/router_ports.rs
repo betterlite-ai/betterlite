@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution, SnapshotError};
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_rate_limit::limiter_assembly::router_model_groups::RouterModelGroupResolver;
 use betterlite_rate_limit::limiter_records::ModelGroupResolver;
@@ -91,14 +92,16 @@ impl DeploymentSnapshot for HandleDeploymentSnapshot {
             return Ok(None);
         };
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
-        let specs = queries
-            .lookup
-            .get_model_list(None, None)
-            .map_err(|_failure| SnapshotError::Unreadable)?;
-        let mut rows = Vec::with_capacity(specs.len());
-        for spec in specs {
-            rows.push(Json::Object(spec.to_json()));
+        let mut rows = Vec::with_capacity(snapshot.models.len());
+        for spec in &snapshot.models {
+            let mut params = JsonObject::new();
+            if let Some(model) = spec.litellm_params.get("model") {
+                params.insert("model".to_owned(), model.clone());
+            }
+            let mut row = JsonObject::new();
+            row.insert("model_name".to_owned(), Json::Text(spec.model_name.clone()));
+            row.insert("litellm_params".to_owned(), Json::Object(params));
+            rows.push(Json::Object(row));
         }
         Ok(Some(Arc::from(rows)))
     }
