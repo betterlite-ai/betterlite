@@ -890,6 +890,10 @@ fn v3_limiter_assembly_gauges_and_adjustments_share_clock() {
     assert!(Arc::ptr_eq(&assembly.clock, &assembly.gauges.clock));
     assert!(Arc::ptr_eq(&assembly.clock, &assembly.admission.clock));
     assert!(Arc::ptr_eq(&assembly.windows, &assembly.admission.windows));
+    assert!(Arc::ptr_eq(
+        &assembly.windows,
+        &assembly.adjustments.windows
+    ));
     assert!(Arc::ptr_eq(&assembly.gauges, &assembly.admission.gauges));
     assert!(Arc::ptr_eq(
         &assembly.windows.cache,
