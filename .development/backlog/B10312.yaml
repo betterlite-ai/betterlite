@@ -1,13 +1,13 @@
 id: B10312
 milestone: M8 platform
 title: The live ConfigFieldRuntime over the runtime override store
-status: todo
+status: done
 depends_on: [B10289, B8612]
 file: tasks/B10312-live-config-field-runtime.yaml
 covers: []
 parent: B8610
 split_from: B8610
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4107
