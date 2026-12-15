@@ -1,0 +1,17 @@
+task: B9966
+deviations:
+  - what: >-
+      The price lookup fetches the Hugging Face config before the charge and reads the cached answer,
+      because PriceLookup is synchronous. When default_max_lru_cache_size is 0 (caching disabled), after
+      the entry was evicted, or for a charge whose prepared attempt prices a response-stated model or
+      provider the prefetch did not resolve, max_tokens stays absent in the chat-mode record, where
+      LiteLLM's get_model_info fetches on that call and carries max_position_embeddings.
+    why: >-
+      LiteLLM's cost calculator runs the cached get_model_info inline, so its lru_cache sits in front of a
+      synchronous fetch. betterlite's lookup cannot start a request from a synchronous read; the fetch runs
+      before the charge through B2225's cache, and a disabled, evicted or unmatched entry leaves only the
+      soft record. The download itself is the same URL under the same timeout, so the 2026-10-31 decision
+      records no row for it.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5992-L6013
+kept_bugs: []
