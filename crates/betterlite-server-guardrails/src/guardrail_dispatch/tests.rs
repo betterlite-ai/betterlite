@@ -3,13 +3,14 @@
 mod callbacks;
 mod classes;
 mod live_hooks;
+mod management;
 mod pipeline;
 mod registry;
 mod semantic;
 mod transport;
 
 use std::collections::BTreeMap;
-use std::future::{Future, pending, ready};
+use std::future::pending;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -34,9 +35,6 @@ use betterlite_guardrails::guardrail_registry::handler::{
 };
 use betterlite_guardrails::guardrail_registry::integrations::CompressionKind;
 use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
-use betterlite_guardrails::guardrail_registry::rows::{
-    GuardrailRow, GuardrailRows, GuardrailUpdate, NewGuardrailRow, RowsError,
-};
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::hook_registry::ports::HookPorts;
@@ -47,6 +45,7 @@ use betterlite_semantic::{EmbedError, Vector};
 use futures_util::future::BoxFuture;
 use secrecy::SecretString;
 
+use self::management::TestRows;
 use super::classes::{ClassStore, GuardrailClasses};
 use super::live::{ClassPorts, LiveGuardrail};
 use super::semantic::{EmbedderSlot, GuardEmbedder};
@@ -89,42 +88,6 @@ impl GuardEmbedder for Embeddings {
             }
             Ok(vectors)
         })
-    }
-}
-
-struct NoRows;
-
-impl GuardrailRows for NoRows {
-    fn create(
-        &self,
-        _row: NewGuardrailRow,
-    ) -> impl Future<Output = Result<GuardrailRow, RowsError>> + Send {
-        ready(Err(RowsError::MissingRow))
-    }
-    fn delete(&self, _id: &str) -> impl Future<Output = Result<(), RowsError>> + Send {
-        ready(Err(RowsError::MissingRow))
-    }
-    fn update(
-        &self,
-        _id: &str,
-        _row: GuardrailUpdate,
-    ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
-        ready(Err(RowsError::MissingRow))
-    }
-    fn find_active(&self) -> impl Future<Output = Result<Vec<GuardrailRow>, RowsError>> + Send {
-        ready(Ok(Vec::new()))
-    }
-    fn find_by_id(
-        &self,
-        _id: &str,
-    ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
-        ready(Ok(None))
-    }
-    fn find_by_name(
-        &self,
-        _name: &str,
-    ) -> impl Future<Output = Result<Option<GuardrailRow>, RowsError>> + Send {
-        ready(Ok(None))
     }
 }
 
@@ -183,7 +146,7 @@ fn ports() -> ClassPorts {
     }
 }
 
-fn runtime(ports: ClassPorts) -> (Arc<GuardrailRuntime<NoRows>>, Arc<ClassStore>) {
+fn runtime(ports: ClassPorts) -> (Arc<GuardrailRuntime<TestRows>>, Arc<ClassStore>) {
     let mut store = ToolPolicyRegistry {
         input_policies: BTreeMap::new(),
         output_policies: BTreeMap::new(),
@@ -213,7 +176,7 @@ fn runtime(ports: ClassPorts) -> (Arc<GuardrailRuntime<NoRows>>, Arc<ClassStore>
         Box::new(BTreeMap::<String, String>::new()),
         HandlerSettings::default(),
     );
-    let runtime = GuardrailRuntime::new(handler, GuardrailRegistry::new(NoRows));
+    let runtime = GuardrailRuntime::new(handler, GuardrailRegistry::new(TestRows::default()));
     (Arc::new(runtime), classes)
 }
 
@@ -241,7 +204,7 @@ fn row(id: &str, params: &str) -> Guardrail {
     row_named(id, &format!("guard-{id}"), params)
 }
 
-async fn install_named(runtime: &GuardrailRuntime<NoRows>, id: &str, name: &str, params: &str) {
+async fn install_named(runtime: &GuardrailRuntime<TestRows>, id: &str, name: &str, params: &str) {
     let guardrail = row_named(id, name, params);
     let mut handler = runtime.handler().write().await;
     handler
@@ -249,11 +212,11 @@ async fn install_named(runtime: &GuardrailRuntime<NoRows>, id: &str, name: &str,
         .unwrap();
 }
 
-async fn install(runtime: &GuardrailRuntime<NoRows>, id: &str, params: &str) {
+async fn install(runtime: &GuardrailRuntime<TestRows>, id: &str, params: &str) {
     install_named(runtime, id, &format!("guard-{id}"), params).await;
 }
 
-async fn loaded_classes(id: &str, params: &str) -> Arc<GuardrailClasses<NoRows>> {
+async fn loaded_classes(id: &str, params: &str) -> Arc<GuardrailClasses<TestRows>> {
     let mut settings = ports();
     settings.secrets = Arc::new(TestSecrets {
         presidio: false,
@@ -264,7 +227,7 @@ async fn loaded_classes(id: &str, params: &str) -> Arc<GuardrailClasses<NoRows>>
     Arc::new(GuardrailClasses::new(held, store))
 }
 
-async fn semantic_classes(params: &str) -> Arc<GuardrailClasses<NoRows>> {
+async fn semantic_classes(params: &str) -> Arc<GuardrailClasses<TestRows>> {
     let classes = loaded_classes("routing", params).await;
     classes
         .embedder()
@@ -284,7 +247,7 @@ async fn semantic_guard(params: &str) -> Arc<LiveGuardrail> {
 async fn vendor_classes(
     id: &str,
     params: &str,
-) -> (Arc<GuardrailClasses<NoRows>>, Arc<LiveGuardrail>) {
+) -> (Arc<GuardrailClasses<TestRows>>, Arc<LiveGuardrail>) {
     let classes = loaded_classes(id, params).await;
     let live = classes.live(id).await.unwrap();
     (classes, live)

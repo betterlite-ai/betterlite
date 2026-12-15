@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
+use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, SemanticIndexError};
 use betterlite_guardrails::semantic_guard::semantic_guard_route_loading::builder::SemanticRouterBuilder;
 use betterlite_guardrails::semantic_guard::semantic_guard_route_loading::route::Route;
 use betterlite_guardrails::semantic_guard_hook::init::{SemanticGuardArgs, SemanticGuardInitError};
@@ -18,7 +18,7 @@ use serde::Serialize;
 use tokio::sync::OnceCell;
 use tokio::time::timeout;
 
-use super::error::SemanticError;
+use super::error::{SemanticError, index_failure};
 
 pub trait GuardEmbedder: Send + Sync {
     fn embed<'call>(
@@ -61,18 +61,20 @@ impl SemanticRouterBuilder for RouterSemanticBuilder<'_> {
     }
 }
 
-fn route_index(routes: Vec<Route>, global_threshold: f64) -> Result<RouteIndex, SemanticError> {
+fn route_index(
+    routes: Vec<Route>,
+    global_threshold: f64,
+) -> Result<RouteIndex, SemanticIndexError> {
     // Route::from_definition already applied the global fallback to every unset threshold.
     if !global_threshold.is_finite()
         || routes
             .iter()
             .any(|route| !route.score_threshold.is_finite())
     {
-        return Err(SemanticError::Threshold);
+        return Err(SemanticIndexError::Threshold);
     }
-    Ok(parse_inline(&serde_json::to_string(&RouteConfig {
-        routes,
-    })?)?)
+    let config = serde_json::to_string(&RouteConfig { routes })?;
+    parse_inline(&config).map_err(index_failure)
 }
 
 pub struct LazyRouter {
@@ -93,10 +95,7 @@ impl LazyRouter {
             return Err(ClassBuildError::NoRoutes);
         }
         let route_count = routes.len();
-        let index = route_index(routes, args.similarity_threshold).map_err(|error| {
-            tracing::error!(%error, "cannot build semantic route index");
-            ClassBuildError::InvalidIndex
-        })?;
+        let index = route_index(routes, args.similarity_threshold)?;
         let deferred = Self {
             slot,
             model: args.embedding_model.clone(),

@@ -398,3 +398,28 @@ fn classes_require_an_assigned_id() {
         Err(ClassBuildError::MissingId)
     ));
 }
+
+#[tokio::test]
+async fn classes_delete_releases_group_without_a_lookup() {
+    let (held, store) = runtime(ports());
+    install(
+        &held,
+        "pii",
+        r#"{"guardrail":"presidio","mode":"pre_call","output_parse_pii":true}"#,
+    )
+    .await;
+    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&held), store));
+    let callbacks = classes.callbacks().callbacks().await;
+    assert_eq!(callbacks.len(), 3);
+    let references: Vec<_> = callbacks.iter().map(Arc::downgrade).collect();
+    drop(callbacks);
+    held.handler()
+        .write()
+        .await
+        .delete_in_memory_guardrail("pii");
+    assert!(
+        references
+            .iter()
+            .all(|reference| reference.upgrade().is_none())
+    );
+}

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, SemanticIndexError};
 use betterlite_guardrails::semantic_guard::semantic_guard_route_loading::builder::SemanticRouterBuilder as _;
 use betterlite_guardrails::semantic_guard::semantic_guard_route_loading::route::Route;
 use betterlite_guardrails::semantic_guard_hook::scoring::{RouteChoice, SemanticRouteScorer as _};
@@ -112,7 +113,7 @@ async fn semantic_failures() {
     ));
     assert!(matches!(
         builder.build(vec![route(&["normal"], 0.5)], f64::NAN).await,
-        Err(SemanticError::Threshold)
+        Err(SemanticError::Index(SemanticIndexError::Threshold))
     ));
     let router = builder
         .build(vec![route(&["normal"], 0.5)], 0.5)
@@ -162,7 +163,7 @@ async fn semantic_empty_utterances() {
     };
     assert!(matches!(
         builder.build(vec![route(&[], f64::INFINITY)], 0.5).await,
-        Err(SemanticError::Threshold)
+        Err(SemanticError::Index(SemanticIndexError::Threshold))
     ));
     let router = builder.build(vec![route(&[], 0.5)], 0.5).await.unwrap();
     assert!(router.score("ordinary text").await.unwrap().is_empty());
@@ -170,4 +171,16 @@ async fn semantic_empty_utterances() {
         *embedder.batches.lock().unwrap(),
         [vec!["test"], vec!["ordinary text"]]
     );
+}
+
+#[test]
+fn semantic_index_preserves_json_error_without_displaying_input() {
+    let error = serde_json::from_str::<usize>(r#""private-value""#).unwrap_err();
+    let failure = ClassBuildError::from(SemanticIndexError::Encode(error));
+    assert_eq!(failure.to_string(), "invalid semantic route index");
+    let ClassBuildError::InvalidIndex(SemanticIndexError::Encode(source)) = failure else {
+        panic!("expected a serialization error");
+    };
+    assert!(source.is_data());
+    assert!(source.to_string().contains("private-value"));
 }

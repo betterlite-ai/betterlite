@@ -549,6 +549,13 @@ fn handler_update_config_readers_hide_db_entries() {
 struct CountBuilds(Mutex<Vec<(String, usize)>>);
 
 impl ClassBuilder for CountBuilds {
+    fn remove(&self, guardrail_id: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((guardrail_id.to_owned(), 0));
+    }
+
     fn build(
         &self,
         guardrail: &Guardrail,
@@ -630,4 +637,23 @@ fn assert_restored_row(registry: &InMemoryGuardrailHandler) {
 fn handler_only_skips_invalid_class_configuration() {
     assert!(ClassBuildError::NoRoutes.skips_startup());
     assert!(!ClassBuildError::NotBuilt { kind: "bedrock" }.skips_startup());
+}
+
+#[test]
+fn handler_deletion_notifies_the_class_builder_immediately() {
+    let calls = Arc::new(CountBuilds::default());
+    let mut registry = InMemoryGuardrailHandler::new(
+        factories().with_classes(Arc::<CountBuilds>::clone(&calls)),
+        Box::new(BTreeMap::<String, String>::new()),
+        HandlerSettings::default(),
+    );
+    let entry = guardrail(Some("first"), "pii", PRESIDIO_PARAMS);
+    registry
+        .initialize_guardrail(entry, GuardrailDefinitionLocation::Config)
+        .unwrap();
+    registry.delete_in_memory_guardrail("first");
+    assert_eq!(
+        *calls.0.lock().unwrap(),
+        [("first".to_owned(), 3), ("first".to_owned(), 0)]
+    );
 }

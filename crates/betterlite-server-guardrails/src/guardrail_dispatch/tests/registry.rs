@@ -8,6 +8,7 @@ use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
+use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, SemanticIndexError};
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 
@@ -531,6 +532,15 @@ async fn classes_semantic_oversized_index_fails_registration() {
         .initialize_guardrail(row("large", &params), GuardrailDefinitionLocation::Config)
         .unwrap_err();
     assert_eq!(failure.to_string(), "invalid semantic route index");
+    let RegistryError::Class(cause) = failure else {
+        panic!("expected a class construction error");
+    };
+    assert!(matches!(
+        *cause,
+        ClassBuildError::InvalidIndex(SemanticIndexError::TooLarge {
+            limit: ROUTE_INDEX_MAX_BYTES
+        })
+    ));
     assert!(
         held.handler()
             .read()

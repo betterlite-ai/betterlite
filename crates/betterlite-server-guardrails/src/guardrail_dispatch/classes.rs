@@ -58,6 +58,15 @@ impl ClassBuilder for ClassStore {
             .insert(id.clone(), group);
         Ok(())
     }
+
+    fn remove(&self, guardrail_id: &str) {
+        drop(
+            self.groups
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(guardrail_id),
+        );
+    }
 }
 
 struct LiveSource<R: GuardrailRows>(Arc<GuardrailClasses<R>>);
@@ -132,12 +141,11 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
 
     async fn registered(&self, lookup: Lookup<'_>) -> Group {
         let handler = self.runtime.handler().read().await;
-        let mut groups = self
+        let groups = self
             .store
             .groups
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        groups.retain(|id, _group| handler.get_guardrail_by_id(id).is_some());
         if let Lookup::Id(id) = lookup {
             return groups.get(id).cloned().unwrap_or_default();
         }

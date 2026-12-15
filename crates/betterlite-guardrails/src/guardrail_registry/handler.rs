@@ -9,11 +9,14 @@ use indexmap::IndexMap;
 use super::build::GuardrailFactories;
 use super::callback::{CallbackSpec, GuardrailCallback};
 use super::changed::params_changed;
+use super::classes::ClassBuildError;
 use super::env::resolve_env;
 use super::error::RegistryError;
 use super::integrations::compression_kind;
 use super::scoping::configure_scoping;
 use super::stable_id::stable_guardrail_id;
+use crate::hook_registry::wire::SEMANTIC_GUARD;
+use crate::semantic_guard_hook::init::SemanticGuardInitError;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HandlerSettings {
@@ -74,7 +77,7 @@ impl InMemoryGuardrailHandler {
             return Ok(held);
         }
         resolve_env(&mut guardrail.litellm_params, self.env.as_ref());
-        let mut callbacks = self.build_callbacks(&guardrail)?;
+        let mut callbacks = self.build_callbacks(&guardrail, source)?;
         let parsed = parsed_guardrail(&guardrail_id, &guardrail);
         if let Some(classes) = &self.factories.classes {
             classes.build(&parsed, &callbacks).map_err(|error| {
@@ -115,9 +118,8 @@ impl InMemoryGuardrailHandler {
             tracing::error!("Cannot reinitialize guardrail without guardrail_id");
             return Ok(None);
         };
-        let previous = self.guardrails.get(&held_id).cloned();
         let previous_source = self.sources.get(&held_id).copied().unwrap_or(source);
-        self.delete_in_memory_guardrail(&held_id);
+        let previous = self.forget(&held_id);
         match self.initialize_guardrail(guardrail.clone(), source) {
             Ok(initialized) => Ok(Some(initialized)),
             Err(error) => {
@@ -130,9 +132,17 @@ impl InMemoryGuardrailHandler {
     }
 
     pub fn delete_in_memory_guardrail(&mut self, guardrail_id: &str) {
-        drop(self.guardrails.shift_remove(guardrail_id));
+        drop(self.forget(guardrail_id));
+        if let Some(classes) = &self.factories.classes {
+            classes.remove(guardrail_id);
+        }
+    }
+
+    // Reinitialization keeps the old group until its replacement or restoration has been built.
+    fn forget(&mut self, guardrail_id: &str) -> Option<Guardrail> {
         self.sources.shift_remove(guardrail_id);
         drop(self.callbacks.shift_remove(guardrail_id));
+        self.guardrails.shift_remove(guardrail_id)
     }
 
     #[must_use]
@@ -198,9 +208,15 @@ impl InMemoryGuardrailHandler {
     fn build_callbacks(
         &self,
         guardrail: &Guardrail,
+        source: GuardrailDefinitionLocation,
     ) -> Result<Vec<GuardrailCallback>, RegistryError> {
         let params = &guardrail.litellm_params;
         let kind = params.guardrail.as_str();
+        // Only startup supplies llm_router, even when the process already has an embedder.
+        if source == GuardrailDefinitionLocation::Db && kind == SEMANTIC_GUARD {
+            let error = ClassBuildError::Semantic(SemanticGuardInitError::MissingRouter);
+            return Err(RegistryError::Class(Box::new(error)));
+        }
         let mut callbacks = self.factories.build(
             kind,
             params,
@@ -251,6 +267,7 @@ impl InMemoryGuardrailHandler {
             "Reinitializing guardrail with updated params failed; restoring the previous configuration"
         );
         if let Err(restore) = self.initialize_guardrail(previous_guardrail, previous_source) {
+            self.delete_in_memory_guardrail(guardrail_id);
             tracing::error!(%guardrail_id, %restore, "Restoring previous guardrail also failed");
         }
     }
