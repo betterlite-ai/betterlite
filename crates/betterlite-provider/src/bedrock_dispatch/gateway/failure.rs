@@ -7,7 +7,7 @@ use betterlite_http::proxy::limits::body_text::body_text;
 use super::Prepared;
 
 // LiteLLM maps a Bedrock HTTP error through the shared exception taxonomy before the proxy renders it, so the provider body is dropped
-pub(super) fn mapped_failure(
+pub(crate) fn mapped_failure(
     inner: &Prepared,
     mut reply: UpstreamResponse,
     provider: &str,

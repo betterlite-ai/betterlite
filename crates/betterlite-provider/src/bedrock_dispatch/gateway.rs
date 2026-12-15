@@ -52,6 +52,18 @@ impl fmt::Debug for Prepared {
             .finish_non_exhaustive()
     }
 }
+impl Prepared {
+    pub(crate) fn buffered_result(
+        &self,
+        body: Vec<u8>,
+    ) -> Result<BedrockChatResult, OperationError> {
+        if self.completion.stream.0 {
+            Ok(BedrockChatResult::Stream(frames::fake(self, &body)?))
+        } else {
+            Ok(BedrockChatResult::Complete(body))
+        }
+    }
+}
 #[derive(thiserror::Error)]
 #[error("invalid Bedrock data")]
 struct Invalid<E>(#[source] E);
@@ -62,7 +74,7 @@ impl<E> fmt::Debug for Invalid<E> {
 }
 
 #[rustfmt::skip]
-pub(super) fn rejected<E>(error: E) -> OperationError where E: Cause + Send + Sync + 'static {
+pub(crate) fn rejected<E>(error: E) -> OperationError where E: Cause + Send + Sync + 'static {
     let source = serde_json::Error::io(Error::other(Invalid(error)));
     OperationError::Parameters {
         source: ParameterError::Encode { source },
@@ -161,8 +173,8 @@ impl Adapter for BedrockChat {
             return nova::prepare(chat, deployment, &completion);
         }
         environment::validate(&mut completion, runtime, index)?;
-        if completion.tag == Tag::AgentCore {
-            environment::agentcore(&mut completion, chat, deployment)?;
+        if matches!(completion.tag, Tag::AgentCore | Tag::InvokeAgent) {
+            environment::agent(&mut completion, chat, deployment)?;
         }
         let prepared = Prepared {
             completion,
@@ -222,11 +234,7 @@ impl Adapter for BedrockChat {
             }
             Upstream::Buffered(reply) => {
                 let body = success(mapped_failure(inner, reply, provider))?.body;
-                if inner.completion.stream.0 {
-                    BedrockChatResult::Stream(frames::fake(inner, &body)?)
-                } else {
-                    BedrockChatResult::Complete(body)
-                }
+                inner.buffered_result(body)?
             }
             Upstream::Anthropic(_) => return Err(unsupported()),
         };
@@ -283,4 +291,4 @@ pub fn frame_bytes(frames: Frames) -> BoxStream<'static, Result<Vec<u8>, HttpErr
         .boxed()
 }
 
-mod failure;
+pub(crate) mod failure;

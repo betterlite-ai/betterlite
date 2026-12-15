@@ -14,6 +14,7 @@ use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_bedrock::bedrock_model_capabilities::ModelInfoLookup;
 use betterlite_bedrock::claude_invoke::request::{ClaudeInvokeRequest, TransformSources};
+use betterlite_bedrock::claude_platform_inputs::body::PlatformWarning;
 use betterlite_bedrock::converse_request::ConverseSettings;
 use betterlite_bedrock::invoke_request::{
     Call,
@@ -61,6 +62,7 @@ pub(crate) struct Body {
     // The handler pops json_mode before the provider transform and hands it to the response converter.
     pub json_mode: Option<bool>,
     pub fake_stream: bool,
+    pub warnings: Vec<PlatformWarning>,
 }
 
 impl ModelInfoLookup for AnthropicRuntime {
@@ -104,9 +106,10 @@ fn http_body(mut body: Body, extra_body: Option<ParamMap>) -> Result<Payload, Op
 
 #[rustfmt::skip]
 pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, ) -> Result<Payload, OperationError> {
-    let mut mapped = mapping::parameters(input, shared, env, catalogs)
-        .boxed()
-        .await?;
+    if input.call.native.is_some() {
+        return platform(input, shared, env, catalogs, false).boxed().await.map(Payload::Body);
+    }
+    let mut mapped = mapping::parameters(input, shared, env, catalogs).boxed().await?;
     let fake_stream = if mapped.tag == Tag::Converse {
         false
     } else {
@@ -114,13 +117,14 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
     };
     let effective = Inputs { call: &mapped, ..*input };
     let settings = call_settings(&effective, shared);
-    let mut headers = mapped.headers.clone();
     #[rustfmt::skip]
     let data = match mapped.tag {
         Tag::OpenAi | Tag::RuntimeChatCompletions => openai(&effective, shared).boxed().await?,
         Tag::Mantle if mapped.target.is_none() => openai(&effective, shared).boxed().await?,
-        Tag::ClaudePlatform => platform(&effective, shared, env, catalogs, &mut headers)
-            .boxed().await?,
+        Tag::ClaudePlatform => {
+            let body = platform(&effective, shared, env, catalogs, fake_stream).boxed().await?;
+            return http_body(body, mapped.extra_body);
+        }
         Tag::Qwen3 | Tag::Qwen2 => mapping::qwen(&effective)?,
         Tag::Mantle | Tag::Titan | Tag::Anthropic | Tag::AnthropicClaude
         | Tag::Llama | Tag::Ai21 | Tag::Cohere | Tag::Mistral
@@ -136,7 +140,7 @@ pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env Anthr
             return Err(unavailable());
         }
     };
-    let body = Body { data, headers, json_mode: mapped.json_mode, fake_stream };
+    let body = Body { data, headers: mapped.headers, json_mode: mapped.json_mode, fake_stream, warnings: Vec::new() };
     http_body(body, mapped.extra_body)
 }
 

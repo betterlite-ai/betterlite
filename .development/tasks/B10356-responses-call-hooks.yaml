@@ -1,0 +1,74 @@
+id: B10356
+title: /v1/responses runs the proxy's call hooks, and its full-reply success log waits for the post-call hook when guardrails are active
+description: >-
+  /v1/responses goes through LiteLLM's base_process_llm_request like chat. When post-call guardrails are active and
+  the request does not stream, it defers the success log (common_request_processing.py L2585-L2598) and starts
+  during_call_hook beside the call (L2600-L2611). After the call it sets the request status to success (L2659-L2664).
+  A stream merges post_call_response_headers_hook's headers into its response (L2668-L2675). A full reply runs
+  post_call_success_hook, whose answer replaces the response, then flushes the deferred log, or drops it when the
+  hook raised (L2859-L2872), and merges the headers hook's headers (L2960-L2968). betterlite's /v1/responses runs
+  none of these hooks (nothing under api/responses_routes/ calls them), so a post_call guardrail never sees a
+  Responses reply and B10349's success log fires before any guardrail could run. B8803 writes the sequence once for
+  chat in routes::chat::call_hooks. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The route (api/responses_routes/handler.rs, answer.rs and stream.rs). Run B8803's call_hooks around
+  dispatch::execute with route type aresponses, the request data and the key. during_call_hook starts beside the
+  call, and its error is the answer when the call succeeds. update_request_status gets "success". A full Responses
+  reply goes through post_call_success_hook as JSON, and the body it returns is the one answered. The headers hook's
+  headers are merged into full replies and streams. Raw, Live and Synthetic results answer as they do today.
+
+
+  Deferral. When the request does not stream, set the state's deferred.defer_async_logging from B10334's
+  has_post_call_guardrails over ProxyLogging's callbacks before the call. B10349's full-reply exit then fires only
+  after post_call_success_hook returns Ok and is skipped when it fails, the same rule B10346 applies to chat. A
+  post-call hook error answers through B10354's route failure path.
+
+
+  Tests. In api/responses_routes/tests/ (names start with `responses_call_hooks_`), over B8399's
+  proxy_logging::testing ProxyLogging: a during-call error is the answer when the call succeeds; the body
+  post_call_success_hook returns is the one answered; the headers hook's headers reach a full reply and a stream;
+  with a post_call guardrail registered, the success log reaches a recording logger only after the hook, and a
+  raising hook drops it and answers the failure.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/responses_routes/answer.rs
+    - crates/betterlite-server/src/api/responses_routes/dispatch.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
+    - crates/betterlite-server/src/api/responses_routes/stream.rs
+    - crates/betterlite-server/src/api/responses_routes/stream/**
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2585-L2611
+    why: The deferral flag and the during-call hook start before the call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2659-L2675
+    why: The success status and the stream's header hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2859-L2872
+    why: The post-call hook on a full reply, then the deferred log's flush or drop.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2960-L2968
+    why: The full reply's header hook.
+dod:
+  - text: /v1/responses runs during_call_hook, update_request_status, post_call_success_hook and the headers hook as chat does.
+    proof: [responses-call-hooks-tests]
+  - text: With post-call guardrails active, a full /v1/responses reply logs success only after the post-call hook succeeds.
+    proof: [responses-call-hooks-tests]
+checks:
+  optional: []
+  commands:
+    - id: responses-call-hooks-tests
+      why: the route skips a call hook, answers the body the hook replaced, or logs before the post-call guardrail
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::.*responses_call_hooks_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The shared hook sequence: B8803. The success exit: B10346 and B10349. The failure path: B10354."
+  - "Deferred logging for streams: B10351."
+pitfalls:
+  - "Call routes::chat::call_hooks; do not write a second sequence."
+  - "Hand post_call_success_hook the response the call answered, and log the call's own result, not the hook's."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
