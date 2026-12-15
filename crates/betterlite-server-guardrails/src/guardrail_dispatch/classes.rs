@@ -20,6 +20,8 @@ use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSourc
 use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};
 
 mod entry;
+#[cfg(test)]
+mod tests;
 
 use entry::Entry;
 
@@ -133,7 +135,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     }
     #[must_use]
     pub async fn pipeline(&self) -> RegisteredGuardrails {
-        let entries = Self::resolved(self.pending().await)
+        let entries = resolved(self.pending().await)
             .await
             .into_iter()
             .map(|(_id, callback)| RegisteredEntry(callback))
@@ -142,7 +144,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     }
     #[must_use]
     pub async fn live(&self, id: &str) -> Option<Arc<LiveGuardrail>> {
-        let callback = Self::resolved(self.pending().await)
+        let callback = resolved(self.pending().await)
             .await
             .into_iter()
             .find(|(key, _callback)| key == id)?
@@ -150,7 +152,7 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
         Some(Arc::clone(&callback.live))
     }
     pub(super) async fn selected(&self, name: &str) -> Option<Arc<LiveCallback>> {
-        for (_id, callback) in Self::resolved(self.pending().await).await {
+        for (_id, callback) in resolved(self.pending().await).await {
             if callback.base.settings.guardrail_name.as_deref() == Some(name) {
                 return Some(callback);
             }
@@ -258,34 +260,34 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
         }
     }
     async fn resolved_callbacks(&self) -> Vec<Arc<dyn ProxyCallback>> {
-        Self::resolved(self.pending().await)
+        resolved(self.pending().await)
             .await
             .into_iter()
             .map(|(_id, callback)| callback)
             .collect()
     }
-    async fn resolved(pending: Vec<(String, Pending<'_>)>) -> Vec<(String, Arc<LiveCallback>)> {
-        let mut resolutions = Vec::with_capacity(pending.len());
-        for (id, callback) in pending {
-            resolutions.push(callback.resolve(id).await);
-        }
-        let failed_ids: std::collections::BTreeSet<String> = resolutions
-            .iter()
-            .filter(|resolution| resolution.failed)
-            .map(|resolution| resolution.id.clone())
-            .collect();
-        resolutions
-            .into_iter()
-            .filter_map(|resolution| {
-                let callback = if failed_ids.contains(&resolution.id) {
-                    resolution.previous
-                } else {
-                    resolution.callback
-                }?;
-                Some((resolution.id, callback))
-            })
-            .collect()
+}
+async fn resolved(pending: Vec<(String, Pending<'_>)>) -> Vec<(String, Arc<LiveCallback>)> {
+    let mut resolutions = Vec::with_capacity(pending.len());
+    for (id, callback) in pending {
+        resolutions.push(callback.resolve(id).await);
     }
+    let failed_ids: std::collections::BTreeSet<String> = resolutions
+        .iter()
+        .filter(|resolution| resolution.failed)
+        .map(|resolution| resolution.id.clone())
+        .collect();
+    resolutions
+        .into_iter()
+        .filter_map(|resolution| {
+            let callback = if failed_ids.contains(&resolution.id) {
+                resolution.previous
+            } else {
+                resolution.callback
+            }?;
+            Some((resolution.id, callback))
+        })
+        .collect()
 }
 impl<R: GuardrailRows + 'static> ProxyCallbackSource for LiveSource<R> {
     fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
