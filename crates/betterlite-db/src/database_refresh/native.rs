@@ -1,20 +1,22 @@
 use crate::worker_heartbeat::{HeartbeatDatabase, HeartbeatFuture, PostgresDatabase};
 use std::io::{Error as IoError, ErrorKind as Kind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::iter::successors;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use std::{error::Error as StdError, iter::successors};
 
 use deadpool_postgres::{BuildError, Client, Manager, Pool, PoolError};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::{Instant, timeout as time_limit, timeout_at as time_limit_at};
 
+use crate::auth_reconnect::lock::TokioLock;
 use crate::database_faults::native::{NativeFault, classify_sqlstate, is_native_transport_error};
 use crate::database_reencryption::MigrationError;
 use crate::database_tls::options::{ConnectionOptionsError, native_connection_options};
 use crate::postgres_store::{diagnostics::PoolFailure, errors::DbError, session::PostgresStore};
 
 use super::handle::{PoolFuture, PoolHandle, PoolProvider, PoolTransport};
-use super::{access::RefreshTrigger, generation::PoolGeneration};
+pub use super::native_recreate::recovery_pool;
+use super::native_recreate::{RetirementMark, retirement_hook};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NativePoolError {
@@ -131,6 +133,9 @@ fn postgres_transport(error: &tokio_postgres::Error) -> bool {
 pub struct NativePool {
     pub(crate) pool: Pool,
     pub(crate) connected: AtomicBool,
+    pub recreate_gate: TokioLock,
+    pub generation: AtomicU64,
+    pub(crate) retired_at: RetirementMark,
 }
 
 type BeatFuture<'db, T> = HeartbeatFuture<'db, T, NativePoolError>;
@@ -242,7 +247,8 @@ impl PoolProvider for NativePoolProvider {
         let options = native_connection_options(url.expose_secret())
             .map_err(|source| NativePoolError::Options { source })?;
         let manager = Manager::new(options.config, options.tls);
-        let mut builder = Pool::builder(manager);
+        let (retired_at, recycle) = retirement_hook();
+        let mut builder = Pool::builder(manager).pre_recycle(recycle);
         if let Some(supplied) = transport
             && let Some(max_size) = supplied.max_size
         {
@@ -254,6 +260,9 @@ impl PoolProvider for NativePoolProvider {
         Ok(NativePool {
             pool,
             connected: AtomicBool::new(false),
+            recreate_gate: TokioLock::default(),
+            generation: AtomicU64::new(0),
+            retired_at,
         })
     }
 }
@@ -283,18 +292,4 @@ impl HeartbeatDatabase for NativePool {
     fn count_live_workers(&self, window_seconds: f64) -> BeatFuture<'_, Vec<Option<i32>>> {
         self.beat(Beat::Count(window_seconds))
     }
-}
-#[must_use]
-pub fn recovery_pool<T, C>(
-    generation: &PoolGeneration<NativePoolProvider, T, C>,
-    expected: Option<u64>,
-) -> Option<Pool>
-where
-    T: RefreshTrigger,
-    C: StdError + Send + Sync + 'static,
-{
-    let _guard = generation.replacement_lock.try_lock().ok()?;
-    let observed = generation.observe();
-    let pool = observed.handle?;
-    (Some(observed.generation) == expected).then(|| pool.pool.clone())
 }
