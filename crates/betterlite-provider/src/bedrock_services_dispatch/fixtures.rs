@@ -127,6 +127,14 @@ impl Fixture {
 
         calls::run(self, action, source, identity, &resolution).await
     }
+
+    fn exchange(&self, request: ControlPlaneRequest) -> Option<(u16, Vec<u8>)> {
+        let mut capture = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        capture.sent.push(request);
+        let reply = capture.replies.pop_front()?;
+        drop(capture);
+        Some((reply.status, reply.body.into_bytes()))
+    }
 }
 impl ControlPlaneFactory for Fixture {
     type Client = Self;
@@ -139,15 +147,11 @@ impl ControlPlaneTransport for Fixture {
         &self,
         request: ControlPlaneRequest,
     ) -> impl Future<Output = Result<ControlPlaneReply, TransferError>> + Send {
-        let mut capture = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        capture.sent.push(request);
-        let reply = capture.replies.pop_front();
-        drop(capture);
         ready(
-            reply
-                .map(|item| ControlPlaneReply {
-                    status: item.status,
-                    body: item.body.into_bytes(),
+            self.exchange(request)
+                .map(|(status, body)| ControlPlaneReply {
+                    status,
+                    body,
                     headers: Vec::new(),
                 })
                 .ok_or(TransferError::Timeout {
@@ -161,8 +165,7 @@ impl LeafTransport for Fixture {
         &self,
         request: LeafRequest,
     ) -> Pin<Box<dyn Future<Output = Result<LeafReply, TransportError>> + Send + '_>> {
-        let mut capture = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        capture.sent.push(ControlPlaneRequest {
+        let captured = ControlPlaneRequest {
             method: request.method,
             url: request.url,
             headers: request
@@ -171,16 +174,12 @@ impl LeafTransport for Fixture {
                 .filter_map(|(name, value)| Some((name, value?)))
                 .collect(),
             body: request.body,
-        });
-        let reply = capture.replies.pop_front().unwrap_or(Reply {
-            status: 500,
-            body: String::new(),
-        });
-        drop(capture);
+        };
+        let (status, body) = self.exchange(captured).unwrap_or((500, Vec::new()));
         Box::pin(ready(Ok(LeafReply {
-            status: reply.status,
+            status,
             headers: vec![("content-type".to_owned(), "application/json".to_owned())],
-            body: reply.body.into_bytes(),
+            body,
             chunks: Vec::new(),
         })))
     }

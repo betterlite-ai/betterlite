@@ -158,22 +158,6 @@ impl Settings {
         })
     }
 
-    fn files<'call>(
-        &'call mut self,
-        action: FileAction<'call>,
-        environment: &'call BTreeMap<String, String>,
-    ) -> Native<'call, Probe> {
-        let request = S3FilesRequest {
-            optional_params: &self.optional,
-            litellm_params: &mut self.fields,
-            access: &self.access,
-            environment,
-            region_inputs: RegionInputs::default(),
-            now: self.now,
-        };
-        Native::Files(request, action)
-    }
-
     fn upload<'call>(
         &'call mut self,
         file: &'call FileData,
@@ -240,18 +224,23 @@ where
 {
     let environment = resolution.environment;
     let mut settings = Settings::new(identity, resolution)?;
+    let request = S3FilesRequest {
+        optional_params: &settings.optional,
+        litellm_params: &mut settings.fields,
+        access: &settings.access,
+        environment,
+        region_inputs: RegionInputs::default(),
+        now: settings.now,
+    };
+    let listing = FileAction::List {
+        purpose: Some("batch"),
+        max_pages: NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN),
+    };
     let file;
     let call = match action {
-        Action::Content(id) => settings.files(FileAction::Content(id), environment),
-        Action::Delete(id) => settings.files(FileAction::Delete(id), environment),
-        Action::List => {
-            let max_pages = NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN);
-            let list = FileAction::List {
-                purpose: Some("batch"),
-                max_pages,
-            };
-            settings.files(list, environment)
-        }
+        Action::Content(id) => Native::Files(request, FileAction::Content(id)),
+        Action::Delete(id) => Native::Files(request, FileAction::Delete(id)),
+        Action::List => Native::Files(request, listing),
         Action::Metadata => Native::Metadata,
         Action::Upload(data) => {
             file = FileData::Tuple3 {
