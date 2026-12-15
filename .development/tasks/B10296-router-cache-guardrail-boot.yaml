@@ -59,6 +59,7 @@ description: >-
   after start_configured, with its router entry returned.
 scope:
   paths:
+    - "crates/betterlite-config/src/sections/callback_settings/names.rs"
     - crates/betterlite/src/lifespan/router_boot.rs
     - crates/betterlite/src/lifespan/router_boot/**
     - crates/betterlite/src/lifespan/guardrail_boot.rs
