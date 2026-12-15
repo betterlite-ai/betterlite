@@ -63,7 +63,7 @@ pub(super) struct StoreTagRows {
 impl StoreTagRows {
     async fn opened(&self) -> Result<TagRows, TagBudgetRowsFailure> {
         let Some(store) = self.store.as_ref() else {
-            return Err(no_database());
+            return Err(failing(AuthReadError::Repository(DbError::NoDbConnected)));
         };
         let session = store
             .session()
@@ -125,8 +125,4 @@ fn failing(source: AuthReadError<RowError>) -> TagBudgetRowsFailure {
     TagBudgetRowsFailure {
         source: Box::new(source),
     }
-}
-
-fn no_database() -> TagBudgetRowsFailure {
-    failing(AuthReadError::Repository(DbError::NoDbConnected))
 }
