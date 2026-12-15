@@ -31,12 +31,14 @@ pub(super) fn params(
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
 ) -> Result<CacheParams, RouterBootError> {
-    match settings.and_then(|object| object.get(CACHE_PARAMS_KEY)) {
-        None | Some(ConfigValue::Null) => redis_env_params(secrets, environment),
-        Some(ConfigValue::Object(object)) if object.is_empty() => {
+    let value = settings.and_then(|object| object.get(CACHE_PARAMS_KEY));
+    match value {
+        Some(ConfigValue::Object(object)) if !object.is_empty() => {
+            resolve_cache_entries(object, secrets, environment)
+        }
+        Some(ConfigValue::Object(_)) | None | Some(ConfigValue::Null) => {
             redis_env_params(secrets, environment)
         }
-        Some(ConfigValue::Object(object)) => resolve_params(object, secrets, environment),
         Some(
             ConfigValue::Bool(_)
             | ConfigValue::Number(_)
@@ -61,7 +63,7 @@ fn redis_env_params(
     if let Some(value) = password {
         insert_secret(&mut defaults, "password", Some(value));
     }
-    resolve_params(&defaults, secrets, environment)
+    resolve_cache_entries(&defaults, secrets, environment)
 }
 
 fn insert_secret(object: &mut ConfigObject, key: &str, value: Option<SecretValue>) {
@@ -73,13 +75,13 @@ fn insert_secret(object: &mut ConfigObject, key: &str, value: Option<SecretValue
     object.insert(key.to_owned(), stored);
 }
 
-pub(super) fn resolve_params(
-    object: &ConfigObject,
+pub(super) fn resolve_cache_entries(
+    entries: &ConfigObject,
     secrets: &SecretLookup,
     environment: &BTreeMap<String, String>,
 ) -> Result<CacheParams, RouterBootError> {
-    let mut params = CacheParams::new();
-    for (key, value) in object {
+    let mut params = CacheParams::with_capacity(entries.len());
+    for (key, value) in entries {
         let resolved = if let ConfigValue::Text(text) = value {
             raw::resolve_secret_text(text, secrets, environment)?
         } else {
