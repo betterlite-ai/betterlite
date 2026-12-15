@@ -218,22 +218,32 @@ fn json_into<T: DeserializeOwned>(value: &Json) -> Option<T> {
 }
 fn counter_from_json(value: &Json) -> Option<CacheCounterValue> {
     match value {
-        Json::Number(number) => match number.as_i64() {
-            Some(whole) => Some(CacheCounterValue::Int(whole)),
-            None => number.as_f64().map(CacheCounterValue::Float),
-        },
         Json::Text(text) => Some(CacheCounterValue::Text(text.clone())),
         Json::List(_) => json_into::<Vec<u8>>(value).map(CacheCounterValue::Bytes),
+        Json::Number(number) => counter_number_from_json(number),
         Json::Null | Json::Bool(_) | Json::Object(_) => None,
     }
 }
+fn counter_number_from_json(number: &Number) -> Option<CacheCounterValue> {
+    number
+        .as_i64()
+        .map(CacheCounterValue::Int)
+        .or_else(|| number.as_f64().map(CacheCounterValue::Float))
+}
 fn counter_to_json(value: &CacheCounterValue) -> Option<Json> {
-    match value {
-        CacheCounterValue::Int(whole) => Some(Json::Number(Number::from(*whole))),
-        CacheCounterValue::Float(float) => Number::from_f64(*float).map(Json::Number),
-        CacheCounterValue::Text(text) => Some(Json::Text(text.clone())),
-        CacheCounterValue::Bytes(bytes) => json_from(bytes),
+    if let CacheCounterValue::Int(whole) = value {
+        return Some(Json::Number(Number::from(*whole)));
     }
+    if let CacheCounterValue::Float(float) = value {
+        return Number::from_f64(*float).map(Json::Number);
+    }
+    if let CacheCounterValue::Text(text) = value {
+        return json_from(text);
+    }
+    if let CacheCounterValue::Bytes(bytes) = value {
+        return json_from(bytes);
+    }
+    None
 }
 fn gauge_from_json(value: &Json) -> Option<GaugeCacheValue> {
     let Json::Object(_) = value else {

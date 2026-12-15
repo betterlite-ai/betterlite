@@ -51,7 +51,6 @@ use crate::proxy_logging::v3_limiter::scripts::{
 
 pub mod caches;
 pub mod scripts;
-#[cfg(test)]
 mod tests;
 
 pub struct HookPorts {

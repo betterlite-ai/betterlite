@@ -295,15 +295,6 @@ fn make_grant(
     }
 }
 
-fn make_record(
-    tokens: i64,
-    scopes: Vec<BatchEnqueuedTokenScope>,
-    backend: ReservationBackend,
-    owner: &str,
-) -> ReservationRecord {
-    ReservationRecord::from(&make_grant(tokens, scopes, backend, owner))
-}
-
 fn single_scope() -> Vec<BatchEnqueuedTokenScope> {
     vec![token_scope()]
 }
@@ -374,20 +365,12 @@ fn assert_shared(left: Option<&Arc<dyn CounterScript>>, right: Option<&Arc<dyn C
     assert!(Arc::ptr_eq(left_script, right_script));
 }
 
-async fn check_gauge_values(cache: &Arc<dyn GaugeCache>) {
+async fn check_gauge_value(cache: &Arc<dyn GaugeCache>, key: &str, value: CacheCounterValue) {
+    let gauge = GaugeCacheValue::Counter(value);
     let ttl = Duration::from_secs(60);
-    let values = [
-        ("gauge-int", CacheCounterValue::Int(4_i64)),
-        ("gauge-float", CacheCounterValue::Float(1.5_f64)),
-        ("gauge-text", CacheCounterValue::Text("text".to_owned())),
-        ("gauge-bytes", CacheCounterValue::Bytes(vec![1_u8, 2_u8])),
-    ];
-    for (key, value) in values {
-        let gauge = GaugeCacheValue::Counter(value);
-        cache.set(key, gauge.clone(), ttl, true).await;
-        assert_eq!(cache.get(key, true).await, Some(gauge.clone()));
-        assert_eq!(cache.get(key, false).await, Some(gauge));
-    }
+    cache.set(key, gauge.clone(), ttl, true).await;
+    assert_eq!(cache.get(key, true).await, Some(gauge.clone()));
+    assert_eq!(cache.get(key, false).await, Some(gauge));
 }
 
 async fn check_counter_values(cache: &Arc<dyn CounterCache>) {
@@ -445,38 +428,33 @@ fn v3_limiter_script_reply_conversion() {
     check_reply_conversion();
 }
 
-fn check_reserve_reply_conversion() {
-    let granted = ScriptReply::Array(vec![ScriptReply::Int(1_i64), ScriptReply::Int(7_i64)]);
-    let reply = reserve_reply(granted).unwrap();
-    assert_eq!((reply.status, reply.count), (1_i64, 7_i64));
-    let cases = [
-        ScriptReply::Nil,
-        ScriptReply::Int(1_i64),
-        ScriptReply::Array(vec![ScriptReply::Int(1_i64)]),
-        ScriptReply::Array(vec![
-            ScriptReply::Int(1_i64),
-            ScriptReply::Text("x".to_owned()),
-        ]),
-        ScriptReply::Array(vec![
-            ScriptReply::Int(1_i64),
-            ScriptReply::Int(2_i64),
-            ScriptReply::Int(3_i64),
-        ]),
-    ];
-    for case in cases {
-        let error = reserve_reply(case).unwrap_err();
-        assert!(matches!(
-            error,
-            RedisCountersError::UnexpectedReply {
-                operation: "batch reserve"
-            }
-        ));
-    }
+fn assert_bad_reserve(reply: ScriptReply) {
+    let error = reserve_reply(reply).unwrap_err();
+    assert!(matches!(
+        error,
+        RedisCountersError::UnexpectedReply {
+            operation: "batch reserve"
+        }
+    ));
 }
 
 #[test]
 fn v3_limiter_reserve_reply_conversion() {
-    check_reserve_reply_conversion();
+    let granted = ScriptReply::Array(vec![ScriptReply::Int(1_i64), ScriptReply::Int(7_i64)]);
+    let reply = reserve_reply(granted).unwrap();
+    assert_eq!((reply.status, reply.count), (1_i64, 7_i64));
+    assert_bad_reserve(ScriptReply::Nil);
+    assert_bad_reserve(ScriptReply::Int(1_i64));
+    assert_bad_reserve(ScriptReply::Array(vec![ScriptReply::Int(1_i64)]));
+    assert_bad_reserve(ScriptReply::Array(vec![
+        ScriptReply::Int(1_i64),
+        ScriptReply::Text("x".to_owned()),
+    ]));
+    assert_bad_reserve(ScriptReply::Array(vec![
+        ScriptReply::Int(1_i64),
+        ScriptReply::Int(2_i64),
+        ScriptReply::Int(3_i64),
+    ]));
 }
 
 #[test]
@@ -695,8 +673,11 @@ async fn v3_limiter_gauge_cache_batch_keeps_local_only() {
         gauges.batch_get(&keys, false).await,
         Some(vec![Some(local), Some(remote)])
     );
-    check_gauge_values(gauges).await;
-    assert_eq!(raw_get(&mut connection, "gauge-bytes").await, None);
+    check_gauge_value(gauges, "g1", CacheCounterValue::Int(4_i64)).await;
+    check_gauge_value(gauges, "g2", CacheCounterValue::Float(1.5_f64)).await;
+    check_gauge_value(gauges, "g3", CacheCounterValue::Text("text".to_owned())).await;
+    check_gauge_value(gauges, "g4", CacheCounterValue::Bytes(vec![1_u8, 2_u8])).await;
+    assert_eq!(raw_get(&mut connection, "g4").await, None);
 }
 
 #[tokio::test]
@@ -918,7 +899,8 @@ async fn v3_limiter_batch_store_local_edge_cases() {
     let zero = memory_record(0_i64, "worker-a");
     store.refund(&zero).await.unwrap();
     assert_eq!(cache.get_cache(counter_key, true), Some(ten.clone()));
-    let empty_scopes = make_record(3_i64, Vec::new(), ReservationBackend::Memory, "worker-a");
+    let mut empty_scopes = memory_record(3_i64, "worker-a");
+    empty_scopes.scopes = Vec::new();
     store.refund(&empty_scopes).await.unwrap();
     assert_eq!(cache.get_cache(counter_key, true), Some(ten));
     seed_local(&cache, counter_key, &Json::Text("+5".to_owned()));
@@ -930,7 +912,8 @@ async fn v3_limiter_batch_store_local_edge_cases() {
     seed_local(&cache, counter_key, &abc);
     let error = store.refund(&text_grant).await.unwrap_err();
     assert!(matches!(error, BatchEnqueuedRefundError::Store(_)));
-    let redis_grant = make_record(2_i64, vec![token_scope()], ReservationBackend::Redis, "");
+    let mut redis_grant = memory_record(2_i64, "");
+    redis_grant.backend = ReservationBackend::Redis;
     store.refund(&redis_grant).await.unwrap();
     assert_eq!(cache.get_cache(counter_key, true), Some(abc));
 }
@@ -977,7 +960,8 @@ async fn v3_limiter_batch_store_uses_redis_scripts() {
         raw_get(&mut connection, counter_key).await,
         Some("6".to_owned())
     );
-    let large = make_record(7_i64, vec![token_scope()], ReservationBackend::Redis, "");
+    let mut large = record.clone();
+    large.tokens = 7_i64;
     store.refund(&large).await.unwrap();
     assert_eq!(raw_get(&mut connection, counter_key).await, None);
 }
