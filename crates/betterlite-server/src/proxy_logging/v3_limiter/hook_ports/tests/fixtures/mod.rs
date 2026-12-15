@@ -409,25 +409,20 @@ pub(super) fn model_name(row: &Json) -> Option<&str> {
 }
 
 pub(super) fn expected_tag_limits() -> BTreeMap<String, TagRateLimit> {
-    BTreeMap::from([(
-        String::from("tag-a"),
-        TagRateLimit {
-            rpm_limit: Some(10_i64),
-            tpm_limit: Some(20_i64),
-        },
-    )])
+    BTreeMap::from([(String::from("tag-a"), tag_limit(10_i64, Some(20_i64)))])
 }
 
 pub(super) fn expected_lock_limits() -> BTreeMap<String, TagRateLimit> {
     let mut limits = expected_tag_limits();
-    limits.insert(
-        String::from("tag-c"),
-        TagRateLimit {
-            rpm_limit: Some(5_i64),
-            tpm_limit: None,
-        },
-    );
+    limits.insert(String::from("tag-c"), tag_limit(5_i64, None));
     limits
+}
+
+fn tag_limit(rpm: i64, tpm: Option<i64>) -> TagRateLimit {
+    TagRateLimit {
+        rpm_limit: Some(rpm),
+        tpm_limit: tpm,
+    }
 }
 
 pub(super) fn group_a() -> ModelAccessGroupBudget {
