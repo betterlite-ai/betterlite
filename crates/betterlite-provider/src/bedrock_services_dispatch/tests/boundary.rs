@@ -62,7 +62,7 @@ use super::super::{
     BedrockServicesRequest, BedrockServicesResult as Output, Options, PrepareError, fixtures::Probe,
 };
 use betterlite_bedrock::{
-    batch_records::families::{BatchFamilies as _, Params},
+    batch_records::families::{BatchFamilies as _, Failure, Params},
     bedrock_model_capabilities::ModelInfoLookup as _,
 };
 use betterlite_models::{
@@ -79,6 +79,7 @@ use betterlite_openai::{
     reasoning_models::ReasoningCapabilities as _,
     response_params::capabilities::{ModelInfo, ResponsesCapabilities as _},
 };
+use rstest::rstest;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) async fn retrieve() {
@@ -162,26 +163,26 @@ pub(super) fn parameters() {
     assert_eq!(format!("{wrong:?}"), wrong.to_string());
 }
 
+#[rstest]
+#[case::anthropic_params(async { Probe.anthropic_params("test", &Params::new()).await.unwrap_err() })]
+#[case::anthropic_body(async { Probe.anthropic_body("test", &[], &Params::new()).await.unwrap_err() })]
+#[case::nova_body(async { Probe.nova_body("test", &[], &Params::new()).await.unwrap_err() })]
+#[case::responses_to_chat(async { Probe.responses_to_chat(&Json::Null).await.unwrap_err() })]
 #[tokio::test]
-async fn fixture_limits_uploads_to_embedding_records() {
-    let params = Params::new();
+async fn fixture_limits_uploads_to_embedding_records<F: Future<Output = Failure>>(
+    #[case] reject: F,
+) {
+    assert_eq!(
+        reject.await.to_string(),
+        "batch fixture accepts embedding records only"
+    );
+}
+
+#[tokio::test]
+async fn fixture_identifies_batch_jsonl_without_model_metadata() {
     let probe = Probe;
     assert!(probe.is_batch_jsonl(Some("batch"), Some("application/jsonl"), Some(b"{}")));
     assert!(!probe.is_batch_jsonl(Some("assistants"), None, None));
-    for rejection in [
-        probe.anthropic_params("test", &params).await.unwrap_err(),
-        probe
-            .anthropic_body("test", &[], &params)
-            .await
-            .unwrap_err(),
-        probe.nova_body("test", &[], &params).await.unwrap_err(),
-        probe.responses_to_chat(&Json::Null).await.unwrap_err(),
-    ] {
-        assert_eq!(
-            rejection.to_string(),
-            "batch fixture accepts embedding records only"
-        );
-    }
     assert!(
         probe
             .bedrock_model_info("test")
