@@ -89,15 +89,25 @@ async fn health_area_answers_without_a_key(#[case] path: &str, #[case] expected:
 }
 
 #[rstest]
-#[case::liveliness("/health/liveliness")]
-#[case::liveness("/health/liveness")]
-#[case::readiness("/health/readiness")]
+#[case::liveliness("/health/liveliness", r#""I'm alive!""#)]
+#[case::liveness("/health/liveness", r#""I'm alive!""#)]
+#[case::readiness("/health/readiness", r#"{"status":"healthy"}"#)]
 #[tokio::test]
-async fn health_area_started_shutdown_answers_503(#[case] path: &str) {
+async fn health_area_started_shutdown_answers_503(#[case] path: &str, #[case] healthy: &str) {
     let config = empty_config();
     let state = state_for(&config);
+    let application = router(Arc::clone(&state), Router::new(), Router::new());
+    let healthy_response = application
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(healthy_response.status(), StatusCode::OK);
+    let healthy_body = to_bytes(healthy_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&*healthy_body, healthy.as_bytes());
     state.shared.shutdown.start_shutdown();
-    let application = router(state, Router::new(), Router::new());
     let health = application
         .oneshot(Request::get(path).body(Body::empty()).unwrap())
         .await

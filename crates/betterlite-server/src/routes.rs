@@ -309,26 +309,29 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
 }
 
 fn base_application() -> Router {
-    let timeout_layers = ServiceBuilder::new()
-        .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
-            json_error(
-                StatusCode::REQUEST_TIMEOUT,
-                "request timed out",
-                "invalid_request_error",
-                "408",
-            )
-        }))
-        .layer(TimeoutLayer::new(Duration::from_secs(30)));
-    Router::new()
-        .fallback(|| async {
-            (
-                StatusCode::NOT_FOUND,
-                Json(NotFoundBody {
-                    detail: "Not Found",
-                }),
-            )
-        })
-        .layer(timeout_layers)
+    with_request_timeout(Router::new().fallback(|| async {
+        (
+            StatusCode::NOT_FOUND,
+            Json(NotFoundBody {
+                detail: "Not Found",
+            }),
+        )
+    }))
+}
+
+pub(crate) fn with_request_timeout(router: Router) -> Router {
+    router.layer(
+        ServiceBuilder::new()
+            .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
+                json_error(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "request timed out",
+                    "invalid_request_error",
+                    "408",
+                )
+            }))
+            .layer(TimeoutLayer::new(Duration::from_secs(30))),
+    )
 }
 
 #[derive(Serialize)]

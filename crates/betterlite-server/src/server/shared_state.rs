@@ -8,18 +8,14 @@ use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler;
-use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::python_hooks::PythonHooks;
 
-use super::ServerError;
-use super::logging_start::start_logging;
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::state::shared::Shared;
@@ -92,15 +88,4 @@ pub(crate) fn shared_from_process(
         graceful_timeout: config.sections.health_readiness.graceful_shutdown_timeout,
     };
     Ok(Arc::new(assemble(values)?))
-}
-
-pub(crate) fn start_logging_empty(
-    config: &Config,
-    stream_assembler: Arc<dyn StreamAssembler>,
-) -> Result<LoggingWiring, ServerError> {
-    start_logging(
-        config,
-        CallbackRegistry::new(config.sections.callback_settings.max_callbacks),
-        stream_assembler,
-    )
 }

@@ -25,6 +25,7 @@ use rstest::rstest;
 use signal_hook::consts::SIGTERM;
 use signal_hook::low_level::raise;
 use tempfile::TempDir;
+use tokio::fs as async_fs;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
@@ -61,7 +62,8 @@ async fn hold_open(listener: TcpListener) {
 // a server that never logs the listening line fails the test instead of waiting for nextest's slow-timeout
 async fn wait_until_listening(log: &Path) {
     timeout(Duration::from_secs(30), async {
-        while !read_to_string(log)
+        while !async_fs::read_to_string(log)
+            .await
             .unwrap()
             .contains("betterlite server listening")
         {
@@ -267,18 +269,20 @@ async fn shared_values_accept_loop_keeps_serving_after_shutdown_starts() {
             wait_until_listening(&path).await;
             shared.shutdown.start_shutdown();
             assert!(shared.shutdown.is_shutting_down());
-            let mut client = TcpStream::connect(address).await.unwrap();
-            client
-                .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
-                .await
-                .unwrap();
-            let mut raw = String::new();
-            timeout(Duration::from_secs(5), client.read_to_string(&mut raw))
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "{raw}");
-            assert!(raw.ends_with("\r\n\r\nok"), "{raw}");
+            for _ in 0..2 {
+                let mut client = TcpStream::connect(address).await.unwrap();
+                client
+                    .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                let mut raw = String::new();
+                timeout(Duration::from_secs(5), client.read_to_string(&mut raw))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "{raw}");
+                assert!(raw.ends_with("\r\n\r\nok"), "{raw}");
+            }
             raise(SIGTERM).unwrap();
         }
     );

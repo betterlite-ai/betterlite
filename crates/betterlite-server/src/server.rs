@@ -25,6 +25,8 @@ use betterlite_config::types::Config;
 use betterlite_error::envelope::{EnvelopeError, error_body_call_id};
 use betterlite_logging::logging_service_events::middleware::{ServiceEventState, service_events};
 use betterlite_logging::logging_service_events::pipeline::PipelineError;
+use betterlite_logging::logging_service_events::wiring::LoggingWiring;
+use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -221,6 +223,14 @@ pub(crate) async fn application(
         .layer(Extension(intake_recorder))
         .layer(from_fn_with_state(events, service_events));
     Ok((app, state))
+}
+
+pub(crate) fn start_logging_empty(
+    config: &Config,
+    stream_assembler: Arc<dyn StreamAssembler>,
+) -> Result<LoggingWiring, ServerError> {
+    let registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks);
+    start_logging(config, registry, stream_assembler)
 }
 
 #[derive(serde::Serialize)]

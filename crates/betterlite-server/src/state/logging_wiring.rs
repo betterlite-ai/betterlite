@@ -4,7 +4,7 @@ use betterlite_config::types::Config;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 
 use crate::server::ServerError;
-use crate::server::shared_state::start_logging_empty;
+use crate::server::start_logging_empty;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 

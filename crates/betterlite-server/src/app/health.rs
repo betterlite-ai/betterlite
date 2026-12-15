@@ -9,6 +9,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use serde::Serialize;
 
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
 #[cfg_attr(test, mutants::skip)]
@@ -23,7 +24,7 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
         .route("/health/liveness", get(health_liveliness))
         .route("/health/readiness", get(health_readiness))
         .with_state(Arc::clone(state));
-    router.merge(health)
+    router.merge(with_request_timeout(health))
 }
 
 async fn health_liveliness(State(state): State<Arc<ServerState>>) -> Response {
