@@ -1,6 +1,8 @@
 #![cfg(test)]
 
+use std::future::{Future, ready};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -16,7 +18,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_core::cost::completion::args::{
     ChargeInputs, CompletionArgs, ResponseParts, ToolInputs,
 };
-use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
+use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
 use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
 use betterlite_core::cost::prepare::{
     BillingTokenCounter, CompletionBillingInput, ResponseView, TypedResponse,
@@ -31,10 +33,16 @@ use betterlite_logging::fields::usage::Usage;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
+use betterlite_models::fetch_policy::response::FetchResponse;
+use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::image_cost::ImageBilling;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
+use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
+use betterlite_models::price_lookup::PriceLookup as _;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_fees::billing::BuiltInToolParams;
 use betterlite_models::tool_signals::response::{OtherView, ToolBillingResponse};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
@@ -73,7 +81,15 @@ fn clock() -> SystemTime {
     UNIX_EPOCH
 }
 
-fn service(adjustments: &AdjustmentSettings) -> CostService<ProviderFormulas> {
+fn service(adjustments: &AdjustmentSettings) -> CostService<ProviderFormulas, NoHfConfig> {
+    configured_service(adjustments, NoHfConfig, 0)
+}
+
+fn configured_service<Client: ModelInfoClient + 'static>(
+    adjustments: &AdjustmentSettings,
+    client: Client,
+    capacity: i64,
+) -> CostService<ProviderFormulas, Client> {
     let settings = LookupSettings {
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
@@ -83,7 +99,7 @@ fn service(adjustments: &AdjustmentSettings) -> CostService<ProviderFormulas> {
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),
     };
-    CostService::new(
+    CostService::build(
         CatalogLookup::new(
             CATALOG.as_bytes(),
             Arc::new(
@@ -92,10 +108,15 @@ fn service(adjustments: &AdjustmentSettings) -> CostService<ProviderFormulas> {
             ),
             settings,
         )
-        .expect("the fixture catalog parses"),
+        .expect("the fixture catalog parses")
+        .with_cache(ModelInfoCache::new(capacity)),
         adjustments,
         Policies::native(),
         TimeZoneDatabase::from_env(),
+        Some(HfConfigClient {
+            client,
+            base_url: HF_CONFIG_BASE_URL.to_owned(),
+        }),
     )
     .expect("the fixture catalog parses")
 }
@@ -273,7 +294,7 @@ async fn a_cache_hit_costs_nothing() {
         args: &args,
         counter: &Counter,
     };
-    let charge = response_cost::<_, Stored, _>(&service, &call, Some(true), &mut clock, None)
+    let charge = response_cost::<_, Stored, _, _>(&service, &call, Some(true), &mut clock, None)
         .await
         .unwrap();
     assert_eq!(charge, dec("0"));
@@ -290,7 +311,7 @@ async fn the_provider_header_wins_over_the_token_prices() {
         args: &args,
         counter: &Counter,
     };
-    let charge = response_cost::<_, Stored, _>(&service, &call, Some(false), &mut clock, None)
+    let charge = response_cost::<_, Stored, _, _>(&service, &call, Some(false), &mut clock, None)
         .await
         .unwrap();
     assert_eq!(charge, dec("0.5"));
@@ -351,4 +372,127 @@ fn the_slot_builds_the_shared_service_from_the_bundled_catalog() {
 fn transport() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+struct ConfigClient(Arc<AtomicUsize>);
+
+impl ModelInfoClient for ConfigClient {
+    type Error = Infallible;
+
+    fn get(
+        &self,
+        request: &ModelInfoRequest,
+    ) -> impl Future<Output = Result<FetchResponse, Self::Error>> + Send {
+        assert_eq!(
+            request.url,
+            "https://huggingface.co/org/model/raw/main/config.json"
+        );
+        self.0.fetch_add(1, Ordering::SeqCst);
+        ready(Ok(FetchResponse::new(
+            200,
+            Vec::new(),
+            br#"{"max_position_embeddings":4096}"#.to_vec(),
+        )))
+    }
+}
+
+fn hf_service(
+    capacity: i64,
+) -> (
+    CostService<ProviderFormulas, ConfigClient>,
+    Arc<AtomicUsize>,
+) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let client = ConfigClient(Arc::clone(&calls));
+    (
+        configured_service(&AdjustmentSettings::default(), client, capacity),
+        calls,
+    )
+}
+
+fn hf_view(usage: &Usage) -> ResponseView<'_> {
+    ResponseView::Typed(TypedResponse {
+        kind: ResponseKind::Chat,
+        model: Some("org/model"),
+        usage: BillingUsage::Chat(usage),
+        service_tier: None,
+        hidden_params: None,
+    })
+}
+
+fn hf_args<'args>(response: &'args ResponseView<'args>) -> CompletionArgs<'args> {
+    let mut inputs = args(response);
+    inputs.billing.model = Some("org/model");
+    inputs.billing.custom_llm_provider = Some("huggingface");
+    inputs
+}
+
+#[tokio::test]
+async fn charge_prefetches_hf_metadata() {
+    let (service, calls) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage);
+    let args = hf_args(&response);
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let charge = service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .unwrap();
+    assert_eq!(charge, Decimal::ZERO);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let record = service
+        .lookup
+        .effective_model_info("org/model", Some("huggingface"))
+        .unwrap();
+    assert!(
+        matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
+    );
+}
+
+#[tokio::test]
+async fn charge_caches_the_config() {
+    let (service, calls) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage);
+    let args = hf_args(&response);
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let charge = response_cost::<_, Stored, _, _>(&service, &call, Some(false), &mut clock, None)
+        .await
+        .unwrap();
+    assert_eq!(charge, Decimal::ZERO);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn disabled_cache_keeps_the_soft_record() {
+    let (service, calls) = hf_service(0);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage);
+    let args = hf_args(&response);
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let charge = service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .unwrap();
+    assert_eq!(charge, Decimal::ZERO);
+    let record = service
+        .lookup
+        .effective_model_info("org/model", Some("huggingface"))
+        .unwrap();
+    assert!(matches!(record.get("max_tokens"), Some(Scalar::Null)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

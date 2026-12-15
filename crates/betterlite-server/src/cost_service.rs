@@ -11,9 +11,12 @@ use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
 use betterlite_core::cost::completion::{completion_cost, reading};
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
-use betterlite_core::cost::prepare::BillingTokenCounter;
+use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput};
 use betterlite_core::cost::special::policy::SpecialPricePolicy;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
+use betterlite_models::lemonade_model_metadata::ModelInfoClient;
+use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::tool_fees::prices::ToolPrices;
@@ -59,7 +62,9 @@ impl Policies<ProviderFormulas> {
 }
 
 // The one cost resource the request owners share: the catalog bound to its effective lookup, the installed policies and the configured adjustments.
-pub struct CostService<Formulas> {
+pub struct CostService<Formulas, Client = ProxiedClient> {
+    // The transport belongs to the async charge paths only. Other server users borrow the synchronous catalog.
+    hf: Option<HfConfigClient<Client>>,
     pub(crate) lookup: CatalogLookup,
     pub(crate) policies: Policies<Formulas>,
     pub(crate) pattern: SizePattern,
@@ -92,9 +97,26 @@ where
         policies: Policies<Formulas>,
         database: TimeZoneDatabase,
     ) -> Result<Self, CostServiceError> {
+        Self::build(lookup, adjustments, policies, database, None)
+    }
+}
+
+impl<Formulas, Client> CostService<Formulas, Client>
+where
+    Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
+    Client: ModelInfoClient + 'static,
+{
+    pub(crate) fn build(
+        lookup: CatalogLookup,
+        adjustments: &AdjustmentSettings,
+        policies: Policies<Formulas>,
+        database: TimeZoneDatabase,
+        hf: Option<HfConfigClient<Client>>,
+    ) -> Result<Self, CostServiceError> {
         let mut models = ProviderModelSets::default();
         models.add_known_models(lookup.resolution().catalog);
         Ok(Self {
+            hf,
             lookup,
             policies,
             pattern: SizePattern::new()?,
@@ -103,6 +125,14 @@ where
             discount: adjustments.cost_discount_config.clone(),
             margin: adjustments.cost_margin_config.clone(),
         })
+    }
+
+    async fn prefetch_model_info(&self, billing: &CompletionBillingInput<'_>) {
+        if let (Some(model), Some(hf)) = (billing.model, &self.hf) {
+            self.lookup
+                .prefetch_with(hf, model, billing.custom_llm_provider, billing.region_name)
+                .await;
+        }
     }
 
     fn calculator<'call>(
@@ -180,6 +210,7 @@ where
         Clock: FnMut() -> SystemTime + Send,
     {
         let bound = self.bound(call.args.billing.model, clock)?;
+        self.prefetch_model_info(&call.args.billing).await;
         let calculator = self.calculator(&bound, call.counter);
         completion_cost(&calculator, call.args, clock, target).await
     }
