@@ -51,6 +51,26 @@ async fn probe_failure_retries_three_times_and_reports_each_try() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn health_check_failure_carries_the_litellm_traceback_heading() {
+    let harness = health_harness();
+    harness
+        .state
+        .script_probe(Reply::Value(Err(FakeFailure::Dropped)));
+    let outcome = harness.checker.run_health_check().await;
+    harness.checker.tasks.close();
+    harness.checker.tasks.wait().await;
+    outcome.unwrap();
+    let failures = harness.reporter.failures();
+    assert_eq!(failures.len(), 1);
+    let traceback = &failures[0].traceback;
+    assert!(
+        traceback.starts_with("LiteLLM Prisma Client Exception health_check(): "),
+        "{traceback}"
+    );
+    assert!(traceback.contains("the connection dropped"), "{traceback}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn probe_success_stops_the_retries() {
     let harness = health_harness();
     harness
