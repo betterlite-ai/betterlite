@@ -33,14 +33,16 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{
     HttpException, ModifiedResponseError, ProxyHookError, SensitiveRouteError,
 };
-use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::guardrails::callback_caps::traits::{
+    GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback, ProxyCallbackSource,
+};
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
 use crate::proxy_logging::adapters::{LimiterCallbackFactory, LimiterCallbacks, LimiterHookSet};
 use crate::proxy_logging::ports::batch::{
     BatchHookError, GuardrailsOnlyPreCallAdapter, GuardrailsOnlyPreCallPort,
 };
 use crate::proxy_logging::ports::{LimiterReleasePort, LoggingPostCallFailure};
-use crate::proxy_logging::state::{FailureCall, ProxyCallbackSource, callbacks, route_hooks};
+use crate::proxy_logging::state::{CallbackEntry, FailureCall, callbacks, route_hooks};
 use crate::proxy_logging::testing;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
@@ -621,4 +623,91 @@ async fn callback_sources_are_asked_on_every_listing() {
         listed.first().map(|callback| callback.class_name()),
         Some("dynamic")
     );
+}
+
+struct GuardProbe;
+
+#[async_trait]
+impl ProxyCallback for GuardProbe {
+    fn overrides(&self) -> HookOverrides {
+        let mut hooks = HookOverrides::default();
+        hooks.request.pre_call = true;
+        hooks
+    }
+
+    fn class_name(&self) -> &'static str {
+        "guard"
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        true
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        true
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+
+    async fn pre_call(
+        &self,
+        _principal: &UserAPIKeyAuth,
+        _data: &mut JsonMap,
+        _call_type: CallType,
+    ) -> Result<PreCallReturn, ProxyHookError> {
+        Ok(PreCallReturn::Text("checked".to_owned()))
+    }
+}
+
+struct GuardSource(Mutex<Vec<Arc<dyn ProxyCallback>>>);
+
+impl ProxyCallbackSource for GuardSource {
+    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
+        Box::pin(ready(self.0.lock().unwrap().clone()))
+    }
+}
+
+#[tokio::test]
+async fn guardrail_source_keeps_hooks() {
+    let logging = build(default_parts());
+    logging
+        .callbacks
+        .write()
+        .unwrap()
+        .push(CallbackEntry::Built(stub_callback("built")));
+    callbacks::add_proxy_callbacks(
+        &logging,
+        Arc::new(ToggleSource {
+            enabled: AtomicBool::new(true),
+        }),
+    );
+    let guard: Arc<dyn ProxyCallback> = Arc::new(GuardProbe);
+    let source = Arc::new(GuardSource(Mutex::new(vec![Arc::clone(&guard)])));
+    callbacks::add_guardrail_callbacks(&logging, Arc::<GuardSource>::clone(&source));
+    let listed = callbacks::callbacks(&logging).await;
+    assert_eq!(
+        listed
+            .iter()
+            .map(|item| item.class_name())
+            .collect::<Vec<_>>(),
+        ["built", "guard", "dynamic"]
+    );
+    let callback = &listed[1];
+    assert!(Arc::ptr_eq(callback, &guard));
+    assert!(callback.overrides().request.pre_call);
+    assert_eq!(
+        callback
+            .pre_call(&key(), &mut JsonMap::new(), CallType::Acompletion)
+            .await
+            .unwrap(),
+        PreCallReturn::Text("checked".to_owned())
+    );
+    source.0.lock().unwrap().clear();
+    assert_eq!(callbacks::callbacks(&logging).await.len(), 2);
 }

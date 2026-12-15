@@ -1,14 +1,11 @@
 use std::sync::{Arc, PoisonError};
 
-use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::proxy_logging::ports::{ProxyHooks, RequestStatusWriter};
-use crate::proxy_logging::state::{
-    CallbackEntry, GuardrailCallbackSource, GuardrailOnlyCallback, ProxyCallbackSource,
-    ProxyLogging,
-};
+use crate::proxy_logging::state::{CallbackEntry, ProxyLogging};
 
-pub fn add_guardrail_callbacks(logging: &ProxyLogging, source: Arc<dyn GuardrailCallbackSource>) {
+pub fn add_guardrail_callbacks(logging: &ProxyLogging, source: Arc<dyn ProxyCallbackSource>) {
     logging
         .guardrail_sources
         .write()
@@ -41,9 +38,7 @@ pub async fn callbacks(logging: &ProxyLogging) -> Vec<Arc<dyn ProxyCallback>> {
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     for source in guardrails {
-        for guardrail in source.callbacks().await {
-            listed.push(Arc::new(GuardrailOnlyCallback { guardrail }));
-        }
+        listed.extend(source.callbacks().await);
     }
     let proxies = logging
         .proxy_callback_sources

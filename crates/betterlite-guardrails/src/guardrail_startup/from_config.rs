@@ -17,6 +17,7 @@ pub(crate) const fn skips_startup(error: &RegistryError) -> bool {
         | RegistryError::Base(_)
         | RegistryError::Initializer(_)
         | RegistryError::InitFailed { .. } => true,
+        RegistryError::Class(source) => source.skips_startup(),
         RegistryError::Hook(hook) => hook.skips_startup(),
         RegistryError::Enterprise(_)
         | RegistryError::Rows(_)
