@@ -8,7 +8,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout as time_limit;
 use tokio_postgres::error::SqlState;
 
-use crate::database_faults::native::{NativeFault, classify_sqlstate};
+use crate::database_faults::native::{NativeFault, classify_sqlstate, is_native_transport_error};
 use crate::database_reencryption::MigrationError;
 use crate::database_tls::options::{ConnectionOptionsError, native_connection_options};
 use crate::postgres_store::diagnostics::PoolFailure;
@@ -57,17 +57,14 @@ impl NativePoolError {
 
 #[must_use]
 pub fn session_is_transport_error(error: &DbError) -> bool {
-    match error {
-        DbError::NoDbConnected => true,
-        DbError::Pool { source } => pool_transport(&source.driver),
-        DbError::Backend { source } => postgres_transport(&source.driver),
-        DbError::SqlState { code, .. } => {
-            classify_sqlstate(code) == NativeFault::ConnectionUnavailable
-        }
-        DbError::InvalidRecord { .. } | DbError::CreateNull | DbError::UniqueViolation { .. } => {
-            false
-        }
+    // The shared classifier accepts every driver I/O error, including certificate rejection.
+    if let DbError::Pool { source } = error {
+        return pool_transport(&source.driver);
     }
+    if let DbError::Backend { source } = error {
+        return postgres_transport(&source.driver);
+    }
+    is_native_transport_error(error)
 }
 
 #[must_use]
