@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod callbacks;
+mod classes;
 mod live_hooks;
 mod pipeline;
 mod registry;

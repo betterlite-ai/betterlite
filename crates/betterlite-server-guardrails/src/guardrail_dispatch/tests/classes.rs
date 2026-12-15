@@ -9,7 +9,7 @@ use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use futures_util::future::BoxFuture;
 use tokio::sync::OnceCell;
 
-use super::{Pending, resolved};
+use super::super::classes::{Pending, resolved};
 use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrail_dispatch::error::DispatchError;
 use crate::guardrail_dispatch::live::LiveGuardrail;

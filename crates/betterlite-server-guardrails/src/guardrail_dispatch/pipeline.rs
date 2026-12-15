@@ -25,6 +25,32 @@ use betterlite_guardrails::guardrail_records::record::GuardrailRecordContext;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use std::sync::Arc;
 
+enum SelectedCallback<'callback> {
+    Held(&'callback LiveCallback),
+    Resolved(Arc<LiveCallback>),
+}
+
+impl SelectedCallback<'_> {
+    fn callback(&self) -> &LiveCallback {
+        match self {
+            Self::Held(callback) => callback,
+            Self::Resolved(callback) => callback,
+        }
+    }
+}
+
+async fn selected_callback<'classes, R: GuardrailRows + 'static>(
+    classes: &'classes GuardrailClasses<R>,
+    pipeline: Option<&'classes dyn PipelineGuardrail>,
+    name: &'classes str,
+) -> Result<SelectedCallback<'classes>, GuardrailFailure> {
+    let callback = match pipeline {
+        Some(pipeline) => pipeline.live_callback().map(SelectedCallback::Held),
+        None => classes.selected(name).await.map(SelectedCallback::Resolved),
+    };
+    callback.ok_or_else(|| GuardrailFailure::Other(format!("Guardrail '{name}' not found")))
+}
+
 impl GuardrailContract for LiveGuardrail {
     async fn apply_guardrail(
         &self,
@@ -50,21 +76,8 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         call: OwnPreCall<'entry>,
     ) -> HookFuture<'entry, Result<PreCallOutcome, GuardrailFailure>> {
         Box::pin(async move {
-            let selected = if call.callback.is_some() {
-                None
-            } else {
-                self.selected(call.guardrail_name).await
-            };
-            let callback = call
-                .callback
-                .and_then(PipelineGuardrail::live_callback)
-                .or_else(|| selected.as_deref());
-            let Some(callback) = callback else {
-                return Err(GuardrailFailure::Other(format!(
-                    "Guardrail '{}' not found",
-                    call.guardrail_name
-                )));
-            };
+            let selected = selected_callback(self, call.callback, call.guardrail_name).await?;
+            let callback = selected.callback();
             if !matches!(
                 callback.live.as_ref(),
                 LiveGuardrail::SemanticGuard(_) | LiveGuardrail::ToolPermission(_)
@@ -105,21 +118,8 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         call: OwnPostCall<'hook>,
     ) -> HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>> {
         Box::pin(async move {
-            let selected = if call.callback.is_some() {
-                None
-            } else {
-                self.selected(call.guardrail_name).await
-            };
-            let callback = call
-                .callback
-                .and_then(PipelineGuardrail::live_callback)
-                .or_else(|| selected.as_deref());
-            let Some(callback) = callback else {
-                return Err(GuardrailFailure::Other(format!(
-                    "Guardrail '{}' not found",
-                    call.guardrail_name
-                )));
-            };
+            let selected = selected_callback(self, call.callback, call.guardrail_name).await?;
+            let callback = selected.callback();
             if !matches!(
                 callback.live.as_ref(),
                 LiveGuardrail::SemanticGuard(_) | LiveGuardrail::ToolPermission(_)

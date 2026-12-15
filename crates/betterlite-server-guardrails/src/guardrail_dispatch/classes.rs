@@ -9,7 +9,6 @@ use betterlite_guardrails::guardrail_registry::integrations::CompressionKind;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::third_party_init_b::typesafe::initialize_typesafe;
-use futures_util::future::BoxFuture;
 use tokio::sync::{OnceCell, RwLock};
 
 use super::callback::LiveCallback;
@@ -20,82 +19,14 @@ use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSourc
 use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};
 
 mod entry;
-#[cfg(test)]
-mod tests;
+mod pending;
 
 use entry::Entry;
+pub(super) use pending::{Pending, resolve};
 
-type Slot = Arc<OnceCell<Arc<LiveCallback>>>;
+pub(super) type Slot = Arc<OnceCell<Arc<LiveCallback>>>;
 type Cache = BTreeMap<String, Entry>;
 struct LiveSource<R: GuardrailRows>(Arc<GuardrailClasses<R>>);
-enum Pending<'ports> {
-    Ready {
-        callback: Arc<LiveCallback>,
-        prior: Option<Slot>,
-        name: String,
-    },
-    New {
-        slot: Slot,
-        prior: Option<Slot>,
-        build: BoxFuture<'ports, Result<Arc<LiveCallback>, DispatchError>>,
-        name: String,
-    },
-}
-struct Resolution {
-    id: String,
-    callback: Option<Arc<LiveCallback>>,
-    previous: Option<Arc<LiveCallback>>,
-    failed: bool,
-}
-impl Pending<'_> {
-    async fn resolve(self, id: String) -> Resolution {
-        match self {
-            Self::Ready {
-                callback,
-                prior,
-                name,
-            } => Resolution {
-                id,
-                callback: Some(callback),
-                previous: previous_callback(prior.as_ref(), &name),
-                failed: false,
-            },
-            Self::New {
-                slot,
-                prior,
-                build,
-                name,
-            } => {
-                let attempted = slot.get_or_try_init(|| build).await;
-                let previous = previous_callback(prior.as_ref(), &name);
-                match attempted {
-                    Ok(callback) => Resolution {
-                        id,
-                        callback: Some(Arc::clone(callback)),
-                        previous,
-                        failed: false,
-                    },
-                    Err(error) => {
-                        tracing::error!(guardrail=%name,%error,"guardrail initialization failed");
-                        Resolution {
-                            id,
-                            callback: None,
-                            previous,
-                            failed: true,
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-fn previous_callback(prior: Option<&Slot>, name: &str) -> Option<Arc<LiveCallback>> {
-    prior.and_then(|old| {
-        old.get()
-            .filter(|callback| callback.base.settings.guardrail_name.as_deref() == Some(name))
-            .cloned()
-    })
-}
 pub struct GuardrailClasses<R: GuardrailRows> {
     runtime: Arc<GuardrailRuntime<R>>,
     ports: ClassPorts,
@@ -267,10 +198,12 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
             .collect()
     }
 }
-async fn resolved(pending: Vec<(String, Pending<'_>)>) -> Vec<(String, Arc<LiveCallback>)> {
+pub(super) async fn resolved(
+    pending: Vec<(String, Pending<'_>)>,
+) -> Vec<(String, Arc<LiveCallback>)> {
     let mut resolutions = Vec::with_capacity(pending.len());
     for (id, callback) in pending {
-        resolutions.push(callback.resolve(id).await);
+        resolutions.push(resolve(callback, id).await);
     }
     let failed_ids: std::collections::BTreeSet<String> = resolutions
         .iter()
