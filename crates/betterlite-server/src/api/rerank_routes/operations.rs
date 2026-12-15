@@ -139,5 +139,4 @@ impl RerankOperations for ProxyOperations<'_> {
     }
 }
 
-#[path = "../audio_routes/production/rerank_operations/tests.rs"]
 mod tests;
