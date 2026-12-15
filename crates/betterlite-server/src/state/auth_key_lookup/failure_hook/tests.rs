@@ -134,6 +134,12 @@ fn key_failure_hook() -> FailureHook {
     }
 }
 
+fn assert_db_call(call: &ServiceCall, call_type: &str, error: &str) {
+    assert_eq!(call.service, FailureService::Db);
+    assert_eq!(call.call_type.as_str(), call_type);
+    assert_eq!(call.error, error);
+}
+
 #[tokio::test]
 async fn db_failure_alerts_report_health_failure_with_health_check_call_type() {
     let harness = alerts_with(vec![AlertType::DbExceptions]);
@@ -234,16 +240,6 @@ async fn db_failure_alerts_key_read_and_health_failures_share_the_slot() {
     harness.tasks.wait().await;
     let calls = harness.service.calls();
     assert_eq!(calls.len(), 2);
-    let key_call = calls
-        .iter()
-        .find(|call| call.call_type.as_str() == "get_data")
-        .expect("the key read failure reached the alerting");
-    assert_eq!(key_call.service, FailureService::Db);
-    assert_eq!(key_call.error, expected_key);
-    let health_call = calls
-        .iter()
-        .find(|call| call.call_type.as_str() == "health_check")
-        .expect("the health failure reached the alerting");
-    assert_eq!(health_call.service, FailureService::Db);
-    assert_eq!(health_call.error, expected_health);
+    assert_db_call(&calls[0], "get_data", &expected_key);
+    assert_db_call(&calls[1], "health_check", &expected_health);
 }
