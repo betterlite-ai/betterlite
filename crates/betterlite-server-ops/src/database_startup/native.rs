@@ -5,7 +5,9 @@ use betterlite_config::sections::database_startup::startup::{
     StartupSettings, build_request_log_indexes, check_schema_diff, setup_database,
 };
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _};
-use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
+use betterlite_db::database_refresh::native::{
+    NativePool, NativePoolProvider, recovery_is_transport_error,
+};
 use betterlite_db::migration_deploy::catalog::Migration;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_ledger::lock::{JitterSource, LockError, SystemJitter};
@@ -63,6 +65,17 @@ pub struct NativeDatabase<Startup = NativeStartup> {
     settings: Arc<StartupSettings>,
     state: DatabaseState,
     refresh: Option<Arc<dyn CredentialRefresh>>,
+}
+
+impl StartupError {
+    #[must_use]
+    pub fn is_connection_failure(&self) -> bool {
+        match self {
+            Self::Unrecoverable { source } => recovery_is_transport_error(source),
+            Self::Pool { source } => source.is_connection_failure(),
+            Self::SetupFailed | Self::Heartbeat { .. } => false,
+        }
+    }
 }
 
 impl NativeDatabase<NativeStartup> {

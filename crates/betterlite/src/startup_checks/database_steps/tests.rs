@@ -13,12 +13,10 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::database_startup::refresh::{CredentialRefresh, RefreshFuture};
 use betterlite_server_ops::database_startup::serving::{Startup, StartupOutcome};
 use betterlite_server_ops::database_startup::state::DatabaseState;
-use betterlite_test_ports::refused_port::RefusedPort;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -27,11 +25,19 @@ use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Config as PgConfig, NoTls};
 
 use super::{
-    DatabaseStepError, OpenDatabase, build_buffer_redis, migrate_agent_grants, migrate_passwords,
-    open_database, run_migrations, select_usage_redis,
+    DatabaseStepError, OpenDatabase, migrate_agent_grants, migrate_passwords, open_database,
+    run_migrations,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::ports::AgentGrantMigration;
+
+mod classifier_tests;
+mod lifecycle_tests;
+mod migrations_tests;
+mod passwords_tests;
+mod redis_tests;
+mod settings_tests;
+mod support;
 
 const ALPHA_ENTRY: &str = r#"{"agent_name":"alpha","agent_card_params":{"model":"gpt-4o"}}"#;
 const ALPHA_STABLE: &str = "8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8";
@@ -154,7 +160,12 @@ async fn open_fixture(
 }
 
 async fn close_opened(opened: OpenDatabase, fixture: PostgresFixture) {
-    let OpenDatabase { running, handle } = opened;
+    let OpenDatabase {
+        running,
+        handle,
+        lifecycle,
+    } = opened;
+    lifecycle.stop().await;
     running.shutdown().await;
     drop(handle);
     yield_now().await;
@@ -178,6 +189,12 @@ async fn config_database(general_settings: &str) -> ConfigDatabase {
 async fn execute_sql(store: &PostgresStore, sql: &str, params: &[&(dyn ToSql + Sync)]) {
     let session = store.session().await.unwrap();
     session.execute(sql, params).await.unwrap();
+}
+
+async fn seed_permission(store: &PostgresStore, id: &str, agent: &str) {
+    let permission_id = id.to_owned();
+    let agents = vec![agent.to_owned()];
+    execute_sql(store, INSERT_PERMISSION, &[&permission_id, &agents]).await;
 }
 
 async fn query_value<T>(store: &PostgresStore, sql: &str, id: &str) -> T
@@ -209,25 +226,6 @@ $$ LANGUAGE plpgsql",
         )
         .await
         .unwrap();
-}
-
-async fn assert_persisted_redis_none(
-    general_settings: &str,
-    config: &Config,
-    factory: &Arc<LiveClientFactory>,
-) {
-    let database = config_database(general_settings).await;
-    let environment = BTreeMap::new();
-    let selected = select_usage_redis(
-        Some(&database.handle),
-        config,
-        &environment,
-        Arc::clone(factory),
-    )
-    .await
-    .unwrap();
-    assert!(selected.is_none());
-    database.close().await;
 }
 
 #[tokio::test]
@@ -300,7 +298,9 @@ async fn running_stops_heartbeat_refresh_pool_once() {
     let OpenDatabase {
         mut running,
         handle,
+        lifecycle,
     } = opened;
+    lifecycle.stop().await;
     assert_eq!(refresh_impl.starts.load(Ordering::SeqCst), 1);
     assert!(running.heartbeat.is_some());
     assert!(running.startup.is_some());
@@ -380,19 +380,8 @@ async fn migrate_agent_grants_reports_rewritten_and_missed() {
     let (fixture, opened) = open_fixture(None).await;
     let first_id = String::from("p1");
     let second_id = String::from("p2");
-    let legacy_agents = vec![ALPHA_LEGACY.to_owned()];
-    execute_sql(
-        &opened.handle.store,
-        INSERT_PERMISSION,
-        &[&first_id, &legacy_agents],
-    )
-    .await;
-    execute_sql(
-        &opened.handle.store,
-        INSERT_PERMISSION,
-        &[&second_id, &legacy_agents],
-    )
-    .await;
+    seed_permission(&opened.handle.store, &first_id, ALPHA_LEGACY).await;
+    seed_permission(&opened.handle.store, &second_id, ALPHA_LEGACY).await;
     install_skip_update_trigger(&opened.handle.store).await;
     let registry = AgentRegistry::default();
     let entry: Json = serde_json::from_str(ALPHA_ENTRY).unwrap();
@@ -423,16 +412,23 @@ async fn migrations_are_skipped_without_both_keys() {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
     };
+    let empty_environment = BTreeMap::new();
     let empty = load_config("", &[]);
-    let skipped = run_migrations(&handle, &empty).await.unwrap();
+    let skipped = run_migrations(&handle, &empty, &empty_environment)
+        .await
+        .unwrap();
     assert!(skipped.is_none());
 
     let previous_only = load_config("", &[("LITELLM_MIGRATE_FROM_MASTER_KEY", "previous")]);
-    let skipped_previous = run_migrations(&handle, &previous_only).await.unwrap();
+    let skipped_previous = run_migrations(&handle, &previous_only, &empty_environment)
+        .await
+        .unwrap();
     assert!(skipped_previous.is_none());
 
     let master_only = load_config("general_settings:\n  master_key: current\n", &[]);
-    let skipped_master = run_migrations(&handle, &master_only).await.unwrap();
+    let skipped_master = run_migrations(&handle, &master_only, &empty_environment)
+        .await
+        .unwrap();
     assert!(skipped_master.is_none());
 }
 
@@ -446,7 +442,7 @@ async fn run_migrations_needs_a_session() {
         "general_settings:\n  master_key: current\n",
         &[("LITELLM_MIGRATE_FROM_MASTER_KEY", "previous")],
     );
-    let failed = run_migrations(&handle, &config)
+    let failed = run_migrations(&handle, &config, &BTreeMap::new())
         .await
         .expect_err("no pool opens no session");
     assert!(matches!(failed, DatabaseStepError::Session { .. }));
@@ -462,7 +458,10 @@ async fn run_migrations_returns_the_runner_outcome() {
             ("LITELLM_SALT_KEY", "salt"),
         ],
     );
-    let outcome = run_migrations(&database.handle, &config).await.unwrap();
+    let environment = BTreeMap::new();
+    let outcome = run_migrations(&database.handle, &config, &environment)
+        .await
+        .unwrap();
     assert!(matches!(
         outcome,
         Some(MigrationOutcome::Nothing(
@@ -473,7 +472,9 @@ async fn run_migrations_returns_the_runner_outcome() {
         "general_settings:\n  master_key: previous\n",
         &[("LITELLM_MIGRATE_FROM_MASTER_KEY", "previous")],
     );
-    let same_key_outcome = run_migrations(&database.handle, &same_key).await.unwrap();
+    let same_key_outcome = run_migrations(&database.handle, &same_key, &environment)
+        .await
+        .unwrap();
     assert!(matches!(
         same_key_outcome,
         Some(MigrationOutcome::Nothing(
@@ -481,136 +482,4 @@ async fn run_migrations_returns_the_runner_outcome() {
         ))
     ));
     database.close().await;
-}
-
-#[tokio::test]
-async fn redis_functions_return_none_without_configuration() {
-    let factory = Arc::new(LiveClientFactory::new(None));
-    let environment = BTreeMap::new();
-    let empty_config = load_config(
-        "general_settings:\n  use_redis_transaction_buffer: false\n",
-        &[],
-    );
-    assert!(
-        select_usage_redis(None, &empty_config, &environment, Arc::clone(&factory))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        build_buffer_redis(&empty_config, None, &environment, Arc::clone(&factory))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let default_config = load_config("", &[]);
-    assert!(
-        build_buffer_redis(&default_config, None, &environment, Arc::clone(&factory))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_persisted_redis_none(r#"{"master_key": "sk-x"}"#, &default_config, &factory).await;
-    assert_persisted_redis_none(r#"{"coordination_redis": {}}"#, &default_config, &factory).await;
-    let rowless = ConfigDatabase::open(vec![CONFIG_TABLE.to_owned()]).await;
-    assert!(
-        select_usage_redis(
-            Some(&rowless.handle),
-            &default_config,
-            &environment,
-            Arc::clone(&factory),
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
-    rowless.close().await;
-}
-
-#[tokio::test]
-async fn select_usage_redis_ignores_an_unreadable_row() {
-    let database = config_database(r#"["coordination_redis"]"#).await;
-    let config = load_config("", &[]);
-    let environment = BTreeMap::new();
-    let factory = Arc::new(LiveClientFactory::new(None));
-    let ignored = select_usage_redis(
-        Some(&database.handle),
-        &config,
-        &environment,
-        Arc::clone(&factory),
-    )
-    .await
-    .unwrap();
-    assert!(ignored.is_none());
-    database.close().await;
-}
-
-#[tokio::test]
-async fn select_usage_redis_uses_the_given_factory() {
-    let refused = RefusedPort::bind().unwrap();
-    let port = refused.address.port();
-    let statements = vec![
-        CONFIG_TABLE.to_owned(),
-        format!(
-            r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES ('general_settings', jsonb_build_object('coordination_redis', jsonb_build_object('host', '127.0.0.1', 'port', {port}, 'socket_timeout', 1.0, 'socket_connect_timeout', 1.0)))"#
-        ),
-    ];
-    let database = ConfigDatabase::open(statements).await;
-    let config = load_config("", &[]);
-    let environment = BTreeMap::new();
-    let factory = Arc::new(LiveClientFactory::new(None));
-    let selected = select_usage_redis(
-        Some(&database.handle),
-        &config,
-        &environment,
-        Arc::clone(&factory),
-    )
-    .await
-    .unwrap()
-    .expect("the persisted coordination Redis is built");
-    assert!(Arc::ptr_eq(&selected.transport.factory, &factory));
-    assert_eq!(
-        selected.transport.settings.host.as_deref(),
-        Some("127.0.0.1")
-    );
-    assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
-    assert_eq!(selected.default_ttl, 60);
-    database.close().await;
-}
-
-#[tokio::test]
-async fn build_buffer_redis_uses_the_given_factory() {
-    let refused = RefusedPort::bind().unwrap();
-    let port = refused.address.port();
-    let port_text = port.to_string();
-    let config = load_config(
-        "general_settings:\n  use_redis_transaction_buffer: true\n",
-        &[],
-    );
-    let environment = environment_map(&[
-        ("REDIS_HOST", "127.0.0.1"),
-        ("REDIS_PORT", port_text.as_str()),
-        ("REDIS_SOCKET_TIMEOUT", "1.0"),
-    ]);
-    let factory = Arc::new(LiveClientFactory::new(None));
-    let built = build_buffer_redis(&config, None, &environment, Arc::clone(&factory))
-        .await
-        .unwrap()
-        .expect("the transaction buffer Redis is built");
-    assert!(Arc::ptr_eq(&built.transport.factory, &factory));
-    assert_eq!(built.transport.settings.host.as_deref(), Some("127.0.0.1"));
-    assert_eq!(built.transport.settings.port, Some(i64::from(port)));
-
-    let usage_config = load_config("", &[]);
-    let empty_environment = BTreeMap::new();
-    let buffer_cache = build_buffer_redis(
-        &usage_config,
-        Some(&built),
-        &empty_environment,
-        Arc::clone(&factory),
-    )
-    .await
-    .unwrap()
-    .expect("the usage Redis is reused as the buffer");
-    assert!(Arc::ptr_eq(&buffer_cache, &built));
 }

@@ -1,0 +1,238 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use betterlite_config::types::Config;
+use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _};
+use betterlite_db::database_refresh::native::NativePoolProvider;
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::db_lifecycle::DatabaseFailure as _;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_ops::database_startup::native::Running;
+use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
+use betterlite_server_ops::database_startup::serving::{Startup, StartupOutcome};
+use betterlite_server_ops::database_startup::state::DatabaseState;
+use betterlite_test_ports::refused_port::RefusedPort;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::JoinSet;
+
+use super::super::lifecycle;
+use super::super::open;
+use super::super::{DatabaseStepError, OpenDatabase, open_database};
+use super::support::capture_logs;
+use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
+use crate::deployment_sync::ports::DatabaseHandle;
+
+const REQUEST_TOLERATED: &str = "general_settings:\n  allow_requests_on_db_unavailable: true\n";
+const PRE_CONNECT_WARNING: &str = "database connection failed before setup; continuing without a database because allow_requests_on_db_unavailable is enabled";
+const POST_CONNECT_WARNING: &str = "Retaining the connected Prisma client after a post-connect startup step failed: the database lifecycle operation failed. The DB health watchdog keeps probing and reconnects once the database recovers.";
+
+fn unavailable_handle() -> DatabaseHandle {
+    DatabaseHandle {
+        store: Arc::new(PostgresStore { pool: None }),
+        availability: Arc::new(Availability::default()),
+    }
+}
+
+fn finish_config(tolerated: bool) -> Config {
+    let source = if tolerated { REQUEST_TOLERATED } else { "" };
+    load_config(source, &[])
+}
+
+fn counting_refresh() -> (Arc<CountingRefresh>, Arc<dyn CredentialRefresh>) {
+    let refresh = Arc::new(CountingRefresh::default());
+    let trait_refresh: Arc<dyn CredentialRefresh> = refresh.clone();
+    (refresh, trait_refresh)
+}
+
+fn closed_pool_running(
+    port: u16,
+    refresh: Arc<dyn CredentialRefresh>,
+) -> (Running, DatabaseHandle) {
+    let url = SecretString::from(format!(
+        "postgres://postgres:postgres@127.0.0.1:{port}/postgres?sslmode=disable"
+    ));
+    let pool = Arc::new(NativePoolProvider.build(&url, None).unwrap());
+    let handle = DatabaseHandle {
+        store: Arc::new(pool.store()),
+        availability: Arc::new(Availability::default()),
+    };
+    pool.close();
+    let running = Running {
+        state: DatabaseState { configured: true },
+        startup: Some(Startup {
+            outcome: StartupOutcome::NoDatabase,
+            tasks: JoinSet::new(),
+        }),
+        heartbeat: None,
+        refresh: Some(refresh),
+        pool: Some(pool),
+    };
+    (running, handle)
+}
+
+fn database_url(port: u16) -> String {
+    format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres?sslmode=disable")
+}
+
+#[tokio::test]
+async fn open_database_tolerates_a_preconnect_connection_failure() {
+    let refused = RefusedPort::bind().unwrap();
+    let url = database_url(refused.address.port());
+    let environment = environment_map(&[("DATABASE_URL", url.as_str())]);
+    let config = load_config(REQUEST_TOLERATED, &[]);
+    let (logs, _guard) = capture_logs();
+    let opened = open_database(
+        &config,
+        &environment,
+        None,
+        Arc::new(Availability::default()),
+    )
+    .await
+    .expect("a connection failure is tolerated");
+    assert!(opened.is_none());
+    assert!(logs.contents().contains(PRE_CONNECT_WARNING));
+}
+
+#[tokio::test]
+async fn open_database_fails_preconnect_without_the_outage_policy() {
+    let refused = RefusedPort::bind().unwrap();
+    let url = database_url(refused.address.port());
+    let environment = environment_map(&[("DATABASE_URL", url.as_str())]);
+    let config = load_config("", &[]);
+    let (logs, _guard) = capture_logs();
+    let error = open_database(
+        &config,
+        &environment,
+        None,
+        Arc::new(Availability::default()),
+    )
+    .await
+    .err()
+    .expect("the connection failure stops startup");
+    let DatabaseStepError::Start { source } = error else {
+        panic!("expected a startup failure");
+    };
+    assert!(source.is_connection_failure());
+    assert!(!logs.contents().contains(PRE_CONNECT_WARNING));
+}
+
+#[tokio::test]
+async fn open_database_rejects_a_permanent_preconnect_failure_when_tolerated() {
+    let refused = RefusedPort::bind().unwrap();
+    let url = database_url(refused.address.port());
+    let environment = environment_map(&[("DATABASE_URL", url.as_str())]);
+    let config = load_config(REQUEST_TOLERATED, &[("USE_PRISMA_DB_PUSH", "true")]);
+    let (logs, _guard) = capture_logs();
+    let error = open_database(
+        &config,
+        &environment,
+        None,
+        Arc::new(Availability::default()),
+    )
+    .await
+    .err()
+    .expect("a setup failure stops startup even when outages are tolerated");
+    let DatabaseStepError::Start { source } = error else {
+        panic!("expected a startup failure");
+    };
+    assert!(!source.is_connection_failure());
+    assert!(!logs.contents().contains(PRE_CONNECT_WARNING));
+}
+
+#[tokio::test]
+async fn opened_database_starts_views_and_configured_watchdog() {
+    let fixture = provision_fixture(Vec::new()).await;
+    let environment = environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())]);
+    let config = load_config("", &[("PRISMA_HEALTH_WATCHDOG_INTERVAL_SECONDS", "45")]);
+    let (logs, _guard) = capture_logs();
+    let opened = open_database(
+        &config,
+        &environment,
+        None,
+        Arc::new(Availability::default()),
+    )
+    .await
+    .unwrap()
+    .expect("the database opens");
+    assert!(
+        logs.contents()
+            .contains("Started Prisma DB health watchdog (interval=45s")
+    );
+    close_opened(opened, fixture).await;
+    let stopped = logs.contents();
+    assert!(stopped.contains("Stopped Prisma DB health watchdog"));
+    assert!(stopped.contains("Stopped the Prisma spend view setup task"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
+    let config = load_config("", &[]);
+    let handle = unavailable_handle();
+    let disabled = environment_map(&[("DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP", "true")]);
+    let (disabled_lifecycle, skipped) = lifecycle::start(&config, &disabled, &handle).await;
+    assert!(skipped.is_none());
+    disabled_lifecycle.stop().await;
+
+    let enabled = BTreeMap::new();
+    let (enabled_lifecycle, failure) = lifecycle::start(&config, &enabled, &handle).await;
+    let failure = failure.expect("the startup probe reports the unavailable database");
+    assert!(failure.is_connection_failure());
+    assert_eq!(
+        failure.to_string(),
+        "the database lifecycle operation failed"
+    );
+    enabled_lifecycle.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn finish_retains_the_database_on_a_tolerated_connection_failure() {
+    let refused = RefusedPort::bind().unwrap();
+    let (refresh, trait_refresh) = counting_refresh();
+    let (running, handle) = closed_pool_running(refused.address.port(), trait_refresh);
+    let store = Arc::clone(&handle.store);
+    let config = finish_config(true);
+    let environment = BTreeMap::new();
+    let (logs, _guard) = capture_logs();
+    let opened = open::finish(&config, &environment, running, handle)
+        .await
+        .expect("the connected database is retained");
+    assert!(logs.contents().contains(POST_CONNECT_WARNING));
+    assert_eq!(refresh.stops.load(Ordering::SeqCst), 0);
+    assert!(opened.running.pool.is_some());
+    assert!(opened.running.startup.is_some());
+    assert!(opened.running.refresh.is_some());
+    assert!(Arc::ptr_eq(&opened.handle.store, &store));
+    let OpenDatabase {
+        running,
+        handle,
+        lifecycle,
+    } = opened;
+    lifecycle.stop().await;
+    running.shutdown().await;
+    drop(handle);
+    assert_eq!(refresh.stops.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn finish_stops_tasks_and_errors_on_a_fatal_post_connect_failure() {
+    let refused = RefusedPort::bind().unwrap();
+    let (refresh, trait_refresh) = counting_refresh();
+    let (running, handle) = closed_pool_running(refused.address.port(), trait_refresh);
+    let config = finish_config(false);
+    let environment = BTreeMap::new();
+    let (logs, _guard) = capture_logs();
+    let error = open::finish(&config, &environment, running, handle)
+        .await
+        .err()
+        .expect("a fatal failure stops startup");
+    assert_eq!(refresh.stops.load(Ordering::SeqCst), 1);
+    let text = logs.contents();
+    assert!(text.contains("Stopped Prisma DB health watchdog"));
+    assert!(text.contains("Stopped the Prisma spend view setup task"));
+    assert!(!text.contains("Retaining the connected Prisma client"));
+    let DatabaseStepError::Lifecycle { source } = error else {
+        panic!("expected a lifecycle failure");
+    };
+    assert!(source.is_connection_failure());
+}
