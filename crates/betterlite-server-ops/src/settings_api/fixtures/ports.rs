@@ -43,7 +43,7 @@ impl cost::ConfigOverlayPort for Ports {
     fn database_connected(&self) -> bool {
         self.database.load(Ordering::SeqCst)
     }
-    fn store_model_in_db(&self) -> bool {
+    async fn store_model_in_db(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
     }
     fn block_unpriced(&self) -> bool {

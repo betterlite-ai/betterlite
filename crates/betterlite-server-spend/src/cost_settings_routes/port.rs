@@ -32,7 +32,7 @@ pub struct LitellmSettingUpdate {
 pub trait ConfigOverlayPort: Send + Sync {
     fn database_connected(&self) -> bool;
 
-    fn store_model_in_db(&self) -> bool;
+    async fn store_model_in_db(&self) -> bool;
 
     fn block_unpriced(&self) -> bool;
 

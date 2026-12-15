@@ -64,7 +64,7 @@ impl ConfigOverlayPort for FakeOverlayPort {
         self.database_connected
     }
 
-    fn store_model_in_db(&self) -> bool {
+    async fn store_model_in_db(&self) -> bool {
         self.store_model_in_db
     }
 

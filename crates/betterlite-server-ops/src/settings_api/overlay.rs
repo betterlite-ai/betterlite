@@ -63,8 +63,8 @@ impl cost::ConfigOverlayPort for CostOverlay {
     fn database_connected(&self) -> bool {
         self.effects.database_connected()
     }
-    fn store_model_in_db(&self) -> bool {
-        self.effects.store_model_in_db()
+    async fn store_model_in_db(&self) -> bool {
+        self.effects.store_model_in_db().await
     }
     fn block_unpriced(&self) -> bool {
         self.effects.block_unpriced()

@@ -148,7 +148,7 @@ pub(super) async fn update_unpriced_switch(
         }
         Err(error) => return error.into_response(),
     };
-    if let Some(response) = require_writable(state.port.as_ref()) {
+    if let Some(response) = require_writable(state.port.as_ref()).await {
         return response;
     }
     if let Some(response) = persist(
@@ -205,7 +205,7 @@ async fn update_adjustment(
     settings: Adjustments,
     managed: &CostManagementBody,
 ) -> Response {
-    if let Some(response) = require_writable(state.port.as_ref()) {
+    if let Some(response) = require_writable(state.port.as_ref()).await {
         return response;
     }
     if let Err(failure) = validate_body(managed) {
