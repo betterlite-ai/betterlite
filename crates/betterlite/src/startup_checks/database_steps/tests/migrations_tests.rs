@@ -238,7 +238,7 @@ async fn raised_timeout_text_is_not_a_migration_deadline() {
 #[tokio::test]
 async fn translated_statement_timeout_obeys_the_migration_outage_policy() {
     let database = ConfigDatabase::open(vec![
-        String::from("CREATE FUNCTION translated_read() RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(15); RETURN NULL; EXCEPTION WHEN query_canceled THEN RAISE EXCEPTION 'tempo limite excedido' USING ERRCODE = '57014'; END $$"),
+        String::from("CREATE FUNCTION translated_read() RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(15); RETURN NULL; EXCEPTION WHEN query_canceled THEN RAISE EXCEPTION 'tiempo de espera agotado' USING ERRCODE = '57014'; END $$"),
         String::from(r#"CREATE VIEW "LiteLLM_Config" AS SELECT 'probe'::text AS param_name, translated_read() AS param_value"#),
     ]).await;
     let outcome = run_migrations(
@@ -257,7 +257,7 @@ async fn translated_statement_timeout_obeys_the_migration_outage_policy() {
     };
     assert_eq!(
         driver.as_db_error().unwrap().message(),
-        "tempo limite excedido"
+        "tiempo de espera agotado"
     );
     database.close().await;
 }

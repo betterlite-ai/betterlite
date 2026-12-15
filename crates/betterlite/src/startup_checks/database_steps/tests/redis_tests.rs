@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::ptr::eq as same_store;
+use std::ptr::addr_eq as same_store;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;

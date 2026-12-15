@@ -56,14 +56,14 @@ impl NativePoolError {
 
 #[must_use]
 pub fn session_is_transport_error(error: &DbError) -> bool {
-    // The shared classifier accepts every driver I/O error, including certificate rejection.
-    if let DbError::Pool { source } = error {
-        return pool_transport(&source.driver);
+    match error {
+        DbError::Pool { source } => pool_transport(&source.driver),
+        DbError::Backend { source } => postgres_transport(&source.driver),
+        DbError::NoDbConnected | DbError::SqlState { .. } => is_native_transport_error(error),
+        DbError::InvalidRecord { .. } | DbError::CreateNull | DbError::UniqueViolation { .. } => {
+            false
+        }
     }
-    if let DbError::Backend { source } = error {
-        return postgres_transport(&source.driver);
-    }
-    is_native_transport_error(error)
 }
 
 #[must_use]

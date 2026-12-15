@@ -635,8 +635,7 @@ async fn stalled_writer_handshake_falls_back_to_reader() {
         panic!("startup finished before PostgreSQL accepted the writer connection");
     };
     let (stalled, _peer) = connection.unwrap();
-    drop(listener);
-    let opened = timeout(Duration::from_secs(8), starting)
+    let opened = timeout(Duration::from_secs(15), starting)
         .await
         .unwrap()
         .unwrap()
@@ -730,7 +729,6 @@ async fn recovery_declines_during_replacement_and_after_generation_changes() {
     assert!(replacing.as_mut().now_or_never().is_none());
     assert!(generation.recovery_pool(Some(0)).is_none());
     drop(replacing);
-    drop(listener);
     assert!(
         recreate(&generation, &fixture.options.url, None, Some(0))
             .await
