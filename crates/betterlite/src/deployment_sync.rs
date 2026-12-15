@@ -58,7 +58,7 @@ pub struct DeploymentSync {
     data: ReconcileData,
     master_key_set: bool,
     reconcile_lock: ModelReconcileLock,
-    catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
+    pub(crate) catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
     callbacks: Mutex<CallbackState>,
     router_settings: Mutex<RouterRuntimeSettings>,
     config_sync: SubscriberSlot,
