@@ -489,6 +489,52 @@ fn live_runtime_ssrf_null_host_lists_clear_the_policy() {
     assert_eq!(overrides.provider_url_allowed_hosts(), Some(Vec::new()));
 }
 
+#[test]
+fn live_runtime_ssrf_validation_true_text_sets_true() {
+    let overrides = Arc::new(RuntimeOverrides::default());
+    overrides.set_user_url_validation(false);
+    let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), BTreeMap::new());
+    let general = BTreeMap::from([("user_url_validation".to_owned(), json!(" TrUe "))]);
+    runtime.apply_ssrf_settings(&general);
+    assert_eq!(overrides.user_url_validation(), Some(true));
+}
+
+#[test]
+fn live_runtime_ssrf_numeric_validation_uses_zero() {
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), BTreeMap::new());
+    let nonzero = BTreeMap::from([("user_url_validation".to_owned(), json!(2.5_f64))]);
+    runtime.apply_ssrf_settings(&nonzero);
+    assert_eq!(overrides.user_url_validation(), Some(true));
+    let zero = BTreeMap::from([("user_url_validation".to_owned(), json!(0_i32))]);
+    runtime.apply_ssrf_settings(&zero);
+    assert_eq!(overrides.user_url_validation(), Some(false));
+}
+
+#[test]
+fn live_runtime_ssrf_list_validation_uses_emptiness() {
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), BTreeMap::new());
+    let empty = BTreeMap::from([("user_url_validation".to_owned(), json!([]))]);
+    runtime.apply_ssrf_settings(&empty);
+    assert_eq!(overrides.user_url_validation(), Some(false));
+    let filled = BTreeMap::from([("user_url_validation".to_owned(), json!([0_i32]))]);
+    runtime.apply_ssrf_settings(&filled);
+    assert_eq!(overrides.user_url_validation(), Some(true));
+}
+
+#[test]
+fn live_runtime_ssrf_object_validation_uses_emptiness() {
+    let overrides = Arc::new(RuntimeOverrides::default());
+    let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), BTreeMap::new());
+    let empty = BTreeMap::from([("user_url_validation".to_owned(), json!({}))]);
+    runtime.apply_ssrf_settings(&empty);
+    assert_eq!(overrides.user_url_validation(), Some(false));
+    let filled = BTreeMap::from([("user_url_validation".to_owned(), json!({"a": 1_i32}))]);
+    runtime.apply_ssrf_settings(&filled);
+    assert_eq!(overrides.user_url_validation(), Some(true));
+}
+
 #[rstest]
 #[case::true_string(json!("true"), Some(true))]
 #[case::false_string(json!("false"), Some(false))]
