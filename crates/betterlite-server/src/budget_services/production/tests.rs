@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
+use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::model_budget_values::candidates::{
     BedrockCatalog as _, budget_model_candidates,
 };
@@ -14,8 +15,12 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::READ_SPEND_TABLES;
+use betterlite_server_management::key_info::spend::{
+    DatabaseSpend, KeySpend as _, OwnedDurations, WindowSpendRequest,
+};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
@@ -169,6 +174,27 @@ async fn production_budget_with_database_builds_settlement() {
     drop(budget);
     pool.close();
     fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn production_budget_window_spend_returns_fallback_without_database() {
+    let parser: Arc<dyn DurationParser + Send + Sync> = Arc::new(OwnedDurations {
+        zones: TimeZoneDatabase::from_env(),
+    });
+    let spend =
+        DatabaseSpend::new(PostgresStore { pool: None }, parser, TaskTracker::new()).unwrap();
+    let amount = spend
+        .window_spend(WindowSpendRequest {
+            counter_key: "spend:user:u1".to_owned(),
+            fallback_spend: Decimal::from(4_i32),
+            max_budget: None,
+            entity_id: "u1",
+            duration: "1d",
+            start: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(amount, Decimal::from(4_i32));
 }
 
 #[test]

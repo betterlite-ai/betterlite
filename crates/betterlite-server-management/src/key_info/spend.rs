@@ -21,6 +21,8 @@ use betterlite_auth::model_budget_values::usage_report::{
 use betterlite_auth::spend_reads::batch::NoSpendBatch;
 use betterlite_auth::spend_reseed::cache::dual::ReseedCacheError;
 use betterlite_auth::spend_reseed::production::production_reseed;
+use betterlite_auth::spend_reseed::reseed::SpendCounterReseed;
+use betterlite_auth::spend_reseed::sql::SqlSpendCounterRows;
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
@@ -151,11 +153,7 @@ async fn window_spend(
     request: WindowSpendRequest<'_>,
 ) -> Result<Decimal, KeySpendError> {
     let batch = NoSpendBatch;
-    let reseed = production_reseed(
-        PostgresStore::clone(&spend.store),
-        Arc::clone(&spend.durations),
-        spend.tasks.clone(),
-    );
+    let reseed = reseed_plan(spend);
     let current = CurrentSpend {
         cache: spend.cache.as_ref(),
         batch: &batch,
@@ -179,6 +177,15 @@ async fn window_spend(
         .get_current_spend(&query)
         .await
         .map_err(KeySpendError::Current)
+}
+
+// adapts the window read's store, durations and tracker to the shared production reseed constructor
+fn reseed_plan(spend: &DatabaseSpend) -> SpendCounterReseed<SqlSpendCounterRows> {
+    production_reseed(
+        PostgresStore::clone(&spend.store),
+        Arc::clone(&spend.durations),
+        spend.tasks.clone(),
+    )
 }
 
 async fn read_model_usage(
@@ -229,39 +236,5 @@ fn cached_spend(value: &Json) -> CachedSpend {
             .map_or(CachedSpend::Unreadable, CachedSpend::Number),
         Json::Text(text) => CachedSpend::Text(text.clone()),
         Json::Bool(_) | Json::Null | Json::List(_) | Json::Object(_) => CachedSpend::Unreadable,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use betterlite_auth::budget_primitives::window_start::DurationParser;
-    use betterlite_db::postgres_store::session::PostgresStore;
-    use jiff::tz::TimeZoneDatabase;
-    use rust_decimal::Decimal;
-    use tokio_util::task::TaskTracker;
-
-    use super::{DatabaseSpend, KeySpend as _, OwnedDurations, WindowSpendRequest};
-
-    #[tokio::test]
-    async fn window_spend_returns_fallback() {
-        let parser: Arc<dyn DurationParser + Send + Sync> = Arc::new(OwnedDurations {
-            zones: TimeZoneDatabase::from_env(),
-        });
-        let spend =
-            DatabaseSpend::new(PostgresStore { pool: None }, parser, TaskTracker::new()).unwrap();
-        let amount = spend
-            .window_spend(WindowSpendRequest {
-                counter_key: "spend:user:u1".to_owned(),
-                fallback_spend: Decimal::from(4_i32),
-                max_budget: None,
-                entity_id: "u1",
-                duration: "1d",
-                start: None,
-            })
-            .await
-            .unwrap();
-        assert_eq!(amount, Decimal::from(4_i32));
     }
 }
