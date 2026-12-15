@@ -212,3 +212,95 @@ fn assert_supplied_headers_merge() {
         Some(String::from("1"))
     );
 }
+
+#[test]
+fn header_values_never_print_in_debug_but_stay_serialized_and_readable() {
+    let body = r#"{"model":"m","messages":[],"headers":{"Authorization":"Bearer header-sentinel","X-Api-Key":"key-sentinel"},"extra_headers":{"Proxy-Authorization":"Basic proxy-sentinel","api-key":"api-sentinel"}}"#;
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let printed = format!("{request:?}");
+    for sentinel in [
+        "header-sentinel",
+        "key-sentinel",
+        "proxy-sentinel",
+        "api-sentinel",
+    ] {
+        assert!(!printed.contains(sentinel), "{printed}");
+    }
+    let written = serde_json::to_string(&request).unwrap();
+    assert!(written.contains("header-sentinel"));
+    let supplied = request.supplied_headers().unwrap().unwrap();
+    assert_eq!(
+        supplied.get("Authorization").map(String::as_str),
+        Some("Bearer header-sentinel")
+    );
+    assert_eq!(
+        supplied.get("X-Api-Key").map(String::as_str),
+        Some("key-sentinel")
+    );
+    assert_eq!(
+        supplied.get("api-key").map(String::as_str),
+        Some("api-sentinel")
+    );
+    let keyed = br#"{"model":"m","messages":[],"api_key":"caller-sentinel","extra_headers":{"Authorization":"Bearer extra-sentinel"}}"#;
+    let (prepared, key) = ChatRequest::parse_with_api_key(keyed).unwrap();
+    assert!(key.is_some());
+    let printed = format!("{prepared:?}");
+    assert!(!printed.contains("caller-sentinel") && !printed.contains("extra-sentinel"));
+    let written = serde_json::to_string(&prepared).unwrap();
+    assert!(!written.contains("caller-sentinel"));
+    assert!(written.contains("extra-sentinel"));
+}
+
+#[test]
+fn the_extra_headers_reader_keeps_only_the_extra_map() {
+    let request = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-extra":"two","x-shared":"extra"}}"#,
+    )
+    .unwrap();
+    let extra = request.extra_headers().unwrap().unwrap();
+    assert!(!extra.contains_key("x-body"));
+    assert_eq!(extra.get("x-shared").map(String::as_str), Some("extra"));
+    let supplied = request.supplied_headers().unwrap().unwrap();
+    assert_eq!(supplied.get("x-body").map(String::as_str), Some("one"));
+}
+
+#[test]
+fn header_count_at_the_limit_parses_and_one_over_is_refused() {
+    let entries = (0..super::MAX_SUPPLIED_HEADERS)
+        .map(|index| format!(r#""h{index}":"v""#))
+        .collect::<Vec<_>>();
+    let at_limit = format!(
+        r#"{{"model":"m","messages":[],"headers":{{{}}}}}"#,
+        entries.join(",")
+    );
+    let _parsed = ChatRequest::parse(at_limit.as_bytes()).unwrap();
+    let mut over = entries;
+    over.push(String::from(r#""h-over":"v""#));
+    let body = format!(
+        r#"{{"model":"m","messages":[],"headers":{{{}}}}}"#,
+        over.join(",")
+    );
+    let refused = ChatRequest::parse(body.as_bytes()).unwrap_err();
+    assert!(matches!(refused, RequestError::Body { .. }));
+    let keyed = format!(
+        r#"{{"model":"m","messages":[],"api_key":"sk","headers":{{{}}}}}"#,
+        over.join(",")
+    );
+    let refused_keyed = ChatRequest::parse_with_api_key(keyed.as_bytes()).unwrap_err();
+    assert!(matches!(refused_keyed, RequestError::Body { .. }));
+}
+
+#[test]
+fn header_bytes_at_the_limit_parse_and_one_over_is_refused() {
+    let value = "a".repeat(super::MAX_SUPPLIED_HEADER_BYTES.saturating_sub(1));
+    let at_limit = format!(r#"{{"model":"m","messages":[],"headers":{{"x":"{value}"}}}}"#);
+    let _parsed = ChatRequest::parse(at_limit.as_bytes()).unwrap();
+    let over_value = "a".repeat(super::MAX_SUPPLIED_HEADER_BYTES);
+    let over = format!(r#"{{"model":"m","messages":[],"headers":{{"x":"{over_value}"}}}}"#);
+    let refused = ChatRequest::parse(over.as_bytes()).unwrap_err();
+    assert!(matches!(refused, RequestError::Body { .. }));
+    let keyed =
+        format!(r#"{{"model":"m","messages":[],"api_key":"sk","headers":{{"x":"{over_value}"}}}}"#);
+    let refused_keyed = ChatRequest::parse_with_api_key(keyed.as_bytes()).unwrap_err();
+    assert!(matches!(refused_keyed, RequestError::Body { .. }));
+}

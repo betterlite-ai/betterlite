@@ -10,9 +10,14 @@ use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
 use std::collections::BTreeSet;
+use std::error::Error as StdError;
 
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use http::header::{AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName, PROXY_AUTHORIZATION};
+use http::{HeaderMap, HeaderName, HeaderValue};
+
+use crate::operation::OperationError;
 
 use super::body;
 use super::deployment::{Deployment, DeploymentError};
@@ -196,4 +201,109 @@ fn owned_headers_key_stays_out_of_the_fields() {
         "headers stays out of the body"
     );
     assert!(body.get("extra_headers").is_none());
+}
+
+fn supplied(pairs: &[(&str, &str)]) -> Headers {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[test]
+fn differently_cased_supplied_names_become_separate_values() {
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("default"));
+    let extra = supplied(&[("Content-Type", "text/plain"), ("content-type", "text/csv")]);
+    body::headers::insert_headers(&mut headers, Some(&extra)).unwrap();
+    let values: Vec<&str> = headers
+        .get_all(CONTENT_TYPE)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, vec!["text/plain", "text/csv"]);
+}
+
+#[test]
+fn every_credential_header_is_sensitive_and_kept_on_the_wire() {
+    let extra = supplied(&[
+        ("authorization", "Bearer auth-sentinel"),
+        ("Proxy-Authorization", "Basic proxy-sentinel"),
+        ("x-api-key", "x-key-sentinel"),
+        ("Api-Key", "api-key-sentinel"),
+    ]);
+    let mut headers = HeaderMap::new();
+    body::headers::insert_headers(&mut headers, Some(&extra)).unwrap();
+    let checks = [
+        (AUTHORIZATION, "Bearer auth-sentinel"),
+        (PROXY_AUTHORIZATION, "Basic proxy-sentinel"),
+        (HeaderName::from_static("x-api-key"), "x-key-sentinel"),
+        (HeaderName::from_static("api-key"), "api-key-sentinel"),
+    ];
+    for (name, expected) in checks {
+        let value = headers.get(&name).unwrap();
+        assert!(value.is_sensitive(), "{name} is sensitive");
+        assert_eq!(value.to_str().unwrap(), expected);
+    }
+    let printed = format!("{headers:?}");
+    for sentinel in [
+        "auth-sentinel",
+        "proxy-sentinel",
+        "x-key-sentinel",
+        "api-key-sentinel",
+    ] {
+        assert!(!printed.contains(sentinel), "{printed}");
+    }
+}
+
+#[test]
+fn mark_sensitive_redacts_existing_credential_headers() {
+    let mut headers = HeaderMap::new();
+    headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer existing"));
+    headers.insert("x-api-key", HeaderValue::from_static("existing-key"));
+    headers.insert("x-other", HeaderValue::from_static("visible"));
+    body::headers::mark_sensitive(&mut headers);
+    assert!(headers.get(AUTHORIZATION).unwrap().is_sensitive());
+    assert!(headers.get("x-api-key").unwrap().is_sensitive());
+    let printed = format!("{headers:?}");
+    assert!(!printed.contains("existing"), "{printed}");
+    assert!(printed.contains("visible"), "{printed}");
+}
+
+#[test]
+fn an_invalid_header_name_keeps_its_typed_source() {
+    let extra = supplied(&[("bad name", "value")]);
+    let mut headers = HeaderMap::new();
+    let error = body::headers::insert_headers(&mut headers, Some(&extra)).unwrap_err();
+    assert!(matches!(error, OperationError::Encode { .. }));
+    assert!(error.to_string().contains("bad name"));
+    let mut typed = false;
+    let mut source: Option<&(dyn StdError + 'static)> = Some(&error);
+    while let Some(cause) = source {
+        if cause.downcast_ref::<InvalidHeaderName>().is_some() {
+            typed = true;
+            break;
+        }
+        source = cause.source();
+    }
+    assert!(typed, "the source chain keeps InvalidHeaderName: {error:?}");
+}
+
+#[test]
+fn a_full_header_map_answers_an_encode_error() {
+    let mut headers = HeaderMap::new();
+    for index in 0_u32..40_000 {
+        let name = format!("x-fill-{index}");
+        let field = HeaderName::from_bytes(name.as_bytes()).unwrap();
+        if headers
+            .try_append(field, HeaderValue::from_static("v"))
+            .is_err()
+        {
+            break;
+        }
+    }
+    let extra = supplied(&[("x-over", "v")]);
+    let error = body::headers::insert_headers(&mut headers, Some(&extra)).unwrap_err();
+    assert!(matches!(error, OperationError::Encode { .. }));
+    assert!(error.to_string().contains("max size reached"));
 }

@@ -1,4 +1,8 @@
+use std::fmt;
+use std::io::Error as IoError;
+
 use secrecy::SecretString;
+use serde::Deserialize as _;
 use serde_json::Value;
 
 use crate::chat::{ChatRequest, RequestError};
@@ -8,14 +12,32 @@ mod tests;
 
 // LiteLLM reads these request keys itself and never forwards them; a request destination stays B052's 400
 const LITELLM_REQUEST_KEYS: &str = "api_base api_key api_version base_url caching context_window_fallback_dict max_retries mock_delay mock_timeout num_retries stream_timeout timeout";
+const MAX_SUPPLIED_HEADERS: usize = 1024;
+const MAX_SUPPLIED_HEADER_BYTES: usize = 0x0000_F000;
+impl fmt::Debug for ChatRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChatRequest").finish_non_exhaustive()
+    }
+}
+fn validate_supplied(headers: &Headers) -> Result<(), serde_json::Error> {
+    let bytes = headers.iter().fold(0_usize, |total, (name, value)| {
+        total.saturating_add(name.len()).saturating_add(value.len())
+    });
+    if headers.len() > MAX_SUPPLIED_HEADERS || bytes > MAX_SUPPLIED_HEADER_BYTES {
+        return Err(serde_json::Error::io(IoError::other(
+            "the request headers exceed the size limit",
+        )));
+    }
+    Ok(())
+}
 
 impl ChatRequest {
     fn parse_body(bytes: &[u8]) -> Result<Self, RequestError> {
         let request: Self =
             serde_json::from_slice(bytes).map_err(|source| RequestError::Body { source })?;
-        if let Err(source) = request.supplied_headers() {
-            return Err(RequestError::Body { source });
-        }
+        request
+            .supplied_headers()
+            .map_err(|source| RequestError::Body { source })?;
         Ok(request)
     }
 
@@ -29,18 +51,23 @@ impl ChatRequest {
     pub fn extra_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
         match self.passthrough.get("extra_headers") {
             None | Some(Value::Null) => Ok(None),
-            Some(given) => serde_json::from_value(given.clone()).map(Some),
+            Some(given) => {
+                let headers = Headers::deserialize(given)?;
+                validate_supplied(&headers)?;
+                Ok(Some(headers))
+            }
         }
     }
 
     pub fn supplied_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
         let mut merged: Option<Headers> = match self.passthrough.get("headers") {
             None | Some(Value::Null) => None,
-            Some(given) => Some(serde_json::from_value(given.clone())?),
+            Some(given) => Some(Headers::deserialize(given)?),
         };
         if let Some(over) = self.extra_headers()? {
             merged.get_or_insert_default().extend(over);
         }
+        merged.as_ref().map_or(Ok(()), validate_supplied)?;
         Ok(merged)
     }
 
