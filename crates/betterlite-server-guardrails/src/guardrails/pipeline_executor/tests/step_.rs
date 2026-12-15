@@ -470,6 +470,7 @@ fn step_guardrail_forwards_the_flag_contract() {
         name: "pii",
     };
     assert_eq!(plain_step.guardrail_name(), Some("pii"));
+    assert!(plain.live_callback().is_none());
     assert!(!plain_step.messages_cover_full_request());
     assert!(!plain_step.records_own_information());
     let mut marked = FakeGuardrail::new("pii", false);
