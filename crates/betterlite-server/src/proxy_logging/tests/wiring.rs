@@ -16,14 +16,16 @@ use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
 use betterlite_core::api::messages_stream_logging::slots::{HookFailure, PostCallFailureHook as _};
 use betterlite_core::routes::CallType;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
+use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use futures_util::future::BoxFuture;
 use rstest::rstest;
 
-use super::{build, default_parts, fake_logger, key, stub_callback};
+use super::{build, default_parts, key, stub_callback};
 use crate::api::proxy_endpoint_support::{
     DisconnectRelease, ParallelLimiterHook, ParallelLimiterHooks as _,
 };
@@ -36,9 +38,10 @@ use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback, ProxyCallbackSource,
 };
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
-use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
-use crate::proxy_logging::adapters::limiter::release::V3Release;
+use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
+use crate::proxy_logging::adapters::limiter::shared::CLASS_NAME;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
+use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
 use crate::proxy_logging::adapters::{LimiterCallbackFactory, LimiterCallbacks, LimiterHookSet};
 use crate::proxy_logging::ports::batch::{
     BatchHookError, GuardrailsOnlyPreCallAdapter, GuardrailsOnlyPreCallPort,
@@ -46,7 +49,6 @@ use crate::proxy_logging::ports::batch::{
 use crate::proxy_logging::ports::{LimiterReleasePort, LoggingPostCallFailure};
 use crate::proxy_logging::state::{CallbackEntry, FailureCall, callbacks, route_hooks};
 use crate::proxy_logging::testing;
-use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 #[tokio::test]
 async fn pre_call_hook_forwards_to_the_installed_service() {
@@ -545,60 +547,46 @@ fn disconnect_release_port_selects_the_v3_limiter() {
     assert!(older.parallel_request_limiter().is_none());
 }
 
-struct FakeLimiter;
-
-struct StubEndpointHook;
-
-#[async_trait]
-impl EndpointPreCallHook for StubEndpointHook {
-    async fn pre_call_with_endpoint(
-        &self,
-        _user_api_key_dict: &UserAPIKeyAuth,
-        _data: &mut JsonMap,
-        _call_type: CallType,
-        _endpoint_type: EndpointType,
-    ) -> Result<PreCallReturn, ProxyHookError> {
-        Ok(PreCallReturn::Unchanged)
-    }
-}
-
 struct RecordingLimiterFactory {
-    seen: Mutex<Vec<(Arc<FakeLimiter>, Arc<RequestStashes>)>>,
+    factory: V3LimiterCallbacks,
+    seen: Mutex<Vec<(Arc<RateLimitPreCallHook>, Arc<RequestStashes>)>>,
 }
 
-impl RecordingLimiterFactory {
-    fn record(&self, limiter: &Arc<FakeLimiter>, stashes: &Arc<RequestStashes>) {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.push((Arc::clone(limiter), Arc::clone(stashes)));
-    }
-}
-
-impl LimiterCallbackFactory<FakeLimiter> for RecordingLimiterFactory {
-    fn build(&self, limiter: &Arc<FakeLimiter>, stashes: &Arc<RequestStashes>) -> LimiterCallbacks {
-        self.record(limiter, stashes);
-        LimiterCallbacks {
-            success: fake_logger("limiter_success"),
-            failure: fake_logger("limiter_failure"),
-            proxy_hook: stub_callback("limiter_hook"),
-            endpoint_hook: Arc::new(StubEndpointHook),
-            release: V3Release::default(),
-        }
+impl LimiterCallbackFactory<RateLimitPreCallHook> for RecordingLimiterFactory {
+    fn build(
+        &self,
+        limiter: &Arc<RateLimitPreCallHook>,
+        stashes: &Arc<RequestStashes>,
+    ) -> LimiterCallbacks {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((Arc::clone(limiter), Arc::clone(stashes)));
+        self.factory.build(limiter, stashes)
     }
 }
 
 #[test]
 fn limiter_callbacks_share_one_instance_and_request_stash() {
+    let fake = fake_limiter();
     let factory = RecordingLimiterFactory {
+        factory: V3LimiterCallbacks {
+            batch_store: fake.batch_store,
+            window_size: 60,
+        },
         seen: Mutex::new(Vec::new()),
     };
-    let limiter = Arc::new(FakeLimiter);
+    let limiter = fake.hook;
     let stashes = Arc::new(RequestStashes::default());
     let set = LimiterHookSet::assemble(&factory, Arc::clone(&limiter), Arc::clone(&stashes));
     assert!(Arc::ptr_eq(&set.limiter, &limiter));
     assert!(Arc::ptr_eq(&set.stashes, &stashes));
-    assert_eq!(set.callbacks.success.callback_name(), "limiter_success");
-    assert_eq!(set.callbacks.failure.callback_name(), "limiter_failure");
-    assert_eq!(set.callbacks.proxy_hook.class_name(), "limiter_hook");
+    let shared = &set.callbacks.release.shared;
+    assert!(Arc::ptr_eq(&shared.limiter, &limiter));
+    assert!(Arc::ptr_eq(&shared.stashes, &stashes));
+    assert_eq!(set.callbacks.success.callback_name(), CLASS_NAME);
+    assert_eq!(set.callbacks.failure.callback_name(), CLASS_NAME);
+    assert_eq!(set.callbacks.proxy_hook.class_name(), CLASS_NAME);
     let seen = factory
         .seen
         .lock()

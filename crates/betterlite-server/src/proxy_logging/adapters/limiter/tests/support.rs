@@ -84,7 +84,10 @@ fn assemble_set(
     store: Arc<dyn BatchEnqueuedTokenStore>,
     hook: Arc<RateLimitPreCallHook>,
 ) -> LimiterHookSet<RateLimitPreCallHook> {
-    let factory = V3LimiterCallbacks::new(store, 60_i64);
+    let factory = V3LimiterCallbacks {
+        batch_store: store,
+        window_size: 60,
+    };
     let stashes = Arc::new(RequestStashes::default());
     LimiterHookSet::assemble(&factory, hook, stashes)
 }

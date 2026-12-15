@@ -40,7 +40,6 @@ use super::convert::{
 };
 use super::error::{gate_error, proxy_error};
 use super::loggers::logger_identity;
-use super::release::V3Release;
 use super::shared::CLASS_NAME;
 use super::stashes::RequestStashes;
 use crate::api::proxy_endpoint_support::{
@@ -667,11 +666,15 @@ async fn limiter_disconnect_releases_only_named_call_id() {
         .expect("the second call releases");
     assert_eq!(fixture.cache.active_slots(), 0_usize);
     assert!(fixture.set.stashes.is_empty());
-    let inactive = V3Release::default();
-    inactive
+    fixture
+        .set
+        .callbacks
+        .release
         .release_on_disconnect(&auth, Some("call-1"))
         .await
-        .expect("an inactive release is a no-op");
+        .expect("a repeated disconnect is a no-op");
+    assert_eq!(fixture.cache.active_slots(), 0_usize);
+    assert!(fixture.set.stashes.is_empty());
 }
 
 #[tokio::test]

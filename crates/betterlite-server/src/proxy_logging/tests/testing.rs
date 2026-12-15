@@ -256,7 +256,10 @@ pub fn proxy_logging() -> Result<TestProxyLogging, TestingError> {
 pub fn proxy_logging_with_limiter() -> Result<TestProxyLogging, TestingError> {
     let harness = proxy_logging()?;
     let fake = fake_limiter();
-    let factory = V3LimiterCallbacks::new(fake.batch_store, 60);
+    let factory = V3LimiterCallbacks {
+        batch_store: fake.batch_store,
+        window_size: 60,
+    };
     let stashes = Arc::new(RequestStashes::default());
     let set = LimiterHookSet::assemble(&factory, fake.hook, stashes);
     harness.logging.install_limiter(set)?;
