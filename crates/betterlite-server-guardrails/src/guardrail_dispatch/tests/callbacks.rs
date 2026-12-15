@@ -72,7 +72,11 @@ fn callback_native_switches() {
         live: Arc::new(LiveGuardrail::Compression),
         base: Arc::new(GuardrailBase::new(settings, false).unwrap()),
         token: PreCallToken("test".to_owned()),
-        scoping: CallbackScoping::default(),
+        scoping: CallbackScoping {
+            skip_system_message: Some(true),
+            skip_tool_message: Some(false),
+            scan_only_tool_results: Some(true),
+        },
     };
     assert_eq!(callback.class_name(), "Compression");
     assert!(!callback.is_base_logger());
@@ -86,6 +90,14 @@ fn callback_native_switches() {
     assert!(guard.moderation_check().is_none());
     assert!(!guard.run_in_parallel());
     assert!(!guard.scan_raw_request());
+    assert_eq!(
+        callback.skip_flags(),
+        GuardrailSkipFlags {
+            skip_system_message: Some(true),
+            skip_tool_message: Some(false),
+            scan_only_tool_results: Some(true),
+        }
+    );
 }
 
 #[tokio::test]
@@ -97,7 +109,18 @@ async fn callback_default_hooks() {
         token: PreCallToken("defaults".to_owned()),
         scoping: CallbackScoping::default(),
     };
+    assert_eq!(callback.class_name(), "Compression");
+    assert!(!callback.is_base_logger());
+    assert!(!callback.enforces_request_content());
+    assert!(!callback.use_native_lifecycle_hooks());
     assert_eq!(callback.skip_flags(), GuardrailSkipFlags::default());
+    let guard = callback.guardrail().unwrap();
+    assert_eq!(guard.guardrail_name(), None);
+    assert!(!guard.run_in_parallel());
+    assert!(!guard.scan_raw_request());
+    assert!(!guard.use_native_during_call_hook());
+    assert!(!guard.event_hook_is_set());
+    assert_eq!(guard.moderation_check(), None);
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let mut data = JsonMap::new();
     callback
