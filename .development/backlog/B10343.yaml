@@ -1,0 +1,13 @@
+id: B10343
+milestone: M8 platform
+title: One production UnifiedGuardrailHooks over the installed registry answers the hooks service's unified and clock ports
+status: todo
+depends_on: [B10342, B10345, B8613, B8666]
+file: tasks/B10343-unified-hooks-value.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

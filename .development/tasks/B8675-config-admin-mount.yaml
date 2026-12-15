@@ -51,7 +51,9 @@ description: >-
   `config::mount_settings_public`. That function merges settings_api's public router once, so the public and keyed
   split B066 builds stays. The state settings_api takes is built once from `state.config` and `state.shared`, with
   `shared.config_overlay` wherever it takes B8379's ConfigOverlayPort (B1657's router and the bundles that call B1656's
-  shared update or reload_config).
+  shared update or reload_config). SettingsState.cost is
+  `shared.cost_settings` and the signup and search states' runtime is `shared.setting_publisher`, B10329's live ports
+  that B10314 carries.
   This task also writes the HTTP oracle cases for B066's routes, since they answer only once settings_api is mounted: the
   settings composition (public settings next to the keyed controls), callback metadata (phase membership and catalog,
   authentication) and user banner cases (no database, corrupt stored row, republish revision, partial body, message

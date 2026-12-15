@@ -26,6 +26,7 @@ pub mod auth_route_policy;
 pub mod auth_tag_budgets;
 pub mod auth_tenant_budgets;
 pub mod azure_runtime;
+mod bedrock_runtime;
 pub mod budget_admission_handoff;
 pub mod callback_loggers;
 pub mod central_auth_checks;
@@ -48,6 +49,7 @@ pub mod jwt_team_selection;
 pub mod jwt_verification;
 pub mod key_context;
 pub mod key_rotation;
+pub mod logging_wiring;
 pub mod master_database_auth;
 pub mod model_grant_intersection;
 pub mod model_read_through;
@@ -165,6 +167,7 @@ impl ServerState {
         reason = "one Slot::new per planned state entry"
     )]
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
+        let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
@@ -178,7 +181,7 @@ impl ServerState {
                 })
                 .ok(),
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
-            anthropic_runtime: anthropic_runtime::Slot::new(config, &shared),
+            anthropic_runtime,
             audit_sink: audit_sink::Slot::new(config, &shared),
             auth_admission: auth_admission::Slot::new(config, &shared),
             auth_backend_dispatch: auth_backend_dispatch::Slot::new(config, &shared),

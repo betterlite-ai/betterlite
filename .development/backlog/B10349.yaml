@@ -1,0 +1,13 @@
+id: B10349
+milestone: M8 platform
+title: /v1/responses calls log success on the request's state, full replies at the call's end and streams at their terminal event
+status: todo
+depends_on: [B8804, B10346, B10313, B9840, B10334]
+file: tasks/B10349-responses-success-logging.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

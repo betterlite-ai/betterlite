@@ -1,3 +1,5 @@
+pub mod general_settings;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

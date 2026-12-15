@@ -9,6 +9,7 @@ use std::future::Future;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::Instant;
 
@@ -25,6 +26,17 @@ pub trait Resync: Send + Sync {
 pub enum ResyncError {
     #[error("the registry resync failed: {message}")]
     Failed { message: String },
+    #[error("the registry resync failed: {source}")]
+    Guardrail {
+        #[source]
+        source: RegistryError,
+    },
+}
+
+impl From<RegistryError> for ResyncError {
+    fn from(source: RegistryError) -> Self {
+        Self::Guardrail { source }
+    }
 }
 
 pub struct RegistryReadThrough<R: Resync> {
