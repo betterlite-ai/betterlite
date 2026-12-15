@@ -444,6 +444,20 @@ async fn a_failing_alerting_args_effect_is_logged_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_numeric_log_to_console_alerting_argument_is_rejected() {
+    let (logs, _guard) = capture_logs();
+    let (sink, logging, _) = live_sink();
+    sink.apply(RuntimeEffect::AlertingArgs(parse(
+        r#"{"log_to_console": 1}"#,
+    )));
+    assert!(!logging.alerting_args().log_to_console);
+    assert!(
+        logs.contents()
+            .contains("the alerting settings could not be applied")
+    );
+}
+
+#[tokio::test]
 async fn a_malformed_webhook_boot_error_redacts_its_token_in_debug() {
     let logging = proxy_logging().unwrap().logging;
     let alerts = ProxyLoggingAlerts {
