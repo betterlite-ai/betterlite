@@ -309,9 +309,15 @@ async fn limiter_admitted_request_slot_released_and_tpm_counted_by_success_logge
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     let slot = fixture.set.stashes.slot(Some("call-1"));
     assert_eq!(reserved(&slot), 10_i64);
     assert_eq!(fixture.cache.active_slots(), 1_usize);
@@ -349,9 +355,15 @@ async fn limiter_success_logger_first_then_hook_clears_stash() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     log_event(
         &fixture,
         true,
@@ -375,9 +387,15 @@ async fn limiter_success_hook_first_then_logger_clears_stash() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     let _updated = success_hook(
         &fixture,
         &mut data,
@@ -401,9 +419,15 @@ async fn limiter_failed_call_refunds_tokens_through_failure_logger() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     fixture.cache.clear_increments();
     log_event(&fixture, false, usage_event(Some("call-1"), None, None)).await;
     assert_eq!(fixture.cache.active_slots(), 0_usize);
@@ -426,9 +450,15 @@ async fn limiter_failure_logger_refunds_partial_usage() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     fixture.cache.clear_increments();
     log_event(
         &fixture,
@@ -452,9 +482,15 @@ async fn limiter_post_call_failure_hook_refunds_without_failure_logger() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     fixture.cache.clear_increments();
     let reply = failure_hook(&fixture, &mut data, &auth).await;
     assert!(matches!(reply, FailureReply::Original));
@@ -477,9 +513,15 @@ async fn limiter_post_call_failure_hook_uses_combined_usage_object() {
     let mut data = support::data(
         r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10,"combined_usage_object":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#,
     );
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     fixture.cache.clear_increments();
     let _reply = failure_hook(&fixture, &mut data, &auth).await;
     assert!(fixture.set.stashes.is_empty());
@@ -500,12 +542,24 @@ async fn limiter_two_concurrent_requests_keep_separate_stashes() {
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
     let mut second =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-2","max_tokens":20}"#);
-    support::admit(&fixture, &first_auth, &mut first)
-        .await
-        .expect("the first request admits");
-    support::admit(&fixture, &second_auth, &mut second)
-        .await
-        .expect("the second request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &first_auth,
+        &mut first,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the first request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &second_auth,
+        &mut second,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the second request admits");
     assert_eq!(fixture.cache.active_slots(), 2_usize);
     assert_eq!(reserved(&fixture.set.stashes.slot(Some("call-1"))), 10_i64);
     assert_eq!(reserved(&fixture.set.stashes.slot(Some("call-2"))), 20_i64);
@@ -560,12 +614,24 @@ async fn limiter_disconnect_releases_only_named_call_id() {
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
     let mut second =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-2","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut first)
-        .await
-        .expect("the first request admits");
-    support::admit(&fixture, &auth, &mut second)
-        .await
-        .expect("the second request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut first,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the first request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut second,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the second request admits");
     assert_eq!(fixture.cache.active_slots(), 2_usize);
     fixture
         .set
@@ -614,9 +680,15 @@ async fn limiter_pre_call_rejection_clears_stash() {
     let auth = support::auth(r#"{"api_key":"key-1","rpm_limit":0,"tpm_limit":100}"#);
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    let error = support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect_err("the zero rpm limit rejects the request");
+    let error = support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect_err("the zero rpm limit rejects the request");
     let exception = support::proxy_exception(error);
     assert_eq!(exception.code, "429");
     assert_eq!(exception.error_type, "rate_limit_error");
@@ -629,9 +701,15 @@ async fn limiter_batch_call_without_batch_limiter_clears_stash() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    let error = support::admit_call_type(&fixture, &auth, &mut data, CallType::AcreateBatch)
-        .await
-        .expect_err("the batch call has no batch limiter");
+    let error = support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::AcreateBatch,
+        EndpointType::Generic,
+    )
+    .await
+    .expect_err("the batch call has no batch limiter");
     let exception = support::proxy_exception(error);
     assert_eq!(
         exception.message,

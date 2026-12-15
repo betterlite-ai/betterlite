@@ -119,33 +119,7 @@ pub(super) fn decision_json(wire: &str) -> Json {
     serde_json::from_str(wire).expect("the decision fixture parses")
 }
 
-pub(super) async fn admit(
-    fixture: &LimiterFixture,
-    auth: &UserAPIKeyAuth,
-    data: &mut JsonMap,
-) -> Result<(), ProxyHookError> {
-    admit_call_type(fixture, auth, data, CallType::Acompletion).await
-}
-
-pub(super) async fn admit_call_type(
-    fixture: &LimiterFixture,
-    auth: &UserAPIKeyAuth,
-    data: &mut JsonMap,
-    call_type: CallType,
-) -> Result<(), ProxyHookError> {
-    admit_full(fixture, auth, data, call_type, EndpointType::Generic).await
-}
-
 pub(super) async fn admit_with_endpoint(
-    fixture: &LimiterFixture,
-    auth: &UserAPIKeyAuth,
-    data: &mut JsonMap,
-    endpoint: EndpointType,
-) -> Result<(), ProxyHookError> {
-    admit_full(fixture, auth, data, CallType::Acompletion, endpoint).await
-}
-
-async fn admit_full(
     fixture: &LimiterFixture,
     auth: &UserAPIKeyAuth,
     data: &mut JsonMap,

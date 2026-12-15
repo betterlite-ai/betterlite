@@ -4,9 +4,15 @@ async fn limiter_post_call_success_merges_rate_limit_headers() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     let slot = fixture.set.stashes.slot(Some("call-1"));
     support::set_rate_limit_response(&slot, 100_i64, 75_i64);
     let updated = success_hook(
@@ -36,9 +42,15 @@ async fn limiter_post_call_success_leaves_response_without_hidden_params() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     let slot = fixture.set.stashes.slot(Some("call-1"));
     support::set_rate_limit_response(&slot, 100_i64, 75_i64);
     let response = support::json_value(r#"{"id":"response-1"}"#);
@@ -52,9 +64,15 @@ async fn limiter_post_call_success_leaves_hidden_params_without_response_status(
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     let response =
         support::json_value(r#"{"_hidden_params":{"additional_headers":{"x-existing":"keep"}}}"#);
     let updated = success_hook(&fixture, &mut data, &auth, response.clone()).await;
@@ -67,9 +85,15 @@ async fn limiter_post_call_success_creates_hidden_params_for_non_object_field() 
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     let slot = fixture.set.stashes.slot(Some("call-1"));
     support::set_rate_limit_response(&slot, 100_i64, 75_i64);
     let updated = success_hook(
@@ -294,9 +318,15 @@ async fn limiter_parallel_limiter_port_releases_installed_stash() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     assert_eq!(cache.active_slots(), 1_usize);
     harness
         .logging
@@ -348,9 +378,15 @@ async fn assert_terminal_status(status: &str, refunded: bool) {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     let slot = fixture.set.stashes.slot(Some("call-1"));
     let stash = slot.get().expect("the slot holds a stash");
     stash
@@ -381,9 +417,15 @@ async fn limiter_batch_post_call_ignores_non_batch_response() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     let slot = fixture.set.stashes.slot(Some("call-1"));
     let stash = slot.get().expect("the slot holds a stash");
     stash

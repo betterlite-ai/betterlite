@@ -6,12 +6,24 @@ async fn limiter_success_logger_uses_unmodelled_combined_usage() {
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
     let mut second =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-2","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut first)
-        .await
-        .expect("the first request admits");
-    support::admit(&fixture, &auth, &mut second)
-        .await
-        .expect("the second request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut first,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the first request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut second,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the second request admits");
     fixture.cache.clear_increments();
     log_event(
         &fixture,
@@ -49,9 +61,15 @@ async fn limiter_success_logger_prefers_response_usage() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     fixture.cache.clear_increments();
     log_event(
         &fixture,
@@ -73,9 +91,15 @@ async fn limiter_success_logger_charges_agent_scopes() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     fixture.cache.clear_increments();
     let metadata = IndexMap::from([(
         String::from("agent_id"),
@@ -107,9 +131,15 @@ async fn limiter_success_logger_charges_agent_scopes() {
     let mut second =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-2","max_tokens":10}"#);
     let auth_two = support::key_auth("key-2");
-    support::admit(&fixture, &auth_two, &mut second)
-        .await
-        .expect("the second request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth_two,
+        &mut second,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the second request admits");
     fixture.cache.clear_increments();
     let mut payload = support::payload(Some("call-2"));
     payload.session_id = String::new();
@@ -157,9 +187,15 @@ async fn assert_ignored_agent(value: Json) {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     fixture.cache.clear_increments();
     let metadata = IndexMap::from([(String::from("agent_id"), value)]);
     log_event(
@@ -201,9 +237,15 @@ async fn limiter_success_logger_charges_identity_and_model_scopes() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     fixture.cache.clear_increments();
     let mut payload =
         support::with_usage(support::payload(Some("call-1")), Some(RESPONSE_USAGE), None);
@@ -241,9 +283,15 @@ async fn limiter_success_logger_skips_exempt_origin() {
     let auth = support::limited_auth();
     let mut data =
         support::data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
-    support::admit(&fixture, &auth, &mut data)
-        .await
-        .expect("the request admits");
+    support::admit_with_endpoint(
+        &fixture,
+        &auth,
+        &mut data,
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the request admits");
     fixture.cache.clear_increments();
     let metadata = IndexMap::from([(
         String::from("internal_call_origin"),
