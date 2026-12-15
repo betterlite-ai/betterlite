@@ -142,6 +142,39 @@ async fn native_recreate_reports_a_failed_connect() {
 }
 
 #[tokio::test]
+async fn native_recreate_connects_an_initially_disconnected_pool() {
+    let fixture = postgres_fixture().await;
+    let pool = native_pool(&native_url(&fixture), 1);
+    assert!(!pool.is_connected());
+    assert!(!pool.observe().connected);
+    assert!(pool.recreate_locked(None).await.unwrap());
+    assert!(pool.is_connected());
+    assert!(pool.observe().connected);
+    assert_eq!(pool.generation.load(Ordering::SeqCst), 1);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_recreate_clears_connected_when_replacement_fails() {
+    let fixture = postgres_fixture().await;
+    let pool = native_pool(&native_url(&fixture), 1);
+    assert!(pool.recreate_locked(None).await.unwrap());
+    assert!(pool.is_connected());
+    assert_eq!(pool.generation.load(Ordering::SeqCst), 1);
+    fixture.close_async().await.unwrap();
+    let error = pool
+        .recreate_locked(None)
+        .await
+        .expect_err("the replacement connect fails once the database is gone");
+    assert!(matches!(error, NativePoolError::Open { .. }));
+    assert!(!pool.is_connected());
+    assert!(!pool.observe().connected);
+    assert_eq!(pool.generation.load(Ordering::SeqCst), 1);
+    pool.close();
+}
+
+#[tokio::test]
 async fn native_recreate_hook_retires_sessions_before_the_mark() {
     let fixture = postgres_fixture().await;
     let pool = native_pool(&native_url(&fixture), 1);

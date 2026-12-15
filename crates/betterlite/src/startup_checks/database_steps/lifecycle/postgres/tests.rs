@@ -10,6 +10,7 @@ use crate::startup_checks::database_steps::tests::{
     lifecycle_inputs, load_config, stalled_handle, stalled_pool, unreachable_pool,
 };
 use betterlite_db::auth_reconnect::engine::{EngineState, ReconnectEngine as _};
+use betterlite_db::database_refresh::handle::PoolHandle as _;
 use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_views::contracts::{SupportsExecuteRaw as _, SupportsRawQueries as _};
@@ -379,6 +380,8 @@ async fn force_recreate_and_check_generation(
     let service = serving_generation(target);
     let observation = service.snapshot();
     assert_eq!(observation.generation, 1);
+    assert!(observation.connected);
+    assert!(database.serving.is_connected());
     assert!(Arc::ptr_eq(
         &observation.handle.expect("the serving pool handle"),
         &database.serving
@@ -414,6 +417,8 @@ async fn serving_pool_generation_reaches_the_health_target() {
     let target = active.watchdog.database.clone();
     let service = serving_generation(&target);
     assert_eq!(target.generation(), 0);
+    assert!(!service.snapshot().connected);
+    assert!(!database.serving.is_connected());
     assert!(service.recovery_pool(Some(0)).is_some());
     assert!(service.recovery_pool(Some(1)).is_none());
     let started = Instant::now();

@@ -13,9 +13,8 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_refresh::access::RefreshTrigger;
 use betterlite_db::database_refresh::generation::{Observation, PoolGeneration};
 use betterlite_db::database_refresh::native::{
-    DatabaseFailureRef, NativePool, NativePoolError, NativePoolProvider,
+    DatabaseFailureRef, NativePool, NativePoolError, NativePoolProvider, recovery_pool,
 };
-use betterlite_db::database_refresh::native_recreate::recovery_pool;
 use betterlite_db::database_refresh::replacement::wait_for_pool_replacement;
 use betterlite_db::db_lifecycle::health::{HealthChecker, HealthFailure};
 use betterlite_db::db_lifecycle::read_only::{ReadOnlyWriter, RecreateState};

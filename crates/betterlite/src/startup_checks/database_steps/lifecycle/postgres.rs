@@ -236,15 +236,6 @@ impl ViewCatalog for PostgresLifecycle {
     }
 }
 impl PostgresLifecycle {
-    pub(super) fn writer_pool(&self) -> Result<Pool, LifecycleDatabaseError> {
-        self.serving_pool
-            .store()
-            .pool
-            .ok_or(LifecycleDatabaseError::Database {
-                source: DbError::NoDbConnected,
-            })
-    }
-
     pub(super) async fn writer_select(&self, writer: &Pool) -> Result<(), LifecycleDatabaseError> {
         let query = time_limit(self.probe_timeout, writer_select_one(writer));
         self.cancel
@@ -269,8 +260,7 @@ impl PostgresLifecycle {
         if !recreated {
             return Ok(false);
         }
-        let writer = self.writer_pool()?;
-        let read_only = database_operation(read_only_probe(&writer)).await?;
+        let read_only = database_operation(read_only_probe(self.serving_pool.pool())).await?;
         if read_only {
             return Err(LifecycleDatabaseError::ReadOnly);
         }

@@ -1,20 +1,17 @@
-use std::error::Error as StdError;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant as StdInstant};
 
-use deadpool_postgres::{Hook, HookError, Pool};
+use deadpool_postgres::{Hook, HookError};
 use tokio::sync::OwnedSemaphorePermit;
 use tracing::info;
 
 use crate::auth_reconnect::lock::ReconnectLock as _;
 
-use super::access::RefreshTrigger;
-use super::generation::PoolGeneration;
-use super::handle::PoolFuture;
-use super::native::{NativePool, NativePoolError, NativePoolProvider};
+use super::handle::{PoolFuture, PoolHandle as _};
+use super::native::{NativePool, NativePoolError};
 
 pub(crate) type RetirementMark = Arc<Mutex<Option<StdInstant>>>;
 
@@ -87,31 +84,12 @@ impl NativePoolRecreate for NativePool {
                 .retired_at
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(StdInstant::now());
+            self.connected.store(false, Ordering::SeqCst);
             drop(self.pool.retain(|_client, _metrics| false));
-            let fresh = self
-                .pool
-                .get()
-                .await
-                .map_err(|source| NativePoolError::Open { source })?;
-            drop(fresh);
+            self.connect(None).await?;
             self.generation
                 .store(generation.saturating_add(1_u64), Ordering::SeqCst);
             Ok(true)
         })
     }
-}
-
-#[must_use]
-pub fn recovery_pool<T, C>(
-    generation: &PoolGeneration<NativePoolProvider, T, C>,
-    expected: Option<u64>,
-) -> Option<Pool>
-where
-    T: RefreshTrigger,
-    C: StdError + Send + Sync + 'static,
-{
-    let _guard = generation.replacement_lock.try_lock().ok()?;
-    let observed = generation.observe();
-    let pool = observed.handle?;
-    (Some(observed.generation) == expected).then(|| pool.pool.clone())
 }

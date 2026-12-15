@@ -1,5 +1,5 @@
 use crate::worker_heartbeat::{HeartbeatDatabase, HeartbeatFuture, PostgresDatabase};
-use std::error::Error as _;
+use std::error::Error as StdError;
 use std::io::{Error as IoError, ErrorKind as Kind};
 use std::iter::successors;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,6 +17,7 @@ use crate::postgres_store::{diagnostics::PoolFailure, errors::DbError, session::
 
 use super::handle::{PoolFuture, PoolHandle, PoolProvider, PoolTransport};
 use super::native_recreate::{RetirementMark, retirement_hook};
+use super::{access::RefreshTrigger, generation::PoolGeneration};
 
 #[derive(Debug, thiserror::Error)]
 pub enum NativePoolError {
@@ -172,16 +173,18 @@ impl NativePool {
         })
     }
     #[must_use]
+    pub const fn pool(&self) -> &Pool {
+        &self.pool
+    }
+    #[must_use]
     pub fn store(&self) -> PostgresStore {
         PostgresStore {
             pool: Some(self.pool.clone()),
         }
     }
     pub async fn session(&self) -> Result<Client, NativePoolError> {
-        self.pool
-            .get()
-            .await
-            .map_err(|source| NativePoolError::Open { source })
+        let checkout = self.pool.get().await;
+        checkout.map_err(|source| NativePoolError::Open { source })
     }
 }
 
@@ -189,21 +192,12 @@ impl PoolHandle for NativePool {
     type Error = NativePoolError;
     fn connect(&self, timeout: Option<Duration>) -> PoolFuture<'_, (), Self::Error> {
         Box::pin(async move {
-            match timeout {
-                Some(limit) => {
-                    let _client = time_limit(limit, self.pool.get())
-                        .await
-                        .map_err(|_elapsed| NativePoolError::Timeout)?
-                        .map_err(|source| NativePoolError::Open { source })?;
-                }
-                None => {
-                    let _client = self
-                        .pool
-                        .get()
-                        .await
-                        .map_err(|source| NativePoolError::Open { source })?;
-                }
-            }
+            let _client = match timeout {
+                Some(limit) => time_limit(limit, self.session())
+                    .await
+                    .map_err(|_elapsed| NativePoolError::Timeout)??,
+                None => self.session().await?,
+            };
             self.connected.store(true, Ordering::SeqCst);
             Ok(())
         })
@@ -220,11 +214,7 @@ impl PoolHandle for NativePool {
         sql: &'borrowed str,
     ) -> PoolFuture<'borrowed, u64, Self::Error> {
         Box::pin(async move {
-            let client = self
-                .pool
-                .get()
-                .await
-                .map_err(|source| NativePoolError::Open { source })?;
+            let client = self.session().await?;
             client
                 .execute(sql, &[])
                 .await
@@ -292,4 +282,18 @@ impl HeartbeatDatabase for NativePool {
     fn count_live_workers(&self, window_seconds: f64) -> BeatFuture<'_, Vec<Option<i32>>> {
         self.beat(Beat::Count(window_seconds))
     }
+}
+#[must_use]
+pub fn recovery_pool<T, C>(
+    generation: &PoolGeneration<NativePoolProvider, T, C>,
+    expected: Option<u64>,
+) -> Option<Pool>
+where
+    T: RefreshTrigger,
+    C: StdError + Send + Sync + 'static,
+{
+    let _guard = generation.replacement_lock.try_lock().ok()?;
+    let observed = generation.observe();
+    let pool = observed.handle?;
+    (Some(observed.generation) == expected).then(|| pool.pool.clone())
 }
