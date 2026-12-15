@@ -1,0 +1,151 @@
+id: B10323
+title: The user and provider URL policy and the Anthropic prompt caching flag and TTL read the override store per call
+description: >-
+  LiteLLM keeps the URL policy and two Anthropic prompt caching values as module attributes that every call reads.
+  _apply_ssrf_general_settings (proxy_server.py L4847-L4858) sets litellm.user_url_allowed_hosts,
+  litellm.user_url_validation and litellm.provider_url_destination_allowed_hosts from a stored general_settings row,
+  and the litellm_settings overlay (L8058-L8062) sets enable_anthropic_prompt_caching and anthropic_prompt_caching_ttl.
+  In betterlite the validators, fetchers and provider runtimes copy these values when they are built, so a stored
+  change needs a restart, and the config file's caching flag is never read. This task reads them through B10322's `Shared.runtime_overrides` with the startup config value as the fallback.
+
+
+  User URL policy. LiteLLM reads user_url_allowed_hosts in url_utils.py `_is_host_allowlisted` (L273) and
+  user_url_validation in safe_get / async_safe_get (L440, L466) and the advisor's api_base check, on every fetch. In
+  betterlite-http, `UrlValidator::new` (user_url/validate.rs L94-L104) copies the host list and `UserUrlFetcher`
+  (user_url/fetch.rs) holds the validation flag. Add `pub trait UserUrlPolicySource: Send + Sync` answering the current
+  `user_url_policy::Settings`-shaped policy (validation flag and host list), and a second constructor
+  `UrlValidator::live(resolver, Arc<dyn UserUrlPolicySource>, &Verification)` whose host check reads the source per
+  call (normalized the same way `new` normalizes), plus `UrlValidator::validation_on(&self, fixed: bool) -> bool`
+  (the source's flag for a live validator, `fixed` otherwise) that fetch.rs uses where it reads `self.validation`.
+  `new` and the `UserUrlFetcher` literal stay as they are, so the 40 fixed-policy callers and tests do not change. In
+  betterlite-server-ops, config_overlay_port/runtime_overrides/url_policy.rs (declared from runtime_overrides.rs)
+  holds `LiveUserUrlPolicy` over the one `Arc<RuntimeOverrides>` and the startup `user_url_policy::Settings`: each of
+  the two fields comes from the store when a row set it (B10289 keeps them apart) and from the config otherwise, the
+  stored list parsed by the user_url_policy section's own host list parser. The seven production consumers take a live
+  validator over it: utility_routes/local_content.rs `image_fetcher` (L124) and
+  utility_routes/provider_counter/vertex.rs `media_fetcher` (L233), server/chat_setup.rs `chat_fetcher` (L235),
+  routes/anthropic_messages.rs (the UrlValidator and AdvisorSettings at L86-L93, with betterlite-core
+  api/messages_advisor/settings.rs and credentials.rs reading the flag per call through the source), and the three
+  provider runtimes betterlite-provider builds at ServerState::new through the slots state/anthropic_runtime.rs,
+  state/self_hosted_runtime.rs and state/regional_runtime.rs (anthropic_dispatch/gateway/runtime.rs L230,
+  self_hosted_dispatch/runtime.rs L80, regional_host_dispatch/gateway/runtime.rs L81 and the per-model uploader cache in
+  regional_host_dispatch/gigachat.rs L107), each given the source instead of a copied policy.
+
+
+  Provider destination list. LiteLLM reads provider_url_destination_allowed_hosts per request for a tenant's Langfuse
+  OTel destination (integrations/otel/presets/destinations.py L57, through litellm_pre_call_utils.py L1109). betterlite's
+  request intake builds RequestSetupSettings with `allowed_hosts: Vec::new()` in state/request_intake.rs (L60),
+  pass_through_lifecycle/request_prep/prepare.rs (L61) and pass_through_lifecycle/websocket.rs (L152), so neither the
+  config list nor a stored one reaches betterlite-core's request_setup_options/destinations.rs. Fill it per request with
+  the stored list when a row set it and config.sections.provider_url_destination.allowed_hosts otherwise, parsed by
+  that section's own parser; state/request_intake.rs `Slot::run` (L78-L95) is where the per-request settings are
+  handed over. B884's deviation that refuses URL-valued fallbacks and request fields whatever the list says stays.
+
+
+  Anthropic prompt caching. LiteLLM starts enable_anthropic_prompt_caching from LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING
+  (litellm/__init__.py L342, "true" lowercased), a config file value replaces it at load (proxy_server.py L6628) and a
+  stored row after that, and anthropic_cache_control_hook.py reads it as `is not True` per call (L742) and the TTL per
+  call (L642). betterlite's GatewayCache (routes/anthropic_messages/gateway/cache.rs L36-L53) reads only the env
+  variable and copies the config TTL once. Add `enable_anthropic_prompt_caching: bool` to the prompt_cache_accounting
+  section (the config value, else the env variable, else false; only a JSON true counts) beside its TTL, make its TTL
+  parser reachable for a stored value, and have GatewayCache read both per call (L80-L83, where it builds the
+  CachePolicy) from the store, falling back to the section.
+
+
+  Tests, named `db_override_<key>` beside each reader's tests (a key whose readers use different mechanisms gets one test per mechanism,
+  `db_override_<key>_<mechanism>`, which the key's filter runs together; not one per route): a stored host list admits a host the config list lacks
+  and a stored `user_url_validation: false` lets a private URL through on the next fetch while the other field keeps
+  its config value; a stored provider list reaches the tenant destination check; a stored enable flag and TTL change
+  the next /v1/messages cache_control (openai_system_messages_first is B10326's). betterlite-http user_url/tests.rs tests named `live_` cover the live constructor and validation_on, and
+  runtime_overrides/url_policy tests named `live_policy_` the per-field fallback.
+scope:
+  paths:
+    - crates/betterlite-http/src/user_url/validate.rs
+    - crates/betterlite-http/src/user_url/fetch.rs
+    - crates/betterlite-http/src/user_url/tests.rs
+    - crates/betterlite-server-ops/src/config_overlay_port/runtime_overrides.rs
+    - crates/betterlite-server-ops/src/config_overlay_port/runtime_overrides/**
+    - crates/betterlite-config/src/sections/user_url_policy.rs
+    - crates/betterlite-config/src/sections/user_url_policy/**
+    - crates/betterlite-config/src/sections/provider_url_destination.rs
+    - crates/betterlite-config/src/sections/provider_url_destination/**
+    - crates/betterlite-config/src/sections/prompt_cache_accounting.rs
+    - crates/betterlite-config/src/sections/prompt_cache_accounting/**
+    - crates/betterlite-server/src/utility_routes/local_content.rs
+    - crates/betterlite-server/src/utility_routes/local_content/**
+    - crates/betterlite-server/src/utility_routes/provider_counter/vertex.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter/vertex/**
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/server/chat_setup/**
+    - crates/betterlite-server/src/routes/anthropic_messages.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/cache.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests/**
+    - crates/betterlite-server/src/routes/anthropic_messages/tests.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/tests/**
+    - crates/betterlite-core/src/api/messages_advisor/settings.rs
+    - crates/betterlite-core/src/api/messages_advisor/credentials.rs
+    - crates/betterlite-core/src/api/messages_advisor/tests.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/runtime.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gigachat.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/tests/**
+    - crates/betterlite-server/src/state/anthropic_runtime.rs
+    - crates/betterlite-server/src/state/self_hosted_runtime.rs
+    - crates/betterlite-server/src/state/regional_runtime.rs
+    - crates/betterlite-server/src/state/request_intake.rs
+    - crates/betterlite-server/src/state/request_intake/**
+    - crates/betterlite-server/src/pass_through_lifecycle/request_prep/prepare.rs
+    - crates/betterlite-server/src/pass_through_lifecycle/websocket.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4847-L4858
+    why: _apply_ssrf_general_settings sets each of the three URL keys only when the row has it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/url_utils.py#L265-L280
+    why: The per-call host allowlist read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/url_utils.py#L435-L470
+    why: safe_get and async_safe_get read user_url_validation per call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/otel/presets/destinations.py#L50-L60
+    why: The per-request read of provider_url_destination_allowed_hosts for a tenant destination.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L342-L348
+    why: The env defaults of enable_anthropic_prompt_caching and anthropic_prompt_caching_ttl.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/anthropic_cache_control_hook.py#L636-L646
+    why: The per-call TTL read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/anthropic_cache_control_hook.py#L736-L746
+    why: The per-call enable flag read, `is not True`.
+dod:
+  - text: A stored user_url_allowed_hosts or user_url_validation changes the next fetch of all seven consumers, field by field, and the fixed-policy callers are unchanged.
+    proof: [url-policy-live, url-override-readers]
+  - text: The tenant destination check reads the stored provider list, else the config list, per request.
+    proof: [url-override-readers]
+  - text: The config file's enable_anthropic_prompt_caching is read, and a stored enable flag or TTL changes the next /v1/messages cache_control.
+    proof: [url-override-readers]
+  - text: The config sections, URL validator, provider dispatch and route tests the change touches still pass.
+    proof: [url-override-regression]
+checks:
+  optional: []
+  commands:
+    - id: url-policy-live
+      why: the live validator copies the list once, or the per-field fallback mixes a stored and a config field wrongly
+      run: cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^user_url::tests::live_/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^config_overlay_port::runtime_overrides::url_policy::tests::live_policy_/)'
+    - id: url-override-readers
+      why: a reader still uses the value it copied at startup, or a flag never reaches the request
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_user_url_allowed_hosts/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_user_url_validation/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_provider_url_destination_allowed_hosts/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_enable_anthropic_prompt_caching/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_anthropic_prompt_caching_ttl/)'
+    - id: url-override-regression
+      why: a section, the validator or a provider dispatch the change touched behaves differently for config-only setups
+      run: grep -q 'UserUrlPolicySource' crates/betterlite-http/src/user_url/validate.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::user_url_policy::/) | test(/^sections::provider_url_destination::/) | test(/^sections::prompt_cache_accounting::/)' && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^user_url::/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^anthropic_dispatch::/) | test(/^self_hosted_dispatch::/) | test(/^regional_host_dispatch::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::messages_advisor::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::/) | test(/^utility_routes::/) | test(/^server::/) | test(/^state::/) | test(/^pass_through_lifecycle::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The URL-valued fallback and request field refusals: B884's deviation keeps them whatever provider_url_destination_allowed_hosts says."
+  - "Readers of the URL policy that only tests build today (the PointFive and PostHog catalog arms, the OTel proxy runtime, executed batches, Langfuse pass-through, guardrail outbound HTTP, hosted_vllm videos, MCP spec fetchers) and the SDK-only RAG fetch: each takes the live source when its production wiring is built."
+  - "The router's prompt caching injection defaults: RouterServices::from_config has no caller at the base."
+pitfalls:
+  - "A row that sets only user_url_validation must keep the config host list; storing the two as one policy would clear it."
+  - "LiteLLM's enable check is `is not True`, so a stored string \"true\" does not turn caching on."
+  - "The regional runtime caches one uploader per model_id; an uploader built before an override must not keep the old policy."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

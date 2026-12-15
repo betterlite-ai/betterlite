@@ -1,0 +1,122 @@
+id: B10328
+title: The ClickHouse, trace spend, legacy OTel and New Relic loggers read turn_off_message_logging per event
+description: >-
+  LiteLLM's loggers read the global litellm.turn_off_message_logging on every event: the ClickHouse spend logger
+  blanks messages and response when it is True (clickhouse_spend_logger.py L113, L148-L149), and
+  should_redact_message_logging checks it beside the request's own flag (redact_messages.py L370-L380), which the
+  OpenTelemetry and New Relic loggers call. Five betterlite loggers hardcode the global as false, so a config or
+  stored true never redacts what they send: the ClickHouse catalog adapter (betterlite-logging
+  registry/catalog/clickhouse/adapter.rs L31-L35, `redact: false`), the agent tracing spend logger (betterlite-server-ops
+  trace_lifecycle/spend_logger.rs L120-L124, `redact: false`), the legacy OTel attributes
+  (otel/legacy_attributes/dispatch.rs L154, false as should_redact_message_logging's global), the legacy OTel lifecycle
+  (otel/legacy_lifecycle/logger.rs L83, only the request-level flag) and the New Relic agent
+  (newrelic_agent/success.rs L57, false as the global). Each reads B10324's PrivacySource once per event instead,
+  `turn_off_message_logging` counting only when true, as LiteLLM's `is True` does.
+
+
+  The source. betterlite-logging's CatalogInputs (registry/catalog.rs L99) gains `privacy: Arc<dyn PrivacySource>`;
+  the clickhouse, newrelic and the four legacy OTel arms (arize, arize_phoenix, weave_otel, otel/legacy) hand it to the
+  logger they build (ClickHouseAdapter, NewRelicLogger through NewRelicDeps, LegacyOtelLogger::new), which keeps it and
+  reads it per event; legacy_attributes' dispatch takes the value its logger read for the event. B8742's production
+  CatalogInputs (betterlite-server state/callback_loggers.rs) passes B10324's LivePrivacy over Shared's store and
+  config.sections.logging_privacy, and every CatalogInputs, NewRelicDeps and LegacyOtelLogger::new call in the tests
+  below passes a fixed Settings. The trace spend logger gets it through server-ops' SpendLoggerFactory, which gains
+  `fn privacy(&self) -> Arc<dyn PrivacySource>` beside lens(); TraceSpendLogger keeps it, and B110's factory
+  (betterlite-server app::callbacks::telemetry) answers a LivePrivacy over the store and config it is built from.
+
+
+  Tests, one per logger and named `global_turn_off_redacts`, each with the request flag unset: with the source answering
+  true the ClickHouse row has empty messages and response, the spend row likewise, the legacy OTel span carries no
+  message content, and the New Relic events carry none; with false each keeps the content.
+scope:
+  paths:
+    - crates/betterlite-logging/src/audit/tests/callbacks.rs
+    - crates/betterlite-logging/src/audit/tests/forwarding.rs
+    - crates/betterlite-logging/src/cold_storage_locator/tests.rs
+    - crates/betterlite-logging/src/newrelic_metrics/logger.rs
+    - crates/betterlite-logging/src/newrelic_metrics/tests/support.rs
+    - crates/betterlite-logging/src/newrelic_team_handler/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/argilla/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/arize_phoenix.rs
+    - crates/betterlite-logging/src/registry/catalog/arize.rs
+    - crates/betterlite-logging/src/registry/catalog/athina/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/aws_sqs/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/azure_sentinel/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/azure_storage/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/braintrust/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/datadog_cost_management/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/datadog_llm_observability/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/datadog_metrics/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/deepeval/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/dynamodb/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/galileo/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/gcs_bucket/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/gcs_pubsub/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/greenscale/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/helicone/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/lago/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/langfuse/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/langsmith/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/literalai/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/newrelic.rs
+    - crates/betterlite-logging/src/registry/catalog/openmeter/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/opik/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/otel/legacy.rs
+    - crates/betterlite-logging/src/registry/catalog/otel/tests/support.rs
+    - crates/betterlite-logging/src/registry/catalog/pointfive/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/posthog/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/promptlayer/tests.rs
+    - crates/betterlite-logging/src/registry/catalog.rs
+    - crates/betterlite-logging/src/registry/catalog/s3/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/s3_v2/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/supabase/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/weave_otel.rs
+    - crates/betterlite-logging/src/registry/catalog/zerobus/tests.rs
+    - crates/betterlite-logging/src/s3_audit/tests.rs
+    - crates/betterlite-logging/src/registry/catalog/clickhouse.rs
+    - crates/betterlite-logging/src/registry/catalog/clickhouse/**
+    - crates/betterlite-logging/src/otel/legacy_attributes.rs
+    - crates/betterlite-logging/src/otel/legacy_attributes/**
+    - crates/betterlite-logging/src/otel/legacy_lifecycle.rs
+    - crates/betterlite-logging/src/otel/legacy_lifecycle/**
+    - crates/betterlite-logging/src/newrelic_agent.rs
+    - crates/betterlite-logging/src/newrelic_agent/**
+    - crates/betterlite-server-ops/src/trace_lifecycle.rs
+    - crates/betterlite-server-ops/src/trace_lifecycle/**
+    - crates/betterlite-server/src/state/callback_loggers.rs
+    - crates/betterlite-server/src/state/callback_loggers/**
+    - crates/betterlite-server/src/server/logging_start.rs
+    - crates/betterlite-server/src/app/callbacks/telemetry.rs
+    - crates/betterlite-server/src/app/callbacks/telemetry/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/clickhouse/clickhouse_spend_logger.py#L110-L150
+    why: The ClickHouse spend logger reads the global flag per event and blanks messages and response.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L370-L380
+    why: should_redact_message_logging reads the global flag per call.
+dod:
+  - text: With turn_off_message_logging true and no request flag, the ClickHouse and trace spend rows, the legacy OTel spans and the New Relic events carry no message content, and with false they keep it.
+    proof: [global-turn-off]
+  - text: The catalog, OTel, New Relic and trace lifecycle tests the new field touches still pass.
+    proof: [global-turn-off-regression]
+checks:
+  optional: []
+  commands:
+    - id: global-turn-off
+      why: one of the five loggers still hardcodes the global flag as false
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^registry::catalog::clickhouse::.*global_turn_off_redacts/)' && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^otel::legacy_attributes::.*global_turn_off_redacts/)' && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^otel::legacy_lifecycle::.*global_turn_off_redacts/)' && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^newrelic_agent::.*global_turn_off_redacts/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^trace_lifecycle::.*global_turn_off_redacts/)'
+    - id: global-turn-off-regression
+      why: the new CatalogInputs field or the factory method changed what a logger sends with the flag off
+      run: grep -q 'privacy' crates/betterlite-logging/src/registry/catalog.rs && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^registry::/) | test(/^otel::/) | test(/^newrelic_agent::/) | test(/^newrelic_metrics::/) | test(/^audit::/) | test(/^s3_audit::/) | test(/^cold_storage_locator::/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^trace_lifecycle::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::callback_loggers::/) | test(/^app::callbacks::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other catalog arms already take the flag from their own settings or from B190's redacted payload; only the five above hardcode it."
+pitfalls:
+  - "The ClickHouse adapter's comment says B190 redacts the payload first, but LiteLLM's ClickHouse logger checks the global itself, so drop the comment with the hardcoded false."
+  - "The request-level flag still redacts on its own; the global joins it, it does not replace it."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
