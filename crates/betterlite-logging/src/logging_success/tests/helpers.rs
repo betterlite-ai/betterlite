@@ -150,7 +150,8 @@ fn logging_success_behavior_tests_behavior(#[case] scenario: &str) {
                 &handler,
                 &mut state,
                 &bare_request(SuccessResult::Other(Json::Null)),
-            );
+            )
+            .unwrap();
             assert_eq!(fixture.builder.builds(), 0);
             assert!(standard_logging_object(&state).unwrap().is_none());
             assert_eq!(
@@ -162,7 +163,7 @@ fn logging_success_behavior_tests_behavior(#[case] scenario: &str) {
             let fixture = Fixture::new();
             let mut state = state(Some(false));
             let handler = fixture.handler();
-            let prepared = prepare(&handler, &mut state, &bare_request(chat_result()));
+            let prepared = prepare(&handler, &mut state, &bare_request(chat_result())).unwrap();
             assert_eq!(prepared.end_time, time("2024-01-01T00:00:02+00:00"));
             assert_eq!(
                 state.completion_start_time,
@@ -181,7 +182,7 @@ fn logging_success_behavior_tests_behavior(#[case] scenario: &str) {
             let mut state = state(Some(false));
             let handler = fixture.handler();
             let request = request(chat_result());
-            let prepared = prepare(&handler, &mut state, &request);
+            let prepared = prepare(&handler, &mut state, &request).unwrap();
             assert_eq!(prepared.end_time, time("2024-01-01T00:00:01+00:00"));
             assert_eq!(
                 state.model_call_details.get("end_time"),
@@ -197,7 +198,7 @@ fn logging_success_behavior_tests_behavior(#[case] scenario: &str) {
             let fixture = Fixture::new();
             let mut state = state(Some(true));
             let handler = fixture.handler();
-            prepare(&handler, &mut state, &bare_request(chunk_result()));
+            prepare(&handler, &mut state, &bare_request(chunk_result())).unwrap();
             assert_eq!(
                 state.model_call_details.get("response_cost"),
                 Some(&Json::Null)

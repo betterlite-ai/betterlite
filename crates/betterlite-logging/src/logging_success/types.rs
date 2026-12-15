@@ -50,6 +50,8 @@ pub struct SuccessRequest {
 
 #[derive(Debug, Error)]
 pub enum SuccessError {
+    #[error("{0}")]
+    LoggedResult(String),
     #[error("the standard logging payload is not valid JSON: {source}")]
     PayloadJson {
         #[source]

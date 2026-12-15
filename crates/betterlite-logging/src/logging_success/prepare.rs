@@ -24,7 +24,7 @@ pub(super) fn prepare(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     request: &SuccessRequest,
-) -> Prepared {
+) -> Option<Prepared> {
     let start_time = request.start_time.unwrap_or(state.start_time);
     let end_time = request.end_time.unwrap_or_else(|| handler.clock.now());
     if state.completion_start_time.is_none() {
@@ -41,14 +41,40 @@ pub(super) fn prepare(
         "cache_hit".to_owned(),
         request.cache_hit.map_or(Json::Null, Json::Bool),
     );
-    let result = request.result.clone();
+    let result = handler
+        .stream_assembler
+        .logged_result(state, request.result.clone())
+        .inspect_err(|error| {
+            tracing::warn!("[Non-Blocking] LiteLLM.Success_Call Error: {error}");
+        })
+        .ok()?;
+    let prepared = Prepared {
+        start_time,
+        end_time,
+        result,
+        guardrail_snapshot: request.guardrail_snapshot.clone(),
+    };
+    prepare_payload(handler, state, request, &prepared);
+    Some(prepared)
+}
+
+fn prepare_payload(
+    handler: &SuccessHandler<'_>,
+    state: &mut LoggingState,
+    request: &SuccessRequest,
+    prepared: &Prepared,
+) {
+    let result = &prepared.result;
     if request.standard_logging_object.is_none()
         && state.stream != Some(true)
-        && recognizes_service_call(state, &result)
+        && recognizes_service_call(state, result)
     {
-        let payload = handler
-            .payload_builder
-            .build(state, result.response(), start_time, end_time);
+        let payload = handler.payload_builder.build(
+            state,
+            result.response(),
+            prepared.start_time,
+            prepared.end_time,
+        );
         store_payload(state, payload.as_ref());
     } else if let Some(payload) = request.standard_logging_object.as_ref() {
         store_payload(state, Some(payload));
@@ -57,12 +83,6 @@ pub(super) fn prepare(
             .model_call_details
             .entry("response_cost".to_owned())
             .or_insert(Json::Null);
-    }
-    Prepared {
-        start_time,
-        end_time,
-        result,
-        guardrail_snapshot: request.guardrail_snapshot.clone(),
     }
 }
 
