@@ -15,7 +15,7 @@ use serde::Deserialize;
 use super::super::{DatabaseStepError, run_migrations, settings};
 use super::{CONFIG_TABLE, ConfigDatabase, environment_map, execute_sql, load_config, query_value};
 
-const INSERT_ROTATION_ROW: &str = r#"INSERT INTO "LiteLLM_Config" ("param_name", "param_value") VALUES ('rotation_probe', $1::jsonb)"#;
+const INSERT_ROTATION_ROW: &str = r#"INSERT INTO "LiteLLM_Config" ("param_name", "param_value") VALUES ('rotation_probe', $1::text::jsonb)"#;
 const SELECT_ROTATION_ROW: &str =
     r#"SELECT "param_value"::text FROM "LiteLLM_Config" WHERE "param_name" = $1"#;
 

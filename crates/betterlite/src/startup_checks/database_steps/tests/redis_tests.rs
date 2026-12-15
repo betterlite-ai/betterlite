@@ -11,7 +11,6 @@ use betterlite_logging::logging_service_events::types::{
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::service_event::ServiceEvent as HookEvent;
-use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks as _;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
@@ -27,6 +26,7 @@ use betterlite_server_ops::redis_cache_wiring::hooks::CallIdGenerator;
 use betterlite_test_ports::refused_port::RefusedPort;
 use chrono::{DateTime, FixedOffset, TimeDelta};
 use secrecy::ExposeSecret as _;
+use tokio::time::{Instant, sleep};
 
 use super::super::{
     DatabaseStepError, RedisWiringInputs, build_buffer_redis, build_redis_wiring,
@@ -174,10 +174,9 @@ fn breaker_clock() -> BreakerClock {
 }
 
 fn call_ids() -> CallIdGenerator {
-    let counter = Arc::new(AtomicUsize::new(0));
-    let next = Arc::clone(&counter);
+    let next = AtomicUsize::new(0);
     Arc::new(move || {
-        let index = next.fetch_add(1, Ordering::SeqCst) + 1;
+        let index = next.fetch_add(1, Ordering::SeqCst).saturating_add(1);
         format!("call-{index}")
     })
 }
@@ -191,12 +190,11 @@ fn wiring_with(
     sink: Arc<RecordingSink>,
     factory: Arc<LiveClientFactory>,
 ) -> RedisCacheWiring {
-    let sink_trait: Arc<dyn ServiceEventSink> = Arc::clone(&sink);
     build_redis_wiring(
         config,
         RedisWiringInputs {
             factory,
-            sink: sink_trait,
+            sink,
             success_clock: success_clock(),
             call_ids: call_ids(),
             breaker_clock: breaker_clock(),
@@ -217,17 +215,17 @@ fn hook_event(call_type: &'static str, millis: u64) -> HookEvent {
     }
 }
 
-async fn wait_for(
-    sink: &RecordingSink,
-    ready: impl Fn(&[LoggedServiceEvent]) -> bool,
-) -> Vec<LoggedServiceEvent> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+async fn wait_for<Ready>(sink: &RecordingSink, ready: Ready) -> Vec<LoggedServiceEvent>
+where
+    Ready: Fn(&[LoggedServiceEvent]) -> bool,
+{
+    let deadline = Instant::now().checked_add(Duration::from_secs(10)).unwrap();
     loop {
         let events = sink.events();
-        if ready(&events) || tokio::time::Instant::now() >= deadline {
+        if ready(&events) || Instant::now() >= deadline {
             return events;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -436,7 +434,7 @@ async fn build_redis_wiring_delivers_events_to_the_injected_sink() {
     let sink = Arc::new(RecordingSink::default());
     let wiring = wiring_with(&config, Arc::clone(&sink), client_factory());
     wiring.hooks.success(&hook_event("async_get_cache", 2500));
-    let events = wait_for(&sink, |events| events.len() >= 1).await;
+    let events = wait_for(&sink, |events| !events.is_empty()).await;
     assert_eq!(events.len(), 1);
     let logged = &events[0];
     assert_eq!(logged.call_id, "call-1");
@@ -448,7 +446,9 @@ async fn build_redis_wiring_delivers_events_to_the_injected_sink() {
     assert_eq!(logged.end_time, fixed_now());
     assert_eq!(
         logged.start_time,
-        fixed_now() - TimeDelta::milliseconds(2500)
+        fixed_now()
+            .checked_sub_signed(TimeDelta::milliseconds(2500))
+            .unwrap()
     );
     wiring
         .hooks
@@ -543,7 +543,7 @@ async fn select_usage_redis_ignores_a_saved_block_without_a_target() {
 
 #[tokio::test]
 async fn select_usage_redis_warns_on_an_unreadable_saved_row() {
-    let database = config_database(r#""not-an-object""#).await;
+    let database = config_database("[]").await;
     let config = select_config(Some(false));
     let wiring = wiring_for(&config);
     let lookup = Arc::new(SecretLookup::environment_only());
