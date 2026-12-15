@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -23,7 +23,7 @@ use tokio::sync::{Mutex, Notify};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
-use super::{LiveCostInputs, LiveCostSettings, LiveSettingPublisher};
+use super::{CapturingDatabase, LiveCostInputs, LiveCostSettings, LiveSettingPublisher};
 use crate::config_overlay_port::ConfigOverlayPort as SharedOverlayPort;
 use crate::config_overlay_port::ConfigOverlayPortError as OverlayFailure;
 use crate::config_overlay_port::runtime_overrides::RuntimeOverrides;
@@ -130,6 +130,46 @@ fn gated_setup() -> (Setup, Arc<Notify>, Arc<Notify>) {
     let mut setup = Setup::new();
     setup.database = Some(database);
     (setup, reached, release)
+}
+
+#[derive(Default)]
+struct ProbeDatabase {
+    inserted: SyncMutex<Vec<(String, JsonValue)>>,
+    environment: SyncMutex<Vec<(BTreeMap<String, JsonValue>, BTreeSet<String>)>>,
+}
+
+#[async_trait]
+impl ConfigStateDatabase for ProbeDatabase {
+    fn seal_environment(
+        &self,
+        values: &BTreeMap<String, JsonValue>,
+    ) -> Result<BTreeMap<String, JsonValue>, ConfigStateError> {
+        Ok(values.clone())
+    }
+
+    async fn merge_section(
+        &self,
+        write: &SectionWrite,
+    ) -> Result<Option<BTreeMap<String, JsonValue>>, ConfigStateError> {
+        Ok(Some(write.changed.clone()))
+    }
+
+    async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
+        self.inserted.lock().unwrap().extend(rows.iter().cloned());
+        Ok(())
+    }
+
+    async fn merge_environment_variables(
+        &self,
+        sealed: &BTreeMap<String, JsonValue>,
+        deleted: &BTreeSet<String>,
+    ) -> Result<(), ConfigStateError> {
+        self.environment
+            .lock()
+            .unwrap()
+            .push((sealed.clone(), deleted.clone()));
+        Ok(())
+    }
 }
 
 fn fixture_with(
@@ -287,9 +327,10 @@ async fn live_effects_save_config_writes_section_and_returns_new_baseline() {
 #[tokio::test]
 async fn live_effects_save_config_keeps_config_unlocked_during_database_io() {
     let (setup, reached, release) = gated_setup();
+    let old_section = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}}}"#);
+    setup.config.lock().await.snapshot = old_section.clone();
     let saving = setup.cost();
     let probe = setup.cost();
-    let old_section = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}}}"#);
     let new_values = entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.5}}}"#);
     let mut snapshot = ConfigSnapshot {
         values: new_values.clone(),
@@ -316,6 +357,48 @@ async fn live_effects_save_config_keeps_config_unlocked_during_database_io() {
     assert_eq!(
         state.snapshot.get("litellm_settings"),
         Some(&parse_json(r#"{"cost_margin_config": {"openai": 0.5}}"#))
+    );
+    assert_eq!(
+        state.litellm_settings.get("cost_margin_config"),
+        Some(&parse_json(r#"{"openai": 0.5}"#))
+    );
+}
+
+#[tokio::test]
+async fn live_effects_capturing_database_forwards_and_records_persisted_rows() {
+    let probe = ProbeDatabase::default();
+    let capture = CapturingDatabase {
+        inner: &probe,
+        persisted: SyncMutex::new(Vec::new()),
+    };
+    let values = entries(r#"{"KEY": "value"}"#);
+    assert_eq!(capture.seal_environment(&values).unwrap(), values);
+    let changed = entries(r#"{"cost_margin_config": {"openai": 0.5}}"#);
+    let write = SectionWrite {
+        section: Section::LitellmSettings,
+        changed: changed.clone(),
+        removed: BTreeSet::from(["gone".to_owned()]),
+    };
+    assert_eq!(
+        capture.merge_section(&write).await.unwrap(),
+        Some(changed.clone())
+    );
+    assert_eq!(
+        capture.take_persisted(),
+        vec![(Section::LitellmSettings, changed)]
+    );
+    assert!(capture.take_persisted().is_empty());
+    let rows = vec![("top".to_owned(), JsonValue::Bool(true))];
+    capture.insert_config(&rows).await.unwrap();
+    assert_eq!(*probe.inserted.lock().unwrap(), rows);
+    let deleted = BTreeSet::from(["OLD".to_owned()]);
+    capture
+        .merge_environment_variables(&values, &deleted)
+        .await
+        .unwrap();
+    assert_eq!(
+        *probe.environment.lock().unwrap(),
+        vec![(values.clone(), deleted)]
     );
 }
 

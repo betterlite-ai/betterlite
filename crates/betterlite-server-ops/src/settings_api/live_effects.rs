@@ -157,7 +157,6 @@ impl ConfigOverlayPort for LiveCostSettings {
             }
         };
         let before_snapshot = staged.snapshot.clone();
-        let uses_database = self.inputs.database.is_some() && staged.store_model_in_db_enabled();
         let capture = self
             .inputs
             .database
@@ -174,12 +173,11 @@ impl ConfigOverlayPort for LiveCostSettings {
             None => save_proxy_config(&mut staged, &mut next, false, None).await,
         };
         saved.map_err(|_error| ConfigOverlayPortError::Save)?;
-        if uses_database {
+        if let Some(database) = &capture {
+            let persisted = database.take_persisted();
             let mut state = self.inputs.config.lock().await;
-            if let Some(database) = &capture {
-                for (section, values) in database.take_persisted() {
-                    state.apply_section_row(section, DbRow::from(section), values);
-                }
+            for (section, values) in persisted {
+                state.apply_section_row(section, DbRow::from(section), values);
             }
             apply_saved_snapshot(&mut state.snapshot, &before_snapshot, &staged.snapshot);
         }
