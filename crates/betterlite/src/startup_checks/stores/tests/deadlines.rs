@@ -21,10 +21,18 @@ fn deadline_budget_treats_nonpositive_values_as_zero() {
 
 #[test]
 fn deadline_budget_rejects_unrepresentable_values() {
-    for value in [f64::NAN, f64::INFINITY, 1.0e30_f64] {
-        let error = deadline_budget("operation", value).unwrap_err();
-        assert!(matches!(error, StoreDeadlineError::Unrepresentable { .. }));
-    }
+    assert!(matches!(
+        deadline_budget("operation", f64::NAN).unwrap_err(),
+        StoreDeadlineError::Unrepresentable { .. }
+    ));
+    assert!(matches!(
+        deadline_budget("operation", f64::INFINITY).unwrap_err(),
+        StoreDeadlineError::Unrepresentable { .. }
+    ));
+    assert!(matches!(
+        deadline_budget("operation", 1.0e30_f64).unwrap_err(),
+        StoreDeadlineError::Unrepresentable { .. }
+    ));
     assert_eq!(
         deadline_budget("operation", 0.5_f64).unwrap(),
         Duration::from_millis(500)

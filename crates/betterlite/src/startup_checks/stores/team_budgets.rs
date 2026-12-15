@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-use std::error::Error;
-use std::fmt::{self, Display, Formatter};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -44,27 +42,12 @@ use secrecy::SecretString;
 
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::startup_checks::stores::deadline::within_deadline;
-use crate::startup_checks::stores::team_budget_rows::BudgetRows;
+use crate::startup_checks::stores::team_budget_rows::{BudgetChange, BudgetRows};
 use crate::startup_checks::team_budgets::TeamMemberBudgetUpdater;
 
-#[derive(Debug)]
-pub(super) struct TeamUpdateFailure {
-    inner: TeamUpdateError,
-}
-
-impl TeamUpdateFailure {
-    pub(super) const fn new(inner: TeamUpdateError) -> Self {
-        Self { inner }
-    }
-}
-
-impl Display for TeamUpdateFailure {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.inner.message())
-    }
-}
-
-impl Error for TeamUpdateFailure {}
+#[derive(Debug, thiserror::Error)]
+#[error("{}", .0.message())]
+pub(super) struct TeamUpdateFailure(TeamUpdateError);
 
 struct TeamMembershipEviction<'deps> {
     invalidation: &'deps AuthInvalidation,
@@ -186,7 +169,7 @@ impl DatabaseTeamBudgets {
         )
         .await
         .map_err(PortError::from_error)?
-        .map_err(TeamUpdateFailure::new)
+        .map_err(TeamUpdateFailure)
         .map_err(PortError::from_error)?;
         let user_ids = member_user_ids(roster);
         if user_ids.is_empty() {
@@ -258,15 +241,17 @@ impl TeamMemberBudgetUpdater for DatabaseTeamBudgets {
             return Err(PortError::from_error(TeamAccessError::Denied));
         }
         let mut team = self.load_authorized_team(team_id).await?;
+        let rows = self.rows();
         let Some(amount) = max_budget_in_team else {
             let existing = existing_budget_id(team.fields.base.metadata.as_ref());
             let Some(budget_id) = existing else {
                 return Ok(());
             };
-            return self.rows().update(budget_id, None).await;
+            return rows.apply(BudgetChange::Update(budget_id, None)).await;
         };
         if let Some(budget_id) = existing_budget_id(team.fields.base.metadata.as_ref()) {
-            self.rows().update(budget_id, Some(amount)).await?;
+            rows.apply(BudgetChange::Update(budget_id, Some(amount)))
+                .await?;
             if !budget_id.is_empty() {
                 let roster = &team.fields.base.members_with_roles;
                 self.sync_memberships(team_id, roster, budget_id).await?;
@@ -277,8 +262,7 @@ impl TeamMemberBudgetUpdater for DatabaseTeamBudgets {
         let hex = self.ids.hex();
         let created = generated_budget_id(team.fields.base.team_alias.as_deref(), &hex);
         let duration = create_duration(team.fields.base.budget_duration.as_deref(), None, false);
-        self.rows()
-            .create(&created, amount, duration.as_deref())
+        rows.apply(BudgetChange::Create(&created, amount, duration.as_deref()))
             .await?;
         let roster = &team.fields.base.members_with_roles;
         self.sync_memberships(team_id, roster, &created).await?;

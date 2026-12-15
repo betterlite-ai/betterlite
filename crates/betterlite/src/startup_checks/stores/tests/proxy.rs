@@ -212,10 +212,10 @@ async fn proxy_budget_deadline_bounds_an_exhausted_pool() {
     case.close().await;
 }
 
-async fn assert_unrepresentable_deadline(
-    request: impl Future<Output = Result<(), PortError>>,
-    operation: &str,
-) {
+async fn assert_unrepresentable_deadline<Request>(request: Request, operation: &str)
+where
+    Request: Future<Output = Result<(), PortError>>,
+{
     let error = timeout(Duration::from_secs(1), request)
         .await
         .expect("an unrepresentable deadline does not wait on the exhausted pool")

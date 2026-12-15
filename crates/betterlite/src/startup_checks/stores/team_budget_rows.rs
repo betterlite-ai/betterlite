@@ -34,47 +34,48 @@ pub(super) struct BudgetRows<'state> {
     pub(super) deadline_seconds: f64,
 }
 
-impl BudgetRows<'_> {
-    pub(super) async fn create(
-        &self,
-        budget_id: &str,
-        max_budget: Decimal,
-        budget_duration: Option<&str>,
-    ) -> Result<(), PortError> {
-        let clock = BudgetClock {
-            now: self.now,
-            reset: self.reset,
-            database: self.zones,
-        };
-        validate_amount(Some(max_budget))?;
-        validate_duration(budget_duration, &clock)?;
-        let fields = BudgetFields {
-            max_budget: Some(max_budget),
-            soft_budget: None,
-            budget_duration: budget_duration.map(str::to_owned),
-        };
-        let reset_at = reset_at_for(&fields, clock).map_err(PortError::from_error)?;
-        let row = create_row(self.actor, budget_id, max_budget, budget_duration, reset_at)?;
-        self.submit(None, row).await
-    }
+#[derive(Clone, Copy)]
+pub(super) enum BudgetChange<'state> {
+    Create(&'state str, Decimal, Option<&'state str>),
+    Update(&'state str, Option<Decimal>),
+}
 
-    pub(super) async fn update(
-        &self,
-        budget_id: &str,
-        max_budget: Option<Decimal>,
-    ) -> Result<(), PortError> {
-        validate_amount(max_budget)?;
-        let amount = match max_budget {
-            Some(value) => money(value)?,
-            None => JsonData::Null,
-        };
-        let mut row = BTreeMap::new();
-        row.insert(String::from("max_budget"), amount);
-        row.insert(
-            String::from("updated_by"),
-            JsonData::String(self.actor.to_owned()),
-        );
-        self.submit(Some(budget_id.to_owned()), row).await
+impl BudgetRows<'_> {
+    pub(super) async fn apply(&self, change: BudgetChange<'_>) -> Result<(), PortError> {
+        match change {
+            BudgetChange::Create(budget_id, max_budget, budget_duration) => {
+                let clock = BudgetClock {
+                    now: self.now,
+                    reset: self.reset,
+                    database: self.zones,
+                };
+                validate_amount(Some(max_budget))?;
+                validate_duration(budget_duration, &clock)?;
+                let fields = BudgetFields {
+                    max_budget: Some(max_budget),
+                    soft_budget: None,
+                    budget_duration: budget_duration.map(str::to_owned),
+                };
+                let reset_at = reset_at_for(&fields, clock).map_err(PortError::from_error)?;
+                let row = create_row(self.actor, budget_id, max_budget, budget_duration, reset_at)?;
+                self.submit(None, row).await
+            }
+            BudgetChange::Update(budget_id, max_budget) => {
+                validate_amount(max_budget)?;
+                let amount = match max_budget {
+                    Some(value) => money(value)?,
+                    None => JsonData::Null,
+                };
+                let row = BTreeMap::from([
+                    (String::from("max_budget"), amount),
+                    (
+                        String::from("updated_by"),
+                        JsonData::String(self.actor.to_owned()),
+                    ),
+                ]);
+                self.submit(Some(budget_id.to_owned()), row).await
+            }
+        }
     }
 
     async fn submit(
