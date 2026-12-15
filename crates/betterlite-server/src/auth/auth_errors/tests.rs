@@ -114,7 +114,6 @@ async fn send_with(
     let reached = Arc::new(AtomicBool::new(false));
     let application = routes::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(ROUTE, post(mark_called)),
         Router::new(),
     )
