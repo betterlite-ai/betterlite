@@ -45,6 +45,7 @@ use self::fixtures::{
     wait_for_rows,
 };
 
+#[path = "tests/fixtures/support.rs"]
 mod fixtures;
 
 #[tokio::test]
