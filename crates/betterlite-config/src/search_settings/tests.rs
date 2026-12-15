@@ -1,7 +1,7 @@
 #![cfg(test)]
 
-use crate::loader::ConfigLoader;
-use crate::search_settings::Settings;
+use crate::loader::{ConfigLoader, parse_view};
+use crate::search_settings::{Raw, RawGeneral, Settings};
 use crate::sections::settings::JsonValue;
 use rstest::rstest;
 use std::{collections::BTreeMap, fs, path::PathBuf};
@@ -87,6 +87,34 @@ fn keeps_non_list_search_tools_values_intact() {
         "web"
     );
     assert_eq!(settings.general_search_tools.as_ref().unwrap(), "disabled");
+}
+
+#[rstest]
+#[case::top_level(
+    "search_tools:\n  - search_tool_name: web\n    litellm_params:\n      api_key: literal-top-secret\n"
+)]
+#[case::general_settings(
+    "general_settings:\n  search_tools:\n    - search_tool_name: team\n      litellm_params:\n        api_key: literal-general-secret\n"
+)]
+fn debug_redacts_literal_search_tool_api_keys(#[case] source: &str) {
+    let (view, _ignored) = parse_view::<Raw>(source).expect("the raw view parses");
+    let raw_output = format!("{view:?}");
+    assert!(raw_output.contains("Raw"), "{raw_output}");
+    assert!(!raw_output.contains("literal-"), "{raw_output}");
+    let loaded_config = load_settings(source);
+    let rendered = format!("{loaded_config:?}");
+    assert!(rendered.contains("Settings"), "{rendered}");
+    assert!(!rendered.contains("literal-"), "{rendered}");
+}
+
+#[test]
+fn debug_redacts_general_raw_search_tools() {
+    let general = RawGeneral {
+        search_tools: Some(JsonValue::String("literal-general-secret".to_owned())),
+    };
+    let shown = format!("{general:?}");
+    assert!(shown.contains("RawGeneral"), "{shown}");
+    assert!(!shown.contains("literal-general-secret"), "{shown}");
 }
 
 // every search-settings seed loads through the same loader the gateway uses
