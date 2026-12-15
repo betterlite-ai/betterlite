@@ -38,7 +38,7 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_rate_limit::limiter_records::{TagRateLimit, TagRateLimitResolver as _};
 use betterlite_rate_limit::request_scopes::deployment_health::DeploymentRef;
 use betterlite_rate_limit::token_estimation::services::{
-    GenAiTranslationRequest, ResponsesInput as _, ResponsesInputRequest, TokenCounterRequest,
+    GenAiTranslationRequest, ResponsesInputRequest, TokenCounterRequest,
 };
 use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::routing_state::Settings as CounterSettings;
