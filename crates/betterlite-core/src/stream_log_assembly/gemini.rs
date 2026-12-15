@@ -84,15 +84,16 @@ fn usage_fields(usage: &Usage) -> Json {
             Json::Number(Number::from(usage.total_tokens)),
         ),
     ]);
-    let prompt = if let Some(details) = &usage.prompt_tokens_details {
-        let cached = details
-            .cached_tokens
-            .map_or(Json::Null, |count| Json::Number(Number::from(count)));
-        fields.insert("cache_read_input_tokens".to_owned(), cached.clone());
-        prompt_details(details, cached)
-    } else {
-        Json::Null
-    };
+    let prompt = usage
+        .prompt_tokens_details
+        .as_ref()
+        .map_or(Json::Null, |details| {
+            let cached = details
+                .cached_tokens
+                .map_or(Json::Null, |count| Json::Number(Number::from(count)));
+            fields.insert("cache_read_input_tokens".to_owned(), cached.clone());
+            prompt_details(details, cached)
+        });
     fields.insert("prompt_tokens_details".to_owned(), prompt);
     let completion = usage
         .completion_tokens_details

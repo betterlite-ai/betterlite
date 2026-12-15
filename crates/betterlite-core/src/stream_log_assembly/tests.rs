@@ -444,6 +444,36 @@ fn logged_genai_details_and_choices() {
 }
 
 #[test]
+fn logged_genai_cached_prompt() {
+    let mut logging = state("generate_content", None);
+    logging.httpx_response = Some(upstream(
+        r#"{"usageMetadata":{"promptTokenCount":4,"cachedContentTokenCount":2,"totalTokenCount":4}}"#,
+    ));
+    let value = to_value(logged(&mut logging, "null")).unwrap();
+    assert_eq!(value["usage"]["cache_read_input_tokens"], 2_i64);
+    assert_eq!(
+        value["usage"]["prompt_tokens_details"]["cached_tokens"],
+        2_i64
+    );
+}
+
+#[test]
+fn logged_genai_blocked_prompt() {
+    let mut logging = state("generate_content", None);
+    logging.httpx_response = Some(upstream(
+        r#"{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":4,"totalTokenCount":4}}"#,
+    ));
+    let value = to_value(logged(&mut logging, "null")).unwrap();
+    assert_eq!(
+        value["usage"],
+        json!({
+            "prompt_tokens":4_i64, "completion_tokens":0_i64, "total_tokens":4_i64,
+            "prompt_tokens_details":null, "completion_tokens_details":null
+        })
+    );
+}
+
+#[test]
 fn logged_httpx_failure_keeps_markers_and_drops_raw_text() {
     let mut logging = state(ANTHROPIC, Some(false));
     logging.httpx_response = Some(upstream("private invalid body"));
