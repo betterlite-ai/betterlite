@@ -67,13 +67,30 @@ fn sdk_without_caller_headers_sends_the_route_key(
 }
 
 #[rstest]
-#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
-#[case::nvidia_nim(HostedPlatform::NvidiaNim, "meta/llama-3.1-8b-instruct")]
-fn sdk_caller_headers_win_for_perplexity_and_nvidia(
+#[case::sdk_perplexity(HostedPlatform::Perplexity, "sonar", false, "Bearer caller")]
+#[case::sdk_nvidia_nim(
+    HostedPlatform::NvidiaNim,
+    "meta/llama-3.1-8b-instruct",
+    false,
+    "Bearer caller"
+)]
+#[case::base_perplexity(HostedPlatform::Perplexity, "sonar", true, "Bearer key")]
+#[case::base_nvidia_nim(
+    HostedPlatform::NvidiaNim,
+    "meta/llama-3.1-8b-instruct",
+    true,
+    "Bearer key"
+)]
+fn header_precedence_for_perplexity_and_nvidia(
     #[case] platform: HostedPlatform,
     #[case] model: &str,
+    #[case] base_handler: bool,
+    #[case] authorization: &str,
 ) {
-    let (provider, entry) = routed_deployment(platform, model, "https://hosted.example/v1");
+    let (provider, mut entry) = routed_deployment(platform, model, "https://hosted.example/v1");
+    if base_handler {
+        experimental(&mut entry);
+    }
     let operation = chat(model, false, SUPPLIED_EXTRA);
     let prepared = provider
         .prepare(&operation, &entry, &catalog())
@@ -85,32 +102,7 @@ fn sdk_caller_headers_win_for_perplexity_and_nvidia(
     assert_eq!(headers.get("x-body").unwrap(), "one");
     assert_eq!(headers.get("x-shared").unwrap(), "extra");
     assert_eq!(headers.get("x-trace").unwrap(), "two");
-    assert_eq!(headers.get("authorization").unwrap(), "Bearer caller");
-    assert_eq!(headers.get("content-type").unwrap(), "text/plain");
-    let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
-    assert!(!body.contains_key("headers") && !body.contains_key("extra_headers"));
-}
-
-#[rstest]
-#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
-#[case::nvidia_nim(HostedPlatform::NvidiaNim, "meta/llama-3.1-8b-instruct")]
-fn experimental_handler_key_wins_for_perplexity_and_nvidia(
-    #[case] platform: HostedPlatform,
-    #[case] model: &str,
-) {
-    let (provider, mut entry) = routed_deployment(platform, model, "https://hosted.example/v1");
-    experimental(&mut entry);
-    let operation = chat(model, false, SUPPLIED_EXTRA);
-    let prepared = provider
-        .prepare(&operation, &entry, &catalog())
-        .expect("the hosted chat prepares");
-    let PreparedRequest::HostedPlatform(sent) = prepared else {
-        panic!("hosted chat request");
-    };
-    let headers = &sent.chat.http.headers;
-    assert_eq!(headers.get("x-body").unwrap(), "one");
-    assert_eq!(headers.get("x-shared").unwrap(), "extra");
-    assert_eq!(headers.get("authorization").unwrap(), "Bearer key");
+    assert_eq!(headers.get("authorization").unwrap(), authorization);
     assert_eq!(headers.get("content-type").unwrap(), "text/plain");
     let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
     assert!(!body.contains_key("headers") && !body.contains_key("extra_headers"));

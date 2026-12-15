@@ -219,14 +219,10 @@ fn header_values_never_print_in_debug_but_stay_serialized_and_readable() {
     let request = ChatRequest::parse(body.as_bytes()).unwrap();
     let printed = format!("{request:?}");
     assert!(printed.contains("ChatRequest"), "{printed}");
-    for sentinel in [
-        "header-sentinel",
-        "key-sentinel",
-        "proxy-sentinel",
-        "api-sentinel",
-    ] {
-        assert!(!printed.contains(sentinel), "{printed}");
-    }
+    assert!(!printed.contains("header-sentinel"), "{printed}");
+    assert!(!printed.contains("key-sentinel"), "{printed}");
+    assert!(!printed.contains("proxy-sentinel"), "{printed}");
+    assert!(!printed.contains("api-sentinel"), "{printed}");
     let written = serde_json::to_string(&request).unwrap();
     assert!(written.contains("header-sentinel"));
     let supplied = request.supplied_headers().unwrap().unwrap();

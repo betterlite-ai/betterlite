@@ -14,6 +14,7 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use indexmap::IndexMap;
+use rstest::rstest;
 use secrecy::SecretString;
 
 use super::support;
@@ -94,23 +95,24 @@ fn fixture() -> (Serving, String) {
     (serving, base)
 }
 
+#[rstest]
+#[case::sdk(false)]
+#[case::base_handler(true)]
 #[tokio::test]
-async fn proxy_url_credentials_override_the_callers_authorization() {
+async fn proxy_url_credentials_override_the_callers_authorization(#[case] experimental: bool) {
     let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"extra_headers":{"Authorization":"Bearer caller","x-trace":"one"}}"#;
-    for experimental in [false, true] {
-        let (serving, base) = fixture();
-        let given = deployment(&base, experimental, Some("Basic dXNlcjpwYXNz"));
-        let request = send(&given, body, serving).await;
-        assert_eq!(
-            header_value(&request.head, "authorization").as_deref(),
-            Some("Basic dXNlcjpwYXNz"),
-            "experimental={experimental}"
-        );
-        assert_eq!(
-            header_value(&request.head, "x-trace").as_deref(),
-            Some("one")
-        );
-    }
+    let (serving, base) = fixture();
+    let given = deployment(&base, experimental, Some("Basic dXNlcjpwYXNz"));
+    let request = send(&given, body, serving).await;
+    assert_eq!(
+        header_value(&request.head, "authorization").as_deref(),
+        Some("Basic dXNlcjpwYXNz"),
+        "experimental={experimental}"
+    );
+    assert_eq!(
+        header_value(&request.head, "x-trace").as_deref(),
+        Some("one")
+    );
 }
 
 #[tokio::test]

@@ -11,6 +11,7 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::params::ParameterError;
 use indexmap::IndexMap;
+use rstest::rstest;
 use secrecy::SecretString;
 
 use super::support;
@@ -109,22 +110,22 @@ fn body_headers_key_goes_upstream_as_headers() {
     assert!(fields.get("extra_headers").is_none());
 }
 
-#[test]
-fn url_credentials_override_the_callers_authorization() {
+#[rstest]
+#[case::sdk(false)]
+#[case::base_handler(true)]
+fn url_credentials_override_the_callers_authorization(#[case] experimental: bool) {
     let body = format!(
         r#"{{"model":"{MODEL}","messages":{MESSAGES},"extra_headers":{{"Authorization":"Bearer caller-key"}}}}"#
     );
-    for experimental in [false, true] {
-        let mut given = deployment();
-        given.authorization = Some(SecretString::from("Basic dXNlcjpwYXNz"));
-        given.regional = Some(runtime(experimental));
-        let sent = RecordedRequest::of(&build_with(&given, &body)).expect("a prepared chat");
-        assert_eq!(
-            sent.header("authorization"),
-            Some("Basic dXNlcjpwYXNz"),
-            "URL userinfo wins over the caller in experimental={experimental}"
-        );
-    }
+    let mut given = deployment();
+    given.authorization = Some(SecretString::from("Basic dXNlcjpwYXNz"));
+    given.regional = Some(runtime(experimental));
+    let sent = RecordedRequest::of(&build_with(&given, &body)).expect("a prepared chat");
+    assert_eq!(
+        sent.header("authorization"),
+        Some("Basic dXNlcjpwYXNz"),
+        "URL userinfo wins over the caller in experimental={experimental}"
+    );
 }
 
 #[test]
@@ -167,14 +168,10 @@ fn prepared_requests_redact_every_credential_header_but_send_it() {
     );
     let built = build(&body);
     let printed = format!("{built:?}");
-    for sentinel in [
-        "auth-sentinel",
-        "proxy-sentinel",
-        "x-key-sentinel",
-        "api-key-sentinel",
-    ] {
-        assert!(!printed.contains(sentinel), "{printed}");
-    }
+    assert!(!printed.contains("auth-sentinel"), "{printed}");
+    assert!(!printed.contains("proxy-sentinel"), "{printed}");
+    assert!(!printed.contains("x-key-sentinel"), "{printed}");
+    assert!(!printed.contains("api-key-sentinel"), "{printed}");
     let PreparedRequest::Chat(chat) = built else {
         panic!("a buffered chat request");
     };

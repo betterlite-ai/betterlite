@@ -234,26 +234,29 @@ fn every_credential_header_is_sensitive_and_kept_on_the_wire() {
     ]);
     let mut headers = HeaderMap::new();
     body::headers::insert_headers(&mut headers, Some(&extra)).unwrap();
-    let checks = [
-        (AUTHORIZATION, "Bearer auth-sentinel"),
-        (PROXY_AUTHORIZATION, "Basic proxy-sentinel"),
-        (HeaderName::from_static("x-api-key"), "x-key-sentinel"),
-        (HeaderName::from_static("api-key"), "api-key-sentinel"),
-    ];
-    for (name, expected) in checks {
-        let value = headers.get(&name).unwrap();
-        assert!(value.is_sensitive(), "{name} is sensitive");
-        assert_eq!(value.to_str().unwrap(), expected);
-    }
-    let printed = format!("{headers:?}");
-    for sentinel in [
-        "auth-sentinel",
-        "proxy-sentinel",
+    assert_sensitive(&headers, AUTHORIZATION, "Bearer auth-sentinel");
+    assert_sensitive(&headers, PROXY_AUTHORIZATION, "Basic proxy-sentinel");
+    assert_sensitive(
+        &headers,
+        HeaderName::from_static("x-api-key"),
         "x-key-sentinel",
+    );
+    assert_sensitive(
+        &headers,
+        HeaderName::from_static("api-key"),
         "api-key-sentinel",
-    ] {
-        assert!(!printed.contains(sentinel), "{printed}");
-    }
+    );
+    let printed = format!("{headers:?}");
+    assert!(!printed.contains("auth-sentinel"), "{printed}");
+    assert!(!printed.contains("proxy-sentinel"), "{printed}");
+    assert!(!printed.contains("x-key-sentinel"), "{printed}");
+    assert!(!printed.contains("api-key-sentinel"), "{printed}");
+}
+
+fn assert_sensitive(headers: &HeaderMap, name: HeaderName, expected: &str) {
+    let value = headers.get(&name).unwrap();
+    assert!(value.is_sensitive(), "{name} is sensitive");
+    assert_eq!(value.to_str().unwrap(), expected);
 }
 
 #[test]
@@ -289,8 +292,7 @@ fn an_invalid_header_name_keeps_its_typed_source() {
     assert!(typed, "the source chain keeps InvalidHeaderName: {error:?}");
 }
 
-#[test]
-fn a_full_header_map_answers_an_encode_error() {
+fn filled_header_map() -> HeaderMap {
     let mut headers = HeaderMap::new();
     for index in 0_u32..40_000 {
         let name = format!("x-fill-{index}");
@@ -302,6 +304,12 @@ fn a_full_header_map_answers_an_encode_error() {
             break;
         }
     }
+    headers
+}
+
+#[test]
+fn a_full_header_map_answers_an_encode_error() {
+    let mut headers = filled_header_map();
     let extra = supplied(&[("x-over", "v")]);
     let error = body::headers::insert_headers(&mut headers, Some(&extra)).unwrap_err();
     assert!(matches!(error, OperationError::Encode { .. }));
