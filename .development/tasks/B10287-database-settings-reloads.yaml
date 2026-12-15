@@ -65,6 +65,7 @@ out_of_scope:
   - "The semantic filter runtime itself: B138."
   - "One live secret manager selection that every SecretLookup reads, so the gateway's lookups see a reloaded or removed Vault or CyberArk manager (SecretLookup copies its manager on clone, and production builds each lookup with manager None): B10365. Here the vault and CyberArk reloads replace or remove the manager in the SecretManagerSelection they hold, and B10365 points that selection at the shared one."
   - "Statement deadlines inside the route readers that open their own sessions (vault_config_routes and cyberark_config_routes store.rs, cache_settings_read stored.rs, sso_mappings repository.rs): LiteLLM awaits these Prisma reads with no deadline, so the outer reload timeout here already goes past it."
+  - "Registering the websearch pre-request hook on the gateway (routes/anthropic_messages/gateway/service.rs pre_request_hooks, ServerState.sdk_callbacks) and the end-to-end claude-search Bedrock request through it: B9825 runs the anthropic_messages pre-request hooks on the gateway from B9821's list, and B9823 puts the websearch callback in that list (architect, 12-15)."
 pitfalls:
   - "SettingsReloader's methods take `&mut self`; one shared value behind a tokio Mutex keeps the reloads serialized the way LiteLLM's single event loop does, and a second reloader would drop the warn-once memory."
 review_level: security
