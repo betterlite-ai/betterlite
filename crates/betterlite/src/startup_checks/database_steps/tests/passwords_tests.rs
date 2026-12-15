@@ -207,10 +207,11 @@ async fn set_password_times_out_on_a_blocked_update() {
     assert_eq!(passwords.attempted.load(Ordering::SeqCst), 1);
     assert_eq!(passwords.rewritten.load(Ordering::SeqCst), 0);
     transaction.rollback().await.unwrap();
-    // With the blocking session still checked out, this reuses the timed-out session.
-    let idle = custom_store.session().await.unwrap();
-    idle.simple_query("SELECT 1").await.unwrap();
-    drop(idle);
+    assert_eq!(pool.status().size, 1);
+    blocker
+        .batch_execute(r#"SELECT * FROM "LiteLLM_UserTable" FOR UPDATE"#)
+        .await
+        .unwrap();
     drop(blocker);
     assert_eq!(password_of(store, "alice").await, "hunter2");
     drop(passwords);
@@ -302,5 +303,45 @@ async fn password_update_classifies_server_cancellation_as_timeout() {
         .unwrap_err();
     assert_timeout(error, "update", limit);
     assert_eq!(password_of(store, "cancelled").await, "initial");
+    close_opened(opened, fixture).await;
+}
+
+#[tokio::test]
+async fn deferred_password_trigger_cannot_commit_after_the_update_deadline() {
+    let (fixture, opened) = open_fixture(None).await;
+    let store = &opened.handle.store;
+    seed_old_user(store, "slow", Some("initial")).await;
+    let client = store.session().await.unwrap();
+    client
+        .batch_execute(
+            r#"
+        CREATE FUNCTION slow_write() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_sleep(0.35); RETURN NEW; END $$;
+        CREATE TRIGGER slow_update BEFORE UPDATE ON "LiteLLM_UserTable"
+        FOR EACH ROW EXECUTE FUNCTION slow_write();
+        CREATE CONSTRAINT TRIGGER slow_commit AFTER UPDATE ON "LiteLLM_UserTable"
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_write();
+    "#,
+        )
+        .await
+        .unwrap();
+    let (pool, isolated) = store_with_pool(&fixture, 1);
+    let limit = Duration::from_millis(500);
+    let passwords = password_store(&isolated, limit);
+    let users = passwords.users_with_passwords().await.unwrap();
+    assert_eq!(users.len(), 1);
+    let error = passwords
+        .set_password("slow", "scrypt:late")
+        .await
+        .unwrap_err();
+    assert_timeout(error, "update", limit);
+    assert_eq!(pool.status().size, 0);
+    client
+        .batch_execute(r#"SELECT * FROM "LiteLLM_UserTable" FOR UPDATE"#)
+        .await
+        .unwrap();
+    assert_eq!(password_of(store, "slow").await, "initial");
+    drop(client);
+    pool.close();
     close_opened(opened, fixture).await;
 }

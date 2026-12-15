@@ -1,8 +1,13 @@
 use betterlite_auth::auth_cached_sessions::master::is_valid as same_key;
+use betterlite_db::database_reencryption::registry::SecretColumn;
+use betterlite_db::database_reencryption::storage::{SecretRow, SecretStorage};
 use betterlite_db::postgres_store::diagnostics::PoolFailure;
 use deadpool_postgres::{Client, PoolError, TimeoutType};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::time::timeout;
+use tokio_postgres::error::SqlState;
 
 use betterlite_db::database_reencryption::MigrationError;
 use betterlite_db::database_reencryption::outcome::{
@@ -39,10 +44,10 @@ fn session_failure(
     Ok(Some(outcome))
 }
 
-// A cancelled rotation must never return a session with an open transaction to the pool.
-struct RotationSession(Option<Client>);
+// Never recycle a session with modified settings or an uncertain transaction outcome.
+pub(super) struct MigrationSession(pub(super) Option<Client>);
 
-impl Drop for RotationSession {
+impl Drop for MigrationSession {
     fn drop(&mut self) {
         if let Some(client) = self.0.take() {
             drop(Client::take(client));
@@ -67,50 +72,124 @@ pub(super) async fn execute(
         tracing::warn!("{}", describe_outcome(&outcome));
         return Ok(Some(outcome));
     }
-    let expired = || DbError::Pool {
-        source: PoolFailure {
-            driver: PoolError::Timeout(TimeoutType::Wait),
-        },
-    };
     let session = match timeout(Duration::from_secs(5), handle.store.session()).await {
-        Ok(Ok(client)) => client,
+        Ok(Ok(client)) => MigrationSession(Some(client)),
         Ok(Err(source)) => return session_failure(source, &secrets, tolerated),
-        Err(_elapsed) => return session_failure(expired(), &secrets, tolerated),
-    };
-    let mut guard = RotationSession(Some(session));
-    let client = guard.0.as_ref().ok_or(DatabaseStepError::NoPool)?;
-    let result = timeout(Duration::from_secs(30), rotate(client, request, &secrets)).await;
-    let failure = match result {
-        Ok(Ok(outcome)) => {
-            drop(guard.0.take());
-            return Ok(outcome);
+        Err(_elapsed) => {
+            let source = DbError::Pool {
+                source: PoolFailure {
+                    driver: PoolError::Timeout(TimeoutType::Wait),
+                },
+            };
+            return session_failure(source, &secrets, tolerated);
         }
-        Ok(Err(failure)) => failure,
-        Err(_elapsed) => return session_failure(expired(), &secrets, tolerated),
     };
-    if tolerated && migration_is_transport_error(&failure.cause) {
-        return Ok(Some(MigrationOutcome::Failed(failure)));
-    }
-    Err(DatabaseStepError::StoredValues {
+    let storage = RotationStorage {
+        client: session.0.as_ref().ok_or(DatabaseStepError::NoPool)?,
+        expired: AtomicBool::new(false),
+    };
+    rotate(&storage, request, tolerated).await
+}
+
+async fn rotate(
+    storage: &RotationStorage<'_>,
+    request: &MigrationRequest<'_>,
+    tolerated: bool,
+) -> Result<Option<MigrationOutcome>, DatabaseStepError> {
+    let log = |line: &str| {
+        tracing::warn!("{line}");
+        Ok(())
+    };
+    migrate_if_requested(
+        request,
+        || Ok(Some(storage)),
+        log,
+        |mut failure| {
+            let expired = storage.expired.load(Ordering::Relaxed);
+            if expired {
+                failure.message.push_str(" (operation timed out)");
+                tracing::warn!("{}", failure.message);
+            }
+            if tolerated && (expired || migration_is_transport_error(&failure.cause)) {
+                Ok(failure)
+            } else {
+                Err(failure)
+            }
+        },
+    )
+    .await
+    .map_err(|failure| DatabaseStepError::StoredValues {
         source: Box::new(StoredValuesFailure(failure)),
     })
 }
 
-async fn rotate(
-    client: &Client,
-    request: &MigrationRequest<'_>,
-    secrets: &[&SecretString],
-) -> Result<Option<MigrationOutcome>, MigrationFailure> {
-    let db_failure = |error| MigrationFailure::from_cause(MigrationError::Write(error), secrets);
-    client
-        .batch_execute("BEGIN; SET LOCAL statement_timeout = '5s'")
+struct RotationStorage<'db> {
+    client: &'db Client,
+    expired: AtomicBool,
+}
+
+impl RotationStorage<'_> {
+    async fn bounded<T, F>(
+        &self,
+        operation: F,
+        cause: fn(tokio_postgres::Error) -> MigrationError,
+    ) -> Result<T, MigrationError>
+    where
+        F: Future<Output = Result<T, MigrationError>> + Send,
+    {
+        match timeout(Duration::from_secs(10), operation).await {
+            Err(_elapsed) => {
+                self.expired.store(true, Ordering::Relaxed);
+                // SecretStorage carries a driver error for reads and writes, including client timeouts.
+                Err(cause(tokio_postgres::Error::__private_api_timeout()))
+            }
+            Ok(Err(error)) => {
+                if let MigrationError::Read(source) | MigrationError::Write(source) = &error
+                    && source.code() == Some(&SqlState::QUERY_CANCELED)
+                    && source.as_db_error().is_some_and(|db| {
+                        db.message() == "canceling statement due to statement timeout"
+                    })
+                {
+                    self.expired.store(true, Ordering::Relaxed);
+                }
+                Err(error)
+            }
+            Ok(Ok(value)) => Ok(value),
+        }
+    }
+}
+
+impl SecretStorage for RotationStorage<'_> {
+    async fn secret_columns(&self) -> Result<Vec<SecretColumn>, MigrationError> {
+        self.bounded(
+            async {
+                self.client
+                    .batch_execute("SET statement_timeout = '5s'")
+                    .await
+                    .map_err(MigrationError::Read)?;
+                self.client.secret_columns().await
+            },
+            MigrationError::Read,
+        )
         .await
-        .map_err(db_failure)?;
-    let log = |line: &str| -> Result<(), MigrationError> {
-        tracing::warn!("{line}");
-        Ok(())
-    };
-    let outcome = migrate_if_requested(request, || Ok(Some(client)), log, Err).await?;
-    client.batch_execute("COMMIT").await.map_err(db_failure)?;
-    Ok(outcome)
+    }
+
+    async fn rows(&self, column: &SecretColumn) -> Result<Vec<SecretRow>, MigrationError> {
+        self.bounded(self.client.rows(column), MigrationError::Read)
+            .await
+    }
+
+    async fn replace(
+        &self,
+        column: &SecretColumn,
+        old: &str,
+        new: &str,
+        primary_key: &str,
+    ) -> Result<bool, MigrationError> {
+        self.bounded(
+            self.client.replace(column, old, new, primary_key),
+            MigrationError::Write,
+        )
+        .await
+    }
 }

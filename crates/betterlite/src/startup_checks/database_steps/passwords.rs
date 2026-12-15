@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use super::migrations::MigrationSession;
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -12,7 +13,7 @@ use betterlite_server_management::password_policy::migration::{PasswordStore, St
 use deadpool_postgres::Client;
 use secrecy::SecretString;
 use thiserror::Error;
-use tokio::time::timeout as time_limit;
+use tokio::time::{Instant, timeout as time_limit};
 use tokio_postgres::error::SqlState;
 
 pub(super) const PASSWORD_HASH_WORKERS: usize = 2;
@@ -146,17 +147,26 @@ impl PasswordStore for PostgresPasswords {
             return Ok(());
         };
         let replacement = KeyHash::from(stored_hash);
-        let mut session = self.session().await?;
+        let mut guard = MigrationSession(Some(self.session().await?));
+        let session = guard.0.as_mut().ok_or(DbError::NoDbConnected)?;
+        let started = Instant::now();
         let changed = self
             .bounded("update", async {
-                let tx = self.transaction(&mut session).await?;
+                let tx = self.transaction(session).await?;
+                // PostgreSQL can disable statement_timeout before firing deferred triggers at commit.
+                tx.batch_execute("SET CONSTRAINTS ALL IMMEDIATE").await?;
                 let affected = tx
                     .execute(UPDATE_PASSWORD_SQL, &[&user_id, &replacement, &original])
+                    .await?;
+                let left = self.timeout.saturating_sub(started.elapsed());
+                let remaining = left.as_millis().max(1);
+                tx.batch_execute(&format!("SET LOCAL statement_timeout = {remaining}"))
                     .await?;
                 tx.commit().await?;
                 Ok(affected)
             })
             .await?;
+        drop(guard.0.take());
         self.note_update(changed, user_id);
         Ok(())
     }

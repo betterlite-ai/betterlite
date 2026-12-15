@@ -174,3 +174,23 @@ async fn exhausted_rotation_pool_obeys_the_outage_policy() {
     drop((first, second));
     database.close().await;
 }
+
+#[tokio::test]
+async fn independently_cancelled_rotation_is_fatal_even_with_outage_tolerance() {
+    let database = failing_migration_database("57014", "admin cancellation").await;
+    let error = run_migrations(
+        &database.handle,
+        &migration_config(true),
+        Some(&SecretString::from("current")),
+    )
+    .await
+    .unwrap_err();
+    let DatabaseStepError::StoredValues { source } = error else {
+        panic!("expected an interrupted read");
+    };
+    let MigrationError::Read(driver) = &source.0.cause else {
+        panic!("expected a database read failure");
+    };
+    assert_eq!(driver.code().unwrap().code(), "57014");
+    database.close().await;
+}

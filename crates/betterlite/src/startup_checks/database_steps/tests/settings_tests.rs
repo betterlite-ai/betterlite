@@ -16,6 +16,7 @@ use serde::Deserialize;
 use tokio_postgres::error::SqlState;
 
 use super::super::{DatabaseStepError, run_migrations, settings};
+use super::support::capture_logs;
 use super::{CONFIG_TABLE, ConfigDatabase, environment_map, execute_sql, load_config, query_value};
 
 const INSERT_ROTATION_ROW: &str = r#"INSERT INTO "LiteLLM_Config" ("param_name", "param_value") VALUES ('rotation_probe', $1::text::jsonb)"#;
@@ -427,6 +428,11 @@ async fn locked_rotation_row_times_out_and_never_commits() {
     let Some(MigrationOutcome::Failed(failure)) = result else {
         panic!("expected a database statement timeout");
     };
+    assert!(
+        failure
+            .message
+            .contains("write failed (operation timed out)")
+    );
     let MigrationError::Write(source) = failure.cause else {
         panic!("expected a timed-out update");
     };
@@ -441,4 +447,71 @@ async fn locked_rotation_row_times_out_and_never_commits() {
         Some("rotated-secret")
     );
     database.close().await;
+}
+
+#[tokio::test]
+async fn rotation_commits_each_replacement_before_reporting_success() {
+    let (database, previous) = seeded_rotation_database().await;
+    let config = load_config(
+        "general_settings:\n  master_key: current\n",
+        &[("LITELLM_MIGRATE_FROM_MASTER_KEY", previous.as_str())],
+    );
+    let key = config.general_settings.master_key.as_ref();
+    prepare_deferred_failure(&database).await;
+    let (logs, _guard) = capture_logs();
+    let error = run_migrations(&database.handle, &config, key)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DatabaseStepError::StoredValues { .. }));
+    let text = logs.contents();
+    assert!(text.contains("Keep LITELLM_MIGRATE_FROM_MASTER_KEY set"));
+    assert!(!text.contains("You may now delete"));
+    assert!(!text.contains("Done re-encrypting"));
+    assert_only_one_changed(&database).await;
+    let resumed = run_migrations(&database.handle, &config, key)
+        .await
+        .unwrap();
+    assert!(matches!(
+        resumed,
+        Some(MigrationOutcome::Migrated {
+            migrated: 1,
+            remaining: 0
+        })
+    ));
+    assert!(logs.contents().contains("Done re-encrypting 1"));
+    database.close().await;
+}
+
+async fn prepare_deferred_failure(database: &ConfigDatabase) {
+    let client = database.handle.store.session().await.unwrap();
+    client
+        .batch_execute(
+            r#"
+        INSERT INTO "LiteLLM_Config" SELECT 'second', param_value FROM "LiteLLM_Config";
+        CREATE SEQUENCE changes;
+        CREATE FUNCTION reject_second() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF nextval('changes') = 2 THEN RAISE EXCEPTION 'deferred failure'; END IF;
+            RETURN NEW;
+        END $$;
+        CREATE CONSTRAINT TRIGGER fail_second AFTER UPDATE ON "LiteLLM_Config"
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_second();
+    "#,
+        )
+        .await
+        .unwrap();
+}
+
+async fn assert_only_one_changed(database: &ConfigDatabase) {
+    let client = database.handle.store.session().await.unwrap();
+    let distinct: i64 = client
+        .query_one(
+            r#"SELECT count(DISTINCT param_value) FROM "LiteLLM_Config""#,
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(distinct, 2);
+    drop(client);
 }
