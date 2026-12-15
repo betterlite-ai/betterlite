@@ -103,7 +103,7 @@ impl Revision {
     {
         let registered = registry.get_initialized_guardrail_callback(handler, name);
         match registered {
-            Some(primary) if ptr::eq(Arc::as_ptr(&primary), ptr::from_ref(callback)) => {
+            Some(primary) if ptr::addr_eq(Arc::as_ptr(&primary), ptr::from_ref(callback)) => {
                 Self::Primary(Arc::downgrade(&primary))
             }
             Some(_) | None => Self::Duplicate(DuplicateIdentity::from(callback)),
@@ -112,7 +112,7 @@ impl Revision {
 
     fn matches(&self, callback: &GuardrailCallback) -> bool {
         match self {
-            Self::Primary(registered) => ptr::eq(registered.as_ptr(), ptr::from_ref(callback)),
+            Self::Primary(registered) => ptr::addr_eq(registered.as_ptr(), ptr::from_ref(callback)),
             Self::Duplicate(identity) => *identity == DuplicateIdentity::from(callback),
         }
     }
