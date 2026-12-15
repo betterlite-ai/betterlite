@@ -1,12 +1,14 @@
 use super::extract_reasoning;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_logging::python_json::dumps;
+use betterlite_models::decisions::Json as Parameters;
 use betterlite_openai::chat::choice_finish_reason;
 use betterlite_openai::chat_choices::reply::{self, ResponseReply, TransformResponseError};
 use betterlite_openai::chat_choices::wire::{DeltaFunction, ProviderField};
 use betterlite_openai::compatible_wire::LogInput;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::reasoning_fields::content_split::parse_content_for_reasoning;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::mem;
 use uuid::Uuid;
 
@@ -27,7 +29,7 @@ pub struct Reply {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Choice {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_specific_fields: Option<Object>,
@@ -81,7 +83,7 @@ pub fn transform_response(
         Json::Text("chat.completion".to_owned()),
     );
     for (index, choice) in response.choices.iter_mut().enumerate() {
-        choice.convert(index, identifier);
+        choice.convert(index, identifier)?;
     }
     for choice in &mut response.choices {
         let Some(message) = &mut choice.message else {
@@ -100,13 +102,18 @@ pub fn transform_response(
 }
 
 impl Choice {
-    fn convert(&mut self, index: usize, identifier: fn() -> Uuid) {
+    fn convert(&mut self, index: usize, identifier: fn() -> Uuid) -> Result<(), serde_json::Error> {
         let Some(message) = &mut self.message else {
-            return;
+            return Ok(());
         };
         self.index = Some(index);
         message.convert(identifier);
+        if let Some(calls) = &mut message.tool_calls {
+            repair_parallel_calls(calls)?;
+        }
         let mut fields = mem::take(&mut self.metadata);
+        // Serde's flatten captures the skipped provider index alongside unknown keys.
+        fields.shift_remove("index");
         if let Some(enhancements) = fields.get("enhancements") {
             self.metadata
                 .insert("enhancements".to_owned(), enhancements.clone());
@@ -126,6 +133,7 @@ impl Choice {
         }
         self.finish_reason = Some(mapped);
         self.provider_specific_fields = Some(fields);
+        Ok(())
     }
 }
 
@@ -137,10 +145,10 @@ impl Message {
         self.tool_calls = self.tool_calls.take().filter(|calls| !calls.is_empty());
         for call in self.tool_calls.iter_mut().flatten() {
             call.id.get_or_insert_with(|| identifier().to_string());
-            let default_kind = if call.metadata.contains_key("custom") {
-                "custom"
-            } else {
+            let default_kind = if matches!(call.metadata.get("custom"), None | Some(Json::Null)) {
                 "function"
+            } else {
+                "custom"
             };
             call.kind.get_or_insert_with(|| default_kind.to_owned());
         }
@@ -164,6 +172,7 @@ impl Message {
         let mut fields = self.provider_specific_fields.take().unwrap_or_default();
         for (name, value) in mem::take(&mut self.metadata) {
             match name.as_str() {
+                "reasoning_items" => {}
                 "function_call" | "audio" | "annotations" | "images" => {
                     self.metadata.insert(name, value);
                 }
@@ -178,4 +187,63 @@ impl Message {
         }
         self.provider_specific_fields = (!fields.is_empty()).then_some(fields);
     }
+}
+
+#[derive(Deserialize)]
+struct ParallelCall {
+    tool_uses: Vec<ToolUse>,
+}
+
+#[derive(Deserialize)]
+struct ToolUse {
+    recipient_name: String,
+    parameters: Parameters,
+}
+
+impl ToolUse {
+    fn into_call(self, id: &str, offset: usize) -> ToolCall {
+        let recipient = self.recipient_name;
+        let name = recipient.strip_prefix("functions.").unwrap_or(&recipient);
+        ToolCall {
+            id: Some(format!("{id}_{offset}")),
+            kind: Some("function".to_owned()),
+            function: Some(DeltaFunction {
+                name: Some(name.to_owned()),
+                arguments: dumps(&self.parameters),
+            }),
+            metadata: Object::new(),
+        }
+    }
+}
+
+// Defer replacements until every function's arguments parse. Invalid JSON cancels the entire repair.
+fn repair_parallel_calls(calls: &mut Vec<ToolCall>) -> Result<(), serde_json::Error> {
+    let mut replacements = Vec::new();
+    for (position, call) in calls.iter().enumerate() {
+        let Some(function) = &call.function else {
+            continue;
+        };
+        if serde_json::from_str::<IgnoredAny>(&function.arguments).is_err() {
+            return Ok(());
+        }
+        if function.name.as_deref() != Some("multi_tool_use.parallel") {
+            continue;
+        }
+        let parallel: ParallelCall = serde_json::from_str(&function.arguments)?;
+        if parallel.tool_uses.is_empty() {
+            continue;
+        }
+        let id = call.id.as_deref().unwrap_or_default();
+        let expanded: Vec<_> = parallel
+            .tool_uses
+            .into_iter()
+            .enumerate()
+            .map(|(offset, item)| item.into_call(id, offset))
+            .collect();
+        replacements.push((position, expanded));
+    }
+    for (position, expanded) in replacements.into_iter().rev() {
+        calls.splice(position..=position, expanded);
+    }
+    Ok(())
 }
