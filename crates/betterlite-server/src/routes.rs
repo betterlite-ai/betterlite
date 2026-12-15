@@ -48,7 +48,6 @@ mod jwt_mapping_api;
 pub(crate) mod key_auth {
     pub(crate) use crate::auth::auth_route_patterns::key_auth::with_key_auth;
 
-    #[cfg(test)]
     #[path = "tests.rs"]
     mod tests;
 }
