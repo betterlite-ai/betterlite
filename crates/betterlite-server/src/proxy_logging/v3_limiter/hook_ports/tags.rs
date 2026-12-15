@@ -58,10 +58,11 @@ struct DeadlineRows<'rows> {
 }
 
 impl DeadlineRows<'_> {
-    async fn bounded<Answer: Send>(
-        &self,
-        lookup: impl Future<Output = Result<Answer, TagBudgetRowsFailure>> + Send,
-    ) -> Result<Answer, TagBudgetRowsFailure> {
+    async fn bounded<Answer, Lookup>(&self, lookup: Lookup) -> Result<Answer, TagBudgetRowsFailure>
+    where
+        Answer: Send,
+        Lookup: Future<Output = Result<Answer, TagBudgetRowsFailure>> + Send,
+    {
         let Some(deadline) = self.deadline else {
             return lookup.await;
         };
