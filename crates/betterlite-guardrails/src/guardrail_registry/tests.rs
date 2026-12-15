@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
@@ -23,6 +23,7 @@ use secrecy::ExposeSecret;
 use super::build::GuardrailFactories;
 use super::callback::{CallbackScoping, CallbackSpec, GuardrailCallback};
 use super::changed::params_changed;
+use super::classes::{ClassBuildError, ClassBuilder};
 use super::error::RegistryError;
 use super::handler::{HandlerSettings, InMemoryGuardrailHandler};
 use super::integrations::{CompressionKind, compression_kind};
@@ -36,6 +37,7 @@ use super::scoping::configure_scoping;
 use super::stable_id::stable_guardrail_id;
 use crate::guardrail_initializers::error::InitializerError;
 use crate::guardrail_initializers::presidio::PresidioRole;
+use crate::semantic_guard_hook::init::SemanticGuardInitError;
 use crate::tool_policy::{RequestToolNames, ToolPolicyLookup};
 
 const BEDROCK_PARAMS: &str = r#"{"guardrail":"bedrock","mode":"pre_call"}"#;
