@@ -115,6 +115,27 @@ fn ordered(column: &str, sort: PolicySort) -> PolicyOrder {
     PolicyOrder::from([(column.to_owned(), sort)])
 }
 
+fn assert_policy_sync(policies: &Mutex<PolicyRegistry>) {
+    let loaded = policies.lock().unwrap();
+    assert!(loaded.initialized);
+    assert_eq!(loaded.policies.len(), 1);
+    assert_eq!(
+        loaded.policies["pii"].description.as_deref(),
+        Some("masks pii")
+    );
+    assert!(loaded.policies_by_id.contains_key("p-2"));
+}
+
+fn assert_attachment_sync(attachments: &Mutex<AttachmentRegistry>) {
+    let loaded = attachments.lock().unwrap();
+    assert!(loaded.initialized);
+    assert_eq!(loaded.attachments.len(), 2);
+    assert_eq!(loaded.attachments[0].policy, "pii");
+    assert_eq!(loaded.attachments[0].priority, Some(5_i32));
+    assert!(loaded.attachments[0].default);
+    assert_eq!(loaded.attachments[0].scope.as_deref(), Some("team"));
+}
+
 async fn assert_unsupported_clause<T>(policy: &T, filter: PolicyClause, name: &str)
 where
     T: PolicyTable<PolicyRow, Failure = PostgresTableError>,
@@ -528,15 +549,7 @@ async fn postgres_policy_sync_loads_seeded_rows() {
         now: fixed_now,
     };
     sync_policies_from_db(&store).await.unwrap();
-    let loaded = policies.lock().unwrap();
-    assert!(loaded.initialized);
-    assert_eq!(loaded.policies.len(), 1);
-    assert_eq!(
-        loaded.policies["pii"].description.as_deref(),
-        Some("masks pii")
-    );
-    assert!(loaded.policies_by_id.contains_key("p-2"));
-    drop(loaded);
+    assert_policy_sync(&policies);
     case.close().await;
 }
 
@@ -551,13 +564,6 @@ async fn postgres_attachment_sync_loads_seeded_rows() {
         now: fixed_now,
     };
     sync_attachments_from_db(&store).await.unwrap();
-    let loaded = attachments.lock().unwrap();
-    assert!(loaded.initialized);
-    assert_eq!(loaded.attachments.len(), 2);
-    assert_eq!(loaded.attachments[0].policy, "pii");
-    assert_eq!(loaded.attachments[0].priority, Some(5_i32));
-    assert!(loaded.attachments[0].default);
-    assert_eq!(loaded.attachments[0].scope.as_deref(), Some("team"));
-    drop(loaded);
+    assert_attachment_sync(&attachments);
     case.close().await;
 }
