@@ -1,129 +1,23 @@
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
-
-use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
-use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
-use betterlite_guardrails::presidio_runtime::{
-    PresidioDefaults, PresidioGuard, PresidioGuardParams,
-};
-use betterlite_guardrails::third_party_init_b::typesafe::TypeSafeArgs;
-use betterlite_guardrails::third_party_init_b::vigil_guard::VigilGuardArgs;
-use betterlite_guardrails::typesafe_runtime::{TypeSafeDefaults, TypeSafeGuard};
-use betterlite_guardrails::vigil_guard::analysis::AnalyzePayload;
-use betterlite_guardrails::vigil_guard::handler_protocol::{
-    AsyncPostHandler, HttpResponse, RequestTimeout,
-};
-use betterlite_guardrails::vigil_guard::transient::TransportError;
-use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
-use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use betterlite_http::proxy::transport_error::TransportError as HttpTransportError;
-use betterlite_http::proxy::{ProxiedClient, base_builder};
-use futures_util::future::BoxFuture;
-use http::{HeaderMap, Method, StatusCode};
-use secrecy::{ExposeSecret as _, SecretString};
-use url::Url;
+use std::sync::{Arc, Mutex};
 
 use super::error::DispatchError;
 use super::live::{Build, ClassPorts, LiveGuardrail};
+use super::vigil::VigilPost;
+use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
+use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
 use betterlite_guardrails::hook_registry::{kind::HookKind, wire};
+use betterlite_guardrails::presidio_runtime::{
+    PresidioDefaults, PresidioGuard, PresidioGuardParams,
+};
 use betterlite_guardrails::third_party_hooks_a::conduct;
+use betterlite_guardrails::third_party_init_b::typesafe::TypeSafeArgs;
+use betterlite_guardrails::third_party_init_b::vigil_guard::VigilGuardArgs;
+use betterlite_guardrails::typesafe_runtime::{TypeSafeDefaults, TypeSafeGuard};
+use betterlite_guardrails::vigil_runtime::{VigilGuard, VigilGuardParams};
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
-struct VigilPost {
-    base: ProxiedClient,
-    clients: Mutex<BTreeMap<Duration, ProxiedClient>>,
-}
-impl VigilPost {
-    const fn new(base: ProxiedClient) -> Self {
-        Self {
-            base,
-            clients: Mutex::new(BTreeMap::new()),
-        }
-    }
-    fn client(&self, connect: Duration) -> Result<ProxiedClient, TransportError> {
-        if connect == self.base.limits.connect_timeout {
-            return Ok(self.base.clone());
-        }
-        let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(cached) = clients.get(&connect) {
-            return Ok(cached.clone());
-        }
-        let limits = TransportLimits {
-            connect_timeout: connect,
-            ..self.base.limits
-        };
-        let mut built =
-            ProxiedClient::build(base_builder().http1_only(), &self.base.policy, limits)
-                .map_err(|_error| TransportError::Other)?;
-        built.network_mock = self.base.network_mock;
-        clients.insert(connect, built.clone());
-        Ok(built)
-    }
-}
-const fn map_transport(error: &HttpTransportError) -> TransportError {
-    match error {
-        HttpTransportError::Connect(_) => TransportError::Connect,
-        HttpTransportError::ConnectTimeout(_) => TransportError::ConnectTimeout,
-        HttpTransportError::Deadline(_) => TransportError::Timeout,
-        HttpTransportError::Body(_)
-        | HttpTransportError::BodyTooLarge { .. }
-        | HttpTransportError::HeadersTooLarge { .. } => TransportError::RemoteProtocol,
-        HttpTransportError::Rejected(_)
-        | HttpTransportError::Build(_)
-        | HttpTransportError::Request(_)
-        | HttpTransportError::InvalidHeader { .. }
-        | HttpTransportError::MultipartContentType { .. }
-        | HttpTransportError::MultipartBoundaryHeader { .. }
-        | HttpTransportError::MultipartBoundary { .. }
-        | HttpTransportError::Mock(_)
-        | HttpTransportError::Closed
-        | HttpTransportError::DrainTimeout { .. }
-        | HttpTransportError::TooManyRedirects { .. }
-        | HttpTransportError::RedirectTarget { .. }
-        | HttpTransportError::RedirectUrl { .. }
-        | HttpTransportError::RedirectUserinfo
-        | HttpTransportError::RedirectScheme { .. }
-        | HttpTransportError::InsecureRedirect
-        | HttpTransportError::RedirectBody => TransportError::Other,
-    }
-}
-impl AsyncPostHandler for VigilPost {
-    fn post<'call>(
-        &'call self,
-        url: &str,
-        headers: &HeaderMap,
-        json: &AnalyzePayload,
-        timeout: RequestTimeout,
-    ) -> BoxFuture<'call, Result<HttpResponse, TransportError>> {
-        let request = match (Url::parse(url), serde_json::to_vec(json)) {
-            (Ok(parsed_url), Ok(body)) => Ok(OutboundRequest {
-                method: Method::POST,
-                url: parsed_url,
-                query: Vec::new(),
-                headers: headers.clone(),
-                body: RequestBody::Json(body),
-                deadline: timeout.total,
-            }),
-            (Err(_), _) | (_, Err(_)) => Err(TransportError::Other),
-        };
-        let client = self.client(timeout.connect);
-        Box::pin(async move {
-            let outbound = request?;
-            let answer = client?
-                .send_buffered(outbound)
-                .await
-                .map_err(|error| map_transport(&error))?;
-            let status = StatusCode::from_u16(answer.status)
-                .map_err(|_error| TransportError::RemoteProtocol)?;
-            Ok(HttpResponse {
-                status,
-                body: answer.body,
-            })
-        })
-    }
-}
+use secrecy::{ExposeSecret as _, SecretString};
+
 // Fail at startup for a registered spec without a runtime, before accepting requests.
 macro_rules! vendor_dispatch {
     ($($variant:ident => $wire:ident),+ $(,)?) => {
@@ -235,7 +129,11 @@ impl ClassPorts {
             defaults,
             supported_event_hooks: None,
             strict_modes: false,
-            handler: Arc::new(VigilPost::new(self.client.clone())),
+            handler: Arc::new(VigilPost {
+                base: self.client.clone(),
+                tls: self.tls.clone(),
+                cached: Mutex::new(None),
+            }),
         })?;
         Ok(LiveGuardrail::VigilGuard(Box::new(guard)))
     }

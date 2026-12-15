@@ -6,6 +6,7 @@ mod live_hooks;
 mod pipeline;
 mod registry;
 mod semantic;
+mod transport;
 
 use std::collections::BTreeMap;
 use std::future::{Future, pending, ready};
@@ -18,6 +19,7 @@ use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation,
 };
 use betterlite_config::sections::{local_ttl_cache, presidio_runtime, xecguard_runtime};
+use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
@@ -150,6 +152,14 @@ fn ports() -> ClassPorts {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     ClassPorts {
         client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
+        tls: TlsPolicy {
+            verification: Verification::Enabled,
+            ca_file: None,
+            certificate: None,
+            http2: false,
+            ecdh_curve: None,
+            user_agent: "betterlite".to_owned(),
+        },
         token: PreCallToken("test-token".to_owned()),
         secrets: Arc::new(TestSecrets {
             presidio: true,

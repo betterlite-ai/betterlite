@@ -8,3 +8,4 @@ pub mod semantic;
 pub mod stream;
 mod tests;
 mod vendors;
+mod vigil;

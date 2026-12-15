@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::{presidio_runtime, xecguard_runtime};
+use betterlite_config::tls::TlsPolicy;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
@@ -39,6 +40,7 @@ use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
 pub struct ClassPorts {
     pub client: ProxiedClient,
+    pub tls: TlsPolicy,
     pub token: PreCallToken,
     pub secrets: Arc<dyn SecretLookup + Send + Sync>,
     pub embedder: EmbedderSlot,
