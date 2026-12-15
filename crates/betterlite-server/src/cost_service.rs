@@ -4,17 +4,19 @@ use std::time::SystemTime;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
 use betterlite_core::cost::call_price::policy::ProviderPricePolicy;
 use betterlite_core::cost::completion::args::{
-    CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
+    ChargeInputs, CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
 };
 use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
-use betterlite_core::cost::completion::{completion_cost, reading};
+use betterlite_core::cost::completion::reading;
+use betterlite_core::cost::context::CostResponse;
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
-use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput};
+use betterlite_core::cost::prepare::{BillingTokenCounter, ResponseView};
 use betterlite_core::cost::special::policy::SpecialPricePolicy;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
+use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
@@ -35,6 +37,7 @@ mod tests;
 
 // DEFAULT_REPLICATE_GPU_PRICE_PER_SECOND: every Replicate call is priced as an A100 80GB second.
 const REPLICATE_PRICE_PER_SECOND: Decimal = Decimal::from_parts(14, 0, 0, false, 4);
+const COST_HEADER: &str = "llm_provider-x-litellm-response-cost";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CostServiceError {
@@ -124,14 +127,6 @@ where
         self
     }
 
-    async fn prefetch_model_info(&self, billing: &CompletionBillingInput<'_>) {
-        if let (Some(model), Some(hf)) = (billing.model, &self.hf) {
-            self.lookup
-                .prefetch_with(hf, model, billing.custom_llm_provider, billing.region_name)
-                .await;
-        }
-    }
-
     fn calculator<'call>(
         &'call self,
         bound: &'call Bound<'call, Formulas>,
@@ -196,19 +191,59 @@ where
     }
 
     // completion_cost with every collaborator this resource owns.
-    pub async fn completion_cost<Target, Clock>(
-        &self,
-        call: &Call<'_, '_>,
-        clock: &mut Clock,
-        target: Option<&mut Target>,
-    ) -> Result<Decimal, CompletionCostError<ImagePolicyError>>
+    #[must_use]
+    pub fn completion_cost<'charge, Target, Clock>(
+        &'charge self,
+        call: &'charge Call<'charge, 'charge>,
+        clock: &'charge mut Clock,
+        target: Option<&'charge mut Target>,
+    ) -> response::CompletionCharge<'charge>
     where
         Target: CostBreakdownTarget + Send,
         Clock: FnMut() -> SystemTime + Send,
     {
-        let bound = self.bound(call.args.billing.model, clock)?;
-        self.prefetch_model_info(&call.args.billing).await;
-        let calculator = self.calculator(&bound, call.counter);
-        completion_cost(&calculator, call.args, clock, target).await
+        response::CompletionCharge::new(self, call, clock, target)
     }
+}
+
+const fn response_cost_view<'view>(
+    response: Option<&'view ResponseView<'view>>,
+) -> Option<CostResponse<'view>> {
+    match response {
+        Some(ResponseView::Typed(typed)) => Some(CostResponse::Object {
+            model: typed.model,
+            hidden_params: typed.hidden_params,
+            response_ms: None,
+        }),
+        Some(ResponseView::Realtime { .. }) => Some(CostResponse::Object {
+            model: None,
+            hidden_params: None,
+            response_ms: None,
+        }),
+        Some(ResponseView::Dictionary(dictionary)) => Some(CostResponse::Dictionary {
+            model: dictionary.model,
+        }),
+        Some(ResponseView::Other) | None => None,
+    }
+}
+
+const fn custom_rates_settle(charge: &ChargeInputs<'_>) -> bool {
+    charge.custom_cost_per_token.is_some() || charge.custom_cost_per_second.is_some()
+}
+
+fn response_settles(response: Option<&ResponseView<'_>>, cache_hit: Option<bool>) -> bool {
+    cache_hit == Some(true) || provider_stated_cost(response)
+}
+
+fn provider_stated_cost(response: Option<&ResponseView<'_>>) -> bool {
+    let Some(ResponseView::Typed(typed)) = response else {
+        return false;
+    };
+    let Some(Json::Object(headers)) = typed
+        .hidden_params
+        .and_then(|hidden| hidden.get("additional_headers"))
+    else {
+        return false;
+    };
+    !matches!(headers.get(COST_HEADER), None | Some(Json::Null))
 }

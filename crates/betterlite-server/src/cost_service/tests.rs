@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::future::{Future, ready};
+use std::future::{Future, pending, ready};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -15,6 +15,7 @@ use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as Adjustmen
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
+use betterlite_core::cost::call_price::CustomCostPerToken;
 use betterlite_core::cost::completion::args::{
     ChargeInputs, CompletionArgs, ResponseParts, ToolInputs,
 };
@@ -358,20 +359,26 @@ fn the_slot_builds_the_shared_service_from_the_bundled_catalog() {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("")
-    .expect("the empty configuration loads");
-    let slot = Slot::new(
-        &config,
-        &shared(
-            BundledCatalog::default().get(),
-            transport(),
-            BTreeMap::new(),
-        )
-        .unwrap(),
-    );
-    let _service = slot
+    .load("litellm_settings:\n  DEFAULT_MAX_LRU_CACHE_SIZE: 7\n")
+    .expect("the configured cache size loads");
+    let state = shared(
+        BundledCatalog::default().get(),
+        transport(),
+        BTreeMap::new(),
+    )
+    .expect("the shared state builds");
+    let slot = Slot::new(&config, &state);
+    let service = slot
         .service
         .expect("the bundled catalog builds the service");
+    let hf = service
+        .hf
+        .as_ref()
+        .expect("the slot installs the Hugging Face metadata client");
+    assert_eq!(hf.base_url.as_str(), HF_CONFIG_BASE_URL);
+    assert!(Arc::ptr_eq(&hf.client.policy, &state.http.policy));
+    assert!(Arc::ptr_eq(&hf.client.deployments, &state.http.deployments));
+    assert_eq!(service.lookup.cache_info().maxsize, 7);
 }
 
 fn transport() -> ProxiedClient {
@@ -401,6 +408,19 @@ impl ModelInfoClient for ConfigClient {
     }
 }
 
+struct PendingClient;
+
+impl ModelInfoClient for PendingClient {
+    type Error = Infallible;
+
+    fn get(
+        &self,
+        _request: &ModelInfoRequest,
+    ) -> impl Future<Output = Result<FetchResponse, Self::Error>> + Send {
+        pending()
+    }
+}
+
 fn hf_service(
     capacity: i64,
 ) -> (
@@ -415,13 +435,16 @@ fn hf_service(
     )
 }
 
-fn hf_view(usage: &Usage) -> ResponseView<'_> {
+fn hf_view<'view>(
+    usage: &'view Usage,
+    hidden: Option<&'view IndexMap<String, Json>>,
+) -> ResponseView<'view> {
     ResponseView::Typed(TypedResponse {
         kind: ResponseKind::Chat,
         model: Some("org/model"),
         usage: BillingUsage::Chat(usage),
         service_tier: None,
-        hidden_params: None,
+        hidden_params: hidden,
     })
 }
 
@@ -436,7 +459,7 @@ fn hf_args<'args>(response: &'args ResponseView<'args>) -> CompletionArgs<'args>
 async fn charge_prefetches_hf_metadata() {
     let (service, calls) = hf_service(64);
     let usage = usage(10, 5);
-    let response = hf_view(&usage);
+    let response = hf_view(&usage, None);
     let args = hf_args(&response);
     let call = Call {
         args: &args,
@@ -461,7 +484,7 @@ async fn charge_prefetches_hf_metadata() {
 async fn charge_caches_the_config() {
     let (service, calls) = hf_service(64);
     let usage = usage(10, 5);
-    let response = hf_view(&usage);
+    let response = hf_view(&usage, None);
     let args = hf_args(&response);
     let call = Call {
         args: &args,
@@ -483,7 +506,7 @@ async fn charge_caches_the_config() {
 async fn disabled_cache_keeps_the_soft_record() {
     let (service, calls) = hf_service(0);
     let usage = usage(10, 5);
-    let response = hf_view(&usage);
+    let response = hf_view(&usage, None);
     let args = hf_args(&response);
     let call = Call {
         args: &args,
@@ -506,7 +529,7 @@ async fn disabled_cache_keeps_the_soft_record() {
 async fn eviction_leaves_a_soft_record_until_the_next_charge() {
     let (service, calls) = hf_service(1);
     let usage = usage(10, 5);
-    let response = hf_view(&usage);
+    let response = hf_view(&usage, None);
     let args = hf_args(&response);
     let call = Call {
         args: &args,
@@ -537,9 +560,132 @@ async fn eviction_leaves_a_soft_record_until_the_next_charge() {
 async fn absent_billing_model_skips_the_fetch() {
     let (service, calls) = hf_service(64);
     let usage = usage(10, 5);
-    let response = hf_view(&usage);
+    let response = hf_view(&usage, None);
     let mut args = hf_args(&response);
     args.billing.model = None;
     service.prefetch_model_info(&args.billing).await;
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn inferred_provider_prefetches_under_the_price_key() {
+    let (service, calls) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage, None);
+    let mut args = hf_args(&response);
+    args.billing.model = Some("huggingface/org/model");
+    args.billing.custom_llm_provider = None;
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let charge = service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .unwrap();
+    assert_eq!(charge, Decimal::ZERO);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let record = service
+        .lookup
+        .effective_model_info("org/model", Some("huggingface"))
+        .expect("the prefetch caches the record under the pricing key");
+    assert!(
+        matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
+    );
+}
+
+#[tokio::test]
+async fn cache_hit_skips_hf_prefetch() {
+    let (service, calls) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage, None);
+    let args = hf_args(&response);
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let charge = response_cost::<_, Stored, _, _>(&service, &call, Some(true), &mut clock, None)
+        .await
+        .unwrap();
+    assert_eq!(charge, Decimal::ZERO);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn provider_cost_header_skips_hf_prefetch() {
+    let (service, calls) = hf_service(64);
+    let usage = usage(10, 5);
+    let hidden = header();
+    let response = hf_view(&usage, Some(&hidden));
+    let args = hf_args(&response);
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let charge = response_cost::<_, Stored, _, _>(&service, &call, Some(false), &mut clock, None)
+        .await
+        .unwrap();
+    assert_eq!(charge, dec("0.5"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn custom_token_rates_skip_hf_prefetch() {
+    let (service, calls) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage, None);
+    let mut args = hf_args(&response);
+    args.charge.custom_cost_per_token = Some(CustomCostPerToken {
+        input_cost_per_token: dec("0.01"),
+        output_cost_per_token: dec("0.02"),
+        cache_read_input_token_cost: None,
+        cache_creation_cost: None,
+    });
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let charge = service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .unwrap();
+    assert_eq!(charge, dec("0.2"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn custom_second_rate_skips_hf_prefetch() {
+    let (service, calls) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage, None);
+    let mut args = hf_args(&response);
+    args.charge.custom_cost_per_second = Some(dec("2"));
+    args.charge.total_time = Some(dec("2000"));
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let charge = service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .unwrap();
+    assert_eq!(charge, dec("4"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn pending_transport_keeps_the_soft_charge() {
+    let service = configured_service(&AdjustmentSettings::default(), PendingClient, 64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage, None);
+    let args = hf_args(&response);
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let settled = service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .now_or_never()
+        .expect("the synchronous charge settles without waiting for the config");
+    assert_eq!(settled.unwrap(), Decimal::ZERO);
 }
