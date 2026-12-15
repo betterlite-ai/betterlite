@@ -3,7 +3,6 @@ use std::fmt::Debug;
 
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::{CallbackList as RegistryList, CallbackPhase};
-use tokio::sync::RwLock;
 
 use crate::deployment_sync::callbacks::{CallbackEntry, CallbackList};
 
@@ -15,10 +14,13 @@ pub(super) fn logger_names(registry: &CallbackRegistry) -> BTreeSet<String> {
         .collect()
 }
 
-pub(super) fn try_guard<Guard, Error: Debug>(
+pub(super) fn try_guard<Guard, Error>(
     result: Result<Guard, Error>,
     operation: &'static str,
-) -> Option<Guard> {
+) -> Option<Guard>
+where
+    Error: Debug,
+{
     match result {
         Ok(guard) => Some(guard),
         Err(error) => {
