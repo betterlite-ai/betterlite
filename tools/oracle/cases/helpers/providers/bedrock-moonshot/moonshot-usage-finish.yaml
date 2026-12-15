@@ -11,6 +11,15 @@ call:
         {"index":7,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"two","type":"function","function":{"name":"g","arguments":"{}"}}]},"finish_reason":"stop"}
       ],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}
 calls:
+  - bedrock_moonshot:
+      function: reply
+      body: |
+        {"model":"moonshot.kimi","id":"r","created":42,"system_fingerprint":"fp-b","choices":[
+          {"index":-1,"finish_reason":"stop","message":{"role":"assistant","content":null,"reasoning_items":[],"tool_calls":[
+            {"id":"one","custom":null,"function":{"name":"f","arguments":"{}"}},
+            {"id":"bundle","type":"function","function":{"name":"multi_tool_use.parallel","arguments":"{\"tool_uses\":[{\"recipient_name\":\"functions.weather\",\"parameters\":{\"city\":\"Roma\"}},{\"recipient_name\":\"time\",\"parameters\":{\"zone\":\"UTC\",\"offset\":0}}]}"}}
+          ]}}
+        ],"usage":{"prompt_tokens":3,"completion_tokens":8,"total_tokens":11}}
   - bedrock_moonshot: {function: error, status: 429, message: busy, headers: {retry-after: '7', x-request-id: fixture}}
 env: {LITELLM_RUST: 'false'}
 compare: {ignore: []}

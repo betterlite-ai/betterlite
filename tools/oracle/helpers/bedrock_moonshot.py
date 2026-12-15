@@ -113,6 +113,7 @@ class Message(TypedDict):
     provider_specific_fields: dict[str, JsonValue] | None
     annotations: NotRequired[list[JsonValue]]
     reasoning_content: NotRequired[str | None]
+    reasoning_items: NotRequired[list[JsonValue]]
     reasoning: NotRequired[str]
     custom: NotRequired[str]
 

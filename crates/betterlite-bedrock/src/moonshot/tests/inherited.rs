@@ -22,14 +22,15 @@ use uuid::Uuid;
 #[test]
 fn gpt_choice_fields() {
     let response = decode(br#"{"choices":[
-        {"finish_details":"max_tokens","flags":["a"],"message":{"role":"user","content":"<reasoning>x</reasoning>y"}},
-        {"index":3,"finish_reason":"length","message":{"role":"","tool_calls":[{"function":{"name":"f","arguments":"{}"}}]}},
+        {"index":-1,"finish_details":"max_tokens","flags":["a"],"message":{"role":"user","content":"<reasoning>x</reasoning>y"}},
+        {"index":3,"finish_reason":"length","message":{"role":"","tool_calls":[{"custom":null,"function":{"name":"f","arguments":"{}"}}]}},
         {"finish_reason":"stop","message":{"tool_calls":[{"id":"id","function":{"name":"g","arguments":"{}"}}]}}
     ]}"#).unwrap();
     let first = &response.choices[0];
     assert_eq!(first.index, Some(0));
     assert_eq!(first.finish_reason.as_deref(), Some("length"));
     let native = first.provider_specific_fields.as_ref().unwrap();
+    assert!(!native.contains_key("index"));
     assert_eq!(
         first.message.as_ref().unwrap().role.as_deref(),
         Some("user")
@@ -75,7 +76,7 @@ fn gpt_finish_fallbacks() {
 fn gpt_standard_metadata() {
     let response = decode(
         br#"{"choices":[{"enhancements":{"extra":1},"logprobs":{"content":[]},
-        "message":{"role":"assistant","thinking_blocks":[],"audio":{"id":"a"},"images":[],
+        "message":{"role":"assistant","thinking_blocks":[],"reasoning_items":[],"audio":{"id":"a"},"images":[],
         "tool_calls":[{"id":"one","custom":{"name":"f","input":"text"}}]}}]}"#,
     )
     .unwrap();
@@ -94,6 +95,7 @@ fn gpt_standard_metadata() {
     assert_eq!(extra.len(), 1);
     assert!(message.metadata.contains_key("audio"));
     assert!(message.metadata.contains_key("images"));
+    assert!(!message.metadata.contains_key("reasoning_items"));
     let call = &message.tool_calls.as_ref().unwrap()[0];
     assert_eq!(call.kind.as_deref(), Some("custom"));
     assert_eq!(call.id.as_deref(), Some("one"));
@@ -188,4 +190,76 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Reply, ReplyError> {
         input,
         Uuid::nil,
     )
+}
+
+#[test]
+fn parallel_tool_uses() {
+    let reply = decode(br#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","tool_calls":[
+        {"id":"before","type":"function","function":{"name":"keep","arguments":"{}"}},
+        {"id":"bundle","type":"function","function":{"name":"multi_tool_use.parallel","arguments":"{\"tool_uses\":[{\"recipient_name\":\"functions.weather\",\"parameters\":{\"city\":\"Roma\"}},{\"recipient_name\":\"time\",\"parameters\":{\"zone\":\"UTC\",\"offset\":0}}]}"}},
+        {"id":"after","type":"custom","custom":{"name":"free","input":"a"}}
+    ]}}]}"#).unwrap();
+    let choice = &reply.choices[0];
+    assert_eq!(choice.finish_reason.as_deref(), Some("tool_calls"));
+    let calls = choice
+        .message
+        .as_ref()
+        .unwrap()
+        .tool_calls
+        .as_ref()
+        .unwrap();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].id.as_deref(), Some("before"));
+    assert_eq!(calls[1].id.as_deref(), Some("bundle_0"));
+    assert_eq!(calls[1].kind.as_deref(), Some("function"));
+    let weather = calls[1].function.as_ref().unwrap();
+    assert_eq!(weather.name.as_deref(), Some("weather"));
+    assert_eq!(weather.arguments, r#"{"city": "Roma"}"#);
+    assert_eq!(calls[2].id.as_deref(), Some("bundle_1"));
+    let time = calls[2].function.as_ref().unwrap();
+    assert_eq!(time.name.as_deref(), Some("time"));
+    assert_eq!(time.arguments, r#"{"zone": "UTC", "offset": 0}"#);
+    assert_eq!(calls[3].id.as_deref(), Some("after"));
+}
+
+#[test]
+fn invalid_arguments_cancel_parallel_repair() {
+    let reply = decode(br#"{"choices":[{"message":{"tool_calls":[
+        {"id":"bundle","function":{"name":"multi_tool_use.parallel","arguments":"{\"tool_uses\":[{\"recipient_name\":\"functions.f\",\"parameters\":{}}]}"}},
+        {"id":"raw","function":{"name":"ordinary","arguments":"not JSON"}}
+    ]}}]}"#).unwrap();
+    let calls = reply.choices[0]
+        .message
+        .as_ref()
+        .unwrap()
+        .tool_calls
+        .as_ref()
+        .unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].id.as_deref(), Some("bundle"));
+    assert_eq!(calls[1].kind.as_deref(), Some("function"));
+}
+
+#[test]
+fn empty_parallel_calls_keep_the_wrapper() {
+    let reply = decode(br#"{"choices":[{"message":{"tool_calls":[
+        {"id":"bundle","function":{"name":"multi_tool_use.parallel","arguments":"{\"tool_uses\":[]}"}}
+    ]}}]}"#).unwrap();
+    let calls = reply.choices[0]
+        .message
+        .as_ref()
+        .unwrap()
+        .tool_calls
+        .as_ref()
+        .unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id.as_deref(), Some("bundle"));
+    assert!(matches!(
+        decode(
+            br#"{"choices":[{"message":{"tool_calls":[
+        {"id":"bundle","function":{"name":"multi_tool_use.parallel","arguments":"{}"}}
+    ]}}]}"#
+        ),
+        Err(ReplyError::Shape(_))
+    ));
 }
