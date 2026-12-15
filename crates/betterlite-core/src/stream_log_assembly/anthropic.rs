@@ -161,24 +161,22 @@ fn transform_message(
         logger_fn: None,
         now: state.completion_start_time.unwrap_or(state.start_time),
     };
-    let (upstream, mode) = if let Some(stored) = state.httpx_response.take() {
-        (stored, Some(false))
-    } else {
-        let served: ServedMessage = convert(body)
-            .map_err(|_error| SuccessError::LoggedResult("Invalid Anthropic message".to_owned()))?;
-        let bytes =
-            serde_json::to_vec(&served).map_err(|source| SuccessError::PayloadJson { source })?;
-        (
-            UpstreamResponse {
-                status: 200,
-                headers: HeaderMap::new(),
-                body: bytes,
-            },
-            None,
-        )
+    if let Some(upstream) = state.httpx_response.take() {
+        let outcome = run_transform(state, envelope, &upstream, Some(false), &env);
+        state.httpx_response = Some(upstream);
+        return outcome;
+    }
+    let served: ServedMessage = convert(body)
+        .map_err(|_error| SuccessError::LoggedResult("Invalid Anthropic message".to_owned()))?;
+    let synthetic = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: serde_json::to_vec(&served).map_err(|source| SuccessError::PayloadJson { source })?,
     };
-    let outcome = run_transform(state, envelope, &upstream, mode, &env);
-    state.httpx_response = mode.map(|_| upstream);
+    // LiteLLM's parsed-message path skips post_call, which B580's public transform always runs.
+    let details = mem::take(&mut state.model_call_details);
+    let outcome = run_transform(state, envelope, &synthetic, None, &env);
+    state.model_call_details = details;
     outcome
 }
 
@@ -204,8 +202,6 @@ fn run_transform(
         headers: &upstream.headers,
         body: &upstream.body,
     };
-    // B580 reaches the parsed transform through post_call. Keep that raw body out of success callbacks.
-    let details = mem::take(&mut state.model_call_details);
     let outcome = transform_response(
         envelope,
         &raw,
@@ -213,7 +209,6 @@ fn run_transform(
         LogContext { state, env },
         &Reasoning,
     );
-    state.model_call_details = details;
     state.optional_params = optional;
     outcome.map_err(|_error| {
         SuccessError::LoggedResult("Could not transform the Anthropic response".to_owned())

@@ -31,6 +31,9 @@ impl StreamAssembler for LoggedStreamAssembler {
         if state.stream != Some(true) {
             return None;
         }
+        if let Some(complete) = self.chat.assemble(state, result, mode) {
+            return Some(complete);
+        }
         if let SuccessResult::Other(Json::Object(event)) = result
             && let Some(response) = responses::assemble_responses_event(event)
         {
@@ -43,7 +46,7 @@ impl StreamAssembler for LoggedStreamAssembler {
             let response = assemble_completed_interaction(&chunk)?;
             return convert(&response).ok();
         }
-        self.chat.assemble(state, result, mode)
+        None
     }
 
     fn logged_result(

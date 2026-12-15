@@ -170,11 +170,32 @@ fn interaction_status_trims_event_fields(
 #[rstest]
 #[case::absent(r#"{"event_type":"interaction.completed"}"#)]
 #[case::progress(r#"{"status":"in_progress","interaction":{"id":"unused"}}"#)]
-#[case::requires_action(
-    r#"{"event_type":"interaction.requires_action","object":"text_completion"}"#
-)]
+#[case::requires_action(r#"{"event_type":"interaction.requires_action","object":"interaction"}"#)]
 fn interaction_unfinished_never_delegates(#[case] raw: &str) {
     assert_eq!(assemble("create_interaction", raw), None);
+}
+
+#[test]
+fn delegates_chat_before_interaction() {
+    let logging = state("create", Some(true));
+    let chat = SuccessResult::Chat(
+        from_str(r#"{"id":"chatcmpl-fixed","object":"chat.completion"}"#).unwrap(),
+    );
+    assert_eq!(
+        ASSEMBLER
+            .assemble(&logging, &chat, SuccessMode::Async)
+            .as_ref(),
+        Some(chat.response())
+    );
+}
+
+#[test]
+fn delegates_text_before_interaction() {
+    let text = r#"{"event_type":"interaction.requires_action","object":"text_completion"}"#;
+    assert_eq!(
+        assemble("create_interaction", text),
+        Some(from_str(text).unwrap())
+    );
 }
 
 #[rstest]
@@ -256,6 +277,7 @@ fn logged_anthropic_dict(#[case] streamed: Option<&str>, #[case] expected: &str)
     logging
         .optional_params
         .insert("speed".to_owned(), Json::Text("fast".to_owned()));
+    let details = logging.model_call_details.clone();
     let value = to_value(logged(&mut logging, BODY)).unwrap();
     assert_eq!(value["id"], expected);
     assert_eq!(value["model"], "claude");
@@ -265,13 +287,38 @@ fn logged_anthropic_dict(#[case] streamed: Option<&str>, #[case] expected: &str)
         Json::deserialize(&value["_hidden_params"]["additional_headers"]).unwrap(),
         Json::Object(Extra::new())
     );
-    assert!(!logging.model_call_details.contains_key("original_response"));
+    assert_eq!(logging.model_call_details, details);
+}
+
+fn assert_post_call(logging: &LoggingState, body: &str) {
+    let details = &logging.model_call_details;
+    assert_eq!(details.get("input"), Some(&Json::List(Vec::new())));
+    assert_eq!(
+        details.get("original_response"),
+        Some(&Json::Text(body.to_owned()))
+    );
+    assert_eq!(
+        details.get("additional_args"),
+        Some(&from_str::<Json>(r#"{"complete_input_dict":{}}"#).unwrap())
+    );
+    assert_eq!(
+        details.get("log_event_type"),
+        Some(&Json::Text("post_api_call".to_owned()))
+    );
+    assert!(!details.contains_key("httpx_response"));
 }
 
 #[test]
 fn logged_anthropic_upstream() {
     let mut logging = state(ANTHROPIC, None);
     logging.httpx_response = Some(upstream(BODY));
+    logging
+        .model_call_details
+        .insert("input".to_owned(), Json::Text("previous".to_owned()));
+    logging.model_call_details.insert(
+        "log_event_type".to_owned(),
+        Json::Text("successful_api_call".to_owned()),
+    );
     let value = to_value(logged(&mut logging, r#"{"id":"served"}"#)).unwrap();
     assert_eq!(value["id"], "served");
     assert_eq!(value["usage"]["total_tokens"], 5_i64);
@@ -279,8 +326,7 @@ fn logged_anthropic_upstream() {
         value["_hidden_params"]["additional_headers"]["llm_provider-request-id"],
         "trace"
     );
-    assert!(!logging.model_call_details.contains_key("httpx_response"));
-    assert!(!logging.model_call_details.contains_key("original_response"));
+    assert_post_call(&logging, BODY);
     assert!(logging.httpx_response.is_some());
 }
 
@@ -505,15 +551,19 @@ fn logged_genai_blocked_prompt() {
 }
 
 #[test]
-fn logged_httpx_failure_keeps_markers_and_drops_raw_text() {
+fn logged_httpx_failure_records_post_call_before_decode() {
     let mut logging = state(ANTHROPIC, Some(false));
     logging.httpx_response = Some(upstream("private invalid body"));
-    let details = logging.model_call_details.clone();
+    logging
+        .optional_params
+        .insert("speed".to_owned(), Json::Text("fast".to_owned()));
+    let optional = logging.optional_params.clone();
     let error = ASSEMBLER
         .logged_result(&mut logging, SuccessResult::Other(Json::Null))
         .unwrap_err();
     assert!(!error.to_string().contains("private"));
-    assert_eq!(logging.model_call_details, details);
+    assert_post_call(&logging, "private invalid body");
+    assert_eq!(logging.optional_params, optional);
     assert_eq!(
         logging.httpx_response.unwrap().body.as_slice(),
         b"private invalid body"
