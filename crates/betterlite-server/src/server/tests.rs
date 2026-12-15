@@ -58,13 +58,18 @@ async fn hold_open(listener: TcpListener) {
     pending::<()>().await;
 }
 
+// a server that never logs the listening line fails the test instead of waiting for nextest's slow-timeout
 async fn wait_until_listening(log: &Path) {
-    while !read_to_string(log)
-        .unwrap()
-        .contains("betterlite server listening")
-    {
-        sleep(Duration::from_millis(10)).await;
-    }
+    timeout(Duration::from_secs(30), async {
+        while !read_to_string(log)
+            .unwrap()
+            .contains("betterlite server listening")
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 // the listener is bound before the signal handler, so only the listening line says SIGTERM is handled

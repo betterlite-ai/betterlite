@@ -15,12 +15,15 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::Shared;
 use crate::routes::guarded;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared_from_process;
+use crate::state::ServerState;
+use crate::state::logging_wiring;
 
 fn config_for(source: &str) -> Config {
     ConfigLoader {
@@ -120,7 +123,9 @@ async fn shared_held_request_counts_in_shutdown_drain() {
     let request = Request::get("/hold").body(Body::empty()).unwrap();
     let mut serving = JoinSet::new();
     serving.spawn(async move { application.oneshot(request).await });
-    started.notified().await;
+    timeout(Duration::from_secs(30), started.notified())
+        .await
+        .unwrap();
     let drained = shared
         .shutdown
         .wait_for_drain(Some(Duration::ZERO), false)
@@ -132,4 +137,25 @@ async fn shared_held_request_counts_in_shutdown_drain() {
     assert_eq!(response.status(), StatusCode::OK);
     drop(response);
     assert_eq!(shared.in_flight.stats().current, 0);
+}
+
+#[tokio::test]
+async fn shared_logging_slot_builds_wiring_over_the_shared_assembler() {
+    let config = config_for("");
+    let environment = BTreeMap::new();
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    let state = Arc::new(ServerState::new(
+        &config,
+        Arc::new(chat),
+        Arc::clone(&shared),
+    ));
+    let wiring = logging_wiring::Slot::wiring(&state).unwrap();
+    assert!(Arc::ptr_eq(
+        &wiring.success.stream_assembler,
+        &shared.stream_assembler
+    ));
+    let stored = logging_wiring::Slot::wiring(&state).unwrap();
+    assert!(Arc::ptr_eq(&wiring, &stored));
+    wiring.pipeline.stop().await;
 }
