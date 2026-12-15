@@ -97,14 +97,14 @@ enum SpendTarget {
 
 impl DatabaseGlobalSpend {
     async fn cached_spend(&self, key: &str) -> Result<Option<CacheValue>, FetcherCacheError> {
-        let (payload, target) = match self.cache.async_get(key, false).await {
-            Some(hit) => (hit, SpendTarget::Request),
-            None => {
-                let Some(value) = self.fetcher.cache.async_get_cache(key).await? else {
-                    return Ok(None);
-                };
-                (spend_payload(value)?, SpendTarget::Both)
-            }
+        let auth_total = self.cache.async_get(key, false).await;
+        let (payload, target) = if let Some(hit) = auth_total {
+            (hit, SpendTarget::Request)
+        } else {
+            let Some(value) = self.fetcher.cache.async_get_cache(key).await? else {
+                return Ok(None);
+            };
+            (spend_payload(value)?, SpendTarget::Both)
         };
         let stored = self.publish_spend(key, &payload, None, target).await?;
         Ok(Some(stored))

@@ -136,11 +136,11 @@ async fn auth_cache_write_errors_keep_the_backend_cause() {
         .unwrap()
         .downcast_ref::<AuthCacheError>()
         .unwrap();
-    let AuthCacheError::Backend(cause) = auth else {
+    let AuthCacheError::Backend(backend) = auth else {
         panic!("the unsupported numeric range should come from the backend");
     };
     assert!(matches!(
-        cause.as_ref(),
+        backend.as_ref(),
         DualCacheError::UnrepresentableValue
     ));
     assert_eq!(store.cache.async_get(key, false).await, None);
