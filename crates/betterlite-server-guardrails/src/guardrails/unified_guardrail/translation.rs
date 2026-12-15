@@ -10,6 +10,7 @@ use betterlite_guardrails::guardrail_translation::{
     BaseTranslation, StreamingScanKey, TranslationCall,
 };
 use betterlite_guardrails::llm_passthrough_dispatch::LlmPassthroughRouteHandler;
+use betterlite_guardrails::mistral_ocr_guardrail::OcrHandler;
 
 use super::failures::AdapterFailure;
 use super::other_adapters::RerankTranslation;
@@ -52,6 +53,7 @@ where
     Rerank(RerankTranslation),
     GoogleGenAi(GoogleGenAiTranslation),
     Mcp(McpTranslation),
+    Ocr(OcrHandler),
 }
 
 macro_rules! each_variant {
@@ -72,6 +74,7 @@ macro_rules! each_variant {
             UnifiedTranslation::Rerank($inner) => $body,
             UnifiedTranslation::GoogleGenAi($inner) => $body,
             UnifiedTranslation::Mcp($inner) => $body,
+            UnifiedTranslation::Ocr($inner) => $body,
         }
     };
 }
