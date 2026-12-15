@@ -35,16 +35,6 @@ impl LiveFieldRuntime {
             startup_values,
         }
     }
-
-    // startup construction with the lifespan's injected environment snapshot
-    pub fn from_startup(
-        overrides: Arc<RuntimeOverrides>,
-        loaded_settings: BTreeMap<String, JsonValue>,
-        environment: &BTreeMap<String, String>,
-    ) -> Result<Self, EnvError> {
-        let resolved = resolve_startup_settings(loaded_settings, environment)?;
-        Ok(Self::new(overrides, resolved))
-    }
 }
 
 // Module attributes start at their defaults or the prompt-caching environment; loaded litellm_settings then replace them
@@ -58,7 +48,9 @@ pub fn resolve_startup_settings(
         .map(|field| {
             let value = match loaded_settings.remove(field.name) {
                 Some(value) => value,
-                None => startup_value(field, environment, prompt_caching),
+                None if field.name == PROMPT_CACHING_FIELD => JsonValue::Bool(prompt_caching),
+                None if field.name == PROMPT_CACHING_TTL_FIELD => prompt_caching_ttl(environment),
+                None => default_value(field),
             };
             Ok((field.name.to_owned(), value))
         })
@@ -77,18 +69,6 @@ fn resolved_startup_values(
             (field.name, value)
         })
         .collect()
-}
-
-fn startup_value(
-    field: UiLitellmField,
-    environment: &BTreeMap<String, String>,
-    prompt_caching: bool,
-) -> JsonValue {
-    match field.name {
-        PROMPT_CACHING_FIELD => JsonValue::Bool(prompt_caching),
-        PROMPT_CACHING_TTL_FIELD => prompt_caching_ttl(environment),
-        _ => default_value(field),
-    }
 }
 
 // litellm/__init__.py reads LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING at import; betterlite_env::flag is the shared parser

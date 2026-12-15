@@ -24,7 +24,9 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use rstest::rstest;
 use serde_json::json;
 
-use super::{LiveFieldRuntime, PROMPT_CACHING_ENV, PROMPT_CACHING_TTL_ENV};
+use super::{
+    LiveFieldRuntime, PROMPT_CACHING_ENV, PROMPT_CACHING_TTL_ENV, resolve_startup_settings,
+};
 use crate::config_fields::litellm_fields::{UI_FIELDS, UiLitellmField};
 use crate::config_fields::ports::{
     ConfigFieldCaller, ConfigFieldDatabase, ConfigFieldRowError, ConfigFieldRows,
@@ -266,9 +268,9 @@ fn build_test_env(
     let rows: Arc<dyn ConfigFieldRows> = Arc::new(StoredRows {
         litellm_settings: None,
     });
-    let runtime =
-        LiveFieldRuntime::from_startup(Arc::clone(&overrides), loaded_settings, environment)
-            .expect("startup settings");
+    let resolved =
+        resolve_startup_settings(loaded_settings, environment).expect("startup settings");
+    let runtime = LiveFieldRuntime::new(Arc::clone(&overrides), resolved);
     TestEnv {
         runtime,
         overrides,
@@ -451,11 +453,7 @@ fn live_runtime_prompt_caching_env_treats_empty_flag_and_unknown_ttl_as_unset() 
 #[test]
 fn live_runtime_invalid_prompt_caching_env_is_an_error() {
     let environment = prompt_caching_env(Some("maybe"), None);
-    let Err(error) = LiveFieldRuntime::from_startup(
-        Arc::new(RuntimeOverrides::default()),
-        BTreeMap::new(),
-        &environment,
-    ) else {
+    let Err(error) = resolve_startup_settings(BTreeMap::new(), &environment) else {
         panic!("an invalid flag is an error");
     };
     assert_eq!(
@@ -504,8 +502,9 @@ fn live_runtime_override_replaces_prompt_caching_env() {
     overrides.set("enable_anthropic_prompt_caching", json!(false));
     overrides.set("anthropic_prompt_caching_ttl", json!("5m"));
     let environment = prompt_caching_env(Some("true"), Some("1h"));
-    let runtime = LiveFieldRuntime::from_startup(overrides, BTreeMap::new(), &environment)
-        .expect("startup settings");
+    let resolved =
+        resolve_startup_settings(BTreeMap::new(), &environment).expect("startup settings");
+    let runtime = LiveFieldRuntime::new(overrides, resolved);
     assert_eq!(
         runtime.ui_litellm_field(ui_field("enable_anthropic_prompt_caching")),
         json!(false)
