@@ -125,11 +125,8 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         cache: ModelInfoCache,
     ) -> Result<Self, LookupError> {
         let catalog = Arc::new(ModelCatalog::parse(model_cost, UnknownFields::Warn)?);
-        Ok(Self {
-            hf,
-            cache,
-            ..CatalogLookup::new(model_cost, catalog, settings)?
-        })
+        let base = CatalogLookup::new(model_cost, catalog, settings)?;
+        Ok(Self { hf, cache, ..base })
     }
 
     pub fn resolution(&self) -> ResolutionContext<'_> {
@@ -167,13 +164,15 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             .await;
     }
 
-    pub async fn prefetch_with<Transport: ModelInfoClient>(
+    pub async fn prefetch_with<Transport>(
         &self,
         hf: &HfConfigClient<Transport>,
         model: &str,
         custom_llm_provider: Option<&str>,
         region_name: Option<&str>,
-    ) {
+    ) where
+        Transport: ModelInfoClient,
+    {
         let resolution = self.resolution();
         let Ok(names) = names_for(model, custom_llm_provider, region_name, self, &resolution)
         else {

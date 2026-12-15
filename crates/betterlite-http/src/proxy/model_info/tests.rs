@@ -33,7 +33,7 @@ async fn get_maps_the_response() {
     client.limits.body_bytes = 2;
     let response = client.get(&request(&server)).await.unwrap();
     assert_eq!(response.status, 404);
-    assert_eq!(response.headers.get("x-tag").unwrap(), &["a", "b"]);
+    assert_eq!(response.headers["x-tag"], ["a", "b"]);
     assert!(!response.headers.contains_key("x-bad"));
     assert_eq!(response.body, b"{}");
 }
@@ -46,8 +46,7 @@ async fn get_sends_the_request_headers() {
         .headers
         .push(("Authorization", SecretString::from("Bearer sample")));
     default_client().get(&query).await.unwrap();
-    let heads = server.heads.lock().unwrap();
-    let head = heads.first().unwrap();
+    let head = server.heads.lock().unwrap().pop().unwrap();
     assert!(head.starts_with("GET /org/model/raw/main/config.json HTTP/1.1\r\n"));
     assert!(head.contains("\r\nauthorization: Bearer sample\r\n"));
 }

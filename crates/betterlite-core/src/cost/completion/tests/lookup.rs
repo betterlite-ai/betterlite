@@ -233,7 +233,10 @@ impl ModelInfoClient for PendingHf {
     }
 }
 
-fn configured<Client: ModelInfoClient>(client: Client) -> CatalogLookup<Client> {
+fn configured<Client>(client: Client) -> CatalogLookup<Client>
+where
+    Client: ModelInfoClient,
+{
     CatalogLookup::with_model_info(
         CATALOG.as_bytes(),
         settings(),
@@ -264,7 +267,7 @@ fn assert_hf(lookup: &dyn PriceLookup, expected: Option<i64>) {
         matches!(record.get("litellm_provider"), Some(Scalar::Text(value)) if value == "huggingface")
     );
     assert!(matches!(record.get("mode"), Some(Scalar::Text(value)) if value == "chat"));
-    let tokens = match record.get("max_tokens").unwrap() {
+    let tokens = match &record["max_tokens"] {
         Scalar::Number(value) => Some(value.as_i64().unwrap()),
         Scalar::Null => None,
         Scalar::Bool(_) | Scalar::Text(_) | Scalar::Object(_) | Scalar::Array(_) => {

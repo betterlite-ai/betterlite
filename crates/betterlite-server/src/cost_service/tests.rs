@@ -85,11 +85,14 @@ fn service(adjustments: &AdjustmentSettings) -> CostService<ProviderFormulas, No
     configured_service(adjustments, NoHfConfig, 0)
 }
 
-fn configured_service<Client: ModelInfoClient + 'static>(
+fn configured_service<Client>(
     adjustments: &AdjustmentSettings,
     client: Client,
     capacity: i64,
-) -> CostService<ProviderFormulas, Client> {
+) -> CostService<ProviderFormulas, Client>
+where
+    Client: ModelInfoClient + 'static,
+{
     let settings = LookupSettings {
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
