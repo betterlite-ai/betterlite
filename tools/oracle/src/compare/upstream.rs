@@ -99,6 +99,14 @@ fn rendered_pointers(left: &[ProviderRequest], right: &[ProviderRequest]) -> BTr
             if left_part.filename.is_some() && right_part.filename.is_some() {
                 rendered.insert(format!("/upstream/{index}/parts/{part}/filename"));
             }
+            if left_part.filename.is_some() || right_part.filename.is_some() {
+                rendered.insert(format!("/upstream/{index}/parts/{part}/metadata/filename"));
+            }
+            if left_part.content_type.is_some() || right_part.content_type.is_some() {
+                rendered.insert(format!(
+                    "/upstream/{index}/parts/{part}/metadata/content_type"
+                ));
+            }
         }
     }
     rendered
@@ -159,6 +167,18 @@ fn compare_body(
             pointer: format!("/upstream/{index}/parts/{part}/filename"),
             message: GENERATED_FILENAMES_DIFFER.to_owned(),
         });
+    }
+    for (part, (left_part, right_part)) in left_parts.iter_mut().zip(&mut right_parts).enumerate() {
+        if selected.contains(format!("/upstream/{index}/parts/{part}/metadata/filename").as_str()) {
+            left_part.filename = None;
+            right_part.filename = None;
+        }
+        if selected
+            .contains(format!("/upstream/{index}/parts/{part}/metadata/content_type").as_str())
+        {
+            left_part.content_type = None;
+            right_part.content_type = None;
+        }
     }
     // two decoded captures compare part by part, so only their random boundaries may differ
     let Some(pointer) = first_part_difference(&left_parts, &right_parts) else {

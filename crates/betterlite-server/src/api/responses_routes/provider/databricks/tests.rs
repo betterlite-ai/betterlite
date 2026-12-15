@@ -20,6 +20,7 @@ use betterlite_core::api::responses_create_http::config::{
     CreateConfig as _, CreateParams, CreateSignRequest, CreateTransformRequest, ExtraBodyRequest,
     Headers, Params as RequestParams,
 };
+use betterlite_core::api::responses_parameters::error::ResponsesParametersError;
 use betterlite_core::api::responses_parameters::provider::ResponsesParamProvider as _;
 use betterlite_core::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
 use betterlite_http::proxy::ProxiedClient;
@@ -291,6 +292,54 @@ fn map_params_clamps_only_low_integer_output_tokens() {
 }
 
 #[test]
+fn gpt5_sampling_params_are_rejected_or_dropped() {
+    let environment = BTreeMap::new();
+    let request = provider(&environment, test_client());
+    for (name, value) in [
+        (
+            "temperature",
+            JsonValue::Number(serde_json::Number::from_f64(0.5_f64).expect("finite value")),
+        ),
+        (
+            "top_p",
+            JsonValue::Number(serde_json::Number::from_f64(0.9_f64).expect("finite value")),
+        ),
+    ] {
+        let params = Params::from([(String::from(name), value)]);
+        let error = request
+            .map_params(&params, "databricks/databricks-gpt-5-nano", false)
+            .expect_err("GPT-5 sampling is unsupported without none-effort capability");
+        let ResponsesParametersError::UnsupportedParams {
+            provider,
+            model,
+            params: unsupported,
+        } = error
+        else {
+            panic!("the route returns an unsupported-parameters error");
+        };
+        assert_eq!(provider, "databricks");
+        assert_eq!(model, "databricks-gpt-5-nano");
+        assert_eq!(unsupported, name);
+    }
+
+    let params = Params::from([
+        (
+            String::from("temperature"),
+            JsonValue::Number(serde_json::Number::from_f64(0.5_f64).expect("finite value")),
+        ),
+        (
+            String::from("top_p"),
+            JsonValue::Number(serde_json::Number::from_f64(0.9_f64).expect("finite value")),
+        ),
+    ]);
+    let dropped = request
+        .map_params(&params, "databricks/databricks-gpt-5-nano", true)
+        .expect("drop_params removes unsupported sampling fields");
+    assert!(!dropped.contains_key("temperature"));
+    assert!(!dropped.contains_key("top_p"));
+}
+
+#[test]
 fn provider_metadata_and_default_hooks_reach_the_databricks_operation() {
     let environment = BTreeMap::new();
     let request = provider(&environment, test_client());
@@ -417,6 +466,23 @@ async fn databricks_route_reaches_serving_endpoints_responses_once() {
         Router::new(),
         Router::new(),
     );
+    for body in [
+        r#"{"model":"cloud-gpt","input":"hello","temperature":0.5}"#,
+        r#"{"model":"cloud-gpt","input":"hello","top_p":0.9}"#,
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/responses")
+                    .header("authorization", "Bearer sk-cloud-test")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .expect("the request builds"),
+            )
+            .await
+            .expect("the route answers");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
     let response = app
         .oneshot(
             Request::post("/v1/responses")

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 
 use betterlite_context::non_default_params::Params;
@@ -15,7 +15,10 @@ use betterlite_core::api::vector_store_http_write::error::{BaseLlmException, Hea
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_openai::reasoning_models::{ReasoningPolicy, select_policy};
 use betterlite_openai::response_events::{RawResponse, ResponsesReply, transform_response};
 use betterlite_openai::response_params::params::supported_openai_params;
 use betterlite_prompts::arguments::json::Object;
@@ -175,13 +178,76 @@ impl ResponsesParamProvider for DatabricksProvider<'_> {
     fn map_params(
         &self,
         params: &Params,
-        _model: &str,
-        _drop_params: bool,
+        model: &str,
+        drop_params: bool,
     ) -> Result<Params, Self::Error> {
         let mut mapped = params.clone();
         enforce_min_max_output_tokens(&mut mapped);
+        map_gpt_5_sampling_params(&mut mapped, model, drop_params)?;
         Ok(mapped)
     }
+}
+
+fn map_gpt_5_sampling_params(
+    params: &mut Params,
+    model: &str,
+    drop_params: bool,
+) -> Result<(), ResponsesParametersError> {
+    let model = model.rsplit('/').next().unwrap_or(model);
+    let catalog = CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
+    };
+    if !matches!(
+        select_policy(model, &catalog),
+        ReasoningPolicy::Gpt5 | ReasoningPolicy::Gpt5Search
+    ) {
+        return Ok(());
+    }
+
+    // Databricks GPT-5 cost entries do not declare supports_none_reasoning_effort.
+    let supports_none = false;
+    let reasoning_effort_is_none = supports_none
+        && params
+            .get("reasoning")
+            .and_then(|value| match value {
+                JsonValue::Object(reasoning) => reasoning.get("effort"),
+                _ => None,
+            })
+            .and_then(|value| match value {
+                JsonValue::Text(effort) => Some(effort.as_str()),
+                _ => None,
+            })
+            == Some("none");
+    let rejected_temperature = params.get("temperature").is_some_and(|value| match value {
+        JsonValue::Null => false,
+        JsonValue::Number(number) => number.as_f64() != Some(1.0),
+        _ => true,
+    }) && !reasoning_effort_is_none;
+    let rejected_top_p = params.contains_key("top_p") && !reasoning_effort_is_none;
+    if !rejected_temperature && !rejected_top_p {
+        return Ok(());
+    }
+    if drop_params {
+        if rejected_temperature {
+            params.shift_remove("temperature");
+        }
+        if rejected_top_p {
+            params.shift_remove("top_p");
+        }
+        return Ok(());
+    }
+    let rejected = match (rejected_temperature, rejected_top_p) {
+        (true, true) => "temperature, top_p",
+        (true, false) => "temperature",
+        (false, true) => "top_p",
+        (false, false) => return Ok(()),
+    };
+    Err(ResponsesParametersError::UnsupportedParams {
+        provider: String::from("databricks"),
+        model: model.to_owned(),
+        params: String::from(rejected),
+    })
 }
 
 impl CreateCapabilities for DatabricksProvider<'_> {

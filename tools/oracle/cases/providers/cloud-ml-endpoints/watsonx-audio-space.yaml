@@ -46,9 +46,7 @@ steps:
       headers_present: [content-type, x-litellm-call-id]
       upstream_headers: [authorization, accept, content-type]
       ignore:
-        - pointer: /upstream/0/body
-          why: >-
-            B9220 sends the multipart file part as filename upload with Content-Type
-            application/octet-stream while LiteLLM uses the prepared file's sample.wav and audio/wav,
-            and the comparator has no selector for those part metadata fields; method, path, query
-            and upstream headers are compared, and the route unit tests prove the form fields.
+        - pointer: /upstream/0/parts/3/metadata/filename
+          why: B9220 names the uploaded file upload; LiteLLM uses the prepared sample.wav filename.
+        - pointer: /upstream/0/parts/3/metadata/content_type
+          why: B9220 sends application/octet-stream; LiteLLM sends audio/wav.
