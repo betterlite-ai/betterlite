@@ -795,7 +795,7 @@ async fn shared_lock_cache_records_and_deletes_granted_owner() {
 async fn shared_lock_cache_records_denied_owner() {
     let denied = RecordingLock::new(Some(false));
     let cache = SharedLockCache {
-        shared: Arc::clone(&denied),
+        shared: Arc::<RecordingLock>::clone(&denied),
         owners: Mutex::new(BTreeMap::new()),
     };
     assert!(
