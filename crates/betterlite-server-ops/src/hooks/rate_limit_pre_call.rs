@@ -69,7 +69,7 @@ struct ProxyErrorEnvelope {
 
 impl RateLimitPreCallGate {
     #[must_use]
-    pub const fn main_limiter(&self) -> Option<&RateLimitPreCallHook> {
+    pub fn main_limiter(&self) -> Option<&RateLimitPreCallHook> {
         match &self.selection {
             LimiterSelection::V3(limiter) => Some(limiter.as_ref()),
             LimiterSelection::Legacy => None,
