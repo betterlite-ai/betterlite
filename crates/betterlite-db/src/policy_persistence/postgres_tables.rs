@@ -28,12 +28,12 @@ impl<'db> PolicyTableSource for PostgresPolicyTables<'db> {
     type Table = PostgresPolicyTable<'db>;
 
     fn policy_table(&self) -> Self::Table {
-        PostgresPolicyTable {
-            store: TableStore {
-                client: self.client,
-                publish: Arc::clone(&self.publish),
-            },
-        }
+        let Self { client, publish } = self;
+        let store = TableStore {
+            client: *client,
+            publish: Arc::clone(publish),
+        };
+        PostgresPolicyTable { store }
     }
 }
 
