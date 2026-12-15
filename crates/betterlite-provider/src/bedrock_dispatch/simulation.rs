@@ -37,6 +37,7 @@ pub(super) const fn uses_invoke(call: &Completion) -> bool {
         && !matches!(
             call.tag,
             Tag::Converse
+                | Tag::InvokeAgent
                 | Tag::AgentCore
                 | Tag::OpenAi
                 | Tag::RuntimeChatCompletions

@@ -7,15 +7,15 @@ pub mod legacy;
 mod mapping;
 mod nova;
 mod platform;
-mod reply;
+pub(crate) mod reply;
 mod request;
 pub mod runtime;
 mod selection;
 mod simulation;
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod transform;
 mod urls;
-mod wire;
+pub(crate) mod wire;
 
 use crate::bedrock_dispatch_contract::{
     BedrockDispatchError, BedrockOperation, BedrockPlanRequest, BedrockPrepared, dispatch,
@@ -51,7 +51,7 @@ pub enum BedrockChatResult {
     Complete(Vec<u8>),
 }
 #[derive(Clone, Debug)]
-pub struct BedrockChatPrepared(Box<gateway::Prepared>);
+pub struct BedrockChatPrepared(pub(crate) Box<gateway::Prepared>);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BedrockChat {
@@ -69,8 +69,6 @@ pub enum DispatchError {
     Config(#[from] ChatConfigError),
     #[error(transparent)]
     Mantle(#[from] MantleInputError),
-    #[error("no Bedrock route is installed for 'agent'")]
-    Agent,
     #[error("no Bedrock invoke config is installed for 'moonshot'")]
     Moonshot,
     #[error("Bedrock config unavailable")]
@@ -111,6 +109,7 @@ pub struct Completion {
     pub tag: Tag,
     // ConverseLike keeps the first selection for parameters when the stripped model selects another HTTP adapter.
     pub mapping_tag: Tag,
+    pub(crate) native: Option<NativeValidation>,
     pub shared_session: CompletionFlag,
     pub explicit_config: CompletionFlag,
     pub headers: BTreeMap<String, String>,
@@ -164,6 +163,7 @@ pub fn compose(
         route,
         tag,
         mapping_tag: tag,
+        native: None,
         target,
         price_map: input.plan.price_map,
         shared_session: CompletionFlag(
@@ -238,8 +238,11 @@ fn nova(input: &mut Call, globals: &Globals) {
     input.headers.clear();
 }
 
+pub type NativeValidation =
+    fn(&NativeHeadersRequest<'_>) -> Result<NativeHeaders, NativeHeaderError>;
+
 pub enum NativeAdapter {
-    ClaudePlatform(fn(&NativeHeadersRequest<'_>) -> Result<NativeHeaders, NativeHeaderError>),
+    ClaudePlatform(NativeValidation),
     Mantle(MantleMessagesConfig),
     Claude(MessagesConfig),
 }

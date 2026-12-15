@@ -45,6 +45,7 @@ fn guardrail(call: &mut Completion) -> Result<Params, OperationError> {
         Tag::Converse
             | Tag::ClaudePlatform
             | Tag::AgentCore
+            | Tag::InvokeAgent
             | Tag::OpenAi
             | Tag::RuntimeChatCompletions
     ) && let Some(config) = call.optional.shift_remove("guardrailConfig")
@@ -84,24 +85,24 @@ pub(super) fn validate( call: &mut Completion, runtime: &BedrockRuntime, index: 
             let input=HeaderInput{headers:&headers,api_key:call.api_key.as_ref(),configured_bearer:runtime.settings.deployments.get(index).and_then(|aws|aws.bearer_token.as_ref()),policy,litellm_params:&fields};
             auth::validate_environment(surface,&input).map_err(rejected)?
         }
-        Tag::Converse|Tag::ClaudePlatform|Tag::AgentCore=>return Ok(()),
+        Tag::Converse|Tag::ClaudePlatform|Tag::AgentCore|Tag::InvokeAgent=>return Ok(()),
         Tag::Mantle=>chat_headers(&headers,&mut raw,&fields,policy).map_err(rejected)?,
-        Tag::Titan|Tag::Anthropic|Tag::AnthropicClaude|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Nova|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot=>
+        Tag::Titan|Tag::Anthropic|Tag::AnthropicClaude|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Nova|Tag::Invoke|Tag::DeepSeekR1|Tag::Moonshot=>
             validate_environment(&headers,&mut raw,&fields,policy).map_err(rejected)?,
     };
     call.headers = merged.into_iter().collect();
     Ok(())
 }
 
-// AgentCore declares no supported OpenAI parameters.
+// Neither agent route declares any supported OpenAI parameters.
 #[rustfmt::skip]
-pub(super) fn agentcore( call: &mut Completion, chat: &ChatOperation, deployment: &Deployment, ) -> Result<(), OperationError> {
+pub(super) fn agent( call: &mut Completion, chat: &ChatOperation, deployment: &Deployment, ) -> Result<(), OperationError> {
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _) = parameter_policy(&fields, deployment)?;
     let listed = listed_parameters(&fields, &[], &call.model, deployment)?;
     call.optional
         .retain(|name, _| !listed.dropped_fields.contains(name));
-    for name in ["fake_stream", "json_mode"] {
+    for name in ["fake_stream", "json_mode", "stream"] {
         call.optional.shift_remove(name);
     }
     drop_nested_paths(&mut call.optional, &policy.additional_drop_params)?;

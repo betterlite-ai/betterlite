@@ -60,7 +60,7 @@ fn events(mut chunks: Chunks) -> BoxStream<'static, Result<Vec<u8>, InputError>>
     .boxed()
 }
 
-pub(super) fn stream(
+pub(crate) fn stream(
     inner: &Prepared,
     mut head: StreamHead,
     provider: &'static str,
@@ -191,7 +191,7 @@ fn invoke(inner: &Prepared, input: Native) -> Result<Frames, OperationError> {
     Ok(finish(replies, model, sources.clock, "bedrock"))
 }
 
-pub(super) fn fake(inner: &Prepared, body: &[u8]) -> Result<Frames, OperationError> {
+pub(crate) fn fake(inner: &Prepared, body: &[u8]) -> Result<Frames, OperationError> {
     let runtime = inner.shared.bedrock.as_ref().ok_or_else(unavailable)?;
     let clock = runtime.sources.clock;
     let converted = inner

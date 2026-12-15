@@ -17,6 +17,13 @@ use betterlite_bedrock::agentcore_request::{
 };
 use betterlite_bedrock::claude_platform::resolve_api_key;
 use betterlite_bedrock::credentials::CredentialSource as _;
+use betterlite_bedrock::invoke_agent::{
+    error::InvokeAgentRequestError,
+    payload,
+    policy::SHOULD_FAKE_STREAM,
+    signing as agent_signing,
+    url::{CompleteUrl, InvokeEnvironment, complete_url as agent_url},
+};
 use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_bedrock::openai_invoke::Surface;
 use betterlite_bedrock::signing::request::AwsSignedRequest;
@@ -45,7 +52,7 @@ use std::time::Duration;
 use url::Url;
 
 #[rustfmt::skip]
-pub(super) fn http( signed: AwsSignedRequest, deadline: Duration, ) -> Result<PreparedChat, OperationError> {
+pub(crate) fn http( signed: AwsSignedRequest, deadline: Duration, ) -> Result<PreparedChat, OperationError> {
     let mut headers = HeaderMap::new();
     for (name, text) in signed.headers {
         let key = HeaderName::try_from(name.as_str()).map_err(rejected)?;
@@ -75,7 +82,7 @@ pub(crate) struct Signed {
     pub(crate) plan: Option<Box<CallPlan>>,
 }
 #[rustfmt::skip]
-pub(super) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -> Result<Signed, OperationError> {
+pub(crate) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -> Result<Signed, OperationError> {
     let runtime = inputs.runtime;
     let settings = runtime
         .settings
@@ -86,6 +93,9 @@ pub(super) async fn request( shared: &AnthropicRuntime, inputs: &Inputs<'_>, ) -
     let (request, json_mode, fake) = if inputs.call.tag == Tag::AgentCore {
         let signed = agentcore(inputs, settings, region_inputs).await?;
         (signed, None, false)
+    } else if inputs.call.tag == Tag::InvokeAgent {
+        let signed = invoke_agent(inputs, settings, region_inputs).await?;
+        (signed, None, SHOULD_FAKE_STREAM)
     } else {
         let call = inputs.call;
         let mantle = if call.target.is_none() {
@@ -226,4 +236,64 @@ fn pairs(headers: &BTreeMap<String, String>) -> Vec<(String, Option<String>)> {
         .iter()
         .map(|(key, value)| (key.clone(), Some(value.clone())))
         .collect()
+}
+
+async fn invoke_agent(
+    inputs: &Inputs<'_>,
+    settings: &AwsSettings,
+    region_inputs: RegionInputs<'_>,
+) -> Result<AwsSignedRequest, OperationError> {
+    let call = inputs.call;
+    let runtime = inputs.runtime;
+    let url = agent_endpoint(inputs, region_inputs)?;
+    let messages: Vec<_> = convert(&inputs.chat.request.messages)?;
+    let mut data = payload::transform_request(&messages, &call.optional).map_err(rejected)?;
+    if let Some(extra) = &call.extra_body {
+        data.extend(convert::<_, IndexMap<String, Json>>(extra)?);
+    }
+    let request = agent_signing::SignRequest {
+        headers: &pairs(&call.headers),
+        optional_params: &call.optional,
+        request_data: &data,
+        api_base: &url,
+        api_key: call.api_key.as_ref(),
+        configured_bearer: settings.bearer_token.as_ref(),
+        model: Some(&call.model),
+        stream: Some(call.stream.0),
+        fake_stream: Some(SHOULD_FAKE_STREAM),
+        region_inputs,
+        now: (runtime.sources.now)(),
+    };
+    agent_signing::sign_request(request, |_, region| {
+        runtime
+            .credentials
+            .resolve(settings.clone(), region.to_owned())
+            .boxed()
+    })
+    .await
+    .map_err(|error| {
+        if let InvokeAgentRequestError::Signing { source } = error {
+            return signing(source);
+        }
+        rejected(error)
+    })
+}
+
+fn agent_endpoint(
+    inputs: &Inputs<'_>,
+    region_inputs: RegionInputs<'_>,
+) -> Result<String, OperationError> {
+    let call = inputs.call;
+    let runtime = inputs.runtime;
+    agent_url(CompleteUrl {
+        api_base: call.api_base.as_deref(),
+        model: &call.model,
+        optional_params: &call.optional,
+        environment: InvokeEnvironment {
+            runtime_endpoint: runtime.endpoints.aws_bedrock_runtime_endpoint.as_deref(),
+            region_inputs,
+        },
+        generated_session_id: (runtime.sources.clock.next_id)(),
+    })
+    .map_err(rejected)
 }

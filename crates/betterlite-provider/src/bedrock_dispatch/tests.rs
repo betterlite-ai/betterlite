@@ -255,10 +255,10 @@ fn agent() {
         Tag::AgentCore
     );
     assert_eq!(
-        compose(call("agent/test"), &globals, &catalog())
-            .unwrap_err()
-            .to_string(),
-        "no Bedrock route is installed for 'agent'"
+        compose(call("agent/id/alias"), &globals, &catalog())
+            .unwrap()
+            .tag,
+        Tag::InvokeAgent
     );
     let out = compose(call("claude_platform/test"), &globals, &catalog()).unwrap();
     assert!(out.explicit_config.0 && out.shared_session.0);
@@ -343,7 +343,7 @@ fn bedrock_provider_unsupported_operation() {
 }
 #[test]
 fn bedrock_provider_secret_safe_failure() {
-    let mut input = call("agent/test");
+    let mut input = call("moonshot.foo");
     input.api_key = Some(SecretString::from("private-secret"));
     let err = compose(input, &Globals::default(), &catalog()).unwrap_err();
     assert!(!format!("{err:?} {err}").contains("private-secret"));
@@ -422,7 +422,7 @@ fn timeout_cause() {
 }
 
 mod bindings;
-mod execution;
+pub(crate) mod execution;
 mod families;
 mod replies;
 mod requests;

@@ -14,6 +14,7 @@ use betterlite_bedrock::{
     agentcore_stream::adapter::header_pairs,
     bedrock_http_stream::fake::{self, FakeCall},
     converse_response::request::RawReply,
+    invoke_agent_reply::{reply::transform_response, wire::ModelResponse},
     invoke_events::fake::FakeStream,
     invoke_response::{InvokeReply, InvokeReplyCall, RawInvokeReply, decode_invoke_reply},
     qwen_deepseek::{
@@ -43,7 +44,7 @@ use std::time::UNIX_EPOCH;
 type Fields = IndexMap<String, Json>;
 
 #[rustfmt::skip]
-pub(super) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&UpstreamResponse,data:Fields,carried:&Carried)->Result<Vec<u8>,OperationError>{
+pub(crate) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&UpstreamResponse,data:Fields,carried:&Carried)->Result<Vec<u8>,OperationError>{
     let plan=carried.plan.as_deref();
     let json_mode=carried.json_mode;
     let sources=input.runtime.sources;
@@ -207,6 +208,12 @@ impl Native<'_> {
         let prompt_messages:Vec<_>=convert(messages)?;
         let model=&call.model;
         let status=self.raw.status;
+        if call.tag==Tag::InvokeAgent{
+            let raw=RawResponse{status_code:status,headers:self.headers.clone(),body:self.raw.body.clone()};
+            let mut answer:ModelResponse=convert(seed)?;
+            transform_response(&raw,&mut answer).map_err(malformed)?;
+            return convert(answer);
+        }
         if call.tag==Tag::AgentCore{
             let raw=RawResponse{status_code:status,headers:self.headers.clone(),body:self.raw.body.clone()};
             let mut answer:ChatResponse=convert(seed)?;

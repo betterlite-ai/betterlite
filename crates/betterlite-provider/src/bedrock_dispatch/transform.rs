@@ -3,7 +3,7 @@ use super::converse;
 use super::converse::call_settings;
 use super::gateway::{rejected, unavailable};
 use super::mapping;
-use super::platform::platform;
+use super::platform::{native, platform};
 use super::runtime::BedrockRuntime;
 use super::wire::Signed;
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
@@ -104,6 +104,9 @@ fn http_body(mut body: Body, extra_body: Option<ParamMap>) -> Result<Payload, Op
 
 #[rustfmt::skip]
 pub(crate) async fn assemble<'env>( input: &'env Inputs<'_>, shared: &'env AnthropicRuntime, env: &mut Environment<'env>, catalogs: &'env CatalogSources<'env>, ) -> Result<Payload, OperationError> {
+    if let Some(validate) = input.call.native {
+        return native(input, shared, env, catalogs, validate).await.map(Payload::Body);
+    }
     let mut mapped = mapping::parameters(input, shared, env, catalogs)
         .boxed()
         .await?;

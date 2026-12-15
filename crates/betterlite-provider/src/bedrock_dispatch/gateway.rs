@@ -62,7 +62,7 @@ impl<E> fmt::Debug for Invalid<E> {
 }
 
 #[rustfmt::skip]
-pub(super) fn rejected<E>(error: E) -> OperationError where E: Cause + Send + Sync + 'static {
+pub(crate) fn rejected<E>(error: E) -> OperationError where E: Cause + Send + Sync + 'static {
     let source = serde_json::Error::io(Error::other(Invalid(error)));
     OperationError::Parameters {
         source: ParameterError::Encode { source },
@@ -161,8 +161,8 @@ impl Adapter for BedrockChat {
             return nova::prepare(chat, deployment, &completion);
         }
         environment::validate(&mut completion, runtime, index)?;
-        if completion.tag == Tag::AgentCore {
-            environment::agentcore(&mut completion, chat, deployment)?;
+        if matches!(completion.tag, Tag::AgentCore | Tag::InvokeAgent) {
+            environment::agent(&mut completion, chat, deployment)?;
         }
         let prepared = Prepared {
             completion,
