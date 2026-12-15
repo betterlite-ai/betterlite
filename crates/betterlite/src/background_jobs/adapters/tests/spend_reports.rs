@@ -801,3 +801,94 @@ async fn coalescing_a_monthly_backlog_uses_the_latest_local_midnight() {
     assert_eq!(fixture.target.calls(), vec![ReportCall::Monthly]);
     fixture.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn uncoalesced_backlog_keeps_one_instance_across_the_dispatch_cap() {
+    let fixture = Fixture::gated(Some(true));
+    let gate = fixture_gate(&fixture);
+    let defaults = JobDefaults {
+        coalesce: false,
+        misfire_grace_seconds: 90,
+        max_instances: 1,
+    };
+    let reports = fixture.reports_with(true, "2026-11-18T00:00:00Z", disabled_stagger(), defaults);
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(60),
+        60,
+        Some(1),
+    );
+    reports.spawn(user);
+    settle().await;
+    advance(Duration::from_secs(600_031)).await;
+    timeout(Duration::from_secs(1), gate.started.notified())
+        .await
+        .unwrap();
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
+    gate.release.notify_one();
+    timeout(Duration::from_secs(1), gate.started.notified())
+        .await
+        .unwrap();
+    gate.release.notify_one();
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true); 2]);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn report_submission_logs_scheduled_and_actual_times_and_delay() {
+    let (logs, _guard) = capture_logs();
+    let fixture = Fixture::new(Some(true));
+    let reports = fixture.reports(true, "2026-11-18T00:00:00Z");
+    let weekly = job(
+        WEEKLY_SPEND_REPORT_JOB_ID,
+        SpendJobSchedule::EveryDays(7),
+        601_200,
+        Some(1),
+    );
+    reports.spawn(weekly);
+    settle().await;
+    advance(Duration::from_millis(3500)).await;
+    settle().await;
+    let output = logs.contents();
+    let entry = output
+        .lines()
+        .find(|line| line.contains("scheduled job started"))
+        .unwrap();
+    assert!(entry.contains(WEEKLY_SPEND_REPORT_JOB_ID));
+    assert!(entry.contains("scheduled_run_time=2026-11-18T00:00:01+00:00"));
+    assert!(entry.contains("actual_start_time=2026-11-18T00:00:03.500+00:00"));
+    assert!(entry.contains("delay_milliseconds=2500"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn uncoalesced_runs_recheck_grace_after_a_blocked_send() {
+    let fixture = Fixture::gated(Some(true));
+    let gate = fixture_gate(&fixture);
+    let defaults = JobDefaults {
+        coalesce: false,
+        misfire_grace_seconds: 60,
+        max_instances: 1,
+    };
+    let reports = fixture.reports_with(true, "2026-11-18T00:00:00Z", disabled_stagger(), defaults);
+    let user = job(
+        USER_SPEND_ALERTS_JOB_ID,
+        SpendJobSchedule::EverySeconds(60),
+        60,
+        Some(1),
+    );
+    reports.spawn(user);
+    settle().await;
+    advance(Duration::from_secs(61)).await;
+    settle().await;
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
+    let _closed = fixture.tasks.close();
+    advance(Duration::from_secs(61)).await;
+    gate.release.notify_one();
+    timeout(Duration::from_secs(2), fixture.tasks.wait())
+        .await
+        .unwrap();
+    assert_eq!(fixture.target.calls(), vec![ReportCall::User(true)]);
+}

@@ -7,7 +7,7 @@ use betterlite_server::alerting::spend_report_jobs::{
 };
 use tokio_util::task::TaskTracker;
 
-use self::schedule::{CoalescingTrigger, run_spend_job};
+use self::schedule::{ReportSchedule, run_spend_job};
 use super::super::ports::{SpendLockManager, SpendReportSpawner};
 use crate::job_scheduler::Clock;
 use crate::job_scheduler::env::JobDefaults;
@@ -55,7 +55,7 @@ impl SpendReportSpawner for SpendReports {
     }
 }
 
-fn job_trigger(parts: &SpendReportsParts, job: SpendJobSettings) -> Option<Box<dyn Trigger>> {
+fn job_trigger(parts: &SpendReportsParts, job: SpendJobSettings) -> Option<ReportSchedule> {
     let (base, period_seconds): (Box<dyn Trigger>, Option<u32>) = match job.schedule {
         SpendJobSchedule::EveryDays(days) => {
             let seconds = u64::from(days).saturating_mul(SECONDS_IN_A_DAY);
@@ -86,14 +86,10 @@ fn job_trigger(parts: &SpendReportsParts, job: SpendJobSettings) -> Option<Box<d
     } else {
         base
     };
-    if parts.defaults.coalesce {
-        Some(Box::new(CoalescingTrigger {
-            base: trigger,
-            period_seconds,
-        }))
-    } else {
-        Some(trigger)
-    }
+    Some(ReportSchedule {
+        base: Arc::from(trigger),
+        period_seconds,
+    })
 }
 
 struct LockAdapter(Arc<dyn SpendLockManager>);
