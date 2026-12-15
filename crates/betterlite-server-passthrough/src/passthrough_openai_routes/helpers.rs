@@ -88,7 +88,7 @@ pub(crate) fn header_map(pairs: &IndexMap<String, String>) -> Result<HeaderMap, 
     Ok(headers)
 }
 
-pub(crate) fn is_websocket_upgrade(request: &Request) -> bool {
+pub fn is_websocket_upgrade(request: &Request) -> bool {
     header_matches(request, "connection", "upgrade")
         && header_matches(request, "upgrade", "websocket")
 }

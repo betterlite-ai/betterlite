@@ -133,7 +133,6 @@ mod video_edit;
 
 use crate::app;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
-use crate::auth::route_match::stage;
 use crate::compliance_checks::router as compliance_router;
 use crate::cost_estimate_route::router as cost_estimate_router;
 use crate::error_body::json_error;
@@ -293,19 +292,11 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
         .merge(embeddings)
         .merge(stub_router!(&state))
         .merge(scim_router(&state));
-    // the extension layer takes the owned handle, so the calls after it reuse a clone
-    let public_state = Arc::clone(&state);
-    let mut router = app::mount(application, &state)
-        .layer(middleware::from_fn_with_state(
-            auth,
-            auth_route_patterns::stage,
-        ))
-        .layer(middleware::from_fn(stage))
-        .layer(Extension(state))
-        .merge(outside_gate);
-    router = router.merge(app::mount_public(Router::new(), &public_state));
-    router = router.merge(login::routes(&public_state));
-    app::wrap(router, &public_state)
+    let mut router =
+        key_auth::with_key_auth(app::mount(application, &state), &state).merge(outside_gate);
+    router = router.merge(app::mount_public(Router::new(), &state));
+    router = router.merge(login::routes(&state));
+    app::wrap(router, &state)
 }
 
 fn base_application() -> Router {
