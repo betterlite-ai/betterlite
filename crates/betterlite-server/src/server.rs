@@ -229,8 +229,11 @@ pub(crate) fn start_logging_empty(
     config: &Config,
     stream_assembler: Arc<dyn StreamAssembler>,
 ) -> Result<LoggingWiring, ServerError> {
-    let registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks);
-    start_logging(config, registry, stream_assembler)
+    start_logging(
+        config,
+        CallbackRegistry::new(config.sections.callback_settings.max_callbacks),
+        stream_assembler,
+    )
 }
 
 #[derive(serde::Serialize)]
