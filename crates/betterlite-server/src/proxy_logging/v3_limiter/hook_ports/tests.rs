@@ -1,14 +1,14 @@
 #![cfg(test)]
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::auth_cache::keys::TAG_REGISTRY_OVERFLOW;
 use betterlite_auth::auth_read::table::AuthReadError;
-use betterlite_auth::auth_tag_budgets::cache::TagBudgetCache;
+use betterlite_auth::auth_tag_budgets::cache::{CachedValue, TagBudgetCache};
 use betterlite_auth::auth_tag_budgets::registry::TAG_REGISTRY_TAKE;
 use betterlite_auth::auth_tag_budgets::rows::BudgetRows;
 use betterlite_auth::end_user_registry::REGISTRY_ERROR_TTL;
@@ -31,7 +31,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::estimation_ports::OwnedTranslation;
-use super::tags::{HookTagResolver, StoreTagRows};
+use super::tags::{HookTagResolver, RecordingCache, StoreTagRows};
 use super::{HookPortInputs, hook_ports};
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
@@ -39,9 +39,10 @@ use crate::routes::tests::empty_config;
 
 use self::fixtures::{
     DELETE_SQL, FailingTagCache, RecordingTagCache, SEED_SQL, base_inputs, count_messages,
-    database, expected_tag_limits, failure_counters, holding_rows, installed_ports, json,
-    model_name, responses_cache, router_config, run_sql, tag_a, tag_ports, token_request,
-    tokenizer, translation_request,
+    database, expected_lock_limits, expected_tag_limits, failure_counters, group_a, holding_rows,
+    installed_ports, json, lock_tag_names, model_name, responses_cache, router_config, run_sql,
+    seed_lock_tags, tag_a, tag_c, tag_ports, token_request, tokenizer, translation_request,
+    wait_for_rows,
 };
 
 mod fixtures;
@@ -453,19 +454,19 @@ async fn hook_ports_tags_cap_infinite_deadline_when_pool_exhausted() {
 
 #[tokio::test]
 async fn hook_ports_tags_bound_registry_lock_wait() {
-    let holder_rows = holding_rows();
-    let rows: Arc<dyn BudgetRows<TagTable>> = Arc::clone(&holder_rows);
-    let holder = HookTagResolver {
+    let pending_rows = holding_rows();
+    let rows: Arc<dyn BudgetRows<TagTable>> = Arc::clone(&pending_rows);
+    let first_lookup = HookTagResolver {
         database: true,
         tag_cache: Arc::new(RecordingTagCache::new()),
         rows,
         deadline: Duration::from_secs(10),
     };
     let mut tasks = JoinSet::new();
-    tasks.spawn(async move { holder.resolve(&[String::from("tag-b")]).await });
-    holder_rows.entered.notified().await;
+    tasks.spawn(async move { first_lookup.resolve(&[String::from("tag-b")]).await });
+    wait_for_rows(&pending_rows).await;
     let cache = Arc::new(RecordingTagCache::new());
-    cache.seed("tag:tag-a", tag_a());
+    seed_lock_tags(&cache);
     let resolver = HookTagResolver {
         database: true,
         tag_cache: Arc::<RecordingTagCache>::clone(&cache),
@@ -475,15 +476,15 @@ async fn hook_ports_tags_bound_registry_lock_wait() {
         }),
         deadline: Duration::from_millis(200),
     };
-    let names = [String::from("tag-a"), String::from("tag-b")];
+    let names = lock_tag_names();
     let resolved = timeout(Duration::from_secs(5), resolver.resolve(&names))
         .await
         .expect("the tag lookup leaves the held registry lock within its deadline");
-    assert_eq!(resolved, expected_tag_limits());
+    assert_eq!(resolved, expected_lock_limits());
     assert_eq!(cache.registry_answer("tag_registry"), None);
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
     assert!(cache.reads().contains(&String::from("tag:tag-b")));
-    holder_rows.release.notify_one();
+    pending_rows.release.notify_one();
     let finished = tasks
         .join_next()
         .await
@@ -513,6 +514,41 @@ async fn hook_ports_tags_cap_unrepresentable_resolver_deadline() {
     assert!(cache.reads().contains(&String::from("tag:tag-a")));
     assert!(cache.reads().contains(&String::from("tag:tag-b")));
     tokio::time::resume();
+}
+
+#[tokio::test]
+async fn hook_ports_recording_cache_delegates_cache_reads() {
+    let inner = RecordingTagCache::new();
+    inner.seed("tag:tag-a", tag_a());
+    inner.seed_group("group-a", group_a());
+    let registry = json(r#"["tag-a"]"#);
+    inner.seed_registry("tag_registry", &registry, f64::MAX);
+    let cache = RecordingCache {
+        cache: &inner,
+        hits: Mutex::new(BTreeMap::new()),
+    };
+    assert_eq!(
+        cache.read_tag("tag:tag-a").await.expect("read tag"),
+        Some(tag_a())
+    );
+    assert_eq!(
+        cache.read_group("group-a").await.expect("read group"),
+        Some(group_a())
+    );
+    assert_eq!(
+        cache
+            .read_registry("tag_registry")
+            .await
+            .expect("read registry"),
+        Some(registry)
+    );
+    let written = tag_c();
+    cache
+        .write("tag:tag-c", CachedValue::Tag(&written), 5.0_f64)
+        .await
+        .expect("write tag");
+    assert_eq!(inner.tag("tag:tag-c"), Some(tag_c()));
+    assert_eq!(cache.management_ttl(), f64::MAX);
 }
 
 #[test]

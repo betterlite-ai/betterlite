@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -32,8 +33,10 @@ use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Notify;
+use tokio::time::timeout;
 use tokio_postgres::NoTls;
 
 use super::super::{HookPortInputs, hook_ports};
@@ -77,6 +80,7 @@ DELETE FROM "LiteLLM_BudgetTable";
 
 pub(super) struct RecordingTagCache {
     tags: Mutex<BTreeMap<String, TagTable>>,
+    groups: Mutex<BTreeMap<String, ModelAccessGroupBudget>>,
     registries: Mutex<BTreeMap<String, Json>>,
     registry_ttls: Mutex<BTreeMap<String, f64>>,
     reads: Mutex<Vec<String>>,
@@ -86,6 +90,7 @@ impl RecordingTagCache {
     pub(super) const fn new() -> Self {
         Self {
             tags: Mutex::new(BTreeMap::new()),
+            groups: Mutex::new(BTreeMap::new()),
             registries: Mutex::new(BTreeMap::new()),
             registry_ttls: Mutex::new(BTreeMap::new()),
             reads: Mutex::new(Vec::new()),
@@ -95,6 +100,25 @@ impl RecordingTagCache {
     pub(super) fn seed(&self, key: &str, tag: TagTable) {
         let mut tags = self.tags.lock().unwrap_or_else(PoisonError::into_inner);
         tags.insert(key.to_owned(), tag);
+    }
+
+    pub(super) fn seed_group(&self, key: &str, group: ModelAccessGroupBudget) {
+        let mut groups = self.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        groups.insert(key.to_owned(), group);
+    }
+
+    pub(super) fn seed_registry(&self, key: &str, answer: &Json, ttl: f64) {
+        let mut registries = self
+            .registries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        registries.insert(key.to_owned(), answer.clone());
+        drop(registries);
+        let mut ttls = self
+            .registry_ttls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        ttls.insert(key.to_owned(), ttl);
     }
 
     pub(super) fn tag(&self, key: &str) -> Option<TagTable> {
@@ -134,8 +158,9 @@ impl TagBudgetCache for RecordingTagCache {
         Ok(tags.get(key).cloned())
     }
 
-    async fn read_group(&self, _key: &str) -> Result<Option<ModelAccessGroupBudget>, PayloadError> {
-        Ok(None)
+    async fn read_group(&self, key: &str) -> Result<Option<ModelAccessGroupBudget>, PayloadError> {
+        let groups = self.groups.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(groups.get(key).cloned())
     }
 
     async fn read_registry(&self, key: &str) -> Result<Option<Json>, AuthCacheError> {
@@ -157,20 +182,11 @@ impl TagBudgetCache for RecordingTagCache {
                 let mut tags = self.tags.lock().unwrap_or_else(PoisonError::into_inner);
                 tags.insert(key.to_owned(), tag.clone());
             }
-            CachedValue::Group(_) => {}
-            CachedValue::Registry(answer) => {
-                let mut registries = self
-                    .registries
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                registries.insert(key.to_owned(), answer.clone());
-                drop(registries);
-                let mut ttls = self
-                    .registry_ttls
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                ttls.insert(key.to_owned(), ttl);
+            CachedValue::Group(group) => {
+                let mut groups = self.groups.lock().unwrap_or_else(PoisonError::into_inner);
+                groups.insert(key.to_owned(), group.clone());
             }
+            CachedValue::Registry(answer) => self.seed_registry(key, answer, ttl),
         }
         Ok(())
     }
@@ -222,6 +238,12 @@ pub(super) fn holding_rows() -> Arc<HoldingRows> {
         entered: Notify::new(),
         release: Notify::new(),
     })
+}
+
+pub(super) async fn wait_for_rows(rows: &HoldingRows) {
+    timeout(Duration::from_secs(2), rows.entered.notified())
+        .await
+        .expect("the holding lookup reaches the registry rows");
 }
 
 #[async_trait]
@@ -312,6 +334,29 @@ pub(super) fn tag_a() -> TagTable {
     .expect("the tag fixture parses")
 }
 
+pub(super) fn tag_c() -> TagTable {
+    let mut tag = tag_a();
+    tag.tag_name = String::from("tag-c");
+    if let Some(budget) = tag.litellm_budget_table.as_mut() {
+        budget.rpm_limit = Some(5_i64);
+        budget.tpm_limit = None;
+    }
+    tag
+}
+
+pub(super) fn seed_lock_tags(cache: &RecordingTagCache) {
+    cache.seed("tag:tag-a", tag_a());
+    cache.seed("tag:tag-c", tag_c());
+}
+
+pub(super) fn lock_tag_names() -> Vec<String> {
+    vec![
+        String::from("tag-a"),
+        String::from("tag-c"),
+        String::from("tag-b"),
+    ]
+}
+
 pub(super) fn tag_ports(
     store: Option<Arc<PostgresStore>>,
     cache: Arc<RecordingTagCache>,
@@ -371,6 +416,26 @@ pub(super) fn expected_tag_limits() -> BTreeMap<String, TagRateLimit> {
             tpm_limit: Some(20_i64),
         },
     )])
+}
+
+pub(super) fn expected_lock_limits() -> BTreeMap<String, TagRateLimit> {
+    let mut limits = expected_tag_limits();
+    limits.insert(
+        String::from("tag-c"),
+        TagRateLimit {
+            rpm_limit: Some(5_i64),
+            tpm_limit: None,
+        },
+    );
+    limits
+}
+
+pub(super) fn group_a() -> ModelAccessGroupBudget {
+    ModelAccessGroupBudget {
+        access_group_name: String::from("group-a"),
+        spend: Decimal::new(15, 1),
+        max_budget: None,
+    }
 }
 
 pub(super) async fn count_messages(ports: &HookPorts, messages: &[Json]) -> i64 {

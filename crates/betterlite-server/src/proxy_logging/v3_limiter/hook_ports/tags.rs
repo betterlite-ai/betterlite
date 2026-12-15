@@ -98,9 +98,9 @@ fn limits_from_tags(tags: &BTreeMap<String, TagTable>) -> BTreeMap<String, TagRa
     limits
 }
 
-struct RecordingCache<'cache> {
-    cache: &'cache dyn TagBudgetCache,
-    hits: Mutex<BTreeMap<String, TagTable>>,
+pub(super) struct RecordingCache<'cache> {
+    pub(super) cache: &'cache dyn TagBudgetCache,
+    pub(super) hits: Mutex<BTreeMap<String, TagTable>>,
 }
 
 #[async_trait]
