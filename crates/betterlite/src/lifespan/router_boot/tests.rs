@@ -132,12 +132,14 @@ async fn cache_true_resolves_password_through_the_secret_lookup() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_true_with_auth_cache_attaches_the_auth_target() {
+    let (captured, _log_guard) = capture_logs();
     let port_guard = refused_port();
     let port = port_guard.address.port();
     let mut config = config_from("{}");
     enable_cache_with_auth(&mut config, redis_params(port, None));
     let env = BootEnv::new(environment(&[]));
     let boot = env.boot(&config).expect("the cache boots");
+    assert!(captured.contents().contains("Set Cache on LiteLLM Proxy"));
     let usage = boot.usage_redis.as_ref().expect("the usage redis is set");
     assert_redis_settings(usage, port, None);
     assert_eq!(
