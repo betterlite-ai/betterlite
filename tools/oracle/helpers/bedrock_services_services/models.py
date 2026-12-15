@@ -1,7 +1,14 @@
-from typing import Final, Literal, NotRequired, TypeAlias, TypedDict, TypeVar
+from collections.abc import Awaitable, Callable, Iterator
+from typing import Final, Literal, NotRequired, Protocol, TypedDict, TypeVar
 
+import httpx
 import litellm
+from litellm.litellm_core_utils.litellm_logging import Logging
+from litellm.llms.custom_httpx.llm_http_handler import BaseLLMHTTPHandler
+from litellm.types.llms.openai import OpenAIFileObject
+from litellm.types.utils import LiteLLMBatch
 from pydantic import JsonValue, TypeAdapter
+from typing_extensions import override
 
 from bedrock_services_s3_listing.responses import FileDeletedReply, FileReply
 
@@ -11,7 +18,6 @@ MODEL: Final = "amazon.titan-embed-text-v2:0"
 BUCKET: Final = "store/base"
 STAMP: Final = 1_704_067_200
 IDENTIFIER: Final = "11111111-2222-4333-8444-555555555555"
-MAX_FILE_LIST_LIMIT: Final = 10_000
 
 
 class Image(TypedDict):
@@ -44,37 +50,15 @@ class Upload(TypedDict):
     litellm_params: dict[str, JsonValue]
 
 
-class FailureRow(TypedDict, total=False):
+class Row(TypedDict, total=False):
     failed: bool
     status: int | None
-
-
-class SignedFileRow(FailureRow, total=False):
-    file: FileReply
-
-
-class RequestRow(FailureRow, total=False):
     url: str
-    query: dict[str, str]
-    litellm_params: dict[str, JsonValue]
+    file: FileReply | FileDeletedReply
 
 
-class ListingRow(FailureRow, total=False):
-    files: list[FileReply]
-
-
-class DeleteRow(FailureRow, total=False):
-    file: FileDeletedReply
-
-
-class SignedListing(TypedDict):
-    url: str
-    query: dict[str, str]
-    litellm_params: dict[str, JsonValue]
-
-
-class NextRow(FailureRow, total=False):
-    next: SignedListing | None
+class Results(TypedDict):
+    results: list[Row]
 
 
 class ContentReply(TypedDict):
@@ -91,24 +75,12 @@ class ContentOutcome(TypedDict):
     error: NotRequired[ContentError]
 
 
-class JobFailure(TypedDict):
-    code: str | None
-    line: int | None
-    message: str | None
-    param: str | None
-
-
-class JobErrors(TypedDict):
-    data: list[JobFailure] | None
-    object: str | None
-
-
 class Job(TypedDict):
     id: str
     status: str
     input_file_id: str
     output_file_id: NotRequired[str | None]
-    errors: NotRequired[JobErrors | None]
+    errors: NotRequired[JsonValue]
 
 
 class JobError(TypedDict):
@@ -126,43 +98,56 @@ class DecodedValue(TypedDict):
     batch: NotRequired[Job]
 
 
-class Created(TypedDict, total=False):
-    request: JsonValue
-    reply: Job
-
-
 class Fetch(TypedDict, total=False):
     body: JsonValue
     error: str
 
 
-class SignedFileResult(TypedDict):
-    results: list[SignedFileRow]
-    errors: list[JsonValue]
-
-
-RequestRows: TypeAlias = dict[Literal["results"], list[RequestRow]]
-ListingRows: TypeAlias = dict[Literal["results"], list[ListingRow]]
-DeleteRows: TypeAlias = dict[Literal["results"], list[DeleteRow]]
-RetrieveRows: TypeAlias = dict[Literal["results"], list[FailureRow]]
-NextRows: TypeAlias = dict[Literal["results"], list[NextRow]]
-Decoded: TypeAlias = dict[Literal["values"], list[DecodedValue]]
-Calls: TypeAlias = dict[Literal["calls"], list[Created]]
-Outcomes: TypeAlias = dict[Literal["results"], list[dict[str, Fetch]]]
-
-SIGNED_FILES: Final = TypeAdapter(SignedFileResult)
-REQUESTS: Final = TypeAdapter(RequestRows)
-LISTINGS: Final = TypeAdapter(ListingRows)
-DELETES: Final = TypeAdapter(DeleteRows)
-RETRIEVES: Final = TypeAdapter(RetrieveRows)
-NEXT: Final = TypeAdapter(NextRows)
+ROWS: Final = TypeAdapter(Results)
 CONTENT: Final = TypeAdapter(ContentOutcome)
 JOB_OUTCOMES: Final = TypeAdapter(JobOutcome)
-DECODED: Final = TypeAdapter(Decoded)
-CALLS: Final = TypeAdapter(Calls)
+DECODED: Final = TypeAdapter(dict[Literal["values"], list[DecodedValue]])
+OUTCOMES: Final = TypeAdapter(dict[Literal["results"], list[dict[str, Fetch]]])
 TEXT: Final = TypeAdapter(str)
 JSON: Final = TypeAdapter(JsonValue)
 Present = TypeVar("Present")
+
+
+class ServicesHandler(Protocol):
+    @property
+    def list_files(self) -> Callable[
+        ..., list[OpenAIFileObject] | Awaitable[list[OpenAIFileObject]]
+    ]: ...
+
+    @property
+    def create_batch(self) -> Callable[
+        ..., LiteLLMBatch | Awaitable[LiteLLMBatch]
+    ]: ...
+
+
+class ProbeLogging(Logging):
+    @override
+    def __init__(self) -> None: ...
+
+    @override
+    def pre_call(self, *args: JsonValue, **params: JsonValue) -> None:
+        del args, params
+
+
+class Recorder:
+    def __init__(self, replies: list[Reply]) -> None:
+        self.replies: Iterator[Reply] = iter(replies)
+        self.queries: list[dict[str, str]] = []
+        self.body: bytes | None = None
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.queries.append(dict(request.url.params.multi_items()))
+        self.body = request.read()
+        reply = next(self.replies)
+        return httpx.Response(reply["status"], content=reply["body"].encode(), request=request)
+
+
+HANDLER: ServicesHandler = BaseLLMHTTPHandler()
 
 
 def required(value: Present | None, name: str) -> Present:

@@ -7,9 +7,8 @@ from pydantic import JsonValue, TypeAdapter
 import bedrock_services_responses as responses
 import bedrock_services_s3_listing as listing
 
-from .batches import creation, status
-from .files import delete_file, pages, read_file, upload
-from .models import MODEL, RETRIEVES, TEXT, Action, Image, Input, Outcomes, Reply
+from .models import MODEL, OUTCOMES, ROWS, TEXT, Action, Image, Input, Reply
+from .operations import creation, delete_file, pages, read_file, status, upload
 
 litellm.suppress_debug_info = True
 
@@ -22,7 +21,7 @@ def image_call(image: Image) -> JsonValue:
         "data_urls": {} if image["data"] is None else {image["url"]: image["data"]},
     }]})
     mode = "async" if image["batch"] else "sync"
-    item = TypeAdapter(Outcomes).validate_python(result)["results"][0][mode]
+    item = OUTCOMES.validate_python(result)["results"][0][mode]
     if "error" in item:
         return {"error": item["error"]}
     return item.get("body")
@@ -34,7 +33,7 @@ def file_call(action: Action, replies: list[Reply]) -> JsonValue:
         return pages(replies)
     if kind == "metadata":
         result = listing.run({"operation": "retrieve", "retrieves": [{"file_id": "input"}]})
-        row = RETRIEVES.validate_python(result)["results"][0]
+        row = ROWS.validate_python(result)["results"][0]
         return {"unsupported": row.get("failed")}
     text = TEXT.validate_python(action.get("value"))
     if kind == "upload":

@@ -19,7 +19,7 @@ use betterlite_provider::{
         fixtures::{Action, Fixture, Reply},
         native::NativeError::{
             Content, Create, EndpointOverride, Header, Job, ListUnsupported, Listing, PageLimit,
-            Parameters, Rejected, Retrieve, Transport, Upload,
+            Parameters, Rejected, Retrieve, Transport, UnsupportedParameter, Upload,
         },
     },
 };
@@ -117,14 +117,15 @@ fn failure(error: DispatchError) -> HelperResult {
             Content(Bedrock { status, .. }) => Some((Some(*status), None)),
             Job(BatchCallError::Client { status, code, .. }) => Some((Some(*status), code.clone())),
             Job(_) | Retrieve(_) | PageLimit => Some((None, None)),
+            Rejected(reply) => Some((Some(reply.status), None)),
             Content(ContentHeader(_))
             | Upload(_)
             | Header
             | EndpointOverride
             | Parameters(_)
+            | UnsupportedParameter(_)
             | Create(_)
-            | Transport(_)
-            | Rejected(_) => None,
+            | Transport(_) => None,
         };
         if let Some((status, code)) = row {
             return Ok(json!({
