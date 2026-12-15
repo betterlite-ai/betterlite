@@ -1,7 +1,6 @@
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
-
+use super::LifecycleDatabaseError;
+use super::postgres::{PostgresLifecycle, probe_reader, report_reader_failure};
+use crate::proxy_state::{ProxyState, ProxyStateVariable};
 use betterlite_db::auth_reconnect::engine::{EngineState, ReconnectEngine};
 use betterlite_db::auth_reconnect::policy::AuthReconnect;
 use betterlite_db::auth_reconnect::request::ReconnectRequest;
@@ -12,16 +11,13 @@ use betterlite_db::db_lifecycle::read_only::ReconnectControl;
 use betterlite_db::db_lifecycle::{LifecycleDatabase as _, LifecycleFuture, ProxyStateSink};
 use betterlite_db::postgres_store::session::PostgresStore;
 use secrecy::SecretString;
-
-use super::LifecycleDatabaseError;
-use super::postgres::{PostgresLifecycle, probe_reader, report_reader_failure};
-use crate::proxy_state::{ProxyState, ProxyStateVariable};
-
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 pub(super) struct PostgresReconnect {
     pub(super) policy: AuthReconnect<PostgresLifecycle>,
     pub(super) url: Option<SecretString>,
 }
-
 impl PostgresReconnect {
     async fn attempt(&self, reason: &str, timeout: Option<Duration>, force_recreate: bool) -> bool {
         let request = ReconnectRequest {
@@ -35,11 +31,9 @@ impl PostgresReconnect {
         self.policy.attempt_db_reconnect(&request, None).await
     }
 }
-
 impl ReconnectEngine for PostgresLifecycle {
     type Handle = PostgresStore;
     type Error = LifecycleDatabaseError;
-
     fn writer(&self) -> Observation<Self::Handle> {
         Observation {
             generation: self.generation(),
@@ -47,7 +41,6 @@ impl ReconnectEngine for PostgresLifecycle {
             connected: !self.writer_unavailable(),
         }
     }
-
     fn read_target(&self) -> Observation<Self::Handle> {
         let target = self.probe_target();
         let mut observed = target.writer();
@@ -56,11 +49,9 @@ impl ReconnectEngine for PostgresLifecycle {
         }
         observed
     }
-
     fn engine_state(&self) -> EngineState {
         EngineState::Unknown
     }
-
     fn recreate(
         &self,
         _url: &SecretString,
@@ -79,21 +70,17 @@ impl ReconnectEngine for PostgresLifecycle {
             Ok(true)
         })
     }
-
     fn writer_read_only(&self) -> PoolFuture<'_, bool, Self::Error> {
         self.writer_is_read_only()
     }
-
     fn writer_select_one(&self) -> PoolFuture<'_, (), Self::Error> {
         self.probe()
     }
-
     fn mark_writer_recovered(&self) {
         self.availability
             .writer_unavailable
             .store(false, Ordering::Relaxed);
     }
-
     // The native driver owns no Prisma subprocess or process watcher.
     fn reap(&self) {}
     fn cleanup_watcher(&self) {}
@@ -101,7 +88,6 @@ impl ReconnectEngine for PostgresLifecycle {
         Box::pin(async { Ok(()) })
     }
 }
-
 impl ReconnectControl for PostgresReconnect {
     fn reconnect<'borrow>(
         &'borrow self,
@@ -110,7 +96,6 @@ impl ReconnectControl for PostgresReconnect {
     ) -> LifecycleFuture<'borrow, bool> {
         Box::pin(self.attempt(reason, timeout, false))
     }
-
     fn force_recreate<'borrow>(
         &'borrow self,
         reason: &'borrow str,
@@ -119,11 +104,9 @@ impl ReconnectControl for PostgresReconnect {
         Box::pin(self.attempt(reason, timeout, true))
     }
 }
-
 impl ProxyStateSink for ProxyState {
     fn set_spend_logs_row_count(&self, row_count: i64) {
         self.set_proxy_state_variable(ProxyStateVariable::SpendLogsRowCount, row_count);
     }
 }
-
 mod tests;

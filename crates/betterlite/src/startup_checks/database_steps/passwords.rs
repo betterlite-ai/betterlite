@@ -1,10 +1,3 @@
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
-
 use super::migrations::MigrationSession;
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::postgres_store::errors::{DbError, backend};
@@ -12,17 +5,20 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::password_policy::migration::{PasswordStore, StoredPassword};
 use deadpool_postgres::Client;
 use secrecy::SecretString;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::time::{Instant, timeout as time_limit};
 use tokio_postgres::error::SqlState;
-
 pub(super) const PASSWORD_HASH_WORKERS: usize = 2;
 const SELECT_PASSWORDS_SQL: &str =
     "SELECT \"user_id\", \"password\" FROM \"LiteLLM_UserTable\" WHERE \"password\" IS NOT NULL";
 const UPDATE_PASSWORD_SQL: &str = "UPDATE \"LiteLLM_UserTable\" SET \"password\" = $2, \"updated_at\" = (NOW() AT TIME ZONE 'UTC') WHERE \"user_id\" = $1 AND \"password\" = $3";
-
 pub(super) const PASSWORD_MIGRATION_TIMEOUT: Duration = Duration::from_secs(30);
-
 #[derive(Debug, Error)]
 pub enum PasswordStoreError {
     #[error("the password migration database operation failed")]
@@ -36,7 +32,6 @@ pub enum PasswordStoreError {
         after: Duration,
     },
 }
-
 pub(super) struct PostgresPasswords {
     pub(super) store: Arc<PostgresStore>,
     pub(super) timeout: Duration,
@@ -44,7 +39,6 @@ pub(super) struct PostgresPasswords {
     pub(super) attempted: AtomicUsize,
     pub(super) rewritten: AtomicUsize,
 }
-
 impl PostgresPasswords {
     async fn session(&self) -> Result<Client, PasswordStoreError> {
         time_limit(self.timeout, self.store.session())
@@ -55,7 +49,6 @@ impl PostgresPasswords {
             })?
             .map_err(PasswordStoreError::from)
     }
-
     async fn bounded<T, F>(
         &self,
         operation: &'static str,
@@ -75,7 +68,6 @@ impl PostgresPasswords {
             Ok(Ok(value)) => Ok(value),
         }
     }
-
     async fn transaction<'session>(
         &self,
         session: &'session mut Client,
@@ -88,7 +80,6 @@ impl PostgresPasswords {
         .await?;
         Ok(tx)
     }
-
     fn note_update(&self, changed: u64, user_id: &str) {
         if changed > 0 {
             let _rewrite = self.rewritten.fetch_add(1, Ordering::SeqCst);
@@ -99,10 +90,8 @@ impl PostgresPasswords {
         );
     }
 }
-
 impl PasswordStore for PostgresPasswords {
     type Error = PasswordStoreError;
-
     async fn users_with_passwords(&self) -> Result<Vec<StoredPassword>, Self::Error> {
         let mut session = self.session().await?;
         let rows = self
@@ -130,7 +119,6 @@ impl PasswordStore for PostgresPasswords {
         }
         Ok(users)
     }
-
     async fn set_password(&self, user_id: &str, stored_hash: &str) -> Result<(), Self::Error> {
         let _attempt = self.attempted.fetch_add(1, Ordering::SeqCst);
         let snapshot = {

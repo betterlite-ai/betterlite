@@ -1,32 +1,28 @@
+use super::DatabaseStepError;
+use crate::deployment_sync::ports::DatabaseHandle;
 use betterlite_auth::auth_cached_sessions::master::is_valid as same_key;
 use betterlite_db::database_reencryption::MigrationError;
+use betterlite_db::database_reencryption::outcome::{
+    MigrationFailure, MigrationOutcome, NothingToMigrate, describe_outcome,
+};
 use betterlite_db::database_reencryption::registry::SecretColumn;
+use betterlite_db::database_reencryption::runner::{MigrationRequest, migrate_if_requested};
 use betterlite_db::database_reencryption::storage::{SecretRow, SecretStorage};
+use betterlite_db::database_refresh::native::DatabaseFailureRef::Migration;
+use betterlite_db::database_refresh::native::migration_from_session_error;
+use betterlite_db::postgres_store::errors::DbError;
 use deadpool_postgres::Client;
 use futures_util::future::{Either, select};
+use secrecy::SecretString;
 use std::future::pending;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc::{Sender, channel};
 use tokio::time::{error::Elapsed, timeout};
-
-use betterlite_db::database_reencryption::outcome::{
-    MigrationFailure, MigrationOutcome, NothingToMigrate, describe_outcome,
-};
-use betterlite_db::database_reencryption::runner::{MigrationRequest, migrate_if_requested};
-use betterlite_db::database_refresh::native::DatabaseFailureRef::Migration;
-use betterlite_db::database_refresh::native::migration_from_session_error;
-use betterlite_db::postgres_store::errors::DbError;
-use secrecy::SecretString;
-
-use super::DatabaseStepError;
-use crate::deployment_sync::ports::DatabaseHandle;
-
 // The driver cause stays reachable through the field, while Debug and Display use the scrubbed failure.
 #[derive(Debug, thiserror::Error)]
 #[error("{}", .0.message)]
 pub struct StoredValuesFailure(pub MigrationFailure);
-
 #[derive(Debug, Clone, Copy)]
 pub enum Operation {
     Connect,
@@ -47,7 +43,6 @@ pub enum RotationOutcome {
     TimedOut(Deadline),
 }
 type RotationResult = Result<Option<RotationOutcome>, DatabaseStepError>;
-
 async fn bounded<F>(operation: Operation, future: F) -> Result<F::Output, Deadline>
 where
     F: Future,
@@ -62,7 +57,6 @@ where
         source,
     })
 }
-
 fn session_failure(source: DbError, secrets: &[&SecretString], tolerated: bool) -> RotationResult {
     if !tolerated {
         return Err(DatabaseStepError::Session(Box::new(source)));
@@ -73,10 +67,8 @@ fn session_failure(source: DbError, secrets: &[&SecretString], tolerated: bool) 
     tracing::warn!("{}", describe_outcome(&outcome));
     Ok(Some(RotationOutcome::Reported(Box::new(outcome))))
 }
-
 // Never recycle a session with modified settings or an uncertain transaction outcome.
 pub(super) struct MigrationSession(pub(super) Option<Client>);
-
 impl Drop for MigrationSession {
     fn drop(&mut self) {
         if let Some(client) = self.0.take() {
@@ -84,7 +76,6 @@ impl Drop for MigrationSession {
         }
     }
 }
-
 pub(super) async fn execute(
     handle: &DatabaseHandle,
     request: &MigrationRequest<'_>,
@@ -130,7 +121,6 @@ pub(super) async fn execute(
         Either::Right((deadline, _)) => timed_out(deadline.ok_or(DatabaseStepError::NoPool)?),
     }
 }
-
 async fn migrate(
     storage: &RotationStorage<'_>,
     request: &MigrationRequest<'_>,
@@ -159,13 +149,11 @@ async fn migrate(
             source: Box::new(StoredValuesFailure(failure)),
         })
 }
-
 struct RotationStorage<'db> {
     client: &'db Client,
     expired: AtomicBool,
     deadlines: Sender<Deadline>,
 }
-
 impl RotationStorage<'_> {
     async fn transaction<T, F>(&self, operation: Operation, query: F) -> Result<T, MigrationError>
     where
@@ -208,18 +196,15 @@ impl RotationStorage<'_> {
         }
     }
 }
-
 impl SecretStorage for RotationStorage<'_> {
     async fn secret_columns(&self) -> Result<Vec<SecretColumn>, MigrationError> {
         self.transaction(Operation::Read, self.client.secret_columns())
             .await
     }
-
     async fn rows(&self, column: &SecretColumn) -> Result<Vec<SecretRow>, MigrationError> {
         self.transaction(Operation::Read, self.client.rows(column))
             .await
     }
-
     async fn replace(
         &self,
         column: &SecretColumn,
@@ -234,5 +219,4 @@ impl SecretStorage for RotationStorage<'_> {
         .await
     }
 }
-
 mod tests;

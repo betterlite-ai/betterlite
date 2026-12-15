@@ -1,3 +1,4 @@
+use super::migrations::MigrationSession;
 use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -9,18 +10,16 @@ use betterlite_db::resource_repository::config::{
 use betterlite_server_ops::coordination_redis_settings::store::{
     GENERAL_SETTINGS, GeneralSettingsStore,
 };
-
-use super::migrations::MigrationSession;
-
-const GENERAL_SETTINGS_QUERY: &str =
+const QUERY: &str =
     r#"SELECT row_to_json(t)::text FROM "LiteLLM_Config" AS t WHERE t."param_name" = $1"#;
-const REDIS_SETTINGS_TIMEOUT: &str = "SET LOCAL statement_timeout = '10s'";
-
+const STATEMENT_LIMIT: &str = "SET LOCAL statement_timeout = '10s'";
 pub(super) struct RedisSettingsStore {
     pub(super) store: PostgresStore,
 }
-
 impl RedisSettingsStore {
+    fn fail(source: tokio_postgres::Error) -> ConfigError {
+        ConfigError::Database(backend(source))
+    }
     async fn guarded_row(&self) -> Result<Option<String>, ConfigError> {
         let session = self.store.session().await.map_err(ConfigError::Database)?;
         let mut guard = MigrationSession(Some(session));
@@ -29,35 +28,23 @@ impl RedisSettingsStore {
                 .0
                 .as_mut()
                 .ok_or(ConfigError::Database(DbError::NoDbConnected))?;
-            let transaction = client
-                .transaction()
+            let tx = client.transaction().await.map_err(Self::fail)?;
+            tx.batch_execute(STATEMENT_LIMIT)
                 .await
-                .map_err(|source| ConfigError::Database(backend(source)))?;
-            transaction
-                .batch_execute(REDIS_SETTINGS_TIMEOUT)
-                .await
-                .map_err(|source| ConfigError::Database(backend(source)))?;
-            let record = transaction
-                .query_opt(GENERAL_SETTINGS_QUERY, &[&GENERAL_SETTINGS])
-                .await
-                .map_err(|source| ConfigError::Database(backend(source)))?;
-            transaction
-                .rollback()
-                .await
-                .map_err(|source| ConfigError::Database(backend(source)))?;
+                .map_err(Self::fail)?;
+            let param = GENERAL_SETTINGS;
+            let record = tx.query_opt(QUERY, &[&param]).await.map_err(Self::fail)?;
+            tx.rollback().await.map_err(Self::fail)?;
             record
         };
         drop(guard.0.take());
         let Some(found) = row else {
             return Ok(None);
         };
-        let text: String = found
-            .try_get(0)
-            .map_err(|source| ConfigError::Database(backend(source)))?;
+        let text: String = found.try_get(0).map_err(Self::fail)?;
         Ok(Some(text))
     }
 }
-
 #[async_trait]
 impl GeneralSettingsStore for RedisSettingsStore {
     async fn general_settings(&self) -> Result<Option<JsonData>, ConfigError> {

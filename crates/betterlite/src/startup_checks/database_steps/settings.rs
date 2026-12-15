@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-
+use super::DatabaseStepError;
 use betterlite_auth::master_key_boot::refusal::MASTER_KEY_ENV_VAR;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
@@ -9,12 +8,9 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
 use secrecy::{ExposeSecret as _, SecretString};
-
-use super::DatabaseStepError;
-
+use std::collections::BTreeMap;
 const MASTER_KEY_SETTING: &str = "master_key";
 const HEALTH_CHECK_DISABLE_VARIABLE: &str = "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP";
-
 pub(super) fn environment_url(
     environment: &BTreeMap<String, String>,
     name: &str,
@@ -24,7 +20,6 @@ pub(super) fn environment_url(
         .filter(|value| !value.is_empty())
         .map(|value| SecretString::from(value.as_str()))
 }
-
 pub fn effective_master_key(
     config: &Config,
     environment: &BTreeMap<String, String>,
@@ -43,19 +38,16 @@ pub fn effective_master_key(
     }
     Ok(key)
 }
-
 pub(super) fn outage_tolerated(config: &Config) -> bool {
     matches!(
         allows_requests_during_outage(&config.sections.database_availability.allow_requests),
         Ok(true)
     )
 }
-
 pub struct StartupSecrets {
     pub master_key: Option<SecretString>,
     pub health_check_disabled: bool,
 }
-
 pub fn startup_secrets(
     config: &Config,
     environment: &BTreeMap<String, String>,
@@ -68,7 +60,6 @@ pub fn startup_secrets(
         health_check_disabled: disabled.unwrap_or(false),
     })
 }
-
 pub(super) fn coordination_settings(
     config: &Config,
 ) -> Result<CoordinationRedisSettings, DatabaseStepError> {
@@ -77,7 +68,6 @@ pub(super) fn coordination_settings(
         .map_err(Box::new)
         .map_err(DatabaseStepError::Redis)
 }
-
 fn json_object(fields: &ConfigObject) -> JsonValue {
     JsonValue::Object(
         fields
@@ -86,7 +76,6 @@ fn json_object(fields: &ConfigObject) -> JsonValue {
             .collect(),
     )
 }
-
 fn json_value(value: &ConfigValue) -> JsonValue {
     match value {
         ConfigValue::Null => JsonValue::Null,
