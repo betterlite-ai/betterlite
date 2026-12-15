@@ -64,7 +64,7 @@ pub trait SemanticFilterReload<Router: ?Sized>: Send + Sync {
 }
 
 // B8590's manager selection, rebuilt from the environment the reload just wrote, as LiteLLM builds it from os.environ.
-pub trait SecretManagerSelection: Send {
+pub trait SecretManagerSelection: Send + Sync {
     fn active_manager(&self) -> Option<KeyManagementSystem>;
 
     fn drop_active_manager(&mut self);

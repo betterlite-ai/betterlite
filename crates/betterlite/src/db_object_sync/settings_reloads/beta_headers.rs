@@ -1,5 +1,7 @@
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use betterlite_cache::backend::memory::MemoryCacheOps;
@@ -28,7 +30,9 @@ use betterlite_server_ops::periodic_reloads::config_rows::{
 };
 use chrono::{DateTime, Utc};
 use deadpool_postgres::Client as PooledClient;
-use deadpool_postgres::GenericClient as _;
+use deadpool_postgres::Transaction as PooledTransaction;
+use deadpool_postgres::tokio_postgres::Error as PgError;
+use deadpool_postgres::tokio_postgres::error::SqlState;
 use tokio::time::timeout;
 
 use super::DatabaseSettingsReloads;
@@ -211,6 +215,65 @@ fn encode_beta_headers(value: &JsonData) -> Result<String, TableOpsError<Infalli
     })
 }
 
+async fn statement<Call, Output>(
+    operation: &'static str,
+    deadline: Duration,
+    call: Call,
+) -> Result<Output, TableOpsError<Infallible>>
+where
+    Call: Future<Output = Result<Output, PgError>>,
+{
+    match timeout(deadline, call).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(driver)) if driver.code() != Some(&SqlState::QUERY_CANCELED) => {
+            Err(TableOpsError::from(DriverError { driver }))
+        }
+        Ok(Err(_)) | Err(_) => Err(TableOpsError::Timeout {
+            operation,
+            deadline,
+        }),
+    }
+}
+
+// Transaction-local deadlines bound server execution without changing the next borrower's settings.
+async fn begin(
+    client: &mut PooledClient,
+    deadline: Duration,
+) -> Result<PooledTransaction<'_>, TableOpsError<Infallible>> {
+    let transaction = statement("begin", deadline, client.transaction()).await?;
+    // PostgreSQL treats zero as unlimited, so sub-millisecond deadlines round up.
+    let milliseconds = deadline
+        .as_millis()
+        .clamp(1, u128::from(i32::MAX.unsigned_abs()));
+    let setting = format!("{milliseconds}ms");
+    statement(
+        "deadline",
+        deadline,
+        transaction.query_one(
+            "SELECT set_config('statement_timeout', $1, true)",
+            &[&setting],
+        ),
+    )
+    .await?;
+    Ok(transaction)
+}
+
+async fn write_beta_headers(
+    client: &mut PooledClient,
+    stored: &str,
+    deadline: Duration,
+) -> Result<(), TableOpsError<Infallible>> {
+    let transaction = begin(client, deadline).await?;
+    statement(
+        "beta-header upsert",
+        deadline,
+        transaction.execute(UPSERT_BETA_HEADERS_SQL, &[&BETA_HEADERS_PARAM, &stored]),
+    )
+    .await?;
+    statement("commit", deadline, transaction.commit()).await?;
+    Ok(())
+}
+
 async fn upsert_beta_headers(
     store: &PostgresStore,
     settings: TableSettings,
@@ -218,7 +281,7 @@ async fn upsert_beta_headers(
 ) -> Result<(), TableOpsError<Infallible>> {
     let stored = encode_beta_headers(value)?;
     let pool = store.pool.as_ref().ok_or(TableOpsError::NoDbConnected)?;
-    let client = timeout(settings.acquire_timeout, pool.get())
+    let mut client = timeout(settings.acquire_timeout, pool.get())
         .await
         .map_err(|_elapsed| TableOpsError::Timeout {
             operation: "acquire",
@@ -229,20 +292,9 @@ async fn upsert_beta_headers(
                 source: PoolFailure { driver },
             },
         })?;
-    let outcome = timeout(
-        settings.query_timeout,
-        client.execute(UPSERT_BETA_HEADERS_SQL, &[&BETA_HEADERS_PARAM, &stored]),
-    )
-    .await;
-    match outcome {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(driver)) => Err(TableOpsError::from(DriverError { driver })),
-        Err(_elapsed) => {
-            drop(PooledClient::take(client));
-            Err(TableOpsError::Timeout {
-                operation: "beta-header upsert",
-                deadline: settings.query_timeout,
-            })
-        }
+    let outcome = write_beta_headers(&mut client, &stored, settings.query_timeout).await;
+    if matches!(outcome, Err(TableOpsError::Timeout { .. })) {
+        drop(PooledClient::take(client));
     }
+    outcome
 }

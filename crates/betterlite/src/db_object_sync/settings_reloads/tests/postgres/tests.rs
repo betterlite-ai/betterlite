@@ -6,6 +6,7 @@ use crate::db_object_sync::settings_reloads::DatabaseSettingsReloads;
 use crate::db_object_sync::settings_reloads::beta_headers::{BoundedBetaRows, config_client};
 use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::reload_schedule::RELOAD_CONFIG_PARAM_NAME;
 use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_models::decisions::Json;
@@ -687,6 +688,28 @@ CREATE TRIGGER fail_beta_update BEFORE UPDATE ON "LiteLLM_Config"
     EXECUTE FUNCTION fail_beta_update();
 "#;
 
+async fn beta_lock_wait_ends(store: &PostgresStore) -> bool {
+    let observer = store.session().await.unwrap();
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let waiting: i64 = observer
+                .query_one(
+                    "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND a.datname = current_database()",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if waiting == 0 {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 #[tokio::test]
 async fn locked_beta_update_times_out_and_keeps_force_reload() {
     let harness = Harness::start(None).await;
@@ -710,11 +733,13 @@ async fn locked_beta_update_times_out_and_keeps_force_reload() {
         .await
         .unwrap();
     assert_eq!(harness.beta.calls(), 1);
+    let text = logs.contents();
+    assert!(text.contains("Error in _check_and_reload_anthropic_beta_headers"));
+    assert!(text.contains("did not finish within"));
     assert!(
-        logs.contents()
-            .contains("Error in _check_and_reload_anthropic_beta_headers")
+        beta_lock_wait_ends(&database.handle.store).await,
+        "the blocked beta update still waited for the row lock"
     );
-    assert!(logs.contents().contains("did not finish within"));
     drop(reloads.reloader.try_lock().unwrap());
     transaction.rollback().await.unwrap();
     drop(session);

@@ -6,6 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_execute::seams::PreRequestHook;
+use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as RequestObject;
@@ -91,9 +92,9 @@ impl PreRequestHook for WebsearchCallbacks {
         let Some(logger) = current else {
             return Ok(None);
         };
-        let input: HookObject = serde_json::to_value(DecisionJson::Object(kwargs.clone()))
+        let input: HookObject = serde_json::to_value(&*kwargs)
             .and_then(serde_json::from_value)
-            .map_err(|source| conversion_failure(&source))?;
+            .map_err(TransformError::from)?;
         let Some(output) = logger.async_pre_request_hook(&input).map_err(|source| {
             MessagesExecuteError::Raised(Box::new(RaisedException {
                 class: "BadRequestError".to_owned(),
@@ -109,20 +110,9 @@ impl PreRequestHook for WebsearchCallbacks {
         };
         let converted: IndexMap<String, DecisionJson> = serde_json::to_value(output)
             .and_then(serde_json::from_value)
-            .map_err(|source| conversion_failure(&source))?;
+            .map_err(TransformError::from)?;
         Ok(Some(converted))
     }
-}
-
-fn conversion_failure(source: &serde_json::Error) -> MessagesExecuteError {
-    MessagesExecuteError::Raised(Box::new(RaisedException {
-        class: "Exception".to_owned(),
-        message: source.to_string(),
-        status: None,
-        kind: None,
-        param: None,
-        code: None,
-    }))
 }
 
 struct WebSearchCallback {
