@@ -180,7 +180,36 @@ fn authenticate(
 
 fn failure(error: &WatsonxRerankError, model: &str, provider: &str) -> Box<RawException> {
     match error {
-        WatsonxRerankError::Watsonx(inner) => Box::new(watsonx_failure(inner, model, provider)),
+        WatsonxRerankError::Watsonx(inner) => match inner {
+            WatsonxError::Api {
+                status_code,
+                message,
+                ..
+            } => Box::new(provider_failure(
+                *status_code,
+                message,
+                model,
+                provider,
+                "WatsonxError",
+            )),
+            WatsonxError::IamStatus { status, .. } => Box::new(provider_failure(
+                *status,
+                &inner.to_string(),
+                model,
+                provider,
+                "WatsonxError",
+            )),
+            other @ (WatsonxError::IamApiKeyRequired
+            | WatsonxError::InvalidField { .. }
+            | WatsonxError::InvalidHeader { .. }
+            | WatsonxError::IamUrl(_)
+            | WatsonxError::IamTransport(_)
+            | WatsonxError::IamReply(_)
+            | WatsonxError::IamReplyField { .. }
+            | WatsonxError::Cache(_)) => {
+                Box::new(value_failure(&other.to_string(), model, provider))
+            }
+        },
         other @ (WatsonxRerankError::Json(_)
         | WatsonxRerankError::Parse(_)
         | WatsonxRerankError::Reply(_)
@@ -193,32 +222,10 @@ fn failure(error: &WatsonxRerankError, model: &str, provider: &str) -> Box<RawEx
     }
 }
 
-fn watsonx_failure(error: &WatsonxError, model: &str, provider: &str) -> RawException {
-    match error {
-        WatsonxError::Api {
-            status_code,
-            message,
-            ..
-        } => provider_failure(*status_code, message, model, provider, "WatsonxError"),
-        WatsonxError::IamStatus { status, .. } => {
-            provider_failure(*status, &error.to_string(), model, provider, "WatsonxError")
-        }
-        WatsonxError::IamApiKeyRequired
-        | WatsonxError::InvalidField { .. }
-        | WatsonxError::InvalidHeader { .. }
-        | WatsonxError::IamUrl(_)
-        | WatsonxError::IamTransport(_)
-        | WatsonxError::IamReply(_)
-        | WatsonxError::IamReplyField { .. }
-        | WatsonxError::Cache(_) => value_failure(&error.to_string(), model, provider),
-    }
-}
-
 fn epoch_seconds() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
 }
 
-#[cfg(test)]
 mod tests;

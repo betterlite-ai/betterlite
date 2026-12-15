@@ -58,8 +58,9 @@ impl<'env> CreateConfigFactory for RouteConfigs<'env> {
     type Provider = RouteProvider<'env>;
 
     fn create_config(&self, request: &ConfigRequest<'_>) -> Option<Self::Provider> {
+        // LiteLLM serves only OpenAI GPT models through the Databricks Responses API
         if request.provider == "databricks" {
-            if !databricks_model(request.model) {
+            if !request.model.to_lowercase().contains("gpt") {
                 return None;
             }
             return Some(RouteProvider::Databricks(DatabricksProvider::new(
@@ -81,17 +82,15 @@ impl ConfigLookup for RouteConfigs<'_> {
         api_base: Option<&str>,
     ) -> Option<NativeConfig> {
         if provider == "databricks" {
-            return databricks_model(model).then_some(NativeConfig {
-                encrypted_agent_messages: false,
-            });
+            return model
+                .to_lowercase()
+                .contains("gpt")
+                .then_some(NativeConfig {
+                    encrypted_agent_messages: false,
+                });
         }
         self.core.responses_api_config(model, provider, api_base)
     }
-}
-
-// LiteLLM serves only OpenAI GPT models through the Databricks Responses API
-fn databricks_model(model: &str) -> bool {
-    model.to_lowercase().contains("gpt")
 }
 
 impl ResponsesParamProvider for RouteProvider<'_> {
@@ -188,10 +187,10 @@ impl CreateConfig for RouteProvider<'_> {
         &self,
         request: &ExtraBodyRequest<'_>,
     ) -> Result<Object, ConfigFailure> {
-        match self {
-            Self::Core(config) => config.transform_extra_body(request),
-            Self::Databricks(_) => Ok(request.extra_body.clone()),
-        }
+        let Self::Core(config) = self else {
+            return Ok(request.extra_body.clone());
+        };
+        config.transform_extra_body(request)
     }
 
     fn sign_request(&self, request: &CreateSignRequest<'_>) -> Result<Signed, ConfigFailure> {
@@ -228,5 +227,4 @@ impl CreateConfig for RouteProvider<'_> {
     }
 }
 
-#[cfg(test)]
 mod tests;

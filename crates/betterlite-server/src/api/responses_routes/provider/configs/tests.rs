@@ -16,6 +16,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 
 use super::{RouteConfigs, RouteProvider};
 use crate::server::chat_setup::chat_executor;
@@ -57,8 +58,10 @@ fn route_configs(fixture: &Fixture) -> RouteConfigs<'_> {
     )
 }
 
-#[test]
-fn databricks_gpt_models_select_the_databricks_provider() {
+#[rstest]
+#[case::lowercase("databricks-gpt-5-nano")]
+#[case::mixed_case("Databricks-GPT-5-Nano")]
+fn databricks_gpt_models_select_the_databricks_provider(#[case] model: &str) {
     let fixture = fixture();
     let configs = route_configs(&fixture);
     let model_info = JsonValue::Null;
@@ -67,32 +70,30 @@ fn databricks_gpt_models_select_the_databricks_provider() {
         String::from("max_output_tokens"),
         JsonValue::Number(serde_json::Number::from(5_i32)),
     );
-    for model in ["databricks-gpt-5-nano", "Databricks-GPT-5-Nano"] {
-        let request = ConfigRequest {
-            model,
-            provider: "databricks",
-            api_base: None,
-            model_info: &model_info,
-        };
-        let provider = configs
-            .create_config(&request)
-            .expect("the provider exists");
-        assert!(matches!(&provider, RouteProvider::Databricks(_)));
-        assert_eq!(provider.name(), "databricks");
-        assert!(provider.supports_native_file_search());
-        assert!(!provider.should_fake_stream(model, Some(true), "databricks"));
-        let mapped = provider
-            .map_params(&low, model, false)
-            .expect("the params map");
-        assert_eq!(
-            mapped.get("max_output_tokens"),
-            Some(&JsonValue::Number(serde_json::Number::from(16_i32)))
-        );
-        let lookup = configs
-            .responses_api_config(model, "databricks", None)
-            .expect("the config lookup");
-        assert!(!lookup.encrypted_agent_messages);
-    }
+    let request = ConfigRequest {
+        model,
+        provider: "databricks",
+        api_base: None,
+        model_info: &model_info,
+    };
+    let provider = configs
+        .create_config(&request)
+        .expect("the provider exists");
+    assert!(matches!(&provider, RouteProvider::Databricks(_)));
+    assert_eq!(provider.name(), "databricks");
+    assert!(provider.supports_native_file_search());
+    assert!(!provider.should_fake_stream(model, Some(true), "databricks"));
+    let mapped = provider
+        .map_params(&low, model, false)
+        .expect("the params map");
+    assert_eq!(
+        mapped.get("max_output_tokens"),
+        Some(&JsonValue::Number(serde_json::Number::from(16_i32)))
+    );
+    let lookup = configs
+        .responses_api_config(model, "databricks", None)
+        .expect("the config lookup");
+    assert!(!lookup.encrypted_agent_messages);
 }
 
 #[test]

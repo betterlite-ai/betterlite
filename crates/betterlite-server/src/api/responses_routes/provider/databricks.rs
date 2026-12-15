@@ -24,7 +24,6 @@ use betterlite_provider::data_cloud_dispatch::embed::databricks_environment;
 use betterlite_provider::data_cloud_dispatch::error::DispatchError;
 use betterlite_provider::data_cloud_dispatch::oauth::OauthM2m;
 use betterlite_provider::data_cloud_dispatch::transport::Pooled;
-use betterlite_provider::databricks_auth::environment::DatabricksEnv;
 use betterlite_provider::databricks_auth::error::DatabricksError;
 use betterlite_provider::databricks_responses::{DatabricksResponsesAPIConfig, ResponsesHeaders};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -60,11 +59,6 @@ impl<'env> DatabricksProvider<'env> {
         }
     }
 
-    fn resolved_environment(&self) -> Result<DatabricksEnv, ConfigFailure> {
-        let source = self.source();
-        databricks_environment(&source).map_err(dispatch_failure)
-    }
-
     fn api_key(
         &self,
         explicit: Option<&SecretString>,
@@ -76,10 +70,6 @@ impl<'env> DatabricksProvider<'env> {
             .secret("DATABRICKS_API_KEY")
             .map_err(dispatch_failure)
     }
-
-    const fn config() -> DatabricksResponsesAPIConfig {
-        DatabricksResponsesAPIConfig
-    }
 }
 
 impl CreateConfig for DatabricksProvider<'_> {
@@ -90,7 +80,7 @@ impl CreateConfig for DatabricksProvider<'_> {
         params: &CreateParams,
     ) -> Result<Headers, ConfigFailure> {
         let key = self.api_key(params.api_key.as_ref())?;
-        let env = self.resolved_environment()?;
+        let env = databricks_environment(&self.source()).map_err(dispatch_failure)?;
         let pooled = Pooled {
             client: &self.client,
         };
@@ -100,7 +90,7 @@ impl CreateConfig for DatabricksProvider<'_> {
             api_base: params.api_base.as_deref(),
             headers: Some(headers),
         };
-        Self::config()
+        DatabricksResponsesAPIConfig
             .headers(request, &env, &oauth)
             .await
             .map_err(databricks_failure)
@@ -110,11 +100,13 @@ impl CreateConfig for DatabricksProvider<'_> {
         &self,
         params: &CreateParams,
     ) -> impl Future<Output = Result<String, ConfigFailure>> + Send {
-        let result = self.resolved_environment().and_then(|env| {
-            Self::config()
-                .complete_url(params.api_base.as_deref(), &env)
-                .map_err(databricks_failure)
-        });
+        let result = databricks_environment(&self.source())
+            .map_err(dispatch_failure)
+            .and_then(|env| {
+                DatabricksResponsesAPIConfig
+                    .complete_url(params.api_base.as_deref(), &env)
+                    .map_err(databricks_failure)
+            });
         std::future::ready(result)
     }
 
@@ -122,7 +114,7 @@ impl CreateConfig for DatabricksProvider<'_> {
         &self,
         request: &CreateTransformRequest<'_>,
     ) -> Result<Object, ConfigFailure> {
-        Self::config()
+        DatabricksResponsesAPIConfig
             .create_request(request.model, request.input, request.optional_params, None)
             .map_err(ConfigFailure::new)
     }
@@ -234,5 +226,4 @@ fn dispatch_failure(error: DispatchError) -> ConfigFailure {
     })
 }
 
-#[cfg(test)]
 mod tests;
