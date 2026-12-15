@@ -44,6 +44,7 @@ betterlite-server-ops = { path = "../betterlite-server-ops" }
 chrono = { workspace = true, features = ["clock"] }
 clap = { version = "4.6.7", features = ["derive", "env", "string"] }
 croner = "2.2.0"
+deadpool-postgres.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 hyper-util = { workspace = true, features = ["server-auto", "service", "tokio"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
@@ -60,6 +61,7 @@ sha2.workspace = true
 tempfile = "3.27.0"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
+tokio-postgres.workspace = true
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -72,16 +74,13 @@ workspace = true
 [dev-dependencies]
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-router-ports = { path = "../betterlite-router-ports" }
-betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server = { path = "../betterlite-server", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
-deadpool-postgres.workspace = true
 mutants = "0.0.4"
 rstest = "=0.27.0"
 serde.workspace = true
 serde_json = "1.0.145"
 tokio = { workspace = true, features = ["test-util", "time"] }
-tokio-postgres.workspace = true
 
 [[bin]]
 name = "betterlite-metrics-server"

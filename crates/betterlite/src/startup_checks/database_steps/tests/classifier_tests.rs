@@ -1,5 +1,4 @@
 use std::io;
-use std::str::from_utf8;
 
 use betterlite_db::database_reencryption::MigrationError;
 use betterlite_db::database_refresh::native::{
@@ -44,7 +43,10 @@ async fn refused_port_error() -> tokio_postgres::Error {
         "host=127.0.0.1 port={} user=missing connect_timeout=2",
         refused.address.port()
     );
-    tokio_postgres::connect(&config, NoTls).await.unwrap_err()
+    let Err(error) = tokio_postgres::connect(&config, NoTls).await else {
+        panic!("a refused port cannot open a connection");
+    };
+    error
 }
 
 fn config_parse_error() -> tokio_postgres::Error {
@@ -134,7 +136,7 @@ fn assert_recovery_policy(errors: &[RecoveryError], expected: bool) {
 }
 
 fn recovery_setup_errors() -> Vec<RecoveryError> {
-    let mut errors = vec![
+    vec![
         RecoveryError::DatabaseUrlRequired,
         RecoveryError::DbPushRequested,
         RecoveryError::Url {
@@ -165,7 +167,12 @@ fn recovery_setup_errors() -> Vec<RecoveryError> {
             source: BuildError::NoRuntimeSpecified,
         },
         RecoveryError::DeployTimeout,
-    ];
+    ]
+}
+
+#[test]
+fn recovery_setup_errors_are_permanent() {
+    let mut errors = recovery_setup_errors();
     errors.extend([
         RecoveryError::Lock(LockError::PrismaLockTimeout),
         RecoveryError::Ledger(LedgerRecoveryError::CompletionMismatch),
@@ -179,19 +186,11 @@ fn recovery_setup_errors() -> Vec<RecoveryError> {
             message: String::from("x"),
         },
     ]);
-    errors
-}
-
-#[test]
-fn recovery_setup_errors_are_permanent() {
-    let errors = recovery_setup_errors();
     assert_recovery_policy(&errors, false);
 }
 
-async fn recovery_database_error_cases(
-    store: &PostgresStore,
-) -> (Vec<RecoveryError>, Vec<RecoveryError>) {
-    let transport = vec![
+async fn recovery_transport_errors(store: &PostgresStore) -> Vec<RecoveryError> {
+    vec![
         RecoveryError::Connection {
             source: ConnectionError::Open {
                 source: PoolError::Closed,
@@ -219,9 +218,6 @@ async fn recovery_database_error_cases(
         RecoveryError::Database {
             source: raise_error(store, "08006").await,
         },
-    ];
-    let mut transport = transport;
-    transport.extend([
         RecoveryError::QueryTimeout { seconds: 5 },
         RecoveryError::InsufficientPrivileges {
             message: String::from("x"),
@@ -231,8 +227,12 @@ async fn recovery_database_error_cases(
             message: String::from("x"),
             source: StepCause::Database(refused_port_error().await),
         },
-    ]);
-    let permanent = vec![
+    ]
+}
+
+async fn permanent_errors(store: &PostgresStore) -> Vec<RecoveryError> {
+    let malformed = String::from_utf8(vec![u8::MAX]).unwrap_err();
+    vec![
         RecoveryError::Connection {
             source: ConnectionError::Open {
                 source: PoolError::Backend(raise_error(store, "42P01").await),
@@ -250,19 +250,17 @@ async fn recovery_database_error_cases(
         },
         RecoveryError::ManualIntervention {
             message: String::from("x"),
-            source: StepCause::Utf8(from_utf8(&[0xff]).unwrap_err()),
+            source: StepCause::Utf8(malformed.utf8_error()),
         },
-    ];
-    (transport, permanent)
+    ]
 }
 
 #[tokio::test]
 async fn recovery_database_errors_follow_transport_policy() {
     let database = ConfigDatabase::open(Vec::new()).await;
     let store = &database.handle.store;
-    let (transport_errors, permanent_errors) = recovery_database_error_cases(store).await;
-    assert_recovery_policy(&transport_errors, true);
-    assert_recovery_policy(&permanent_errors, false);
+    assert_recovery_policy(&recovery_transport_errors(store).await, true);
+    assert_recovery_policy(&permanent_errors(store).await, false);
     database.close().await;
 }
 
@@ -339,16 +337,16 @@ fn session_transport_failures_become_connect_errors() {
     let error = migration_from_session_error(no_runtime).unwrap_err();
     assert!(matches!(error, DbError::Pool { .. }));
     let permanent = sql_state_error("42P01");
-    let error = migration_from_session_error(permanent).unwrap_err();
-    assert!(matches!(error, DbError::SqlState { .. }));
+    let state_error = migration_from_session_error(permanent).unwrap_err();
+    assert!(matches!(state_error, DbError::SqlState { .. }));
     let unique = DbError::UniqueViolation {
         constraint: None,
         source: DriverError {
             driver: config_parse_error(),
         },
     };
-    let error = migration_from_session_error(unique).unwrap_err();
-    assert!(matches!(error, DbError::UniqueViolation { .. }));
+    let duplicate = migration_from_session_error(unique).unwrap_err();
+    assert!(matches!(duplicate, DbError::UniqueViolation { .. }));
     let created = migration_from_session_error(DbError::CreateNull).unwrap_err();
     assert!(matches!(created, DbError::CreateNull));
 }

@@ -84,5 +84,4 @@ impl ProxyStateSink for ProxyState {
     }
 }
 
-#[cfg(test)]
 mod tests;

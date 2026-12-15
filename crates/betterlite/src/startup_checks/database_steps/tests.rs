@@ -37,7 +37,7 @@ mod migrations_tests;
 mod passwords_tests;
 mod redis_tests;
 mod settings_tests;
-mod support;
+pub(super) mod support;
 
 const ALPHA_ENTRY: &str = r#"{"agent_name":"alpha","agent_card_params":{"model":"gpt-4o"}}"#;
 const ALPHA_STABLE: &str = "8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8";
@@ -79,14 +79,14 @@ impl CredentialRefresh for CountingRefresh {
     }
 }
 
-struct ConfigDatabase {
+pub(super) struct ConfigDatabase {
     fixture: PostgresFixture,
     pool: Pool,
-    handle: DatabaseHandle,
+    pub(super) handle: DatabaseHandle,
 }
 
 impl ConfigDatabase {
-    async fn open(statements: Vec<String>) -> Self {
+    pub(super) async fn open(statements: Vec<String>) -> Self {
         let fixture = provision_fixture(statements).await;
         let pg_config: PgConfig = fixture.options.url.expose_secret().parse().unwrap();
         let pool = Pool::builder(Manager::new(pg_config, NoTls))
@@ -106,7 +106,7 @@ impl ConfigDatabase {
         }
     }
 
-    async fn close(self) {
+    pub(super) async fn close(self) {
         let Self {
             fixture,
             pool,

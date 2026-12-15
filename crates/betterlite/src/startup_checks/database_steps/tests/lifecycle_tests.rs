@@ -41,7 +41,7 @@ fn finish_config(tolerated: bool) -> Config {
 
 fn counting_refresh() -> (Arc<CountingRefresh>, Arc<dyn CredentialRefresh>) {
     let refresh = Arc::new(CountingRefresh::default());
-    let trait_refresh: Arc<dyn CredentialRefresh> = refresh.clone();
+    let trait_refresh: Arc<dyn CredentialRefresh> = Arc::<CountingRefresh>::clone(&refresh);
     (refresh, trait_refresh)
 }
 
@@ -176,10 +176,10 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
 
     let enabled = BTreeMap::new();
     let (enabled_lifecycle, failure) = lifecycle::start(&config, &enabled, &handle).await;
-    let failure = failure.expect("the startup probe reports the unavailable database");
-    assert!(failure.is_connection_failure());
+    let reported = failure.expect("the startup probe reports the unavailable database");
+    assert!(reported.is_connection_failure());
     assert_eq!(
-        failure.to_string(),
+        reported.to_string(),
         "the database lifecycle operation failed"
     );
     enabled_lifecycle.stop().await;

@@ -73,7 +73,7 @@ fn start_views(
     reporter: Arc<dyn HealthFailureReporter>,
     state: &Arc<ProxyState>,
 ) -> LifecycleViews {
-    let sink: Arc<dyn ProxyStateSink> = Arc::clone(state);
+    let sink: Arc<dyn ProxyStateSink> = Arc::<ProxyState>::clone(state);
     let health = HealthChecker {
         database: database.clone(),
         reporter,
