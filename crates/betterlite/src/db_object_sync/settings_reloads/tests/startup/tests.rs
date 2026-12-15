@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as RequestObject;
@@ -16,7 +17,7 @@ use betterlite_server_ops::db_settings_reload::ports::{
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use rstest::rstest;
 
-use super::support::{FakeRuntime, Harness, dual_cache};
+use super::support::{FakeRuntime, Harness, dual_cache, json};
 
 const ENABLED: &str = r#"{"websearch_interception_params":{"enabled":true,"max_agentic_loops":3},"mcp_semantic_tool_filter":{"enabled":true}}"#;
 const DISABLED: &str = r#"{"websearch_interception_params":{"enabled":false},"mcp_semantic_tool_filter":{"enabled":false}}"#;
@@ -148,4 +149,35 @@ async fn intercepts_native_bedrock_web_search(#[case] call_type: CallType, #[cas
         assert_eq!(changed["max_agentic_loops"], 3_u32);
     }
     harness.close().await;
+}
+
+#[tokio::test]
+async fn messages_preserve_params_and_skip_unresolved_or_disabled_providers() {
+    let harness = Harness::unconnected(None);
+    harness.websearch.apply(Some(&WebsearchParams::default()));
+    let listed = callbacks::callbacks(harness.logging.as_ref()).await;
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut request: RequestObject =
+        serde_json::from_str(r#"{"tools":[{"type":"web_search_20250305","name":"web_search"}]}"#)
+            .unwrap();
+    let messages = CallType::AanthropicMessages;
+    let callback = &listed[0];
+    for model in ["unknown", "anthropic/claude-3"] {
+        request.insert("model".to_owned(), JsonValue::String(model.to_owned()));
+        let skipped = callback
+            .pre_call(&principal, &mut request, messages)
+            .await
+            .unwrap();
+        assert_eq!(skipped, PreCallReturn::Unchanged);
+    }
+    let params = json(r#"{"custom_llm_provider":"bedrock","extra":true}"#);
+    request.insert("litellm_params".to_owned(), params.clone());
+    let result = callback
+        .pre_call(&principal, &mut request, messages)
+        .await
+        .unwrap();
+    let PreCallReturn::Data(changed) = result else {
+        panic!("Bedrock tool was not rewritten");
+    };
+    assert_eq!(changed["litellm_params"], params);
 }
