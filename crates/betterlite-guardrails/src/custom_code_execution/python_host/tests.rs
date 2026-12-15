@@ -15,7 +15,7 @@ use pyo3::Python;
 use pyo3::types::{PyAnyMethods as _, PyDict, PyDictMethods as _};
 
 use crate::custom_code::runtime::{
-    CallArguments, CallOutput, LoadFailure, LoadedModule, ModuleHost, PendingCall, RuntimeFailure,
+    CallArguments, CallOutput, LoadFailure, ModuleHost, PendingCall, RuntimeFailure,
 };
 use crate::custom_code_execution::deadline;
 use crate::custom_code_execution::execution::error::{ExitKind, SandboxError};
@@ -28,7 +28,8 @@ use crate::primitives::http::transport::{
     HttpReply, OutboundHttp, OutboundRequest, TransportFailure, ValidatedDestination,
 };
 
-use super::{InterpreterSource, InterpreterUnavailable, PythonModule, PythonModuleHost};
+use super::source::{InterpreterSource, InterpreterUnavailable};
+use super::{PythonModule, PythonModuleHost};
 
 static PYTHON_LOCK: Mutex<()> = Mutex::new(());
 
@@ -653,9 +654,8 @@ fn host_module_host_call_passes_input_type_name() {
 fn host_async_guardrail_returns_allow() {
     let _lock = lock_python();
     let host = test_host(ReplyMode::Json);
-    let source = r#"async def apply_guardrail(inputs, request_data, input_type):
-    return allow()
-"#;
+    let source =
+        "async def apply_guardrail(inputs, request_data, input_type):\n    return allow()\n";
     let module = load(&host, source).expect("load async allow");
     let output = call_module(&module, "request").expect("start async allow");
     assert!(matches!(&output, CallOutput::Pending(_)));
@@ -699,26 +699,7 @@ fn host_uses_top_level_builtins_and_dunder_builtins_dict() {
 fn host_all_augmented_assignment_operators() {
     let _lock = lock_python();
     let host = test_host(ReplyMode::Json);
-    let source = r#"def apply_guardrail(inputs, request_data, input_type):
-    a = 5
-    a += 2
-    a -= 1
-    a *= 3
-    a /= 2
-    a //= 2
-    a %= 4
-    b = 2
-    b **= 3
-    c = 12
-    c &= 10
-    c |= 1
-    c ^= 3
-    d = 1
-    d <<= 3
-    e = 16
-    e >>= 2
-    return modify(texts=[str(a), str(b), str(c), str(d), str(e)])
-"#;
+    let source = "def apply_guardrail(inputs, request_data, input_type):\n    a = 5\n    a += 2\n    a -= 1\n    a *= 3\n    a /= 2\n    a //= 2\n    a %= 4\n    b = 2\n    b **= 3\n    c = 12\n    c &= 10\n    c |= 1\n    c ^= 3\n    d = 1\n    d <<= 3\n    e = 16\n    e >>= 2\n    return modify(texts=[str(a), str(b), str(c), str(d), str(e)])\n";
     let module = load(&host, source).expect("load operators");
     let value = returned_value(call_module(&module, "request").expect("call operators"));
     assert_eq!(

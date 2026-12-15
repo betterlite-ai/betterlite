@@ -4,7 +4,7 @@ use betterlite_pyhost::json_values::ValueError;
 use pyo3::exceptions::{PyException, PyKeyboardInterrupt, PySystemExit};
 use pyo3::panic::PanicException;
 use pyo3::types::{PyAnyMethods as _, PyStringMethods as _, PyType};
-use pyo3::{PyErr, PyResult, Python};
+use pyo3::{Py, PyErr, PyResult, Python};
 use thiserror::Error;
 
 use crate::custom_code::runtime::{LoadFailure, RuntimeFailure};
@@ -28,10 +28,10 @@ pub(crate) enum DecodeFailure {
 }
 
 pub(crate) fn exception_text(py: Python<'_>, error: &PyErr) -> String {
-    match error.value(py).str() {
-        Ok(text) => text.to_string_lossy().into_owned(),
-        Err(_) => error.to_string(),
-    }
+    error.value(py).str().map_or_else(
+        |_| error.to_string(),
+        |text| text.to_string_lossy().into_owned(),
+    )
 }
 
 pub(crate) fn classify_exit(py: Python<'_>, error: &PyErr, message: String) -> Raised {
@@ -102,9 +102,7 @@ where
     }
 }
 
-pub(crate) const fn as_load_error(
-    error: SandboxError<RuntimeFailure>,
-) -> SandboxError<LoadFailure> {
+pub(crate) fn as_load_error(error: SandboxError<RuntimeFailure>) -> SandboxError<LoadFailure> {
     match error {
         SandboxError::Interrupted(interrupted) => SandboxError::Interrupted(interrupted),
         SandboxError::Exit(exit) => SandboxError::Exit(exit),

@@ -6,9 +6,7 @@ mod guards;
 mod policy;
 mod primitives;
 mod runtime;
-mod source;
-
-pub use source::{InterpreterSource, InterpreterUnavailable};
+pub mod source;
 
 use std::sync::{Arc, Mutex, PoisonError};
 

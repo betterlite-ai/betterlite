@@ -97,28 +97,32 @@ impl CoroutineDriver {
                 self.phase = Some(Phase::Await(future));
                 Step::Pending
             }
-            Poll::Ready(result) => {
-                if self.wrapper.is_none() {
-                    return Step::Ready(primitive_object(&self.runtime, &result).and_then(
-                        |object| {
-                            guard_operation(|| {
-                                self.runtime.host.attach(|py| {
-                                    guardrail_from_object(object.bind(py)).map_err(Raised::Decode)
-                                })
-                            })
-                        },
-                    ));
-                }
-                match primitive_object(&self.runtime, &result) {
-                    Ok(object) => {
-                        self.phase = Some(Phase::Send(object));
-                        Step::Continue
-                    }
-                    Err(error) => Step::Ready(Err(error)),
-                }
-            }
+            Poll::Ready(result) => self.resume_with(&result),
         }
     }
+
+    fn resume_with(&mut self, result: &Result<PrimitiveOutput, PrimitiveError>) -> Step {
+        let object = match primitive_object(&self.runtime, result) {
+            Ok(object) => object,
+            Err(error) => return Step::Ready(Err(error)),
+        };
+        if self.wrapper.is_none() {
+            return Step::Ready(direct_value(&self.runtime, &object));
+        }
+        self.phase = Some(Phase::Send(object));
+        Step::Continue
+    }
+}
+
+fn direct_value(
+    runtime: &Runtime,
+    object: &Py<PyAny>,
+) -> Result<GuardrailValue, SandboxError<RuntimeFailure>> {
+    guard_operation(|| {
+        runtime
+            .host
+            .attach(|py| guardrail_from_object(object.bind(py)).map_err(Raised::Decode))
+    })
 }
 
 impl Future for CoroutineDriver {

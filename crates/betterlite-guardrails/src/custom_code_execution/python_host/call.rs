@@ -3,7 +3,7 @@ use std::sync::{Arc, PoisonError};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_pyhost::json_values;
 use pyo3::types::PyAnyMethods as _;
-use pyo3::{Bound, Py, Python};
+use pyo3::{Bound, Py, PyAny, Python};
 
 use crate::custom_code::runtime::PendingCall;
 

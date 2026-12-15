@@ -1,9 +1,8 @@
 use pyo3::exceptions::PySyntaxError;
 use pyo3::types::{
-    PyAny, PyAnyMethods as _, PyCFunction, PyDict, PyIterator, PyRef, PyTuple, PyTupleMethods as _,
-    PyType,
+    PyAny, PyAnyMethods as _, PyCFunction, PyDict, PyIterator, PyTuple, PyTupleMethods as _, PyType,
 };
-use pyo3::{Bound, Py, PyErr, PyResult, Python, pyclass, pymethods};
+use pyo3::{Bound, Py, PyErr, PyRef, PyResult, Python, pyclass, pymethods};
 
 use crate::custom_code_execution::deadline;
 use crate::custom_code_execution::inplacevar::InplaceOp;
