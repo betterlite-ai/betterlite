@@ -28,7 +28,7 @@ use super::super::install::BatchPorts;
 use super::super::ports::files::{FileSourceError, ProviderFileRuntime, ProviderFileSource};
 use super::super::ports::inputs::RouterCredentials;
 use super::{AllowAccess, auth, batch_data, dual, hook_request, limiter_inputs};
-use crate::proxy_logging::v3_limiter::v3_limiter_with_batch_ports;
+use crate::proxy_logging::v3_limiter::{v3_limiter_with_batch_ports, v3_limiter_with_runtime};
 
 const FILE: &str = r#"{"custom_id":"c1","body":{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":5}}
 "#;
@@ -516,6 +516,23 @@ async fn batch_limiter_production_row_credentials_cannot_authenticate_provider_r
             .unwrap_or_else(PoisonError::into_inner)
             .is_empty()
     );
+}
+
+#[test]
+fn batch_limiter_runtime_installs_batch_limiter() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings: {}\n")
+    .unwrap();
+    let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
+    let runtime = ProviderFileRuntime::from_config(
+        &config,
+        ProxiedClient::outbound(&policy).unwrap(),
+        Arc::clone(&policy),
+    );
+    let limiter = v3_limiter_with_runtime(limiter_inputs(dual()), runtime);
+    limiter.hook.assembly.batch_limiter().unwrap();
 }
 
 #[test]
