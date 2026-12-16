@@ -38,20 +38,14 @@ impl fmt::Debug for ChatRequest {
     }
 }
 
-fn validate_supplied(headers: &HeaderEntries) -> Result<(), serde_json::Error> {
-    let bytes = headers.iter().fold(0_usize, |total, (name, value)| {
-        total.saturating_add(name.len()).saturating_add(value.len())
-    });
-    if headers.len() > MAX_SUPPLIED_HEADERS || bytes > MAX_SUPPLIED_HEADER_BYTES {
-        return Err(serde_json::Error::io(IoError::other(
-            "the request headers exceed the size limit",
-        )));
-    }
+#[rustfmt::skip] fn validate_supplied(headers: &HeaderEntries) -> Result<(), serde_json::Error> {
+    let bytes = headers.iter().fold(0_usize, |total, (name, value)| total.saturating_add(name.len()).saturating_add(value.len()));
+    if headers.len() > MAX_SUPPLIED_HEADERS || bytes > MAX_SUPPLIED_HEADER_BYTES { return Err(serde_json::Error::io(IoError::other("the request headers exceed the size limit"))); }
     Ok(())
 }
 
 // A multi-entry header map keeps its JSON text in the passthrough value so the order read from the source survives without serde_json's preserve_order feature; serializing writes it back as a map.
-pub(crate) fn serialize_passthrough<S>(
+#[rustfmt::skip] pub(crate) fn serialize_passthrough<S>(
     passthrough: &IndexMap<String, Value>,
     serializer: S,
 ) -> Result<S::Ok, S::Error>
@@ -60,34 +54,19 @@ where
 {
     let mut map = serializer.serialize_map(Some(passthrough.len()))?;
     for (name, value) in passthrough {
-        if matches!(name.as_str(), "headers" | "extra_headers")
-            && let Value::String(text) = value
-            && let Ok(entries) = serde_json::from_str::<HeaderEntries>(text)
-        {
-            map.serialize_entry(name, &entries)?;
-        } else {
-            map.serialize_entry(name, value)?;
-        }
+        if matches!(name.as_str(), "headers" | "extra_headers") && let Value::String(text) = value && let Ok(entries) = serde_json::from_str::<HeaderEntries>(text) { map.serialize_entry(name, &entries)?; } else { map.serialize_entry(name, value)?; }
     }
     map.end()
 }
 
 impl ChatRequest {
-    fn parse_body(bytes: &[u8]) -> Result<Self, RequestError> {
-        let mut request: Self = serde_json::from_slice(bytes)?;
-        let raw: HeaderFields = serde_json::from_slice(bytes)?;
+    #[rustfmt::skip]    fn parse_body(bytes: &[u8]) -> Result<Self, RequestError> {
+        let mut request: Self = serde_json::from_slice(bytes)?; let raw: HeaderFields = serde_json::from_slice(bytes)?;
         let passthrough = &mut request.passthrough;
-        for (name, entries) in [
-            ("headers", raw.headers),
-            ("extra_headers", raw.extra_headers),
-        ] {
-            if let Some(multiple) = entries.as_ref().filter(|map| map.len() > 1) {
-                let text = serde_json::to_string(multiple)?;
-                passthrough.insert(name.to_owned(), Value::String(text));
-            }
+        for (name, entries) in [("headers", raw.headers), ("extra_headers", raw.extra_headers)] {
+            if let Some(multiple) = entries.as_ref().filter(|map| map.len() > 1) { let text = serde_json::to_string(multiple)?; passthrough.insert(name.to_owned(), Value::String(text)); }
         }
-        request.supplied_headers()?;
-        Ok(request)
+        request.supplied_headers()?; Ok(request)
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, RequestError> {
@@ -97,34 +76,24 @@ impl ChatRequest {
         Ok(request)
     }
 
-    fn header_entries(&self, name: &str) -> Result<Option<HeaderEntries>, serde_json::Error> {
+    #[rustfmt::skip]    fn header_entries(&self, name: &str) -> Result<Option<HeaderEntries>, serde_json::Error> {
         match self.passthrough.get(name) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(text)) => serde_json::from_str(text).map(Some),
-            Some(given) => HeaderEntries::deserialize(given).map(Some),
+            None | Some(Value::Null) => Ok(None), Some(Value::String(text)) => serde_json::from_str(text).map(Some), Some(given) => HeaderEntries::deserialize(given).map(Some),
         }
     }
 
-    pub fn extra_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
-        let extra = self.header_entries("extra_headers")?;
-        extra.as_ref().map_or(Ok(()), validate_supplied)?;
+    #[rustfmt::skip]    pub fn extra_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
+        let extra = self.header_entries("extra_headers")?; extra.as_ref().map_or(Ok(()), validate_supplied)?;
         Ok(extra.map(|entries| entries.into_iter().collect()))
     }
 
-    pub fn supplied_header_entries(&self) -> Result<HeaderEntries, serde_json::Error> {
-        let mut merged = self.header_entries("headers")?.unwrap_or_default();
-        merged.extend(self.header_entries("extra_headers")?.unwrap_or_default());
-        validate_supplied(&merged)?;
-        Ok(merged)
+    #[rustfmt::skip]    pub fn supplied_header_entries(&self) -> Result<HeaderEntries, serde_json::Error> {
+        let mut merged = self.header_entries("headers")?.unwrap_or_default(); merged.extend(self.header_entries("extra_headers")?.unwrap_or_default());
+        validate_supplied(&merged)?; Ok(merged)
     }
 
-    pub fn supplied_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
-        if ["headers", "extra_headers"]
-            .iter()
-            .all(|key| self.passthrough.get(*key).is_none_or(Value::is_null))
-        {
-            return Ok(None);
-        }
+    #[rustfmt::skip]    pub fn supplied_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
+        if ["headers", "extra_headers"].iter().all(|key| self.passthrough.get(*key).is_none_or(Value::is_null)) { return Ok(None); }
         Ok(Some(self.supplied_header_entries()?.into_iter().collect()))
     }
 

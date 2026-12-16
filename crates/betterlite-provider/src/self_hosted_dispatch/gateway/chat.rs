@@ -89,27 +89,12 @@ pub(super) fn prepare(
     assemble(prepare, operation, &resolved.optional_params, &url, headers)
 }
 
-fn native_request(
-    prepare: &ChatPrepare<'_>,
-    operation: &ChatOperation,
-    messages: Vec<Message>,
-    resolved: Resolved,
-) -> PreparedRequest {
+#[rustfmt::skip]
+fn native_request(prepare: &ChatPrepare<'_>, operation: &ChatOperation, messages: Vec<Message>, resolved: Resolved) -> PreparedRequest {
     let call = ChatCall {
-        member: prepare.member,
-        model: prepare.deployment.model.clone(),
-        client_model: operation.request.model.clone(),
-        stream: prepare.stream,
-        api_base: resolved.api_base,
-        headers: resolved.headers,
-        optional_params: resolved.optional_params,
-        messages,
-        timeout: prepare.deployment.timeout,
-        text_completion: operation
-            .request
-            .passthrough
-            .contains_key(TEXT_COMPLETION_ROUTE),
-        request: operation.request.clone(),
+        member: prepare.member, model: prepare.deployment.model.clone(), client_model: operation.request.model.clone(), stream: prepare.stream,
+        api_base: resolved.api_base, headers: resolved.headers, optional_params: resolved.optional_params, messages,
+        timeout: prepare.deployment.timeout, text_completion: operation.request.passthrough.contains_key(TEXT_COMPLETION_ROUTE), request: operation.request.clone(),
     };
     PreparedRequest::SelfHosted(SelfHostedPrepared::Native(NativeCall::Chat(Box::new(call))))
 }
