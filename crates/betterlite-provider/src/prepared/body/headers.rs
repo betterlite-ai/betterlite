@@ -146,14 +146,17 @@ pub(crate) fn sdk_headers_from_entries(api_key: Option<&SecretString>, entries: 
 }
 
 #[rustfmt::skip]
+fn experimental_headers(api_key: Option<&SecretString>, entries: &HeaderEntries, stream: bool) -> Result<HeaderMap, OperationError> {
+    let validated = validated_entries(api_key, entries);
+    let mut ordered: OrderedHeaders = OrderedHeaders::new();
+    if stream { ordered.insert(String::from("Accept"), HeaderSource::Text(String::from("text/event-stream"))); }
+    ordered.extend(validated);
+    let mut mapped = HeaderMap::new(); insert_sources(&mut mapped, ordered)?; Ok(mapped)
+}
+
+#[rustfmt::skip]
 pub(crate) fn compatible_headers(api_key: Option<&SecretString>, entries: &HeaderEntries, stream: bool, deployment: &Deployment) -> Result<HeaderMap, OperationError> {
-    let mut headers = if is_experimental(deployment) {
-        let validated = validated_entries(api_key, entries);
-        let mut ordered: OrderedHeaders = OrderedHeaders::new();
-        if stream { ordered.insert(String::from("Accept"), HeaderSource::Text(String::from("text/event-stream"))); }
-        ordered.extend(validated);
-        let mut mapped = HeaderMap::new(); insert_sources(&mut mapped, ordered)?; mapped
-    } else { sdk_headers_from_entries(api_key, entries, stream)? };
+    let mut headers = if is_experimental(deployment) { experimental_headers(api_key, entries, stream)? } else { sdk_headers_from_entries(api_key, entries, stream)? };
     url_authorization(&mut headers, deployment)?;
     Ok(headers)
 }
