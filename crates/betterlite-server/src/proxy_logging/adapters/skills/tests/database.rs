@@ -1,3 +1,4 @@
+use std::error::Error as _;
 use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,15 +19,17 @@ use betterlite_db::schema_identity_history::SCHEMA_UPDATE;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
-use deadpool_postgres::{GenericClient as _, Manager, Pool, PoolError, TimeoutType};
+use deadpool_postgres::{GenericClient as _, Manager, Pool, PoolError, TimeoutType, Timeouts};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::time::error::Elapsed;
 use tokio_postgres::NoTls;
+use tokio_postgres::error::SqlState;
 
 use super::super::lookup::SkillsLookup;
 use super::super::repository::OwnedSkillRepository;
 use super::super::skills_hook;
 use super::support::{
-    archived, caller, capture, empty_config, manual_hook, no_database_config, object,
+    archived, caller, capture, empty_config, manual_hook, no_database_config, object, principal,
 };
 use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback as _};
 use crate::routes::tests::state_for;
@@ -43,6 +46,10 @@ struct Environment {
 }
 
 async fn database(max_size: usize) -> (PostgresFixture, Pool) {
+    database_with_wait(max_size, None).await
+}
+
+async fn database_with_wait(max_size: usize, wait_millis: Option<u64>) -> (PostgresFixture, Pool) {
     let url = Environment::parse_from(["skills-hook"])
         .url
         .map(SecretString::from);
@@ -51,7 +58,12 @@ async fn database(max_size: usize) -> (PostgresFixture, Pool) {
     let fixture = task.resolve().await.unwrap();
     let config = fixture.options.url.expose_secret().parse().unwrap();
     let manager = Manager::new(config, NoTls);
-    let pool = Pool::builder(manager).max_size(max_size).build().unwrap();
+    let builder = Pool::builder(manager).max_size(max_size);
+    let builder = match wait_millis {
+        Some(millis) => builder.timeouts(Timeouts::wait_millis(millis)),
+        None => builder,
+    };
+    let pool = builder.build().unwrap();
     (fixture, pool)
 }
 
@@ -189,7 +201,7 @@ async fn assert_repository_pages(repository: &OwnedSkillRepository, encoded: &st
     assert_eq!(all[0].file_content.as_deref(), Some(encoded));
 }
 
-fn assert_lookup_timeout(error: &TableError) {
+fn assert_pool_wait_timeout(error: &TableError) {
     assert!(matches!(
         error,
         TableError::Database(DbError::Pool {
@@ -198,6 +210,13 @@ fn assert_lookup_timeout(error: &TableError) {
             },
         })
     ));
+}
+
+fn assert_query_canceled(error: &TableError) {
+    let TableError::Database(DbError::SqlState { code, .. }) = error else {
+        panic!("the stalled skill lookup did not report a canceled statement: {error}");
+    };
+    assert_eq!(code, &SqlState::QUERY_CANCELED);
 }
 
 #[tokio::test]
@@ -278,15 +297,15 @@ async fn skills_database_repository_strips_postgres_base64_line_wraps() {
 }
 
 #[tokio::test]
-async fn skills_database_lookup_times_out_waiting_for_pool() {
-    let (fixture, pool) = database(1).await;
+async fn skills_database_lookup_surfaces_a_pool_wait_timeout() {
+    let (fixture, pool) = database_with_wait(1, Some(50)).await;
     let held = pool.get().await.unwrap();
-    let repository = owned_repository(&pool, Duration::from_millis(50));
+    let repository = owned_repository(&pool, Duration::from_secs(5));
     let error = repository
         .find_unique("litellm_skill_missing")
         .await
         .unwrap_err();
-    assert_lookup_timeout(&error);
+    assert_pool_wait_timeout(&error);
     drop(repository);
     drop(held);
     close(fixture, pool).await;
@@ -306,7 +325,20 @@ async fn skills_database_lookup_times_out_a_stalled_query() {
         .find_unique("litellm_skill_missing")
         .await
         .unwrap_err();
-    assert_lookup_timeout(&error);
+    assert_query_canceled(&error);
+    let observer = pool.get().await.unwrap();
+    let waiting: i64 = observer
+        .query_one(
+            "SELECT count(*)::bigint FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid() \
+             AND wait_event_type = 'Lock' AND query ILIKE '%LiteLLM_SkillsTable%'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(waiting, 0_i64);
+    drop(observer);
     blocker.batch_execute("ROLLBACK").await.unwrap();
     drop(repository);
     drop(blocker);
@@ -314,13 +346,49 @@ async fn skills_database_lookup_times_out_a_stalled_query() {
 }
 
 #[tokio::test]
+async fn skills_lookup_timeout_retains_elapsed_cause() {
+    let (fixture, pool) = database(1).await;
+    let held = pool.get().await.unwrap();
+    let repository = owned_repository(&pool, Duration::from_secs(5));
+    let ids: SkillIdSource = Arc::new(|| "00000000-0000-4000-8000-000000000000".to_owned());
+    let store = HostedSkillStore::new(repository, ids, media_clock()).unwrap();
+    let lookup = SkillsLookup {
+        store: Some(store),
+        lookup_timeout: Duration::from_millis(50),
+    };
+    let Some(store) = lookup.store.as_ref() else {
+        panic!("the skill lookup has no store");
+    };
+    let error = lookup
+        .lookup(store, "litellm_skill_missing", &principal())
+        .await
+        .unwrap_err();
+    assert_eq!(error.skill_id, "litellm_skill_missing");
+    assert_eq!(error.deadline, Duration::from_millis(50));
+    assert_eq!(
+        error.to_string(),
+        "the skill lookup for litellm_skill_missing did not answer within 50ms"
+    );
+    let Some(retained) = error.source() else {
+        panic!("the lookup timeout did not retain its elapsed cause");
+    };
+    assert!(retained.downcast_ref::<Elapsed>().is_some());
+    drop(lookup);
+    drop(held);
+    close(fixture, pool).await;
+}
+
+#[tokio::test]
 async fn skills_database_hook_timeout_warns_and_falls_back() {
     let (fixture, pool) = database(1).await;
     let held = pool.get().await.unwrap();
-    let repository = owned_repository(&pool, Duration::from_millis(50));
+    let repository = owned_repository(&pool, Duration::from_secs(5));
     let ids: SkillIdSource = Arc::new(|| "00000000-0000-4000-8000-000000000000".to_owned());
     let store = HostedSkillStore::new(repository, ids, media_clock()).unwrap();
-    let lookup = SkillsLookup { store: Some(store) };
+    let lookup = SkillsLookup {
+        store: Some(store),
+        lookup_timeout: Duration::from_millis(50),
+    };
     let state = state_for(&no_database_config());
     let hook = manual_hook(&state, lookup);
     let (logs, _guard) = capture();

@@ -73,6 +73,7 @@ async fn skills_advisor_transport_direct_returns_the_reply_body() {
     let ports = Arc::new(AdvisorPorts {
         dispatch: Arc::new(BodyDispatch { body }),
         routing: None,
+        deployments: Arc::from(Vec::new()),
     });
     let transport = AdvisorTransport {
         ports: Arc::downgrade(&ports),
@@ -87,6 +88,7 @@ async fn skills_advisor_transport_translates_gateway_failure() {
     let ports = Arc::new(AdvisorPorts {
         dispatch: Arc::new(FailingDispatch),
         routing: None,
+        deployments: Arc::from(Vec::new()),
     });
     let transport = AdvisorTransport {
         ports: Arc::downgrade(&ports),

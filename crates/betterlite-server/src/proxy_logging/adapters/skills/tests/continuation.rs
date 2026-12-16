@@ -1,6 +1,6 @@
+use std::io::Write as _;
 use std::mem::take;
-use std::net::SocketAddr;
-use std::str::from_utf8;
+use std::net::{Shutdown, SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -12,18 +12,21 @@ use betterlite_core::api::skills::continuation::messages::{
 use betterlite_core::api::skills::hook::response::HookResponse;
 use betterlite_core::api::skills::wiring::messages::MessagesDispatchContinuation;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::request::{Request, read_request};
 use betterlite_http_fixture::server::serve;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use super::super::advisor::build_ports;
 use super::super::messages::MessagesDispatchAdapter;
 use super::support;
 use crate::routes::tests::state_for;
 
 const SERVING_TIMEOUT: Duration = Duration::from_secs(10);
+
+const GREETING_HISTORY: &str = r#"[{"role":"user","content":"hello"}]"#;
+
+const TOOL_HISTORY: &str = r#"[{"role":"user","content":"hello"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_prior","name":"litellm_skill_demo","input":{"query":"ready"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_prior","content":"skill ready"}]}]"#;
 
 const SKILL_TOOL: &str = r#"{"name":"litellm_skill_demo","description":"Use the skill.","input_schema":{"type":"object","properties":{},"required":[]}}"#;
 const ADVISOR_TOOL: &str =
@@ -44,14 +47,14 @@ struct ScriptedServer {
 }
 
 impl ScriptedServer {
-    async fn start(responses: Vec<Vec<u8>>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    fn start(responses: Vec<Vec<u8>>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&requests);
         let mut workers = JoinSet::new();
-        workers.spawn(async move {
-            serve_script(listener, responses, recorded).await;
+        workers.spawn_blocking(move || {
+            serve_script(listener, responses, recorded);
         });
         Self {
             address,
@@ -72,74 +75,32 @@ impl ScriptedServer {
     }
 }
 
-async fn serve_script(
+fn serve_script(
     listener: TcpListener,
     responses: Vec<Vec<u8>>,
     requests: Arc<Mutex<Vec<Request>>>,
 ) {
     for response in responses {
-        let (mut stream, _peer) = listener.accept().await.unwrap();
-        let request = read_http(&mut stream).await;
+        let (mut stream, _peer) = listener.accept().unwrap();
+        let request = read_request(&mut stream).unwrap();
         requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(request);
-        stream.write_all(&response).await.unwrap();
-        stream.shutdown().await.unwrap();
+        stream.write_all(&response).unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
     }
 }
 
-fn header_end(bytes: &[u8]) -> Option<usize> {
-    bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map(|index| index.saturating_add(4))
-}
-
-fn content_length(head: &str) -> usize {
-    head.lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            if !name.eq_ignore_ascii_case("content-length") {
-                return None;
-            }
-            Some(value.trim().parse::<usize>().unwrap())
-        })
-        .unwrap_or(0)
-}
-
-fn request_bounds(received: &[u8]) -> Option<(usize, usize)> {
-    let head_end = header_end(received)?;
-    let head = from_utf8(&received[..head_end]).ok()?;
-    let length = content_length(head);
-    (received.len() >= head_end.saturating_add(length)).then_some((head_end, length))
-}
-
-async fn read_http(stream: &mut TcpStream) -> Request {
-    let mut received = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    loop {
-        if let Some((head_end, length)) = request_bounds(&received) {
-            return build_request(&received, head_end, length);
-        }
-        let read = stream.read(&mut chunk).await.unwrap();
-        assert!(read > 0, "the upstream closed before sending a request");
-        received.extend_from_slice(&chunk[..read]);
-    }
-}
-
-fn build_request(received: &[u8], head_end: usize, length: usize) -> Request {
-    let head = from_utf8(&received[..head_end]).unwrap().to_owned();
-    let body_end = head_end.saturating_add(length);
-    let body = from_utf8(&received[head_end..body_end]).unwrap().to_owned();
-    let line = head.lines().next().unwrap_or_default().to_owned();
-    Request { line, head, body }
-}
-
-fn continuation_request(model: &str, tools: &str, max_tokens: u64) -> ContinuationRequest {
+fn continuation_request(
+    model: &str,
+    tools: &str,
+    max_tokens: u64,
+    messages: &str,
+) -> ContinuationRequest {
     ContinuationRequest {
         model: model.to_owned(),
-        messages: serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap(),
+        messages: serde_json::from_str(messages).unwrap(),
         tools: serde_json::from_str(tools).unwrap(),
         max_tokens,
     }
@@ -166,7 +127,7 @@ fn advisor_config(executor_base: &str, advisor_base: &str) -> Config {
     ))
 }
 
-async fn start_advisor_servers() -> (ScriptedServer, ScriptedServer) {
+fn start_advisor_servers() -> (ScriptedServer, ScriptedServer) {
     let executor = ScriptedServer::start(vec![
         reply(
             "200 OK",
@@ -178,14 +139,12 @@ async fn start_advisor_servers() -> (ScriptedServer, ScriptedServer) {
             &[("content-type", "application/json")],
             EXECUTOR_FINAL,
         ),
-    ])
-    .await;
+    ]);
     let advisor = ScriptedServer::start(vec![reply(
         "200 OK",
         &[("content-type", "application/json")],
         ADVISOR_REPLY,
-    )])
-    .await;
+    )]);
     (executor, advisor)
 }
 
@@ -206,6 +165,38 @@ fn assert_anthropic_request(request: &Request) {
         text_at(&body, "/model").is_some_and(|model| model.contains("claude-3-haiku-20240307"))
     );
     assert_eq!(text_at(&body, "/tools/0/name"), Some("litellm_skill_demo"));
+    assert_eq!(text_at(&body, "/messages/0/role"), Some("user"));
+    assert_eq!(text_at(&body, "/messages/0/content"), Some("hello"));
+    assert_eq!(text_at(&body, "/messages/1/role"), Some("assistant"));
+    assert_eq!(
+        text_at(&body, "/messages/1/content/0/type"),
+        Some("tool_use")
+    );
+    assert_eq!(
+        text_at(&body, "/messages/1/content/0/id"),
+        Some("toolu_prior")
+    );
+    assert_eq!(
+        text_at(&body, "/messages/1/content/0/name"),
+        Some("litellm_skill_demo")
+    );
+    assert_eq!(
+        text_at(&body, "/messages/1/content/0/input/query"),
+        Some("ready")
+    );
+    assert_eq!(text_at(&body, "/messages/2/role"), Some("user"));
+    assert_eq!(
+        text_at(&body, "/messages/2/content/0/type"),
+        Some("tool_result")
+    );
+    assert_eq!(
+        text_at(&body, "/messages/2/content/0/tool_use_id"),
+        Some("toolu_prior")
+    );
+    assert_eq!(
+        text_at(&body, "/messages/2/content/0/content"),
+        Some("skill ready")
+    );
 }
 
 fn assert_executor_first(request: &Request) {
@@ -334,9 +325,16 @@ async fn skills_continuation_tool_use_routes_through_server_state() {
     let api_base = format!("http://{}", upstream.address);
     let state = state_for(&support::anthropic_config(&api_base));
     let continuation = MessagesDispatchContinuation {
-        dispatch: MessagesDispatchAdapter::new(&state),
+        dispatch: MessagesDispatchAdapter {
+            ports: build_ports(&state),
+        },
     };
-    let request = continuation_request("messages-test", &format!("[{SKILL_TOOL}]"), 64_u64);
+    let request = continuation_request(
+        "messages-test",
+        &format!("[{SKILL_TOOL}]"),
+        64_u64,
+        TOOL_HISTORY,
+    );
     let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
         .await
         .unwrap()
@@ -345,6 +343,7 @@ async fn skills_continuation_tool_use_routes_through_server_state() {
     assert_eq!(text_at(&rendered, "/id"), Some("msg_tool"));
     assert_eq!(text_at(&rendered, "/stop_reason"), Some("tool_use"));
     assert_eq!(text_at(&rendered, "/content/1/type"), Some("tool_use"));
+    assert_eq!(text_at(&rendered, "/content/1/id"), Some("toolu_1"));
     assert_eq!(
         text_at(&rendered, "/content/1/name"),
         Some("litellm_skill_demo")
@@ -355,19 +354,22 @@ async fn skills_continuation_tool_use_routes_through_server_state() {
 
 #[tokio::test]
 async fn skills_continuation_runs_minimax_advisor_loop_with_skill_tool() {
-    let (executor, advisor) = start_advisor_servers().await;
+    let (executor, advisor) = start_advisor_servers();
     let config = advisor_config(
         &format!("http://{}", executor.address),
         &format!("http://{}", advisor.address),
     );
     let state = state_for(&config);
     let continuation = MessagesDispatchContinuation {
-        dispatch: MessagesDispatchAdapter::new(&state),
+        dispatch: MessagesDispatchAdapter {
+            ports: build_ports(&state),
+        },
     };
     let request = continuation_request(
         "messages-test",
         &format!("[{SKILL_TOOL},{ADVISOR_TOOL}]"),
         32_u64,
+        GREETING_HISTORY,
     );
     let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
         .await

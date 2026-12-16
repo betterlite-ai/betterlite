@@ -21,6 +21,7 @@ use betterlite_server_ops::hooks::litellm_skills::SkillsProxyHook;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use tokio::sync::OnceCell;
+use tokio_util::task::TaskTracker;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing::{Event, Level, Subscriber};
@@ -29,6 +30,7 @@ use tracing_subscriber::registry;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use super::super::advisor::build_ports;
 use super::super::messages::MessagesDispatchAdapter;
 use super::super::sandbox::{HostInitializer, SdkSessions};
 use crate::state::ServerState;
@@ -133,7 +135,9 @@ where
         &settings,
         SdkSessions {
             deadline: Duration::from_secs(1),
+            tasks: TaskTracker::new(),
             sessions: OnceCell::const_new(),
+            initialization: Mutex::new(None),
             initializer,
         },
     );
@@ -141,7 +145,9 @@ where
         lookup,
         (),
         sandbox,
-        MessagesDispatchAdapter::new(state),
+        MessagesDispatchAdapter {
+            ports: build_ports(state),
+        },
         settings,
     )
 }

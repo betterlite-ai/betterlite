@@ -33,8 +33,11 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 use pyo3::Python;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde_json::Number;
 
 use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback as _};
@@ -242,7 +245,9 @@ async fn skills_dispatch_turns_non_streaming_reply_into_response() {
     .unwrap();
     let api_base = format!("http://{}", upstream.address);
     let state = state_for(&anthropic_config(&api_base));
-    let adapter = MessagesDispatchAdapter::new(&state);
+    let adapter = MessagesDispatchAdapter {
+        ports: build_ports(&state),
+    };
     let result = adapter
         .dispatch(dispatch_input(&api_base, false))
         .await
@@ -282,7 +287,9 @@ async fn skills_dispatch_refuses_streaming_reply() {
     .unwrap();
     let api_base = format!("http://{}", upstream.address);
     let state = state_for(&anthropic_config(&api_base));
-    let adapter = MessagesDispatchAdapter::new(&state);
+    let adapter = MessagesDispatchAdapter {
+        ports: build_ports(&state),
+    };
     let result = adapter.dispatch(dispatch_input(&api_base, true)).await;
     let Err(error) = result else {
         panic!("the dispatch adapter accepted a streaming reply");
@@ -365,10 +372,90 @@ fn skills_request_map_refuses_client_handle() {
     ));
 }
 
+#[test]
+fn skills_transport_conflicts_accept_matching_and_absent_fields() {
+    let state = state_for(&anthropic_config("http://127.0.0.1:1"));
+    let ports = build_ports(&state);
+    let deployment = &state.executor.deployments[0];
+    let api_key = deployment
+        .api_key
+        .as_ref()
+        .unwrap()
+        .expose_secret()
+        .to_owned();
+    let mut matching = JsonMap::new();
+    matching.insert(
+        String::from("api_base"),
+        JsonValue::String(deployment.api_base.clone()),
+    );
+    matching.insert(String::from("api_key"), JsonValue::String(api_key));
+    matching.insert(
+        String::from("timeout"),
+        JsonValue::from(deployment.timeout_seconds),
+    );
+    assert!(
+        ports
+            .transport_conflicts(&matching, "messages-test", false)
+            .is_empty()
+    );
+    assert!(
+        ports
+            .transport_conflicts(&matching, &deployment.litellm_model, true)
+            .is_empty()
+    );
+    let conflicting =
+        object(r#"{"api_base":"http://127.0.0.1:9","api_key":"sk-other","timeout":1}"#);
+    assert_eq!(
+        ports.transport_conflicts(&conflicting, &deployment.litellm_model, true),
+        vec!["api_base", "api_key", "timeout"]
+    );
+    let nulls = object(r#"{"api_base":null,"api_key":null,"timeout":null}"#);
+    assert!(
+        ports
+            .transport_conflicts(&nulls, "messages-test", false)
+            .is_empty()
+    );
+    let unknown = object(r#"{"api_base":"http://127.0.0.1:9","api_key":"sk-other","timeout":1}"#);
+    assert!(
+        ports
+            .transport_conflicts(&unknown, "unlisted", false)
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn skills_dispatch_rejects_transport_conflicts_with_the_routed_deployment() {
+    let state = state_for(&anthropic_config("http://127.0.0.1:1"));
+    let adapter = MessagesDispatchAdapter {
+        ports: build_ports(&state),
+    };
+    let mut input = dispatch_input("http://127.0.0.1:2", false);
+    let request = input.request.as_mut().unwrap();
+    request.model = String::from("messages-test");
+    request.api_key = Some(SecretString::from("sk-explicit"));
+    input
+        .forwarded
+        .insert(String::from("timeout"), Json::Number(Number::from(5_u64)));
+    let Err(error) = adapter.dispatch(input).await else {
+        panic!("the dispatch adapter accepted conflicting transport fields");
+    };
+    assert_eq!(
+        error.to_string(),
+        "the messages request transport fields api_base, api_key, timeout conflict with the routed deployment"
+    );
+    let MessagesDispatchAdapterError::TransportConflict { fields } = error else {
+        panic!("the dispatch adapter did not report a transport conflict");
+    };
+    let expected: Vec<&'static str> = vec!["api_base", "api_key", "timeout"];
+    assert_eq!(fields, expected);
+}
+
 #[tokio::test]
 async fn skills_dispatch_refuses_input_without_request() {
     let state = state_for(&no_database_config());
-    let adapter = MessagesDispatchAdapter::new(&state);
+    let adapter = MessagesDispatchAdapter {
+        ports: build_ports(&state),
+    };
     let input = MessagesDispatchInput {
         request: None,
         settings: CallSettings::default(),
@@ -399,7 +486,9 @@ async fn skills_dispatch_propagates_gateway_failure() {
     .unwrap();
     let api_base = format!("http://{}", upstream.address);
     let state = state_for(&anthropic_config(&api_base));
-    let adapter = MessagesDispatchAdapter::new(&state);
+    let adapter = MessagesDispatchAdapter {
+        ports: build_ports(&state),
+    };
     let result = adapter.dispatch(dispatch_input(&api_base, false)).await;
     let Err(error) = result else {
         panic!("the dispatch adapter accepted a failed reply");

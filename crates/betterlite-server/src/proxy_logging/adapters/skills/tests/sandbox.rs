@@ -11,7 +11,9 @@ use betterlite_pyhost::host::{HostConfig, PythonHost};
 use betterlite_pyhost::optional_library::LibraryError;
 use pyo3::Python;
 use pyo3::types::{PyAnyMethods as _, PyModule};
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
+use tokio::time::{Instant, sleep, timeout};
+use tokio_util::task::TaskTracker;
 
 use super::super::sandbox::{HostInitializer, SdkSessions, library_failure};
 
@@ -66,7 +68,9 @@ fn session_options() -> SessionOptions {
 fn sessions(deadline: Duration, initializer: HostInitializer) -> SdkSessions {
     SdkSessions {
         deadline,
+        tasks: TaskTracker::new(),
         sessions: OnceCell::const_new(),
+        initialization: Mutex::new(None),
         initializer,
     }
 }
@@ -149,6 +153,47 @@ async fn skills_sandbox_propagates_host_start_failure() {
 }
 
 #[tokio::test]
+async fn skills_sandbox_retries_after_a_failed_start() {
+    let launches = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&launches);
+    let initializer: HostInitializer = Arc::new(move || {
+        if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(SessionError::Start {
+                source: SdkFailure::from(String::from("interpreter failed")),
+            });
+        }
+        start_host(true)
+    });
+    let opener = sessions(Duration::from_secs(5), initializer);
+    let options = session_options();
+    let Err(error) = opener.open(&options).await else {
+        panic!("the sandbox opened after a failed host start");
+    };
+    assert_eq!(
+        error,
+        SessionError::Start {
+            source: SdkFailure::from(String::from("interpreter failed")),
+        }
+    );
+    assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
+    let session = opener.open(&options).await.unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 2_usize);
+    assert_eq!(
+        session.run("print(1)").await.unwrap(),
+        RunResult {
+            exit_code: 0,
+            stdout: Some(String::from("out:print(1)")),
+            stderr: None,
+        }
+    );
+    session.close().await.unwrap();
+    opener.tasks.close();
+    timeout(Duration::from_secs(5), opener.tasks.wait())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn skills_sandbox_reports_a_panicking_host_start() {
     let initializer: HostInitializer = Arc::new(|| -> Result<PythonHost, SessionError> {
         panic!("the test initializer panicked");
@@ -192,6 +237,129 @@ async fn skills_sandbox_times_out_a_stalled_host_start() {
         error,
         SessionError::Start { source } if source.message.contains("did not start within")
     ));
+}
+
+#[tokio::test]
+async fn skills_sandbox_prevents_duplicate_initializers_after_timeout() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let waiting = Arc::clone(&gate);
+    let entered = Arc::new(Notify::new());
+    let signal = Arc::clone(&entered);
+    let launches = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&launches);
+    let initializer: HostInitializer = Arc::new(move || {
+        let _previous = counted.fetch_add(1, Ordering::SeqCst);
+        signal.notify_one();
+        let (lock, wake) = &*waiting;
+        let mut released = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*released {
+            released = wake.wait(released).unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(released);
+        Err(SessionError::Start {
+            source: SdkFailure::from(String::from("released")),
+        })
+    });
+    let opener = sessions(Duration::from_millis(50), initializer);
+    let options = session_options();
+    let Err(first) = opener.open(&options).await else {
+        panic!("the sandbox opened after a stalled host start");
+    };
+    assert!(matches!(
+        first,
+        SessionError::Start { source } if source.message.contains("did not start within")
+    ));
+    timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
+    let Err(second) = opener.open(&options).await else {
+        panic!("the sandbox opened while the host start was still stalled");
+    };
+    assert!(matches!(
+        second,
+        SessionError::Start { source } if source.message.contains("did not start within")
+    ));
+    let (lock, wake) = &*gate;
+    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    wake.notify_all();
+    opener.tasks.close();
+    timeout(Duration::from_secs(5), opener.tasks.wait())
+        .await
+        .unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
+}
+
+async fn wait_for_initialized(opener: &SdkSessions) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let done = {
+            let slot = opener
+                .initialization
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            slot.as_ref()
+                .is_some_and(|receiver| matches!(&*receiver.borrow(), Some(Ok(_))))
+        };
+        if done {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Python host start did not finish"
+        );
+        sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn skills_sandbox_retains_in_flight_start_across_caller_cancellation() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let waiting = Arc::clone(&gate);
+    let entered = Arc::new(Notify::new());
+    let signal = Arc::clone(&entered);
+    let launches = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&launches);
+    let initializer: HostInitializer = Arc::new(move || {
+        let _previous = counted.fetch_add(1, Ordering::SeqCst);
+        signal.notify_one();
+        let (lock, wake) = &*waiting;
+        let mut released = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*released {
+            released = wake.wait(released).unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(released);
+        start_host(true)
+    });
+    let opener = sessions(Duration::from_secs(5), initializer);
+    let options = session_options();
+    let Err(_elapsed) = timeout(Duration::from_millis(50), opener.open(&options)).await else {
+        panic!("the sandbox opened before the stalled host start was released");
+    };
+    timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let Err(_elapsed) = timeout(Duration::from_millis(50), opener.open(&options)).await else {
+        panic!("the sandbox opened while the host start was still stalled");
+    };
+    assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
+    let (lock, wake) = &*gate;
+    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    wake.notify_all();
+    timeout(Duration::from_secs(5), wait_for_initialized(&opener))
+        .await
+        .unwrap();
+    let session = opener.open(&options).await.unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
+    assert_eq!(
+        session.run("print(1)").await.unwrap(),
+        RunResult {
+            exit_code: 0,
+            stdout: Some(String::from("out:print(1)")),
+            stderr: None,
+        }
+    );
+    session.close().await.unwrap();
 }
 
 #[test]
