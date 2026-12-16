@@ -217,6 +217,7 @@ fn legacy_install_after_v3_fails() {
         .logging
         .install_limiter(v3_set())
         .expect("the v3 limiter installs");
+    assert!(harness.logging.limiter.get().is_some());
     let legacy = fixture();
     assert!(matches!(
         harness.logging.install_legacy_limiter(legacy.limiter),

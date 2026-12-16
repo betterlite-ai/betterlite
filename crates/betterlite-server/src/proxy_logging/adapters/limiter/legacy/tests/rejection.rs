@@ -122,6 +122,7 @@ fn legacy_rejection_ledger_keeps_most_recent_calls() {
     handler.remember_rejection(&request("{}"));
     remember_rejected_calls(&fixture, 1025_u32);
     assert!(!handler.take_rejected_call(Some("call-0")));
+    assert!(handler.take_rejected_call(Some("call-1")));
     assert!(handler.take_rejected_call(Some("call-1024")));
     assert!(!handler.take_rejected_call(Some("call-1024")));
     assert!(!handler.take_rejected_call(None));
