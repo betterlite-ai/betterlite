@@ -148,60 +148,66 @@ fn start_advisor_servers() -> (ScriptedServer, ScriptedServer) {
     (executor, advisor)
 }
 
+const ANTHROPIC_FIELDS: &[(&str, &str)] = &[
+    ("/tools/0/name", "litellm_skill_demo"),
+    ("/messages/0/role", "user"),
+    ("/messages/0/content", "hello"),
+    ("/messages/1/role", "assistant"),
+    ("/messages/1/content/0/type", "tool_use"),
+    ("/messages/1/content/0/id", "toolu_prior"),
+    ("/messages/1/content/0/name", "litellm_skill_demo"),
+    ("/messages/1/content/0/input/query", "ready"),
+    ("/messages/2/role", "user"),
+    ("/messages/2/content/0/type", "tool_result"),
+    ("/messages/2/content/0/tool_use_id", "toolu_prior"),
+    ("/messages/2/content/0/content", "skill ready"),
+];
+
+const ADVISOR_FIELDS: &[(&str, &str)] = &[
+    ("/messages/0/content", "hello"),
+    ("/messages/1/role", "assistant"),
+    ("/messages/1/content/0/type", "text"),
+    ("/messages/1/content/0/text", "working"),
+    ("/messages/2/role", "user"),
+    ("/messages/2/content", "what now?"),
+];
+
+fn assert_fields(body: &JsonValue, fields: &[(&str, &str)]) {
+    for (pointer, expected) in fields {
+        assert_eq!(text_at(body, *pointer), Some(*expected));
+    }
+}
+
+fn assert_request_head(request: &Request, api_key: &str) {
+    assert!(request.line.starts_with("POST /v1/messages "));
+    let head = request.head.to_ascii_lowercase();
+    let key_header = format!("x-api-key: {api_key}");
+    assert!(head.contains(&key_header));
+}
+
+fn assert_request_limits(body: &JsonValue, max_tokens: u64, model_fragment: &str) {
+    assert_eq!(
+        body.pointer("/max_tokens").and_then(JsonValue::as_u64),
+        Some(max_tokens)
+    );
+    assert!(text_at(body, "/model").is_some_and(|model| model.contains(model_fragment)));
+}
+
 fn assert_request_envelope(
     request: &Request,
     api_key: &str,
     max_tokens: u64,
     model_fragment: &str,
 ) -> JsonValue {
-    assert!(request.line.starts_with("POST /v1/messages "));
-    let head = request.head.to_ascii_lowercase();
-    let key_header = format!("x-api-key: {api_key}");
-    assert!(head.contains(&key_header));
+    assert_request_head(request, api_key);
     let body = body_json(request);
-    assert_eq!(
-        body.pointer("/max_tokens").and_then(JsonValue::as_u64),
-        Some(max_tokens)
-    );
-    assert!(text_at(&body, "/model").is_some_and(|model| model.contains(model_fragment)));
+    assert_request_limits(&body, max_tokens, model_fragment);
     body
 }
 
 fn assert_anthropic_request(request: &Request) {
     let body = assert_request_envelope(request, "sk-upstream", 64_u64, "claude-3-haiku-20240307");
-    assert_eq!(text_at(&body, "/tools/0/name"), Some("litellm_skill_demo"));
-    assert_eq!(text_at(&body, "/messages/0/role"), Some("user"));
-    assert_eq!(text_at(&body, "/messages/0/content"), Some("hello"));
-    assert_eq!(text_at(&body, "/messages/1/role"), Some("assistant"));
-    assert_eq!(
-        text_at(&body, "/messages/1/content/0/type"),
-        Some("tool_use")
-    );
-    assert_eq!(
-        text_at(&body, "/messages/1/content/0/id"),
-        Some("toolu_prior")
-    );
-    assert_eq!(
-        text_at(&body, "/messages/1/content/0/name"),
-        Some("litellm_skill_demo")
-    );
-    assert_eq!(
-        text_at(&body, "/messages/1/content/0/input/query"),
-        Some("ready")
-    );
-    assert_eq!(text_at(&body, "/messages/2/role"), Some("user"));
-    assert_eq!(
-        text_at(&body, "/messages/2/content/0/type"),
-        Some("tool_result")
-    );
-    assert_eq!(
-        text_at(&body, "/messages/2/content/0/tool_use_id"),
-        Some("toolu_prior")
-    );
-    assert_eq!(
-        text_at(&body, "/messages/2/content/0/content"),
-        Some("skill ready")
-    );
+    assert_fields(&body, ANTHROPIC_FIELDS);
 }
 
 fn assert_executor_first(request: &Request) {
@@ -232,22 +238,18 @@ fn assert_executor_first(request: &Request) {
     );
 }
 
+fn assert_advisor_body(body: &JsonValue) {
+    assert!(body.get("tools").is_none());
+    let messages = body.get("messages").and_then(JsonValue::as_array).unwrap();
+    assert_eq!(messages.len(), 3_usize);
+}
+
 fn assert_advisor_request(request: &Request) {
     assert!(!request.body.contains("litellm_skill_demo"));
     assert!(!request.body.contains("advisor_20260301"));
     let body = assert_request_envelope(request, "sk-advisor", 32_u64, "MiniMax-M2");
-    assert!(body.get("tools").is_none());
-    let messages = body.get("messages").and_then(JsonValue::as_array).unwrap();
-    assert_eq!(messages.len(), 3_usize);
-    assert_eq!(text_at(&body, "/messages/0/content"), Some("hello"));
-    assert_eq!(text_at(&body, "/messages/1/role"), Some("assistant"));
-    assert_eq!(text_at(&body, "/messages/1/content/0/type"), Some("text"));
-    assert_eq!(
-        text_at(&body, "/messages/1/content/0/text"),
-        Some("working")
-    );
-    assert_eq!(text_at(&body, "/messages/2/role"), Some("user"));
-    assert_eq!(text_at(&body, "/messages/2/content"), Some("what now?"));
+    assert_advisor_body(&body);
+    assert_fields(&body, ADVISOR_FIELDS);
 }
 
 fn assert_executor_second(request: &Request) {
