@@ -131,7 +131,7 @@ fn sensitive_query_key(masker: &SensitiveDataMasker, name: &str) -> bool {
     if masker.is_sensitive_key(name, &[]) {
         return true;
     }
-    name.split(|character: char| matches!(character, '[' | ']' | '.'))
+    name.split(['[', ']', '.'])
         .any(|part| masker.is_sensitive_key(part, &[]))
 }
 
@@ -146,11 +146,11 @@ fn masked_json_text(masker: &SensitiveDataMasker, text: &str, depth: usize) -> S
     let Ok(parsed) = serde_json::from_str::<Json>(text) else {
         return REDACTED.to_owned();
     };
-    let masked = masked_json(masker, &parsed, depth.saturating_add(1));
-    if masked == parsed {
+    let cleaned = masked_json(masker, &parsed, depth.saturating_add(1));
+    if cleaned == parsed {
         return text.to_owned();
     }
-    serde_json::to_string(&masked).unwrap_or_else(|_error| REDACTED.to_owned())
+    serde_json::to_string(&cleaned).unwrap_or_else(|_error| REDACTED.to_owned())
 }
 
 fn masked_json(masker: &SensitiveDataMasker, value: &Json, depth: usize) -> Json {
@@ -168,7 +168,7 @@ fn masked_json(masker: &SensitiveDataMasker, value: &Json, depth: usize) -> Json
         Json::Object(fields) => Json::Object(
             fields
                 .iter()
-                .map(|(key, value)| (key.clone(), masked_json_field(masker, key, value, depth)))
+                .map(|(name, entry)| (name.clone(), masked_json_field(masker, name, entry, depth)))
                 .collect(),
         ),
     }
