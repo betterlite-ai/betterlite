@@ -1,0 +1,22 @@
+kind: sdk_http
+name: vector-retrieval-context-retrieval-store-order
+call:
+  vector_retrieval_context:
+    runs:
+      - prompt: {model: gpt-4o, messages: [{role: system, content: start}, {role: user, content: q}], non_default_params: {vector_store_ids: [vs_a, vs_b, vs_c], keep: true}}
+        stores: [{vector_store_id: vs_a, custom_llm_provider: openai}, {vector_store_id: vs_b, custom_llm_provider: openai}, {vector_store_id: vs_c}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: vector_store.search_results.page, search_query: q, data: [{content: [{type: text, text: a}]}]}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: vector_store.search_results.page, search_query: q, data: [{content: [{type: text, text: b}]}]}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: vector_store.search_results.page, search_query: q, data: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []
