@@ -59,7 +59,6 @@ impl fmt::Debug for SubscriptionPrepared {
             .finish_non_exhaustive()
     }
 }
-
 impl Adapter for Subscription {
     const NAME: &'static str = "subscription";
 
