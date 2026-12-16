@@ -560,6 +560,16 @@ fn initialize_selects_after_another_holder_cleared_it() {
 }
 
 #[test]
+fn bootstrap_resolves_embedded_environment_prefixes_once() {
+    let environment = env(&[("KMS", "aws_kms"), ("os.environ/KMS", "hashicorp_vault")]);
+    let state = RawSecretManager::new(secret_lookup(None));
+    let resolved = state
+        .resolve_system("os.environ/os.os.environ/environ/KMS", &environment, None)
+        .unwrap();
+    assert_eq!(resolved.as_deref(), Some("hashicorp_vault"));
+}
+
+#[test]
 fn environment_system_resolution_ignores_a_newer_manager() {
     let environment = env(&[("KMS", "hashicorp_vault")]);
     let state = RawSecretManager::new(secret_lookup(None));

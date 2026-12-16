@@ -124,15 +124,15 @@ impl RawSecretManager {
         env: &BTreeMap<String, String>,
         snapshot: Option<&ManagerState>,
     ) -> Result<Option<String>, RawSecretManagerError> {
-        let Some(variable) = raw_system.strip_prefix(ENVIRONMENT_PREFIX) else {
+        if !raw_system.starts_with(ENVIRONMENT_PREFIX) {
             return Ok(Some(raw_system.to_owned()));
-        };
+        }
         // LiteLLM has no client for the NoneType placeholder, so bootstrap resolution stays on the environment
         let installed =
             snapshot.filter(|state| !matches!(state.client, SecretManagerClient::Uninitialized));
         let resolved = self
             .lookup
-            .get_secret_with_manager(installed, env, variable, None)?;
+            .get_secret_with_manager(installed, env, raw_system, None)?;
         Ok(match resolved {
             Some(SecretValue::Text(secret)) => Some(secret.expose_secret().to_owned()),
             Some(SecretValue::Bool(_)) | None => None,

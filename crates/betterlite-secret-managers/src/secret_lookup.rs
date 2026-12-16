@@ -76,7 +76,7 @@ impl SecretLookup {
         &self,
         env: &BTreeMap<String, String>,
         secret_name: &str,
-        default_value: Option<SecretValue>,
+        _default_value: Option<SecretValue>,
     ) -> Result<Option<SecretValue>, SecretLookupError> {
         let resolved_name = match self.resolve_secret_name(env, secret_name)? {
             ResolvedSecretName::Token(token) => return Ok(token),
@@ -87,7 +87,7 @@ impl SecretLookup {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        self.get_secret_with_manager(current.as_deref(), env, &resolved_name, default_value)
+        Ok(Self::read_resolved(current.as_deref(), env, &resolved_name))
     }
 
     fn resolve_secret_name(
@@ -110,10 +110,17 @@ impl SecretLookup {
         secret_name: &str,
         _default_value: Option<SecretValue>,
     ) -> Result<Option<SecretValue>, SecretLookupError> {
-        let resolved_name = os_environ::resolve(secret_name);
-        if let Some(oidc_name) = resolved_name.strip_prefix(OIDC_PREFIX) {
-            return oidc::read(self, env, &resolved_name, oidc_name);
+        match self.resolve_secret_name(env, secret_name)? {
+            ResolvedSecretName::Token(token) => Ok(token),
+            ResolvedSecretName::Name(name) => Ok(Self::read_resolved(snapshot, env, &name)),
         }
+    }
+
+    fn read_resolved(
+        snapshot: Option<&ManagerState>,
+        env: &BTreeMap<String, String>,
+        resolved_name: &str,
+    ) -> Option<SecretValue> {
         let managed = snapshot.filter(|state| {
             manager_read_is_enabled(SecretManagerReadState {
                 client_exists: true,
@@ -123,11 +130,10 @@ impl SecretLookup {
             })
         });
         if let Some(manager) = managed {
-            return Ok(manager::read(manager, env, &resolved_name));
+            return manager::read(manager, env, resolved_name);
         }
-        Ok(env
-            .get(&resolved_name)
-            .map(|text| values::environment_value(text)))
+        env.get(resolved_name)
+            .map(|text| values::environment_value(text))
     }
 
     pub fn get_secret_str(
