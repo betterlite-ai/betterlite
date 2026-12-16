@@ -1,3 +1,4 @@
+use betterlite_openai::request::HeaderEntries;
 use std::collections::BTreeMap;
 
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
@@ -14,7 +15,7 @@ use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::headers::{
-    merge_header_entries, self_hosted_sdk_headers, self_hosted_validated_headers, supplied_error,
+    compatible_headers, merge_header_entries, self_hosted_validated_headers, supplied_error,
     validated_entries,
 };
 use crate::prepared::deployment::Deployment;
@@ -248,13 +249,12 @@ impl ChatPrepare<'_> {
         base: Option<&str>,
         key: Option<&SecretString>,
         supplied: Option<OpenAiHeaders>,
-        ordered: &[(String, String)],
+        ordered: &HeaderEntries,
     ) -> Result<(String, HeaderMap), OperationError> {
         if self.member == SelfHosted::Oobabooga {
             let url = oobabooga::completion_url(&self.deployment.model, base)
                 .map_err(|error| raised(Some(error.status_code), error.message))?;
-            let entries: Vec<(String, String)> =
-                oobabooga::validate_environment(key).into_iter().collect();
+            let entries: HeaderEntries = oobabooga::validate_environment(key).into_iter().collect();
             let headers = self_hosted_validated_headers(&entries, self.stream, self.deployment)?;
             return Ok((url, headers));
         }
@@ -274,7 +274,7 @@ impl ChatPrepare<'_> {
                 | SelfHosted::Llamafile
                 | SelfHosted::DockerModelRunner
         ) {
-            let headers = self_hosted_sdk_headers(key, ordered, self.stream, self.deployment)?;
+            let headers = compatible_headers(key, ordered, self.stream, self.deployment)?;
             return Ok((url, headers));
         }
         let validated = validated_entries(key, ordered);

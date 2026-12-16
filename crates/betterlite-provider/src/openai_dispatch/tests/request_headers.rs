@@ -180,7 +180,7 @@ fn differently_cased_caller_names_both_reach_the_wire() {
 #[test]
 fn exact_replacements_keep_their_position_before_new_differently_cased_names() {
     let body = format!(
-        r#"{{"model":"{MODEL}","messages":{MESSAGES},"headers":{{"x-trace":"old"}},"extra_headers":{{"x-trace":"replacement","X-Trace":"extra"}}}}"#
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"headers":{{"x-trace":"old","X-Trace":"extra"}},"extra_headers":{{"x-trace":"replacement"}}}}"#
     );
     let PreparedRequest::Chat(chat) = build(&body) else {
         panic!("a buffered chat request");
@@ -205,20 +205,29 @@ fn experimental_chat_uses_a_caller_authorization_without_a_deployment_key() {
     given.regional = Some(runtime(true));
     let sent = RecordedRequest::of(&build_with(&given, &body)).expect("a prepared chat");
     assert_eq!(sent.header("authorization"), Some("Bearer caller-key"));
+    let alternate = format!(
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"headers":{{"x-api-key":"alternate"}}}}"#
+    );
+    let keyed = RecordedRequest::of(&build_with(&given, &alternate)).unwrap();
+    assert_eq!(keyed.header("x-api-key"), Some("alternate"));
+    assert_eq!(keyed.header("authorization"), None);
     let anonymous = format!(r#"{{"model":"{MODEL}","messages":{MESSAGES}}}"#);
-    let error = prepare_with(&given, &anonymous).expect_err("no credential at all");
-    assert!(matches!(error, OperationError::MissingApiKey));
+    let unkeyed = RecordedRequest::of(&build_with(&given, &anonymous)).unwrap();
+    assert_eq!(unkeyed.header("authorization"), None);
 }
 
-#[test]
-fn experimental_keeps_lowercase_caller_authorization_beside_the_deployment_key() {
+#[rstest]
+#[case::sdk(false, ["Bearer deployment-key","Bearer caller-key"])]
+#[case::base(true, ["Bearer caller-key","Bearer deployment-key"])]
+fn experimental_keeps_lowercase_caller_authorization_beside_the_deployment_key(
+    #[case] experimental: bool,
+    #[case] expected: [&str; 2],
+) {
     let body = format!(
         r#"{{"model":"{MODEL}","messages":{MESSAGES},"extra_headers":{{"authorization":"Bearer caller-key"}}}}"#
     );
-    let sdk = prepared(&body);
-    assert_eq!(sdk.header("authorization"), Some("Bearer caller-key"));
     let mut given = deployment();
-    given.regional = Some(runtime(true));
+    given.regional = Some(runtime(experimental));
     let PreparedRequest::Chat(chat) = build_with(&given, &body) else {
         panic!("a buffered chat request");
     };
@@ -229,7 +238,7 @@ fn experimental_keeps_lowercase_caller_authorization_beside_the_deployment_key()
         .iter()
         .map(|value| value.to_str().unwrap())
         .collect();
-    assert_eq!(values, vec!["Bearer caller-key", "Bearer deployment-key"]);
+    assert_eq!(values, expected);
     let printed = format!("{chat:?}");
     assert!(!printed.contains("caller-key"), "{printed}");
     assert!(!printed.contains("deployment-key"), "{printed}");
@@ -250,7 +259,12 @@ fn prepared_requests_redact_every_credential_header_but_send_it() {
         panic!("a buffered chat request");
     };
     assert_eq!(
-        chat.http.headers.get("authorization").unwrap(),
+        chat.http
+            .headers
+            .get_all("authorization")
+            .iter()
+            .next_back()
+            .unwrap(),
         "Bearer auth-sentinel"
     );
     assert_eq!(

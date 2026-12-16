@@ -24,7 +24,7 @@ use super::request::url;
 use super::{Call, CohereChatDecode, Decode, EmbeddingRerankPrepared, EmbeddingRerankResult};
 use crate::prepared::body::{
     self,
-    headers::{insert_headers, mark_sensitive, supplied_error},
+    headers::{insert_ordered_headers, supplied_error},
 };
 use crate::prepared::deployment::Deployment;
 
@@ -53,12 +53,6 @@ pub fn prepare(
         .settings
         .resolve_api_base(common.api_base)
         .unwrap_or_else(|| default.to_owned());
-    let supplied = request.supplied_headers().map_err(supplied_error)?;
-    let mut headers = common
-        .settings
-        .resolve_headers(supplied.as_ref().or(common.headers), common.extra_headers);
-    let key = common.settings.resolve_api_key(common.api_key);
-    cohere_streams::validate_environment(&mut headers, &key.unwrap_or_default());
     let body = body(
         route,
         (model.as_str(), base.as_str()),
@@ -67,18 +61,29 @@ pub fn prepare(
         deployment,
     )?;
     let decode = envelope(route, model, request.clone());
-    let mut wire_headers = HeaderMap::new();
-    insert_headers(&mut wire_headers, Some(&headers))?;
-    mark_sensitive(&mut wire_headers);
     Ok(EmbeddingRerankPrepared(Call {
         url: url("cohere", &base)?,
-        headers: wire_headers,
+        headers: chat_headers(common, request)?,
         body: serde_json::to_vec(&Json::Object(body))?,
         timeout: common.timeout,
         stream,
         client_model: request.model.clone(),
         decode,
     }))
+}
+
+fn chat_headers(common: &Common<'_>, request: &ChatRequest) -> Result<HeaderMap, FamilyError> {
+    let supplied = request.supplied_headers().map_err(supplied_error)?;
+    let mut headers = common
+        .settings
+        .resolve_headers(supplied.as_ref().or(common.headers), common.extra_headers);
+    let key = common.settings.resolve_api_key(common.api_key);
+    cohere_streams::validate_environment(&mut headers, &key.unwrap_or_default());
+    let mut wire_headers = HeaderMap::new();
+    let mut ordered = request.supplied_header_entries().map_err(supplied_error)?;
+    ordered.extend(headers);
+    insert_ordered_headers(&mut wire_headers, &ordered)?;
+    Ok(wire_headers)
 }
 
 // LiteLLM mints the reply's id and reads the clock, so the envelope is made before the answer arrives

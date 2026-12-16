@@ -40,7 +40,7 @@ pub(super) fn prepare(
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = runtime_for(platform, deployment)?;
     let call = resolve_call(platform, operation, deployment, catalog, stream)?;
-    let mut headers = headers(platform, &call, &runtime.hosted)?;
+    let mut headers = headers(platform, &call, &runtime.hosted, &operation.request)?;
     url_authorization(&mut headers, deployment)?;
     let url = url(platform, &call)?;
     let mut body = match platform {

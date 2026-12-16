@@ -277,11 +277,15 @@ fn the_extra_headers_reader_keeps_only_the_extra_map() {
 #[test]
 fn supplied_header_entries_keep_replacement_positions_and_append_new_names() {
     let replaced = ChatRequest::parse(
-        br#"{"model":"m","messages":[],"headers":{"x-trace":"old"},"extra_headers":{"x-trace":"replacement","X-Trace":"extra"}}"#,
+        br#"{"model":"m","messages":[],"headers":{"x-trace":"old","X-Trace":"extra"},"extra_headers":{"x-trace":"replacement"}}"#,
     )
     .unwrap();
     assert_eq!(
-        replaced.supplied_header_entries().unwrap(),
+        replaced
+            .supplied_header_entries()
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
         vec![
             (String::from("x-trace"), String::from("replacement")),
             (String::from("X-Trace"), String::from("extra")),
@@ -292,7 +296,11 @@ fn supplied_header_entries_keep_replacement_positions_and_append_new_names() {
     )
     .unwrap();
     assert_eq!(
-        body_first.supplied_header_entries().unwrap(),
+        body_first
+            .supplied_header_entries()
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
         vec![
             (String::from("x-trace"), String::from("body")),
             (String::from("X-Trace"), String::from("extra")),
@@ -303,7 +311,11 @@ fn supplied_header_entries_keep_replacement_positions_and_append_new_names() {
     )
     .unwrap();
     assert_eq!(
-        extra_first.supplied_header_entries().unwrap(),
+        extra_first
+            .supplied_header_entries()
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
         vec![
             (String::from("X-Trace"), String::from("body")),
             (String::from("x-trace"), String::from("extra")),
@@ -352,4 +364,12 @@ fn header_bytes_at_the_limit_parse_and_one_over_is_refused() {
         format!(r#"{{"model":"m","messages":[],"api_key":"sk","headers":{{"x":"{over_value}"}}}}"#);
     let refused_keyed = ChatRequest::parse_with_api_key(keyed.as_bytes()).unwrap_err();
     assert!(matches!(refused_keyed, RequestError::Body { .. }));
+}
+
+#[test]
+fn credential_headers_include_subscription_keys_and_tokens_but_exclude_traces() {
+    assert!(super::is_credential_header("ocp-apim-subscription-key"));
+    assert!(super::is_credential_header("x-api-key"));
+    assert!(super::is_credential_header("x-access-token"));
+    assert!(!super::is_credential_header("x-trace"));
 }

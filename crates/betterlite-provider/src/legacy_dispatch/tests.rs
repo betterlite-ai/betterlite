@@ -968,7 +968,7 @@ fn replays_custom_output(#[files("fuzz/corpus/custom_output/*")] path: PathBuf) 
 #[test]
 fn proxy_and_custom_send_the_extra_headers() {
     let proxy_request = chat_operation(
-        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","authorization":"Bearer caller"}}"#,
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","Authorization":"Bearer caller"}}"#,
         false,
     );
     let proxy_deployment = deployment("gpt-4o", "https://proxy.example", Some("deployment-key"));

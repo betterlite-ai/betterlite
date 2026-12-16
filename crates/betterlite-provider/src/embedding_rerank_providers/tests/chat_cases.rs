@@ -173,22 +173,26 @@ fn cohere_chat_sends_the_supplied_headers() {
     assert!(body.get("extra_headers").is_none());
 }
 
-#[test]
-fn cohere_chat_keeps_both_spellings_of_a_differently_cased_header() {
+#[rstest]
+#[case::upper_first("X-Trace", "x-trace")]
+#[case::lower_first("x-trace", "X-Trace")]
+fn cohere_chat_keeps_both_spellings_of_a_differently_cased_header(
+    #[case] first: &str,
+    #[case] second: &str,
+) {
     let mut fixture = ChatFixture::new("command-r");
-    fixture.request = ChatRequest::parse(
-        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"X-Trace":"body"},"extra_headers":{"x-trace":"extra"}}"#,
-    )
-    .unwrap();
+    let body = format!(
+        r#"{{"messages":[{{"role":"user","content":"hi"}}],"headers":{{"{first}":"body"}},"extra_headers":{{"{second}":"extra"}}}}"#
+    );
+    fixture.request = ChatRequest::parse(body.as_bytes()).unwrap();
     let prepared = fixture.prepared();
-    let mut values: Vec<&str> = prepared
+    let values: Vec<&str> = prepared
         .0
         .headers
         .get_all("x-trace")
         .iter()
         .map(|value| value.to_str().unwrap())
         .collect();
-    values.sort_unstable();
     assert_eq!(values, vec!["body", "extra"]);
 }
 

@@ -176,18 +176,28 @@ async fn proxy_base_handler_accepts_caller_authorization_without_a_key() {
     );
 }
 
+#[rstest]
+#[case::sdk(false, ["Bearer proxy-key", "Bearer caller"])]
+#[case::base(true, ["Bearer caller", "Bearer proxy-key"])]
 #[tokio::test]
-async fn proxy_base_handler_keeps_lowercase_caller_authorization_beside_the_key() {
+async fn proxy_base_handler_keeps_lowercase_caller_authorization_beside_the_key(
+    #[case] experimental: bool,
+    #[case] expected: [&str; 2],
+) {
     let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"extra_headers":{"authorization":"Bearer caller"}}"#;
     let (serving, base) = fixture();
-    let given = deployment(&base, true, None);
+    let given = deployment(&base, experimental, None);
     let request = send(&given, body, serving).await;
-    let head = request.head.to_ascii_lowercase();
-    let values: Vec<_> = head
+    let values: Vec<_> = request
+        .head
         .lines()
-        .filter_map(|line| line.strip_prefix("authorization: "))
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case("authorization")
+                .then(|| value.trim())
+        })
         .collect();
-    assert_eq!(values, ["Bearer caller", "Bearer proxy-key"]);
+    assert_eq!(values, expected);
 }
 
 #[tokio::test]

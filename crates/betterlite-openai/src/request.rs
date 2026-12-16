@@ -1,6 +1,7 @@
 use std::fmt;
 use std::io::Error as IoError;
 
+use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -9,6 +10,8 @@ use crate::chat::{ChatRequest, RequestError};
 use crate::openai_base_config::Headers;
 
 mod tests;
+
+pub type HeaderEntries = IndexMap<String, String>;
 
 // LiteLLM reads these request keys itself and never forwards them; a request destination stays B052's 400
 const LITELLM_REQUEST_KEYS: &str = "api_base api_key api_version base_url caching context_window_fallback_dict max_retries mock_delay mock_timeout num_retries stream_timeout timeout";
@@ -19,7 +22,7 @@ impl fmt::Debug for ChatRequest {
         f.debug_struct("ChatRequest").finish_non_exhaustive()
     }
 }
-fn validate_supplied(headers: &Headers) -> Result<(), serde_json::Error> {
+fn validate_supplied(headers: &HeaderEntries) -> Result<(), serde_json::Error> {
     let bytes = headers.iter().fold(0_usize, |total, (name, value)| {
         total.saturating_add(name.len()).saturating_add(value.len())
     });
@@ -48,49 +51,37 @@ impl ChatRequest {
         Ok(request)
     }
 
-    pub fn extra_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
-        match self.passthrough.get("extra_headers") {
+    fn header_entries(&self, name: &str) -> Result<Option<HeaderEntries>, serde_json::Error> {
+        match self.passthrough.get(name) {
             None | Some(Value::Null) => Ok(None),
-            Some(given) => {
-                let headers = Headers::deserialize(given)?;
-                validate_supplied(&headers)?;
-                Ok(Some(headers))
-            }
+            Some(given) => HeaderEntries::deserialize(given).map(Some),
         }
     }
 
-    pub fn supplied_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
-        let mut merged: Option<Headers> = match self.passthrough.get("headers") {
-            None | Some(Value::Null) => None,
-            Some(given) => Some(Headers::deserialize(given)?),
-        };
-        if let Some(over) = self.extra_headers()? {
-            merged.get_or_insert_default().extend(over);
+    pub fn extra_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
+        let extra = self.header_entries("extra_headers")?;
+        extra.as_ref().map_or(Ok(()), validate_supplied)?;
+        Ok(extra.map(|entries| entries.into_iter().collect()))
+    }
+
+    pub fn supplied_header_entries(&self) -> Result<HeaderEntries, serde_json::Error> {
+        let mut merged = self.header_entries("headers")?.unwrap_or_default();
+        if let Some(extra) = self.header_entries("extra_headers")? {
+            merged.extend(extra);
         }
-        merged.as_ref().map_or(Ok(()), validate_supplied)?;
+        validate_supplied(&merged)?;
         Ok(merged)
     }
 
-    // body headers keep their positions, exact replacements update in place, and extra-only names append after them
-    pub fn supplied_header_entries(&self) -> Result<Vec<(String, String)>, serde_json::Error> {
-        let Some(merged) = self.supplied_headers()? else {
-            return Ok(Vec::new());
-        };
-        let mut entries: Vec<(String, String)> = Vec::with_capacity(merged.len());
-        let names = ["headers", "extra_headers"]
-            .into_iter()
-            .filter_map(|field| self.passthrough.get(field)?.as_object())
-            .flat_map(|map| map.keys());
-        for name in names {
-            let Some(value) = merged.get(name) else {
-                continue;
-            };
-            if entries.iter().any(|(present, _)| present == name) {
-                continue;
-            }
-            entries.push((name.clone(), value.clone()));
+    pub fn supplied_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
+        let entries = self.supplied_header_entries()?;
+        if ["headers", "extra_headers"]
+            .iter()
+            .all(|key| self.passthrough.get(*key).is_none_or(Value::is_null))
+        {
+            return Ok(None);
         }
-        Ok(entries)
+        Ok(Some(entries.into_iter().collect()))
     }
 
     // the key leaves the request here, so no body, log or Debug print of the request can carry it
@@ -129,4 +120,21 @@ impl ChatRequest {
         }
         Ok(())
     }
+}
+
+#[must_use]
+pub fn is_credential_header(name: &str) -> bool {
+    matches!(
+        name,
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "ocp-apim-subscription-key"
+            | "x-auth-token"
+            | "x-id-token"
+            | "x-refresh-token"
+            | "x-amz-security-token"
+    ) || name.contains("api-key")
+        || name.contains("access-token")
 }

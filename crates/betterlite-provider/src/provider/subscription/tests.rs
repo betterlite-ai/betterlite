@@ -781,16 +781,14 @@ async fn copilot_chat_marks_the_authorization_header_sensitive(#[case] experimen
 
 fn authorization_values(headers: &HeaderMap) -> Vec<&str> {
     let values = headers.get_all(AUTHORIZATION);
-    assert!(
-        values.iter().all(HeaderValue::is_sensitive),
-        "every authorization value is sensitive"
-    );
+    assert!(values.iter().all(HeaderValue::is_sensitive));
     values.iter().map(|value| value.to_str().unwrap()).collect()
 }
 
 #[rstest]
 #[case::experimental_lowercase_caller(true, r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"authorization":"Bearer copilot-caller"}}"#, &["Bearer copilot-key", "Bearer copilot-caller"])]
-#[case::sdk_two_spellings(false, r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"authorization":"Bearer first"},"extra_headers":{"Authorization":"Bearer second"}}"#, &["Bearer first", "Bearer second"])]
+#[case::sdk_two_spellings(false, r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"authorization":"Bearer first"},"extra_headers":{"Authorization":"Bearer second"}}"#, &["Bearer second", "Bearer first"])]
+#[case::base_two_spellings(true, r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"authorization":"Bearer first"},"extra_headers":{"Authorization":"Bearer second"}}"#, &["Bearer second", "Bearer first"])]
 #[tokio::test]
 async fn copilot_chat_preserves_the_callers_authorization_entries(
     #[case] experimental: bool,
@@ -996,5 +994,6 @@ async fn copilot_chat_reports_an_unusable_organization_header() {
     let Err(err) = headers::chat(Subscription::GithubCopilot, rt, &built, &op).await else {
         panic!("an unusable organization header must be refused")
     };
-    assert!(err.to_string().contains("openai-organization"), "{err:?}");
+    let message = err.to_string().to_ascii_lowercase();
+    assert!(message.contains("openai-organization"), "{err:?}");
 }

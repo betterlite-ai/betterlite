@@ -14,6 +14,7 @@ use betterlite_openai::openai_base_config::{
 };
 use betterlite_paths::paths::delete::remove;
 use betterlite_paths::paths::{Document, PathLimits};
+use http::HeaderValue;
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -23,7 +24,6 @@ use crate::operation::{OperationError, success};
 use crate::prepared::deployment::Deployment;
 
 pub(crate) mod headers;
-pub(crate) use headers::{authorization_value, header_value};
 // LiteLLM's DEFAULT_CHAT_COMPLETION_PARAM_VALUES: these go through the OpenAI parameter policy, the rest are forwarded
 const KNOWN_PARAMS: &str = "functions function_call temperature top_p n stream stream_options stop max_tokens max_completion_tokens modalities prediction audio presence_penalty frequency_penalty logit_bias user model custom_llm_provider response_format seed tools tool_choice max_retries logprobs top_logprobs extra_headers api_version parallel_tool_calls drop_params allowed_openai_params additional_drop_params messages reasoning_effort verbosity thinking web_search_options include_server_side_tool_invocations service_tier safety_identifier prompt_cache_key prompt_cache_retention store metadata context_management";
 // LiteLLM reads these call kwargs itself, so they never reach the provider body
@@ -228,9 +228,7 @@ where
     U: DeserializeOwned,
 {
     let wire = serde_json::to_value(value).map_err(|source| OperationError::Encode { source })?;
-    serde_json::from_value(wire).map_err(|source| OperationError::Parameters {
-        source: ParameterError::Encode { source },
-    })
+    serde_json::from_value(wire).map_err(headers::supplied_error)
 }
 
 pub(crate) fn encode(fields: IndexMap<String, JsonValue>) -> Result<Vec<u8>, OperationError> {
@@ -285,4 +283,18 @@ where
     let checked = success(response)?;
     serde_json::from_slice(&checked.body)
         .map_err(|source| OperationError::Decode { operation, source })
+}
+
+pub(crate) fn header_value(text: &str, name: &str) -> Result<HeaderValue, OperationError> {
+    HeaderValue::try_from(text).map_err(|source| OperationError::InvalidHeader {
+        name: name.to_owned(),
+        source,
+    })
+}
+
+// The credential is marked sensitive so the Debug text of a prepared request never prints it
+pub(crate) fn authorization_value(text: &str) -> Result<HeaderValue, OperationError> {
+    let mut value = header_value(text, "authorization")?;
+    value.set_sensitive(true);
+    Ok(value)
 }

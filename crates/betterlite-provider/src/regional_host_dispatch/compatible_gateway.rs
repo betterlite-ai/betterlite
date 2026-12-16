@@ -1,3 +1,4 @@
+use betterlite_openai::request::HeaderEntries;
 use std::collections::BTreeMap;
 
 use betterlite_http::proxy::UpstreamResponse;
@@ -17,10 +18,7 @@ use url::Url;
 use crate::operation::{ChatCompletion, ChatOperation, OperationError, OperationResult};
 use crate::prepared::body::{
     self,
-    headers::{
-        is_experimental, sdk_headers_from_entries, supplied_error, url_authorization,
-        validated_entries,
-    },
+    headers::{compatible_headers, supplied_error},
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -263,20 +261,14 @@ pub(crate) fn gpt_complete_url(api_base: Option<&str>) -> String {
 // The arm's key is the deployment's, else litellm.api_key; the OpenAI key and organization never reach these hosts.
 fn authorization(
     deployment: &Deployment,
-    entries: &[(String, String)],
+    entries: &HeaderEntries,
 ) -> Result<HeaderMap, OperationError> {
     let litellm_key = deployment
         .regional
         .as_deref()
         .and_then(|runtime| runtime.keys.api_key.as_ref());
     let key = deployment.api_key.as_ref().or(litellm_key);
-    let mut headers = if is_experimental(deployment) {
-        sdk_headers_from_entries(None, &validated_entries(key, entries), false)?
-    } else {
-        sdk_headers_from_entries(key, entries, false)?
-    };
-    url_authorization(&mut headers, deployment)?;
-    Ok(headers)
+    compatible_headers(key, entries, false, deployment)
 }
 
 // The OpenAI handler's transform_response: the reply's choices and usage, named for the model the client asked for.

@@ -108,15 +108,20 @@ fn header_precedence_for_perplexity_and_nvidia(
     assert!(!body.contains_key("headers") && !body.contains_key("extra_headers"));
 }
 
-#[test]
-fn base_handler_keeps_lowercase_caller_authorization_beside_the_route_key() {
-    let model = "sonar";
-    let (provider, mut entry) = routed_deployment(
-        HostedPlatform::Perplexity,
-        model,
-        "https://hosted.example/v1",
-    );
-    experimental(&mut entry);
+#[rstest]
+#[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant", false)]
+#[case::together(HostedPlatform::TogetherAi, "meta-llama/Llama-3-8b-chat-hf", false)]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar", true)]
+#[case::nvidia(HostedPlatform::NvidiaNim, "meta/llama-3.1-8b-instruct", true)]
+fn base_handler_keeps_lowercase_caller_authorization_beside_the_route_key(
+    #[case] platform: HostedPlatform,
+    #[case] model: &str,
+    #[case] base_handler: bool,
+) {
+    let (provider, mut entry) = routed_deployment(platform, model, "https://hosted.example/v1");
+    if base_handler {
+        experimental(&mut entry);
+    }
     let operation = chat(
         model,
         false,
@@ -136,5 +141,5 @@ fn base_handler_keeps_lowercase_caller_authorization_beside_the_route_key() {
         .iter()
         .map(|value| value.to_str().unwrap())
         .collect();
-    assert_eq!(values, vec!["Bearer key", "Bearer caller-lower"]);
+    assert_eq!(values, vec!["Bearer caller-lower", "Bearer key"]);
 }
