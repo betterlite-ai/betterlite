@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::{OnceCell, watch};
-use tokio::task::JoinHandle;
 use tokio::time::timeout;
 const SDK_MODULE: &str = "llm_sandbox";
 const SDK_INSTALL_HINT: &str = "llm-sandbox";
@@ -97,9 +96,6 @@ impl BlockingRuntime {
         let handle = runtime.handle().clone();
         Ok(Self(handle, Some(runtime)))
     }
-    fn spawn_blocking(&self, work: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
-        self.0.spawn_blocking(work)
-    }
 }
 impl Drop for BlockingRuntime {
     fn drop(&mut self) {
@@ -117,12 +113,13 @@ async fn start_sdk_sessions(
         Ok(runtime) => runtime,
         Err(error) => {
             let message = format!("the Python host runtime could not start: {error}");
-            return send_start_failure(&sender, message);
+            drop(sender.send(Some(Err(start_failure(message)))));
+            return;
         }
     };
     let worker_sender = sender.clone();
     let worker_deadline = deadline;
-    let worker = runtime.spawn_blocking(move || {
+    let worker = runtime.0.spawn_blocking(move || {
         let result = initialize_host(&initializer).map(|(host, library)| {
             Arc::new(CoreSdkSessions {
                 host,
@@ -136,13 +133,10 @@ async fn start_sdk_sessions(
     match timeout(deadline, worker).await {
         Ok(Err(error)) => {
             let message = format!("the Python host task failed: {error}");
-            send_start_failure(&sender, message);
+            drop(sender.send(Some(Err(start_failure(message)))));
         }
         Ok(Ok(())) | Err(_elapsed) => {}
     }
-}
-fn send_start_failure(sender: &watch::Sender<Option<SessionResult>>, message: String) {
-    drop(sender.send(Some(Err(start_failure(message)))));
 }
 fn initialize_host(
     initializer: &HostInitializer,

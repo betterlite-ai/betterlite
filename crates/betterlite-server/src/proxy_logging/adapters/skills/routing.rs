@@ -27,10 +27,9 @@ use betterlite_router::{
 };
 use jiff::tz::TimeZoneDatabase;
 use secrecy::ExposeSecret as _;
-use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-mod attempt;
+pub(super) mod attempt;
 mod resolve;
 pub(super) struct SkillsRouting {
     pub(super) executor: Arc<ChatExecutor>,
@@ -196,12 +195,9 @@ fn write_timeout(data: &mut JsonMap, seconds: f64) {
         .unwrap_or_else(|| JsonValue::from(seconds));
     data.insert(String::from("timeout"), timeout);
 }
-fn encode_optional<T: Serialize>(field: Option<&T>) -> Option<JsonValue> {
-    field.map(|inner| serde_json::to_value(inner).unwrap_or(JsonValue::Null))
-}
 macro_rules! forward {
     ($data:expr, $params:expr, $($key:literal => $field:ident),* $(,)?) => {
-        $(put($data, $key, encode_optional($params.$field.as_ref()));)*
+        $(put($data, $key, $params.$field.as_ref().map(|inner| serde_json::to_value(inner).unwrap_or(JsonValue::Null)));)*
     };
 }
 fn write_params(data: &mut JsonMap, params: &DeploymentRequestParams) {
@@ -212,9 +208,10 @@ fn write_params(data: &mut JsonMap, params: &DeploymentRequestParams) {
     merge_tools(data, params);
 }
 fn merge_tools(data: &mut JsonMap, params: &DeploymentRequestParams) {
+    let encode = |value: &Json| serde_json::to_value(value).unwrap_or(JsonValue::Null);
     let mut merged = Vec::new();
     if let Some(Json::List(items)) = params.tools.as_ref() {
-        merged.extend(items.iter().map(wire));
+        merged.extend(items.iter().map(encode));
     }
     if let Some(JsonValue::Array(items)) = data.get("tools") {
         merged.extend(items.iter().cloned());
@@ -222,9 +219,6 @@ fn merge_tools(data: &mut JsonMap, params: &DeploymentRequestParams) {
     if !merged.is_empty() {
         data.insert(String::from("tools"), JsonValue::Array(merged));
     }
-}
-fn wire(value: &Json) -> JsonValue {
-    serde_json::to_value(value).unwrap_or(JsonValue::Null)
 }
 fn write_model_info(data: &mut JsonMap, model_id: &str) {
     let slot = data

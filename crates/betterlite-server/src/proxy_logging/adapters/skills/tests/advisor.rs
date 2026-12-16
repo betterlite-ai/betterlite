@@ -14,11 +14,13 @@ use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::skills::wiring::messages::MessagesDispatchService as _;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router::cooldown_decisions::failure::FailureClass;
 use indexmap::IndexMap;
 
 use super::super::advisor::{AdvisorPorts, AdvisorTransport};
 use super::super::messages::MessagesDispatchAdapter;
 use super::super::routing::SkillsRouting;
+use super::super::routing::attempt::{class_for_status, named_class};
 use super::support::{dispatch_input, load, object};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
@@ -92,6 +94,8 @@ struct EndpointDispatch {
     status: u16,
     error_type: Option<&'static str>,
     body: JsonMap,
+    max_failures: Option<usize>,
+    later_failure: Option<(u16, Option<&'static str>)>,
 }
 
 impl EndpointDispatch {
@@ -100,6 +104,7 @@ impl EndpointDispatch {
         status: u16,
         error_type: Option<&'static str>,
         body: &str,
+        max_failures: Option<usize>,
     ) -> Self {
         let keys = failing_keys.iter().copied().map(str::to_owned).collect();
         Self {
@@ -108,7 +113,14 @@ impl EndpointDispatch {
             status,
             error_type,
             body: object(body),
+            max_failures,
+            later_failure: None,
         }
+    }
+
+    fn with_later_failure(mut self, status: u16, error_type: Option<&'static str>) -> Self {
+        self.later_failure = Some((status, error_type));
+        self
     }
 
     fn take(&self) -> Vec<JsonMap> {
@@ -125,12 +137,21 @@ impl MessagesDispatch for EndpointDispatch {
             .and_then(JsonValue::as_str)
             .unwrap_or_default()
             .to_owned();
-        self.calls.lock().unwrap().push(data);
-        if self.failing_keys.contains(&key) {
+        let attempt = {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(data);
+            calls.len()
+        };
+        let may_fail = self.max_failures.is_none_or(|limit| attempt <= limit);
+        let (status, error_type) = self
+            .later_failure
+            .filter(|_| attempt > 1_usize)
+            .unwrap_or((self.status, self.error_type));
+        if may_fail && self.failing_keys.contains(&key) {
             let failure = CallFailure {
-                status: Some(self.status),
+                status: Some(status),
                 message: format!("endpoint {key} failed"),
-                error_type: self.error_type.map(str::to_owned),
+                error_type: error_type.map(str::to_owned),
                 param: None,
                 headers: BTreeMap::new(),
                 timeout: None,
@@ -254,12 +275,12 @@ async fn send_dispatch(adapter: &MessagesDispatchAdapter, model: &str) {
     adapter.dispatch(input).await.unwrap();
 }
 
-fn error_fields(error: MessagesCallError) -> (Option<u16>, String, Option<String>) {
+fn error_fields(error: &MessagesCallError) -> (Option<u16>, &str, Option<&str>) {
     match error {
         MessagesCallError::Call(failure) => (
             failure.status,
-            failure.message.clone(),
-            failure.error_type.clone(),
+            failure.message.as_str(),
+            failure.error_type.as_deref(),
         ),
         other => panic!("the router did not answer a call failure: {other}"),
     }
@@ -273,21 +294,61 @@ async fn reservation_error(routing: &SkillsRouting, model: &str, team: &str) -> 
 }
 
 fn assert_reserved(error: &MessagesCallError, model: &str) {
-    let (status, message, error_type) = error_fields_ref(error);
+    let (status, message, error_type) = error_fields(error);
     assert_eq!(status, Some(400_u16));
-    assert_eq!(error_type.as_deref(), Some("BadRequestError"));
+    assert_eq!(error_type, Some("BadRequestError"));
     assert!(message.contains("reserved for another team"), "{message}");
     assert!(message.contains(model), "{message}");
 }
 
-fn error_fields_ref(error: &MessagesCallError) -> (Option<u16>, &str, Option<&str>) {
-    match error {
-        MessagesCallError::Call(failure) => (
-            failure.status,
-            failure.message.as_str(),
-            failure.error_type.as_deref(),
+#[test]
+fn skills_routing_maps_provider_error_types_to_failure_classes() {
+    let named_cases = [
+        (
+            "ContextWindowExceededError",
+            FailureClass::ContextWindowExceeded,
         ),
-        other => panic!("the router did not answer a call failure: {other}"),
+        (
+            "ContentPolicyViolationError",
+            FailureClass::ContentPolicyViolation,
+        ),
+        ("Timeout", FailureClass::Timeout),
+        ("TimeoutError", FailureClass::Timeout),
+        ("RateLimitError", FailureClass::RateLimit),
+        ("rate_limit_error", FailureClass::RateLimit),
+        ("AuthenticationError", FailureClass::Authentication),
+        ("authentication_error", FailureClass::Authentication),
+        ("BadRequestError", FailureClass::BadRequest),
+        ("invalid_request_error", FailureClass::BadRequest),
+        ("NotFoundError", FailureClass::NotFound),
+        ("PermissionDeniedError", FailureClass::PermissionDenied),
+        ("permission_error", FailureClass::PermissionDenied),
+        ("ServiceUnavailableError", FailureClass::ServiceUnavailable),
+        ("InternalServerError", FailureClass::InternalServer),
+        ("internal_server_error", FailureClass::InternalServer),
+        ("UnsupportedParamsError", FailureClass::UnsupportedParams),
+        ("MidStreamFallbackError", FailureClass::MidStreamFallback),
+    ];
+    for (name, expected) in named_cases {
+        assert_eq!(named_class(name), Some(expected), "{name}");
+    }
+    assert_eq!(named_class("UnrecognizedError"), None);
+    let status_cases = [
+        (None, FailureClass::Unclassified),
+        (Some(500_u16), FailureClass::InternalServer),
+        (Some(408_u16), FailureClass::Timeout),
+        (Some(504_u16), FailureClass::Timeout),
+        (Some(401_u16), FailureClass::Authentication),
+        (Some(403_u16), FailureClass::PermissionDenied),
+        (Some(404_u16), FailureClass::NotFound),
+        (Some(422_u16), FailureClass::UnprocessableEntity),
+        (Some(429_u16), FailureClass::RateLimit),
+        (Some(502_u16), FailureClass::BadGateway),
+        (Some(503_u16), FailureClass::ServiceUnavailable),
+        (Some(400_u16), FailureClass::BadRequest),
+    ];
+    for (status, expected) in status_cases {
+        assert_eq!(class_for_status(status), expected, "{status:?}");
     }
 }
 
@@ -445,9 +506,9 @@ async fn skills_routing_selects_deployment_by_id_group_model_and_wildcard() {
     assert_wildcard_call(&calls[3], "minimax/MiniMax-M2-special");
     assert_wildcard_call(&calls[4], "minimax/MiniMax-M2-/");
     let failure = route_model(routing, "unlisted-model").await.unwrap_err();
-    let (status, message, error_type) = error_fields(failure);
+    let (status, message, error_type) = error_fields(&failure);
     assert_eq!(status, Some(400_u16));
-    assert_eq!(error_type.as_deref(), Some("BadRequestError"));
+    assert_eq!(error_type, Some("BadRequestError"));
     assert_eq!(
         message,
         "You passed in model=unlisted-model. There are no healthy deployments for this model"
@@ -684,6 +745,7 @@ async fn skills_routing_falls_back_to_configured_advisor_endpoint() {
         500,
         None,
         r#"{"id":"msg_fallback"}"#,
+        None,
     ));
     let ports = ports_for(&state, Arc::clone(&dispatch));
     let routing = ports.routing.as_ref().unwrap();
@@ -721,13 +783,14 @@ async fn skills_routing_answers_the_latest_fallback_failure() {
         500,
         None,
         r#"{"id":"msg_never"}"#,
+        None,
     ));
     let ports = ports_for(&state, Arc::clone(&dispatch));
     let routing = ports.routing.as_ref().unwrap();
     let Err(error) = route_model(routing, "advisor-test").await else {
         panic!("a failing fallback endpoint answered a message");
     };
-    let (status, message, _error_type) = error_fields(error);
+    let (status, message, _error_type) = error_fields(&error);
     assert_eq!(status, Some(500_u16));
     assert_eq!(message, "endpoint sk-fallback failed");
     let calls = dispatch.take();
@@ -741,12 +804,18 @@ async fn skills_routing_answers_the_latest_fallback_failure() {
     );
 }
 
-const RETRY_CONFIG: &str = "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: http://127.0.0.1:2\n      api_key: sk-retry\n    model_info:\n      id: advisor-deployment\nrouter_settings:\n  num_retries: 1\n";
+const RETRY_CONFIG: &str = "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: http://127.0.0.1:2\n      api_key: sk-retry\n    model_info:\n      id: advisor-deployment\nrouter_settings:\n  num_retries: 2\n";
 
 #[tokio::test]
 async fn skills_routing_retries_failed_advisor_call_then_succeeds() {
     let state = state_for(&load(RETRY_CONFIG));
-    let dispatch = Arc::new(RetryOnceDispatch::new());
+    let dispatch = Arc::new(EndpointDispatch::new(
+        &["sk-retry"],
+        500,
+        Some("InternalServerError"),
+        r#"{"id":"msg_retried"}"#,
+        Some(1),
+    ));
     let ports = ports_for(&state, Arc::clone(&dispatch));
     let routing = ports.routing.as_ref().unwrap();
     let outcome = route_model(routing, "advisor-test").await.unwrap();
@@ -775,48 +844,70 @@ async fn skills_routing_retries_failed_advisor_call_then_succeeds() {
     );
 }
 
-struct RetryOnceDispatch {
-    calls: Mutex<Vec<JsonMap>>,
-    failed: Mutex<bool>,
+#[tokio::test]
+async fn skills_routing_retries_up_to_the_router_count_on_retryable_failures() {
+    let state = state_for(&load(RETRY_CONFIG));
+    let dispatch = Arc::new(EndpointDispatch::new(
+        &["sk-retry"],
+        500,
+        Some("InternalServerError"),
+        r#"{"id":"msg_unused"}"#,
+        None,
+    ));
+    let ports = ports_for(&state, Arc::clone(&dispatch));
+    let routing = ports.routing.as_ref().unwrap();
+    let Err(error) = route_model(routing, "advisor-test").await else {
+        panic!("a failing endpoint answered a message");
+    };
+    let (status, message, _error_type) = error_fields(&error);
+    assert_eq!(status, Some(500_u16));
+    assert_eq!(message, "endpoint sk-retry failed");
+    assert_eq!(dispatch.take().len(), 3_usize);
 }
 
-impl RetryOnceDispatch {
-    fn new() -> Self {
-        Self {
-            calls: Mutex::new(Vec::new()),
-            failed: Mutex::new(false),
-        }
-    }
-
-    fn take(&self) -> Vec<JsonMap> {
-        let mut calls = self.calls.lock().unwrap();
-        take(&mut calls)
-    }
+#[tokio::test]
+async fn skills_routing_stops_retrying_when_a_retry_is_not_retryable() {
+    let state = state_for(&load(RETRY_CONFIG));
+    let dispatch = Arc::new(
+        EndpointDispatch::new(
+            &["sk-retry"],
+            500,
+            Some("InternalServerError"),
+            r#"{"id":"msg_unused"}"#,
+            None,
+        )
+        .with_later_failure(404, Some("NotFoundError")),
+    );
+    let ports = ports_for(&state, Arc::clone(&dispatch));
+    let routing = ports.routing.as_ref().unwrap();
+    let Err(error) = route_model(routing, "advisor-test").await else {
+        panic!("a failing endpoint answered a message");
+    };
+    let (status, message, _error_type) = error_fields(&error);
+    assert_eq!(status, Some(404_u16));
+    assert_eq!(message, "endpoint sk-retry failed");
+    assert_eq!(dispatch.take().len(), 2_usize);
 }
 
-#[async_trait]
-impl MessagesDispatch for RetryOnceDispatch {
-    async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
-        self.calls.lock().unwrap().push(data);
-        let mut failed = self.failed.lock().unwrap();
-        if !*failed {
-            *failed = true;
-            let failure = CallFailure {
-                status: Some(500_u16),
-                message: String::from("the endpoint failed once"),
-                error_type: Some(String::from("InternalServerError")),
-                param: None,
-                headers: BTreeMap::new(),
-                timeout: None,
-                cooldown: None,
-            };
-            return Err(MessagesCallError::Call(Box::new(failure)));
-        }
-        Ok(MessagesOutcome::Message {
-            body: object(r#"{"id":"msg_retried"}"#),
-            hidden: JsonMap::new(),
-        })
-    }
+#[tokio::test]
+async fn skills_routing_does_not_retry_a_non_retryable_first_failure() {
+    let state = state_for(&load(RETRY_CONFIG));
+    let dispatch = Arc::new(EndpointDispatch::new(
+        &["sk-retry"],
+        404,
+        Some("NotFoundError"),
+        r#"{"id":"msg_unused"}"#,
+        None,
+    ));
+    let ports = ports_for(&state, Arc::clone(&dispatch));
+    let routing = ports.routing.as_ref().unwrap();
+    let Err(error) = route_model(routing, "advisor-test").await else {
+        panic!("a failing endpoint answered a message");
+    };
+    let (status, message, _error_type) = error_fields(&error);
+    assert_eq!(status, Some(404_u16));
+    assert_eq!(message, "endpoint sk-retry failed");
+    assert_eq!(dispatch.take().len(), 1_usize);
 }
 
 const CHAIN_CONFIG: &str = "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: http://127.0.0.1:2\n      api_key: sk-first\n    model_info:\n      id: advisor-deployment\n  - model_name: advisor-context\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: http://127.0.0.1:3\n      api_key: sk-context\n    model_info:\n      id: context-deployment\n  - model_name: advisor-policy\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: http://127.0.0.1:4\n      api_key: sk-policy\n    model_info:\n      id: policy-deployment\nrouter_settings:\n  num_retries: 0\n  fallbacks:\n    - advisor-test: [advisor-policy]\n  context_window_fallbacks:\n    - advisor-test: [advisor-context]\n  content_policy_fallbacks:\n    - advisor-test: [advisor-policy]\n";
@@ -829,6 +920,7 @@ async fn skills_routing_selects_context_and_content_policy_fallback_chains() {
         500,
         Some("ContextWindowExceededError"),
         r#"{"id":"msg_context"}"#,
+        None,
     ));
     let ports = ports_for(&state, Arc::clone(&context));
     let routing = ports.routing.as_ref().unwrap();
@@ -847,6 +939,7 @@ async fn skills_routing_selects_context_and_content_policy_fallback_chains() {
         500,
         Some("ContentPolicyViolationError"),
         r#"{"id":"msg_policy"}"#,
+        None,
     ));
     let policy_ports = ports_for(&state, Arc::clone(&policy));
     let policy_routing = policy_ports.routing.as_ref().unwrap();
@@ -870,6 +963,7 @@ async fn skills_routing_disable_fallbacks_stops_after_the_first_failure() {
         500,
         None,
         r#"{"id":"msg_fallback"}"#,
+        None,
     ));
     let ports = ports_for(&state, Arc::clone(&dispatch));
     let routing = ports.routing.as_ref().unwrap();
@@ -879,7 +973,7 @@ async fn skills_routing_disable_fallbacks_stops_after_the_first_failure() {
     let Err(error) = routing.anthropic_messages(data).await else {
         panic!("disabled fallbacks answered a message");
     };
-    let (_status, message, _error_type) = error_fields(error);
+    let (_status, message, _error_type) = error_fields(&error);
     assert_eq!(message, "endpoint sk-first failed");
     assert_eq!(dispatch.take().len(), 1_usize);
 }

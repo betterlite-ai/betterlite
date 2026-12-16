@@ -241,33 +241,6 @@ fn provider_environment_at(api_base: &str) -> BTreeMap<String, String> {
     ])
 }
 
-fn advisor_config(executor_base: &str, advisor_base: &str) -> Config {
-    support::load_with_environment(
-        &format!(
-            "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {advisor_base}\n      api_key: sk-advisor\n    model_info:\n      id: advisor-deployment\n"
-        ),
-        provider_environment_at(executor_base),
-    )
-}
-
-fn wildcard_advisor_config(executor_base: &str, advisor_base: &str) -> Config {
-    support::load_with_environment(
-        &format!(
-            "model_list:\n  - model_name: advisor-*\n    litellm_params:\n      model: minimax/MiniMax-M2-*\n      api_base: {advisor_base}\n      api_key: sk-wildcard\n    model_info:\n      id: wildcard-deployment\n"
-        ),
-        provider_environment_at(executor_base),
-    )
-}
-
-fn advisor_fallback_config(executor_base: &str, first_base: &str, fallback_base: &str) -> Config {
-    support::load_with_environment(
-        &format!(
-            "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {first_base}\n      api_key: sk-advisor\n    model_info:\n      id: advisor-deployment\n  - model_name: advisor-fallback\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {fallback_base}\n      api_key: sk-fallback\n    model_info:\n      id: fallback-deployment\nrouter_settings:\n  num_retries: 0\n  fallbacks:\n    - advisor-test: [advisor-fallback]\n"
-        ),
-        provider_environment_at(executor_base),
-    )
-}
-
 fn start_advisor_servers() -> (ScriptedServer, ScriptedServer) {
     let executor = ScriptedServer::start(vec![
         reply(
@@ -507,9 +480,13 @@ async fn skills_continuation_tool_use_routes_through_server_state() {
 #[tokio::test]
 async fn skills_continuation_runs_advisor_loop_with_skill_tool() {
     let (executor, advisor) = start_advisor_servers();
-    let config = advisor_config(
-        &format!("http://{}", executor.address),
-        &format!("http://{}", advisor.address),
+    let executor_base = format!("http://{}", executor.address);
+    let advisor_base = format!("http://{}", advisor.address);
+    let config = support::load_with_environment(
+        &format!(
+            "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {advisor_base}\n      api_key: sk-advisor\n    model_info:\n      id: advisor-deployment\n"
+        ),
+        provider_environment_at(&executor_base),
     );
     let state = state_for(&config);
     let continuation = MessagesDispatchContinuation {
@@ -543,9 +520,13 @@ async fn skills_continuation_runs_advisor_loop_with_skill_tool() {
 #[tokio::test]
 async fn skills_continuation_routes_advisor_wildcard_to_pattern_deployment() {
     let (executor, advisor) = start_advisor_servers();
-    let config = wildcard_advisor_config(
-        &format!("http://{}", executor.address),
-        &format!("http://{}", advisor.address),
+    let executor_base = format!("http://{}", executor.address);
+    let advisor_base = format!("http://{}", advisor.address);
+    let config = support::load_with_environment(
+        &format!(
+            "model_list:\n  - model_name: advisor-*\n    litellm_params:\n      model: minimax/MiniMax-M2-*\n      api_base: {advisor_base}\n      api_key: sk-wildcard\n    model_info:\n      id: wildcard-deployment\n"
+        ),
+        provider_environment_at(&executor_base),
     );
     let state = state_for(&config);
     let continuation = MessagesDispatchContinuation {
@@ -600,10 +581,14 @@ async fn skills_continuation_falls_back_to_configured_advisor_endpoint() {
         &[("content-type", "application/json")],
         ADVISOR_REPLY,
     )]);
-    let config = advisor_fallback_config(
-        &format!("http://{}", executor.address),
-        &format!("http://{}", failed.address),
-        &format!("http://{}", fallback.address),
+    let executor_base = format!("http://{}", executor.address);
+    let first_base = format!("http://{}", failed.address);
+    let fallback_base = format!("http://{}", fallback.address);
+    let config = support::load_with_environment(
+        &format!(
+            "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {first_base}\n      api_key: sk-advisor\n    model_info:\n      id: advisor-deployment\n  - model_name: advisor-fallback\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {fallback_base}\n      api_key: sk-fallback\n    model_info:\n      id: fallback-deployment\nrouter_settings:\n  num_retries: 0\n  fallbacks:\n    - advisor-test: [advisor-fallback]\n"
+        ),
+        provider_environment_at(&executor_base),
     );
     let state = state_for(&config);
     let continuation = MessagesDispatchContinuation {

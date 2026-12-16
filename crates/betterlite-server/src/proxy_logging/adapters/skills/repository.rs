@@ -69,6 +69,7 @@ async fn query_skill(
     skill_id: &str,
     lookup_timeout: Duration,
 ) -> Result<Option<SkillTable>, TableError> {
+    let table_error = |source: Error| TableError::Database(backend(source));
     let transaction = client.transaction().await.map_err(table_error)?;
     let setting = statement_timeout_setting(lookup_timeout);
     transaction
@@ -95,9 +96,6 @@ async fn query_skill(
             Err(error)
         }
     }
-}
-fn table_error(source: Error) -> TableError {
-    TableError::Database(backend(source))
 }
 pub(super) fn statement_timeout_setting(lookup_timeout: Duration) -> String {
     let milliseconds = lookup_timeout

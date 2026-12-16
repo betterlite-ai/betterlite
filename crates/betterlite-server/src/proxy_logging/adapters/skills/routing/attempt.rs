@@ -19,12 +19,14 @@ type AttemptOutcome = Result<MessagesOutcome, AttemptFailure>;
 struct AttemptFailure(MessagesCallError, Option<usize>);
 struct Walk(i64, attempts::AttemptedTargets);
 impl SkillsRouting {
-    pub(in crate::proxy_logging::adapters::skills) async fn anthropic_messages(
+    pub(in crate::proxy_logging::adapters::skills) fn anthropic_messages(
         &self,
         data: JsonMap,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
-        let mut walk = Walk(0_i64, attempts::AttemptedTargets::default());
-        self.dispatch_chain(data, &mut walk).await
+    ) -> ChainFuture<'_> {
+        Box::pin(async move {
+            let mut walk = Walk(0_i64, attempts::AttemptedTargets::default());
+            self.dispatch_chain(data, &mut walk).await
+        })
     }
     fn dispatch_chain<'a>(&'a self, data: JsonMap, walk: &'a mut Walk) -> ChainFuture<'a> {
         Box::pin(async move {
@@ -56,7 +58,8 @@ impl SkillsRouting {
             };
             availability = self.availability(model);
             let (class, status) = classify(&latest.0);
-            if stop(policy_applies, class, status, &availability) {
+            let decision = eligibility::decide(class, status, &availability);
+            if !policy_applies && matches!(decision, eligibility::RetryDecision::Stop(_)) {
                 return Err(latest.0);
             }
         }
@@ -77,7 +80,8 @@ impl SkillsRouting {
         };
         let planned = policy::plan(counts, &self.retry.policies, class, status, Some(model));
         let availability = self.availability(model);
-        if stop(planned.policy_applies, class, status, &availability) {
+        let decision = eligibility::decide(class, status, &availability);
+        if !planned.policy_applies && matches!(decision, eligibility::RetryDecision::Stop(_)) {
             return None;
         }
         Some((planned.num_retries, planned.policy_applies, availability))
@@ -162,7 +166,8 @@ impl SkillsRouting {
         walk: &mut Walk,
     ) -> Option<(i64, plan::ResolvedChain<'route>)> {
         let state = request_metadata(&metadata_map(data));
-        if groups::fallbacks_disabled_for_request(&state, raw_disable_fallbacks(data)) {
+        let disabled = matches!(data.get("disable_fallbacks"), Some(JsonValue::Bool(true)));
+        if groups::fallbacks_disabled_for_request(&state, disabled) {
             return None;
         }
         let model = model_of(data);
@@ -195,10 +200,6 @@ impl SkillsRouting {
         resolved.has_unattempted.then_some((next_depth, resolved))
     }
 }
-fn stop(policy: bool, class: FailureClass, status: Option<u16>, found: &Availability) -> bool {
-    let stopped = eligibility::decide(class, status, found);
-    !policy && matches!(stopped, eligibility::RetryDecision::Stop(_))
-}
 fn select_chain<'plan>(
     chains: &plan::SelectedChains<'plan>,
     class: FailureClass,
@@ -212,8 +213,10 @@ fn select_chain<'plan>(
     chains.ordinary
 }
 fn model_of(data: &JsonMap) -> String {
-    let model = data.get("model").and_then(JsonValue::as_str);
-    model.unwrap_or_default().to_owned()
+    data.get("model")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }
 fn request_team_id(data: &JsonMap) -> Option<&str> {
     for key in ["metadata", "litellm_metadata"] {
@@ -225,9 +228,6 @@ fn request_team_id(data: &JsonMap) -> Option<&str> {
         }
     }
     None
-}
-fn raw_disable_fallbacks(data: &JsonMap) -> bool {
-    matches!(data.get("disable_fallbacks"), Some(JsonValue::Bool(true)))
 }
 fn metadata_map(data: &JsonMap) -> RouterJsonMap {
     let mut map = RouterJsonMap::new();
@@ -263,19 +263,35 @@ fn classify(error: &MessagesCallError) -> (FailureClass, Option<u16>) {
     let status = Some(error.status());
     (class_for_status(status), status)
 }
-macro_rules! named_map {
-    ($name:expr; $($pattern:pat => $class:ident),* $(,)?) => {
-        match $name { $($pattern => Some(FailureClass::$class),)* _ => None }
-    };
+pub(crate) fn named_class(name: &str) -> Option<FailureClass> {
+    match name {
+        "ContextWindowExceededError" => Some(FailureClass::ContextWindowExceeded),
+        "ContentPolicyViolationError" => Some(FailureClass::ContentPolicyViolation),
+        "Timeout" | "TimeoutError" => Some(FailureClass::Timeout),
+        "RateLimitError" | "rate_limit_error" => Some(FailureClass::RateLimit),
+        "AuthenticationError" | "authentication_error" => Some(FailureClass::Authentication),
+        "BadRequestError" | "invalid_request_error" => Some(FailureClass::BadRequest),
+        "NotFoundError" => Some(FailureClass::NotFound),
+        "PermissionDeniedError" | "permission_error" => Some(FailureClass::PermissionDenied),
+        "ServiceUnavailableError" => Some(FailureClass::ServiceUnavailable),
+        "InternalServerError" | "internal_server_error" => Some(FailureClass::InternalServer),
+        "UnsupportedParamsError" => Some(FailureClass::UnsupportedParams),
+        "MidStreamFallbackError" => Some(FailureClass::MidStreamFallback),
+        _ => None,
+    }
 }
-fn named_class(name: &str) -> Option<FailureClass> {
-    named_map!(name; "ContextWindowExceededError" => ContextWindowExceeded, "ContentPolicyViolationError" => ContentPolicyViolation, "Timeout" | "TimeoutError" => Timeout, "RateLimitError" | "rate_limit_error" => RateLimit, "AuthenticationError" | "authentication_error" => Authentication, "BadRequestError" | "invalid_request_error" => BadRequest, "NotFoundError" => NotFound, "PermissionDeniedError" | "permission_error" => PermissionDenied, "ServiceUnavailableError" => ServiceUnavailable, "InternalServerError" | "internal_server_error" => InternalServer, "UnsupportedParamsError" => UnsupportedParams, "MidStreamFallbackError" => MidStreamFallback,)
-}
-macro_rules! class_for {
-    ($status:expr; $($pattern:pat => $class:ident),* $(,)?) => {
-        match $status { $($pattern => FailureClass::$class,)* }
-    };
-}
-fn class_for_status(status: Option<u16>) -> FailureClass {
-    class_for!(status; Some(401_u16) => Authentication, Some(403_u16) => PermissionDenied, Some(404_u16) => NotFound, Some(408_u16) | Some(504_u16) => Timeout, Some(422_u16) => UnprocessableEntity, Some(429_u16) => RateLimit, Some(502_u16) => BadGateway, Some(503_u16) => ServiceUnavailable, Some(500_u16..=u16::MAX) => InternalServer, Some(_) => BadRequest, None => Unclassified,)
+pub(crate) fn class_for_status(status: Option<u16>) -> FailureClass {
+    match status {
+        Some(401_u16) => FailureClass::Authentication,
+        Some(403_u16) => FailureClass::PermissionDenied,
+        Some(404_u16) => FailureClass::NotFound,
+        Some(408_u16) | Some(504_u16) => FailureClass::Timeout,
+        Some(422_u16) => FailureClass::UnprocessableEntity,
+        Some(429_u16) => FailureClass::RateLimit,
+        Some(502_u16) => FailureClass::BadGateway,
+        Some(503_u16) => FailureClass::ServiceUnavailable,
+        Some(500_u16..=u16::MAX) => FailureClass::InternalServer,
+        Some(_) => FailureClass::BadRequest,
+        None => FailureClass::Unclassified,
+    }
 }

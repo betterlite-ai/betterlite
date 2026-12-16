@@ -86,10 +86,10 @@ impl SkillsRouting {
         let found = pool.into_iter().find(|item| item.1.model_id == *id);
         found.ok_or_else(|| no_deployments(model))
     }
-    fn pool<'route>(
-        &'route self,
-        include: impl Fn(&ChatDeployment) -> bool,
-    ) -> Vec<Resolved<'route>> {
+    fn pool<'route, F>(&'route self, include: F) -> Vec<Resolved<'route>>
+    where
+        F: Fn(&ChatDeployment) -> bool,
+    {
         self.executor
             .deployments
             .iter()
