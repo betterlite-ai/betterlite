@@ -261,6 +261,6 @@ pitfalls:
 - The B681 Responses arm now takes the caller's RemoteMediaFetcher; building a Fetcher inside this dispatcher would
   read the MAX_IMAGE_URL_DOWNLOAD_SIZE_MB setting that the composition does not own.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
 review_level: security
