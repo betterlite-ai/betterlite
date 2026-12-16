@@ -362,6 +362,13 @@ fn supplied_request(model: &str, stream: bool) -> VertexChatRequest {
     call
 }
 
+fn reversed_supplied_request(model: &str) -> VertexChatRequest {
+    let mut call = request(model, false);
+    let source = br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body","x-trace":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","X-Trace":"extra","authorization":"Bearer caller","content-type":"text/plain"}}"#;
+    call.request = ChatRequest::parse(source).expect("the reversed request parses");
+    call
+}
+
 pub(super) fn resolution(route: Route, legacy_stream: bool) -> Resolution {
     let mut optional_params = Extra::new();
     if legacy_stream {
@@ -734,6 +741,25 @@ async fn an_agent_stream_sends_the_supplied_headers() {
     .await
     .expect("the agent stream opens");
     assert!(matches!(answer, VertexChatAnswer::Stream { .. }));
+    let seen = transport.seen();
+    assert_eq!(seen.len(), 1);
+    assert_agent_headers(&seen[0]);
+}
+
+#[tokio::test]
+async fn an_agent_call_keeps_lowercase_body_trace_before_uppercase_extra() {
+    let reply = br#"{"content":{"parts":[{"text":"hello"}]}}"#.to_vec();
+    let transport = Arc::new(FakeTransport::new(200, vec![Ok(reply)]));
+    let shared: Arc<FakeTransport> = Arc::clone(&transport);
+    let sent: Arc<dyn StreamTransport> = shared;
+    agent_with(
+        &composed(),
+        &reversed_supplied_request("agent_engine/1234567890"),
+        &resolution(Route::AgentEngine, false),
+        sent,
+    )
+    .await
+    .expect("the agent call answers");
     let seen = transport.seen();
     assert_eq!(seen.len(), 1);
     assert_agent_headers(&seen[0]);

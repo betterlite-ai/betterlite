@@ -182,6 +182,34 @@ fn lm_studio_experimental_handler_uses_base_handler_authorization_precedence(
     );
 }
 
+#[rstest]
+#[case::body_lower_extra_upper(
+    br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"x-trace":"body"},"extra_headers":{"X-Trace":"extra"}}"#
+)]
+#[case::body_upper_extra_lower(
+    br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"X-Trace":"body"},"extra_headers":{"x-trace":"extra"}}"#
+)]
+fn lm_studio_wire_keeps_the_callers_differently_cased_header_order(#[case] body: &[u8]) {
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let built = deployment("http://host:8000/v1", Some("sk-own"), Some(&runtime));
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("up-model"),
+        request: ChatRequest::parse(body).expect("the chat request"),
+        control: ControlOptions::default(),
+    }));
+    let prepared = Provider::SelfHosted(SelfHosted::LmStudio)
+        .prepare(&operation, &built, &catalog())
+        .expect("the prepared call");
+    let http = http_of(&prepared);
+    let values: Vec<&str> = http
+        .headers
+        .get_all("x-trace")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, vec!["body", "extra"]);
+}
+
 #[test]
 fn streaming_lm_studio_preserves_the_callers_accept_header() {
     let runtime = server_runtime(NO_SETTINGS, &[]);

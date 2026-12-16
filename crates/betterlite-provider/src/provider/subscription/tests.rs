@@ -128,6 +128,10 @@ fn runtime(root: &Path, base: &str, experimental: bool) -> Arc<SubscriptionRunti
     ))
 }
 
+fn subscriber(root: &Path, base: &str, experimental: bool) -> Deployment {
+    deployment(Some(runtime(root, base, experimental)), "")
+}
+
 fn chatgpt_auth(root: &Path, token: &str, account_id: &str) {
     let directory = root.join("chatgpt");
     fs::create_dir_all(&directory).expect("the ChatGPT token dir");
@@ -364,14 +368,7 @@ async fn copilot_chat_defaults_sit_under_the_caller_headers(#[case] experimental
     let root = tempfile::tempdir().expect("a temp dir");
     let (serving, base) = fixture(REPLY_BODY);
     copilot_key(root.path(), "copilot-key", &base);
-    let built = deployment(
-        Some(runtime(
-            root.path(),
-            "https://chatgpt.example",
-            experimental,
-        )),
-        "",
-    );
+    let built = subscriber(root.path(), "https://chatgpt.example", experimental);
     let operation = chat_operation("gpt-4o", EXTRA_CHAT, false);
     let prepared = Subscription::GithubCopilot
         .prepare(&operation, &built, &catalog())
@@ -453,10 +450,7 @@ async fn copilot_chat_repairs_a_native_reply() {
     let root = tempfile::tempdir().expect("a temp dir");
     let (serving, base) = fixture(NATIVE_BODY);
     copilot_key(root.path(), "copilot-key", &base);
-    let built = deployment(
-        Some(runtime(root.path(), "https://chatgpt.example", false)),
-        "",
-    );
+    let built = subscriber(root.path(), "https://chatgpt.example", false);
     let operation = chat_operation("gpt-4o", CHAT, false);
     let prepared = Subscription::GithubCopilot
         .prepare(&operation, &built, &catalog())
@@ -679,10 +673,7 @@ async fn copilot_embedding_drops_the_prefix_and_uses_the_stored_key() {
     let root = tempfile::tempdir().expect("a temp dir");
     let (serving, base) = fixture(EMBEDDING_REPLY);
     copilot_key(root.path(), "copilot-key", &base);
-    let built = deployment(
-        Some(runtime(root.path(), "https://chatgpt.example", false)),
-        "",
-    );
+    let built = subscriber(root.path(), "https://chatgpt.example", false);
     let operation = embedding_operation("github_copilot/text-embedding-3-small", EMBEDDING_REQUEST);
     let prepared = Subscription::GithubCopilot
         .prepare(&operation, &built, &catalog())
@@ -718,10 +709,7 @@ async fn copilot_embedding_answers_401_for_an_empty_stored_key() {
     let root = tempfile::tempdir().expect("a temp dir");
     // no listener: a request that tried the network would fail as a transport error, not a 401
     copilot_key(root.path(), "", "http://127.0.0.1:9");
-    let built = deployment(
-        Some(runtime(root.path(), "https://chatgpt.example", false)),
-        "",
-    );
+    let built = subscriber(root.path(), "https://chatgpt.example", false);
     let operation = embedding_operation(
         "github_copilot/text-embedding-3-small",
         r#"{"input":"hello"}"#,
@@ -746,10 +734,7 @@ async fn copilot_embedding_answers_401_for_an_empty_stored_key() {
 #[tokio::test]
 async fn chatgpt_chat_does_not_serve_embeddings() {
     let root = tempfile::tempdir().expect("a temp dir");
-    let built = deployment(
-        Some(runtime(root.path(), "https://chatgpt.example", false)),
-        "",
-    );
+    let built = subscriber(root.path(), "https://chatgpt.example", false);
     let operation = embedding_operation("text-embedding-3-small", r#"{"input":"hello"}"#);
     let error = Subscription::Chatgpt
         .prepare(&operation, &built, &catalog())
@@ -763,38 +748,58 @@ async fn chatgpt_chat_does_not_serve_embeddings() {
     ));
 }
 
-#[rstest]
-#[case(false)]
-#[case(true)]
-#[tokio::test]
-async fn copilot_chat_marks_the_authorization_header_sensitive(#[case] experimental: bool) {
+async fn copilot_headers_for(body: &str, experimental: bool) -> headers::Authenticated {
     let root = tempfile::tempdir().expect("a temp dir");
     copilot_key(
         root.path(),
         "copilot-key",
         "https://api.githubcopilot.example",
     );
-    let built = deployment(
-        Some(runtime(
-            root.path(),
-            "https://chatgpt.example",
-            experimental,
-        )),
-        "",
-    );
-    let OperationRequest::Chat(operation) = chat_operation("gpt-4o", CHAT, false) else {
+    let built = subscriber(root.path(), "https://chatgpt.example", experimental);
+    let OperationRequest::Chat(operation) = chat_operation("gpt-4o", body, false) else {
         panic!("a buffered chat operation");
     };
     let subscription = built.subscription.as_deref().expect("the runtime");
-    let authenticated = headers::chat(
+    headers::chat(
         Subscription::GithubCopilot,
         subscription,
         &built,
         &operation,
     )
     .await
-    .expect("the copilot headers");
+    .expect("the copilot headers")
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+#[tokio::test]
+async fn copilot_chat_marks_the_authorization_header_sensitive(#[case] experimental: bool) {
+    let authenticated = copilot_headers_for(CHAT, experimental).await;
     assert_authorization_is_sensitive(&authenticated);
+}
+
+fn authorization_values(headers: &HeaderMap) -> Vec<&str> {
+    let values = headers.get_all(AUTHORIZATION);
+    assert!(
+        values.iter().all(|value| value.is_sensitive()),
+        "every authorization value is sensitive"
+    );
+    values.iter().map(|value| value.to_str().unwrap()).collect()
+}
+
+#[rstest]
+#[case::experimental_lowercase_caller(true, r#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"authorization":"Bearer copilot-caller"}}"#, &["Bearer copilot-key", "Bearer copilot-caller"])]
+#[case::sdk_two_spellings(false, r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"authorization":"Bearer first"},"extra_headers":{"Authorization":"Bearer second"}}"#, &["Bearer first", "Bearer second"])]
+#[tokio::test]
+async fn copilot_chat_preserves_the_callers_authorization_entries(
+    #[case] experimental: bool,
+    #[case] body: &str,
+    #[case] expected: &[&str],
+) {
+    let authenticated = copilot_headers_for(body, experimental).await;
+    assert_eq!(authorization_values(&authenticated.headers), expected);
+    assert!(!format!("{:?}", authenticated.headers).contains("copilot-key"));
 }
 
 #[tokio::test]
@@ -805,10 +810,7 @@ async fn copilot_embedding_marks_the_authorization_header_sensitive() {
         "copilot-key",
         "https://api.githubcopilot.example",
     );
-    let built = deployment(
-        Some(runtime(root.path(), "https://chatgpt.example", false)),
-        "",
-    );
+    let built = subscriber(root.path(), "https://chatgpt.example", false);
     let subscription = built.subscription.as_deref().expect("the runtime");
     let authenticated = headers::copilot_embedding(subscription, &built, "text-embedding-3-small")
         .await
@@ -877,14 +879,7 @@ async fn copilot_chat_overlays_extra_headers_over_the_body_map(#[case] experimen
     let root = tempfile::tempdir().expect("a temp dir");
     let (serving, base) = fixture(REPLY_BODY);
     copilot_key(root.path(), "copilot-key", &base);
-    let built = deployment(
-        Some(runtime(
-            root.path(),
-            "https://chatgpt.example",
-            experimental,
-        )),
-        "",
-    );
+    let built = subscriber(root.path(), "https://chatgpt.example", experimental);
     let operation = chat_operation(
         "gpt-4o",
         r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body","Authorization":"Bearer copilot-caller"},"extra_headers":{"x-shared":"extra","x-extra":"two"}}"#,
@@ -974,10 +969,7 @@ async fn experimental_copilot_headers_override_caller_role_and_vision(
 #[test]
 fn subscription_prepared_debug_hides_the_caller_headers() {
     let root = tempfile::tempdir().expect("a temp dir");
-    let built = deployment(
-        Some(runtime(root.path(), "https://chatgpt.example", false)),
-        "",
-    );
+    let built = subscriber(root.path(), "https://chatgpt.example", false);
     let operation = chat_operation(
         "gpt-4o",
         r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"Authorization":"Bearer header-sentinel"},"extra_headers":{"x-api-key":"extra-sentinel"}}"#,

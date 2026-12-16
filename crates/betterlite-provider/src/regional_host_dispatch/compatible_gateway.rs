@@ -7,19 +7,20 @@ use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
 use betterlite_openai::dashscope_chat::TransformInput;
 use betterlite_openai::dashscope_family::{self, DashscopeFamily};
 use betterlite_openai::modelscope_chat;
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object as OpenAiObject};
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as OpenAiObject};
 use betterlite_openai::tencent_chat;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
-use http::header::AUTHORIZATION;
 use http::{HeaderMap, Method};
-use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::operation::{ChatCompletion, ChatOperation, OperationError, OperationResult};
 use crate::prepared::body::{
-    self, authorization_value,
-    headers::{is_experimental, sdk_headers, supplied_error, url_authorization},
+    self,
+    headers::{
+        is_experimental, sdk_headers_from_entries, supplied_error, url_authorization,
+        validated_entries,
+    },
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -52,8 +53,10 @@ pub(super) fn prepare(
     let body = compatible_body(regional, &operation.request, deployment, catalog, stream)?;
     let url = complete_url(regional, deployment)?;
     let chat_request = &operation.request;
-    let supplied = chat_request.supplied_headers().map_err(supplied_error)?;
-    let headers = authorization(deployment, supplied.as_ref())?;
+    let entries = chat_request
+        .supplied_header_entries()
+        .map_err(supplied_error)?;
+    let headers = authorization(deployment, &entries)?;
     let parsed = Url::parse(&url).map_err(|source| {
         failure(format!(
             "the compatible chat url {url} cannot be read: {source}"
@@ -262,22 +265,19 @@ pub(crate) fn gpt_complete_url(api_base: Option<&str>) -> String {
 // The arm's key is the deployment's, else litellm.api_key; the OpenAI key and organization never reach these hosts.
 fn authorization(
     deployment: &Deployment,
-    supplied: Option<&Headers>,
+    entries: &[(String, String)],
 ) -> Result<HeaderMap, OperationError> {
     let litellm_key = deployment
         .regional
         .as_deref()
         .and_then(|runtime| runtime.keys.api_key.as_ref());
     let key = deployment.api_key.as_ref().or(litellm_key);
-    let mut headers = sdk_headers(key, supplied, false)?;
-    if is_experimental(deployment)
-        && let Some(secret) = key
-    {
-        headers.insert(
-            AUTHORIZATION,
-            authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
-        );
-    }
+    let mut headers = if is_experimental(deployment) {
+        let validated = validated_entries(key, entries);
+        sdk_headers_from_entries(None, &validated, false)?
+    } else {
+        sdk_headers_from_entries(key, entries, false)?
+    };
     url_authorization(&mut headers, deployment)?;
     Ok(headers)
 }

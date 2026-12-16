@@ -14,7 +14,8 @@ use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::headers::{
-    self_hosted_sdk_headers, self_hosted_validated_headers, supplied_error,
+    header_entries, merge_header_entries, self_hosted_sdk_headers, self_hosted_validated_headers,
+    supplied_error, validated_entries,
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -61,10 +62,9 @@ pub(super) fn prepare(
     let optional = optional_params(prepare, operation)?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let caller_headers = operation
-        .request
-        .supplied_headers()
-        .map_err(supplied_error)?;
+    let request = &operation.request;
+    let caller_headers = request.supplied_headers().map_err(supplied_error)?;
+    let ordered = request.supplied_header_entries().map_err(supplied_error)?;
     let resolved = prepare.resolved(&optional, &messages, caller_headers.as_ref())?;
     if member.is_native() {
         return Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Native(
@@ -90,6 +90,7 @@ pub(super) fn prepare(
         resolved.api_base.as_deref(),
         resolved.api_key.as_ref(),
         resolved.headers,
+        &ordered,
     )?;
     assemble(prepare, operation, &resolved.optional_params, &url, headers)
 }
@@ -246,29 +247,35 @@ impl ChatPrepare<'_> {
         base: Option<&str>,
         key: Option<&SecretString>,
         supplied: Option<OpenAiHeaders>,
+        ordered: &[(String, String)],
     ) -> Result<(String, HeaderMap), OperationError> {
-        let (url, validated) = if self.member == SelfHosted::Oobabooga {
+        if self.member == SelfHosted::Oobabooga {
             let url = oobabooga::completion_url(&self.deployment.model, base)
                 .map_err(|error| raised(Some(error.status_code), error.message))?;
-            (url, oobabooga::validate_environment(key))
-        } else if self.member == SelfHosted::Lemonade {
-            validate_environment(key, base, EndpointType::ChatCompletions, supplied, false)
-                .map_err(|error| raised(Some(error.status_code), error.message))?
-        } else {
-            let url = self.compatible_url(base)?;
-            let caller = supplied.unwrap_or_default();
-            if matches!(
-                self.member,
-                SelfHosted::LmStudio
-                    | SelfHosted::Xinference
-                    | SelfHosted::Llamafile
-                    | SelfHosted::DockerModelRunner
-            ) {
-                let headers = self_hosted_sdk_headers(key, &caller, self.stream, self.deployment)?;
-                return Ok((url, headers));
-            }
-            (url, endpoint::validate_environment(key, &caller))
-        };
+            let entries = header_entries(&oobabooga::validate_environment(key));
+            let headers = self_hosted_validated_headers(&entries, self.stream, self.deployment)?;
+            return Ok((url, headers));
+        }
+        if self.member == SelfHosted::Lemonade {
+            let (url, validated) =
+                validate_environment(key, base, EndpointType::ChatCompletions, supplied, false)
+                    .map_err(|error| raised(Some(error.status_code), error.message))?;
+            let entries = merge_header_entries(ordered, &validated);
+            let headers = self_hosted_validated_headers(&entries, self.stream, self.deployment)?;
+            return Ok((url, headers));
+        }
+        let url = self.compatible_url(base)?;
+        if matches!(
+            self.member,
+            SelfHosted::LmStudio
+                | SelfHosted::Xinference
+                | SelfHosted::Llamafile
+                | SelfHosted::DockerModelRunner
+        ) {
+            let headers = self_hosted_sdk_headers(key, ordered, self.stream, self.deployment)?;
+            return Ok((url, headers));
+        }
+        let validated = validated_entries(key, ordered);
         let headers = self_hosted_validated_headers(&validated, self.stream, self.deployment)?;
         Ok((url, headers))
     }

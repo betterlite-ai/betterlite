@@ -10,7 +10,7 @@ use betterlite_core::api::subscription_dispatch::ChatGptLoginParts;
 use betterlite_core::api::subscription_dispatch::CopilotAuthenticatorParts;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::shadow_requests::surfaces::environment::NoCapabilities;
-use betterlite_openai::chatgpt::chat::{Authenticator, ChatGptConfig, ChatGptError};
+use betterlite_openai::chatgpt::chat::{ChatGptConfig, ChatGptError};
 use betterlite_openai::chatgpt::headers::SystemPlatformEnvironment;
 use betterlite_openai::chatgpt::headers::session::{LitellmParamsInput, UuidSessionIdentity};
 use betterlite_openai::compatible_wire::header_map;
@@ -24,11 +24,13 @@ use secrecy::SecretString;
 use uuid::Uuid;
 
 use crate::openai_dispatch::error::OpenAiProviderError;
-use crate::openai_dispatch::headers::{chat_headers, present_text};
+use crate::openai_dispatch::headers::{chat_headers_entries, present_text};
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::{
     convert,
-    headers::{authorization_value, mark_sensitive, supplied_error},
+    headers::{
+        header_entries, insert_ordered_headers, mark_sensitive, supplied_error, validation_entries,
+    },
 };
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
@@ -41,6 +43,13 @@ pub(super) struct Authenticated {
     pub(super) headers: HeaderMap,
 }
 
+struct ResolvedCall {
+    token: SecretString,
+    base: String,
+    headers: Headers,
+    entries: Vec<(String, String)>,
+}
+
 // ChatGPTConfig.provider_info or main.py's Copilot stanza: the member's key, base and default headers
 pub(super) async fn chat(
     member: Subscription,
@@ -49,22 +58,13 @@ pub(super) async fn chat(
     operation: &ChatOperation,
 ) -> Result<Authenticated, OperationError> {
     let request = &operation.request;
+    let requested_entries = request.supplied_header_entries().map_err(supplied_error)?;
     let supplied = request.supplied_headers().map_err(supplied_error)?;
     let caller = supplied.unwrap_or_default();
     let experimental = runtime.experimental_handler;
     let (token, base, headers) = match member {
         Subscription::Chatgpt => {
-            let mut config = chatgpt_config(runtime, chatgpt_login_parts(runtime)?);
-            let provider = config
-                .provider_info(&operation.model, None, None, member.slug())
-                .await
-                .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
-            let headers = if experimental {
-                chatgpt_defaults(&mut config, provider.api_key.clone(), caller)
-            } else {
-                caller
-            };
-            (provider.api_key, provider.api_base, headers)
+            chatgpt_call(runtime, operation, member, caller, experimental).await?
         }
         Subscription::GithubCopilot => {
             let mut config = copilot_config(runtime, copilot_authenticator_parts(runtime)?);
@@ -81,7 +81,42 @@ pub(super) async fn chat(
             (token, provider.api_base, headers)
         }
     };
-    authenticated(deployment, runtime, token, &headers, &base)
+    authenticated(
+        deployment,
+        runtime,
+        ResolvedCall {
+            token,
+            base,
+            headers,
+            entries: requested_entries,
+        },
+    )
+}
+
+async fn chatgpt_call(
+    runtime: &SubscriptionRuntime,
+    operation: &ChatOperation,
+    member: Subscription,
+    caller: Headers,
+    experimental: bool,
+) -> Result<(SecretString, String, Headers), OperationError> {
+    let mut config = chatgpt_config(runtime, chatgpt_login_parts(runtime)?);
+    let provider = config
+        .provider_info(&operation.model, None, None, member.slug())
+        .await
+        .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
+    let headers = if experimental {
+        config.base.api_key = Some(provider.api_key.clone());
+        config.base.headers = caller;
+        config.validate_environment(
+            &LitellmParamsInput::Absent,
+            &SystemPlatformEnvironment,
+            &UuidSessionIdentity,
+        )
+    } else {
+        caller
+    };
+    Ok((provider.api_key, provider.api_base, headers))
 }
 
 fn chatgpt_login_parts(runtime: &SubscriptionRuntime) -> Result<ChatGptLoginParts, OperationError> {
@@ -112,30 +147,6 @@ fn chatgpt_config(
         authenticator,
         header_settings: runtime.chatgpt_headers.clone(),
     }
-}
-
-fn chatgpt_defaults<A>(
-    config: &mut ChatGptConfig<A>,
-    token: SecretString,
-    extra: Headers,
-) -> Headers
-where
-    A: Authenticator,
-{
-    config.base.api_key = Some(token);
-    let mut defaults = config.validate_environment(
-        &LitellmParamsInput::Absent,
-        &SystemPlatformEnvironment,
-        &UuidSessionIdentity,
-    );
-    if extra
-        .keys()
-        .any(|name| name.eq_ignore_ascii_case("authorization"))
-    {
-        defaults.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
-    }
-    defaults.extend(extra);
-    defaults
 }
 
 fn copilot_config(
@@ -238,24 +249,27 @@ pub(super) async fn copilot_embedding(
 fn authenticated(
     deployment: &Deployment,
     runtime: &SubscriptionRuntime,
-    token: SecretString,
-    supplied: &Headers,
-    base: &str,
+    call: ResolvedCall,
 ) -> Result<Authenticated, OperationError> {
     let mut resolved = deployment.clone();
-    resolved.api_key = Some(token);
+    resolved.api_key = Some(call.token);
     resolved.authorization = None;
-    let mut headers = chat_headers(&resolved, Some(supplied), runtime.experimental_handler)
-        .map_err(openai_failure)?;
-    if let Some((_name, text)) = supplied
-        .iter()
-        .find(|(name, _value)| name.eq_ignore_ascii_case("authorization"))
-    {
-        headers.insert(AUTHORIZATION, authorization_value(text)?);
-    }
+    let mut headers = if runtime.experimental_handler {
+        let ordered = validation_entries(&call.entries, &call.headers);
+        let mut validated = HeaderMap::new();
+        insert_ordered_headers(&mut validated, &ordered)?;
+        validated
+    } else {
+        let entries = if call.entries.is_empty() {
+            header_entries(&call.headers)
+        } else {
+            call.entries
+        };
+        chat_headers_entries(&resolved, &entries, false).map_err(openai_failure)?
+    };
     mark_sensitive(&mut headers);
     Ok(Authenticated {
-        url: complete_url(runtime, base),
+        url: complete_url(runtime, &call.base),
         headers,
     })
 }
