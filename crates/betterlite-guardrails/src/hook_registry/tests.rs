@@ -34,6 +34,7 @@ use crate::guardrail_startup::from_config::skips_startup;
 use crate::hook_initializers::azure::AzureArgs;
 use crate::hook_initializers::secret_lookup::SecretLookup;
 use crate::mcp_jwt_signer_init::JwtSignerSlot;
+use crate::mcp_security::init::Violation;
 use crate::tool_policy::{RequestToolNames, ToolPolicyLookup};
 
 fn params_from(json: &str) -> LitellmParams {
@@ -170,6 +171,8 @@ fn factories() -> GuardrailFactories {
     &[PreCall, PostCall, DuringCall, RealtimeInputTranscription, PreMcpCall, PostMcpCall]
 )]
 #[case::hooks_llm_as_a_judge(wire::LLM_AS_A_JUDGE, &[PreCall, DuringCall, PostCall])]
+#[case::hooks_mcp_end_user_permission(wire::MCP_END_USER_PERMISSION, &[PreCall])]
+#[case::hooks_mcp_security(wire::MCP_SECURITY, &[PreCall])]
 #[case::hooks_mcp_jwt_signer(wire::MCP_JWT_SIGNER, &[PreMcpCall])]
 #[case::hooks_microsoft_purview(wire::MICROSOFT_PURVIEW, &[PreCall, PostCall, LoggingOnly])]
 #[case::hooks_model_armor(
@@ -674,29 +677,61 @@ fn unbuilt_prompt_security() {
 }
 
 #[test]
-fn unbuilt_mcp_end_user_permission() {
-    let error = build_error(wire::MCP_END_USER_PERMISSION);
-    assert_eq!(
-        error.to_string(),
-        "support for the mcp_end_user_permission guardrail is not built yet"
-    );
-    let HookRegistryError::NotBuilt { kind } = error else {
-        panic!("not-built error expected");
+fn mcp_end_user_permission_arm() {
+    let kind = wire::MCP_END_USER_PERMISSION;
+    let mut params = test_params(kind);
+    params.base.fields.default_on = None;
+    let spec = build_hook_spec(kind, &params, "permissions", &test_ports())
+        .unwrap()
+        .unwrap();
+    let HookKind::McpEndUserPermission(args) = &spec.kind else {
+        panic!("end-user permission args expected");
     };
-    assert_eq!(kind, wire::MCP_END_USER_PERMISSION);
+    assert_eq!(args.guardrail_name, "permissions");
+    assert_eq!(args.event_hook, params.mode);
+    assert!(args.default_on);
+    assert!(spec.settings().default_on);
+    assert_eq!(supported_event_hooks(kind), &[PreCall]);
+
+    params.base.fields.default_on = Some(false);
+    let callbacks = factories()
+        .with_hooks(test_ports())
+        .build(kind, &params, "disabled", true)
+        .unwrap();
+    assert!(!callbacks[0].base.settings.default_on);
 }
 
 #[test]
-fn unbuilt_mcp_security() {
-    let error = build_error(wire::MCP_SECURITY);
+fn mcp_security_arm() {
+    let params =
+        params_from(r#"{"guardrail":"mcp_security","mode":"pre_call","on_violation":"block"}"#);
+    let kind = wire::MCP_SECURITY;
+    let spec = build_hook_spec(kind, &params, "registry", &test_ports())
+        .unwrap()
+        .unwrap();
+    let HookKind::McpSecurity(args) = &spec.kind else {
+        panic!("MCP security args expected");
+    };
+    assert_eq!(args.guardrail_name, "registry");
+    assert_eq!(args.event_hook, params.mode);
+    assert_eq!(args.on_violation, Violation::Block);
+    assert!(!args.default_on);
+    assert!(!spec.settings().default_on);
+    assert_eq!(supported_event_hooks(kind), &[PreCall]);
+}
+
+#[test]
+fn mcp_security_arm_reports_missing_name() {
+    let kind = wire::MCP_SECURITY;
+    let error = build_hook_spec(kind, &test_params(kind), "", &test_ports())
+        .unwrap()
+        .err()
+        .unwrap();
+    assert!(matches!(&error, HookRegistryError::Init { kind: name, .. } if name == kind));
     assert_eq!(
         error.to_string(),
-        "support for the mcp_security guardrail is not built yet"
+        "MCP Security: guardrail_name is required"
     );
-    let HookRegistryError::NotBuilt { kind } = error else {
-        panic!("not-built error expected");
-    };
-    assert_eq!(kind, wire::MCP_SECURITY);
 }
 
 #[test]
