@@ -313,3 +313,52 @@ fn a_full_header_map_answers_a_parameter_error() {
     assert!(matches!(error, OperationError::Parameters { .. }));
     assert!(error.to_string().contains("max size reached"));
 }
+
+#[test]
+fn validated_entries_add_the_default_content_type_only_when_absent() {
+    let plain = vec![(String::from("x-trace"), String::from("visible"))];
+    let mut expected = plain.clone();
+    expected.push((
+        String::from("Content-Type"),
+        String::from("application/json"),
+    ));
+    assert_eq!(body::headers::validated_entries(None, &plain), expected);
+    let lowercase = vec![(String::from("content-type"), String::from("text/plain"))];
+    assert_eq!(
+        body::headers::validated_entries(None, &lowercase),
+        lowercase
+    );
+    let canonical = vec![(String::from("Content-Type"), String::from("text/csv"))];
+    assert_eq!(
+        body::headers::validated_entries(None, &canonical),
+        canonical
+    );
+    let other_case = vec![(String::from("CONTENT-TYPE"), String::from("text/plain"))];
+    let mut expected_other = other_case.clone();
+    expected_other.push((
+        String::from("Content-Type"),
+        String::from("application/json"),
+    ));
+    assert_eq!(
+        body::headers::validated_entries(None, &other_case),
+        expected_other
+    );
+}
+
+#[test]
+fn merge_header_entries_overlays_matching_names_in_place() {
+    let entries = vec![
+        (String::from("x-shared"), String::from("body")),
+        (String::from("x-body"), String::from("one")),
+    ];
+    let overlay = supplied(&[("X-New", "two"), ("x-shared", "extra")]);
+    let merged = body::headers::merge_header_entries(&entries, &overlay);
+    assert_eq!(
+        merged,
+        vec![
+            (String::from("x-shared"), String::from("extra")),
+            (String::from("x-body"), String::from("one")),
+            (String::from("X-New"), String::from("two")),
+        ]
+    );
+}

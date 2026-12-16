@@ -983,3 +983,18 @@ fn subscription_prepared_debug_hides_the_caller_headers() {
     assert!(!printed.contains("header-sentinel"), "{printed}");
     assert!(!printed.contains("extra-sentinel"), "{printed}");
 }
+#[tokio::test]
+async fn copilot_chat_reports_an_unusable_organization_header() {
+    let root = tempfile::tempdir().expect("a temp dir");
+    copilot_key(root.path(), "copilot-key", "https://copilot.example");
+    let mut built = subscriber(root.path(), "https://chatgpt.example", false);
+    built.organization = Some(String::from("bad\norg"));
+    let OperationRequest::Chat(op) = chat_operation("gpt-4o", CHAT, false) else {
+        panic!()
+    };
+    let rt = built.subscription.as_deref().expect("the runtime");
+    let err = headers::chat(Subscription::GithubCopilot, rt, &built, &op)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("openai-organization"), "{err:?}");
+}
