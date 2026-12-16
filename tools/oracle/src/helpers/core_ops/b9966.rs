@@ -11,10 +11,13 @@ use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
+use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::tiered_pricing::Scalar;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 
@@ -83,6 +86,24 @@ fn lookup_settings() -> LookupSettings {
     }
 }
 
+fn json_scalar(value: Scalar) -> Json {
+    match value {
+        Scalar::Null => Json::Null,
+        Scalar::Bool(flag) => Json::Bool(flag),
+        Scalar::Number(number) => Json::Number(number),
+        Scalar::Text(text) => Json::Text(text),
+        Scalar::Array(items) => Json::List(vec![Json::Null; items.len()]),
+        Scalar::Object(_) => Json::Object(IndexMap::new()),
+    }
+}
+
+fn record_json(record: PriceRecord) -> BTreeMap<String, Json> {
+    record
+        .into_iter()
+        .map(|(name, value)| (name, json_scalar(value)))
+        .collect()
+}
+
 impl Helper for Op {
     type Input = Input;
 
@@ -114,9 +135,9 @@ impl Helper for Op {
             let record = names_for(&input.model, provider, None, &lookup, &resolution)
                 .ok()
                 .and_then(|names| {
-                    let raw = lookup.resolved(&names.model, Some(names.provider.as_str()))?;
-                    serde_json::from_str::<BTreeMap<String, Json>>(raw.get()).ok()
-                });
+                    lookup.effective_model_info(&names.model, Some(names.provider.as_str()))
+                })
+                .map(record_json);
             Ok(serde_json::to_value(Output {
                 record,
                 fetches: fetches.load(Ordering::SeqCst),
