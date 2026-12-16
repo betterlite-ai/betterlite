@@ -322,12 +322,49 @@ async fn forwarded_policy(request: Request<Body>) -> StatusCode {
     let debug = format!("{policy_input:?} {safety_input:?}");
     assert!(debug.contains("AuthRequestPolicyStageInput"));
     assert!(debug.contains("RequestBodySafetyStageInput"));
+    assert!(debug.contains("has_content_length: false"));
     assert!(debug.contains("has_forwarded_for: true"));
+    assert!(debug.contains("has_client_host: false"));
     assert!(!debug.contains("sk-master"));
     assert!(!debug.contains("private-forwarded-token"));
     assert_eq!(
         policy_input.forwarded_for.as_deref(),
         Some("Bearer sk-master")
+    );
+    let mut plain = Request::builder()
+        .method("POST")
+        .uri("/v1/files")
+        .header("content-type", "Bearer private-content-type")
+        .header("content-length", "private-content-length")
+        .body(Body::empty())
+        .unwrap();
+    if let Some(identity) = context {
+        plain.extensions_mut().insert(identity.clone());
+    }
+    let plain_context = plain.extensions().get::<AuthContext>();
+    let Ok(StageInput::AuthRequestPolicy(plain_policy)) =
+        auth_request_policy::stage_input(&plain, plain_context, None)
+    else {
+        panic!("expected plain request policy");
+    };
+    let Ok(StageInput::RequestBodySafety(plain_safety)) =
+        request_body_safety::stage_input(&plain, plain_context, None)
+    else {
+        panic!("expected plain body safety");
+    };
+    let plain_debug = format!("{plain_policy:?} {plain_safety:?}");
+    assert!(plain_debug.contains("has_content_length: true"));
+    assert!(plain_debug.contains("has_content_type: true"));
+    assert!(plain_debug.contains("has_forwarded_for: false"));
+    assert!(!plain_debug.contains("private-content-type"));
+    assert!(!plain_debug.contains("private-content-length"));
+    assert_eq!(
+        plain_policy.content_type.as_deref(),
+        Some("Bearer private-content-type")
+    );
+    assert_eq!(
+        plain_safety.content_type.as_deref(),
+        Some("Bearer private-content-type")
     );
     StatusCode::OK
 }

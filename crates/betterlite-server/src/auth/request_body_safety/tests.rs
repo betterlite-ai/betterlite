@@ -116,17 +116,6 @@ fn non_text_model_cannot_use_the_deployment_grant() {
 }
 
 #[test]
-fn stage_input_debug_omits_content_type_value() {
-    let mut input = safety_input(&config(""), "Bearer sk-private-content-type", b"");
-    let debug = format!("{input:?}");
-    assert!(debug.contains("RequestBodySafetyStageInput"));
-    assert!(debug.contains("has_content_type: true"));
-    assert!(!debug.contains("sk-private-content-type"));
-    input.content_type = None;
-    assert!(format!("{input:?}").contains("has_content_type: false"));
-}
-
-#[test]
 fn foreign_stage_input_is_an_auth_failure() {
     let master_key = SecretString::from(MASTER_KEY.to_owned());
     let wrong_stage = StageInput::MasterKey(Some(master_key.clone()));
