@@ -48,7 +48,6 @@ async fn failed_beta_header_read_alerts_the_proxy() {
     sink.apply(RuntimeEffect::AlertTypes(json(r#"["budget_alerts"]"#)));
     reloads.reload_beta_headers().await;
     assert_eq!(alerts.snapshot().delivery.queue.pending().len(), 1);
-    reloads.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -84,7 +83,6 @@ async fn recovered_override_transport_failure_does_not_alert() {
     );
     drop(live);
     drop(session);
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 

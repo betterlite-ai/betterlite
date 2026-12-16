@@ -1,6 +1,0 @@
-task: B10365
-deviations:
-  - what: When the retirement queue lacks room for a clear and a replacement, Vault and CyberArk reloads log the delay and leave the override pending for the next poll.
-    why: Dropping a blocking client on the async runtime can stall other requests. Checking capacity before applying an override keeps the active client, environment and change markers together while the worker drains.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8460-L8576
-kept_bugs: []

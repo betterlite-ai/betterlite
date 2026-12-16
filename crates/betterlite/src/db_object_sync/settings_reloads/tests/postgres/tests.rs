@@ -61,7 +61,6 @@ async fn stored_beta_header_request_reloads_and_clears_its_flag() {
     let text = logs.contents();
     assert!(text.contains("Anthropic beta headers reload triggered by force reload flag"));
     assert!(text.contains("Providers: 3"));
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -81,7 +80,6 @@ async fn a_malformed_beta_config_logs_without_reloading() {
         logs.contents()
             .contains("Error in _check_and_reload_anthropic_beta_headers:")
     );
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -107,7 +105,6 @@ async fn stored_sso_row_reaches_the_environment_overlay() {
     assert!(!settings.contains_key("ROLE_MAPPINGS"));
     assert!(!settings.contains_key("UI_ACCESS_MODE"));
     drop(settings);
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -151,7 +148,6 @@ async fn stored_vault_row_reaches_the_secret_manager() {
     assert_eq!(cleared.control.active_manager(), None);
     assert!(cleared.state.vault_last_config.is_none());
     drop(cleared);
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -184,7 +180,13 @@ async fn stored_cyberark_row_reaches_the_secret_manager() {
     );
     assert!(guard.state.cyberark_last_config.is_some());
     assert_eq!(
-        lookup.manager.read().unwrap().as_ref().unwrap().system,
+        lookup
+            .manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .unwrap()
+            .system,
         Some(KeyManagementSystem::Cyberark)
     );
     drop(guard);
@@ -193,9 +195,14 @@ async fn stored_cyberark_row_reaches_the_secret_manager() {
     let cleared = reloads.reloader.lock().await;
     assert_eq!(cleared.control.active_manager(), None);
     assert!(cleared.state.cyberark_last_config.is_none());
-    assert!(lookup.manager.read().unwrap().is_none());
+    assert!(
+        lookup
+            .manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    );
     drop(cleared);
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -236,7 +243,6 @@ async fn stored_cache_settings_row_reaches_the_cache_runtime() {
         stored.get("host"),
         Some(&Json::Text("cache.test".to_owned()))
     );
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -258,7 +264,6 @@ async fn an_unchanged_cache_settings_row_skips_reinit() {
             "switch_on_response_caching".to_owned()
         ]
     );
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -282,7 +287,6 @@ async fn a_changed_cache_settings_row_reinits_the_cache_runtime() {
         harness.cache_reinit.params()[1].get("host"),
         Some(&Json::Text("other.test".to_owned()))
     );
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -299,7 +303,6 @@ async fn an_unregistered_websearch_row_leaves_callbacks_empty() {
             .is_empty()
     );
     assert!(logs.contents().is_empty());
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -338,7 +341,6 @@ async fn stored_websearch_row_registers_the_callback() {
         logs.contents()
             .contains("Web search interception reinitialized from DB")
     );
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -370,7 +372,6 @@ async fn disabled_websearch_row_unregisters_the_callback() {
             .is_empty()
     );
     assert!(logs.contents().contains("Web search interception disabled"));
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -413,7 +414,6 @@ async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
     assert!(!reloads.semantic_filter.is_ready().await);
     assert_eq!(runtime.builds(), 1);
     assert!(logs.contents().contains("MCP Semantic Filter disabled"));
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -437,7 +437,6 @@ async fn an_enabled_semantic_filter_without_a_router_stays_unready() {
     assert!(logs.contents().contains(
         "Semantic filter settings unchanged, but hook is missing or uninitialized. Reinitializing."
     ));
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -459,7 +458,6 @@ async fn concurrent_semantic_reloads_rebuild_once() {
     assert_eq!(runtime.builds(), 1);
     assert_eq!(runtime.max_active(), 1);
     assert!(reloads.semantic_filter.is_ready().await);
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -484,7 +482,6 @@ async fn every_reload_logs_a_database_failure_instead_of_raising() {
     assert!(text.contains("Error initializing web search interception settings from DB:"));
     assert!(text.contains("Error loading Hashicorp Vault config override from DB:"));
     assert!(text.contains("Error loading CyberArk config override from DB:"));
-    reloads.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -506,7 +503,6 @@ async fn both_search_loaders_use_prefetched_settings() {
         callbacks::callbacks(harness.logging.as_ref()).await.len(),
         2
     );
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -529,7 +525,6 @@ async fn both_search_loaders_respect_a_prefetched_miss() {
             .await
             .is_empty()
     );
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -576,7 +571,6 @@ async fn stalled_override_read_releases_the_reloader() {
     reader.pool.as_ref().unwrap().close();
     transaction.rollback().await.unwrap();
     drop(session);
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -620,7 +614,6 @@ async fn null_cyberark_restores_deployment_credentials() {
         reloads.reloader.lock().await.control.active_manager(),
         Some(KeyManagementSystem::Cyberark)
     );
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -652,7 +645,6 @@ async fn vault_read_retries_once_after_a_transport_failure() {
     );
     drop(live);
     drop(session);
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -698,7 +690,6 @@ async fn failed_beta_write_is_not_retried_and_keeps_force_reload() {
     assert!(text.contains("the beta-header reload request could not be cleared"));
     assert_eq!(beta_config(database).await, Some(json_data(forced)));
     drop(session);
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -806,7 +797,6 @@ async fn locked_beta_update_times_out_and_keeps_force_reload() {
     transaction.rollback().await.unwrap();
     drop(session);
     assert_eq!(beta_config(database).await, Some(json_data(forced)));
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -836,7 +826,6 @@ async fn stalled_sso_and_cache_reads_release_the_reloader() {
     drop(reloads.reloader.try_lock().unwrap());
     transaction.rollback().await.unwrap();
     drop(session);
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -871,7 +860,6 @@ async fn bounded_beta_rows_preserve_schedule_operations() {
     let schedule = rows.read_schedule().await.unwrap().unwrap();
     assert_eq!(schedule.interval_hours, Some(6));
     assert_eq!(schedule.last_run_at, Some(moment(4)));
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -903,6 +891,5 @@ async fn vault_retry_reports_the_second_read_failure() {
             .is_none()
     );
     drop(session);
-    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
