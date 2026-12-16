@@ -7,7 +7,6 @@ use betterlite_core::cost::completion::args::{
     CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
 };
 use betterlite_core::cost::completion::completion_cost as completion_stage;
-use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
 use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::context::CostResponse;
@@ -29,7 +28,6 @@ use betterlite_provider::pricing::grounding::{
     GroundingFormulas, GroundingPricing, ProviderFormulas,
 };
 use betterlite_provider::pricing::image::ProviderImagePricing;
-use betterlite_provider::pricing::image::error::ImagePolicyError;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
@@ -172,10 +170,10 @@ where
     ) -> Bound<'call, Formulas> {
         Bound {
             image: SyncImage {
-                build: |lookup, database, moment| ProviderImagePricing {
+                build: |lookup, database, at| ProviderImagePricing {
                     lookup,
                     database,
-                    moment,
+                    moment: at,
                 },
                 lookup: &self.lookup,
                 database: &self.database,
