@@ -62,14 +62,14 @@ impl LegacyHandler {
     }
 
     pub(super) fn take_rejected_call(&self, call_id: Option<&str>) -> bool {
-        let Some(call_id) = call_id else {
+        let Some(wanted) = call_id else {
             return false;
         };
         let mut rejected = self
             .rejected_calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(position) = rejected.iter().position(|known| known == call_id) else {
+        let Some(position) = rejected.iter().position(|known| known == wanted) else {
             return false;
         };
         let _removed = rejected.remove(position);

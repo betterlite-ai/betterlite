@@ -40,7 +40,6 @@ impl RouterHandle {
     }
 
     // RouterParts::from_config drops the deployment default limits, so the auth limit section supplies them by model_list position.
-    #[must_use]
     pub fn install_from_config(
         &self,
         config: &Config,

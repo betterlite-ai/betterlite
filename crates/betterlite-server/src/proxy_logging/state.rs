@@ -284,11 +284,9 @@ impl ProxyLogging {
     }
     #[must_use]
     pub fn parallel_limiter(&self) -> LimiterReleasePort<V3Release> {
-        match self.limiter.inner.get() {
-            Some(InstalledLimiter::V3(installed)) => {
-                LimiterReleasePort::v3(installed.callbacks.release.clone())
-            }
-            Some(InstalledLimiter::Legacy(_)) | None => LimiterReleasePort::older(),
+        match self.limiter.get() {
+            Some(installed) => LimiterReleasePort::v3(installed.callbacks.release.clone()),
+            None => LimiterReleasePort::older(),
         }
     }
 }

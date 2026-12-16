@@ -1,11 +1,60 @@
 #![cfg(test)]
 
+use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
 use super::super::events;
 use super::support::{auth, details, error_information, hashed_key, payload, success_call};
+
+fn assert_identity_facts(facts: &PrincipalFacts, hash: &str) {
+    assert_eq!(facts.api_key_hash.as_deref(), Some(hash));
+    assert!(facts.is_session_token);
+    assert_eq!(facts.key_alias.as_deref(), Some("alias-1"));
+    assert_eq!(facts.spend, Decimal::ZERO);
+    assert_eq!(facts.max_budget, Some(Decimal::new(125_i64, 1_u32)));
+}
+
+fn assert_principal_ids(facts: &PrincipalFacts) {
+    assert_eq!(facts.team_id.as_deref(), Some("team-1"));
+    assert_eq!(facts.team_alias.as_deref(), Some("team-alias"));
+    assert_eq!(facts.project_id.as_deref(), Some("project-1"));
+    assert_eq!(facts.org_id.as_deref(), Some("org-1"));
+    assert_eq!(facts.user_id.as_deref(), Some("user-1"));
+}
+
+fn assert_absent_budget_facts(facts: &PrincipalFacts) {
+    assert_eq!(facts.budget_reset_at, None);
+    assert!(facts.user_spend.is_none());
+    assert!(facts.user_max_budget.is_none());
+    assert!(facts.team_spend.is_none());
+    assert!(facts.team_max_budget.is_none());
+}
+
+fn assert_absent_profile_facts(facts: &PrincipalFacts) {
+    assert!(facts.end_user_max_budget.is_none());
+    assert!(facts.project_alias.is_none());
+    assert!(facts.organization_alias.is_none());
+    assert!(facts.user_email.is_none());
+    assert!(facts.end_user_id.is_none());
+}
+
+fn assert_absent_agent_facts(facts: &PrincipalFacts) {
+    assert!(facts.request_route.is_none());
+    assert!(facts.agent_id.is_none());
+    assert!(facts.invoked_agent_id.is_none());
+    assert!(facts.managed_agent_context.is_none());
+    assert!(facts.budget_reservation.is_none());
+}
+
+fn assert_absent_metadata_facts(facts: &PrincipalFacts) {
+    assert!(facts.matched_model_access_groups.is_empty());
+    assert!(facts.metadata.is_empty());
+    assert!(facts.team_metadata.is_none());
+    assert!(facts.project_metadata.is_none());
+    assert!(facts.organization_metadata.is_none());
+}
 
 #[test]
 fn legacy_principal_facts_read_auth_with_timezone_free_budget_reset() {
@@ -14,36 +63,12 @@ fn legacy_principal_facts_read_auth_with_timezone_free_budget_reset() {
     );
     let hash = hashed_key(&auth);
     let facts = events::principal_facts(&auth);
-    assert_eq!(facts.api_key_hash.as_deref(), Some(hash.as_str()));
-    assert!(facts.is_session_token);
-    assert_eq!(facts.key_alias.as_deref(), Some("alias-1"));
-    assert_eq!(facts.spend, Decimal::ZERO);
-    assert_eq!(facts.max_budget, Some(Decimal::new(125_i64, 1_u32)));
-    assert_eq!(facts.team_id.as_deref(), Some("team-1"));
-    assert_eq!(facts.team_alias.as_deref(), Some("team-alias"));
-    assert_eq!(facts.project_id.as_deref(), Some("project-1"));
-    assert_eq!(facts.org_id.as_deref(), Some("org-1"));
-    assert_eq!(facts.user_id.as_deref(), Some("user-1"));
-    assert_eq!(facts.budget_reset_at, None);
-    assert!(facts.user_spend.is_none());
-    assert!(facts.user_max_budget.is_none());
-    assert!(facts.team_spend.is_none());
-    assert!(facts.team_max_budget.is_none());
-    assert!(facts.end_user_max_budget.is_none());
-    assert!(facts.project_alias.is_none());
-    assert!(facts.organization_alias.is_none());
-    assert!(facts.user_email.is_none());
-    assert!(facts.end_user_id.is_none());
-    assert!(facts.request_route.is_none());
-    assert!(facts.agent_id.is_none());
-    assert!(facts.invoked_agent_id.is_none());
-    assert!(facts.managed_agent_context.is_none());
-    assert!(facts.budget_reservation.is_none());
-    assert!(facts.matched_model_access_groups.is_empty());
-    assert!(facts.metadata.is_empty());
-    assert!(facts.team_metadata.is_none());
-    assert!(facts.project_metadata.is_none());
-    assert!(facts.organization_metadata.is_none());
+    assert_identity_facts(&facts, hash.as_str());
+    assert_principal_ids(&facts);
+    assert_absent_budget_facts(&facts);
+    assert_absent_profile_facts(&facts);
+    assert_absent_agent_facts(&facts);
+    assert_absent_metadata_facts(&facts);
 }
 
 #[test]
