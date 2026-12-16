@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_vertex::gemini_http::headers::request_headers;
 use betterlite_vertex::gemini_http::post::{PostRequest, wire_headers};
 use betterlite_vertex::vertex_embedding_call::post::ClientTimeout;
 use rstest::rstest;
@@ -273,6 +274,23 @@ async fn gemini_overridden_default_position_sends_lowercase_first_as_deviation()
     assert!(matches!(answer, VertexChatAnswer::Complete { .. }));
     let head = wire_parts(&server.finish().expect("the request")).0;
     assert_eq!(header_values(&head, "content-type"), ["lower", "canonical"]);
+}
+
+#[test]
+fn gemini_request_headers_sort_mixed_case_spellings_as_deviation() {
+    let caller = BTreeMap::from([
+        (String::from("X-Trace"), String::from("zulu")),
+        (String::from("x-trace"), String::from("alpha")),
+    ]);
+    let headers = request_headers(None, &caller);
+    let supplied: Vec<(String, SecretString)> = Vec::new();
+    let wire = wire_headers(&headers, &supplied).unwrap();
+    let values: Vec<&str> = wire
+        .get_all("x-trace")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, ["zulu", "alpha"]);
 }
 
 fn cacheable_body() -> String {
