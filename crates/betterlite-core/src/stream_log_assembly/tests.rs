@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
@@ -11,13 +12,14 @@ use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler as _;
 use betterlite_logging::logging_success::types::{SuccessError, SuccessMode, SuccessResult};
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::usage_sum::Usage;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use serde::Deserialize as _;
 use serde_json::{from_str, json, to_value};
 
-use super::LoggedStreamAssembler;
+use super::{LoggedStreamAssembler, gemini};
 
 const ASSEMBLER: LoggedStreamAssembler = LoggedStreamAssembler {
     chat: ChatStreamAssembler,
@@ -404,6 +406,58 @@ fn logged_genai_body(#[case] call: &str) {
         logged(&mut logging, BODY),
         from_str::<Json>(r#"{"id":"stored"}"#).unwrap()
     );
+}
+
+#[test]
+fn logged_genai_projects_choice_fields() {
+    let candidates: Vec<Extra> = from_str(
+        r#"[
+            {"index":0,"logprobs":null,"native_finish_reason":"STOP"},
+            {"index":1,"logprobs":{"content":[]}}
+        ]"#,
+    )
+    .unwrap();
+    let fields = gemini::project(&candidates, &Usage::default(), 42).unwrap();
+    let expected: Json = from_str(
+        r#"[
+            {"index":0,"provider_specific_fields":{"native_finish_reason":"STOP"}},
+            {"index":1,"logprobs":{"content":[]}}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(fields.get("choices"), Some(&expected));
+}
+
+#[test]
+fn logged_genai_projects_usage_details() {
+    let mut usage = Usage {
+        prompt_tokens: 4,
+        completion_tokens: 3,
+        total_tokens: 7,
+        prompt_tokens_details: None,
+        completion_tokens_details: None,
+        numeric_extras: BTreeMap::new(),
+    };
+    let prompt = usage.prompt_tokens_details.get_or_insert_default();
+    prompt.cached_tokens = Some(2);
+    prompt.web_search_requests = Some(1);
+    let completion = usage.completion_tokens_details.get_or_insert_default();
+    completion.text_tokens = Some(3);
+    completion.reasoning_tokens = Some(0);
+    let fields = gemini::project(&Vec::<Extra>::new(), &usage, 42).unwrap();
+    let expected: Json = from_str(
+        r#"{
+            "prompt_tokens":4,"completion_tokens":3,"total_tokens":7,
+            "cache_read_input_tokens":2,
+            "prompt_tokens_details":{
+                "cached_tokens":2,"web_search_requests":1,"audio_tokens":null,
+                "text_tokens":null,"image_tokens":null,"video_tokens":null
+            },
+            "completion_tokens_details":{"text_tokens":3,"reasoning_tokens":0}
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(fields.get("usage"), Some(&expected));
 }
 
 #[rstest]
