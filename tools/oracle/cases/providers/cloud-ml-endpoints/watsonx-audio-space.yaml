@@ -45,8 +45,4 @@ steps:
       headers: [content-type, x-litellm-call-id]
       headers_present: [content-type, x-litellm-call-id]
       upstream_headers: [authorization, accept, content-type]
-      ignore:
-        - pointer: /upstream/0/parts/2/metadata/filename
-          why: B9220 names the uploaded file upload; LiteLLM uses the prepared sample.wav filename.
-        - pointer: /upstream/0/parts/2/metadata/content_type
-          why: B9220 sends application/octet-stream; LiteLLM sends audio/wav.
+      ignore: []

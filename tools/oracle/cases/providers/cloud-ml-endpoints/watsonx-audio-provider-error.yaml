@@ -44,7 +44,3 @@ steps:
       ignore:
         - pointer: /error/message
           why: Error wording differs between implementations.
-        - pointer: /upstream/0/parts/1/metadata/filename
-          why: B9220 names the uploaded file upload; LiteLLM uses the prepared sample.wav filename.
-        - pointer: /upstream/0/parts/1/metadata/content_type
-          why: B9220 sends application/octet-stream; LiteLLM sends audio/wav.
