@@ -9,8 +9,8 @@ from litellm.proxy import proxy_server
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import global_mcp_server_manager
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache, end_user_cache_key
-from litellm.proxy.guardrails.guardrail_hooks.mcp_end_user_permission.mcp_end_user_permission import (
-    MCPEndUserPermissionGuardrail,
+from litellm.proxy.guardrails.guardrail_hooks.mcp_end_user_permission import (
+    mcp_end_user_permission as permissions,
 )
 from litellm.proxy.guardrails.guardrail_hooks.mcp_security import initialize_guardrail
 from litellm.proxy.utils import PrismaClient
@@ -102,7 +102,7 @@ SERVERS: Final[TypeAdapter[list[MCPServer]]] = TypeAdapter(list[MCPServer])
 async def filter_tools(call: PermissionCall) -> Tools:
     proxy_server.prisma_client = StubClient()
     proxy_server.user_api_key_cache = cast(UserApiKeyCache, Cache(call))  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L155-L175
-    factory = cast(Callable[[], PermissionHook], MCPEndUserPermissionGuardrail)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_end_user_permission/mcp_end_user_permission.py#L43-L59
+    factory = cast(Callable[[], PermissionHook], permissions.MCPEndUserPermissionGuardrail)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_end_user_permission/mcp_end_user_permission.py#L43-L59
     return await factory().apply_guardrail(
         Tools(tools=call["tools"]), call["request_data"], "request"
     )
