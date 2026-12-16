@@ -659,7 +659,9 @@ async fn search_prefetches_the_provider_category(#[case] call_type: CallType) {
     let usage = chat_usage();
     let response = hf_response(&usage, None, "foo");
     let args = billing_args(Some(&response), "huggingface/foo", None, Some(call_type));
-    let _charged = logged_charge(&service, &args).await;
+    let failure = unlogged(&service, &args).await.unwrap_err();
+    let expected = "betterlite has no executable adapter for the huggingface provider";
+    assert_eq!(failure.to_string(), expected);
     assert_eq!(log.urls().as_slice(), [SEARCH_URL]);
     assert_no_helper_entry(&service, SEARCH_KEY);
     assert_max_tokens(&service, SEARCH_KEY);
@@ -989,9 +991,7 @@ async fn realtime_prefetch_keeps_the_selected_model_for_pricing_overrides(
     let usage = &chat_usage();
     let response = ResponseView::Realtime { record, usage };
     let (service, log) = hf_service(64);
-    let mut args = billing_args(Some(&response), "org/model", HF, None);
-    args.billing.model = Some(EXPLICIT_KEY);
-    args.billing.custom_llm_provider = None;
+    let mut args = billing_args(Some(&response), EXPLICIT_KEY, None, None);
     args.billing.call_type = Some(CallType::PrivateArealtime);
     args.billing.custom_pricing = custom_pricing;
     args.billing.base_model = base_model;
