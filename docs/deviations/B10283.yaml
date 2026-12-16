@@ -3,4 +3,7 @@ deviations:
   - what: Chat requests reject more than 1024 merged caller headers or more than 60 KiB of header names and values. LiteLLM merges the maps without checking their size.
     why: The limits bound the work of building upstream headers and leave room for provider defaults within the HTTP header map's capacity.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5342-L5349
+  - what: When a caller sends the same header name in two letter cases, betterlite forwards both values, but authenticated intake replay (replay.rs serde_json::to_value) and Vertex partner streaming calls (crates/betterlite-provider/src/vertex_partner_dispatch/compatible.rs) may send the two values in a different order than LiteLLM's dict order.
+    why: HTTP header names are case-insensitive and both values arrive, while preserving mixed-case insertion order would require changing out-of-scope replay.rs, every ChatRequest struct literal and the partner BTreeMap header types.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5342-L5349
 kept_bugs: []
