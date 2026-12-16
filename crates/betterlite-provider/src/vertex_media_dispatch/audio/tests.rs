@@ -1,5 +1,6 @@
 #![cfg(test)]
 use super::{Audio, AudioError, Target};
+use crate::api::rerank_operations::logging::logging_state;
 use crate::operation::OperationError;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
@@ -10,16 +11,24 @@ use betterlite_core::api::vertex_media_bindings::SpeechInput;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_logging::logging_pre_post::env::{
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
+};
+use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::decisions::Extra;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::reasoning_models::DropParams;
 use betterlite_openai::speech::request::SpeechOptions;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
+use betterlite_redact::secret::Redactor;
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::token_cache::probe::AccessToken;
 use betterlite_vertex::vertex_interactions::mint::{MintAccessToken, MintFuture};
+use chrono::Utc;
 use http::HeaderMap;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -134,17 +143,40 @@ async fn credential_propagation(
         drop: DropParams::default(),
     };
     let selected: SpeechVoice = serde_json::from_str(voice).unwrap();
+    let redactor = Redactor::new(4).unwrap();
+    let env = PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor: &redactor,
+        log: &TracingSink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now: Utc::now().fixed_offset(),
+    };
+    let mut state = logging_state(&redactor, "speech", model, "test", &Extra::new()).unwrap();
+    let mut log = LogContext {
+        state: &mut state,
+        env: &env,
+    };
     let response = audio
-        .speech(SpeechInput {
-            model,
-            input: "hello",
-            voice: Some(&selected),
-            options: &SpeechOptions::default(),
-            api_key: Some(&SecretString::from("ignored")),
-            client: None,
-            timeout: Duration::from_secs(8),
-            aspeech: true,
-        })
+        .speech(
+            SpeechInput {
+                model,
+                input: "hello",
+                voice: Some(&selected),
+                options: &SpeechOptions::default(),
+                api_key: Some(&SecretString::from("ignored")),
+                client: None,
+                timeout: Duration::from_secs(8),
+                aspeech: model != "lyria-002",
+            },
+            &mut log,
+        )
         .await
         .unwrap();
     assert_eq!(response.content_type.as_deref(), Some("audio/mpeg"));
@@ -261,4 +293,18 @@ model_list:
     let fallback = Audio::bind(&deployment, &settings, &fixture, &catalog, &fixture);
     assert!(fallback.target.api_base.is_none());
     assert_eq!(fallback.target.project.as_deref(), Some("fallback"));
+}
+
+#[test]
+fn handler_parameters() {
+    let params = target().handler_params().unwrap();
+    for (field, expected) in [
+        ("vertex_credentials", "configured"),
+        ("vertex_project", "demo-project"),
+        ("vertex_location", "us-east1"),
+        ("api_base", "https://vertex.test"),
+    ] {
+        assert_eq!(params.get(field).unwrap().as_str(), Some(expected));
+    }
+    assert_eq!(params.len(), 4);
 }

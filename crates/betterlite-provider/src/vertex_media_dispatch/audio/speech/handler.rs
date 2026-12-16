@@ -1,0 +1,149 @@
+use super::{Call, Outgoing};
+use crate::api::speech_http::{self, SpeechDeps, SpeechParams};
+use crate::api::speech_provider_contract::{
+    ClassAttribute, SpeechMappingOptions, SpeechRequestInput, TextToSpeechConfig,
+};
+use crate::prepared::body::convert;
+use crate::vertex_media_dispatch::audio::AudioError;
+use betterlite_core::api::studio_bindings::headers::header_map;
+use betterlite_core::api::vector_store_http_write::error::ClientError;
+use betterlite_core::api::vector_store_http_write::service::{
+    ClientSource, WriteRequest, WriteTransport,
+};
+use betterlite_http::client_kind::ClientKind;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_openai::api::speech_provider_contract::{SpeechVoice, TextToSpeechRequestData};
+use betterlite_openai::files::records::BinaryContent;
+use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::transcription::transport::TranscriptionTransport;
+use betterlite_vertex::vertex_lyria::mapping::SUPPORTED_OPENAI_PARAMS;
+use http::HeaderMap;
+use indexmap::IndexMap;
+use std::time::Duration;
+
+// Minting is asynchronous and decoding can fail, so the infallible config callbacks
+// pass the mapped request and raw reply between those two Vertex operations.
+impl TextToSpeechConfig for Outgoing {
+    fn class_attributes(&self) -> IndexMap<String, ClassAttribute> {
+        IndexMap::new()
+    }
+
+    fn supported_openai_params(&self, _model: &str) -> Vec<String> {
+        let names: &[&str] = if self.music {
+            &SUPPORTED_OPENAI_PARAMS
+        } else {
+            &["voice", "response_format", "speed"]
+        };
+        names.iter().copied().map(str::to_owned).collect()
+    }
+
+    fn map_openai_params(
+        &self,
+        _model: &str,
+        optional: Object,
+        options: &SpeechMappingOptions,
+    ) -> (Option<String>, Object) {
+        let name = match &options.voice {
+            Some(SpeechVoice::Name(name)) => Some(name.clone()),
+            Some(SpeechVoice::Options(_)) | None => None,
+        };
+        (name, optional)
+    }
+
+    fn speech_request(&self, _request: &SpeechRequestInput<'_>) -> TextToSpeechRequestData {
+        TextToSpeechRequestData {
+            dict_body: Some(self.body.clone()),
+            ssml_body: None,
+            headers: None,
+        }
+    }
+
+    fn speech_response(&self, _model: &str, response: UpstreamResponse) -> BinaryContent {
+        BinaryContent::from_response(response)
+    }
+}
+
+struct Source<'call, Transport> {
+    transport: &'call Transport,
+    headers: HeaderMap,
+    timeout: Duration,
+}
+
+impl<Transport: TranscriptionTransport> ClientSource for Source<'_, Transport> {
+    type Client = Self;
+
+    fn client(&self, _verify: Option<bool>) -> Result<Self, ClientError> {
+        Ok(Self {
+            transport: self.transport,
+            headers: self.headers.clone(),
+            timeout: self.timeout,
+        })
+    }
+}
+
+impl<Transport: TranscriptionTransport> WriteTransport for Source<'_, Transport> {
+    fn default_timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    async fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
+        // Keep the minted bearer token out of the pre-call record.
+        let mut headers = request.headers;
+        headers.extend(self.headers.clone());
+        self.transport
+            .send(OutboundRequest {
+                method: request.method,
+                url: request.url,
+                query: request.query,
+                headers,
+                body: request.body,
+                deadline: request.timeout.unwrap_or(self.timeout),
+            })
+            .await
+    }
+}
+
+pub(super) async fn execute<Transport: TranscriptionTransport>(
+    transport: &Transport,
+    call: &Call<'_>,
+    outgoing: &Outgoing,
+    log: &mut LogContext<'_, '_>,
+) -> Result<BinaryContent, AudioError> {
+    let mut headers = header_map(&outgoing.headers)?;
+    if let Some(value) = headers.get_mut("authorization") {
+        value.set_sensitive(true);
+    }
+    let source = Source {
+        transport,
+        headers,
+        timeout: call.timeout,
+    };
+    let deps = SpeechDeps {
+        config: outgoing,
+        source: &source,
+        supplied: None,
+    };
+    let params = SpeechParams {
+        api_key: None,
+        api_base: Some(outgoing.url.clone()),
+        ssl_verify: None,
+    };
+    let request = speech_http::SpeechCall {
+        model: call.model,
+        input: call.input,
+        voice: call.voice,
+        optional_params: &convert(call.options)?,
+        litellm_params: &call.litellm_params.handler_params()?,
+        extra_headers: Some(&call.options.extra_headers),
+        params: &params,
+        timeout: Some(call.timeout),
+    };
+    let result = match call.mode {
+        ClientKind::Asynchronous => deps.async_text_to_speech_handler(&request, log).await,
+        ClientKind::Sync => deps.text_to_speech_handler(&request, log).await,
+    };
+    Ok(result.map_err(AudioError::Handler)?.content)
+}

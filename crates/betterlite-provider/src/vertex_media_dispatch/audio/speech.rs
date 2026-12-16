@@ -1,12 +1,14 @@
-use super::{Audio, AudioError, Target, post};
+mod handler;
+use super::{Audio, AudioError, Target};
 use crate::operation::OperationError;
 use crate::prepared::body::convert;
 use betterlite_context::media_config_selection::text_to_speech::{
     TextToSpeechConfigTag, select_text_to_speech,
 };
-use betterlite_core::api::studio_bindings::headers::header_map;
 use betterlite_core::api::vertex_media_bindings::{SNIFF_AUDIO, SpeechCall, SpeechInput};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::files::transport::StreamReply;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_vertex::model_policy::lyria::LyriaOverlay;
@@ -22,18 +24,22 @@ use betterlite_vertex::vertex_speech::{
 use futures_util::stream;
 use http::HeaderMap;
 use std::collections::BTreeMap;
-use url::Url;
 
 struct Outgoing {
     url: String,
     headers: RequestHeaders,
-    body: Vec<u8>,
+    body: Object,
+    music: bool,
 }
 
 type Call<'call> = SpeechCall<'call, &'call Target>;
 
 impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
-    pub async fn speech(&self, input: SpeechInput<'_>) -> Result<SpeechResponse, AudioError> {
+    pub async fn speech(
+        &self,
+        input: SpeechInput<'_>,
+        log: &mut LogContext<'_, '_>,
+    ) -> Result<SpeechResponse, AudioError> {
         let call = input.dispatch(&self.target);
         let overlay = LyriaOverlay {
             runtime: &BTreeMap::new(),
@@ -53,15 +59,7 @@ impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
                 },
             ));
         };
-        let headers = header_map(&outgoing.headers)?;
-        let reply = post(
-            self.transport,
-            Url::parse(&outgoing.url)?,
-            headers,
-            outgoing.body,
-            call.timeout,
-        )
-        .await?;
+        let reply = handler::execute(self.transport, &call, &outgoing, log).await?;
         let audio = if music {
             let decode = LyriaDecode {
                 model: call.model,
@@ -103,7 +101,8 @@ impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
         Ok(Outgoing {
             url: synthesis::complete_url(params.api_base.as_deref()),
             headers: prepared.headers,
-            body: serde_json::to_vec(&prepared.body)?,
+            body: convert(prepared.body)?,
+            music: false,
         })
     }
 
@@ -134,7 +133,8 @@ impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
         Ok(Outgoing {
             url: prepared.url,
             headers: prepared.headers,
-            body: serde_json::to_vec(&prepared.body)?,
+            body: convert(prepared.body)?,
+            music: true,
         })
     }
 }

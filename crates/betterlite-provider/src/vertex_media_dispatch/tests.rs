@@ -131,10 +131,22 @@ fn fetches_operation(#[case] operation: Fetch, #[case] download: bool) {
     }
 }
 
-#[test]
-fn rejects_unsupported_operation() {
+#[rstest]
+#[case(UnsupportedOperation::RemixRequest, "remix")]
+#[case(UnsupportedOperation::RemixResponse, "remix")]
+#[case(UnsupportedOperation::ListRequest, "list")]
+#[case(UnsupportedOperation::ListResponse, "list")]
+#[case(UnsupportedOperation::DeleteRequest, "delete")]
+#[case(UnsupportedOperation::DeleteResponse, "delete")]
+#[case(UnsupportedOperation::CreateCharacterRequest, "create character")]
+#[case(UnsupportedOperation::CreateCharacterResponse, "create character")]
+#[case(UnsupportedOperation::GetCharacterRequest, "get character")]
+#[case(UnsupportedOperation::GetCharacterResponse, "get character")]
+#[case(UnsupportedOperation::ExtensionRequest, "extension")]
+#[case(UnsupportedOperation::ExtensionResponse, "extension")]
+fn rejects_unsupported_operation(#[case] operation: UnsupportedOperation, #[case] action: &str) {
     let error = VertexMediaRequest
-        .prepare_video(Video::Unsupported(UnsupportedOperation::RemixRequest))
+        .prepare_video(Video::Unsupported(operation))
         .unwrap_err();
-    assert!(error.to_string().contains("remix"));
+    assert!(error.to_string().contains(action));
 }

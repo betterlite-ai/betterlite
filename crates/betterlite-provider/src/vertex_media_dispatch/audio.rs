@@ -1,4 +1,5 @@
 use super::post;
+use crate::api::speech_http::error::SpeechError;
 use crate::operation::OperationError;
 use crate::prepared::body::convert;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
@@ -38,6 +39,7 @@ use betterlite_vertex::vertex_recognition::{
 };
 use betterlite_vertex::vertex_speech::error::VertexSpeechError;
 use http::HeaderMap;
+use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
 use std::str;
 use std::time::Duration;
@@ -54,6 +56,19 @@ pub struct Target {
 }
 
 impl Target {
+    fn handler_params(&self) -> Result<Object, OperationError> {
+        let credentials = self.credentials.as_ref().map(|value| match value {
+            ConfiguredCredentials::Text(text) => text.expose_secret().to_owned(),
+            ConfiguredCredentials::Source(source) => source.document(),
+        });
+        convert(BTreeMap::from([
+            ("vertex_credentials", credentials.as_deref()),
+            ("vertex_project", self.project.as_deref()),
+            ("vertex_location", self.location.as_deref()),
+            ("api_base", self.api_base.as_deref()),
+        ]))
+    }
+
     #[must_use]
     pub fn resolve(
         params: VertexParams<'_>,
@@ -134,6 +149,8 @@ pub enum AudioError {
     #[error(transparent)]
     Speech(#[from] VertexSpeechError),
     #[error(transparent)]
+    Handler(SpeechError),
+    #[error(transparent)]
     Lyria(#[from] VertexLyriaError),
     #[error("the audio request could not be encoded")]
     Encode(#[from] serde_json::Error),
@@ -154,6 +171,8 @@ impl AudioError {
         };
         let text = if let Self::Operation(OperationError::Provider { response }) = &self {
             str::from_utf8(&response.body).unwrap_or_default()
+        } else if let Self::Handler(SpeechError::Provider(error)) = &self {
+            error.message.as_str()
         } else {
             ""
         };
@@ -188,9 +207,11 @@ impl AudioError {
             Self::Recognition(error) => error.status_code(),
             Self::Gemini(error) => error.status_code(),
             Self::Lyria(error) => error.status(),
+            Self::Handler(SpeechError::Provider(error)) => Some(error.status_code),
             Self::Operation(_)
             | Self::Url(_)
             | Self::Mint(_)
+            | Self::Handler(_)
             | Self::Headers(_)
             | Self::Speech(_)
             | Self::Encode(_) => None,

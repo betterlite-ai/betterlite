@@ -14,6 +14,7 @@ use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
 use betterlite_core::api::vertex_media_bindings::SpeechInput;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
@@ -90,19 +91,23 @@ impl ServerState {
         &self,
         deployment: &ChatDeployment,
         request: SpeechRequest<'_>,
+        log: &mut LogContext<'_, '_>,
     ) -> Result<SpeechResponse, Box<ProxyException>> {
         let voice = SpeechVoice::Name(request.voice.to_owned());
         self.vertex_audio(deployment)
-            .speech(SpeechInput {
-                model: request.model,
-                input: request.input,
-                voice: Some(&voice),
-                options: request.options,
-                api_key: deployment.api_key.as_ref(),
-                client: None,
-                aspeech: true,
-                timeout: deployment.timeout,
-            })
+            .speech(
+                SpeechInput {
+                    model: request.model,
+                    input: request.input,
+                    voice: Some(&voice),
+                    options: request.options,
+                    api_key: deployment.api_key.as_ref(),
+                    client: None,
+                    aspeech: true,
+                    timeout: deployment.timeout,
+                },
+                log,
+            )
             .await
             .map_err(AudioError::exception)
     }
