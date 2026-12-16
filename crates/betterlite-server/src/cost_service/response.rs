@@ -13,7 +13,6 @@ use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::completion::resolver::MetadataCacheKind;
 use betterlite_core::cost::completion::resolver::prefetch_target;
-use betterlite_core::cost::prepare::CompletionBillingInput;
 use betterlite_core::cost::response::response_cost_calculator;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
@@ -127,45 +126,11 @@ where
     response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await
 }
 
-pub(super) async fn prefetch_model_info<Formulas, Client>(
-    service: &CostService<Formulas, Client>,
-    billing: &CompletionBillingInput<'_>,
-) where
-    Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
-    Client: ModelInfoClient + 'static,
-{
-    let call_type = effective_call_type(billing);
-    let Some(key) = prefetch_key(call_type) else {
-        return;
-    };
-    if billing.model.is_none() {
-        return;
-    }
-    let Some(target) = prefetch_target(&service.lookup, billing) else {
-        return;
-    };
-    let Some(target) = select_prefetch_target(&service.lookup, &service.models, target, call_type)
-    else {
-        return;
-    };
-    let Some(hf) = &service.hf else {
-        return;
-    };
-    let resolution = service.lookup.resolution();
-    let Ok(names) = names_for(
-        &target.model,
-        target.provider.as_deref(),
-        target.region.as_deref(),
-        &service.lookup,
-        &resolution,
-    ) else {
-        return;
-    };
-    let model = key.model_key(&names);
-    service
-        .lookup
-        .prefetch_with(MetadataCacheKind::Helper, hf, model, &names.provider)
-        .await;
+#[derive(Clone, Copy)]
+enum PrefetchScope {
+    Helper,
+    Full,
+    Both,
 }
 
 pub(super) async fn prefetch_for_charge<Formulas, Client>(
@@ -188,25 +153,28 @@ pub(super) async fn prefetch_for_charge<Formulas, Client>(
     }
     let helper = args.charge.custom_cost_per_second.is_none();
     let full = breakdown && response_usage_present(args) && !ends_before_breakdown(args, call_type);
-    if !helper && !full {
-        return;
-    }
-    let Some(target) = prefetch_target(&service.lookup, &args.billing) else {
+    let scope = match (helper, full) {
+        (true, true) => PrefetchScope::Both,
+        (true, false) => PrefetchScope::Helper,
+        (false, true) => PrefetchScope::Full,
+        (false, false) => return,
+    };
+    let Some(candidate) = prefetch_target(&service.lookup, &args.billing) else {
         return;
     };
-    let Some(target) = select_prefetch_target(&service.lookup, &service.models, target, call_type)
+    let Some(target) =
+        select_prefetch_target(&service.lookup, &service.models, candidate, call_type)
     else {
         return;
     };
-    prefetch_selected(service, &target, key, helper, full).await;
+    prefetch_selected(service, &target, key, scope).await;
 }
 
 async fn prefetch_selected<Formulas, Client>(
     service: &CostService<Formulas, Client>,
     target: &PrefetchTarget,
     key: PrefetchKey,
-    helper: bool,
-    full: bool,
+    scope: PrefetchScope,
 ) where
     Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
     Client: ModelInfoClient + 'static,
@@ -215,7 +183,7 @@ async fn prefetch_selected<Formulas, Client>(
         return;
     };
     let resolution = service.lookup.resolution();
-    if helper
+    if matches!(scope, PrefetchScope::Helper | PrefetchScope::Both)
         && let Ok(names) = names_for(
             &target.model,
             target.provider.as_deref(),
@@ -230,7 +198,9 @@ async fn prefetch_selected<Formulas, Client>(
             .prefetch_with(MetadataCacheKind::Helper, hf, model, &names.provider)
             .await;
     }
-    if full && let Some(provider) = target.provider.as_deref() {
+    if matches!(scope, PrefetchScope::Full | PrefetchScope::Both)
+        && let Some(provider) = target.provider.as_deref()
+    {
         service
             .lookup
             .prefetch_with(MetadataCacheKind::Full, hf, &target.model, provider)

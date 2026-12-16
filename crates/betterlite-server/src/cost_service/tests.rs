@@ -62,7 +62,7 @@ use tokio::sync::Notify;
 use crate::server::shared_state::shared;
 use crate::state::cost_service::Slot;
 
-use super::response::{prefetch_model_info, response_cost};
+use super::response::{prefetch_for_charge, response_cost};
 use super::{Call, CostService, Policies};
 
 const CATALOG: &str = r#"{"gpt-4o": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 0.001, "output_cost_per_token": 0.002}, "dall-e-3": {"litellm_provider": "openai", "mode": "image_generation", "input_cost_per_token": 0, "output_cost_per_token": 0, "input_cost_per_image": 0.04}, "huggingface/eu/org/model": {"litellm_provider": "huggingface", "mode": "chat", "input_cost_per_token": 0, "output_cost_per_token": 0}}"#;
@@ -473,10 +473,10 @@ async fn logged_charge(
         .unwrap();
     (charge, stored.0)
 }
-fn assert_max_tokens<Client: ModelInfoClient>(
-    service: &CostService<ProviderFormulas, Client>,
-    key: &str,
-) {
+fn assert_max_tokens<Client>(service: &CostService<ProviderFormulas, Client>, key: &str)
+where
+    Client: ModelInfoClient,
+{
     let record = service
         .lookup
         .effective_model_info(key, Some("huggingface"))
@@ -550,7 +550,6 @@ async fn eviction_leaves_a_soft_record_until_the_next_charge() {
     soft_charge(&service, &args).await;
     assert_eq!(log.calls(), 2);
 }
-
 #[tokio::test]
 async fn absent_billing_model_skips_the_fetch() {
     let (service, log) = hf_service(64);
@@ -558,7 +557,7 @@ async fn absent_billing_model_skips_the_fetch() {
     let response = hf_view(&usage, None);
     let mut args = hf_args(&response);
     args.billing.model = None;
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 0);
 }
 
@@ -667,9 +666,10 @@ async fn poll_runs_the_prefetch_before_pricing() {
         counter: &Counter,
     };
     let mut context = Context::from_waker(Waker::noop());
+    let mut ticker = clock;
     let mut charge = Box::pin(
         service
-            .completion_cost::<Stored, _>(&call, &mut clock, None)
+            .completion_cost::<Stored, _>(&call, &mut ticker, None)
             .into_future(),
     );
     assert!(charge.as_mut().poll(&mut context).is_pending());
@@ -694,7 +694,7 @@ async fn response_model_selects_the_prefetched_key() {
     let usage = usage(10, 5);
     let response = hf_response(&usage, None, "other/model");
     let args = hf_args(&response);
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(
         log.urls().as_slice(),
@@ -711,7 +711,7 @@ async fn hidden_provider_redirects_the_prefetch() {
     let response = hf_view(&usage, Some(&hidden));
     let mut args = hf_args(&response);
     args.billing.custom_llm_provider = Some("openai");
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(
         log.urls().as_slice(),
@@ -727,7 +727,7 @@ async fn invalid_hidden_fields_skip_the_prefetch() {
     let hidden = hidden_fields(r#"{"custom_llm_provider": 5}"#);
     let response = hf_view(&usage, Some(&hidden));
     let args = hf_args(&response);
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 0);
     assert!(log.urls().is_empty());
 }
@@ -739,7 +739,7 @@ async fn hidden_params_keep_the_prefetched_provider() {
     let hidden: IndexMap<String, Json> = IndexMap::new();
     let response = hf_view(&usage, Some(&hidden));
     let args = hf_args(&response);
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
     assert_max_tokens(&service, "huggingface/org/model");
@@ -753,7 +753,7 @@ async fn explicit_pricing_drops_the_region_prefix() {
     let mut args = hf_args(&response);
     args.billing.region_name = Some("eu");
     args.billing.custom_pricing = Some(true);
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
 }
@@ -772,7 +772,7 @@ async fn realtime_provider_is_filtered_for_prefetch() {
         usage: &usage,
     };
     let args = hf_args(&response);
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
 }
@@ -800,7 +800,7 @@ async fn speech_and_transcription_prefetch_without_the_prefix(
     let response = hf_typed(&usage, kind);
     let mut args = hf_args(&response);
     args.billing.call_type = call_type;
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [INFERRED_URL]);
     assert_max_tokens(&service, "org/model");
@@ -820,7 +820,7 @@ async fn protocol_calls_skip_hf_prefetch(
     let response = hf_typed(&usage, kind);
     let mut args = hf_args(&response);
     args.billing.call_type = call_type;
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 0);
     assert!(log.urls().is_empty());
 }
@@ -878,7 +878,7 @@ async fn together_category_rewrites_the_prefetch_model() {
     let mut args = hf_args(&response);
     args.billing.model = Some("huggingface/togethercomputer/example-7b");
     args.billing.custom_llm_provider = None;
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [TOGETHER_URL]);
     assert_max_tokens(&service, "together-ai-4.1b-8b");
@@ -891,7 +891,7 @@ async fn unmapped_replicate_skips_the_prefetch() {
     let mut args = hf_args(&response);
     args.billing.model = Some("huggingface/org/replicate-demo");
     args.billing.custom_llm_provider = None;
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 0);
     assert!(log.urls().is_empty());
 }
@@ -907,7 +907,7 @@ async fn search_prefetches_the_provider_category(#[case] call_type: CallType) {
     args.billing.model = Some("huggingface/foo");
     args.billing.custom_llm_provider = None;
     args.billing.call_type = Some(call_type);
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [SEARCH_URL]);
     assert_max_tokens(&service, "huggingface/search");
@@ -957,7 +957,7 @@ async fn regional_response_prefetches_the_regional_key() {
     let response = hf_response(&usage, Some(&hidden), "huggingface/org/model");
     let mut args = hf_args(&response);
     args.billing.region_name = Some("us");
-    prefetch_model_info(&service, &args.billing).await;
+    prefetch_for_charge(&service, &args, false).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [REGIONAL_URL]);
     assert_max_tokens(&service, "huggingface/eu/org/model");
