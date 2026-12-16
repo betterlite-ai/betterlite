@@ -13,6 +13,7 @@ use betterlite_db::reload_schedule::RELOAD_CONFIG_PARAM_NAME;
 use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_db::table_ops::TableOpsError;
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server::proxy_logging::state::callbacks;
 use betterlite_server_ops::config_param_cache::CONFIG_CACHE_PREFIX;
@@ -180,13 +181,7 @@ async fn stored_cyberark_row_reaches_the_secret_manager() {
     );
     assert!(guard.state.cyberark_last_config.is_some());
     assert_eq!(
-        lookup
-            .manager
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .unwrap()
-            .system,
+        installed_system(&lookup),
         Some(KeyManagementSystem::Cyberark)
     );
     drop(guard);
@@ -195,15 +190,18 @@ async fn stored_cyberark_row_reaches_the_secret_manager() {
     let cleared = reloads.reloader.lock().await;
     assert_eq!(cleared.control.active_manager(), None);
     assert!(cleared.state.cyberark_last_config.is_none());
-    assert!(
-        lookup
-            .manager
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_none()
-    );
+    assert_eq!(installed_system(&lookup), None);
     drop(cleared);
     harness.close().await;
+}
+
+fn installed_system(lookup: &SecretLookup) -> Option<KeyManagementSystem> {
+    lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_deref()
+        .and_then(|manager| manager.system)
 }
 
 #[tokio::test]
