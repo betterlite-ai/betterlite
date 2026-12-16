@@ -117,11 +117,13 @@ where
     }
     Ok(())
 }
+
 pub(crate) const fn supplied_error(source: JsonError) -> OperationError {
     OperationError::Parameters {
         source: ParameterError::Encode { source },
     }
 }
+
 pub(crate) fn is_experimental(deployment: &Deployment) -> bool {
     deployment
         .regional
@@ -149,19 +151,17 @@ pub(crate) fn openai_headers(
         .ok_or(OperationError::MissingApiKey)?;
     let authorization = authorization_value(credential.expose_secret())?;
 
-    let mut headers = HeaderMap::new();
     let accept = if stream {
         "text/event-stream"
     } else {
         "application/json"
     };
-    headers.insert(ACCEPT, HeaderValue::from_static(accept));
 
     let experimental = is_experimental(deployment);
+    let organization = deployment.organization.as_deref().filter(|_| !experimental);
+    let mut headers = openai_defaults(accept, organization)?;
     if experimental {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    } else {
-        insert_organization(&mut headers, deployment.organization.as_deref())?;
     }
     if let Some(chat) = request {
         insert_request_headers(&mut headers, chat)?;
@@ -229,13 +229,15 @@ pub(crate) fn self_hosted_validated_headers(
     Ok(headers)
 }
 
-pub(crate) fn insert_organization(
-    headers: &mut HeaderMap,
+pub(crate) fn openai_defaults(
+    accept: &'static str,
     organization: Option<&str>,
-) -> Result<(), OperationError> {
+) -> Result<HeaderMap, OperationError> {
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT, HeaderValue::from_static(accept));
     if let Some(value) = organization {
         let name = "openai-organization";
         headers.insert(name, header_value(value, name)?);
     }
-    Ok(())
+    Ok(headers)
 }

@@ -4,7 +4,7 @@ use http::{HeaderMap, HeaderValue};
 use secrecy::ExposeSecret as _;
 
 use crate::operation::OperationError;
-use crate::prepared::body::headers::{authorization_value, insert_headers, insert_organization};
+use crate::prepared::body::headers::{authorization_value, insert_headers, openai_defaults};
 use crate::prepared::deployment::Deployment;
 
 use super::call::Composition;
@@ -50,19 +50,18 @@ pub fn chat_headers(
             OperationError::MissingApiKey,
         ))?;
     let authorization_header = authorization_value(authorization.expose_secret())?;
-    let mut headers = HeaderMap::new();
     // the base handler takes the caller's headers, adds Content-Type when absent, and sets the key over them
     if experimental {
+        let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         insert_headers(&mut headers, supplied)?;
         headers.insert(AUTHORIZATION, authorization_header);
         return Ok(headers);
     }
     // the OpenAI SDK sends JSON for a stream too, and merges the caller's headers over its own
+    let mut headers = openai_defaults("application/json", deployment.organization.as_deref())?;
     headers.insert(AUTHORIZATION, authorization_header.clone());
-    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    insert_organization(&mut headers, deployment.organization.as_deref())?;
     insert_headers(&mut headers, supplied)?;
     if deployment.authorization.is_some() {
         headers.insert(AUTHORIZATION, authorization_header);
