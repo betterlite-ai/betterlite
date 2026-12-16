@@ -70,9 +70,9 @@ pub(super) async fn attach_usage_redis(
         caches: usage_caches(inputs.targets, &probe),
         default_redis_ttl: Number::from(inputs.config.sections.redis_cache.default_ttl).as_f64(),
     };
-    let selected =
+    let initial =
         select_initial_cache(&settings, &context, &wiring, &attach, inputs.previous).await?;
-    let selected = select_persisted_cache(&inputs, &context, &wiring, &attach, selected).await?;
+    let selected = select_persisted_cache(inputs, &context, &wiring, &attach, initial).await?;
     if inputs.targets.is_none() && probe.attached.load(Ordering::SeqCst) {
         return Err(StepError::new("select_usage_redis", MissingCacheTargets));
     }
@@ -93,7 +93,7 @@ async fn select_initial_cache(
     if let Some(redis) = configured {
         return Ok(Some(redis));
     }
-    let Some(previous) = previous else {
+    let Some(kept) = previous else {
         let fallback = init_env_fallback(
             &settings.litellm_settings,
             wiring,
@@ -104,12 +104,12 @@ async fn select_initial_cache(
         .await;
         return Ok(fallback);
     };
-    attach_to_caches(previous, enable_auth, attach);
-    Ok(Some(Arc::clone(previous)))
+    attach_to_caches(kept, enable_auth, attach);
+    Ok(Some(Arc::clone(kept)))
 }
 
 async fn select_persisted_cache(
-    inputs: &UsageRedisInputs<'_>,
+    inputs: UsageRedisInputs<'_>,
     context: &ResolveContext<'_>,
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,

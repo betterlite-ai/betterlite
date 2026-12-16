@@ -117,6 +117,7 @@ pub type StepResult<T> = Result<T, StepError>;
 pub type StepFuture<'run, T> = BoxFuture<'run, StepResult<T>>;
 pub type StepUnit<'run> = StepFuture<'run, ()>;
 
+#[derive(Clone, Copy)]
 pub struct UsageRedisInputs<'run> {
     pub db: Option<Db<'run>>,
     pub config: &'run Config,
