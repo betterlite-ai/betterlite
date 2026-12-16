@@ -67,13 +67,12 @@ impl RejectionLedger {
         else {
             return false;
         };
-        let remove = if let Some(count) = pending.get_mut(&signature) {
-            *count = count.saturating_sub(1);
-            *count == 0
-        } else {
-            false
+        let Some(count) = pending.get_mut(&signature) else {
+            return true;
         };
-        if remove {
+        *count = count.saturating_sub(1);
+        let empty = *count == 0;
+        if empty {
             let _removed = pending.remove(&signature);
         }
         true
