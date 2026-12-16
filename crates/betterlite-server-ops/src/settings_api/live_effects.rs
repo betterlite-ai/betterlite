@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;
 use std::sync::{Arc, Mutex as SyncMutex, PoisonError};
@@ -142,11 +143,10 @@ impl ConfigOverlayPort for LiveCostSettings {
         let ConfigSnapshot { values, baseline } = config.clone();
         let mut next = ConfigWithBaseline { values, baseline };
         let (mut staged, before_rows) = self.stage().await;
-        let fallback_snapshot = if config.baseline.is_none() {
-            Some(staged.snapshot.clone())
-        } else {
-            None
-        };
+        let before_snapshot = config
+            .baseline
+            .as_ref()
+            .map_or_else(|| Cow::Owned(staged.snapshot()), Cow::Borrowed);
         let capture = self
             .inputs
             .database
@@ -164,17 +164,12 @@ impl ConfigOverlayPort for LiveCostSettings {
         };
         saved.map_err(|_error| ConfigOverlayPortError::Save)?;
         if let Some(database) = &capture {
-            let before_snapshot = config
-                .baseline
-                .as_ref()
-                .or(fallback_snapshot.as_ref())
-                .expect("a request baseline or staged snapshot exists");
             let mut state = self.inputs.config.lock().await;
             replay_persisted(
                 &mut state,
                 &before_rows,
                 database.take_persisted(),
-                before_snapshot,
+                &before_snapshot,
                 staged.snapshot,
             );
         }

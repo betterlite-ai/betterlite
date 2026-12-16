@@ -12,25 +12,26 @@ const PERSISTED_SECTIONS: [Section; 3] = [
 
 pub(super) type StoredRows = BTreeMap<&'static str, BTreeMap<String, JsonValue>>;
 
-pub(super) fn apply_snapshot_value(
+fn apply_snapshot_value(
     current: &mut BTreeMap<String, JsonValue>,
     key: String,
-    before: &JsonValue,
+    before: Option<&JsonValue>,
     saved: JsonValue,
 ) {
-    let saved_section = match saved {
-        JsonValue::Object(saved_section) => saved_section,
-        value => {
-            current.insert(key, value);
-            return;
-        }
-    };
-    let Some(before_section) = before.as_object() else {
-        current.insert(key, JsonValue::Object(saved_section));
+    let JsonValue::Object(saved_section) = saved else {
+        current.insert(key, saved);
         return;
     };
     let Some(JsonValue::Object(current_section)) = current.get_mut(&key) else {
         current.insert(key, JsonValue::Object(saved_section));
+        return;
+    };
+    let Some(original) = before else {
+        current_section.extend(saved_section);
+        return;
+    };
+    let JsonValue::Object(before_section) = original else {
+        *current_section = saved_section;
         return;
     };
     for setting in before_section.keys() {
@@ -46,7 +47,7 @@ pub(super) fn apply_snapshot_value(
 }
 
 // apply each setting the request changed against its baseline, leaving concurrent edits to other settings alone
-fn apply_saved_snapshot(
+pub(super) fn apply_saved_snapshot(
     current: &mut BTreeMap<String, JsonValue>,
     before: &BTreeMap<String, JsonValue>,
     saved: BTreeMap<String, JsonValue>,
@@ -57,31 +58,10 @@ fn apply_saved_snapshot(
         }
     }
     for (key, saved_value) in saved {
-        let Some(before_value) = before.get(&key) else {
-            let saved_section = match saved_value {
-                JsonValue::Object(saved_section) => saved_section,
-                value => {
-                    current.insert(key, value);
-                    continue;
-                }
-            };
-            if !matches!(current.get(&key), Some(JsonValue::Object(_))) {
-                current.insert(key, JsonValue::Object(saved_section));
-                continue;
-            }
-            let empty_section = JsonValue::Object(Default::default());
-            apply_snapshot_value(
-                current,
-                key,
-                &empty_section,
-                JsonValue::Object(saved_section),
-            );
-            continue;
-        };
-        if before_value == &saved_value {
-            continue;
+        let before_value = before.get(&key);
+        if before_value != Some(&saved_value) {
+            apply_snapshot_value(current, key, before_value, saved_value);
         }
-        apply_snapshot_value(current, key, before_value, saved_value);
     }
 }
 

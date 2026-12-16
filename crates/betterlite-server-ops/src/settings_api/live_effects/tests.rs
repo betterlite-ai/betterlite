@@ -25,6 +25,7 @@ use tokio::sync::{Mutex, Notify};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
+use super::reconcile::apply_saved_snapshot;
 use super::{CapturingDatabase, LiveCostInputs, LiveCostSettings, LiveSettingPublisher};
 use crate::config_overlay_port::ConfigOverlayPort as SharedOverlayPort;
 use crate::config_overlay_port::ConfigOverlayPortError as OverlayFailure;
@@ -892,22 +893,21 @@ async fn live_effects_unpriced_switch_get_reads_runtime_overrides() {
 
 #[test]
 fn live_effects_apply_snapshot_value_replays_changed_value() {
-    let mut current = BTreeMap::from([(
-        "litellm_settings".to_owned(),
-        serde_json::json!({"cost_margin_config": "concurrent"}),
-    )]);
-    let before = serde_json::json!({"cost_margin_config": "before"});
-    let saved = serde_json::json!({"cost_margin_config": "saved"});
+    let mut current = entries(r#"{"litellm_settings":{"cost_margin_config":{"openai":0.2}}}"#);
+    let before = entries(r#"{"litellm_settings":{"cost_margin_config":{"openai":0.1}}}"#);
+    let saved = entries(r#"{"litellm_settings":{"cost_margin_config":{"openai":0.5}}}"#);
+    apply_saved_snapshot(&mut current, &before, saved.clone());
+    assert_eq!(current, saved);
+}
 
-    super::reconcile::apply_snapshot_value(
-        &mut current,
-        "litellm_settings".to_owned(),
-        &before,
-        saved,
-    );
-
+#[test]
+fn live_effects_snapshot_replays_replacements_and_removals() {
+    let mut current = entries(r#"{"changed":{"old":1},"removed":true,"untouched":2}"#);
+    let before = entries(r#"{"changed":false,"removed":true,"untouched":1}"#);
+    let saved = entries(r#"{"changed":{"new":3},"untouched":1,"added":false}"#);
+    apply_saved_snapshot(&mut current, &before, saved);
     assert_eq!(
-        current.get("litellm_settings"),
-        Some(&serde_json::json!({"cost_margin_config": "saved"}))
+        current,
+        entries(r#"{"changed":{"new":3},"untouched":2,"added":false}"#)
     );
 }
