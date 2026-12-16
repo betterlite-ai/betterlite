@@ -138,7 +138,7 @@ pub(super) fn build_catalog(
     let handle = CatalogHandle::default();
     let policy = ConfigPolicy {
         environment: parts.construction.environment.as_deref(),
-        timezones: TimeZoneDatabase::from_env(),
+        timezones: parts.timezones.clone(),
         resolution: model_info.resolution,
     };
     let effects = RouterEffects {
