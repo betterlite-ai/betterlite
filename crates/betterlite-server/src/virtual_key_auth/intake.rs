@@ -16,20 +16,8 @@ use betterlite_core::api::request_destination::parameters::populate_request_para
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
-
-const QUERY_CREDENTIAL_PATTERNS: [&str; 7] = [
-    "apikey",
-    "accesstoken",
-    "refreshtoken",
-    "idtoken",
-    "clientsecret",
-    "passwd",
-    "sig",
-];
-const MAX_QUERY_JSON_DEPTH: usize = 16;
 
 pub(crate) type Headers = BTreeMap<String, String>;
 #[derive(Clone, Default)]
@@ -102,21 +90,8 @@ impl BodySource for Source<'_> {
             return Ok(body);
         }
         let uri = &self.parts.uri;
-        let mut masker = SensitiveDataMasker::default();
-        masker.non_sensitive_overrides.clear();
-        masker
-            .sensitive_patterns
-            .extend(QUERY_CREDENTIAL_PATTERNS.map(str::to_owned));
-        // Safety checks need the field names, but deferred bodies and failures can be printed.
         let query = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-            .map(|(name, value)| {
-                let field = if sensitive_query_key(&masker, name.as_ref()) {
-                    REDACTED.to_owned()
-                } else {
-                    masked_json_text(&masker, value.as_ref(), 0)
-                };
-                (name.into_owned(), field)
-            })
+            .into_owned()
             .collect();
         Ok(populate_request_parameters(
             &body,
@@ -127,59 +102,6 @@ impl BodySource for Source<'_> {
     }
 }
 
-fn sensitive_query_key(masker: &SensitiveDataMasker, name: &str) -> bool {
-    if masker.is_sensitive_key(name, &[]) {
-        return true;
-    }
-    name.split(['[', ']', '.'])
-        .any(|part| masker.is_sensitive_key(part, &[]))
-}
-
-fn masked_json_text(masker: &SensitiveDataMasker, text: &str, depth: usize) -> String {
-    let trimmed = text.trim_start();
-    if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
-        return text.to_owned();
-    }
-    if depth >= MAX_QUERY_JSON_DEPTH {
-        return REDACTED.to_owned();
-    }
-    let Ok(parsed) = serde_json::from_str::<Json>(text) else {
-        return REDACTED.to_owned();
-    };
-    let output = masked_json(masker, &parsed, depth.saturating_add(1));
-    if output == parsed {
-        return text.to_owned();
-    }
-    serde_json::to_string(&output).unwrap_or_else(|_error| REDACTED.to_owned())
-}
-
-fn masked_json(masker: &SensitiveDataMasker, value: &Json, depth: usize) -> Json {
-    match value {
-        Json::Null => Json::Null,
-        Json::Bool(flag) => Json::Bool(*flag),
-        Json::Number(number) => Json::Number(number.clone()),
-        Json::Text(text) => Json::Text(masked_json_text(masker, text, depth)),
-        Json::List(items) => Json::List(
-            items
-                .iter()
-                .map(|item| masked_json(masker, item, depth.saturating_add(1)))
-                .collect(),
-        ),
-        Json::Object(fields) => Json::Object(
-            fields
-                .iter()
-                .map(|(name, entry)| (name.clone(), masked_json_field(masker, name, entry, depth)))
-                .collect(),
-        ),
-    }
-}
-
-fn masked_json_field(masker: &SensitiveDataMasker, key: &str, value: &Json, depth: usize) -> Json {
-    if masker.is_sensitive_key(key, &[]) {
-        return Json::Text(REDACTED.to_owned());
-    }
-    masked_json(masker, value, depth.saturating_add(1))
-}
 fn parse_exception(error: &RequestBodyError) -> ProxyException {
     let facts = error.facts();
     ProxyException::new(ProxyExceptionInit {

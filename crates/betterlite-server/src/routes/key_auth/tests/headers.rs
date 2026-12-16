@@ -120,7 +120,6 @@ async fn websocket_query_credentials_are_private(#[case] encoded: &str, #[case] 
         state: &state,
     };
     let parsed = read_body_deferred(&mut source).await.unwrap();
-    assert!(parsed.body.contains_key(field));
     assert_eq!(
         parsed.body.get("model"),
         Some(&Json::Text("blue".to_owned()))
@@ -129,7 +128,13 @@ async fn websocket_query_credentials_are_private(#[case] encoded: &str, #[case] 
         parsed.body.get("user"),
         Some(&Json::Text("alice".to_owned()))
     );
-    assert!(!format!("{parsed:?}").contains("private-value"));
+    assert_eq!(
+        parsed.body.get(field),
+        Some(&Json::Text("private-value".to_owned()))
+    );
+    let deferred_debug = format!("{parsed:?}");
+    assert!(deferred_debug.contains(field));
+    assert!(!deferred_debug.contains("private-value"));
     let failure = ValidationFailure {
         source: Box::new(AuthFailure::Other {
             message: "denied".to_owned(),
@@ -138,7 +143,9 @@ async fn websocket_query_credentials_are_private(#[case] encoded: &str, #[case] 
         identity: None,
         request_data: parsed.body,
     };
-    assert!(!format!("{failure:?}").contains("private-value"));
+    let failure_debug = format!("{failure:?}");
+    assert!(failure_debug.contains(field));
+    assert!(!failure_debug.contains("private-value"));
 }
 
 #[tokio::test]
@@ -157,17 +164,17 @@ async fn websocket_bracketed_metadata_query_credentials_are_private() {
     };
     let parsed = read_body_deferred(&mut source).await.unwrap();
     let field = "metadata[langsmith_api_key]";
-    assert!(parsed.body.contains_key(field));
     assert_eq!(
         parsed.body.get(field),
-        Some(&Json::Text("REDACTED".to_owned()))
+        Some(&Json::Text("private-langsmith-secret".to_owned()))
     );
     assert_eq!(
         parsed.body.get("user"),
         Some(&Json::Text("alice".to_owned()))
     );
-    assert!(format!("{parsed:?}").contains(field));
-    assert!(!format!("{parsed:?}").contains("private-langsmith-secret"));
+    let deferred_debug = format!("{parsed:?}");
+    assert!(deferred_debug.contains(field));
+    assert!(!deferred_debug.contains("private-langsmith-secret"));
     let failure = ValidationFailure {
         source: Box::new(AuthFailure::Other {
             message: "denied".to_owned(),
@@ -176,7 +183,9 @@ async fn websocket_bracketed_metadata_query_credentials_are_private() {
         identity: None,
         request_data: parsed.body,
     };
-    assert!(!format!("{failure:?}").contains("private-langsmith-secret"));
+    let failure_debug = format!("{failure:?}");
+    assert!(failure_debug.contains(field));
+    assert!(!failure_debug.contains("private-langsmith-secret"));
 }
 
 #[tokio::test]
@@ -196,18 +205,13 @@ async fn websocket_json_encoded_query_credentials_are_private() {
     let Some(Json::Text(extra_body)) = parsed.body.get("extra_body") else {
         panic!("extra_body stays JSON text");
     };
-    let Ok(Json::Object(fields)) = serde_json::from_str::<Json>(extra_body) else {
-        panic!("extra_body is JSON");
-    };
     assert_eq!(
-        fields.get("azure_ad_token"),
-        Some(&Json::Text("REDACTED".to_owned()))
+        extra_body.as_str(),
+        r#"{"azure_ad_token":"private-azure-secret","api_base":"https://api.example"}"#
     );
-    assert_eq!(
-        fields.get("api_base"),
-        Some(&Json::Text("https://api.example".to_owned()))
-    );
-    assert!(!format!("{parsed:?}").contains("private-azure-secret"));
+    let deferred_debug = format!("{parsed:?}");
+    assert!(deferred_debug.contains("extra_body"));
+    assert!(!deferred_debug.contains("private-azure-secret"));
     let failure = ValidationFailure {
         source: Box::new(AuthFailure::Other {
             message: "denied".to_owned(),
@@ -216,7 +220,9 @@ async fn websocket_json_encoded_query_credentials_are_private() {
         identity: None,
         request_data: parsed.body,
     };
-    assert!(!format!("{failure:?}").contains("private-azure-secret"));
+    let failure_debug = format!("{failure:?}");
+    assert!(failure_debug.contains("extra_body"));
+    assert!(!failure_debug.contains("private-azure-secret"));
 }
 
 #[tokio::test]
@@ -236,10 +242,13 @@ async fn websocket_json_array_query_credentials_are_private() {
     let Some(Json::Text(extra_body)) = parsed.body.get("extra_body") else {
         panic!("extra_body stays JSON text");
     };
-    assert!(extra_body.contains("REDACTED"));
-    assert!(extra_body.contains("azure_ad_token"));
-    assert!(extra_body.contains("https://api.example"));
-    assert!(!format!("{parsed:?}").contains("private-array-secret"));
+    assert_eq!(
+        extra_body.as_str(),
+        r#"[{"azure_ad_token":"private-array-secret","api_base":"https://api.example"}]"#
+    );
+    let deferred_debug = format!("{parsed:?}");
+    assert!(deferred_debug.contains("extra_body"));
+    assert!(!deferred_debug.contains("private-array-secret"));
 }
 
 async fn policy_media(request: Request<Body>) -> StatusCode {
