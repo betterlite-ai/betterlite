@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::database_startup::startup::{StartupSettings, StartupSwitch};
@@ -241,28 +240,19 @@ async fn session_backend_pid(pool: &NativePool) -> i32 {
     pid
 }
 
-fn heartbeat_pool(database: &SchemaDatabase) -> (Arc<NativePool>, Arc<PooledHeartbeat>) {
+fn heartbeat_pool(database: &SchemaDatabase) -> PooledHeartbeat {
     let url = native_url(database.url.expose_secret());
-    let pool = Arc::new(
-        NativePoolProvider
-            .build(&url, Some(&PoolTransport { max_size: Some(1) }))
-            .expect("the native pool builds"),
-    );
-    let heartbeat = Arc::clone(&pool);
-    (pool, heartbeat)
+    NativePoolProvider
+        .build(&url, Some(&PoolTransport { max_size: Some(1) }))
+        .expect("the native pool builds")
 }
 
-async fn heartbeat_pid(
-    heartbeat: &PooledHeartbeat,
-    pool: &NativePool,
-    worker_id: &str,
-    hostname: &str,
-) -> i32 {
+async fn heartbeat_pid(heartbeat: &PooledHeartbeat, worker_id: &str, hostname: &str) -> i32 {
     heartbeat
         .upsert(worker_id, hostname)
         .await
         .expect("the heartbeat lands");
-    session_backend_pid(pool).await
+    session_backend_pid(heartbeat).await
 }
 
 async fn heartbeat_count(database: &SchemaDatabase, statement: &str) -> i64 {
@@ -273,10 +263,10 @@ async fn heartbeat_count(database: &SchemaDatabase, statement: &str) -> i64 {
 async fn pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate() {
     with_schema(|database| async move {
         create_heartbeat_table(&database).await;
-        let (pool, heartbeat) = heartbeat_pool(&database);
-        let first_pid = heartbeat_pid(&heartbeat, &pool, "worker-a", "host-a").await;
-        assert!(pool.recreate_locked(None).await.unwrap());
-        let second_pid = heartbeat_pid(&heartbeat, &pool, "worker-b", "host-b").await;
+        let heartbeat = heartbeat_pool(&database);
+        let first_pid = heartbeat_pid(&heartbeat, "worker-a", "host-a").await;
+        assert!(heartbeat.recreate_locked(None).await.unwrap());
+        let second_pid = heartbeat_pid(&heartbeat, "worker-b", "host-b").await;
         assert_ne!(first_pid, second_pid);
         let present = heartbeat_count(
             &database,
@@ -303,17 +293,12 @@ async fn pooled_heartbeat_beats_on_a_fresh_session_after_a_recreate() {
         )
         .await;
         assert_eq!(remaining, 1);
-        drop(heartbeat);
-        pool.close();
+        heartbeat.close();
     })
     .await;
 }
 
-async fn blocked_heartbeat_times_out(
-    database: &SchemaDatabase,
-    pool: &NativePool,
-    heartbeat: &PooledHeartbeat,
-) {
+async fn blocked_heartbeat_times_out(database: &SchemaDatabase, heartbeat: &PooledHeartbeat) {
     let mut blocker = database.pool.get().await.expect("a blocking connection");
     let tx = blocker
         .transaction()
@@ -329,7 +314,7 @@ async fn blocked_heartbeat_times_out(
     .await
     .expect("the heartbeat times out at its deadline");
     assert!(matches!(outcome, Err(NativePoolError::Timeout)));
-    let fresh_pid = fresh_session_pid(pool).await;
+    let fresh_pid = fresh_session_pid(heartbeat).await;
     assert!(fresh_pid > 0_i32);
     tx.rollback()
         .await
@@ -347,10 +332,9 @@ async fn fresh_session_pid(pool: &NativePool) -> i32 {
 async fn pooled_heartbeat_discards_a_blocked_session_before_the_next_checkout() {
     with_schema(|database| async move {
         create_heartbeat_table(&database).await;
-        let (pool, heartbeat) = heartbeat_pool(&database);
-        blocked_heartbeat_times_out(&database, &pool, &heartbeat).await;
-        drop(heartbeat);
-        pool.close();
+        let heartbeat = heartbeat_pool(&database);
+        blocked_heartbeat_times_out(&database, &heartbeat).await;
+        heartbeat.close();
     })
     .await;
 }
