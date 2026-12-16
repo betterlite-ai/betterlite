@@ -451,10 +451,11 @@ async fn watsonx_audio_redirect_is_not_followed() {
         })
         .await;
     assert!(result.is_err());
-    let captured = upstream.calls.lock().unwrap();
-    assert_eq!(captured.len(), 1);
-    assert_eq!(captured[0].path, "/ml/v1/audio/transcriptions");
-    drop(captured);
+    {
+        let captured = upstream.calls.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].path, "/ml/v1/audio/transcriptions");
+    }
     server.shutdown().await;
 }
 
