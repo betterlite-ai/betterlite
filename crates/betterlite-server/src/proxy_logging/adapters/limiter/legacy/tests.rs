@@ -85,6 +85,19 @@ async fn legacy_second_concurrent_call_is_refused_and_admitted_after_success() {
 }
 
 #[tokio::test]
+async fn legacy_pre_call_reads_global_cap_from_request_metadata() {
+    let fixture = fixture();
+    let auth = auth(r#"{"api_key":"key-1"}"#);
+    let mut data = request(r#"{"model":"gpt-test","metadata":{"global_max_parallel_requests":1}}"#);
+    let refused = admit(&fixture.limiter, &auth, &mut data)
+        .await
+        .expect_err("the global cap refuses the first call at one");
+    let exception = exception(refused);
+    assert_eq!(exception.code, "429");
+    assert!(exception.headers.contains_key("retry-after"));
+}
+
+#[tokio::test]
 async fn legacy_failed_call_frees_the_slot() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
@@ -191,11 +204,11 @@ async fn legacy_install_after_v3_fails() {
     ));
     assert!(harness.logging.legacy_limiter.get().is_none());
     let second = testing::proxy_logging().expect("the test logging builds");
-    let legacy = fixture();
-    let installed = Arc::clone(&legacy.limiter.proxy_hook);
+    let legacy_second = fixture();
+    let installed = Arc::clone(&legacy_second.limiter.proxy_hook);
     second
         .logging
-        .install_legacy_limiter(legacy.limiter)
+        .install_legacy_limiter(legacy_second.limiter)
         .expect("the legacy limiter installs");
     assert!(matches!(
         second.logging.install_limiter(v3_set()),
@@ -265,6 +278,25 @@ async fn legacy_register_limiter_loggers_and_release_port() {
             .parallel_request_limiter()
             .is_none()
     );
+}
+
+#[test]
+fn legacy_hook_reports_overrides_and_logger_flags() {
+    let fixture = fixture();
+    let hook = &fixture.limiter.proxy_hook;
+    let overrides = hook.overrides();
+    assert!(overrides.request.pre_call);
+    assert!(overrides.post_call.success);
+    assert!(!overrides.post_call.failure);
+    assert!(!hook.is_base_logger());
+    assert!(!hook.enforces_request_content());
+    assert!(!hook.use_native_lifecycle_hooks());
+    assert!(hook.guardrail().is_none());
+    assert_eq!(hook.class_name(), CLASS_NAME);
+    assert_eq!(fixture.limiter.success.callback_name(), CLASS_NAME);
+    assert!(fixture.limiter.success.reads_call_details());
+    assert_eq!(fixture.limiter.failure.callback_name(), CLASS_NAME);
+    assert!(fixture.limiter.failure.reads_call_details());
 }
 
 #[tokio::test]

@@ -143,10 +143,9 @@ fn optional_count(value: Option<&Json>) -> Option<i64> {
 
 fn user_api_key_field(value: Option<&Json>) -> UserApiKeyField {
     match value {
-        None => UserApiKeyField::Missing,
         Some(Json::Null) => UserApiKeyField::Null,
         Some(Json::Text(key)) => UserApiKeyField::Key(key.clone()),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+        None | Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
             UserApiKeyField::Missing
         }
     }
@@ -167,7 +166,7 @@ fn metadata_map(value: Option<&Json>) -> Option<BTreeMap<String, JsonData>> {
     Some(
         fields
             .iter()
-            .map(|(name, value)| (name.clone(), json_data(value)))
+            .map(|(name, item)| (name.clone(), json_data(item)))
             .collect(),
     )
 }
@@ -182,7 +181,7 @@ fn json_data(value: &Json) -> JsonData {
         Json::Object(fields) => JsonData::Object(
             fields
                 .iter()
-                .map(|(name, value)| (name.clone(), json_data(value)))
+                .map(|(name, item)| (name.clone(), json_data(item)))
                 .collect(),
         ),
     }

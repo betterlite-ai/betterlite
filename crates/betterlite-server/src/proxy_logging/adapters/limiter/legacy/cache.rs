@@ -29,8 +29,8 @@ impl LegacyUsageCache for LegacyDualCache {
     ) -> Result<Option<Vec<Option<LegacyCacheValue>>>, UsageCacheError> {
         let mut present = Vec::new();
         let mut positions = Vec::new();
-        for (index, key) in keys.iter().enumerate() {
-            if let Some(key) = key {
+        for (index, entry) in keys.iter().enumerate() {
+            if let Some(key) = entry {
                 present.push(key.clone());
                 positions.push(index);
             }
@@ -39,11 +39,11 @@ impl LegacyUsageCache for LegacyDualCache {
         if present.is_empty() {
             return Ok(Some(values));
         }
-        let stored = self
+        let fetched = self
             .cache
             .async_batch_get_cache(&present, batch_options(false))
             .await;
-        let Some(stored) = stored else {
+        let Some(stored) = fetched else {
             return Ok(None);
         };
         if stored.len() != present.len() {

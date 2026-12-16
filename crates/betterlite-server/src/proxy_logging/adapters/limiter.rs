@@ -83,19 +83,19 @@ pub fn register_installed_loggers(
     limiter: Option<&LimiterHookSet<RateLimitPreCallHook>>,
     legacy: Option<&LegacyLimiter>,
 ) {
-    if let Some(installed) = limiter {
+    if let Some(installed_v3) = limiter {
         register_logger_pair(
             registry,
             logger_identity,
-            &installed.callbacks.success,
-            &installed.callbacks.failure,
+            &installed_v3.callbacks.success,
+            &installed_v3.callbacks.failure,
         );
-    } else if let Some(installed) = legacy {
+    } else if let Some(installed_legacy) = legacy {
         register_logger_pair(
             registry,
             legacy::logger_identity,
-            &installed.success,
-            &installed.failure,
+            &installed_legacy.success,
+            &installed_legacy.failure,
         );
     }
 }
