@@ -82,6 +82,37 @@ async fn upload_rejects_unsupported_mapped_settings_by_name() {
 }
 
 #[tokio::test]
+async fn upload_rejects_non_text_supported_settings() {
+    let setup = Context::default();
+    let prepared = prepared(
+        &setup,
+        MODEL,
+        r#"{"extra_body":{"s3_encryption_key_id":7}}"#,
+        &[],
+    );
+    let mut fields = trusted_fields();
+    let secrets = SecretLookup::environment_only();
+    let file = upload_file(RECORD);
+    let resolution = setup.resolution();
+    let native = upload_native(
+        prepared,
+        &file,
+        &mut fields,
+        UploadEnv(&secrets, &resolution),
+        RegionInputs::default(),
+    );
+    let fixture = fixture(200, "");
+    let source = Source::new(Probe::identity());
+    let error = native_result(native, &source, &fixture).await.unwrap_err();
+    assert!(matches!(
+        error,
+        DispatchError::Native(source)
+            if matches!(source.as_ref(), NativeError::UnsupportedParameter { name } if name == "s3_encryption_key_id")
+    ));
+    assert!(fixture.sent().is_empty());
+}
+
+#[tokio::test]
 async fn batch_request_profile_cannot_select_ambient_credentials() {
     let setup = Context::default();
     let prepared = prepared(
