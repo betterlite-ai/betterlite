@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution};
@@ -5,9 +6,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::dynamic_rate_limit_health;
 use betterlite_config::sections::rate_limiter_settings::Settings;
-use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::batch_enqueued_refund::EnqueuedTokenRefund;
-use betterlite_core::api::batch_enqueued_reserve::BatchEnqueuedTokenSettings;
+use betterlite_core::api::batch_input_accounting::ports::{BatchFileSource, BatchModelAccess};
 // ast-grep-ignore: no-long-names
 use betterlite_rate_limit::atomic_counter::lua_script::CHECK_AND_INCREMENT_BY_N_SCRIPT as CHECK_SCRIPT;
 use betterlite_rate_limit::concurrency_gauges::ConcurrencyGauges;
@@ -38,7 +37,11 @@ use betterlite_rate_limit::windowed_admission::{UuidSlotIds, WindowedAdmission};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 
-use crate::proxy_logging::v3_limiter::caches::{UsageBatchTokenStore, UsageCachePorts};
+use crate::proxy_logging::v3_limiter::batch::install::{
+    BatchPorts, install_batch_limiter, install_batch_with_ports, install_default_batch_limiter,
+};
+use crate::proxy_logging::v3_limiter::batch::ports::files::ProviderFileRuntime;
+use crate::proxy_logging::v3_limiter::caches::UsageCachePorts;
 use crate::proxy_logging::v3_limiter::scripts::{
     BatchScripts, POP_RESERVATION_SCRIPT, REFUND_ENQUEUED_TOKENS_SCRIPT,
     RESERVE_ENQUEUED_TOKENS_SCRIPT, SAVE_RESERVATION_SCRIPT, SystemLimiterClock, script_registrar,
@@ -77,6 +80,33 @@ pub struct V3Limiter {
 
 #[must_use]
 pub fn v3_limiter(inputs: V3LimiterInputs) -> V3Limiter {
+    let (hook, batch_shared) = build_limiter(inputs);
+    let batch_store = install_default_batch_limiter(&hook, batch_shared);
+    V3Limiter { hook, batch_store }
+}
+
+#[must_use]
+pub fn v3_limiter_with_runtime(inputs: V3LimiterInputs, runtime: ProviderFileRuntime) -> V3Limiter {
+    let (hook, batch_shared) = build_limiter(inputs);
+    let batch_store = install_batch_limiter(&hook, batch_shared, runtime);
+    V3Limiter { hook, batch_store }
+}
+
+#[must_use]
+pub fn v3_limiter_with_batch_ports<Files, Access>(
+    inputs: V3LimiterInputs,
+    ports: BatchPorts<Files, Access>,
+) -> V3Limiter
+where
+    Files: BatchFileSource + 'static,
+    Access: BatchModelAccess<Error = Infallible> + 'static,
+{
+    let (hook, batch_shared) = build_limiter(inputs);
+    let batch_store = install_batch_with_ports(&hook, batch_shared, ports);
+    V3Limiter { hook, batch_store }
+}
+
+fn build_limiter(inputs: V3LimiterInputs) -> (Arc<RateLimitPreCallHook>, batch::BatchShared) {
     let V3LimiterInputs {
         settings,
         health_settings,
@@ -113,8 +143,7 @@ pub fn v3_limiter(inputs: V3LimiterInputs) -> V3Limiter {
         tasks,
         health_settings.error_threshold_per_minute,
     );
-    let batch_store = batch::install_batch_limiter(&hook, batch_shared);
-    V3Limiter { hook, batch_store }
+    (hook, batch_shared)
 }
 
 struct CacheStores {
@@ -184,18 +213,6 @@ fn build_limits(
         slot_ids: Arc::new(UuidSlotIds),
     });
     ParallelLimits { gauges, admission }
-}
-
-fn build_batch_store(shared: &mut batch::BatchShared) -> Arc<dyn BatchEnqueuedTokenStore> {
-    let service = EnqueuedTokenRefund {
-        clock: Arc::clone(&shared.monotonic),
-        scripts: shared.store_scripts.take(),
-        store: Arc::clone(&shared.local_store),
-        owner: shared.owner.clone(),
-        settings: BatchEnqueuedTokenSettings::default(),
-        limits: ApiLimits::default(),
-    };
-    Arc::new(UsageBatchTokenStore { service })
 }
 
 fn build_hook(

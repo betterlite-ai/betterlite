@@ -8,36 +8,106 @@ use betterlite_auth::entity_model_access::{
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::database_reencryption::DEFAULT_RECURSE_DEPTH;
-use betterlite_config::types::ProxyTrust;
+use betterlite_config::sections::resource_sdk_settings::Settings as ConfiguredSettings;
+use betterlite_config::types::Config;
 use betterlite_core::api::batch_input_accounting::error::{BatchHttpError, BatchManagedFileError};
 use betterlite_core::api::batch_input_accounting::ports::{
     BatchAccessCheck, BatchFileFetch, BatchFileRequest, BatchFileSource, BatchKeyGrant,
     BatchModelAccess, BatchTeamLookup,
 };
-use betterlite_env::EnvError;
-use betterlite_http::{error::HttpError, proxy::ProxiedClient};
+use betterlite_core::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::FileContentRequest;
+use betterlite_openai::files::transport::FileTransport;
 use betterlite_openai::files::{ClientArgs, FilesApi, get_openai_client, select_client};
 use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
 use uuid::Uuid;
 #[derive(Debug, thiserror::Error)]
 pub enum FileSourceError {
     #[error(transparent)]
     Files(#[from] FilesError),
-    #[error(transparent)]
-    Policy(#[from] EnvError),
-    #[error("the outbound HTTP client for batch input file reads is unavailable")]
-    Client(#[from] HttpError),
     #[error("the batch file fetch parameter `{field}` has the wrong type or value")]
     InvalidParameter { field: &'static str },
+    #[error("the outbound HTTP client for batch input file reads is unavailable")]
+    ClientUnavailable,
 }
-#[derive(Default)]
-pub struct ProviderFileSource {
-    trust: ProxyTrust,
+pub struct ProviderFileRuntime {
+    pub client: ProxiedClient,
+    pub policy: Arc<ProxyPolicy>,
+    pub environment: BTreeMap<String, String>,
+    pub settings: ResourceSdkSettings,
+}
+impl ProviderFileRuntime {
+    #[must_use]
+    pub fn from_config(config: &Config, client: ProxiedClient, policy: Arc<ProxyPolicy>) -> Self {
+        let environment = config
+            .environment_variables
+            .iter()
+            .map(|(name, value)| {
+                let text = value
+                    .as_ref()
+                    .map_or_else(String::new, |secret| secret.expose_secret().to_owned());
+                (name.clone(), text)
+            })
+            .collect();
+        let settings = ResourceSdkSettings::from(config.sections.resource_sdk_settings.clone());
+        Self {
+            client,
+            policy,
+            environment,
+            settings,
+        }
+    }
+}
+pub struct ProviderFileSource<T = ProxiedClient> {
+    transport: Option<T>,
+    environment: BTreeMap<String, String>,
+    settings: ResourceSdkSettings,
+}
+impl<T> ProviderFileSource<T>
+where
+    T: FileTransport + Clone + Send + Sync,
+{
+    #[must_use]
+    pub fn with_transport(
+        transport: T,
+        environment: BTreeMap<String, String>,
+        settings: ResourceSdkSettings,
+    ) -> Self {
+        Self {
+            transport: Some(transport),
+            environment,
+            settings,
+        }
+    }
+}
+impl ProviderFileSource<ProxiedClient> {
+    #[must_use]
+    pub fn new(
+        client: ProxiedClient,
+        policy: Arc<ProxyPolicy>,
+        environment: BTreeMap<String, String>,
+        settings: ResourceSdkSettings,
+    ) -> Self {
+        Self {
+            transport: Some(ProxiedClient { policy, ..client }),
+            environment,
+            settings,
+        }
+    }
+}
+impl Default for ProviderFileSource<ProxiedClient> {
+    fn default() -> Self {
+        Self {
+            transport: None,
+            environment: BTreeMap::new(),
+            settings: ResourceSdkSettings::from(ConfiguredSettings::default()),
+        }
+    }
 }
 const fn http_failure(status: u16, message: String) -> BatchFileFetch {
     BatchFileFetch::Http(BatchHttpError {
@@ -47,7 +117,10 @@ const fn http_failure(status: u16, message: String) -> BatchFileFetch {
 }
 type FetchResult = Result<BatchFileFetch, FileSourceError>;
 #[async_trait]
-impl BatchFileSource for ProviderFileSource {
+impl<T> BatchFileSource for ProviderFileSource<T>
+where
+    T: FileTransport + Clone + Send + Sync + 'static,
+{
     type Error = FileSourceError;
     async fn fetch(&self, request: BatchFileRequest<'_>) -> FetchResult {
         let BatchFileRequest::Provider {
@@ -58,22 +131,18 @@ impl BatchFileSource for ProviderFileSource {
                 BatchManagedFileError::HookMissing,
             ));
         };
-        let provider = match optional_text(params, "custom_llm_provider") {
-            Ok(Some(value)) => value,
-            Ok(None) => String::from("openai"),
-            Err(error) => return Ok(http_failure(400, error.to_string())),
-        };
+        let provider =
+            optional_text(params, "custom_llm_provider")?.unwrap_or_else(|| String::from("openai"));
         if provider != "openai" {
             return Ok(http_failure(400, format!("unsupported `{provider}`")));
         }
-        let Ok(args) = client_args(params) else {
-            return Ok(http_failure(400, String::from("invalid batch file args")));
+        let args = client_args(params, &self.settings, &self.environment)?;
+        let Some(transport) = self.transport.clone() else {
+            return Err(FileSourceError::ClientUnavailable);
         };
-        let policy = ProxyPolicy::resolve(&self.trust, &BTreeMap::new())?;
-        let client = ProxiedClient::outbound(&Arc::new(policy))?;
         let files_client = select_client(get_openai_client(args, None, true)?, true)?;
         let api = FilesApi {
-            transport: client,
+            transport,
             boundaries: Uuid::new_v4,
         };
         let content_request = FileContentRequest {
@@ -82,20 +151,59 @@ impl BatchFileSource for ProviderFileSource {
             extra_body: IndexMap::new(),
             timeout: None,
         };
-        match api.file_content(&files_client, &content_request).await {
-            Ok(content) => Ok(BatchFileFetch::Content(content.body)),
-            Err(error) => Err(FileSourceError::Files(error)),
-        }
+        api.file_content(&files_client, &content_request)
+            .await
+            .map(|content| BatchFileFetch::Content(content.body))
+            .map_err(FileSourceError::Files)
     }
 }
-pub(crate) fn client_args(params: &JsonObject) -> Result<ClientArgs, FileSourceError> {
-    Ok(ClientArgs {
+pub(crate) fn client_args(
+    params: &JsonObject,
+    settings: &ResourceSdkSettings,
+    environment: &BTreeMap<String, String>,
+) -> Result<ClientArgs, FileSourceError> {
+    let options = ResourceSdkRequestOptions {
         api_key: optional_text(params, "api_key")?.map(SecretString::from),
         api_base: optional_text(params, "api_base")?,
+        organization: optional_text(params, "organization")?,
+        ..ResourceSdkRequestOptions::default()
+    };
+    let resolved = settings_with_environment(settings, environment);
+    let api_key = resolved.openai_api_key(&options).cloned();
+    let api_base = Some(resolved.openai_base(&options));
+    let organization = resolved.openai_organization(&options).map(str::to_owned);
+    Ok(ClientArgs {
+        api_key,
+        api_base,
         timeout: None,
         max_retries: None,
-        organization: optional_text(params, "organization")?,
+        organization,
     })
+}
+fn settings_with_environment(
+    settings: &ResourceSdkSettings,
+    environment: &BTreeMap<String, String>,
+) -> ResourceSdkSettings {
+    let mut resolved = settings.clone();
+    if let Some(value) = environment.get("OPENAI_API_KEY") {
+        resolved.openai_api_key = non_empty_text(value).map(SecretString::from);
+    }
+    if let Some(value) = environment.get("OPENAI_BASE_URL") {
+        resolved.openai_base_url = non_empty_text(value);
+    }
+    if let Some(value) = environment.get("OPENAI_API_BASE") {
+        resolved.openai_api_base = non_empty_text(value);
+    }
+    if let Some(value) = environment.get("OPENAI_ORGANIZATION") {
+        resolved.openai_organization = non_empty_text(value);
+    }
+    resolved
+}
+fn non_empty_text(value: &str) -> Option<String> {
+    if value.is_empty() {
+        return None;
+    }
+    Some(value.to_owned())
 }
 pub(crate) type TextResult = Result<Option<String>, FileSourceError>;
 pub(crate) fn optional_text(params: &JsonObject, field: &'static str) -> TextResult {

@@ -1,5 +1,3 @@
-use self::ports::files::{KeyModelAccess, ProviderFileSource};
-use self::ports::inputs::InputTokenCounterPort;
 use self::ports::limiter::PreCallBatchLimiter;
 use self::ports::principal_from_auth;
 use self::ports::stash::{SharedReserveStore, SlotBatchStash, TokenApplier};
@@ -32,7 +30,6 @@ use betterlite_rate_limit::fail_closed::RateLimitUnverifiableError;
 use betterlite_rate_limit::limiter_assembly::{
     CallTypeRateLimitError, CallTypeRateLimiter, RateLimitCallData,
 };
-use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore as BatchEnqueuedStore;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_rate_limit::request_stash::RequestStashSlot;
 use std::collections::BTreeMap;
@@ -40,6 +37,7 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Instant, UNIX_EPOCH};
 use uuid::Uuid;
+pub mod install;
 pub mod ports;
 mod stages;
 mod tests;
@@ -128,23 +126,6 @@ fn epoch_clock(hook: &RateLimitPreCallHook) -> EpochClock {
         let since = epoch.current_time().duration_since(UNIX_EPOCH);
         since.unwrap_or_default().as_secs_f64()
     })
-}
-pub(super) fn install_batch_limiter(
-    hook: &Arc<RateLimitPreCallHook>,
-    mut shared: BatchShared,
-) -> Arc<dyn BatchEnqueuedStore> {
-    let store = super::build_batch_store(&mut shared);
-    let limiter = BatchRateLimiter::new(
-        Arc::clone(hook),
-        shared,
-        ProviderFileSource::default(),
-        KeyModelAccess,
-        Arc::new(InputTokenCounterPort {
-            counter: Arc::clone(&hook.input_tokens),
-        }),
-    );
-    hook.assembly.set_batch_limiter(Arc::new(limiter));
-    store
 }
 #[async_trait::async_trait]
 impl<Files, Access> CallTypeRateLimiter for BatchRateLimiter<Files, Access>

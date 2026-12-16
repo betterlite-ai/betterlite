@@ -63,7 +63,7 @@ impl<FilesError> StageError<FilesError>
 where
     FilesError: Error + Send + Sync + 'static,
 {
-    fn http(&self) -> Option<BatchHttpError> {
+    pub(crate) fn http(&self) -> Option<BatchHttpError> {
         match self {
             Self::Counter(failure) => counter_http(failure),
             Self::Descriptor(error) => error.unverifiable().map(unverifiable_http),
