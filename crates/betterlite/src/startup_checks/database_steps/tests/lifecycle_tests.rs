@@ -47,7 +47,7 @@ use super::super::{DatabaseStepError, OpenDatabase, open_database};
 use super::super::{lifecycle, settings};
 use super::support::capture_logs;
 use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
-use super::{lifecycle_inputs, stalled_handle};
+use super::{lifecycle_inputs, stalled_handle, stalled_pool, unreachable_pool};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::proxy_state::ProxyStateVariable;
 
@@ -214,14 +214,15 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
         settings::startup_secrets(&config, &environment_map(&[]), &lookup)
             .unwrap()
             .health_check_disabled;
+    let pool = unreachable_pool();
     let (disabled_lifecycle, skipped) =
-        lifecycle::start(&config, disabled, &handle, None, None).await;
+        lifecycle::start(&config, disabled, &handle, &pool, None).await;
     assert!(skipped.is_none());
     disabled_lifecycle.stop().await;
 
     let enabled = lifecycle_inputs();
     let (enabled_lifecycle, failure) =
-        lifecycle::start(&config, enabled, &handle, None, None).await;
+        lifecycle::start(&config, enabled, &handle, &pool, None).await;
     let reported = failure.expect("the startup probe reports the unavailable database");
     assert!(reported.is_connection_failure());
     assert_eq!(
@@ -332,8 +333,9 @@ async fn readiness_reports_failures_with_their_probe_duration() {
     let mut inputs = lifecycle_inputs();
     inputs.reporter = Arc::<Reporter>::clone(&reporter);
     let handle = stalled_handle();
+    let pool = stalled_pool();
     let config = load_config("", &[]);
-    let (active, failure) = lifecycle::start(&config, inputs, &handle, None, None).await;
+    let (active, failure) = lifecycle::start(&config, inputs, &handle, &pool, None).await;
     assert!(matches!(
         failure,
         Some(lifecycle::LifecycleDatabaseError::Timeout)
@@ -351,7 +353,8 @@ async fn readiness_reports_failures_with_their_probe_duration() {
 async fn cancelling_startup_drops_the_watchdog_and_views() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
-    let start = lifecycle::start(&config, lifecycle_inputs(), &handle, None, None);
+    let pool = unreachable_pool();
+    let start = lifecycle::start(&config, lifecycle_inputs(), &handle, &pool, None);
     let Err(_elapsed) = timeout(Duration::from_millis(100), start).await else {
         panic!("the readiness retry should still be pending");
     };
@@ -396,13 +399,7 @@ async fn planned_replacement_suppresses_only_the_recovered_probe() {
         store: Arc::new(pool.store()),
     };
     let config = load_config("", &[]);
-    let mut starting = Box::pin(lifecycle::start(
-        &config,
-        inputs,
-        &handle,
-        Some(&pool),
-        None,
-    ));
+    let mut starting = Box::pin(lifecycle::start(&config, inputs, &handle, &pool, None));
     // The failed first probe has queued a report but has not yet yielded to it.
     assert!(starting.as_mut().now_or_never().is_none());
     assert!(
@@ -593,7 +590,8 @@ async fn dropping_startup_cancels_pending_reports() {
     inputs.reporter = Arc::new(PendingReporter(Arc::clone(&entered)));
     let config = load_config("", &[]);
     let handle = unavailable_handle();
-    let mut start = Box::pin(lifecycle::start(&config, inputs, &handle, None, None));
+    let pool = unreachable_pool();
+    let mut start = Box::pin(lifecycle::start(&config, inputs, &handle, &pool, None));
     match select(Box::pin(entered.notified()), &mut start).await {
         Either::Left(_) => {}
         Either::Right(_) => panic!("readiness finished before the first report"),
@@ -611,7 +609,8 @@ async fn stop_drains_pending_reports_without_waiting_for_the_callback() {
     inputs.reporter = Arc::new(PendingReporter(Arc::clone(&entered)));
     let config = load_config("", &[]);
     let handle = unavailable_handle();
-    let (active, failure) = lifecycle::start(&config, inputs, &handle, None, None).await;
+    let pool = unreachable_pool();
+    let (active, failure) = lifecycle::start(&config, inputs, &handle, &pool, None).await;
     assert!(failure.is_some());
     entered.notified().await;
     timeout(Duration::from_millis(100), active.stop())
