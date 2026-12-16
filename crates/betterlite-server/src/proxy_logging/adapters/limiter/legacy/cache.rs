@@ -27,34 +27,34 @@ impl LegacyUsageCache for LegacyDualCache {
         keys: &[Option<String>],
         _parent_otel_span: Option<&ParentOtelSpan>,
     ) -> Result<Option<Vec<Option<LegacyCacheValue>>>, UsageCacheError> {
-        let mut present = Vec::new();
-        let mut positions = Vec::new();
+        let mut requested = Vec::new();
+        let mut slots = Vec::new();
         for (index, entry) in keys.iter().enumerate() {
             if let Some(key) = entry {
-                present.push(key.clone());
-                positions.push(index);
+                requested.push(key.clone());
+                slots.push(index);
             }
         }
-        let mut values = vec![None; keys.len()];
-        if present.is_empty() {
-            return Ok(Some(values));
+        let mut answers = vec![None; keys.len()];
+        if requested.is_empty() {
+            return Ok(Some(answers));
         }
         let fetched = self
             .cache
-            .async_batch_get_cache(&present, batch_options(false))
+            .async_batch_get_cache(&requested, batch_options(false))
             .await;
         let Some(stored) = fetched else {
             return Ok(None);
         };
-        if stored.len() != present.len() {
+        if stored.len() != requested.len() {
             return Ok(None);
         }
-        for (position, value) in positions.into_iter().zip(stored) {
-            if let Some(slot) = values.get_mut(position) {
-                *slot = value.as_ref().and_then(value_from_json);
+        for (slot_index, stored_item) in slots.into_iter().zip(stored) {
+            if let Some(target) = answers.get_mut(slot_index) {
+                *target = stored_item.as_ref().and_then(value_from_json);
             }
         }
-        Ok(Some(values))
+        Ok(Some(answers))
     }
 
     async fn batch_set(
@@ -94,13 +94,13 @@ impl CounterCache for LegacyDualCache {
         key: &str,
         value: LegacyCacheValue,
         ttl: u64,
-        _parent_otel_span: Option<&ParentOtelSpan>,
+        parent_otel_span: Option<&ParentOtelSpan>,
     ) -> Result<(), UsageCacheError> {
         LegacyUsageCache::batch_set(
             self,
             &[(key.to_owned(), value)],
             ttl,
-            _parent_otel_span,
+            parent_otel_span,
             false,
         )
         .await

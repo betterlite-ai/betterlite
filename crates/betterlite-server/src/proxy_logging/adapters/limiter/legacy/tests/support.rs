@@ -93,9 +93,9 @@ pub(super) fn fixture() -> LegacyFixture {
 }
 
 pub(super) async fn flush_tasks(tasks: &TaskTracker) {
-    let _closed = tasks.close();
+    tasks.close();
     tasks.wait().await;
-    let _reopened = tasks.reopen();
+    tasks.reopen();
 }
 
 pub(super) fn auth(wire: &str) -> UserAPIKeyAuth {
@@ -174,15 +174,11 @@ pub(super) fn key_for(limiter: &LegacyLimiter, hash: &str) -> String {
     )
 }
 
-pub(super) const fn minute_counter(
-    current_requests: i64,
-    current_tpm: i64,
-    current_rpm: i64,
-) -> MinuteCounter {
+pub(super) const fn minute_counter(requests: i64, tokens: i64, rpm: i64) -> MinuteCounter {
     MinuteCounter {
-        current_requests,
-        current_tpm,
-        current_rpm,
+        current_requests: requests,
+        current_tpm: tokens,
+        current_rpm: rpm,
     }
 }
 

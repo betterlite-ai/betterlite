@@ -22,12 +22,12 @@ impl DeploymentLimitCatalog for HandleDeploymentLimitCatalog {
         Some(
             specs
                 .into_iter()
-                .map(|spec| DeploymentLimits {
+                .map(|deployment| DeploymentLimits {
                     default_api_key_rpm_limit: limit_value(
-                        spec.litellm_params.get("default_api_key_rpm_limit"),
+                        deployment.litellm_params.get("default_api_key_rpm_limit"),
                     ),
                     default_api_key_tpm_limit: limit_value(
-                        spec.litellm_params.get("default_api_key_tpm_limit"),
+                        deployment.litellm_params.get("default_api_key_tpm_limit"),
                     ),
                 })
                 .collect(),

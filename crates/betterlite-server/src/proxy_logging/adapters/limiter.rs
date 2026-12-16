@@ -31,7 +31,7 @@ use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
 use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::hook::V3Hook;
-use crate::proxy_logging::adapters::limiter::legacy::{self, LegacyLimiter};
+use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
 use crate::proxy_logging::adapters::limiter::loggers::{
     V3FailureLogger, V3SuccessLogger, logger_identity,
 };
@@ -90,7 +90,8 @@ pub fn register_installed_loggers(
             &installed_v3.callbacks.success,
             &installed_v3.callbacks.failure,
         );
-    } else if let Some(installed_legacy) = legacy {
+    }
+    if let Some(installed_legacy) = legacy {
         register_logger_pair(
             registry,
             legacy::logger_identity,

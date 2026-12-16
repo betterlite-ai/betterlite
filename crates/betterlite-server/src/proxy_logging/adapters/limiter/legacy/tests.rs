@@ -190,8 +190,8 @@ async fn legacy_catalog_reads_deployment_defaults_and_none_without_router() {
     );
 }
 
-#[tokio::test]
-async fn legacy_install_after_v3_fails() {
+#[test]
+fn legacy_install_after_v3_fails() {
     let harness = testing::proxy_logging().expect("the test logging builds");
     harness
         .logging
@@ -254,8 +254,8 @@ async fn legacy_register_builtin_hooks_answers_legacy_hook() {
     );
 }
 
-#[tokio::test]
-async fn legacy_register_limiter_loggers_and_release_port() {
+#[test]
+fn legacy_register_limiter_loggers_and_release_port() {
     let harness = testing::proxy_logging().expect("the test logging builds");
     let legacy = fixture();
     harness

@@ -67,13 +67,14 @@ pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
     let cache = Arc::new(LegacyDualCache {
         cache: Arc::clone(&inputs.usage_cache),
     });
-    let usage: Arc<dyn LegacyUsageCache> = Arc::clone(&cache);
+    let usage: Arc<dyn LegacyUsageCache> = Arc::<LegacyDualCache>::clone(&cache);
     let counters: Arc<dyn CounterCache> = cache;
     let catalog = Arc::new(HandleDeploymentLimitCatalog {
         router: Arc::clone(&inputs.router),
     });
     let handler = build_handler(&inputs, usage);
-    let limit_port: Arc<dyn DeploymentLimitCatalog + Send + Sync> = Arc::clone(&catalog);
+    let limit_port: Arc<dyn DeploymentLimitCatalog + Send + Sync> =
+        Arc::<HandleDeploymentLimitCatalog>::clone(&catalog);
     let admission = LegacyAdmission {
         handler,
         tasks: inputs.tasks.as_ref().clone(),
@@ -84,9 +85,9 @@ pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
         counters,
         catalog: Arc::clone(&catalog),
     });
-    let proxy_hook: Arc<dyn ProxyCallback> = Arc::clone(&object);
-    let success: Arc<dyn CallbackLogger> = Arc::clone(&object);
-    let failure: Arc<dyn CallbackLogger> = Arc::clone(&object);
+    let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
+    let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);
+    let failure: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);
     LegacyLimiter {
         handler: object,
         proxy_hook,
