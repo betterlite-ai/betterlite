@@ -2,12 +2,11 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::mem;
 use std::pin::Pin;
-use std::time::Duration;
 
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_openai::request::is_credential_header;
 use futures_util::stream::BoxStream;
 use http::Method;
@@ -70,21 +69,13 @@ pub async fn streaming(
     request: PostRequest<'_>,
     supplied: &CallerHeaders,
 ) -> Result<OpenedReply, PostError> {
-    let mut response = client
-        .send_following(build_outbound(
-            &request,
-            client.limits.read_timeout,
-            supplied,
-        )?)
+    send(client, &request, supplied)
         .await
-        .map_err(send_error)?;
-    let headers = mem::take(response.response.headers_mut());
-    let status = response.response.status().as_u16();
-    Ok(OpenedReply {
-        status,
-        headers,
-        body: response.body_stream(),
-    })
+        .map(|mut stream| OpenedReply {
+            status: stream.response.status().as_u16(),
+            headers: mem::take(stream.response.headers_mut()),
+            body: stream.body_stream(),
+        })
 }
 
 pub async fn buffered(
@@ -92,14 +83,8 @@ pub async fn buffered(
     request: PostRequest<'_>,
     supplied: &CallerHeaders,
 ) -> Result<PostReply, PostError> {
-    let response = client
-        .send_following(build_outbound(
-            &request,
-            client.limits.read_timeout,
-            supplied,
-        )?)
-        .await
-        .map_err(send_error)?
+    let response = send(client, &request, supplied)
+        .await?
         .buffered(client.limits.body_bytes)
         .await
         .map_err(send_error)?;
@@ -110,25 +95,26 @@ pub async fn buffered(
     })
 }
 
-fn build_outbound(
+async fn send(
+    client: &ProxiedClient,
     request: &PostRequest<'_>,
-    handler_timeout: Duration,
     supplied: &CallerHeaders,
-) -> Result<OutboundRequest, PostError> {
+) -> Result<StreamResponse, PostError> {
     let url = Url::parse(request.url).map_err(PostError::Url)?;
     let headers = wire_headers(request.headers, supplied)?;
     let deadline = match request.timeout {
         ClientTimeout::Explicit(timeout) => timeout.total,
-        ClientTimeout::HandlerDefault => handler_timeout,
+        ClientTimeout::HandlerDefault => client.limits.read_timeout,
     };
-    Ok(OutboundRequest {
+    let outbound = OutboundRequest {
         method: Method::POST,
         url,
         query: Vec::new(),
         headers,
         body: RequestBody::Json(request.body.to_vec()),
         deadline,
-    })
+    };
+    client.send_following(outbound).await.map_err(send_error)
 }
 
 pub fn wire_headers(
