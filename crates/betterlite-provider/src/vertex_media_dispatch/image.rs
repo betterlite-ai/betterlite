@@ -142,7 +142,27 @@ impl Image<'_> {
             Action::Generate {
                 prompt,
                 litellm_params,
-            } => self.prepare_generate(prompt, litellm_params, options)?,
+            } => {
+                let selected = generation_config(self.target.model);
+                let body = match selected {
+                    GenerationConfig::Gemini => {
+                        let mapped = gemini::options::map_openai_params(
+                            &convert(options)?,
+                            &Object::new(),
+                            self.shaping,
+                        )?;
+                        let request = gemini_generation_request(prompt, &mapped.params)?;
+                        serde_json::to_vec(&request)?
+                    }
+                    GenerationConfig::Imagen => {
+                        let mapped =
+                            imagen::options::map_openai_params(options, &ImageParams::new())?;
+                        let request = imagen_generation_request(prompt, &mapped, litellm_params);
+                        serde_json::to_vec(&request)?
+                    }
+                };
+                (Dialect::Generate(selected), body)
+            }
             Action::Edit {
                 prompt,
                 images,
@@ -151,32 +171,6 @@ impl Image<'_> {
         };
         let url = dialect.target_url(self.identity, &self.target)?;
         Ok(Prepared { url, body, dialect })
-    }
-
-    fn prepare_generate(
-        &self,
-        prompt: &str,
-        litellm_params: Option<&Json>,
-        options: &ImageParams,
-    ) -> Result<(Dialect, Vec<u8>), ImageError> {
-        let selected = generation_config(self.target.model);
-        let body = match selected {
-            GenerationConfig::Gemini => {
-                let mapped = gemini::options::map_openai_params(
-                    &convert(options)?,
-                    &Object::new(),
-                    self.shaping,
-                )?;
-                let request = gemini_generation_request(prompt, &mapped.params)?;
-                serde_json::to_vec(&request)?
-            }
-            GenerationConfig::Imagen => {
-                let mapped = imagen::options::map_openai_params(options, &ImageParams::new())?;
-                let request = imagen_generation_request(prompt, &mapped, litellm_params);
-                serde_json::to_vec(&request)?
-            }
-        };
-        Ok((Dialect::Generate(selected), body))
     }
 
     fn prepare_edit(

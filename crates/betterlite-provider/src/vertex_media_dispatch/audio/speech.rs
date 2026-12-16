@@ -74,7 +74,25 @@ impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
             return self.prepare_lyria(call, overlay).await;
         }
         if tag == Some(TextToSpeechConfigTag::VertexAI) {
-            return self.prepare_synthesis(call).await;
+            let mapped = speech_mapping(call);
+            let request = synthesis::SpeechCall {
+                input: call.input,
+                voice: call.voice,
+                mapping: &mapped,
+                voice_dict: None,
+                credentials: call.litellm_params.credentials.as_ref(),
+                project: call.litellm_params.project.as_deref(),
+                location: call.litellm_params.location.as_deref(),
+            };
+            let prepared =
+                synthesis::prepare_request(self.mint, &request, &call.options.extra_headers)
+                    .await?;
+            return prepared_outgoing(
+                synthesis::complete_url(call.litellm_params.api_base.as_deref()),
+                prepared.headers,
+                prepared.body,
+                false,
+            );
         }
         Err(AudioError::Operation(
             OperationError::UnsupportedOperation {
@@ -112,27 +130,6 @@ impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
             lyria::prepare_request(self.mint, overlay, &request, &call.options.extra_headers)
                 .await?;
         prepared_outgoing(prepared.url, prepared.headers, prepared.body, true)
-    }
-
-    async fn prepare_synthesis(&self, call: &Call<'_, '_>) -> Result<Outgoing, AudioError> {
-        let mapped = speech_mapping(call);
-        let request = synthesis::SpeechCall {
-            input: call.input,
-            voice: call.voice,
-            mapping: &mapped,
-            voice_dict: None,
-            credentials: call.litellm_params.credentials.as_ref(),
-            project: call.litellm_params.project.as_deref(),
-            location: call.litellm_params.location.as_deref(),
-        };
-        let prepared =
-            synthesis::prepare_request(self.mint, &request, &call.options.extra_headers).await?;
-        prepared_outgoing(
-            synthesis::complete_url(call.litellm_params.api_base.as_deref()),
-            prepared.headers,
-            prepared.body,
-            false,
-        )
     }
 }
 
