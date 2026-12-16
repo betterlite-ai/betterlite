@@ -187,7 +187,7 @@ impl SelectingSecretManager {
     }
 
     fn apply_selection(
-        &mut self,
+        &self,
         slot: &mut Option<RetirePermit>,
         kind: KeyManagementSystem,
         environment: &EnvironmentSnapshot,
