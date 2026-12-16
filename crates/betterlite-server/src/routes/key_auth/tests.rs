@@ -26,7 +26,9 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::with_key_auth;
-use crate::auth::auth_route_patterns::key_auth::websocket_body::websocket_synthetic_body;
+use crate::auth::auth_route_patterns::key_auth::websocket_body::{
+    seeded_request_body, websocket_synthetic_body,
+};
 use crate::auth::auth_route_patterns::key_auth::{
     is_form_content_type, is_websocket_path, websocket_key_from_sources,
 };
@@ -74,9 +76,9 @@ async fn sensitivity_handler(
 
 async fn content_type_handler(headers: HeaderMap) -> Result<String, StatusCode> {
     let mut values = Vec::new();
-    for value in &headers.get_all("content-type") {
+    for value in headers.get_all("content-type") {
         let text = value.to_str().map_err(|_error| StatusCode::BAD_REQUEST)?;
-        values.push(text.to_owned());
+        values.push(text);
     }
     if values.is_empty() {
         return Err(StatusCode::NOT_FOUND);
@@ -99,10 +101,9 @@ impl CustomAuth for HeaderEchoAuth {
             .headers
             .get("content-type")
             .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
+            .unwrap_or_default();
         let model = match request.body.get("model") {
-            Some(DecisionJson::Text(text)) => text.clone(),
+            Some(DecisionJson::Text(text)) => text.as_str(),
             Some(
                 DecisionJson::Null
                 | DecisionJson::Bool(_)
@@ -110,7 +111,7 @@ impl CustomAuth for HeaderEchoAuth {
                 | DecisionJson::List(_)
                 | DecisionJson::Object(_),
             )
-            | None => String::new(),
+            | None => "",
         };
         let fields = BTreeMap::from([
             (
@@ -603,29 +604,29 @@ async fn websocket_json_content_type_reaches_handler() {
 
 #[tokio::test]
 async fn websocket_json_content_type_before_form_reaches_handler() {
-    let state = state_with_master_key();
-    let router = with_key_auth(
-        Router::new().route("/v1/realtime", get(content_type_handler)),
-        &state,
-    );
-    let mut request = upgrade_request(
+    assert_content_types("application/json", "application/x-www-form-urlencoded").await;
+}
+
+#[test]
+fn websocket_cached_body_excludes_credentials() {
+    let (parts, _body) = upgrade_request(
         "/v1/realtime",
         &[
-            ("sec-websocket-protocol", PROTOCOL_KEY),
-            ("content-type", "application/json"),
+            ("authorization", "Bearer sk-secret"),
+            ("api-key", "sk-secret"),
+            (
+                "sec-websocket-protocol",
+                "openai-insecure-api-key.sk-secret",
+            ),
+            ("content-type", "Bearer sk-secret"),
+            ("x-custom-key", "sk-secret"),
         ],
-    );
-    request.headers_mut().append(
-        "content-type",
-        HeaderValue::from_static("application/x-www-form-urlencoded"),
-    );
-    let response = router.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = body_bytes(response).await;
-    assert_eq!(
-        &*body,
-        b"application/json\napplication/x-www-form-urlencoded"
-    );
+    )
+    .into_parts();
+    let input = seeded_request_body(&parts, b"model=gpt-test", Some("gpt-test"));
+    assert!(!format!("{input:?}").contains("sk-secret"));
+    assert!(input.headers.is_empty());
+    assert_eq!(input.client_requested_model.as_deref(), Some("gpt-test"));
 }
 
 #[tokio::test]
@@ -690,6 +691,7 @@ async fn websocket_mixed_case_form_content_type_enforces_virtual_key_model(
 #[rstest]
 #[case::urlencoded("Application/x-www-form-urlencoded; charset=UTF-8")]
 #[case::multipart("Multipart/Form-Data; boundary=test")]
+#[case::multipart_missing_boundary("Multipart/Form-Data; charset=UTF-8")]
 #[tokio::test]
 async fn websocket_custom_auth_receives_original_handshake_headers(#[case] content_type: &str) {
     let mut state = state_with_master_key();
@@ -726,30 +728,30 @@ async fn websocket_custom_auth_receives_original_handshake_headers(#[case] conte
 async fn websocket_form_before_json_content_type_keeps_handlers_and_model(
     #[case] content_type: &str,
 ) {
+    assert_content_types(content_type, "application/json").await;
+}
+
+async fn assert_content_types(first: &str, second: &str) {
     let state = state_with_virtual_key(&["gpt-allowed"]);
     let router = with_key_auth(
         Router::new().route("/v1/realtime", get(content_type_handler)),
         &state,
     );
-    let credentials = [
+    let headers = [
         ("sec-websocket-protocol", "openai-insecure-api-key.sk-test"),
-        ("content-type", content_type),
+        ("content-type", first),
+        ("content-type", second),
     ];
-    let mut denied = upgrade_request("/v1/realtime?model=gpt-denied", &credentials);
-    denied
-        .headers_mut()
-        .append("content-type", HeaderValue::from_static("application/json"));
-    let response = router.clone().oneshot(denied).await.unwrap();
-    assert_empty_forbidden(response).await;
-    let mut allowed = upgrade_request("/v1/realtime?model=gpt-allowed", &credentials);
-    allowed
-        .headers_mut()
-        .append("content-type", HeaderValue::from_static("application/json"));
-    let allowed_response = router.oneshot(allowed).await.unwrap();
-    assert_eq!(allowed_response.status(), StatusCode::OK);
-    let body = body_bytes(allowed_response).await;
-    let expected = format!("{content_type}\napplication/json");
-    assert_eq!(String::from_utf8(body).unwrap(), expected);
+    let denied = upgrade_request("/v1/realtime?model=gpt-denied", &headers);
+    assert_empty_forbidden(router.clone().oneshot(denied).await.unwrap()).await;
+    let allowed = upgrade_request("/v1/realtime?model=gpt-allowed", &headers);
+    let response = router.oneshot(allowed).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_bytes(response).await;
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        format!("{first}\n{second}")
+    );
 }
 
 #[tokio::test]
