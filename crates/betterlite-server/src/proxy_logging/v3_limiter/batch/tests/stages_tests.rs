@@ -27,9 +27,8 @@ use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
 use super::super::ports::LimiterPortError;
-use super::super::ports::stash::SlotBatchStash;
-use super::super::stages::{BatchStages, StageError};
-use super::{FILE, Rig, auth, batch_data, hook_request, number, rig, rig_fetch};
+use super::super::stages::StageError;
+use super::{FILE, auth, batch_data, hook_request, number, rig, rig_fetch};
 
 type TestCounter = BatchLimitCountersError<LimiterPortError, BatchEnqueuedReserveError, Infallible>;
 type TestAccounting = BatchInputAccountingError<
@@ -122,15 +121,8 @@ fn unverifiable_port() -> LimiterPortError {
     }))
 }
 
-fn stage_http(case: &Rig, error: &TestStage) -> Option<BatchHttpError> {
-    let stash = Arc::new(SlotBatchStash(RequestStashSlot::default()));
-    let stages = BatchStages(case.batch.as_ref(), stash);
-    stages.http(error)
-}
-
 #[test]
 fn batch_limiter_stage_errors_map_unverifiable_limiter_failures() {
-    let case = rig(FILE);
     let expected = BatchHttpError {
         status: 429_u16,
         detail: Json::Object(JsonObject::from([(
@@ -144,60 +136,47 @@ fn batch_limiter_stage_errors_map_unverifiable_limiter_failures() {
         Some(429_u16)
     );
     let counter: TestCounter = BatchLimitCountersError::Limits(port);
-    assert_eq!(
-        stage_http(&case, &StageError::Counter(Box::new(counter))),
-        Some(expected.clone())
-    );
+    let counter_error: TestStage = StageError::Counter(Box::new(counter));
+    assert_eq!(counter_error.http(), Some(expected.clone()));
     let nested: BatchLimitError<LimiterPortError, Infallible> =
         BatchLimitError::Limits(unverifiable_port());
     let descriptor = LimiterPortError::Descriptors(Box::new(nested));
-    assert_eq!(
-        stage_http(&case, &StageError::Descriptor(Box::new(descriptor))),
-        Some(expected)
-    );
+    let descriptor_error: TestStage = StageError::Descriptor(Box::new(descriptor));
+    assert_eq!(descriptor_error.http(), Some(expected));
 }
 
 #[test]
 fn batch_limiter_stage_errors_map_accounting_http_failures() {
-    let case = rig(FILE);
     let http = BatchHttpError {
         status: 403_u16,
         detail: Json::Text("denied".to_owned()),
     };
     let accounting: TestAccounting = BatchInputAccountingError::Http(http.clone());
-    assert_eq!(
-        stage_http(&case, &StageError::Accounting(Box::new(accounting))),
-        Some(http)
-    );
+    let accounting_error: TestStage = StageError::Accounting(Box::new(accounting));
+    assert_eq!(accounting_error.http(), Some(http));
 }
 
 #[test]
 fn batch_limiter_stage_errors_map_other_failures_to_no_http_error() {
-    let case = rig(FILE);
     let managed: TestAccounting =
         BatchInputAccountingError::Managed(BatchManagedFileError::HookMissing);
     let store: TestCounter =
         BatchLimitCountersError::Store(BatchEnqueuedReserveError::StoredCounter);
     let unlimited: TestCounter =
         BatchLimitCountersError::Limits(LimiterPortError::UnexpectedAnswer);
+    let accounting_error: TestStage = StageError::Accounting(Box::new(managed));
+    let store_error: TestStage = StageError::Counter(Box::new(store));
+    let unlimited_error: TestStage = StageError::Counter(Box::new(unlimited));
     let descriptor: TestStage =
         StageError::Descriptor(Box::new(LimiterPortError::UnknownCode("bad".to_owned())));
     let unsupported: TestStage = StageError::UnsupportedProvider(Box::<str>::from("bedrock"));
-    assert_eq!(
-        stage_http(&case, &StageError::Accounting(Box::new(managed))),
-        None
-    );
-    assert_eq!(
-        stage_http(&case, &StageError::Counter(Box::new(store))),
-        None
-    );
-    assert_eq!(
-        stage_http(&case, &StageError::Counter(Box::new(unlimited))),
-        None
-    );
-    assert_eq!(stage_http(&case, &descriptor), None);
-    assert_eq!(stage_http(&case, &unsupported), None);
-    assert_eq!(stage_http(&case, &StageError::Unexpected), None);
+    let unexpected: TestStage = StageError::Unexpected;
+    assert_eq!(accounting_error.http(), None);
+    assert_eq!(store_error.http(), None);
+    assert_eq!(unlimited_error.http(), None);
+    assert_eq!(descriptor.http(), None);
+    assert_eq!(unsupported.http(), None);
+    assert_eq!(unexpected.http(), None);
 }
 
 #[test]

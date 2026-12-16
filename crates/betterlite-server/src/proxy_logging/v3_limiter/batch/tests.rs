@@ -12,23 +12,26 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::sections::dynamic_rate_limit_health;
 use betterlite_config::sections::rate_limiter_settings::Settings;
+use betterlite_config::sections::resource_sdk_settings::Settings as ConfiguredSettings;
 use betterlite_core::api::batch_enqueued_reserve::{BatchEnqueuedTokenScope, ScopeKey};
 use betterlite_core::api::batch_input_accounting::error::BatchManagedFileError;
 use betterlite_core::api::batch_input_accounting::ports::{
     BatchAccessCheck, BatchFileFetch, BatchFileRequest, BatchFileSource, BatchKeyGrant,
     BatchModelAccess, BatchTeamLookup,
 };
+use betterlite_core::api::batch_output_usage::tokens::BatchTokenCounter;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_core::routes::CallType;
 use betterlite_error::rate_limit::{ProxyRateLimitError, RateLimitCategory, RateLimitDimension};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionError, ResolvedModel};
 use betterlite_rate_limit::identity_descriptors::agent_registry::AgentPolicyRegistry;
-use betterlite_rate_limit::limiter_assembly::CallTypeRateLimiter;
 use betterlite_rate_limit::limiter_records::{
     ModelGroupResolver, TagRateLimit, TagRateLimitResolver,
 };
+use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore as _;
 use betterlite_rate_limit::pre_call_hook::{PreCallHookError, PreCallHookRequest};
 use betterlite_rate_limit::request_scopes::deployment_health::{
     DeploymentHealthError, DeploymentHealthSource, DeploymentRef,
@@ -40,18 +43,20 @@ use betterlite_rate_limit::token_estimation::services::{
     ResponsesInputRequest, TokenCounterRequest, TranslatedChat,
 };
 use betterlite_rate_limit::windowed_admission::WindowedAdmissionError;
+use betterlite_tokenizer::count::error::CountError;
+use betterlite_tokenizer::count::request::TokenRequest;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
+use super::install::BatchPorts;
 use super::ports::files::{
     FileSourceError, KeyModelAccess, ProviderFileSource, client_args, optional_text,
 };
-use super::ports::inputs::InputTokenCounterPort;
-use super::{BatchRateLimiter, BatchShared};
 use crate::proxy_logging::v3_limiter::{
-    HookPorts, ScriptSet, V3Limiter, V3LimiterInputs, v3_limiter,
+    HookPorts, V3Limiter, V3LimiterInputs, v3_limiter, v3_limiter_with_batch_ports,
 };
 
+mod files_tests;
 mod inputs_tests;
 mod ports_tests;
 mod stages_tests;
@@ -64,6 +69,15 @@ struct TestPorts;
 impl AgentPolicyRegistry for TestPorts {
     fn agent_by_id(&self, _agent_id: &str) -> Option<AgentResponse> {
         None
+    }
+}
+
+struct FixedCounter(usize);
+
+#[async_trait::async_trait]
+impl BatchTokenCounter for FixedCounter {
+    async fn count_tokens(&self, _request: &TokenRequest<'_>) -> Result<usize, CountError> {
+        Ok(self.0)
     }
 }
 
@@ -207,11 +221,20 @@ impl BatchModelAccess for AllowAccess {
     }
 }
 
+fn limiter_inputs(cache: Arc<DualCache<LocalMemoryOps>>) -> V3LimiterInputs {
+    V3LimiterInputs {
+        settings: Settings::default(),
+        health_settings: dynamic_rate_limit_health::Settings::default(),
+        usage_cache: cache,
+        tasks: Arc::new(TaskTracker::new()),
+        ports: hook_ports(),
+    }
+}
+
 struct Rig {
     limiter: V3Limiter,
     cache: Arc<DualCache<LocalMemoryOps>>,
     fetches: Arc<AtomicUsize>,
-    batch: Arc<BatchRateLimiter<FakeFiles, AllowAccess>>,
 }
 
 fn rig(content: &str) -> Rig {
@@ -220,39 +243,23 @@ fn rig(content: &str) -> Rig {
 
 fn rig_fetch(response: BatchFileFetch) -> Rig {
     let cache = dual();
-    let inputs = V3LimiterInputs {
-        settings: Settings::default(),
-        health_settings: dynamic_rate_limit_health::Settings::default(),
-        usage_cache: Arc::clone(&cache),
-        tasks: Arc::new(TaskTracker::new()),
-        ports: hook_ports(),
-    };
-    let limiter = v3_limiter(inputs);
     let fetches = Arc::new(AtomicUsize::new(0));
     let files = FakeFiles {
         response,
         fetches: Arc::clone(&fetches),
     };
-    let scripts = ScriptSet::new(&cache);
-    let shared = BatchShared::new(Arc::clone(&cache), &scripts);
-    let counter = Arc::new(InputTokenCounterPort {
-        counter: Arc::clone(&limiter.hook.input_tokens),
-    });
-    let batch = Arc::new(BatchRateLimiter::new(
-        Arc::clone(&limiter.hook),
-        shared,
-        files,
-        AllowAccess,
-        counter,
-    ));
-    let erased = Arc::clone(&batch);
-    let installed: Arc<dyn CallTypeRateLimiter> = erased;
-    limiter.hook.assembly.set_batch_limiter(installed);
+    let limiter = v3_limiter_with_batch_ports(
+        limiter_inputs(Arc::clone(&cache)),
+        BatchPorts {
+            files,
+            access: AllowAccess,
+            counter: None,
+        },
+    );
     Rig {
         limiter,
         cache,
         fetches,
-        batch,
     }
 }
 
@@ -439,17 +446,64 @@ async fn batch_limiter_malformed_file_id_answers_unverifiable() {
     );
 }
 
-#[test]
-fn batch_limiter_v3_limiter_installs_batch_limiter() {
+#[tokio::test]
+async fn batch_limiter_v3_limiter_installs_batch_limiter() {
     let cache = dual();
-    let inputs = V3LimiterInputs {
-        settings: Settings::default(),
-        health_settings: dynamic_rate_limit_health::Settings::default(),
-        usage_cache: cache,
-        tasks: Arc::new(TaskTracker::new()),
-        ports: hook_ports(),
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let files = FakeFiles {
+        response: BatchFileFetch::Content(FILE.as_bytes().to_vec()),
+        fetches: Arc::clone(&fetches),
     };
-    let limiter = v3_limiter(inputs);
+    let limiter = v3_limiter_with_batch_ports(
+        limiter_inputs(Arc::clone(&cache)),
+        BatchPorts {
+            files,
+            access: AllowAccess,
+            counter: Some(Arc::new(FixedCounter(7_usize))),
+        },
+    );
+    let fields = auth(r#"{"api_key":"key-1","metadata":{"batch_enqueued_token_limit":20}}"#);
+    let stash = RequestStashSlot::default();
+    let mut data = batch_data();
+    limiter
+        .hook
+        .pre_call_hook(hook_request(&fields, &mut data, &stash))
+        .await
+        .unwrap();
+    assert_eq!(fetches.load(Ordering::SeqCst), 1_usize);
+    assert_counter(&cache, "batch_enqueued_tokens:api_key:key-1", 7_i64);
+    let created = stash.get_or_create();
+    let reservation = created
+        .state
+        .lock()
+        .unwrap()
+        .batch_enqueued_reservation
+        .clone()
+        .unwrap();
+    assert_eq!(reservation.tokens, 7_i64);
+    limiter
+        .batch_store
+        .save_reservation("batch-1", &reservation)
+        .await
+        .unwrap();
+    let stored = cache.get_cache("batch_enqueued_token_reservation:batch-1", true);
+    assert!(matches!(stored, Some(Json::Text(_))));
+    let popped = limiter
+        .batch_store
+        .pop_reservation("batch-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(popped.tokens, 7_i64);
+    assert_eq!(
+        cache.get_cache("batch_enqueued_token_reservation:batch-1", true),
+        None
+    );
+}
+
+#[test]
+fn batch_limiter_default_v3_limiter_installs_batch_limiter() {
+    let limiter = v3_limiter(limiter_inputs(dual()));
     limiter.hook.assembly.batch_limiter().unwrap();
 }
 
@@ -468,18 +522,24 @@ fn batch_limiter_optional_file_text_handles_missing_null_empty_and_text() {
         optional_text(&params, "text").unwrap(),
         Some("value".to_owned())
     );
+    let settings = ResourceSdkSettings::from(ConfiguredSettings::default());
+    let environment = BTreeMap::new();
     assert!(matches!(
-        client_args(&params),
+        client_args(&params, &settings, &environment),
         Err(FileSourceError::InvalidParameter { .. })
     ));
-    let args = client_args(&JsonObject::from([
-        ("api_key".to_owned(), Json::Text("secret".to_owned())),
-        (
-            "api_base".to_owned(),
-            Json::Text("https://api.example".to_owned()),
-        ),
-        ("organization".to_owned(), Json::Text("org".to_owned())),
-    ]))
+    let args = client_args(
+        &JsonObject::from([
+            ("api_key".to_owned(), Json::Text("secret".to_owned())),
+            (
+                "api_base".to_owned(),
+                Json::Text("https://api.example".to_owned()),
+            ),
+            ("organization".to_owned(), Json::Text("org".to_owned())),
+        ]),
+        &settings,
+        &environment,
+    )
     .unwrap();
     assert_eq!(args.api_base.as_deref(), Some("https://api.example"));
     assert_eq!(args.organization.as_deref(), Some("org"));
@@ -518,11 +578,18 @@ async fn batch_limiter_file_source_answers_managed_and_unsupported_provider_requ
         ),
         ("api_key".to_owned(), Json::Bool(true)),
     ]);
-    assert!(
-        matches!(source.fetch(BatchFileRequest::Provider { file_id: "f", params: &openai_params, caller: None }).await.unwrap(),
-        BatchFileFetch::Http(error)
-            if error.status == 400 && error.detail == Json::Text("invalid batch file args".to_owned()))
-    );
+    let invalid = source
+        .fetch(BatchFileRequest::Provider {
+            file_id: "f",
+            params: &openai_params,
+            caller: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        invalid,
+        FileSourceError::InvalidParameter { field: "api_key" }
+    ));
 }
 
 #[tokio::test]

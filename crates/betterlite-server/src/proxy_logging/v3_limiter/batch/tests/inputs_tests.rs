@@ -435,6 +435,30 @@ fn batch_limiter_router_credentials_prefer_explicit_provider_and_skip_missing_mo
 }
 
 #[test]
+fn batch_limiter_router_credentials_production_rows_have_no_credentials() {
+    let row = json_doc(r#"{"model_name":"gpt-4o","litellm_params":{"model":"gpt-4o"}}"#);
+    let credentials = router_credentials(Arc::from(vec![row]));
+    let found = credentials
+        .credentials_with_provider("gpt-4o", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.get("model"), Some(&Json::Text("gpt-4o".to_owned())));
+    assert_eq!(
+        found.get("custom_llm_provider"),
+        Some(&Json::Text("openai".to_owned()))
+    );
+    assert_eq!(found.get("api_base"), Some(&Json::Text(String::new())));
+    assert_eq!(found.get("api_key"), Some(&Json::Null));
+    assert_eq!(found.get("organization"), None);
+    assert_eq!(
+        credentials
+            .credentials_with_provider("dep-1", None)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
 fn batch_limiter_router_credentials_handle_missing_snapshots() {
     assert_eq!(
         RouterCredentials(None)

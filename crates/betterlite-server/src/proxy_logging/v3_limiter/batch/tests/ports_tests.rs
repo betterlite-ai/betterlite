@@ -184,7 +184,7 @@ async fn batch_limiter_window_cache_reads_stored_starts() {
     cache.set_cache("win-int", &number(42_i64), local_options(Some(60.0_f64)));
     cache.set_cache(
         "win-text",
-        &Json::Text("7".to_owned()),
+        &Json::Text("window-7".to_owned()),
         local_options(Some(60.0_f64)),
     );
     let integer = <UsageCachePorts as BatchWindowCache>::get(&ports, "win-int")
@@ -194,7 +194,7 @@ async fn batch_limiter_window_cache_reads_stored_starts() {
     let text = <UsageCachePorts as BatchWindowCache>::get(&ports, "win-text")
         .await
         .unwrap();
-    assert_eq!(text, Some(WindowStartValue::Text("7".to_owned())));
+    assert_eq!(text, Some(WindowStartValue::Text("window-7".to_owned())));
 }
 
 #[tokio::test]
@@ -533,7 +533,9 @@ fn batch_limiter_counter_limiter_formats_rate_limit_keys() {
 #[tokio::test]
 async fn batch_limiter_charges_project_io_limits_per_model() {
     let case = rig(FILE);
-    let fields = project_auth();
+    let fields = auth(
+        r#"{"api_key":"key-1","project_id":"proj-1","project_metadata":{"model_itpm_limit":{"gpt-4o":20},"model_otpm_limit":{"gpt-4o":10}}}"#,
+    );
     let stash = RequestStashSlot::default();
     let mut data = batch_data();
     case.limiter
