@@ -13,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use betterlite_core::vertex_completion_dispatch::Route;
+use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -50,6 +50,13 @@ fn recorded(body: &str) -> (String, Serving) {
 fn wire_parts(captured: &Request) -> (String, Object) {
     let json = serde_json::from_str(&captured.body).expect("the body is JSON");
     (captured.head.clone(), json)
+}
+
+fn call_resolution(call: &VertexChatRequest, route: Route, base: String) -> Resolution {
+    let mut given = resolution(route, false);
+    given.api_base = Some(base);
+    given.optional_params = convert::options(&call.request).expect("the options encode");
+    given
 }
 
 fn header_values<'head>(head: &'head str, name: &str) -> Vec<&'head str> {
@@ -126,10 +133,7 @@ async fn gemini_and_partner_send_the_extra_headers(
     let transport = client();
     let (gemini_base, gemini_server) = recorded(ANSWER);
     let gemini_call = supplied("gemini-2.5-flash", first, second, auth);
-    let mut gemini_resolution = resolution(Route::Gemini, false);
-    gemini_resolution.api_base = Some(gemini_base);
-    gemini_resolution.optional_params =
-        convert::options(&gemini_call.request).expect("the gemini options encode");
+    let gemini_resolution = call_resolution(&gemini_call, Route::Gemini, gemini_base);
     let gemini_answer = gemini::dispatch(
         &runtime,
         &gemini_call,
@@ -147,10 +151,7 @@ async fn gemini_and_partner_send_the_extra_headers(
     assert_no_header_keys(&gemini_body);
     let (partner_base, partner_server) = recorded(CHAT);
     let partner_call = supplied("meta/llama-3.3-70b-instruct-maas", first, second, auth);
-    let mut partner_resolution = resolution(Route::Partner, false);
-    partner_resolution.api_base = Some(partner_base);
-    partner_resolution.optional_params =
-        convert::options(&partner_call.request).expect("the partner options encode");
+    let partner_resolution = call_resolution(&partner_call, Route::Partner, partner_base);
     let partner_answer = partner::dispatch(&runtime, &partner_call, partner_resolution, &transport)
         .await
         .expect("the partner call answers");
@@ -175,16 +176,12 @@ async fn partner_stream_drops_caller_authorization_and_sends_both_trace_values()
     let mut call = request("meta/llama-3.3-70b-instruct-maas", true);
     let source = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"headers":{"x-body":"one","x-shared":"body","X-Trace":"body","Authorization":"Bearer caller-head","ocp-apim-subscription-key":"key-sentinel"},"extra_headers":{"x-shared":"extra","x-extra":"two","x-trace":"extra","authorization":"Bearer caller-extra"}}"#;
     call.request = ChatRequest::parse(source.as_bytes()).expect("the streaming request parses");
-    let mut partner_resolution = resolution(Route::Partner, false);
-    partner_resolution.api_base = Some(base);
-    partner_resolution.optional_params =
-        convert::options(&call.request).expect("the partner options encode");
+    let partner_resolution = call_resolution(&call, Route::Partner, base);
     let answer = partner::dispatch(&runtime, &call, partner_resolution, &transport)
         .await
         .expect("the partner stream starts");
     assert!(matches!(answer, VertexChatAnswer::Stream { .. }));
-    let captured = serving.finish().expect("the request");
-    let (head, body) = wire_parts(&captured);
+    let (head, body) = wire_parts(&serving.finish().expect("the request"));
     assert!(
         !head.to_ascii_lowercase().contains("bearer caller"),
         "{head}"
