@@ -5,23 +5,29 @@ use std::task::{Context, Poll};
 use std::time::SystemTime;
 
 use betterlite_core::cost::call_price::model_names::{
-    PrefetchTarget, ends_before_breakdown, has_reported_video_cost, names_for,
-    response_usage_present, select_prefetch_target,
+    PrefetchTarget, ends_before_breakdown, is_video_call, names_for, response_usage_present,
+    select_prefetch_target, video_fetches_metadata,
 };
 use betterlite_core::cost::completion::args::CompletionArgs;
 use betterlite_core::cost::completion::error::CompletionCostError;
+use betterlite_core::cost::completion::lookup::CatalogLookup;
 use betterlite_core::cost::completion::reading;
-use betterlite_core::cost::completion::resolver::MetadataCacheKind;
-use betterlite_core::cost::completion::resolver::prefetch_target;
+use betterlite_core::cost::completion::resolver::{
+    MetadataCacheKind as Cache, PrefetchPlan, prefetch_target, together_tiers, uses_full_cache,
+};
+use betterlite_core::cost::completion::tool_source::tool_billing_reads_model_info;
 use betterlite_core::cost::response::response_cost_calculator;
+use betterlite_core::routes::CallType;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
+use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_provider::pricing::grounding::GroundingFormulas;
 use betterlite_provider::pricing::image::error::ImagePolicyError;
 use rust_decimal::Decimal;
 
 use super::{
-    Call, CostService, PrefetchKey, effective_call_type, prefetch_key, provider_stated_cost,
+    Call, CostService, effective_call_type, is_hf_image_response, prefetch_key,
+    provider_stated_cost,
 };
 
 pub(super) type ChargeResult = Result<Decimal, CompletionCostError<ImagePolicyError>>;
@@ -126,11 +132,80 @@ where
     response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await
 }
 
-#[derive(Clone, Copy)]
-enum PrefetchScope {
-    Helper,
-    Full,
-    Both,
+struct Prefetcher<'call, 'args, Formulas, Client> {
+    service: &'call CostService<Formulas, Client>,
+    hf: &'call HfConfigClient<Client>,
+    args: &'call CompletionArgs<'args>,
+    call_type: CallType,
+}
+
+impl<'call, 'args, Formulas, Client> Prefetcher<'call, 'args, Formulas, Client>
+where
+    Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
+    Client: ModelInfoClient + 'static,
+{
+    async fn special(&self, candidate: PrefetchTarget) -> Option<PrefetchTarget> {
+        if is_hf_image_response(self.args, self.call_type, candidate.provider.as_deref()) {
+            return None;
+        }
+        if is_video_call(self.call_type) {
+            self.video(&candidate).await;
+            return None;
+        }
+        if matches!(self.call_type, CallType::Search | CallType::Asearch) {
+            self.search(candidate).await;
+            return None;
+        }
+        Some(candidate)
+    }
+
+    async fn video(&self, target: &PrefetchTarget) {
+        if !video_fetches_metadata(&self.service.lookup, self.args, self.call_type) {
+            return;
+        }
+        let Some(provider) = target.provider.as_deref() else {
+            return;
+        };
+        self.fetch(Cache::Full, &target.model, provider).await;
+    }
+
+    async fn search(&self, candidate: PrefetchTarget) {
+        let Some(target) = self.target(candidate) else {
+            return;
+        };
+        let Some(provider) = target.provider.as_deref() else {
+            return;
+        };
+        self.fetch(Cache::Full, &target.model, provider).await;
+    }
+
+    fn target(&self, candidate: PrefetchTarget) -> Option<PrefetchTarget> {
+        let resolution = self.service.lookup.resolution();
+        let tiers = together_tiers(resolution.environment);
+        select_prefetch_target(
+            &self.service.lookup,
+            &self.service.models,
+            candidate,
+            self.call_type,
+            &tiers,
+        )
+    }
+
+    async fn fetch(&self, kind: Cache, model: &str, provider: &str) {
+        self.service
+            .lookup
+            .prefetch_with(kind, self.hf, model, provider)
+            .await;
+    }
+
+    async fn run(&self, plan: PrefetchPlan) {
+        if let Some((model, provider)) = &plan.helper {
+            self.fetch(Cache::Helper, model, provider).await;
+        }
+        for (model, provider) in &plan.full {
+            self.fetch(Cache::Full, model, provider).await;
+        }
+    }
 }
 
 pub(super) async fn prefetch_for_charge<Formulas, Client>(
@@ -142,68 +217,82 @@ pub(super) async fn prefetch_for_charge<Formulas, Client>(
     Client: ModelInfoClient + 'static,
 {
     let call_type = effective_call_type(&args.billing);
-    let Some(key) = prefetch_key(call_type) else {
-        return;
-    };
-    if args.billing.model.is_none() || args.charge.custom_cost_per_token.is_some() {
+    if prefetch_key(call_type).is_none() || args.billing.model.is_none() {
         return;
     }
-    if has_reported_video_cost(&service.lookup, args, call_type) {
-        return;
-    }
-    let helper = args.charge.custom_cost_per_second.is_none();
-    let full = breakdown && response_usage_present(args) && !ends_before_breakdown(args, call_type);
-    let scope = match (helper, full) {
-        (true, true) => PrefetchScope::Both,
-        (true, false) => PrefetchScope::Helper,
-        (false, true) => PrefetchScope::Full,
-        (false, false) => return,
-    };
-    let Some(candidate) = prefetch_target(&service.lookup, &args.billing) else {
+    let (Some(hf), Some(candidate)) = (
+        service.hf.as_ref(),
+        prefetch_target(&service.lookup, &args.billing),
+    ) else {
         return;
     };
-    let Some(target) =
-        select_prefetch_target(&service.lookup, &service.models, candidate, call_type)
-    else {
+    let prefetcher = Prefetcher {
+        service,
+        hf,
+        args,
+        call_type,
+    };
+    let Some(candidate) = prefetcher.special(candidate).await else {
         return;
     };
-    prefetch_selected(service, &target, key, scope).await;
+    let Some(target) = prefetcher.target(candidate) else {
+        return;
+    };
+    let plan = plan_regular(&service.lookup, args, call_type, &target, breakdown);
+    prefetcher.run(plan).await;
 }
 
-async fn prefetch_selected<Formulas, Client>(
-    service: &CostService<Formulas, Client>,
+fn plan_regular(
+    lookup: &CatalogLookup,
+    args: &CompletionArgs<'_>,
+    call_type: CallType,
     target: &PrefetchTarget,
-    key: PrefetchKey,
-    scope: PrefetchScope,
-) where
-    Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
-    Client: ModelInfoClient + 'static,
-{
-    let Some(hf) = &service.hf else {
-        return;
-    };
-    let resolution = service.lookup.resolution();
-    if matches!(scope, PrefetchScope::Helper | PrefetchScope::Both)
+    breakdown: bool,
+) -> PrefetchPlan {
+    let resolution = lookup.resolution();
+    let custom =
+        args.charge.custom_cost_per_token.is_some() || args.charge.custom_cost_per_second.is_some();
+    let mut plan = PrefetchPlan::default();
+    if !custom
         && let Ok(names) = names_for(
             &target.model,
             target.provider.as_deref(),
             target.region.as_deref(),
-            &service.lookup,
+            lookup,
             &resolution,
         )
+        && let Some(key) = prefetch_key(call_type)
     {
         let model = key.model_key(&names);
-        service
-            .lookup
-            .prefetch_with(MetadataCacheKind::Helper, hf, model, &names.provider)
-            .await;
+        if uses_full_cache(call_type) {
+            plan.add_full(model, &names.provider);
+        } else {
+            plan.helper = Some((model.to_owned(), names.provider.clone()));
+        }
     }
-    if matches!(scope, PrefetchScope::Full | PrefetchScope::Both)
-        && let Some(provider) = target.provider.as_deref()
+    add_full_records(&mut plan, args, call_type, target, breakdown);
+    plan
+}
+
+fn add_full_records(
+    plan: &mut PrefetchPlan,
+    args: &CompletionArgs<'_>,
+    call_type: CallType,
+    target: &PrefetchTarget,
+    breakdown: bool,
+) {
+    let Some(provider) = target.provider.as_deref() else {
+        return;
+    };
+    if breakdown
+        && args.charge.custom_cost_per_token.is_none()
+        && response_usage_present(args)
+        && !ends_before_breakdown(args, call_type)
     {
-        service
-            .lookup
-            .prefetch_with(MetadataCacheKind::Full, hf, &target.model, provider)
-            .await;
+        plan.add_full(&target.model, provider);
+    }
+    let tools = &args.charge.tools;
+    if tool_billing_reads_model_info(tools, provider) {
+        plan.add_full(&target.model, provider);
     }
 }

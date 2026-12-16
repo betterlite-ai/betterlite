@@ -12,6 +12,7 @@ use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
 use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
+use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
 use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput, ResponseView};
 use betterlite_core::cost::special::policy::SpecialPricePolicy;
 use betterlite_core::cost::usage::{ResponseKind, infer_call_type};
@@ -271,4 +272,26 @@ const fn prefetch_key(call_type: CallType) -> Option<PrefetchKey> {
     } else {
         Some(PrefetchKey::Model)
     }
+}
+
+// An actual Hugging Face image response is priced from deployment prices and the raw cost map, never metadata.
+pub(super) fn is_hf_image_response(
+    args: &CompletionArgs<'_>,
+    call_type: CallType,
+    provider: Option<&str>,
+) -> bool {
+    let image_call = args.charge.passthrough_image
+        || matches!(
+            call_type,
+            CallType::ImageGeneration
+                | CallType::AimageGeneration
+                | CallType::ImageEdit
+                | CallType::AimageEdit
+        );
+    image_call
+        && provider == Some("huggingface")
+        && matches!(
+            args.charge.response.image.response,
+            ImageResponseView::Image(_)
+        )
 }

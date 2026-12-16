@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::cost_service::{CostService, CostServiceError, Policies};
@@ -64,7 +64,7 @@ fn build(
     let settings = LookupSettings {
         known_model_names,
         custom_providers: BTreeSet::new(),
-        environment: BTreeMap::new(),
+        environment: shared.environment.clone(),
         registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
