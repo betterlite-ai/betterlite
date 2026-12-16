@@ -36,13 +36,18 @@ pub(super) async fn compatible_chat(
     let optional_params = convert(options)?;
     let mut logging = PartnerLogging::new(&call.model)?;
     let env = logging.resources.environment();
+    let stream_headers = llama_stream.then(|| {
+        let mut filtered = call.headers.clone();
+        filtered.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+        filtered
+    });
     let execution = CompatibleChatExecution {
         model: &call.model,
         messages: &call.messages,
         custom_llm_provider: PROVIDER,
         api_base: Some(&call.url),
         api_key: Some(&call.access_token),
-        headers: llama_stream.then_some(&call.headers),
+        headers: stream_headers.as_ref(),
         optional_params: &optional_params,
         custom_endpoint: true,
         timeout: call.timeout,

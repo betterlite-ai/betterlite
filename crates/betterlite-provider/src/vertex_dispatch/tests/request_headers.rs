@@ -160,6 +160,52 @@ async fn gemini_and_partner_send_the_extra_headers(
     assert_no_header_keys(&partner_body);
 }
 
+#[tokio::test]
+async fn partner_stream_drops_caller_authorization_and_sends_both_trace_values() {
+    let runtime = composed();
+    let transport = client();
+    let wire = r#"{"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":"stop"}]}"#;
+    let stream = format!("data: {wire}\n\ndata: [DONE]\n\n");
+    let serving = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
+        Duration::ZERO,
+    )
+    .expect("the streaming server");
+    let base = format!("http://{}/", serving.address);
+    let mut call = request("meta/llama-3.3-70b-instruct-maas", true);
+    let source = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"headers":{"x-body":"one","x-shared":"body","X-Trace":"body","Authorization":"Bearer caller-head","ocp-apim-subscription-key":"key-sentinel"},"extra_headers":{"x-shared":"extra","x-extra":"two","x-trace":"extra","authorization":"Bearer caller-extra"}}"#;
+    call.request = ChatRequest::parse(source.as_bytes()).expect("the streaming request parses");
+    let mut partner_resolution = resolution(Route::Partner, false);
+    partner_resolution.api_base = Some(base);
+    partner_resolution.optional_params =
+        convert::options(&call.request).expect("the partner options encode");
+    let answer = partner::dispatch(&runtime, &call, partner_resolution, &transport)
+        .await
+        .expect("the partner stream starts");
+    assert!(matches!(answer, VertexChatAnswer::Stream { .. }));
+    let captured = serving.finish().expect("the request");
+    let (head, body) = wire_parts(&captured);
+    assert!(
+        !head.to_ascii_lowercase().contains("bearer caller"),
+        "{head}"
+    );
+    assert_eq!(
+        header_values(&head, "authorization"),
+        ["Bearer oracle-access-token"]
+    );
+    let mut traces = header_values(&head, "x-trace");
+    traces.sort_unstable();
+    assert_eq!(traces, ["body", "extra"]);
+    assert_eq!(header_values(&head, "x-body"), ["one"]);
+    assert_eq!(header_values(&head, "x-shared"), ["extra"]);
+    assert_eq!(header_values(&head, "x-extra"), ["two"]);
+    assert_eq!(
+        header_values(&head, "ocp-apim-subscription-key"),
+        ["key-sentinel"]
+    );
+    assert_no_header_keys(&body);
+}
+
 #[test]
 fn partner_redacts_the_access_token_and_subscription_key() {
     let call = supplied(
