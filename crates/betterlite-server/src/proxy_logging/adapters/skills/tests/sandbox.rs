@@ -554,7 +554,7 @@ async fn skills_sandbox_bounds_a_stalled_sdk_import_at_the_deadline() {
     let _parts = Slot::parts_with_tracker(&state, &tasks);
     let host = start_host(false).unwrap();
     let stalled = install_stalled_import(&host);
-    let initializer_host = host.clone();
+    let initializer_host = host;
     let initializer: HostInitializer = Arc::new(move || Ok(initializer_host.clone()));
     let settings = HookSettings::from(HookKwargs {
         max_iterations: None,
@@ -586,7 +586,7 @@ async fn skills_sandbox_bounds_a_stalled_sdk_import_at_the_deadline() {
 fn skills_sandbox_shuts_down_owned_runtime_while_the_sdk_import_is_blocked() {
     let host = start_host(false).unwrap();
     let stalled = install_stalled_import(&host);
-    let initializer_host = host.clone();
+    let initializer_host = host;
     let initializer: HostInitializer = Arc::new(move || Ok(initializer_host.clone()));
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let tasks = TaskTracker::new();

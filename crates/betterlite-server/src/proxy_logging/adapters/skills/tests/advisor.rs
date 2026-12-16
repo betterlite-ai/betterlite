@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 
 use super::super::advisor::{AdvisorPorts, AdvisorTransport};
 use super::super::messages::MessagesDispatchAdapter;
-use super::super::routing::SkillsRouting;
+use super::super::routing::{SkillsRouting, attempt::anthropic_messages};
 use super::support::{dispatch_input, load, load_with_environment, object};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
@@ -254,7 +254,7 @@ async fn route_for_team(
         );
         data.insert(String::from("metadata"), JsonValue::Object(metadata));
     }
-    routing.anthropic_messages(data).await
+    anthropic_messages(routing, data).await
 }
 
 async fn route_model(
@@ -280,7 +280,14 @@ fn error_fields(error: &MessagesCallError) -> (Option<u16>, &str, Option<&str>) 
             failure.message.as_str(),
             failure.error_type.as_deref(),
         ),
-        other => panic!("the router did not answer a call failure: {other}"),
+        MessagesCallError::Steps(_)
+        | MessagesCallError::Context(_)
+        | MessagesCallError::Blocked
+        | MessagesCallError::MissingModel
+        | MessagesCallError::NotFound(_)
+        | MessagesCallError::UserConfig => {
+            panic!("the router did not answer a call failure: {error}")
+        }
     }
 }
 
@@ -589,15 +596,15 @@ async fn skills_routing_merges_deployment_provider_and_params_preserving_call_ar
     let plain = object(
         r#"{"model":"advisor-test","messages":[],"stream":false,"max_tokens":16,"metadata":{}}"#,
     );
-    routing.anthropic_messages(plain).await.unwrap();
+    anthropic_messages(routing, plain).await.unwrap();
     let explicit = object(
         r#"{"model":"advisor-test","messages":[],"stream":false,"max_tokens":16,"temperature":0.9,"tool_choice":"none","tools":[{"name":"call_tool"}],"timeout":4,"metadata":{}}"#,
     );
-    routing.anthropic_messages(explicit).await.unwrap();
+    anthropic_messages(routing, explicit).await.unwrap();
     let request_timeout = object(
         r#"{"model":"advisor-test","messages":[],"stream":false,"request_timeout":12,"metadata":{}}"#,
     );
-    routing.anthropic_messages(request_timeout).await.unwrap();
+    anthropic_messages(routing, request_timeout).await.unwrap();
     let calls = recording.take();
     assert_eq!(calls.len(), 3_usize);
     assert_configured_call(&calls[0]);
@@ -933,7 +940,7 @@ async fn skills_routing_disable_fallbacks_stops_after_the_first_failure() {
     let data = object(
         r#"{"model":"advisor-test","messages":[],"stream":false,"max_tokens":16,"disable_fallbacks":true,"metadata":{}}"#,
     );
-    let Err(error) = routing.anthropic_messages(data).await else {
+    let Err(error) = anthropic_messages(routing, data).await else {
         panic!("disabled fallbacks answered a message");
     };
     let (_status, message, _error_type) = error_fields(&error);
@@ -948,10 +955,10 @@ async fn skills_routing_writes_model_info_over_non_objects() {
     let ports = ports_for(&state, Arc::clone(&recording));
     let routing = ports.routing.as_ref().unwrap();
     let plain = object(r#"{"model":"messages-test","litellm_metadata":"not-an-object"}"#);
-    routing.anthropic_messages(plain).await.unwrap();
+    anthropic_messages(routing, plain).await.unwrap();
     let nested =
         object(r#"{"model":"messages-test","litellm_metadata":{"model_info":"not-an-object"}}"#);
-    routing.anthropic_messages(nested).await.unwrap();
+    anthropic_messages(routing, nested).await.unwrap();
     let calls = recording.take();
     assert_eq!(calls.len(), 2_usize);
     let first = call_value(&calls[0]);

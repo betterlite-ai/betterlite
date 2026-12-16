@@ -1,5 +1,5 @@
-use super::SkillsRouting;
-use super::{provider_for, write_deployment};
+use super::resolve::{availability_of, resolve};
+use super::{SkillsRouting, provider_for, write_deployment};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
@@ -19,186 +19,190 @@ type ChainFuture<'route> = Pin<Box<dyn Future<Output = RouteResult> + Send + 'ro
 type AttemptOutcome = Result<MessagesOutcome, AttemptFailure>;
 struct AttemptFailure(MessagesCallError, Option<usize>);
 struct Walk(i64, attempts::AttemptedTargets);
-impl SkillsRouting {
-    pub(in crate::proxy_logging::adapters::skills) fn anthropic_messages(
-        &self,
-        data: JsonMap,
-    ) -> ChainFuture<'_> {
-        Box::pin(async move {
-            let mut walk = Walk(0_i64, attempts::AttemptedTargets::default());
-            self.dispatch_chain(data, &mut walk).await
-        })
-    }
-    fn dispatch_chain<'route>(
-        &'route self,
-        data: JsonMap,
-        walk: &'route mut Walk,
-    ) -> ChainFuture<'route> {
-        Box::pin(async move {
-            let model = model_of(&data);
-            match self.attempt_with_retries(&data, &model).await {
-                Ok(outcome) => Ok(outcome),
-                Err(error) => self.try_fallbacks(error, &data, walk).await,
-            }
-        })
-    }
-    async fn attempt_with_retries(
-        &self,
-        data: &JsonMap,
-        model: &str,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
-        let mut latest = match self.attempt_once(data, model).await {
+pub(in crate::proxy_logging::adapters::skills) fn anthropic_messages(
+    routing: &SkillsRouting,
+    data: JsonMap,
+) -> ChainFuture<'_> {
+    Box::pin(async move {
+        let mut walk = Walk(0_i64, attempts::AttemptedTargets::default());
+        dispatch_chain(routing, data, &mut walk).await
+    })
+}
+fn dispatch_chain<'route>(
+    routing: &'route SkillsRouting,
+    data: JsonMap,
+    walk: &'route mut Walk,
+) -> ChainFuture<'route> {
+    Box::pin(async move {
+        let model = model_of(&data);
+        match attempt_with_retries(routing, &data, &model).await {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => try_fallbacks(routing, error, &data, walk).await,
+        }
+    })
+}
+async fn attempt_with_retries(
+    routing: &SkillsRouting,
+    data: &JsonMap,
+    model: &str,
+) -> Result<MessagesOutcome, MessagesCallError> {
+    let mut latest = match attempt_once(routing, data, model).await {
+        Ok(outcome) => return Ok(outcome),
+        Err(failure) => failure,
+    };
+    let timings = schedule(routing, data, model, &latest);
+    let Some((retries, policy_applies, mut availability)) = timings else {
+        return Err(latest.0);
+    };
+    for attempted in 1_i64..=retries {
+        wait_retry(routing, attempted, retries, &availability).await;
+        latest = match attempt_once(routing, data, model).await {
             Ok(outcome) => return Ok(outcome),
             Err(failure) => failure,
         };
-        let timings = self.schedule(data, model, &latest);
-        let Some((retries, policy_applies, mut availability)) = timings else {
-            return Err(latest.0);
-        };
-        for attempted in 1_i64..=retries {
-            self.wait_retry(attempted, retries, &availability).await;
-            latest = match self.attempt_once(data, model).await {
-                Ok(outcome) => return Ok(outcome),
-                Err(failure) => failure,
-            };
-            availability = self.availability(model);
-            let (class, status) = classify(&latest.0);
-            let decision = eligibility::decide(class, status, &availability);
-            if !policy_applies && matches!(decision, eligibility::RetryDecision::Stop(_)) {
-                return Err(latest.0);
-            }
-        }
-        Err(latest.0)
-    }
-    fn schedule(
-        &self,
-        data: &JsonMap,
-        model: &str,
-        failed: &AttemptFailure,
-    ) -> Option<(i64, bool, Availability)> {
-        let deployment = failed.1?;
-        let (class, status) = classify(&failed.0);
-        let counts = policy::RetryCounts {
-            request: data.get("num_retries").and_then(JsonValue::as_i64),
-            router: self.retry.num_retries,
-            deployment: self.deployment_retries.get(deployment).copied().flatten(),
-        };
-        let planned = policy::plan(counts, &self.retry.policies, class, status, Some(model));
-        let availability = self.availability(model);
+        availability = availability_of(routing, model);
+        let (class, status) = classify(&latest.0);
         let decision = eligibility::decide(class, status, &availability);
-        if !planned.policy_applies && matches!(decision, eligibility::RetryDecision::Stop(_)) {
-            return None;
-        }
-        Some((planned.num_retries, planned.policy_applies, availability))
-    }
-    async fn wait_retry(&self, attempted: i64, retries: i64, availability: &Availability) {
-        let remaining = retries.saturating_sub(attempted).saturating_add(1_i64);
-        let timing = backoff::RetryTiming {
-            remaining_retries: remaining,
-            max_retries: retries,
-        };
-        let seconds = {
-            let lock = self.executor.random.lock();
-            let mut random = lock.unwrap_or_else(PoisonError::into_inner);
-            let backoff = &self.retry.backoff;
-            backoff::sleep_before_retry(backoff, timing, availability, None, &mut *random)
-        };
-        if let Ok(delay) = Duration::try_from_secs_f64(seconds) {
-            sleep(delay).await;
+        if !policy_applies && matches!(decision, eligibility::RetryDecision::Stop(_)) {
+            return Err(latest.0);
         }
     }
-    async fn attempt_once(&self, data: &JsonMap, model: &str) -> AttemptOutcome {
-        let found = self.resolve(model, request_team_id(data));
-        let resolved = found.map_err(|error| AttemptFailure(error, None))?;
-        let mut call = data.clone();
-        let declared = self.declared.get(resolved.0).and_then(Option::as_deref);
-        let catalog = self.executor.bundled_catalog.as_ref();
-        let deployment_model = &resolved.1.litellm_model;
-        let provider = provider_for(
-            declared,
-            deployment_model,
-            catalog,
-            &self.environment,
-            &self.registry,
-        );
-        write_deployment(&mut call, resolved.1, &resolved.2, provider.as_deref());
-        match self.dispatch.dispatch(call).await {
-            Ok(mut outcome) => {
-                let hidden = outcome.hidden_mut();
-                let id = resolved.1.model_id.clone();
-                hidden.insert(String::from("model_id"), JsonValue::String(id));
-                let base = resolved.1.api_base.clone();
-                hidden.insert(String::from("api_base"), JsonValue::String(base));
-                Ok(outcome)
-            }
-            Err(error) => Err(AttemptFailure(error, Some(resolved.0))),
+    Err(latest.0)
+}
+fn schedule(
+    routing: &SkillsRouting,
+    data: &JsonMap,
+    model: &str,
+    failed: &AttemptFailure,
+) -> Option<(i64, bool, Availability)> {
+    let deployment = failed.1?;
+    let (class, status) = classify(&failed.0);
+    let deployment_retries = &routing.deployment_retries;
+    let counts = policy::RetryCounts {
+        request: data.get("num_retries").and_then(JsonValue::as_i64),
+        router: routing.retry.num_retries,
+        deployment: deployment_retries.get(deployment).copied().flatten(),
+    };
+    let planned = policy::plan(counts, &routing.retry.policies, class, status, Some(model));
+    let availability = availability_of(routing, model);
+    let decision = eligibility::decide(class, status, &availability);
+    if !planned.policy_applies && matches!(decision, eligibility::RetryDecision::Stop(_)) {
+        return None;
+    }
+    Some((planned.num_retries, planned.policy_applies, availability))
+}
+async fn wait_retry(
+    routing: &SkillsRouting,
+    attempted: i64,
+    retries: i64,
+    availability: &Availability,
+) {
+    let remaining = retries.saturating_sub(attempted).saturating_add(1_i64);
+    let timing = backoff::RetryTiming {
+        remaining_retries: remaining,
+        max_retries: retries,
+    };
+    let seconds = {
+        let random = &routing.executor.random;
+        let mut guard = random.lock().unwrap_or_else(PoisonError::into_inner);
+        let backoff = &routing.retry.backoff;
+        backoff::sleep_before_retry(backoff, timing, availability, None, &mut *guard)
+    };
+    if let Ok(delay) = Duration::try_from_secs_f64(seconds) {
+        sleep(delay).await;
+    }
+}
+async fn attempt_once(routing: &SkillsRouting, data: &JsonMap, model: &str) -> AttemptOutcome {
+    let found = resolve(routing, model, request_team_id(data));
+    let resolved = found.map_err(|error| AttemptFailure(error, None))?;
+    let mut call = data.clone();
+    let declared = routing.declared.get(resolved.0).and_then(Option::as_deref);
+    let catalog = routing.executor.bundled_catalog.as_ref();
+    let deployment_model = &resolved.1.litellm_model;
+    let provider = provider_for(
+        declared,
+        deployment_model,
+        catalog,
+        &routing.environment,
+        &routing.registry,
+    );
+    write_deployment(&mut call, resolved.1, &resolved.2, provider.as_deref());
+    match routing.dispatch.dispatch(call).await {
+        Ok(mut outcome) => {
+            let hidden = outcome.hidden_mut();
+            let id = resolved.1.model_id.clone();
+            hidden.insert(String::from("model_id"), JsonValue::String(id));
+            let base = resolved.1.api_base.clone();
+            hidden.insert(String::from("api_base"), JsonValue::String(base));
+            Ok(outcome)
+        }
+        Err(error) => Err(AttemptFailure(error, Some(resolved.0))),
+    }
+}
+async fn try_fallbacks<'route>(
+    routing: &'route SkillsRouting,
+    error: MessagesCallError,
+    data: &JsonMap,
+    walk: &'route mut Walk,
+) -> Result<MessagesOutcome, MessagesCallError> {
+    let Some((next_depth, resolved)) = fallback_targets(routing, &error, data, walk) else {
+        return Err(error);
+    };
+    walk.0 = next_depth;
+    let mut latest = error;
+    for target in resolved.targets {
+        let key = attempts::attempt_key(target);
+        if !walk.1.keys.insert(key) {
+            continue;
+        }
+        let mut next = data.clone();
+        apply_target(&mut next, target);
+        match dispatch_chain(routing, next, &mut *walk).await {
+            Ok(outcome) => return Ok(outcome),
+            Err(failure) => latest = failure,
         }
     }
-    async fn try_fallbacks<'route>(
-        &'route self,
-        error: MessagesCallError,
-        data: &JsonMap,
-        walk: &'route mut Walk,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
-        let Some((next_depth, resolved)) = self.fallback_targets(&error, data, walk) else {
-            return Err(error);
-        };
-        walk.0 = next_depth;
-        let mut latest = error;
-        for target in resolved.targets {
-            let key = attempts::attempt_key(target);
-            if !walk.1.keys.insert(key) {
-                continue;
-            }
-            let mut next = data.clone();
-            apply_target(&mut next, target);
-            match self.dispatch_chain(next, &mut *walk).await {
-                Ok(outcome) => return Ok(outcome),
-                Err(failure) => latest = failure,
-            }
-        }
-        Err(latest)
+    Err(latest)
+}
+fn fallback_targets<'route>(
+    routing: &'route SkillsRouting,
+    error: &MessagesCallError,
+    data: &JsonMap,
+    walk: &mut Walk,
+) -> Option<(i64, plan::ResolvedChain<'route>)> {
+    let state = request_metadata(&metadata_map(data));
+    let disabled = matches!(data.get("disable_fallbacks"), Some(JsonValue::Bool(true)));
+    if groups::fallbacks_disabled_for_request(&state, disabled) {
+        return None;
     }
-    fn fallback_targets<'route>(
-        &'route self,
-        error: &MessagesCallError,
-        data: &JsonMap,
-        walk: &mut Walk,
-    ) -> Option<(i64, plan::ResolvedChain<'route>)> {
-        let state = request_metadata(&metadata_map(data));
-        let disabled = matches!(data.get("disable_fallbacks"), Some(JsonValue::Bool(true)));
-        if groups::fallbacks_disabled_for_request(&state, disabled) {
-            return None;
-        }
-        let model = model_of(data);
-        let lookup = groups::fallback_lookup_groups(&state, Some(&model));
-        let chains = plan::SelectedChains {
-            ordinary: &self.fallbacks.fallbacks,
-            context_window: &self.fallbacks.context_window_fallbacks,
-            content_policy: &self.fallbacks.content_policy_fallbacks,
-            budget: plan::FallbackBudget {
-                depth: walk.0,
-                max_fallbacks: self.fallbacks.max_fallbacks,
-            },
-        };
-        let plan::DepthOutcome::Continue { next_depth } = plan::advance_depth(chains.budget) else {
-            return None;
-        };
-        let (class, _status) = classify(error);
-        let selected = select_chain(&chains, class);
-        let failed = groups::get_pre_routing_selection(&state).unwrap_or(&model);
-        let _inserted = walk.1.keys.insert(failed.to_owned());
-        let custom = BTreeSet::new();
-        let names = chains::ProviderNames {
-            catalog: self.executor.bundled_catalog.as_ref(),
-            known_model_names: &self.model_names,
-            custom_providers: &custom,
-            environment: &self.environment,
-            registry: &self.registry,
-        };
-        let resolved = plan::resolve_chain(selected, &lookup, &names, &walk.1)?;
-        resolved.has_unattempted.then_some((next_depth, resolved))
-    }
+    let model = model_of(data);
+    let lookup = groups::fallback_lookup_groups(&state, Some(&model));
+    let chains = plan::SelectedChains {
+        ordinary: &routing.fallbacks.fallbacks,
+        context_window: &routing.fallbacks.context_window_fallbacks,
+        content_policy: &routing.fallbacks.content_policy_fallbacks,
+        budget: plan::FallbackBudget {
+            depth: walk.0,
+            max_fallbacks: routing.fallbacks.max_fallbacks,
+        },
+    };
+    let plan::DepthOutcome::Continue { next_depth } = plan::advance_depth(chains.budget) else {
+        return None;
+    };
+    let (class, _status) = classify(error);
+    let selected = select_chain(&chains, class);
+    let failed = groups::get_pre_routing_selection(&state).unwrap_or(&model);
+    let _inserted = walk.1.keys.insert(failed.to_owned());
+    let custom = BTreeSet::new();
+    let names = chains::ProviderNames {
+        catalog: routing.executor.bundled_catalog.as_ref(),
+        known_model_names: &routing.model_names,
+        custom_providers: &custom,
+        environment: &routing.environment,
+        registry: &routing.registry,
+    };
+    let resolved = plan::resolve_chain(selected, &lookup, &names, &walk.1)?;
+    resolved.has_unattempted.then_some((next_depth, resolved))
 }
 fn select_chain<'plan>(
     chains: &plan::SelectedChains<'plan>,

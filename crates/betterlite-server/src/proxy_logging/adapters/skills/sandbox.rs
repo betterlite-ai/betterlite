@@ -53,8 +53,10 @@ impl SdkSessions {
         result
     }
     fn startup_receiver(&self) -> InitializationReceiver {
-        let lock = self.initialization.lock();
-        let mut slot = lock.unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self
+            .initialization
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(existing) = slot.as_ref() {
             let phase = existing.borrow().as_ref().cloned();
             match phase {
@@ -130,12 +132,9 @@ async fn start_sdk_sessions(
         });
         drop(worker_sender.send(Some(result)));
     });
-    match timeout(deadline, worker).await {
-        Ok(Err(error)) => {
-            let message = format!("the Python host task failed: {error}");
-            drop(sender.send(Some(Err(start_failure(message)))));
-        }
-        Ok(Ok(())) | Err(_) => {}
+    if let Ok(Err(error)) = timeout(deadline, worker).await {
+        let message = format!("the Python host task failed: {error}");
+        drop(sender.send(Some(Err(start_failure(message)))));
     }
 }
 fn initialize_host(

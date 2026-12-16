@@ -1,4 +1,4 @@
-use super::routing::SkillsRouting;
+use super::routing::{SkillsRouting, attempt::anthropic_messages};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::routes::anthropic_messages::gateway::GatewayMessagesDispatch;
@@ -96,7 +96,7 @@ impl AdvisorTransport {
                 let Some(routing) = ports.routing.as_ref() else {
                     return Err(unavailable("the advisor router is not configured"));
                 };
-                routing.anthropic_messages(data).await
+                anthropic_messages(routing, data).await
             }
         }
         .map_err(translate_failure)?;

@@ -75,7 +75,7 @@ impl SkillsRouting {
     }
     pub(super) fn serves(&self, model: &str) -> bool {
         self.model_names.contains(model)
-            || self.deployment_id(model).is_some()
+            || resolve::deployment_id(self, model).is_some()
             || self.aliases.contains_key(model)
             || self.groups.callable_group(model).is_some()
             || self.patterns.route(model, None).is_some()

@@ -14,207 +14,207 @@ pub(super) struct Resolved<'route>(
     pub(super) &'route ChatDeployment,
     pub(super) String,
 );
-impl SkillsRouting {
-    pub(super) fn resolve(
-        &self,
-        model: &str,
-        team: Option<&str>,
-    ) -> Result<Resolved<'_>, MessagesCallError> {
-        if !self.model_names.contains(model)
-            && let Some((index, deployment)) = self.deployment_id(model)
-        {
-            let resolved_model = deployment.litellm_model.clone();
-            let _allowed = self.filter_reserved(&[index], team, &resolved_model)?;
-            return Ok(Resolved(index, deployment, resolved_model));
-        }
-        let rewritten = self.rewritten(model);
-        if let Some(group) = self.groups.callable_group(&rewritten) {
-            let pooled = self.group_pool(group);
-            if !pooled.is_empty() {
-                let usable = self.filtered(pooled, team, &rewritten)?;
-                return self.pick(prioritize(usable, group), &rewritten);
-            }
-            return self.resolve_name(&rewritten, team);
-        }
-        if !self.model_names.contains(&rewritten) {
-            let pooled = self.pattern_pool(&rewritten);
-            if !pooled.is_empty() {
-                let usable = self.filtered(pooled, team, &rewritten)?;
-                return self.pick(usable, &rewritten);
-            }
-        }
-        self.resolve_name(&rewritten, team)
-    }
-    fn resolve_name(
-        &self,
-        model: &str,
-        team: Option<&str>,
-    ) -> Result<Resolved<'_>, MessagesCallError> {
-        let exact = self.pool(|deployment| deployment.model_group == model);
-        let pool = if exact.is_empty() {
-            self.pool(|deployment| deployment.litellm_model == model)
-        } else {
-            exact
-        };
-        if pool.is_empty() {
-            return Err(no_deployments(model));
-        }
-        let filtered_pool = self.filtered(pool, team, model)?;
-        self.pick(filtered_pool, model)
-    }
-    fn filtered<'route>(
-        &self,
-        pool: Vec<Resolved<'route>>,
-        team: Option<&str>,
-        model: &str,
-    ) -> Result<Vec<Resolved<'route>>, MessagesCallError> {
-        let indices: Vec<usize> = pool.iter().map(|item| item.0).collect();
-        let allowed = self.filter_reserved(&indices, team, model)?;
-        Ok(pool
-            .into_iter()
-            .filter(|item| allowed.contains(&item.0))
-            .collect())
-    }
-    fn pick<'route>(
-        &self,
-        pool: Vec<Resolved<'route>>,
-        model: &str,
-    ) -> Result<Resolved<'route>, MessagesCallError> {
-        let deployments: Vec<&ChatDeployment> = pool.iter().map(|item| item.1).collect();
-        let subject = "the skills advisor";
-        let chosen = pick_matching(&self.executor, model, &deployments, subject)
-            .map_err(|_error| no_deployments(model))?;
-        let id = &chosen.model_id;
-        let found = pool.into_iter().find(|item| item.1.model_id == *id);
-        found.ok_or_else(|| no_deployments(model))
-    }
-    fn pool<'route, F>(&'route self, include: F) -> Vec<Resolved<'route>>
-    where
-        F: Fn(&ChatDeployment) -> bool,
+pub(super) fn resolve<'route>(
+    routing: &'route SkillsRouting,
+    model: &str,
+    team: Option<&str>,
+) -> Result<Resolved<'route>, MessagesCallError> {
+    if !routing.model_names.contains(model)
+        && let Some((index, deployment)) = deployment_id(routing, model)
     {
-        self.executor
-            .deployments
-            .iter()
-            .enumerate()
-            .filter(|(_, deployment)| include(deployment))
-            .map(|(index, deployment)| {
-                Resolved(index, deployment, deployment.litellm_model.clone())
-            })
-            .collect()
+        let resolved_model = deployment.litellm_model.clone();
+        let _allowed = filter_reserved(routing, &[index], team, &resolved_model)?;
+        return Ok(Resolved(index, deployment, resolved_model));
     }
-    fn group_pool<'route>(&'route self, group: &RoutingGroup) -> Vec<Resolved<'route>> {
-        group
-            .models
-            .iter()
-            .flat_map(|member| self.pool(|deployment| deployment.model_group == *member))
-            .collect()
+    let rewritten = rewritten_model(routing, model);
+    if let Some(group) = routing.groups.callable_group(&rewritten) {
+        let pooled = grouped(routing, group);
+        if !pooled.is_empty() {
+            let usable = filtered(routing, pooled, team, &rewritten)?;
+            return pick(routing, prioritize(usable, group), &rewritten);
+        }
+        return resolve_name(routing, &rewritten, team);
     }
-    fn pattern_pool<'route>(&'route self, model: &str) -> Vec<Resolved<'route>> {
-        let Some(found) = self.patterns.route(model, None) else {
-            return Vec::new();
-        };
-        found
-            .into_iter()
-            .filter_map(|candidate| {
-                let id = candidate.model_id.as_deref()?;
-                let (index, deployment) = self.deployment_id(id)?;
-                Some(Resolved(index, deployment, candidate.model))
-            })
-            .collect()
-    }
-    pub(super) fn deployment_id(&self, model: &str) -> Option<(usize, &ChatDeployment)> {
-        self.executor
-            .deployments
-            .iter()
-            .enumerate()
-            .find(|(_, deployment)| deployment.model_id == model)
-    }
-    fn rewritten(&self, model: &str) -> String {
-        match self.aliases.get(model) {
-            Some(target) if !target.is_empty() => target.clone(),
-            Some(_) | None => model.to_owned(),
+    if !routing.model_names.contains(&rewritten) {
+        let pooled = pattern_pool(routing, &rewritten);
+        if !pooled.is_empty() {
+            let usable = filtered(routing, pooled, team, &rewritten)?;
+            return pick(routing, usable, &rewritten);
         }
     }
-    fn filter_reserved(
-        &self,
-        indices: &[usize],
-        team: Option<&str>,
-        error_model: &str,
-    ) -> Result<Vec<usize>, MessagesCallError> {
-        let now = Utc::now();
-        let mut allowed = Vec::new();
-        let mut blocking: Option<&ModelAccessWindow> = None;
-        for &index in indices {
-            match self.blocking_window(index, team, now) {
-                None => allowed.push(index),
-                Some(window) => blocking = blocking.or(Some(window)),
-            }
-        }
-        if allowed.is_empty()
-            && let Some(window) = blocking
-        {
-            return Err(bad_request(reserved_message(error_model, window)));
-        }
-        Ok(allowed)
+    resolve_name(routing, &rewritten, team)
+}
+fn resolve_name<'route>(
+    routing: &'route SkillsRouting,
+    model: &str,
+    team: Option<&str>,
+) -> Result<Resolved<'route>, MessagesCallError> {
+    let exact = matching_pool(routing, |deployment| deployment.model_group == model);
+    let candidates = if exact.is_empty() {
+        matching_pool(routing, |deployment| deployment.litellm_model == model)
+    } else {
+        exact
+    };
+    if candidates.is_empty() {
+        return Err(no_deployments(model));
     }
-    fn blocking_window(
-        &self,
-        index: usize,
-        team: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> Option<&ModelAccessWindow> {
-        let Some(Some(windows)) = self.windows.get(index) else {
-            return None;
-        };
-        let mut first: Option<&ModelAccessWindow> = None;
-        let mut permitted = false;
-        for window in windows {
-            if !matches!(is_window_active(window, now), Ok(true)) {
-                continue;
-            }
-            if first.is_none() {
-                first = Some(window);
-            }
-            if window.team_ids.iter().any(|id| Some(id.as_str()) == team) {
-                permitted = true;
-            }
-        }
-        if permitted { None } else { first }
+    let filtered_pool = filtered(routing, candidates, team, model)?;
+    pick(routing, filtered_pool, model)
+}
+fn filtered<'route>(
+    routing: &SkillsRouting,
+    pool: Vec<Resolved<'route>>,
+    team: Option<&str>,
+    model: &str,
+) -> Result<Vec<Resolved<'route>>, MessagesCallError> {
+    let indices: Vec<usize> = pool.iter().map(|item| item.0).collect();
+    let allowed = filter_reserved(routing, &indices, team, model)?;
+    Ok(pool
+        .into_iter()
+        .filter(|item| allowed.contains(&item.0))
+        .collect())
+}
+fn pick<'route>(
+    routing: &SkillsRouting,
+    pool: Vec<Resolved<'route>>,
+    model: &str,
+) -> Result<Resolved<'route>, MessagesCallError> {
+    let deployments: Vec<&ChatDeployment> = pool.iter().map(|item| item.1).collect();
+    let subject = "the skills advisor";
+    let chosen = pick_matching(&routing.executor, model, &deployments, subject)
+        .map_err(|_error| no_deployments(model))?;
+    let id = &chosen.model_id;
+    let found = pool.into_iter().find(|item| item.1.model_id == *id);
+    found.ok_or_else(|| no_deployments(model))
+}
+fn matching_pool<F>(routing: &SkillsRouting, include: F) -> Vec<Resolved<'_>>
+where
+    F: Fn(&ChatDeployment) -> bool,
+{
+    routing
+        .executor
+        .deployments
+        .iter()
+        .enumerate()
+        .filter(|(_, deployment)| include(deployment))
+        .map(|(index, deployment)| Resolved(index, deployment, deployment.litellm_model.clone()))
+        .collect()
+}
+fn grouped<'route>(routing: &'route SkillsRouting, group: &RoutingGroup) -> Vec<Resolved<'route>> {
+    group
+        .models
+        .iter()
+        .flat_map(|member| matching_pool(routing, |deployment| deployment.model_group == *member))
+        .collect()
+}
+fn pattern_pool<'route>(routing: &'route SkillsRouting, model: &str) -> Vec<Resolved<'route>> {
+    let Some(found) = routing.patterns.route(model, None) else {
+        return Vec::new();
+    };
+    found
+        .into_iter()
+        .filter_map(|candidate| {
+            let id = candidate.model_id.as_deref()?;
+            let (index, deployment) = deployment_id(routing, id)?;
+            Some(Resolved(index, deployment, candidate.model))
+        })
+        .collect()
+}
+pub(super) fn deployment_id<'route>(
+    routing: &'route SkillsRouting,
+    model: &str,
+) -> Option<(usize, &'route ChatDeployment)> {
+    routing
+        .executor
+        .deployments
+        .iter()
+        .enumerate()
+        .find(|(_, deployment)| deployment.model_id == model)
+}
+fn rewritten_model(routing: &SkillsRouting, model: &str) -> String {
+    match routing.aliases.get(model) {
+        Some(target) if !target.is_empty() => target.clone(),
+        Some(_) | None => model.to_owned(),
     }
-    pub(super) fn availability(&self, model: &str) -> Availability {
-        let count = self.deployment_count(model);
-        let fallbacks = &self.fallbacks;
-        let has_regular = !fallbacks.fallbacks.is_empty();
-        let has_context = !fallbacks.context_window_fallbacks.is_empty();
-        let has_policy = !fallbacks.content_policy_fallbacks.is_empty();
-        Availability {
-            healthy_deployments: count,
-            all_deployments: count,
-            context_window_fallbacks: has_context.then_some(count),
-            content_policy_fallbacks: has_policy.then_some(count),
-            regular_fallbacks: has_regular.then_some(count),
+}
+fn filter_reserved(
+    routing: &SkillsRouting,
+    indices: &[usize],
+    team: Option<&str>,
+    error_model: &str,
+) -> Result<Vec<usize>, MessagesCallError> {
+    let now = Utc::now();
+    let mut allowed = Vec::new();
+    let mut blocking: Option<&ModelAccessWindow> = None;
+    for &index in indices {
+        match blocking_window(routing, index, team, now) {
+            None => allowed.push(index),
+            Some(window) => blocking = blocking.or(Some(window)),
         }
     }
-    fn deployment_count(&self, model: &str) -> usize {
-        if !self.model_names.contains(model) && self.deployment_id(model).is_some() {
-            return 1;
-        }
-        let rewritten = self.rewritten(model);
-        let grouped = match self.groups.callable_group(&rewritten) {
-            Some(group) => self.group_pool(group).len(),
-            None if !self.model_names.contains(&rewritten) => self.pattern_pool(&rewritten).len(),
-            None => 0_usize,
-        };
-        if grouped > 0 {
-            return grouped;
-        }
-        let exact = self.pool(|deployment| deployment.model_group == rewritten);
-        if !exact.is_empty() {
-            return exact.len();
-        }
-        self.pool(|deployment| deployment.litellm_model == rewritten)
-            .len()
+    if allowed.is_empty()
+        && let Some(window) = blocking
+    {
+        return Err(bad_request(reserved_message(error_model, window)));
     }
+    Ok(allowed)
+}
+fn blocking_window<'route>(
+    routing: &'route SkillsRouting,
+    index: usize,
+    team: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<&'route ModelAccessWindow> {
+    let Some(Some(windows)) = routing.windows.get(index) else {
+        return None;
+    };
+    let mut first: Option<&ModelAccessWindow> = None;
+    let mut permitted = false;
+    for window in windows {
+        if !matches!(is_window_active(window, now), Ok(true)) {
+            continue;
+        }
+        if first.is_none() {
+            first = Some(window);
+        }
+        if window.team_ids.iter().any(|id| Some(id.as_str()) == team) {
+            permitted = true;
+        }
+    }
+    if permitted { None } else { first }
+}
+pub(super) fn availability_of(routing: &SkillsRouting, model: &str) -> Availability {
+    let count = deployment_count(routing, model);
+    let fallbacks = &routing.fallbacks;
+    let has_regular = !fallbacks.fallbacks.is_empty();
+    let has_context = !fallbacks.context_window_fallbacks.is_empty();
+    let has_policy = !fallbacks.content_policy_fallbacks.is_empty();
+    Availability {
+        healthy_deployments: count,
+        all_deployments: count,
+        context_window_fallbacks: has_context.then_some(count),
+        content_policy_fallbacks: has_policy.then_some(count),
+        regular_fallbacks: has_regular.then_some(count),
+    }
+}
+fn deployment_count(routing: &SkillsRouting, model: &str) -> usize {
+    if !routing.model_names.contains(model) && deployment_id(routing, model).is_some() {
+        return 1;
+    }
+    let name = rewritten_model(routing, model);
+    let matched = match routing.groups.callable_group(&name) {
+        Some(group) => grouped(routing, group).len(),
+        None if !routing.model_names.contains(&name) => pattern_pool(routing, &name).len(),
+        None => 0_usize,
+    };
+    if matched > 0 {
+        return matched;
+    }
+    let exact = matching_pool(routing, |deployment| deployment.model_group == name);
+    if !exact.is_empty() {
+        return exact.len();
+    }
+    matching_pool(routing, |deployment| deployment.litellm_model == name).len()
 }
 fn prioritize<'route>(
     mut pool: Vec<Resolved<'route>>,
