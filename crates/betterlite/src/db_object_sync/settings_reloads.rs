@@ -26,7 +26,9 @@ use tokio::time::timeout;
 use self::beta_headers::ReloadPorts;
 use self::reconnect::PoolReconnect;
 use self::rows::{availability_snapshot, sso_settings};
-use self::secret_manager::{RetireWorker, RetireWorkerError, SelectingSecretManager};
+use self::secret_manager::{
+    RetireLifecycleOwner, RetireWorker, RetireWorkerError, SelectingSecretManager,
+};
 use self::semantic_filter::SemanticFilterSlotReload;
 use self::websearch::WebsearchCallbacks;
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -115,6 +117,13 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             semantic_filter: parts.semantic_filter,
             reloader: AsyncMutex::new(reloader),
             retirement,
+        }
+    }
+
+    #[must_use]
+    pub fn lifecycle_owner(&self) -> RetireLifecycleOwner {
+        RetireLifecycleOwner {
+            lifecycle: Arc::clone(&self.retirement.lifecycle),
         }
     }
 

@@ -6,10 +6,11 @@ use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::sections::key_management_settings::Settings;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
 use betterlite_server_ops::db_settings_reload::ports::SecretManagerSelection as _;
+use secrecy::ExposeSecret as _;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
@@ -23,7 +24,7 @@ use crate::db_object_sync::settings_reloads::secret_manager::{
 fn direct_initialize_selects_the_vault_manager_without_preflight() {
     let lookup = SecretLookup::environment_only();
     let mirror = lookup.clone();
-    let mut selection =
+    let selection =
         SelectingSecretManager::new(Arc::clone(&lookup.manager), Settings::default(), None)
             .expect("the retirement worker starts");
     let vault = vault_environment();
@@ -57,12 +58,38 @@ fn direct_initialize_selects_the_vault_manager_without_preflight() {
 }
 
 #[test]
+fn direct_initialize_can_clear_the_installed_manager() {
+    let lookup = SecretLookup::environment_only();
+    let mirror = lookup.clone();
+    let mut selection =
+        SelectingSecretManager::new(Arc::clone(&lookup.manager), Settings::default(), None)
+            .expect("the retirement worker starts");
+    selection
+        .initialize_direct(KeyManagementSystem::HashicorpVault, &vault_environment())
+        .expect("a direct initialize installs the Vault manager");
+    assert_eq!(
+        selection.active_manager(),
+        Some(KeyManagementSystem::HashicorpVault)
+    );
+    selection.drop_active_manager();
+    assert_eq!(selection.active_manager(), None);
+    let variables = BTreeMap::from([("db-password".to_owned(), "env-value".to_owned())]);
+    let local = mirror
+        .get_secret(&variables, "db-password", None)
+        .expect("the cleared clone reads the environment");
+    let Some(SecretValue::Text(text)) = local else {
+        panic!("the environment value resolves as text");
+    };
+    assert_eq!(text.expose_secret(), "env-value");
+}
+
+#[test]
 fn direct_initialize_reports_a_closed_worker_as_a_typed_source() {
     let (sender, receiver) = mpsc::channel(1);
     drop(receiver);
     let lookup = SecretLookup::environment_only();
     let mirror = lookup.clone();
-    let mut selection = SelectingSecretManager {
+    let selection = SelectingSecretManager {
         manager: Arc::clone(&lookup.manager),
         settings: Settings::default(),
         ssl_verify: None,
@@ -153,7 +180,7 @@ async fn saturated_selection() -> SaturatedSelection {
 async fn direct_initialize_reports_a_saturated_queue_as_a_typed_source() {
     let SaturatedSelection {
         lookup,
-        mut selection,
+        selection,
         gate_sender,
         dropped,
         ran_on_runtime,

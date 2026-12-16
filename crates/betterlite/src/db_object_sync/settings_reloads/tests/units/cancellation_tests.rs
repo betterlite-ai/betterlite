@@ -37,7 +37,7 @@ async fn cancelled_owner_shutdown() {
     let harness = Harness::unconnected(None);
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
-    let lifecycle = reloads.retirement.clone();
+    let lifecycle = reloads.lifecycle_owner();
     let (gate_sender, gate) = oneshot::channel();
     let (manager, probe) = probe_manager(Some(gate));
     *harness.lookup.manager.write().unwrap() = Some(Arc::new(manager));
@@ -50,5 +50,5 @@ async fn cancelled_owner_shutdown() {
     });
     assert!(future.as_mut().now_or_never().is_none());
     drop(future);
-    super::check_shutdown_waits(lifecycle.shutdown(None), gate_sender).await;
+    super::check_shutdown_waits(lifecycle.shutdown(), gate_sender).await;
 }
