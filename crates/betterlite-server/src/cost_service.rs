@@ -198,7 +198,7 @@ where
                 model_key,
             },
             resolution: self.lookup.resolution(),
-            full: response::FullPrices(&self.lookup),
+            full: response::FullPrices(&self.lookup, None),
         }
     }
 
@@ -215,14 +215,19 @@ where
         Clock: FnMut() -> SystemTime + Send,
     {
         let moment = reading(clock);
-        let breakdown = target.is_some();
+        let prefetch = response::prefetch_for_charge(
+            self,
+            call,
+            target.is_some(),
+            moment.as_ref().copied().unwrap_or_default(),
+        );
         let pricing = Box::pin(async move {
             let bound = self.bound_at(call.args.billing.model, moment?);
             let calculator = self.calculator(&bound, call);
             completion_stage(&calculator, call.args, clock, target).await
         });
         response::CompletionCharge {
-            prefetch: Box::pin(response::prefetch_for_charge(self, call.args, breakdown)),
+            prefetch: Box::pin(prefetch),
             pricing,
         }
     }

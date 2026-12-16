@@ -12,17 +12,34 @@ use betterlite_models::tool_fees::error::LookupFailed;
 use betterlite_models::tool_fees::model_info::{Rate, SearchContextRates, ToolModelInfo};
 use betterlite_models::tool_fees::ports::ToolPriceSource;
 use betterlite_models::tool_signals::response::{
-    includes_file_search_call, includes_web_search_call,
+    ToolBillingResponse, includes_file_search_call, includes_web_search_call,
 };
 use serde::Deserialize;
 
-use super::args::ToolInputs;
+use super::args::CompletionArgs;
 use super::lookup::CatalogLookup;
+use crate::cost::prepare::ResponseView;
+use crate::cost::usage::ResponseKind;
 
-// Maps is billed independently. Only web search retries the model prefix among the remaining branches.
+// Maps and web search share the same provider-prefix retry.
 #[must_use]
-pub fn tool_metadata(tools: &ToolInputs, provider: &str, usage: Option<&Usage>) -> Option<Cache> {
-    if includes_web_search_call(&tools.response) || usage.is_some_and(reports_search) {
+pub fn tool_metadata(
+    args: &CompletionArgs<'_>,
+    provider: &str,
+    usage: Option<&Usage>,
+) -> Option<Cache> {
+    let tools = &args.charge.tools;
+    let maps = usage
+        .and_then(|value| value.prompt_tokens_details.as_ref())
+        .and_then(|details| details.get("google_maps_grounding_requests"));
+    let responses = matches!(args.billing.response, Some(ResponseView::Typed(view)) if view.kind == ResponseKind::Responses);
+    let search = if matches!(tools.response, ToolBillingResponse::Responses(_)) {
+        includes_web_search_call(&tools.response)
+    } else {
+        !responses
+            && (includes_web_search_call(&tools.response) || usage.is_some_and(reports_search))
+    };
+    if tools.google_maps_requests.is_some() || matches!(maps, Some(Json::Number(_))) || search {
         Some(Cache::Tool)
     } else if includes_file_search_call(&tools.response) || provider == "azure" {
         Some(Cache::Full)

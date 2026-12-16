@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::full_model_metadata::TogetherLimits;
-use betterlite_models::decisions::Json;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::off_peak::schema::OffPeakBlockEntry;
 use betterlite_models::price_lookup::PricedModel;
@@ -10,14 +9,17 @@ use betterlite_models::resolution::{
     ProviderIdentity, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
 use betterlite_models::tiered_pricing::Tier;
-use indexmap::IndexMap;
+use num_traits::ToPrimitive as _;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::lookup::CatalogLookup;
 use crate::cost::call_price::model_names::PrefetchTarget;
-use crate::cost::context::{CostResponse, IdentityRequest, ProviderInference, billing_model_name};
-use crate::cost::prepare::{CompletionBillingInput, ResponseView};
+use crate::cost::context::{IdentityRequest, ProviderInference, billing_model_name};
+use crate::cost::prepare::{
+    AttemptOutcome, BillingTokenCounter, CompletionBillingInput, PreparedCompletion, ResponseView,
+    prepare,
+};
 use crate::cost::special::policy::ModelResolver;
 use crate::routes::CallType;
 
@@ -82,7 +84,7 @@ pub(crate) fn together_category(tiers: &TogetherLimits, model: &str, kind: CallT
         prefix.get(start..).filter(|run| !run.is_empty())
     });
     digits
-        .and_then(|run| run.parse::<i64>().ok())
+        .and_then(|run| run.parse::<f64>().ok()?.to_i64())
         .and_then(|size| limits.iter().position(|limit| size <= *limit))
         .and_then(|index| labels.get(index))
         .map_or(name, |label| (*label).to_owned())
@@ -138,141 +140,59 @@ impl<Client: ModelInfoClient> ProviderInference for CatalogLookup<Client> {
     }
 }
 
-enum Rebind {
-    Name(Option<String>),
-    Invalid,
-}
-
-pub fn prefetch_target(
+fn request_target(
     lookup: &CatalogLookup,
     billing: &CompletionBillingInput<'_>,
 ) -> Option<PrefetchTarget> {
-    let response = response_cost_view(billing.response);
     let identity = IdentityRequest {
         model: billing.model,
-        response: response.as_ref(),
+        response: None,
         base_model: billing.base_model,
         custom_pricing: billing.custom_pricing,
         custom_llm_provider: billing.custom_llm_provider,
         router_model_id: billing.router_model_id,
         region_name: billing.region_name,
     };
-    let model = billing_model_name(&identity, lookup, lookup)?;
-    let mut provider = billing.custom_llm_provider.map(str::to_owned);
-    let mut region = billing.region_name.map(str::to_owned);
-    if !rebind_response(billing.response, &mut provider, &mut region) {
-        return None;
-    }
-    let explicit_pricing = billing.custom_pricing == Some(true) || billing.base_model.is_some();
-    let kept_region = if explicit_pricing { None } else { region };
-    if provider.is_none() {
-        return Some(resolved_target(lookup, model, kept_region));
-    }
     Some(PrefetchTarget {
-        model,
-        provider,
-        region: kept_region,
+        model: billing_model_name(&identity, lookup, lookup)?,
+        provider: billing.custom_llm_provider.map(str::to_owned),
+        region: billing.region_name.map(str::to_owned),
     })
 }
 
-const fn response_cost_view<'view>(
-    response: Option<&'view ResponseView<'view>>,
-) -> Option<CostResponse<'view>> {
-    match response {
-        Some(ResponseView::Typed(typed)) => Some(CostResponse::Object {
-            model: typed.model,
-            hidden_params: typed.hidden_params,
-            response_ms: None,
-        }),
-        Some(ResponseView::Realtime { .. }) => Some(CostResponse::Object {
-            model: None,
-            hidden_params: None,
-            response_ms: None,
-        }),
-        Some(ResponseView::Dictionary(dictionary)) => Some(CostResponse::Dictionary {
-            model: dictionary.model,
-        }),
-        Some(ResponseView::Other) | None => None,
-    }
-}
-
-fn resolved_target(
+// Only responses with projected usage can rebind a provider. Preparing a bare prompt
+// here would ask the endpoint's counter to count it twice.
+pub async fn prefetch_target(
     lookup: &CatalogLookup,
-    model: String,
-    region: Option<String>,
-) -> PrefetchTarget {
-    match lookup.resolve_model(&model) {
-        Ok(resolved) => PrefetchTarget {
-            model: resolved.model,
-            provider: Some(resolved.provider.slug().to_owned()),
-            region,
-        },
-        Err(failure) => {
-            tracing::debug!(?failure, "Error inferring custom_llm_provider");
-            PrefetchTarget {
-                model,
-                provider: None,
-                region,
+    billing: &CompletionBillingInput<'_>,
+    counter: &dyn BillingTokenCounter,
+) -> Option<PrefetchTarget> {
+    billing.model?;
+    let mut target = if matches!(billing.response, None | Some(ResponseView::Other)) {
+        request_target(lookup, billing)?
+    } else {
+        match prepare(billing, lookup, lookup, counter).await.ok()? {
+            PreparedCompletion::WebsocketPartitions(_) => request_target(lookup, billing)?,
+            PreparedCompletion::Attempts(attempts) => {
+                let first = attempts.attempts.into_iter().next()?;
+                if !matches!(first.outcome, AttemptOutcome::Ready(_)) {
+                    return None;
+                }
+                PrefetchTarget {
+                    model: first.model?,
+                    provider: first.custom_llm_provider,
+                    region: first.region_name,
+                }
             }
         }
-    }
-}
-
-fn rebind_response(
-    response: Option<&ResponseView<'_>>,
-    provider: &mut Option<String>,
-    region: &mut Option<String>,
-) -> bool {
-    match response {
-        Some(ResponseView::Typed(typed)) => typed
-            .hidden_params
-            .is_none_or(|hidden| rebind_typed(hidden, provider, region)),
-        Some(ResponseView::Realtime { .. }) => {
-            *provider = provider.take().filter(|name| !name.is_empty());
-            true
-        }
-        Some(ResponseView::Dictionary(_) | ResponseView::Other) | None => true,
-    }
-}
-
-fn rebind_typed(
-    hidden: &IndexMap<String, Json>,
-    provider: &mut Option<String>,
-    region: &mut Option<String>,
-) -> bool {
-    let previous_provider = provider.take();
-    let Rebind::Name(provider_override) =
-        hidden_name(previous_provider, hidden, "custom_llm_provider", true)
-    else {
-        return false;
     };
-    *provider = provider_override;
-    let previous_region = region.take();
-    let Rebind::Name(region_override) = hidden_name(previous_region, hidden, "region_name", false)
-    else {
-        return false;
-    };
-    *region = region_override;
-    true
-}
-
-fn hidden_name(
-    current: Option<String>,
-    hidden: &IndexMap<String, Json>,
-    field: &'static str,
-    filter_empty: bool,
-) -> Rebind {
-    match hidden.get(field) {
-        None => {
-            let kept = if filter_empty {
-                current.filter(|name| !name.is_empty())
-            } else {
-                current
-            };
-            Rebind::Name(kept)
-        }
-        Some(Json::Null) => Rebind::Name(None),
-        Some(Json::Text(text)) => Rebind::Name(Some(text.clone())),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => Rebind::Invalid,
+    if target.provider.is_none() {
+        let resolved = lookup.resolve_model(&target.model).ok()?;
+        target.model = resolved.model;
+        target.provider = Some(resolved.provider.slug().to_owned());
     }
+    if billing.custom_pricing == Some(true) || billing.base_model.is_some() {
+        target.region = None;
+    }
+    Some(target)
 }

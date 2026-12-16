@@ -1,5 +1,6 @@
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
+use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::SystemTime;
 
@@ -15,23 +16,30 @@ use betterlite_core::cost::completion::resolver::{
     MetadataCacheKind as Cache, prefetch_target, uses_full_cache,
 };
 use betterlite_core::cost::completion::tool_source::tool_metadata;
+use betterlite_core::cost::prepare::ResponseView;
+use betterlite_core::cost::realtime::pricing::{RealtimeCostRequest, stream_cost};
 use betterlite_core::cost::response::response_cost_calculator;
 use betterlite_core::routes::CallType;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_provider::pricing::grounding::GroundingFormulas;
 use betterlite_provider::pricing::image::error::ImagePolicyError;
+use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
+use indexmap::IndexSet;
 use rust_decimal::Decimal;
 
 use super::{Call, CostService, effective_call_type, provider_stated_cost};
 
 pub(super) type ChargeResult = Result<Decimal, CompletionCostError<ImagePolicyError>>;
 
+type ToolFetch<'service> = Option<BoxFuture<'service, ()>>;
+
 // Awaited charges wait for metadata. B068 polls a borrowed charge once and can only use cached prices.
 pub struct CompletionCharge<'charge> {
-    pub(super) prefetch: BoxFuture<'charge, ()>,
+    pub(super) prefetch: BoxFuture<'charge, ToolFetch<'charge>>,
     pub(super) pricing: BoxFuture<'charge, ChargeResult>,
 }
 
@@ -41,8 +49,12 @@ impl<'charge> IntoFuture for CompletionCharge<'charge> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            self.prefetch.await;
-            self.pricing.await
+            let tools = self.prefetch.await;
+            let charge = self.pricing.await?;
+            if let Some(fetch) = tools {
+                fetch.await;
+            }
+            Ok(charge)
         })
     }
 }
@@ -70,61 +82,71 @@ where
     Clock: FnMut() -> SystemTime + Send,
 {
     let bound = service.bound_at(call.args.billing.model, reading(clock)?);
-    if cache_hit != Some(true) && !provider_stated_cost(call.args.billing.response) {
-        prefetch_for_charge(service, call.args, target.is_some()).await;
-    }
+    let tools = if cache_hit != Some(true) && !provider_stated_cost(call.args.billing.response) {
+        prefetch_for_charge(service, call, target.is_some(), bound.image.moment).await
+    } else {
+        None
+    };
     let calculator = service.calculator(&bound, call);
-    response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await
+    let charge = response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await?;
+    if let Some(fetch) = tools {
+        fetch.await;
+    }
+    Ok(charge)
 }
 
-pub(super) async fn prefetch_for_charge<Formulas, Client>(
-    service: &CostService<Formulas, Client>,
-    args: &CompletionArgs<'_>,
+pub(super) async fn prefetch_for_charge<'service, Formulas, Client>(
+    service: &'service CostService<Formulas, Client>,
+    call: &Call<'_, '_>,
     breakdown: bool,
-) where
+    moment: DateTime<Utc>,
+) -> ToolFetch<'service>
+where
     Formulas: Sync,
     Client: ModelInfoClient,
 {
-    let Some(hf) = &service.hf else {
-        return;
-    };
+    let hf = service.hf.as_ref()?;
+    let args = call.args;
     let kind = effective_call_type(&args.billing);
-    let Some(target) = charge_target(service, args, kind) else {
-        return;
-    };
-    let Some(provider) = target.provider.as_deref() else {
-        return;
-    };
+    let target = charge_target(service, call, kind).await?;
+    let provider = target.provider.as_deref()?;
     let lookup = &service.lookup;
     let model = &target.model;
     if ends_before_breakdown(args, kind) {
-        lookup.prefetch_with(Cache::Full, hf, model, provider).await;
-        return;
+        if kind == CallType::PrivateArealtime {
+            for name in realtime_models(service, args, model, provider, moment) {
+                lookup.prefetch_with(Cache::Full, hf, &name, provider).await;
+            }
+        } else {
+            lookup.prefetch_with(Cache::Full, hf, model, provider).await;
+        }
+        return None;
     }
     if let Some((cache, key, resolved)) = rate_key(lookup, args, kind, &target) {
         lookup.prefetch_with(cache, hf, &key, &resolved).await;
     }
     let usage = normalized_usage(args);
-    let tools = &args.charge.tools;
-    if tools.google_maps_requests.is_some() {
-        lookup.prefetch_with(Cache::Tool, hf, model, provider).await;
-    }
-    if let Some(cache) = tool_metadata(tools, provider, usage.as_ref()) {
-        lookup.prefetch_with(cache, hf, model, provider).await;
-    }
     if breakdown && args.charge.custom_cost_per_token.is_none() && usage.is_some() {
         lookup.prefetch_with(Cache::Full, hf, model, provider).await;
     }
+    // A failed token charge never reaches tools. Delay the prefix retry until pricing succeeds.
+    let cache = tool_metadata(args, provider, usage.as_ref())?;
+    let provider_name = target.provider?;
+    Some(Box::pin(async move {
+        lookup
+            .prefetch_with(cache, hf, &target.model, &provider_name)
+            .await;
+    }))
 }
 
-fn charge_target<Formulas, Client>(
+async fn charge_target<Formulas, Client>(
     service: &CostService<Formulas, Client>,
-    args: &CompletionArgs<'_>,
+    call: &Call<'_, '_>,
     kind: CallType,
 ) -> Option<PrefetchTarget> {
-    args.billing.model?;
+    let args = call.args;
     let lookup = &service.lookup;
-    let candidate = prefetch_target(lookup, &args.billing)?;
+    let candidate = prefetch_target(lookup, &args.billing, call.counter).await?;
     if ends_before_breakdown(args, kind) {
         if is_video_call(kind) {
             return video_fetches_metadata(lookup, args).then_some(candidate);
@@ -178,8 +200,40 @@ fn rate_key(
     Some((cache, key, names.provider))
 }
 
+// Replay the same pricing decision with a recording lookup so declared-free models,
+// session overrides and completed transcriptions select the same repositories.
+fn realtime_models<Formulas, Client>(
+    service: &CostService<Formulas, Client>,
+    args: &CompletionArgs<'_>,
+    model: &str,
+    provider: &str,
+    moment: DateTime<Utc>,
+) -> IndexSet<String> {
+    let Some(ResponseView::Realtime { record, .. }) = args.billing.response else {
+        return IndexSet::new();
+    };
+    let custom = args.billing.custom_pricing == Some(true);
+    let request = RealtimeCostRequest {
+        results: &record.results,
+        combined_usage: &record.usage,
+        custom_llm_provider: provider,
+        litellm_model_name: model,
+        data_residency: args.charge.data_residency,
+        custom_pricing_model: custom.then_some(model),
+        base_pricing_model: (args.billing.base_model.is_some() && !custom).then_some(model),
+        moment,
+    };
+    let names = Mutex::new(IndexSet::new());
+    let prices = FullPrices(&service.lookup, Some(&names));
+    let _charge = stream_cost::<LoggingState>(&request, &prices, &service.database, None);
+    names.into_inner().unwrap_or_else(PoisonError::into_inner)
+}
+
 // PriceLookup's record-only method normally promotes a helper entry. Batch and other full-model calls must not.
-pub(super) struct FullPrices<'lookup>(pub(super) &'lookup CatalogLookup);
+pub(super) struct FullPrices<'lookup>(
+    pub(super) &'lookup CatalogLookup,
+    pub(super) Option<&'lookup Mutex<IndexSet<String>>>,
+);
 
 impl PriceLookup for FullPrices<'_> {
     fn effective_model_info(
@@ -187,8 +241,7 @@ impl PriceLookup for FullPrices<'_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        self.0
-            .priced(Cache::Full, model, custom_llm_provider)
+        self.effective_priced_model(model, custom_llm_provider)
             .map(|priced| priced.record)
     }
 
@@ -201,6 +254,12 @@ impl PriceLookup for FullPrices<'_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PricedModel> {
+        if let Some(names) = self.1 {
+            names
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(model.to_owned());
+        }
         self.0.priced(Cache::Full, model, custom_llm_provider)
     }
 }

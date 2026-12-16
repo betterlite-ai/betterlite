@@ -26,7 +26,6 @@ use betterlite_models::resolution::ProviderIdentity;
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_fees::model_info::Rate;
 use betterlite_models::tool_fees::ports::ToolPriceSource as _;
-use betterlite_models::tool_signals::response::ToolBillingResponse;
 use betterlite_models::usage_sum::Usage as SumUsage;
 
 use rstest::rstest;
@@ -656,13 +655,7 @@ fn replicate_targets_follow_the_cost_branches() {
 #[test]
 fn response_usage_present_reads_each_response_shape() {
     let usage = chat_usage(10, 5);
-    let absent = ResponseView::Typed(TypedResponse {
-        kind: ResponseKind::Chat,
-        model: None,
-        usage: BillingUsage::Absent,
-        service_tier: None,
-        hidden_params: None,
-    });
+    let absent = typed_usage(ResponseKind::Chat, BillingUsage::Absent);
     let null = ResponseView::Dictionary(DictionaryResponse {
         model: None,
         usage: BillingUsage::Null,
@@ -849,6 +842,19 @@ fn together_categories_use_the_first_matching_signed_limit() {
 }
 
 #[test]
+fn together_rounds_the_first_size_above_exact_binary_precision() {
+    let limits = TogetherLimits {
+        chat: [9_007_199_254_740_992, 8, 21, 41, 80, 110],
+        ..TogetherLimits::default()
+    };
+    let model = "togethercomputer/example-9007199254740993b-7b";
+    let tier = |name| together_category(&limits, name, CallType::Completion);
+    assert_eq!(tier(model), "together-ai-up-to-4b");
+    let larger = "togethercomputer/example-9007199254740994b-7b";
+    assert_eq!(tier(larger), larger);
+}
+
+#[test]
 fn configured_tiers_change_the_prefetch_target() {
     let tiers = TogetherLimits {
         chat: [7, 8, 21, 41, 80, 110],
@@ -922,27 +928,26 @@ fn other_calls_use_the_helper_cache(#[case] call_type: CallType) {
 
 #[test]
 fn tool_billing_reads_model_info_for_builtin_tools() {
-    let web: ToolBillingResponse = serde_json::from_str(
-        r#"{"other":{"usage":{"server_tool_use":{"web_search_requests":1}}}}"#,
-    )
-    .expect("parses");
-    let file: ToolBillingResponse = serde_json::from_str(
-        r#"{"responses":{"output":[{"attribute":{"type":"file_search_call"}}]}}"#,
-    )
-    .expect("parses");
-    let args = args(None);
-    let mut inputs = args.charge.tools;
+    let web = r#"{"other":{"usage":{"server_tool_use":{"web_search_requests":1}}}}"#;
+    let file = r#"{"responses":{"output":[{"attribute":{"type":"file_search_call"}}]}}"#;
+    let search = r#"{"responses":{"output":[{"attribute":{"type":"web_search_call"}}]}}"#;
+    let mut inputs = args(None);
     assert!(tool_metadata(&inputs, "huggingface", None).is_none());
     assert!(matches!(
         tool_metadata(&inputs, "azure", None),
         Some(MetadataCacheKind::Full)
     ));
-    inputs.response = web;
+    inputs.charge.tools.response = serde_json::from_str(web).unwrap();
     assert!(matches!(
         tool_metadata(&inputs, "huggingface", None),
         Some(MetadataCacheKind::Tool)
     ));
-    inputs.response = file;
+    inputs.charge.tools.response = serde_json::from_str(search).unwrap();
+    assert!(matches!(
+        tool_metadata(&inputs, "openai", None),
+        Some(MetadataCacheKind::Tool)
+    ));
+    inputs.charge.tools.response = serde_json::from_str(file).unwrap();
     assert!(matches!(
         tool_metadata(&inputs, "openai", None),
         Some(MetadataCacheKind::Full)
@@ -954,7 +959,7 @@ fn tool_billing_reads_model_info_for_builtin_tools() {
 #[case::zero(0, false)]
 #[case::negative(-1, false)]
 fn server_search_counts_need_positive_calls(#[case] count: i64, #[case] expected: bool) {
-    let inputs = args(None).charge.tools;
+    let inputs = args(None);
     let mut usage = chat_usage(1, 0);
     usage.extras = map(&format!(
         r#"{{"server_side_tool_usage_details":{{"web_search_calls":{count}}}}}"#
@@ -981,13 +986,13 @@ async fn a_soft_sync_read_cannot_mask_a_later_download() {
     assert_hf(&lookup, Some(4096));
 }
 
-#[test]
-fn priced_catalog_reads_populate_the_full_cache() {
+#[tokio::test]
+async fn priced_catalog_reads_populate_the_full_cache() {
     let catalog = lookup().with_cache(ModelInfoCache::new(1));
-    catalog
-        .effective_priced_model("gpt-4o", Some("openai"))
-        .unwrap();
+    let provider = Some("openai");
+    catalog.prefetch_model_info("gpt-4o", provider, None).await;
+    catalog.effective_priced_model("gpt-4o", provider).unwrap();
     let entry = catalog.full_cache.find("gpt-4o", Some("openai"), None);
     assert!(entry.is_some());
-    assert!(catalog.cache.find("gpt-4o", Some("openai"), None).is_none());
+    assert!(catalog.cache.find("gpt-4o", Some("openai"), None).is_some());
 }

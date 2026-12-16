@@ -263,11 +263,11 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
     }
 
     pub fn priced(&self, kind: Cache, model: &str, provider: Option<&str>) -> Option<PricedModel> {
-        let prefetched = match kind {
-            Cache::Helper => cached(&self.cache, model, provider),
-            Cache::Full | Cache::Tool => None,
-        };
-        priced_model(prefetched.or_else(|| self.full_raw(model, provider))?.get())
+        let raw = match kind {
+            Cache::Helper if provider == Some("huggingface") => self.resolved(model, provider),
+            Cache::Helper | Cache::Full | Cache::Tool => self.full_raw(model, provider),
+        }?;
+        priced_model(raw.get())
     }
 }
 
