@@ -32,6 +32,7 @@ description: >-
   `assembly.batch_limiter()` Some.
 scope:
   paths:
+    - "crates/betterlite-server/src/proxy_logging/v3_limiter/tests/support.rs"
     - crates/betterlite-server/src/proxy_logging/v3_limiter.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/batch.rs
     - crates/betterlite-server/src/proxy_logging/v3_limiter/batch/**
