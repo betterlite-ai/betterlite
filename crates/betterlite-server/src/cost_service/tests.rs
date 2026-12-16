@@ -20,23 +20,19 @@ use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
 use betterlite_core::cost::prepare::{
     BillingTokenCounter, CompletionBillingInput, ResponseView, TypedResponse,
 };
-use betterlite_core::cost::realtime::RealtimeBilling;
-use betterlite_core::cost::special::replicate::ReplicateStamps;
 use betterlite_core::cost::special::request::{
     ImageParts, LoggingView, TranscriptionDuration, VideoUsage,
 };
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
+use betterlite_core::cost::{realtime::RealtimeBilling, special::replicate::ReplicateStamps};
 use betterlite_core::routes::CallType;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::cost_breakdown::{CostBreakdownInput, CostBreakdownTarget};
-use betterlite_logging::fields::usage::Usage;
-use betterlite_logging::fields::usage::parse::usage_from_mapping;
+use betterlite_logging::fields::usage::{Usage, parse::usage_from_mapping};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::cost_usage::transcription::TranscriptionUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
-use betterlite_models::full_model_metadata::cache::ModelInfoCache;
-use betterlite_models::image_cost::ImageBilling;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
@@ -48,6 +44,7 @@ use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_fees::billing::BuiltInToolParams;
 use betterlite_models::tool_signals::response::{OtherView, ToolBillingResponse};
 use betterlite_models::usage_sum::Usage as SumUsage;
+use betterlite_models::{full_model_metadata::cache::ModelInfoCache, image_cost::ImageBilling};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_tokenizer::count::error::CountError;
 use chrono::DateTime;
