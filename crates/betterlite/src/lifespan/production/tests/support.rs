@@ -83,6 +83,7 @@ use crate::job_scheduler::triggers::IntervalTrigger;
 use crate::job_scheduler::{
     BoxFuture, JobFn, JobSpec, ProxyScheduler, SystemClock as JobSystemClock,
 };
+use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::ports::{Env, StartupSteps as _};
 use crate::lifespan::production::ProductionStartup;
 use crate::scheduled_job_stagger::NextRunTime;
@@ -134,6 +135,11 @@ pub(super) fn load_config(source: &str, pairs: &[(&str, &str)]) -> Config {
 
 pub(super) fn reporter() -> Arc<dyn HealthFailureReporter> {
     Arc::new(DbFailureAlerts::default())
+}
+
+pub(super) fn gateway_cache() -> Arc<GatewayAuthCache> {
+    let config = load_config("", &[]);
+    Arc::new(GatewayAuthCache::build(&config.sections.auth_cache).unwrap())
 }
 
 pub(super) fn detached_startup() -> ProductionStartup {
@@ -254,6 +260,10 @@ pub(super) fn capture_logs() -> (LogBuffer, DefaultGuard) {
 
 pub(super) fn config_with_general(config: &mut Config, fields: ConfigObject) {
     config_with_section(config, "general_settings", fields);
+}
+
+pub(super) fn config_with_general_document(config: &mut Config, fields: ConfigObject) {
+    config.document.general_settings = fields;
 }
 
 pub(super) fn config_with_litellm(config: &mut Config, fields: ConfigObject) {
@@ -697,7 +707,7 @@ pub(super) fn job_inputs(tuning: Arc<dyn TuningGate>) -> BackgroundJobInputs {
         spend_lock: Arc::new(NoopLock),
         stagger: StaggerSettings::default(),
         stagger_identity: "test-identity".to_owned(),
-        timezones: TimeZoneDatabase::from_env(),
+        timezones: TimeZoneDatabase::none(),
         tuning,
     }
 }

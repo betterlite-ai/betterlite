@@ -17,6 +17,7 @@ const DATABASE_SEQUENCE: &[&str] = &[
     "select_usage_redis",
     "jwt_auth memory=60.0 redis=None",
     "step PromptInjection",
+    "step BackgroundJobs",
     "step DefaultTeamBudgets",
     "step UiSettings",
     "step BackgroundHealthChecks",

@@ -1,28 +1,38 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
+use betterlite_db::budget_reset_policy::cache_invalidation::GLOBAL_PROXY_SPEND_CACHE_KEY;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
 use secrecy::ExposeSecret as _;
 use tokio::task::yield_now;
+use tokio::time::timeout;
 
+use super::super::config_json;
+use super::doubles::{recording_targets, test_shutdown};
 use super::support::{
     batch_execute, capture_logs, close_opened, config_with_litellm, detached_startup,
-    environment_map, execute_sql, load_config, open_fixture, provision, query_value, refused_port,
-    reporter, secret_lookup, set_general_settings,
+    environment_map, execute_sql, gateway_cache, load_config, open_fixture, provision, query_value,
+    refused_port, reporter, secret_lookup, set_general_settings,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::ports::{Env, ShutdownSteps as _, StartupSteps as _};
-use crate::lifespan::production::{ProductionShutdown, ProductionStartup};
+use crate::lifespan::production::ProductionStartup;
 use crate::startup_checks::database_steps::OpenDatabase;
 
 const SQL_INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "password", "updated_at") VALUES ($1, $2, TIMESTAMP '2000-01-01 00:00:00')"#;
+const SQL_INSERT_PROXY_SPEND: &str =
+    r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "spend") VALUES ('litellm-proxy-budget', 12.5)"#;
 const SQL_SELECT_USER_PASSWORD: &str =
     r#"SELECT "password" FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#;
 const SQL_INSERT_PERMISSION: &str =
@@ -85,7 +95,7 @@ async fn the_stop_steps_close_the_pool_once() {
         lifecycle,
         ..
     } = opened;
-    let shutdown = ProductionShutdown;
+    let shutdown = test_shutdown();
     shutdown.stop_health_watchdog(&lifecycle).await.unwrap();
     shutdown.stop_token_refresh(&mut running).await.unwrap();
     shutdown.stop_token_refresh(&mut running).await.unwrap();
@@ -97,8 +107,13 @@ async fn the_stop_steps_close_the_pool_once() {
     assert!(running.startup.is_none());
     assert!(running.heartbeat.is_none());
     assert!(running.refresh.is_none());
-    let refused = handle.store.session().await.unwrap_err();
-    assert!(refused.to_string().contains("No DB Connected"));
+    let refused = handle
+        .store
+        .session()
+        .await
+        .err()
+        .expect("the closed pool refuses sessions");
+    assert!(matches!(refused, DbError::Pool { .. }));
     drop(handle);
     yield_now().await;
     fixture.close_async().await.unwrap();
@@ -168,14 +183,14 @@ async fn select_usage_redis_ignores_bad_documents(
     lookup: &SecretLookup,
 ) {
     let empty = startup
-        .select_usage_redis(Some(handle), config, env, lookup)
+        .select_usage_redis(Some(handle), config, env, lookup, None, None)
         .await
         .unwrap();
     assert!(empty.is_none());
     set_general_settings(&handle.store, r#"{"coordination_redis":{"port":6380}}"#).await;
     let (logs, guard) = capture_logs();
     let targetless = startup
-        .select_usage_redis(Some(handle), config, env, lookup)
+        .select_usage_redis(Some(handle), config, env, lookup, None, None)
         .await
         .unwrap();
     drop(guard);
@@ -193,11 +208,15 @@ async fn select_usage_redis_ignores_bad_documents(
         )]),
     );
     let error = startup
-        .select_usage_redis(Some(handle), &malformed, env, lookup)
+        .select_usage_redis(Some(handle), &malformed, env, lookup, None, None)
         .await
         .err()
         .expect("the malformed document is rejected");
     assert_eq!(error.step, "select_usage_redis");
+    let expected = CoordinationRedisSettings::from_config(&config_json(&malformed.document.values))
+        .unwrap_err()
+        .to_string();
+    assert!(error.to_string().contains(&expected));
 }
 
 async fn select_usage_redis_ignores_unreadable_config(
@@ -210,7 +229,7 @@ async fn select_usage_redis_ignores_unreadable_config(
     batch_execute(&handle.store, SQL_DROP_CONFIG).await;
     let (logs, guard) = capture_logs();
     let unreadable = startup
-        .select_usage_redis(Some(handle), config, env, lookup)
+        .select_usage_redis(Some(handle), config, env, lookup, None, None)
         .await
         .unwrap();
     drop(guard);
@@ -234,8 +253,16 @@ async fn select_usage_redis_uses_a_persisted_target() {
     let port = refused.address.port();
     let row = format!(r#"{{"coordination_redis":{{"host":"127.0.0.1","port":{port}}}}}"#);
     set_general_settings(&handle.store, &row).await;
+    let (targets, log) = recording_targets();
     let selected = startup
-        .select_usage_redis(Some(handle), &config, &env, &lookup)
+        .select_usage_redis(
+            Some(handle),
+            &config,
+            &env,
+            &lookup,
+            None,
+            Some(targets.as_ref()),
+        )
         .await
         .unwrap()
         .expect("the saved target builds a cache");
@@ -247,6 +274,14 @@ async fn select_usage_redis_uses_a_persisted_target() {
     assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
     assert_eq!(selected.default_ttl, 120);
     assert_eq!(selected.redis_major_version, 6);
+    assert_eq!(
+        log.entries(),
+        vec![
+            String::from("spend_counter"),
+            String::from("cli_sso"),
+            String::from("config"),
+        ]
+    );
     select_usage_redis_ignores_unreadable_config(&startup, handle, &config, &env, &lookup).await;
     close_opened(opened, fixture).await;
 }
@@ -258,26 +293,75 @@ async fn ui_settings_syncs_a_stored_row() {
     let handle = &opened.handle;
     let empty = load_config("", &[]);
     let (empty_logs, empty_guard) = capture_logs();
-    startup.ui_settings(handle, &empty).await.unwrap();
+    let plain_settings = startup.ui_settings(handle, &empty).await.unwrap();
     drop(empty_guard);
     assert!(!empty_logs.contents().contains("Synced UI settings"));
+    assert!(
+        plain_settings
+            .get("forward_client_headers_to_llm_api")
+            .is_none()
+    );
     let payload = r#"{"forward_client_headers_to_llm_api": true}"#;
     execute_sql(&handle.store, SQL_INSERT_UI_SETTINGS, &[&payload]).await;
     let (synced_logs, synced_guard) = capture_logs();
-    startup.ui_settings(handle, &empty).await.unwrap();
+    let synced_settings = startup.ui_settings(handle, &empty).await.unwrap();
     drop(synced_guard);
     assert!(synced_logs.contents().contains(
         "Synced UI settings to general_settings on startup: ['forward_client_headers_to_llm_api']"
     ));
+    assert_eq!(
+        synced_settings.get("forward_client_headers_to_llm_api"),
+        Some(&JsonValue::Bool(true))
+    );
     execute_sql(&handle.store, SQL_INVALIDATE_UI_SETTINGS, &[]).await;
     let (refresh_logs, refresh_guard) = capture_logs();
-    startup.ui_settings(handle, &empty).await.unwrap();
+    let refresh_settings = startup.ui_settings(handle, &empty).await.unwrap();
     drop(refresh_guard);
     assert!(
         refresh_logs
             .contents()
             .contains("Could not refresh UI settings from the database")
     );
+    assert!(
+        refresh_settings
+            .get("forward_client_headers_to_llm_api")
+            .is_none()
+    );
+    close_opened(opened, fixture).await;
+}
+
+#[tokio::test]
+async fn warm_spend_caches_the_stored_proxy_spend() {
+    let (fixture, opened) = open_fixture().await;
+    execute_sql(&opened.handle.store, SQL_INSERT_PROXY_SPEND, &[]).await;
+    let startup = detached_startup();
+    let cache = gateway_cache();
+    let config = load_config("litellm_settings:\n  max_budget: 10\n", &[]);
+    startup
+        .warm_spend(&opened.handle, &config, &cache)
+        .await
+        .unwrap();
+    let cached = timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(value) = cache
+                .cache
+                .async_get(GLOBAL_PROXY_SPEND_CACHE_KEY, true)
+                .await
+            {
+                return value;
+            }
+            yield_now().await;
+        }
+    })
+    .await
+    .expect("warming stores the proxy spend in the shared cache");
+    let Json::Number(amount) = cached else {
+        panic!("the cached proxy spend is a JSON number");
+    };
+    assert_eq!(amount.as_f64(), Some(12.5_f64));
+    let tasks = startup.tasks();
+    tasks.close();
+    tasks.wait().await;
     close_opened(opened, fixture).await;
 }
 
@@ -285,7 +369,7 @@ async fn ui_settings_syncs_a_stored_row() {
 async fn gateway_flush_commits_counts_and_restores_on_failure() {
     let (fixture, opened) = open_fixture().await;
     let handle = &opened.handle;
-    let shutdown = ProductionShutdown;
+    let shutdown = test_shutdown();
     let acc = GatewayRequestAccumulator::default();
     shutdown.flush_gateway_requests(handle, &acc).await.unwrap();
     acc.record("completion", "/v1/chat/completions", 200);
@@ -309,6 +393,26 @@ async fn gateway_flush_commits_counts_and_restores_on_failure() {
     assert!(
         logs.contents()
             .contains("failed to commit 1 rows, retrying on the next flush:")
+    );
+    assert_eq!(acc.drain().len(), 1);
+    close_opened(opened, fixture).await;
+}
+
+#[tokio::test]
+async fn gateway_flush_times_out_and_restores_counts() {
+    let (fixture, opened) = open_fixture().await;
+    let shutdown = test_shutdown().with_gateway_deadline(Duration::ZERO);
+    let acc = GatewayRequestAccumulator::default();
+    acc.record("completion", "/v1/chat/completions", 200);
+    let (logs, guard) = capture_logs();
+    shutdown
+        .flush_gateway_requests(&opened.handle, &acc)
+        .await
+        .unwrap();
+    drop(guard);
+    assert!(
+        logs.contents()
+            .contains("the gateway request upsert timed out after")
     );
     assert_eq!(acc.drain().len(), 1);
     close_opened(opened, fixture).await;

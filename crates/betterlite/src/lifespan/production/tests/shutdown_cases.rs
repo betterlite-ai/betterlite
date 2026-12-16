@@ -1,16 +1,33 @@
+use std::error::Error;
+use std::sync::Arc;
+
 use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_db::spend_flush::redis::jobs::SPEND_JOB_RETRIES;
+use betterlite_server_ops::database_startup::native::Running;
 
+use super::doubles::{RecordingLogs, RecordingPass, test_shutdown};
 use super::support::{
     active_registry, add_refresh_job, cache_runtime, cache_tracker, capture_logs, detached_startup,
     empty_handle, empty_running, environment_map, load_config, scheduler, shutdown_state,
     spend_runtime,
 };
+use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
 use crate::background_jobs::{MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh};
 use crate::job_scheduler::SchedulerState;
 use crate::lifespan::ports::{ShutdownSteps as _, StartupSteps as _};
 use crate::lifespan::production::ProductionShutdown;
-use betterlite_server_ops::database_startup::native::Running;
+
+fn chain_contains(error: &(dyn Error + 'static), needle: &str) -> bool {
+    let mut current: Option<&(dyn Error + 'static)> = Some(error);
+    while let Some(item) = current {
+        if item.to_string().contains(needle) {
+            return true;
+        }
+        current = item.source();
+    }
+    false
+}
 
 async fn remove_job_from_scheduler(
     shutdown: &ProductionShutdown,
@@ -39,7 +56,11 @@ async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
     let startup = detached_startup();
     let config = load_config("", &[]);
     let env = environment_map(&[]);
-    let mut private = startup.model_info_refresh(&config, &env).await.unwrap();
+    let settings = startup.general_settings_store(&config);
+    let mut private = startup
+        .model_info_refresh(&config, &env, None, None, settings)
+        .await
+        .unwrap();
     shutdown
         .remove_model_info_job(&mut private, None)
         .await
@@ -49,7 +70,11 @@ async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
     };
     assert_eq!(scheduler.state(), SchedulerState::Stopped);
     assert!(scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_none());
-    let stopped = startup.model_info_refresh(&config, &env).await.unwrap();
+    let stopped_settings = startup.general_settings_store(&config);
+    let stopped = startup
+        .model_info_refresh(&config, &env, None, None, stopped_settings)
+        .await
+        .unwrap();
     let ModelInfoRefresh::Private(mut stopped_scheduler) = stopped else {
         panic!("the default refresh owns a private scheduler");
     };
@@ -67,7 +92,7 @@ async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
 
 #[tokio::test]
 async fn remove_model_info_job_handles_each_refresh_kind() {
-    let shutdown = ProductionShutdown;
+    let shutdown = test_shutdown();
     let mut disabled = ModelInfoRefresh::Disabled;
     shutdown
         .remove_model_info_job(&mut disabled, None)
@@ -85,7 +110,7 @@ async fn remove_model_info_job_handles_each_refresh_kind() {
 
 #[tokio::test]
 async fn pause_scheduled_jobs_pauses_only_a_running_scheduler() {
-    let shutdown = ProductionShutdown;
+    let shutdown = test_shutdown();
     shutdown.pause_scheduled_jobs(None).await.unwrap();
     let mut stopped = scheduler();
     shutdown
@@ -104,7 +129,7 @@ async fn pause_scheduled_jobs_pauses_only_a_running_scheduler() {
 
 #[tokio::test]
 async fn start_shutdown_is_idempotent_and_wait_for_drain_returns() {
-    let shutdown = ProductionShutdown;
+    let shutdown = test_shutdown();
     let state = shutdown_state();
     assert!(!state.is_shutting_down());
     let (logs, guard) = capture_logs();
@@ -121,7 +146,7 @@ async fn start_shutdown_is_idempotent_and_wait_for_drain_returns() {
 
 #[tokio::test]
 async fn stop_in_flight_jobs_parses_timeouts_and_stops_a_running_scheduler() {
-    let shutdown = ProductionShutdown;
+    let shutdown = test_shutdown();
     let invalid = environment_map(&[
         ("SCHEDULED_JOB_SHUTDOWN_FINISH_TIMEOUT_SECONDS", "bad"),
         ("SCHEDULED_JOB_SHUTDOWN_CANCEL_TIMEOUT_SECONDS", "bad"),
@@ -147,21 +172,82 @@ async fn stop_in_flight_jobs_parses_timeouts_and_stops_a_running_scheduler() {
 }
 
 #[tokio::test]
-async fn flush_spend_counters_and_drain_spend_logs_handle_optional_runtime() {
-    let shutdown = ProductionShutdown;
+async fn flush_spend_counters_selects_the_configured_pass() {
+    let redis = Arc::new(RecordingPass::default());
+    let memory = Arc::new(RecordingPass::default());
+    let redis_port: Arc<dyn SpendFlushPassPort> = Arc::clone(&redis);
+    let memory_port: Arc<dyn SpendFlushPassPort> = Arc::clone(&memory);
+    let shutdown =
+        ProductionShutdown::new(redis_port, memory_port, Arc::new(RecordingLogs::default()));
     shutdown.flush_spend_counters(None).await.unwrap();
+    assert!(redis.calls().is_empty());
+    assert!(memory.calls().is_empty());
+    let memory_runtime = spend_runtime(false, None);
+    shutdown
+        .flush_spend_counters(Some(&memory_runtime))
+        .await
+        .unwrap();
+    assert_eq!(memory.calls(), vec![SPEND_JOB_RETRIES]);
+    assert!(redis.calls().is_empty());
+    let redis_runtime = spend_runtime(true, Some(false));
+    shutdown
+        .flush_spend_counters(Some(&redis_runtime))
+        .await
+        .unwrap();
+    assert_eq!(redis.calls(), vec![SPEND_JOB_RETRIES]);
+    assert_eq!(memory.calls(), vec![SPEND_JOB_RETRIES]);
+}
+
+#[tokio::test]
+async fn flush_spend_counters_reports_a_failing_pass() {
+    let failing = Arc::new(RecordingPass::failing());
+    let shutdown = ProductionShutdown::new(
+        Arc::new(RecordingPass::default()),
+        failing,
+        Arc::new(RecordingLogs::default()),
+    );
+    let runtime = spend_runtime(false, None);
+    let error = shutdown
+        .flush_spend_counters(Some(&runtime))
+        .await
+        .expect_err("a failing memory pass fails the step");
+    assert_eq!(error.step, "flush_spend_counters");
+    assert!(chain_contains(&error, "the in-memory spend flush failed"));
+    assert!(chain_contains(&error, "spend flush failed"));
+}
+
+#[tokio::test]
+async fn drain_spend_logs_drains_queued_rows_and_reports_failures() {
+    let logs = Arc::new(RecordingLogs::with_queued(2));
+    let logs_port: Arc<dyn SpendLogsPort> = Arc::clone(&logs);
+    let shutdown = ProductionShutdown::new(
+        Arc::new(RecordingPass::default()),
+        Arc::new(RecordingPass::default()),
+        logs_port,
+    );
     shutdown.drain_spend_logs(None).await.unwrap();
-    let memory = spend_runtime(false, None);
-    shutdown.flush_spend_counters(Some(&memory)).await.unwrap();
-    shutdown.drain_spend_logs(Some(&memory)).await.unwrap();
-    let redis = spend_runtime(true, Some(false));
-    shutdown.flush_spend_counters(Some(&redis)).await.unwrap();
-    shutdown.drain_spend_logs(Some(&redis)).await.unwrap();
+    assert_eq!(logs.run_calls(), 0);
+    let runtime = spend_runtime(false, None);
+    shutdown.drain_spend_logs(Some(&runtime)).await.unwrap();
+    assert_eq!(logs.run_calls(), 1);
+    let failing_logs = Arc::new(RecordingLogs::failing());
+    let failing_shutdown = ProductionShutdown::new(
+        Arc::new(RecordingPass::default()),
+        Arc::new(RecordingPass::default()),
+        failing_logs,
+    );
+    let failing_runtime = spend_runtime(false, None);
+    let error = failing_shutdown
+        .drain_spend_logs(Some(&failing_runtime))
+        .await
+        .expect_err("a failing log drain fails the step");
+    assert_eq!(error.step, "drain_spend_logs");
+    assert!(error.to_string().contains("spend logs failed"));
 }
 
 #[tokio::test]
 async fn disconnect_response_cache_cancels_the_tracker() {
-    let shutdown = ProductionShutdown;
+    let shutdown = test_shutdown();
     let tracker = cache_tracker();
     shutdown
         .disconnect_response_cache(&tracker, None)
@@ -219,7 +305,7 @@ async fn shutdown_without_running_resources(shutdown: &ProductionShutdown, runni
 
 #[tokio::test]
 async fn shutdown_without_resources_is_noop() {
-    let shutdown = ProductionShutdown;
+    let shutdown = test_shutdown();
     shutdown_without_scheduled_or_spend_resources(&shutdown).await;
     let mut running = empty_running();
     shutdown_without_running_resources(&shutdown, &mut running).await;
@@ -229,18 +315,29 @@ async fn shutdown_without_resources_is_noop() {
 
 #[tokio::test]
 async fn flush_langfuse_reports_the_flush_result() {
-    let shutdown = ProductionShutdown;
+    let shutdown = test_shutdown();
     assert_eq!(shutdown.flush_langfuse().await.unwrap(), Some(true));
 }
 
 #[tokio::test]
-async fn flush_gateway_requests_errors_without_a_database() {
-    let shutdown = ProductionShutdown;
+async fn flush_gateway_requests_logs_and_restores_without_a_database() {
+    let shutdown = test_shutdown();
     let handle = empty_handle();
     let acc = GatewayRequestAccumulator::default();
-    let error = shutdown
+    shutdown
         .flush_gateway_requests(&handle, &acc)
         .await
-        .expect_err("an empty store opens no session");
-    assert_eq!(error.step, "flush_gateway_requests");
+        .unwrap();
+    acc.record("completion", "/v1/chat/completions", 200);
+    let (logs, guard) = capture_logs();
+    shutdown
+        .flush_gateway_requests(&handle, &acc)
+        .await
+        .unwrap();
+    drop(guard);
+    assert!(
+        logs.contents()
+            .contains("failed to commit 1 rows, retrying on the next flush:")
+    );
+    assert_eq!(acc.drain().len(), 1);
 }

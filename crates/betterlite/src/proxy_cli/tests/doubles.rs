@@ -8,6 +8,7 @@ use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::sections::database_startup::startup::StartupSettings;
+use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
@@ -18,7 +19,7 @@ use betterlite_http::health_probe::{HealthTransport, TransportError};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
-use betterlite_server::shared_ports::cache::CacheRuntime;
+use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -32,7 +33,7 @@ use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJo
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::diagnostic_commands::ProcessLauncher;
-use crate::job_scheduler::{BoxFuture, ProxyScheduler};
+use crate::job_scheduler::{BoxFuture, JobFn, ProxyScheduler};
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::LifespanError;
@@ -330,8 +331,13 @@ impl StartupSteps for RecordingStartup {
         Decimal::ZERO
     }
 
-    #[rustfmt::skip]
-    fn database_setup<'run>(&'run self, _config: &'run Config, _environment: &'run BTreeMap<String, String>, _lookup: &'run SecretLookup, _reporter: Arc<dyn HealthFailureReporter>) -> StepFuture<'run, Option<OpenDatabase>> {
+    fn database_setup<'run>(
+        &'run self,
+        _config: &'run Config,
+        _environment: &'run BTreeMap<String, String>,
+        _lookup: &'run SecretLookup,
+        _reporter: Arc<dyn HealthFailureReporter>,
+    ) -> StepFuture<'run, Option<OpenDatabase>> {
         self.recorder.push("database_setup".to_owned());
         Box::pin(async { Ok(None) })
     }
@@ -366,14 +372,25 @@ impl StartupSteps for RecordingStartup {
         })
     }
 
-    #[rustfmt::skip]
-    fn select_usage_redis<'run>(&'run self, _database: Option<&'run DatabaseHandle>, _config: &'run Config, _environment: &'run BTreeMap<String, String>, _lookup: &'run SecretLookup) -> StepFuture<'run, Option<Arc<RedisCache>>> {
+    fn select_usage_redis<'run>(
+        &'run self,
+        _database: Option<&'run DatabaseHandle>,
+        _config: &'run Config,
+        _environment: &'run BTreeMap<String, String>,
+        _lookup: &'run SecretLookup,
+        _previous: Option<&'run Arc<RedisCache>>,
+        _targets: Option<&'run CacheAttachTargets>,
+    ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.recorder.push("select_usage_redis".to_owned());
         Box::pin(async { Ok(None) })
     }
 
-    #[rustfmt::skip]
-    fn build_buffer_redis<'run>(&'run self, _usage_redis: Option<&'run Arc<RedisCache>>, _config: &'run Config, _environment: &'run BTreeMap<String, String>) -> StepFuture<'run, Option<Arc<RedisCache>>> {
+    fn build_buffer_redis<'run>(
+        &'run self,
+        _usage_redis: Option<&'run Arc<RedisCache>>,
+        _config: &'run Config,
+        _environment: &'run BTreeMap<String, String>,
+    ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.recorder.push("build_buffer_redis".to_owned());
         Box::pin(async { Ok(None) })
     }
@@ -413,6 +430,7 @@ impl StartupSteps for RecordingStartup {
         &'run self,
         _database: &'run DatabaseHandle,
         _config: &'run Config,
+        _cache: &'run Arc<GatewayAuthCache>,
     ) -> StepFuture<'run, ()> {
         self.record_step("WarmSpend")
     }
@@ -439,8 +457,9 @@ impl StartupSteps for RecordingStartup {
         &'run self,
         _database: &'run DatabaseHandle,
         _config: &'run Config,
-    ) -> StepFuture<'run, ()> {
-        self.record_step("UiSettings")
+    ) -> StepFuture<'run, SettingsStore> {
+        self.recorder.push("startup UiSettings".to_owned());
+        Box::pin(async { Ok(SettingsStore::from(Section::GeneralSettings)) })
     }
 
     fn background_health_checks<'run>(
@@ -455,8 +474,14 @@ impl StartupSteps for RecordingStartup {
         self.record_step("AdaptiveRouterFlusher")
     }
 
-    #[rustfmt::skip]
-    fn model_info_refresh<'run>(&'run self, _config: &'run Config, _environment: &'run BTreeMap<String, String>) -> StepFuture<'run, ModelInfoRefresh> {
+    fn model_info_refresh<'run>(
+        &'run self,
+        _config: &'run Config,
+        _environment: &'run BTreeMap<String, String>,
+        _refresh: Option<JobFn>,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+        _general_settings: SettingsStore,
+    ) -> StepFuture<'run, ModelInfoRefresh> {
         self.recorder.push("model_info_refresh".to_owned());
         Box::pin(async { Ok(ModelInfoRefresh::Disabled) })
     }

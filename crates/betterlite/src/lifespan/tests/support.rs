@@ -2,14 +2,12 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::io;
 use std::sync::Arc;
-use std::thread::Builder as ThreadBuilder;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::SystemClock;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
-use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::redis_cache::RedisCache;
@@ -43,35 +41,16 @@ fn test_url() -> Option<SecretString> {
         .map(SecretString::from)
 }
 
-pub(super) struct FixtureGuard(pub(super) Option<PostgresFixture>);
-
-impl Drop for FixtureGuard {
-    fn drop(&mut self) {
-        let Some(fixture) = self.0.take() else {
-            return;
-        };
-        let spawned = ThreadBuilder::new()
-            .name("fixture-close".to_owned())
-            .spawn(move || {
-                let _closed = fixture.close();
-            });
-        if let Ok(handle) = spawned {
-            let _joined = handle.join();
-        }
-    }
-}
-
 pub(super) struct OpenedForTest {
     pub(super) database: OpenDatabase,
-    pub(super) guard: FixtureGuard,
+    pub(super) fixture: PostgresFixture,
 }
 
 async fn provision_test_fixture() -> Result<PostgresFixture, StepError> {
-    let statements = catalog_statements(&PACKAGED_CATALOGS).unwrap();
-    PostgresFixture::provision_with_statements(test_url().as_ref(), statements)
+    PostgresFixture::provision_with_statements(test_url().as_ref(), Vec::new())
         .resolve()
         .await
-        .map_err(|error| StepError::new("database_setup", io::Error::other(error.to_string())))
+        .map_err(|error| StepError::new("database_setup", error))
 }
 
 pub(super) async fn open_database(
@@ -94,7 +73,7 @@ pub(super) async fn open_database(
         reader: None,
         state: Arc::new(ProxyState::default()),
     };
-    let opened = open_lifecycle(
+    let opened = match open_lifecycle(
         config,
         &open_environment,
         None,
@@ -102,17 +81,30 @@ pub(super) async fn open_database(
         inputs,
     )
     .await
-    .map_err(|error| StepError::new("database_setup", io::Error::other(error.to_string())))?
-    .ok_or_else(|| {
-        StepError::new(
-            "database_setup",
-            io::Error::other("the database did not open"),
-        )
-    })?;
+    {
+        Ok(Some(opened)) => opened,
+        Ok(None) => {
+            close_fixture_after_error(fixture).await;
+            return Err(StepError::new(
+                "database_setup",
+                io::Error::other("the database did not open"),
+            ));
+        }
+        Err(error) => {
+            close_fixture_after_error(fixture).await;
+            return Err(StepError::new("database_setup", error));
+        }
+    };
     Ok(OpenedForTest {
         database: opened,
-        guard: FixtureGuard(Some(fixture)),
+        fixture,
     })
+}
+
+async fn close_fixture_after_error(fixture: PostgresFixture) {
+    if let Err(error) = fixture.close_async().await {
+        tracing::error!("could not close the test database fixture: {error}");
+    }
 }
 
 pub(super) async fn dead_redis() -> RedisCache {

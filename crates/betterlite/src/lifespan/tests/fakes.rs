@@ -1,19 +1,21 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
+use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
-use betterlite_server::shared_ports::cache::CacheRuntime;
+use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
@@ -24,18 +26,20 @@ use rust_decimal::Decimal;
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::job_scheduler::{BoxFuture, ProxyScheduler};
+use crate::job_scheduler::{BoxFuture, JobFn, ProxyScheduler};
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::startup_checks::database_steps::OpenDatabase;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 use crate::verbose_levels::LevelPlan;
 
+use betterlite_postgres_fixture::connection::PostgresFixture;
+
 use super::super::ports::{
     AgentGrantMigration, ShutdownStep, ShutdownSteps, StartupStep, StartupSteps, StepError,
     StepFuture, StepUnit, TracingSession,
 };
-use super::support::{self, FixtureGuard};
+use super::support;
 use super::{Answer, GrantAnswer, Langfuse, Log};
 
 fn recorded_step(failed: bool, owner: &'static str) -> Result<(), StepError> {
@@ -108,7 +112,7 @@ pub(super) struct RecordingStartup {
     pub(super) steps_that_fail: Mutex<Vec<StartupStep>>,
     pub(super) password_error: Mutex<Option<&'static str>>,
     pub(super) grants: Mutex<VecDeque<GrantAnswer>>,
-    guards: Mutex<Vec<FixtureGuard>>,
+    fixtures: Mutex<Vec<PostgresFixture>>,
 }
 
 impl RecordingStartup {
@@ -126,7 +130,7 @@ impl RecordingStartup {
             steps_that_fail: Mutex::new(Vec::new()),
             password_error: Mutex::new(None),
             grants: Mutex::new(VecDeque::new()),
-            guards: Mutex::new(Vec::new()),
+            fixtures: Mutex::new(Vec::new()),
         }
     }
 
@@ -157,11 +161,24 @@ impl RecordingStartup {
             return Ok(None);
         }
         let opened = support::open_database(config, environment, reporter).await?;
-        self.guards
+        self.fixtures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(opened.guard);
+            .push(opened.fixture);
         Ok(Some(opened.database))
+    }
+
+    pub(super) async fn close_fixtures(&self) -> Result<(), StepError> {
+        let fixtures = take(&mut *self.fixtures.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut first = None;
+        for fixture in fixtures {
+            if let Err(error) = fixture.close_async().await
+                && first.is_none()
+            {
+                first = Some(StepError::new("fixture_cleanup", error));
+            }
+        }
+        first.map_or(Ok(()), Err)
     }
 
     fn redis_step(
@@ -235,13 +252,24 @@ impl StartupSteps for RecordingStartup {
         Box::pin(async move { outcome })
     }
 
-    #[rustfmt::skip]
-    fn select_usage_redis<'run>(&'run self, _database: Option<&'run DatabaseHandle>, _config: &'run Config, _environment: &'run BTreeMap<String, String>, _lookup: &'run SecretLookup) -> StepFuture<'run, Option<Arc<RedisCache>>> {
+    fn select_usage_redis<'run>(
+        &'run self,
+        _database: Option<&'run DatabaseHandle>,
+        _config: &'run Config,
+        _environment: &'run BTreeMap<String, String>,
+        _lookup: &'run SecretLookup,
+        _previous: Option<&'run Arc<RedisCache>>,
+        _targets: Option<&'run CacheAttachTargets>,
+    ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.redis_step("select_usage_redis", self.usage_redis)
     }
 
-    #[rustfmt::skip]
-    fn build_buffer_redis<'run>(&'run self, _usage_redis: Option<&'run Arc<RedisCache>>, _config: &'run Config, _environment: &'run BTreeMap<String, String>) -> StepFuture<'run, Option<Arc<RedisCache>>> {
+    fn build_buffer_redis<'run>(
+        &'run self,
+        _usage_redis: Option<&'run Arc<RedisCache>>,
+        _config: &'run Config,
+        _environment: &'run BTreeMap<String, String>,
+    ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.redis_step("build_buffer_redis", self.buffer_redis)
     }
 
@@ -296,6 +324,7 @@ impl StartupSteps for RecordingStartup {
         &'run self,
         _database: &'run DatabaseHandle,
         _config: &'run Config,
+        _cache: &'run Arc<GatewayAuthCache>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.log_step(StartupStep::WarmSpend)
     }
@@ -312,6 +341,14 @@ impl StartupSteps for RecordingStartup {
         })
     }
 
+    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
+        let logged = self.log_step(StartupStep::BackgroundJobs);
+        Box::pin(async move {
+            logged.await?;
+            Ok(None)
+        })
+    }
+
     fn default_team_budgets<'run>(
         &'run self,
         _database: &'run DatabaseHandle,
@@ -324,8 +361,12 @@ impl StartupSteps for RecordingStartup {
         &'run self,
         _database: &'run DatabaseHandle,
         _config: &'run Config,
-    ) -> BoxFuture<'run, Result<(), StepError>> {
-        self.log_step(StartupStep::UiSettings)
+    ) -> StepFuture<'run, SettingsStore> {
+        let logged = self.log_step(StartupStep::UiSettings);
+        Box::pin(async move {
+            logged.await?;
+            Ok(SettingsStore::from(Section::GeneralSettings))
+        })
     }
 
     fn background_health_checks<'run>(
@@ -344,6 +385,9 @@ impl StartupSteps for RecordingStartup {
         &'run self,
         _config: &'run Config,
         _environment: &'run BTreeMap<String, String>,
+        _refresh: Option<JobFn>,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+        _general_settings: SettingsStore,
     ) -> StepFuture<'run, ModelInfoRefresh> {
         self.log.push("model_info_refresh");
         let answer = self.model_info;

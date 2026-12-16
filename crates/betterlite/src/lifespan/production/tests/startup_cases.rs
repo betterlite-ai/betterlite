@@ -1,38 +1,41 @@
 use std::str::FromStr as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::jwt_claims::settings::JwtAuthSettings;
+use betterlite_config::sections::prompt_injection::PromptInjectionParams;
 use betterlite_config::types::Config;
+use betterlite_guardrails::prompt_injection::hook::PromptInjectionDetection;
+use betterlite_guardrails::prompt_injection::pool::HeuristicsPool;
 use betterlite_models::decisions::Json;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
+use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use tracing::Level;
 use tracing::subscriber::set_default;
 use tracing_subscriber::Registry;
-use tracing_subscriber::filter::Targets;
+use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::registry;
 use tracing_subscriber::reload;
 
+use super::super::config_json;
+use super::doubles::recording_targets;
 use super::support::{
-    FailingTuning, OkTuning, background_health_check_config, buffer_default_config,
-    buffer_disabled_config, buffer_enabled_config, capture_logs, config_with_general,
-    config_with_litellm, detached_startup, empty_handle, environment_map, job_inputs, load_config,
-    no_agents, refused_port, refused_redis_environment, reporter, secret_lookup,
-};
-use crate::background_jobs::{
-    MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh, PROXY_WORKER_HEARTBEAT_JOB_ID,
+    buffer_default_config, buffer_disabled_config, buffer_enabled_config, capture_logs,
+    config_with_general, config_with_general_document, config_with_litellm, detached_startup,
+    empty_handle, environment_map, gateway_cache, load_config, no_agents, refused_port,
+    refused_redis_environment, reporter, secret_lookup,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::job_scheduler::SchedulerState;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::initialize::{CliGeneralConfig, CliModelConfig, CliModelParams};
-use crate::lifespan::ports::{Env, ShutdownSteps as _, StartupSteps as _};
-use crate::lifespan::production::{ProductionShutdown, ProductionStartup};
+use crate::lifespan::ports::{Env, StartupSteps as _};
+use crate::lifespan::production::ProductionStartup;
 use crate::verbose_levels::{LevelPlan, LogLevel};
 
 const JWT_CONFIG: &str = "general_settings:\n  litellm_jwtauth:\n    user_id_jwt_field: os.environ/USER_ID_FIELD\n    user_email_jwt_field: plain@example.com\n    user_id_upsert: true\n    org_id_jwt_field: org\n    issuers:\n      - issuer: https://idp.example.com\n        jwks_url: os.environ/JWKS_URL\n        disable_audience_validation: true\n";
@@ -54,10 +57,6 @@ fn cli_model_config(model: Option<&str>) -> CliModelConfig {
             max_budget: None,
         },
     }
-}
-
-fn config_with_general_document(config: &mut Config, fields: ConfigObject) {
-    config.document.general_settings = fields;
 }
 
 fn budget_config() -> Config {
@@ -98,6 +97,33 @@ async fn apply_verbose_levels_sets_requested_targets_and_ignores_without_layer()
 }
 
 #[tokio::test]
+async fn apply_verbose_levels_preserves_existing_and_default_levels() {
+    let (layer, handle): (
+        reload::Layer<Targets, Registry>,
+        reload::Handle<Targets, Registry>,
+    ) = reload::Layer::new(
+        Targets::new()
+            .with_default(LevelFilter::WARN)
+            .with_target("LiteLLM Proxy", LevelFilter::DEBUG),
+    );
+    let subscriber = registry().with(layer);
+    let _guard = set_default(subscriber);
+    let startup = ProductionStartup::new(handle.clone());
+    startup.apply_verbose_levels(LevelPlan {
+        package: None,
+        router: None,
+        proxy: None,
+    });
+    let targets = handle.clone_current().unwrap();
+    assert!(!targets.would_enable("LiteLLM", &Level::INFO));
+    assert!(targets.would_enable("LiteLLM", &Level::WARN));
+    assert!(!targets.would_enable("LiteLLM Router", &Level::DEBUG));
+    assert!(targets.would_enable("LiteLLM Router", &Level::WARN));
+    assert!(targets.would_enable("LiteLLM Proxy", &Level::DEBUG));
+    assert!(!targets.would_enable("LiteLLM Proxy", &Level::TRACE));
+}
+
+#[tokio::test]
 async fn coordination_settings_reads_the_document() {
     let startup = detached_startup();
     let empty = load_config("", &[]);
@@ -129,11 +155,10 @@ async fn coordination_settings_reads_the_document() {
         .coordination_settings(&malformed)
         .expect_err("the document fails to deserialize");
     assert_eq!(error.step, "coordination_settings");
-    assert!(
-        error
-            .to_string()
-            .contains("the coordination Redis selection failed")
-    );
+    let expected = CoordinationRedisSettings::from_config(&config_json(&malformed.document.values))
+        .unwrap_err()
+        .to_string();
+    assert!(error.to_string().contains(&expected));
 }
 
 #[tokio::test]
@@ -293,7 +318,7 @@ async fn the_usage_redis_is_none_without_redis_config() {
     let lookup = secret_lookup();
     assert!(
         startup
-            .select_usage_redis(None, &empty, &env, &lookup)
+            .select_usage_redis(None, &empty, &env, &lookup, None, None)
             .await
             .unwrap()
             .is_none()
@@ -306,20 +331,65 @@ async fn the_usage_redis_is_none_without_redis_config() {
             ConfigValue::Text("yes".to_owned()),
         )]),
     );
+    let error = startup
+        .select_usage_redis(None, &malformed, &env, &lookup, None, None)
+        .await
+        .expect_err("the malformed document is rejected");
+    assert_eq!(error.step, "select_usage_redis");
+    let handle = empty_handle();
     assert!(
         startup
-            .select_usage_redis(None, &malformed, &env, &lookup)
+            .select_usage_redis(Some(&handle), &empty, &env, &lookup, None, None)
             .await
             .unwrap()
             .is_none()
     );
-    let handle = empty_handle();
+}
+
+#[tokio::test]
+async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
+    let startup = detached_startup();
+    let refused = refused_port();
+    let env = refused_redis_environment(refused.address.port());
+    let previous = startup
+        .build_buffer_redis(None, &buffer_enabled_config(), &env)
+        .await
+        .unwrap()
+        .expect("the buffer flag builds a Redis client");
+    let config = load_config("litellm_settings:\n  enable_redis_auth_cache: true\n", &[]);
+    let (targets, log) = recording_targets();
+    let selected = startup
+        .select_usage_redis(
+            None,
+            &config,
+            &env,
+            &secret_lookup(),
+            Some(&previous),
+            Some(targets.as_ref()),
+        )
+        .await
+        .unwrap()
+        .expect("the previous cache is kept");
+    assert!(Arc::ptr_eq(&selected, &previous));
+    assert_eq!(
+        log.entries(),
+        vec![
+            String::from("spend_counter"),
+            String::from("cli_sso"),
+            String::from("auth"),
+            String::from("config"),
+        ]
+    );
+    let empty = load_config("", &[]);
+    let missing = startup
+        .select_usage_redis(None, &empty, &env, &secret_lookup(), Some(&previous), None)
+        .await
+        .expect_err("an attached cache needs targets");
+    assert_eq!(missing.step, "select_usage_redis");
     assert!(
-        startup
-            .select_usage_redis(Some(&handle), &empty, &env, &lookup)
-            .await
-            .unwrap()
-            .is_none()
+        missing
+            .to_string()
+            .contains("no cache attachment targets were installed")
     );
 }
 
@@ -448,12 +518,41 @@ async fn install_cli_model_refuses_the_quick_start() {
     );
 }
 
+fn judge_detector() -> PromptInjectionDetection {
+    PromptInjectionDetection::new(
+        Some(PromptInjectionParams {
+            heuristics_check: false,
+            vector_db_check: false,
+            llm_api_check: true,
+            llm_api_name: Some("judge".to_owned()),
+            llm_api_system_prompt: Some("system".to_owned()),
+            llm_api_fail_call_string: Some("UNSAFE".to_owned()),
+            reject_as_response: None,
+        }),
+        Decimal::from_str("0.8").unwrap(),
+        HeuristicsPool::new(1, Duration::from_millis(1)),
+    )
+}
+
+fn startup_with_judge_detector() -> ProductionStartup {
+    let startup = detached_startup();
+    startup.register_prompt_injection_detector(judge_detector());
+    startup
+}
+
 #[tokio::test]
 async fn prompt_injection_validates_the_judge_model() {
-    let startup = detached_startup();
+    let plain = detached_startup();
     let empty = load_config("", &[]);
-    startup.prompt_injection(&empty).await.unwrap();
+    plain.prompt_injection(&empty).await.unwrap();
     let params = "litellm_settings:\n  prompt_injection_params:\n    llm_api_check: true\n    llm_api_name: judge\n    llm_api_system_prompt: system\n    llm_api_fail_call_string: UNSAFE\n";
+    let missing = load_config(params, &[]);
+    plain
+        .prompt_injection(&missing)
+        .await
+        .expect("without a registered detector nothing validates");
+    let startup = startup_with_judge_detector();
+    startup.prompt_injection(&empty).await.unwrap();
     let valid = load_config(
         &format!(
             "model_list:\n  - model_name: judge\n    litellm_params:\n      model: openai/gpt-4o\n{params}"
@@ -461,7 +560,10 @@ async fn prompt_injection_validates_the_judge_model() {
         &[],
     );
     startup.prompt_injection(&valid).await.unwrap();
-    let missing = load_config(params, &[]);
+    assert_eq!(
+        startup.prompt_injection_detectors().lock().unwrap().len(),
+        1
+    );
     let error = startup
         .prompt_injection(&missing)
         .await
@@ -509,7 +611,7 @@ async fn proxy_budget_reports_a_missing_budget_duration() {
     let handle = empty_handle();
     let zero = load_config("", &[]);
     startup.proxy_budget(&handle, &zero).await.unwrap();
-    assert!(startup.tasks.is_empty());
+    assert!(startup.tasks().is_empty());
     let mut missing = budget_config();
     let error = startup
         .proxy_budget(&handle, &missing)
@@ -534,9 +636,10 @@ async fn proxy_budget_with_duration_spawns_the_background_upsert() {
     config_with_duration(&mut config, ConfigValue::Text("30d".to_owned()));
     let (logs, guard) = capture_logs();
     startup.proxy_budget(&handle, &config).await.unwrap();
-    assert!(!startup.tasks.is_empty());
-    startup.tasks.close();
-    startup.tasks.wait().await;
+    let tasks = startup.tasks();
+    assert!(!tasks.is_empty());
+    tasks.close();
+    tasks.wait().await;
     drop(guard);
     assert!(
         logs.contents()
@@ -548,17 +651,19 @@ async fn proxy_budget_with_duration_spawns_the_background_upsert() {
 async fn warm_spend_skips_zero_and_logs_failures_in_background() {
     let startup = detached_startup();
     let handle = empty_handle();
+    let cache = gateway_cache();
     startup
-        .warm_spend(&handle, &load_config("", &[]))
+        .warm_spend(&handle, &load_config("", &[]), &cache)
         .await
         .unwrap();
-    assert!(startup.tasks.is_empty());
+    assert!(startup.tasks().is_empty());
     let config = budget_config();
     let (logs, guard) = capture_logs();
-    startup.warm_spend(&handle, &config).await.unwrap();
-    assert!(!startup.tasks.is_empty());
-    startup.tasks.close();
-    startup.tasks.wait().await;
+    startup.warm_spend(&handle, &config, &cache).await.unwrap();
+    let tasks = startup.tasks();
+    assert!(!tasks.is_empty());
+    tasks.close();
+    tasks.wait().await;
     drop(guard);
     assert!(
         logs.contents()
@@ -582,12 +687,39 @@ async fn default_team_budgets_requires_a_master_key(
         .default_team_budgets(handle, &without_teams)
         .await
         .unwrap();
+    let null_teams = load_config(
+        "litellm_settings:\n  default_internal_user_params:\n    teams: null\n",
+        &[],
+    );
+    startup
+        .default_team_budgets(handle, &null_teams)
+        .await
+        .unwrap();
     let teams = load_config(
         "litellm_settings:\n  default_internal_user_params:\n    teams: []\n",
         &[],
     );
+    startup.default_team_budgets(handle, &teams).await.unwrap();
+    let non_list = load_config(
+        "litellm_settings:\n  default_internal_user_params:\n    teams:\n      a: b\n",
+        &[],
+    );
+    let list_error = startup
+        .default_team_budgets(handle, &non_list)
+        .await
+        .expect_err("teams must be a list");
+    assert_eq!(list_error.step, "default_team_budgets");
+    assert!(
+        list_error
+            .to_string()
+            .contains("teams must be a list of objects")
+    );
+    let populated = load_config(
+        "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-1\n",
+        &[],
+    );
     let error = startup
-        .default_team_budgets(handle, &teams)
+        .default_team_budgets(handle, &populated)
         .await
         .expect_err("teams need a master key");
     assert_eq!(error.step, "default_team_budgets");
@@ -603,7 +735,7 @@ async fn default_team_budgets_accepts_valid_and_cached_settings(
     handle: &DatabaseHandle,
 ) {
     let configured = load_config(
-        "general_settings:\n  master_key: sk-test\nlitellm_settings:\n  default_internal_user_params:\n    teams: []\n",
+        "general_settings:\n  master_key: sk-test\nlitellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-1\n",
         &[],
     );
     startup
@@ -620,7 +752,7 @@ async fn default_team_budgets_accepts_valid_and_cached_settings(
         .expect_err("teams must be a list");
     assert_eq!(error.step, "default_team_budgets");
     let cached = load_config(
-        "litellm_settings:\n  default_internal_user_params:\n    teams: []\n",
+        "litellm_settings:\n  default_internal_user_params:\n    teams:\n      - team_id: team-1\n",
         &[],
     );
     let env = environment_map(&[("LITELLM_MASTER_KEY", "sk-env")]);
@@ -646,147 +778,14 @@ async fn ui_settings_warns_without_a_database() {
     let startup = detached_startup();
     let handle = empty_handle();
     let (logs, guard) = capture_logs();
-    startup
+    let settings = startup
         .ui_settings(&handle, &load_config("", &[]))
         .await
         .unwrap();
     drop(guard);
+    assert!(settings.get("forward_client_headers_to_llm_api").is_none());
     assert!(
         logs.contents()
             .contains("Could not refresh UI settings from the database")
     );
-}
-
-#[tokio::test]
-async fn background_health_checks_spawns_only_when_enabled_with_a_database() {
-    let startup = detached_startup();
-    let handle = empty_handle();
-    let disabled = load_config("", &[]);
-    startup
-        .background_health_checks(Some(&handle), &disabled)
-        .await
-        .unwrap();
-    assert!(startup.tasks.is_empty());
-    let enabled = background_health_check_config();
-    startup
-        .background_health_checks(None, &enabled)
-        .await
-        .unwrap();
-    assert!(startup.tasks.is_empty());
-    startup
-        .background_health_checks(Some(&handle), &enabled)
-        .await
-        .unwrap();
-    assert!(!startup.tasks.is_empty());
-}
-
-#[tokio::test]
-async fn adaptive_router_flusher_and_roi_sync_are_no_ops() {
-    let startup = detached_startup();
-    startup.adaptive_router_flusher().await.unwrap();
-    let handle = empty_handle();
-    startup
-        .roi_scheduled_sync(&handle, &load_config("", &[]))
-        .await
-        .unwrap();
-    assert!(startup.start_tracing().await.unwrap().is_none());
-}
-
-async fn model_info_refresh_builds_or_disables(
-    startup: &ProductionStartup,
-    empty: &Config,
-    env: &Env,
-) {
-    let refresh = startup.model_info_refresh(empty, env).await.unwrap();
-    let ModelInfoRefresh::Private(scheduler) = refresh else {
-        panic!("the default refresh owns a private scheduler");
-    };
-    assert_eq!(scheduler.state(), SchedulerState::Running);
-    assert!(scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_some());
-    let disabled = load_config(
-        "general_settings:\n  disable_model_info_refresh: true\n",
-        &[],
-    );
-    let disabled_refresh = startup.model_info_refresh(&disabled, env).await.unwrap();
-    assert!(matches!(disabled_refresh, ModelInfoRefresh::Disabled));
-}
-
-async fn model_info_refresh_rejects_bad_settings(startup: &ProductionStartup, empty: &Config) {
-    let env = environment_map(&[]);
-    let mut malformed = load_config("", &[]);
-    config_with_general_document(
-        &mut malformed,
-        ConfigObject::from([(
-            "disable_model_info_refresh".to_owned(),
-            ConfigValue::Text("yes".to_owned()),
-        )]),
-    );
-    let error = startup
-        .model_info_refresh(&malformed, &env)
-        .await
-        .err()
-        .expect("a non-bool setting is rejected");
-    assert_eq!(error.step, "model_info_refresh");
-    let bad_env = environment_map(&[("APSCHEDULER_MAX_INSTANCES", "0")]);
-    let bad_env_error = startup
-        .model_info_refresh(empty, &bad_env)
-        .await
-        .err()
-        .expect("a zero max_instances is rejected");
-    assert_eq!(bad_env_error.step, "model_info_refresh");
-}
-
-#[tokio::test]
-async fn model_info_refresh_returns_the_private_scheduler_or_disabled() {
-    let startup = detached_startup();
-    let env = environment_map(&[]);
-    let empty = load_config("", &[]);
-    model_info_refresh_builds_or_disables(&startup, &empty, &env).await;
-    model_info_refresh_rejects_bad_settings(&startup, &empty).await;
-    let tuned_env = environment_map(&[
-        ("APSCHEDULER_COALESCE", "false"),
-        ("APSCHEDULER_MISFIRE_GRACE_TIME", "120"),
-        ("APSCHEDULER_MAX_INSTANCES", "2"),
-    ]);
-    startup
-        .model_info_refresh(&empty, &tuned_env)
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn register_jobs_returns_the_scheduler_shutdown_later_pauses() {
-    let startup = detached_startup();
-    let jobs = startup
-        .register_jobs(job_inputs(Arc::new(OkTuning)))
-        .await
-        .unwrap();
-    let mut scheduler = jobs.scheduler;
-    assert_eq!(scheduler.state(), SchedulerState::Running);
-    assert!(scheduler.get_job(PROXY_WORKER_HEARTBEAT_JOB_ID).is_some());
-    ProductionShutdown
-        .pause_scheduled_jobs(Some(&mut scheduler))
-        .await
-        .unwrap();
-    assert_eq!(scheduler.state(), SchedulerState::Paused);
-    let env = environment_map(&[
-        ("SCHEDULED_JOB_SHUTDOWN_FINISH_TIMEOUT_SECONDS", "0"),
-        ("SCHEDULED_JOB_SHUTDOWN_CANCEL_TIMEOUT_SECONDS", "0"),
-    ]);
-    ProductionShutdown
-        .stop_in_flight_jobs(Some(&mut scheduler), &env)
-        .await
-        .unwrap();
-    assert_eq!(scheduler.state(), SchedulerState::Stopped);
-}
-
-#[tokio::test]
-async fn register_jobs_reports_registration_errors() {
-    let startup = detached_startup();
-    let error = startup
-        .register_jobs(job_inputs(Arc::new(FailingTuning)))
-        .await
-        .err()
-        .expect("failing tuning rejects registration");
-    assert_eq!(error.step, "register_jobs");
 }

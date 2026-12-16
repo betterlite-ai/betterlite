@@ -327,7 +327,8 @@ impl Harness {
 
     async fn run(self) -> Outcome {
         let (handle, stderr_handle) = (self.output.clone(), self.stderr.clone());
-        let startup: Arc<dyn StartupSteps> = Arc::new(self.startup);
+        let recording = Arc::new(self.startup);
+        let startup: Arc<dyn StartupSteps> = recording.clone();
         let shutdown: Arc<dyn ShutdownSteps> = Arc::new(self.shutdown);
         let serve: Arc<dyn ProxyServe> = Arc::new(self.serve);
         let startup_hooks = self
@@ -354,8 +355,17 @@ impl Harness {
             shutdown,
             serve,
         };
+        let mut result = run_proxy(inputs).await;
+        if let Err(error) = recording.close_fixtures().await {
+            match &result {
+                Ok(()) => result = Err(LifespanError::Step(error)),
+                Err(primary) => tracing::error!(
+                    "cleaning up the test database fixture failed after {primary}: {error}"
+                ),
+            }
+        }
         Outcome {
-            result: run_proxy(inputs).await,
+            result,
             entries: self.log.entries(),
             output: handle.text(),
             stderr: stderr_handle.text(),
