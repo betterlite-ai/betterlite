@@ -28,14 +28,16 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::error::Leg
 
 use super::super::convert::write_hidden_headers;
 use super::super::error::proxy_error;
+use super::admissions::{
+    LegacyAdmissions, event_token, request_token, set_request_token, strip_request_token,
+};
 use super::catalog::HandleDeploymentLimitCatalog;
 use super::events;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
+    FailureReply, GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
 };
 use crate::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
-use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 
 pub(super) const RATE_LIMIT_REJECTION_MESSAGE: &str =
     "too many concurrent requests are in flight; retry when an active request finishes";
@@ -44,7 +46,7 @@ pub struct LegacyHandler {
     pub(super) admission: LegacyAdmission,
     pub(super) counters: Arc<dyn CounterCache>,
     pub(super) catalog: Arc<HandleDeploymentLimitCatalog>,
-    pub(super) stashes: Arc<RequestStashes>,
+    pub(super) admissions: Arc<LegacyAdmissions>,
 }
 
 impl LegacyHandler {
@@ -88,6 +90,7 @@ impl ProxyCallback for LegacyHandler {
         let mut hooks = HookOverrides::default();
         hooks.request.pre_call = true;
         hooks.post_call.success = true;
+        hooks.post_call.failure = true;
         hooks
     }
 
@@ -117,6 +120,11 @@ impl ProxyCallback for LegacyHandler {
         data: &mut JsonMap,
         _call_type: CallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
+        strip_request_token(data);
+        let call_id = data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
         let mut request = AdmissionRequest {
             model: data
                 .get("model")
@@ -128,17 +136,21 @@ impl ProxyCallback for LegacyHandler {
             .admission
             .pre_call(user_api_key_dict, &mut request)
             .await;
+        let Err(error) = outcome else {
+            let token = self.admissions.admit(call_id.as_deref());
+            set_request_token(&mut request.metadata, &token);
+            let _replaced = data.insert(
+                String::from("metadata"),
+                JsonValue::Object(request.metadata),
+            );
+            return Ok(PreCallReturn::Unchanged);
+        };
         if !request.metadata.is_empty() {
             let _replaced = data.insert(
                 String::from("metadata"),
                 JsonValue::Object(request.metadata),
             );
         }
-        let Err(error) = outcome else {
-            let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
-            let _slot = self.stashes.claim(call_id);
-            return Ok(PreCallReturn::Unchanged);
-        };
         Err(admission_error(error))
     }
 
@@ -148,10 +160,36 @@ impl ProxyCallback for LegacyHandler {
         user_api_key_dict: Option<&UserAPIKeyAuth>,
         response: JsonValue,
     ) -> Result<Option<JsonValue>, ProxyHookError> {
-        let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
+        let token = request_token(data).map(str::to_owned);
         let outcome = self.settle_post_call(user_api_key_dict, response).await;
-        self.stashes.finish_success(call_id, true);
+        self.admissions.finish_success_hook(token.as_deref());
         outcome
+    }
+
+    async fn post_call_failure(
+        &self,
+        request_data: &mut JsonMap,
+        _original_exception: &ProxyHookError,
+        user_api_key_dict: &UserAPIKeyAuth,
+        _traceback: Option<&str>,
+    ) -> Result<FailureReply, ProxyHookError> {
+        let token = request_token(request_data).map(str::to_owned);
+        if !self.admissions.finish_failure(token.as_deref()) {
+            return Ok(FailureReply::Original);
+        }
+        let (metadata_key, global_max_parallel_requests) =
+            events::request_failure_metadata(request_data);
+        let user_api_key =
+            metadata_key.or_else(|| events::authenticated_user_key(user_api_key_dict));
+        let failure = FailureEvent {
+            user_api_key: user_api_key.as_deref(),
+            global_max_parallel_requests,
+            // the admission token already proves admission, so the failure message must not skip the release
+            exception: "",
+            parent_otel_span: None,
+        };
+        log_failure_event(&self.admission.handler, self.counters.as_ref(), &failure).await;
+        Ok(FailureReply::Original)
     }
 }
 
@@ -170,7 +208,7 @@ impl CallbackLogger for LegacyHandler {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        let call_id = event.payload.litellm_call_id.as_deref();
+        let call_id = events::text_field(call.call_details.get("litellm_call_id"));
         let metadata = events::success_metadata(&event.litellm_metadata);
         let model_group = events::model_group(&call);
         let response = events::completion_response(&call.response);
@@ -184,17 +222,13 @@ impl CallbackLogger for LegacyHandler {
             parent_otel_span: None,
         };
         log_success_event(&self.admission.handler, self.counters.as_ref(), &success).await;
-        self.stashes.finish_success(call_id, false);
+        self.admissions.finish_success_logger(call_id.as_deref());
         Ok(())
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        let admitted = self
-            .stashes
-            .remove(Some(event.payload.id.as_str()))
-            .get()
-            .is_some();
-        if !admitted {
+        let token = event_token(&event.litellm_metadata);
+        if !self.admissions.finish_failure(token) {
             return Ok(());
         }
         let (user_api_key, global_max_parallel_requests) =
@@ -202,7 +236,7 @@ impl CallbackLogger for LegacyHandler {
         let failure = FailureEvent {
             user_api_key,
             global_max_parallel_requests,
-            // the stash entry already proves admission, so the failure message must not skip the release
+            // the admission token already proves admission, so the failure message must not skip the release
             exception: "",
             parent_otel_span: None,
         };

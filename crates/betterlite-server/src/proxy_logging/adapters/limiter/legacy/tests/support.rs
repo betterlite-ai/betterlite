@@ -41,10 +41,11 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cach
 };
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::verbose::VerboseConsole;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, TimeDelta};
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
+use super::super::admissions::ADMISSION_METADATA_KEY;
 use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::super::{
     CLASS_NAME, LegacyLimiter, LegacyLimiterInputs, legacy_limiter, legacy_limiter_with_ports,
@@ -94,6 +95,36 @@ pub(super) struct FixedLegacyClock {
 impl LegacyClock for FixedLegacyClock {
     fn now(&self) -> DateTime<FixedOffset> {
         self.now
+    }
+}
+
+pub(super) struct ManualLegacyClock {
+    now: Mutex<DateTime<FixedOffset>>,
+}
+
+impl ManualLegacyClock {
+    pub(super) fn new(now: DateTime<FixedOffset>) -> Self {
+        Self {
+            now: Mutex::new(now),
+        }
+    }
+
+    pub(super) fn set(&self, now: DateTime<FixedOffset>) {
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = now;
+    }
+
+    pub(super) fn advance(&self, seconds: i64) {
+        let current = self.now();
+        let next = current
+            .checked_add_signed(TimeDelta::seconds(seconds))
+            .expect("the manual clock does not overflow");
+        self.set(next);
+    }
+}
+
+impl LegacyClock for ManualLegacyClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -209,6 +240,15 @@ pub(super) fn system_fixture(set_verbose: bool) -> LegacyFixture {
 
 pub(super) fn fixture() -> LegacyFixture {
     fixture_with(Arc::new(RouterHandle::new(None)))
+}
+
+pub(super) fn fixture_with_clock(clock: Arc<dyn LegacyClock>) -> LegacyFixture {
+    fixture_with_ports(
+        Arc::new(RouterHandle::new(None)),
+        false,
+        clock,
+        recording_console(),
+    )
 }
 
 pub(super) async fn flush_tasks(tasks: &TaskTracker) {
@@ -376,8 +416,8 @@ pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
     );
 }
 
-pub(super) fn failure_metadata_for(data: &JsonMap, hash: &str) -> IndexMap<String, Json> {
-    let mut metadata = match data.get("metadata") {
+pub(super) fn failure_metadata_only(data: &JsonMap) -> IndexMap<String, Json> {
+    match data.get("metadata") {
         Some(JsonValue::Object(fields)) => {
             serde_json::from_value::<IndexMap<String, Json>>(JsonValue::Object(fields.clone()))
                 .unwrap_or_default()
@@ -390,9 +430,45 @@ pub(super) fn failure_metadata_for(data: &JsonMap, hash: &str) -> IndexMap<Strin
             | JsonValue::Array(_),
         )
         | None => IndexMap::new(),
-    };
+    }
+}
+
+pub(super) fn failure_metadata_for(data: &JsonMap, hash: &str) -> IndexMap<String, Json> {
+    let mut metadata = failure_metadata_only(data);
     let _previous = metadata.insert(String::from("user_api_key"), Json::Text(hash.to_owned()));
     metadata
+}
+
+pub(super) fn admission_token(data: &JsonMap) -> Option<String> {
+    let Some(JsonValue::Object(metadata)) = data.get("metadata") else {
+        return None;
+    };
+    let Some(JsonValue::Object(carrier)) = metadata.get(ADMISSION_METADATA_KEY) else {
+        return None;
+    };
+    match carrier.get("token") {
+        Some(JsonValue::String(token)) => Some(token.clone()),
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::Array(_)
+            | JsonValue::Object(_),
+        )
+        | None => None,
+    }
+}
+
+pub(super) fn set_admission_token(data: &mut JsonMap, token: &str) {
+    let Some(JsonValue::Object(metadata)) = data.get_mut("metadata") else {
+        panic!("the request carries metadata");
+    };
+    let mut carrier = JsonMap::new();
+    let _carrier_entry = carrier.insert(String::from("token"), JsonValue::String(token.to_owned()));
+    let _metadata_entry = metadata.insert(
+        ADMISSION_METADATA_KEY.to_owned(),
+        JsonValue::Object(carrier),
+    );
 }
 
 pub(super) async fn admit(
