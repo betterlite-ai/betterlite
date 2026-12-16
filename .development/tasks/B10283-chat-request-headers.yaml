@@ -130,6 +130,7 @@ scope:
     - "crates/betterlite-provider/src/vertex_dispatch/execution.rs"
     - "crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs"
     - "crates/betterlite-provider/src/prepared/body/headers.rs"
+    - crates/betterlite-provider/src/prepared/body/headers/**
     - "crates/betterlite-openai/src/chat.rs"
     - "crates/betterlite-openai/src/chat/tests.rs"
     - crates/betterlite-openai/src/request.rs
@@ -291,5 +292,5 @@ pitfalls:
   - "B036's failure.rs posts target.rs's supplied_headers as the logged headers, so keep that function's name and return type and change only its body."
 review_level: security
 budget:
-  max_changed_lines: 1400
+  max_changed_lines: 1800
   max_new_expects: 0
