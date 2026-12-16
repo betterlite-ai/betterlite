@@ -964,6 +964,23 @@ async fn experimental_copilot_headers_override_caller_role_and_vision(
     let _answer = decoded_chat(Subscription::GithubCopilot, &prepared, upstream);
 }
 
+#[tokio::test]
+async fn experimental_copilot_headers_keep_lowercase_caller_entries_before_computed_values() {
+    let body = r#"{"messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"https://images.test/cat.png"}}]}],"headers":{"x-initiator":"agent","copilot-vision-request":"caller-value"}}"#;
+    let authenticated = copilot_headers_for(body, true).await;
+    let values = |name: &str| {
+        authenticated
+            .headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("x-initiator"), ["agent", "user"]);
+    assert_eq!(values("copilot-vision-request"), ["caller-value", "true"]);
+    assert_authorization_is_sensitive(&authenticated);
+}
+
 #[test]
 fn subscription_prepared_debug_hides_the_caller_headers() {
     let root = tempfile::tempdir().expect("a temp dir");

@@ -174,17 +174,21 @@ async fn copilot_validated(
     }
     let messages: Vec<CopilotMessage> = convert(&operation.request.messages)?;
     config.base.api_key = Some(token.clone());
-    let defaults = config
+    let mut defaults = config
         .validate_environment(&messages, Uuid::new_v4())
         .await
         .map_err(|source| copilot_failure(&source))?;
     // Copilot computes role and vision after the caller overrides its defaults.
-    extra.shift_remove("X-Initiator");
-    if defaults.contains_key("Copilot-Vision-Request") {
-        extra.shift_remove("Copilot-Vision-Request");
-    }
+    let initiator = defaults.shift_remove("X-Initiator");
+    let vision = defaults.shift_remove("Copilot-Vision-Request");
     let mut ordered = HeaderEntries::from_iter(defaults);
     ordered.extend(extra);
+    if let Some(value) = initiator {
+        ordered.insert(String::from("X-Initiator"), value);
+    }
+    if let Some(value) = vision {
+        ordered.insert(String::from("Copilot-Vision-Request"), value);
+    }
     Ok(ordered)
 }
 
