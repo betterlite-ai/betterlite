@@ -295,39 +295,41 @@ fn assert_transcription_request(upstream: &Upstream, model: &str, path: &str) {
     let first = captured.first().unwrap();
     assert_eq!(first.path, path);
     assert!(str::from_utf8(&first.body).unwrap().contains("wave"));
-    if model.starts_with("elevenlabs/") {
-        assert!(
-            str::from_utf8(&first.body)
-                .unwrap()
-                .contains("language_code")
-        );
-        assert!(
-            !str::from_utf8(&first.body)
-                .unwrap()
-                .contains("name=\"user\"")
-        );
-    }
-    if model.starts_with("deepgram/") {
-        assert_eq!(first.query.as_deref(), Some("model=nova-2"));
-        assert_eq!(first.body, b"wave");
-        assert_eq!(
-            first.headers.get("content-type").unwrap(),
-            "application/octet-stream"
-        );
-    }
-    if model.starts_with("watsonx/") {
-        assert_eq!(first.query.as_deref(), Some("version=2024-03-13"));
-        assert_eq!(
-            first.headers.get("authorization").unwrap(),
-            "Bearer envtoken"
-        );
-        let body = str::from_utf8(&first.body).unwrap();
-        assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
-        assert!(body.contains("name=\"language\"\r\n\r\nen"));
-        assert!(!body.contains("name=\"project_id\""));
-        assert!(!body.contains("name=\"space_id\""));
+    match model.split_once('/') {
+        Some(("elevenlabs", _)) => assert_elevenlabs_transcription(&first.body),
+        Some(("deepgram", _)) => assert_deepgram_transcription(first),
+        Some(("watsonx", _)) => assert_watsonx_transcription(first),
+        _ => {}
     }
     drop(captured);
+}
+
+fn assert_elevenlabs_transcription(body: &[u8]) {
+    let body = str::from_utf8(body).unwrap();
+    assert!(body.contains("language_code"));
+    assert!(!body.contains("name=\"user\""));
+}
+
+fn assert_deepgram_transcription(first: &Captured) {
+    assert_eq!(first.query.as_deref(), Some("model=nova-2"));
+    assert_eq!(first.body, b"wave");
+    assert_eq!(
+        first.headers.get("content-type").unwrap(),
+        "application/octet-stream"
+    );
+}
+
+fn assert_watsonx_transcription(first: &Captured) {
+    assert_eq!(first.query.as_deref(), Some("version=2024-03-13"));
+    assert_eq!(
+        first.headers.get("authorization").unwrap(),
+        "Bearer envtoken"
+    );
+    let body = str::from_utf8(&first.body).unwrap();
+    assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
+    assert!(body.contains("name=\"language\"\r\n\r\nen"));
+    assert!(!body.contains("name=\"project_id\""));
+    assert!(!body.contains("name=\"space_id\""));
 }
 
 #[tokio::test]
