@@ -16,8 +16,29 @@ use betterlite_core::api::request_destination::parameters::populate_request_para
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+static QUERY_CREDENTIALS: LazyLock<SensitiveDataMasker> = LazyLock::new(|| {
+    let mut masker = SensitiveDataMasker::default();
+    masker.non_sensitive_overrides.clear();
+    masker.sensitive_patterns.extend(
+        [
+            "apikey",
+            "accesstoken",
+            "refreshtoken",
+            "idtoken",
+            "clientsecret",
+            "passwd",
+            "sig",
+        ]
+        .map(str::to_owned),
+    );
+    masker
+});
+
 pub(crate) type Headers = BTreeMap<String, String>;
 #[derive(Clone, Default)]
 pub(crate) struct Received {
@@ -89,8 +110,16 @@ impl BodySource for Source<'_> {
             return Ok(body);
         }
         let uri = &self.parts.uri;
+        // Safety checks need the field names, but deferred bodies and failures can be printed.
         let query = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-            .into_owned()
+            .map(|(name, value)| {
+                let field = if QUERY_CREDENTIALS.is_sensitive_key(&name, &[]) {
+                    REDACTED.to_owned()
+                } else {
+                    value.into_owned()
+                };
+                (name.into_owned(), field)
+            })
             .collect();
         Ok(populate_request_parameters(
             &body,
