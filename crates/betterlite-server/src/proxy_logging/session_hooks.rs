@@ -19,7 +19,6 @@ mod fields;
 mod router_ports;
 mod routing_cache;
 mod routing_hook;
-#[cfg(test)]
 mod tests;
 
 use self::budget_cache::UsageSessionBudgetCache;
