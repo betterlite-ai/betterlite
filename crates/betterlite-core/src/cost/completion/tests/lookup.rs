@@ -3,6 +3,7 @@ use std::future::{Future, pending, ready};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_config::sections::full_model_metadata::TogetherLimits;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::cost_usage::transcription::{
     TranscriptionTokenDetails, TranscriptionTokens, TranscriptionUsage,
@@ -35,7 +36,7 @@ use crate::cost::call_price::model_names::{
     PrefetchTarget, ends_before_breakdown, normalized_usage, select_prefetch_target,
 };
 use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
-use crate::cost::completion::resolver::{MetadataCacheKind, together_tiers, uses_full_cache};
+use crate::cost::completion::resolver::{MetadataCacheKind, together_category, uses_full_cache};
 use crate::cost::completion::tool_source::tool_metadata;
 use crate::cost::context::ProviderInference as _;
 use crate::cost::image_dispatch::policy::ImageResponseView;
@@ -323,7 +324,7 @@ fn selected_target(target: PrefetchTarget, call_type: CallType) -> Option<Prefet
         &ProviderModelSets::default(),
         target,
         call_type,
-        &together_tiers(&BTreeMap::new()).unwrap(),
+        &TogetherLimits::default(),
     )
 }
 
@@ -828,55 +829,31 @@ fn response_usage_present_normalizes_decisions_usage() {
 }
 
 #[test]
-fn together_tiers_read_the_environment_thresholds() {
-    let empty = BTreeMap::from([("TOGETHER_AI_4_B".to_owned(), String::new())]);
+fn together_categories_use_the_first_matching_signed_limit() {
+    let tiers = TogetherLimits {
+        chat: [-1, 8, 21, 41, 80, 110],
+        embedding: [150, 355],
+    };
     assert_eq!(
-        together_tiers(&empty).unwrap(),
-        together_tiers(&BTreeMap::new()).unwrap()
-    );
-    let environment = BTreeMap::from([
-        ("TOGETHER_AI_4_B".to_owned(), " 7 ".to_owned()),
-        ("TOGETHER_AI_8_B".to_owned(), "11".to_owned()),
-        ("TOGETHER_AI_21_B".to_owned(), "22".to_owned()),
-        ("TOGETHER_AI_41_B".to_owned(), "43".to_owned()),
-        ("TOGETHER_AI_80_B".to_owned(), "84".to_owned()),
-        ("TOGETHER_AI_110_B".to_owned(), "111".to_owned()),
-        ("TOGETHER_AI_EMBEDDING_150_M".to_owned(), "155".to_owned()),
-        ("TOGETHER_AI_EMBEDDING_350_M".to_owned(), "355".to_owned()),
-    ]);
-    let tiers = together_tiers(&environment).unwrap();
-    assert_eq!(tiers.chat.map(|tier| tier.0), [7, 11, 22, 43, 84, 111]);
-    assert_eq!(tiers.embedding.map(|tier| tier.0), [155, 355]);
-    let invalid = BTreeMap::from([("TOGETHER_AI_4_B".to_owned(), "seven".to_owned())]);
-    let error = together_tiers(&invalid).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "environment variable TOGETHER_AI_4_B must be a number"
-    );
-    let negative = BTreeMap::from([("TOGETHER_AI_4_B".to_owned(), "-1".to_owned())]);
-    let disabled = together_tiers(&negative).unwrap();
-    assert_eq!(disabled.chat.first().unwrap().0, -1);
-    assert_eq!(
-        disabled.category("model-0B", CallType::Completion),
+        together_category(&tiers, "model-0B", CallType::Completion),
         "together-ai-4.1b-8b"
     );
     assert_eq!(
-        tiers.category("mixtral-8x7B", CallType::Completion),
-        "together-ai-up-to-4b"
+        together_category(&tiers, "mixtral-8x7B", CallType::Completion),
+        "together-ai-4.1b-8b"
     );
     assert_eq!(
-        tiers.category("embed-356M", CallType::Aembedding),
+        together_category(&tiers, "embed-356M", CallType::Aembedding),
         "embed-356m"
     );
 }
 
 #[test]
 fn configured_tiers_change_the_prefetch_target() {
-    let tiers = together_tiers(&BTreeMap::from([
-        ("TOGETHER_AI_4_B".to_owned(), "7".to_owned()),
-        ("TOGETHER_AI_EMBEDDING_150_M".to_owned(), "50".to_owned()),
-    ]))
-    .unwrap();
+    let tiers = TogetherLimits {
+        chat: [7, 8, 21, 41, 80, 110],
+        embedding: [50, 350],
+    };
     let chat = select_prefetch_target(
         &lookup(),
         &ProviderModelSets::default(),
@@ -901,6 +878,23 @@ fn configured_tiers_change_the_prefetch_target() {
     )
     .expect("a togethercomputer model is selected");
     assert_eq!(platform.model, "together-ai-4.1b-8b");
+}
+
+#[rstest]
+#[case::four("4b", "together-ai-up-to-4b")]
+#[case::eight("8b", "together-ai-4.1b-8b")]
+#[case::twenty_one("21b", "together-ai-8.1b-21b")]
+#[case::forty_one("41b", "together-ai-21.1b-41b")]
+#[case::eighty("80b", "together-ai-41.1b-80b")]
+#[case::last("110b", "together-ai-81.1b-110b")]
+#[case::above("111b", "111b")]
+#[case::first_match("base-21b-4b", "together-ai-8.1b-21b")]
+fn together_chat_thresholds_are_inclusive(#[case] model: &str, #[case] expected: &str) {
+    let limits = TogetherLimits::default();
+    assert_eq!(
+        together_category(&limits, model, CallType::Completion),
+        expected
+    );
 }
 
 #[rstest]

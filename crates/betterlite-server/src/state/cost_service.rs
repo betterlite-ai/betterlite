@@ -70,12 +70,8 @@ fn build(
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),
     };
-    let cache = ModelInfoCache::new(
-        config
-            .sections
-            .full_model_metadata
-            .default_max_lru_cache_size,
-    );
+    let metadata = &config.sections.full_model_metadata;
+    let cache = ModelInfoCache::new(metadata.default_max_lru_cache_size);
     let lookup = CatalogLookup::new(&bytes, Arc::clone(&shared.bundled_catalog), settings)
         .map_err(CostServiceError::Lookup)?;
     let hf = HfConfigClient {
@@ -88,5 +84,5 @@ fn build(
         Policies::native(),
         database,
     )?
-    .with_model_info(hf, cache))
+    .with_model_info(hf, cache, metadata.together))
 }

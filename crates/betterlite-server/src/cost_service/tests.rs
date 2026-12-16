@@ -8,6 +8,7 @@ use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::full_model_metadata::TogetherLimits;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::cost::call_price::CustomCostPerToken;
 use betterlite_core::cost::completion::args::{
@@ -89,12 +90,12 @@ fn configured_service(
     adjustments: &AdjustmentSettings,
     client: TestClient,
     capacity: i64,
-    environment: BTreeMap<String, String>,
+    tiers: TogetherLimits,
 ) -> HfService {
     let settings = LookupSettings {
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
-        environment,
+        environment: BTreeMap::new(),
         registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
@@ -109,7 +110,7 @@ fn configured_service(
     };
     CostService::new(lookup, adjustments, Policies::native(), database)
         .expect("the fixture catalog parses")
-        .with_model_info(hf, ModelInfoCache::new(capacity))
+        .with_model_info(hf, ModelInfoCache::new(capacity), tiers)
 }
 struct Counter;
 #[async_trait]
@@ -266,7 +267,7 @@ fn hf_service(capacity: i64) -> (HfService, Arc<FetchLog>) {
     let log = Arc::new(FetchLog::default());
     let client = TestClient(Arc::clone(&log), None);
     let defaults = AdjustmentSettings::default();
-    let service = configured_service(&defaults, client, capacity, BTreeMap::new());
+    let service = configured_service(&defaults, client, capacity, TogetherLimits::default());
     (service, log)
 }
 fn hf_response<'view>(
@@ -385,7 +386,7 @@ async fn the_configured_discount_reaches_the_charge() {
         .cost_discount_config
         .insert("openai".to_owned(), AdjustmentEntry::Percent(dec("0.5")));
     let client = TestClient(Arc::new(FetchLog::default()), None);
-    let service = configured_service(&adjustments, client, 0, BTreeMap::new());
+    let service = configured_service(&adjustments, client, 0, TogetherLimits::default());
     let usage = chat_usage();
     let response = hf_response(&usage, None, "gpt-4o");
     let args = billing_args(Some(&response), "gpt-4o", Some("openai"), None);
@@ -422,7 +423,7 @@ async fn an_image_call_is_priced_by_the_provider_image_policy() {
 #[test]
 fn the_slot_builds_the_shared_service_from_the_bundled_catalog() {
     let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
+        lookup: BTreeMap::from([("TOGETHER_AI_4_B".to_owned(), "6".to_owned())]),
     }
     .load("litellm_settings:\n  DEFAULT_MAX_LRU_CACHE_SIZE: 7\n")
     .expect("the configured cache size loads");
@@ -430,6 +431,7 @@ fn the_slot_builds_the_shared_service_from_the_bundled_catalog() {
     let state = shared(catalog, transport(), BTreeMap::new()).unwrap();
     let slot = Slot::new(&config, &state);
     let service = slot.service.unwrap();
+    assert_eq!(service.tiers.chat, [6, 8, 21, 41, 80, 110]);
     let hf = service.hf.as_ref().unwrap();
     assert_eq!(hf.base_url.as_str(), HF_CONFIG_BASE_URL);
     assert!(Arc::ptr_eq(&hf.client.policy, &state.http.policy));
@@ -497,9 +499,9 @@ async fn skipped_charges_skip_hf_prefetch() {
 }
 #[tokio::test]
 async fn pending_transport_keeps_the_soft_charge() {
-    let environment = BTreeMap::new();
+    let tiers = TogetherLimits::default();
     let client = TestClient(Arc::new(FetchLog::default()), Some(Arc::new(Notify::new())));
-    let service = configured_service(&AdjustmentSettings::default(), client, 64, environment);
+    let service = configured_service(&AdjustmentSettings::default(), client, 64, tiers);
     let usage = chat_usage();
     let response = hf_response(&usage, None, "org/model");
     let args = hf_args(&response);
@@ -529,8 +531,8 @@ async fn poll_runs_the_prefetch_before_pricing() {
     let log = Arc::new(FetchLog::default());
     let release = Arc::new(Notify::new());
     let client = TestClient(Arc::clone(&log), Some(Arc::clone(&release)));
-    let environment = BTreeMap::new();
-    let service = configured_service(&AdjustmentSettings::default(), client, 64, environment);
+    let tiers = TogetherLimits::default();
+    let service = configured_service(&AdjustmentSettings::default(), client, 64, tiers);
     let usage = chat_usage();
     let response = hf_response(&usage, None, "org/model");
     let args = hf_args(&response);
@@ -844,8 +846,10 @@ async fn together_threshold_environment_changes_the_target(
 ) {
     let log = Arc::new(FetchLog::default());
     let client = TestClient(Arc::clone(&log), None);
-    let environment = BTreeMap::from([(name.to_owned(), value.to_owned())]);
-    let service = configured_service(&AdjustmentSettings::default(), client, 64, environment);
+    let lookup = BTreeMap::from([(name.to_owned(), value.to_owned())]);
+    let config = ConfigLoader { lookup }.load("").unwrap();
+    let tiers = config.sections.full_model_metadata.together;
+    let service = configured_service(&AdjustmentSettings::default(), client, 64, tiers);
     let args = billing_args(None, "huggingface/togethercomputer/example-7b", None, None);
     prefetch_expect(&service, &log, &args, Some(key)).await;
 }

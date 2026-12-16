@@ -1,4 +1,5 @@
-use crate::cost::completion::resolver::TogetherTiers;
+use crate::cost::completion::resolver::together_category;
+use betterlite_config::sections::full_model_metadata::TogetherLimits;
 use betterlite_logging::fields::usage::Usage;
 use betterlite_models::price_lookup::PriceLookup;
 use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
@@ -125,14 +126,14 @@ pub fn select_prefetch_target(
     replicate_models: &ProviderModelSets,
     mut target: PrefetchTarget,
     call_type: CallType,
-    tiers: &TogetherTiers,
+    tiers: &TogetherLimits,
 ) -> Option<PrefetchTarget> {
     if matches!(call_type, CallType::Search | CallType::Asearch) {
         target.model = search_model(&target);
         return Some(target);
     }
     if selects_together_category(lookup, &target) {
-        target.model = tiers.category(&target.model, call_type);
+        target.model = together_category(tiers, &target.model, call_type);
         return Some(target);
     }
     if unmapped_replicate(lookup, replicate_models, &target.model) {

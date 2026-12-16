@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_env::{EnvError, number};
+use betterlite_config::sections::full_model_metadata::TogetherLimits;
 use betterlite_models::decisions::Json;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::off_peak::schema::OffPeakBlockEntry;
@@ -54,60 +54,38 @@ pub(super) fn priced_model(raw: &str) -> Option<PricedModel> {
     })
 }
 
-// Together's environment limits are signed, so even a zero-parameter model can skip a negative limit.
-#[derive(Debug, PartialEq, Eq)]
-pub struct TogetherTiers {
-    pub(super) chat: [(i64, &'static str); 6],
-    pub(super) embedding: [(i64, &'static str); 2],
-}
+const CHAT: [&str; 6] = [
+    "together-ai-up-to-4b",
+    "together-ai-4.1b-8b",
+    "together-ai-8.1b-21b",
+    "together-ai-21.1b-41b",
+    "together-ai-41.1b-80b",
+    "together-ai-81.1b-110b",
+];
+const EMBEDDING: [&str; 2] = [
+    "together-ai-embedding-up-to-150m",
+    "together-ai-embedding-151m-to-350m",
+];
 
-pub fn together_tiers(environment: &BTreeMap<String, String>) -> Result<TogetherTiers, EnvError> {
-    let limit = |name: &str, fallback| {
-        let value = environment.get(name).map_or("", String::as_str);
-        number::<i64>(name, value).map(|parsed| parsed.unwrap_or(fallback))
+pub(crate) fn together_category(tiers: &TogetherLimits, model: &str, kind: CallType) -> String {
+    let (suffix, limits, labels) = if matches!(kind, CallType::Embedding | CallType::Aembedding) {
+        ('m', tiers.embedding.as_slice(), EMBEDDING.as_slice())
+    } else {
+        ('b', tiers.chat.as_slice(), CHAT.as_slice())
     };
-    Ok(TogetherTiers {
-        chat: [
-            (limit("TOGETHER_AI_4_B", 4)?, "together-ai-up-to-4b"),
-            (limit("TOGETHER_AI_8_B", 8)?, "together-ai-4.1b-8b"),
-            (limit("TOGETHER_AI_21_B", 21)?, "together-ai-8.1b-21b"),
-            (limit("TOGETHER_AI_41_B", 41)?, "together-ai-21.1b-41b"),
-            (limit("TOGETHER_AI_80_B", 80)?, "together-ai-41.1b-80b"),
-            (limit("TOGETHER_AI_110_B", 110)?, "together-ai-81.1b-110b"),
-        ],
-        embedding: [
-            (
-                limit("TOGETHER_AI_EMBEDDING_150_M", 150)?,
-                "together-ai-embedding-up-to-150m",
-            ),
-            (
-                limit("TOGETHER_AI_EMBEDDING_350_M", 350)?,
-                "together-ai-embedding-151m-to-350m",
-            ),
-        ],
-    })
-}
-
-impl TogetherTiers {
-    pub(crate) fn category(&self, model: &str, call_type: CallType) -> String {
-        let (suffix, tiers) = if matches!(call_type, CallType::Embedding | CallType::Aembedding) {
-            ('m', self.embedding.as_slice())
-        } else {
-            ('b', self.chat.as_slice())
-        };
-        let name = model.to_lowercase();
-        let digits = name.match_indices(suffix).find_map(|(end, _)| {
-            let prefix = name.get(..end)?;
-            let start = prefix
-                .trim_end_matches(|digit: char| digit.is_ascii_digit())
-                .len();
-            prefix.get(start..).filter(|run| !run.is_empty())
-        });
-        digits
-            .and_then(|run| run.parse::<i64>().ok())
-            .and_then(|size| tiers.iter().find(|(limit, _)| size <= *limit))
-            .map_or(name, |(_, category)| (*category).to_owned())
-    }
+    let name = model.to_lowercase();
+    let digits = name.match_indices(suffix).find_map(|(end, _)| {
+        let prefix = name.get(..end)?;
+        let start = prefix
+            .trim_end_matches(|digit: char| digit.is_ascii_digit())
+            .len();
+        prefix.get(start..).filter(|run| !run.is_empty())
+    });
+    digits
+        .and_then(|run| run.parse::<i64>().ok())
+        .and_then(|size| limits.iter().position(|limit| size <= *limit))
+        .and_then(|index| labels.get(index))
+        .map_or(name, |label| (*label).to_owned())
 }
 
 #[must_use]

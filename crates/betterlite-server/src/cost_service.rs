@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
+use betterlite_config::sections::full_model_metadata::TogetherLimits;
 use betterlite_core::cost::call_price::model_names::ends_before_breakdown;
 use betterlite_core::cost::call_price::policy::ProviderPricePolicy;
 use betterlite_core::cost::completion::args::{
@@ -10,7 +11,7 @@ use betterlite_core::cost::completion::args::{
 use betterlite_core::cost::completion::completion_cost as completion_stage;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
 use betterlite_core::cost::completion::reading;
-use betterlite_core::cost::completion::resolver::{TogetherTiers, together_tiers, uses_full_cache};
+use betterlite_core::cost::completion::resolver::uses_full_cache;
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
 use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput, ResponseView};
@@ -44,8 +45,6 @@ const COST_HEADER: &str = "llm_provider-x-litellm-response-cost";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CostServiceError {
-    #[error(transparent)]
-    Threshold(#[from] betterlite_env::EnvError),
     #[error("the price lookup could not be built: {0}")]
     Lookup(#[from] LookupError),
     #[error("the image size pattern could not be built: {0}")]
@@ -74,7 +73,7 @@ impl Policies<ProviderFormulas> {
 pub struct CostService<Formulas, Client = ProxiedClient> {
     // The transport belongs to the async charge paths only. Other server users borrow the synchronous catalog.
     hf: Option<HfConfigClient<Client>>,
-    tiers: TogetherTiers,
+    tiers: TogetherLimits,
     pub(crate) lookup: CatalogLookup,
     pub(crate) policies: Policies<Formulas>,
     pub(crate) pattern: SizePattern,
@@ -113,7 +112,7 @@ where
         models.add_known_models(lookup.resolution().catalog);
         Ok(Self {
             hf: None,
-            tiers: together_tiers(lookup.resolution().environment)?,
+            tiers: TogetherLimits::default(),
             lookup,
             policies,
             pattern: SizePattern::new()?,
@@ -129,7 +128,9 @@ where
         mut self,
         hf: HfConfigClient<Client>,
         cache: ModelInfoCache,
+        tiers: TogetherLimits,
     ) -> Self {
+        self.tiers = tiers;
         self.lookup = self.lookup.with_cache(cache);
         self.hf = Some(hf);
         self
