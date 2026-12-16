@@ -146,11 +146,11 @@ fn masked_json_text(masker: &SensitiveDataMasker, text: &str, depth: usize) -> S
     let Ok(parsed) = serde_json::from_str::<Json>(text) else {
         return REDACTED.to_owned();
     };
-    let cleaned = masked_json(masker, &parsed, depth.saturating_add(1));
-    if cleaned == parsed {
+    let output = masked_json(masker, &parsed, depth.saturating_add(1));
+    if output == parsed {
         return text.to_owned();
     }
-    serde_json::to_string(&cleaned).unwrap_or_else(|_error| REDACTED.to_owned())
+    serde_json::to_string(&output).unwrap_or_else(|_error| REDACTED.to_owned())
 }
 
 fn masked_json(masker: &SensitiveDataMasker, value: &Json, depth: usize) -> Json {
