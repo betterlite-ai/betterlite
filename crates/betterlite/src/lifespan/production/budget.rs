@@ -32,6 +32,7 @@ use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::types::Config;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DbGateClock};
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
@@ -91,7 +92,7 @@ fn build_global_spend(
 ) -> StepResult<DatabaseGlobalSpend> {
     let built = GatewayAuthCache::build(&cfg.sections.auth_cache)
         .map_err(|error| StepError::new("warm_spend", error))?;
-    let rows: Arc<dyn ProxyBudgetRows> = Arc::clone(&db.store);
+    let rows: Arc<dyn ProxyBudgetRows> = Arc::<PostgresStore>::clone(&db.store);
     let tasks = steps.tasks.clone();
     let prefix = GLOBAL_SPEND_LOG_PREFIX.to_owned();
     Ok(DatabaseGlobalSpend::new(

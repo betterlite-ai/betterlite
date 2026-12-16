@@ -81,7 +81,7 @@ use crate::deployment_sync::ports::{ConfigParamError, ConfigParams, DatabaseHand
 use crate::job_scheduler::env::JobDefaults;
 use crate::job_scheduler::triggers::IntervalTrigger;
 use crate::job_scheduler::{
-    BoxFuture, Clock, JobFn, JobSpec, ProxyScheduler, SystemClock as JobSystemClock,
+    BoxFuture, JobFn, JobSpec, ProxyScheduler, SystemClock as JobSystemClock,
 };
 use crate::lifespan::ports::{Env, StartupSteps as _};
 use crate::lifespan::production::ProductionStartup;
