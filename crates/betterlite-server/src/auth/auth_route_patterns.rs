@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_route_patterns::canonical::{
@@ -117,10 +117,16 @@ pub(crate) async fn run_auth_stage(
 async fn websocket_authorized(
     state: Arc<ServerState>,
     master_key: Option<SecretString>,
-    request: Request,
+    mut request: Request,
     next: Next,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Response {
+    // the synthetic realtime body is JSON whatever Content-Type the handshake carried
+    let original_content_type = request.headers().get(header::CONTENT_TYPE).cloned();
+    request.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
     match Box::pin(virtual_key_authorize(
         state,
         master_key,
@@ -129,7 +135,19 @@ async fn websocket_authorized(
     ))
     .await
     {
-        Ok(authenticated) => next.run(authenticated).await,
+        Ok(mut authenticated) => {
+            match original_content_type {
+                Some(value) => {
+                    authenticated
+                        .headers_mut()
+                        .insert(header::CONTENT_TYPE, value);
+                }
+                None => {
+                    authenticated.headers_mut().remove(header::CONTENT_TYPE);
+                }
+            }
+            next.run(authenticated).await
+        }
         Err(denied) => {
             if let Some(failure) = denied.failure.as_deref() {
                 tracing::debug!(?failure, "the WebSocket key check was rejected");

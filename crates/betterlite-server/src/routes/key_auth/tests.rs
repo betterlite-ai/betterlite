@@ -69,6 +69,17 @@ async fn sensitivity_handler(
     }
 }
 
+async fn content_type_handler(
+    Extension(_auth): Extension<UserAPIKeyAuth>,
+    headers: HeaderMap,
+) -> String {
+    headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 #[derive(Deserialize)]
 struct EchoedAuth {
     api_key: Option<String>,
@@ -592,6 +603,47 @@ async fn websocket_mixed_case_form_content_type_with_latin1_parameter_reaches_ha
         .await
         .unwrap();
     assert_master_key_reached(response).await;
+}
+
+#[rstest]
+#[case::urlencoded("Application/x-www-form-urlencoded; charset=UTF-8")]
+#[case::multipart("Multipart/Form-Data; boundary=test")]
+#[tokio::test]
+async fn websocket_mixed_case_form_content_type_enforces_virtual_key_model(
+    #[case] content_type: &str,
+) {
+    let state = state_with_virtual_key(&["gpt-allowed"]);
+    let headers = [
+        ("sec-websocket-protocol", "openai-insecure-api-key.sk-test"),
+        ("content-type", content_type),
+    ];
+    let denied = upgrade_response(&state, "/v1/realtime?model=gpt-denied", &headers).await;
+    assert_empty_forbidden(denied).await;
+    let allowed = upgrade_response(&state, "/v1/realtime?model=gpt-allowed", &headers).await;
+    assert_virtual_key_reached(allowed).await;
+}
+
+#[tokio::test]
+async fn websocket_handshake_preserves_content_type_header_for_handler() {
+    let state = state_with_master_key();
+    let content_type = "Application/x-www-form-urlencoded; charset=UTF-8";
+    let router = with_key_auth(
+        Router::new().route("/v1/realtime", get(content_type_handler)),
+        &state,
+    );
+    let response = router
+        .oneshot(upgrade_request(
+            "/v1/realtime",
+            &[
+                ("sec-websocket-protocol", PROTOCOL_KEY),
+                ("content-type", content_type),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_bytes(response).await;
+    assert_eq!(&*body, content_type.as_bytes());
 }
 
 #[rstest]
