@@ -15,15 +15,16 @@ use betterlite_openai::cohere_chat_v2::reply::{
 use betterlite_openai::cohere_streams;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
+use http::HeaderMap;
 use uuid::Uuid;
 
 use super::Common;
 use super::error::FamilyError;
-use super::request::{http_headers, url};
+use super::request::url;
 use super::{Call, CohereChatDecode, Decode, EmbeddingRerankPrepared, EmbeddingRerankResult};
 use crate::prepared::body::{
     self,
-    headers::{mark_sensitive, supplied_error},
+    headers::{insert_headers, mark_sensitive, supplied_error},
 };
 use crate::prepared::deployment::Deployment;
 
@@ -66,7 +67,8 @@ pub fn prepare(
         deployment,
     )?;
     let decode = envelope(route, model, request.clone());
-    let mut wire_headers = http_headers(&headers)?;
+    let mut wire_headers = HeaderMap::new();
+    insert_headers(&mut wire_headers, Some(&headers))?;
     mark_sensitive(&mut wire_headers);
     Ok(EmbeddingRerankPrepared(Call {
         url: url("cohere", &base)?,

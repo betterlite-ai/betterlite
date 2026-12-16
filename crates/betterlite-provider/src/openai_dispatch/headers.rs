@@ -4,7 +4,10 @@ use http::{HeaderMap, HeaderValue};
 use secrecy::ExposeSecret as _;
 
 use crate::operation::OperationError;
-use crate::prepared::body::headers::{authorization_value, insert_headers, openai_defaults};
+use crate::prepared::body::headers::{
+    authorization_value, experimental_headers, header_entries, insert_headers,
+    insert_ordered_headers, openai_defaults,
+};
 use crate::prepared::deployment::Deployment;
 
 use super::call::Composition;
@@ -44,29 +47,37 @@ pub fn chat_headers(
     supplied: Option<&Headers>,
     experimental: bool,
 ) -> Result<HeaderMap, OpenAiProviderError> {
-    let authorization = deployment
+    let entries = supplied.map_or_else(Vec::new, header_entries);
+    chat_headers_entries(deployment, &entries, experimental)
+}
+
+pub fn chat_headers_entries(
+    deployment: &Deployment,
+    entries: &[(String, String)],
+    experimental: bool,
+) -> Result<HeaderMap, OpenAiProviderError> {
+    if experimental {
+        return experimental_headers(deployment, None, entries).map_err(OpenAiProviderError::from);
+    }
+    let authorization = authorization_header(deployment)?;
+    // the OpenAI SDK sends JSON for a stream too, and merges the caller's headers over its own
+    let mut headers = openai_defaults("application/json", deployment.organization.as_deref())?;
+    headers.insert(AUTHORIZATION, authorization.clone());
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    insert_ordered_headers(&mut headers, entries)?;
+    if deployment.authorization.is_some() {
+        headers.insert(AUTHORIZATION, authorization);
+    }
+    Ok(headers)
+}
+
+fn authorization_header(deployment: &Deployment) -> Result<HeaderValue, OpenAiProviderError> {
+    let credential = deployment
         .credential()
         .ok_or(OpenAiProviderError::Operation(
             OperationError::MissingApiKey,
         ))?;
-    let authorization_header = authorization_value(authorization.expose_secret())?;
-    // the base handler takes the caller's headers, adds Content-Type when absent, and sets the key over them
-    if experimental {
-        let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        insert_headers(&mut headers, supplied)?;
-        headers.insert(AUTHORIZATION, authorization_header);
-        return Ok(headers);
-    }
-    // the OpenAI SDK sends JSON for a stream too, and merges the caller's headers over its own
-    let mut headers = openai_defaults("application/json", deployment.organization.as_deref())?;
-    headers.insert(AUTHORIZATION, authorization_header.clone());
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    insert_headers(&mut headers, supplied)?;
-    if deployment.authorization.is_some() {
-        headers.insert(AUTHORIZATION, authorization_header);
-    }
-    Ok(headers)
+    authorization_value(credential.expose_secret()).map_err(OpenAiProviderError::from)
 }
 
 pub fn embedding_headers(

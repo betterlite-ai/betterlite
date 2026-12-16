@@ -107,3 +107,34 @@ fn header_precedence_for_perplexity_and_nvidia(
     let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
     assert!(!body.contains_key("headers") && !body.contains_key("extra_headers"));
 }
+
+#[test]
+fn base_handler_keeps_lowercase_caller_authorization_beside_the_route_key() {
+    let model = "sonar";
+    let (provider, mut entry) = routed_deployment(
+        HostedPlatform::Perplexity,
+        model,
+        "https://hosted.example/v1",
+    );
+    experimental(&mut entry);
+    let operation = chat(
+        model,
+        false,
+        ",\"headers\":{\"authorization\":\"Bearer caller-lower\"}",
+    );
+    let prepared = provider
+        .prepare(&operation, &entry, &catalog())
+        .expect("the hosted chat prepares");
+    let PreparedRequest::HostedPlatform(sent) = prepared else {
+        panic!("hosted chat request");
+    };
+    let values: Vec<&str> = sent
+        .chat
+        .http
+        .headers
+        .get_all("authorization")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, vec!["Bearer key", "Bearer caller-lower"]);
+}

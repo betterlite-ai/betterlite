@@ -65,7 +65,9 @@ fn wire_headers(
                 && matches!(platform, NvidiaNim | Perplexity)
                 && wire.keys().any(|hdr| hdr.eq_ignore_ascii_case("authorization"));
             if !sdk_caller {
-                wire.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+                if !experimental {
+                    wire.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+                }
                 let authorization = format!("Bearer {}", key.expose_secret());
                 wire.insert(String::from("Authorization"), authorization);
             }

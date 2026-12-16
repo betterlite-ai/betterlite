@@ -164,6 +164,33 @@ async fn proxy_sdk_applies_caller_organization_over_the_configured_default() {
 }
 
 #[tokio::test]
+async fn proxy_base_handler_accepts_caller_authorization_without_a_key() {
+    let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"extra_headers":{"Authorization":"Bearer caller"}}"#;
+    let (serving, base) = fixture();
+    let mut given = deployment(&base, true, None);
+    given.api_key = None;
+    let request = send(&given, body, serving).await;
+    assert_eq!(
+        header_value(&request.head, "authorization").as_deref(),
+        Some("Bearer caller")
+    );
+}
+
+#[tokio::test]
+async fn proxy_base_handler_keeps_lowercase_caller_authorization_beside_the_key() {
+    let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"extra_headers":{"authorization":"Bearer caller"}}"#;
+    let (serving, base) = fixture();
+    let given = deployment(&base, true, None);
+    let request = send(&given, body, serving).await;
+    let head = request.head.to_ascii_lowercase();
+    let values: Vec<_> = head
+        .lines()
+        .filter_map(|line| line.strip_prefix("authorization: "))
+        .collect();
+    assert_eq!(values, ["Bearer caller", "Bearer proxy-key"]);
+}
+
+#[tokio::test]
 async fn proxy_sdk_mode_keeps_the_callers_authorization_and_organization() {
     let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"body"},"extra_headers":{"Authorization":"Bearer caller"}}"#;
     let (serving, base) = fixture();

@@ -2,7 +2,6 @@ use crate::operation::OperationError;
 use crate::prepared::deployment::Deployment;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat_choices::endpoint;
 use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName};
 use http::{HeaderMap, HeaderName, HeaderValue};
@@ -33,6 +32,7 @@ fn is_credential_header(name: &str) -> bool {
             | "x-api-key"
             | "x-goog-api-key"
             | "api-key"
+            | "ocp-apim-subscription-key"
             | "x-auth-token"
             | "x-access-token"
             | "x-id-token"
@@ -45,13 +45,9 @@ fn is_credential_header(name: &str) -> bool {
 #[error("the header name {name} is invalid: {source}")]
 struct HeaderNameError {
     name: String,
-    #[source]
     source: InvalidHeaderName,
 }
-fn encode_error<E>(error: E) -> OperationError
-where
-    E: StdError + Send + Sync + 'static,
-{
+fn encode_error<E: StdError + Send + Sync + 'static>(error: E) -> OperationError {
     OperationError::Encode {
         source: JsonError::io(IoError::other(error)),
     }
@@ -60,6 +56,9 @@ pub(crate) fn mark_sensitive(headers: &mut HeaderMap) {
     for (name, value) in headers.iter_mut() {
         value.set_sensitive(value.is_sensitive() || is_credential_header(name.as_str()));
     }
+}
+pub(crate) fn header_entries(headers: &Headers) -> Vec<(String, String)> {
+    headers.clone().into_iter().collect()
 }
 pub(crate) fn insert_headers(
     headers: &mut HeaderMap,
@@ -71,32 +70,19 @@ pub(crate) fn insert_headers(
         .map(|(name, value)| (name.as_str(), value.as_str()));
     insert_entries(headers, entries)
 }
-
-fn insert_request_headers(
+pub(crate) fn insert_ordered_headers(
     headers: &mut HeaderMap,
-    request: &ChatRequest,
+    entries: &[(String, String)],
 ) -> Result<(), OperationError> {
-    let supplied = request.supplied_headers().map_err(supplied_error)?;
-    let mut entries: Vec<_> = supplied.iter().flatten().collect();
-    // Different spellings of one HTTP name retain the body map's values before the extra ones.
-    if let Some(extra) = request.passthrough.get("extra_headers") {
-        entries.sort_by_key(|(name, _)| extra.get(name.as_str()).is_some());
-    }
-    insert_entries(
-        headers,
-        entries
-            .into_iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-    )
+    let pairs = entries
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()));
+    insert_entries(headers, pairs)
 }
-
-fn insert_entries<'name, Entries>(
+fn insert_entries<'name, Entries: IntoIterator<Item = (&'name str, &'name str)>>(
     headers: &mut HeaderMap,
     entries: Entries,
-) -> Result<(), OperationError>
-where
-    Entries: IntoIterator<Item = (&'name str, &'name str)>,
-{
+) -> Result<(), OperationError> {
     let mut replaced = HashSet::new();
     for (name, value) in entries {
         let field = HeaderName::try_from(name).map_err(|source| {
@@ -117,20 +103,71 @@ where
     }
     Ok(())
 }
-
+pub(crate) fn set_exact_header(entries: &mut Vec<(String, String)>, name: &str, value: &str) {
+    if let Some((_entry, existing)) = entries.iter_mut().find(|(entry, _value)| *entry == name) {
+        *existing = value.to_owned();
+        return;
+    }
+    entries.push((name.to_owned(), value.to_owned()));
+}
+pub(crate) fn add_default_content_type(entries: &mut Vec<(String, String)>) {
+    let present = entries
+        .iter()
+        .any(|(name, _)| name == "content-type" || name == "Content-Type");
+    if !present {
+        entries.push(("Content-Type".to_owned(), "application/json".to_owned()));
+    }
+}
+pub(crate) fn validated_entries(
+    api_key: Option<&SecretString>,
+    entries: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut validated = entries.to_vec();
+    if let Some(key) = api_key {
+        let bearer = format!("Bearer {}", key.expose_secret());
+        set_exact_header(&mut validated, "Authorization", &bearer);
+    }
+    add_default_content_type(&mut validated);
+    validated
+}
+pub(crate) fn merge_header_entries(
+    entries: &[(String, String)],
+    headers: &Headers,
+) -> Vec<(String, String)> {
+    let mut merged = entries.to_vec();
+    for (name, value) in headers {
+        match merged.iter_mut().find(|(key, _v)| key == name) {
+            Some((_entry, existing)) => *existing = value.clone(),
+            None => merged.push((name.clone(), value.clone())),
+        }
+    }
+    merged
+}
+pub(crate) fn validation_entries(
+    entries: &[(String, String)],
+    validated: &Headers,
+) -> Vec<(String, String)> {
+    let defaults = validated
+        .iter()
+        .filter(|(key, _value)| !entries.iter().any(|(present, _)| present == key.as_str()))
+        .map(|(name, value)| (name.clone(), value.clone()));
+    let caller = entries.iter().map(|(name, fallback)| {
+        let value = validated.get(name).unwrap_or(fallback);
+        (name.clone(), value.clone())
+    });
+    defaults.chain(caller).collect()
+}
 pub(crate) const fn supplied_error(source: JsonError) -> OperationError {
     OperationError::Parameters {
         source: ParameterError::Encode { source },
     }
 }
-
 pub(crate) fn is_experimental(deployment: &Deployment) -> bool {
     deployment
         .regional
         .as_deref()
         .is_some_and(|runtime| runtime.hosted.experimental_handler)
 }
-
 pub(crate) fn url_authorization(
     headers: &mut HeaderMap,
     deployment: &Deployment,
@@ -140,85 +177,106 @@ pub(crate) fn url_authorization(
     }
     Ok(())
 }
-
+fn accept_literal(stream: bool) -> &'static str {
+    if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    }
+}
+pub(crate) fn experimental_headers(
+    deployment: &Deployment,
+    accept: Option<&'static str>,
+    entries: &[(String, String)],
+) -> Result<HeaderMap, OperationError> {
+    let credential = deployment.credential();
+    let caller_authenticated = entries
+        .iter()
+        .any(|(name, _value)| name.eq_ignore_ascii_case("authorization"));
+    if credential.is_none() && !caller_authenticated {
+        return Err(OperationError::MissingApiKey);
+    }
+    let mut ordered = entries.to_vec();
+    if let Some(given) = &credential {
+        set_exact_header(&mut ordered, "Authorization", given.expose_secret());
+    }
+    add_default_content_type(&mut ordered);
+    let mut headers = HeaderMap::new();
+    if let Some(value) = accept {
+        headers.insert(ACCEPT, HeaderValue::from_static(value));
+    }
+    insert_ordered_headers(&mut headers, &ordered)?;
+    if deployment.authorization.is_some() {
+        let basic = credential.ok_or(OperationError::MissingApiKey)?;
+        headers.insert(AUTHORIZATION, authorization_value(basic.expose_secret())?);
+    }
+    Ok(headers)
+}
 pub(crate) fn openai_headers(
     deployment: &Deployment,
     stream: bool,
     request: Option<&ChatRequest>,
 ) -> Result<HeaderMap, OperationError> {
+    let entries = match request {
+        Some(chat) => chat.supplied_header_entries().map_err(supplied_error)?,
+        None => Vec::new(),
+    };
+    if is_experimental(deployment) {
+        return experimental_headers(deployment, Some(accept_literal(stream)), &entries);
+    }
     let credential = deployment
         .credential()
         .ok_or(OperationError::MissingApiKey)?;
     let authorization = authorization_value(credential.expose_secret())?;
-
-    let accept = if stream {
-        "text/event-stream"
-    } else {
-        "application/json"
-    };
-
-    let experimental = is_experimental(deployment);
-    let organization = deployment.organization.as_deref().filter(|_| !experimental);
-    let mut headers = openai_defaults(accept, organization)?;
-    if experimental {
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    }
-    if let Some(chat) = request {
-        insert_request_headers(&mut headers, chat)?;
-    }
-
+    let mut headers = openai_defaults(accept_literal(stream), deployment.organization.as_deref())?;
+    insert_ordered_headers(&mut headers, &entries)?;
     // Only the SDK treats a bearer token as a default. URL credentials always take precedence.
-    if experimental || deployment.authorization.is_some() {
+    if deployment.authorization.is_some() {
         headers.insert(AUTHORIZATION, authorization);
     } else {
         headers.entry(AUTHORIZATION).or_insert(authorization);
     }
     Ok(headers)
 }
-
-pub(crate) fn sdk_headers(
+pub(crate) fn sdk_headers_from_entries(
     api_key: Option<&SecretString>,
-    supplied: Option<&Headers>,
+    entries: &[(String, String)],
     stream: bool,
 ) -> Result<HeaderMap, OperationError> {
     let mut headers = HeaderMap::new();
     if let Some(key) = api_key {
-        headers.insert(
-            AUTHORIZATION,
-            authorization_value(&format!("Bearer {}", key.expose_secret()))?,
-        );
+        let bearer = format!("Bearer {}", key.expose_secret());
+        headers.insert(AUTHORIZATION, authorization_value(&bearer)?);
     }
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     if stream {
         headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
     }
-    insert_headers(&mut headers, supplied)?;
+    insert_ordered_headers(&mut headers, entries)?;
     Ok(headers)
 }
-
 pub(crate) fn self_hosted_sdk_headers(
     api_key: Option<&SecretString>,
-    supplied: &Headers,
+    entries: &[(String, String)],
     stream: bool,
     deployment: &Deployment,
 ) -> Result<HeaderMap, OperationError> {
     let mut headers = if is_experimental(deployment) {
-        let validated = endpoint::validate_environment(api_key, supplied);
-        sdk_headers(None, Some(&validated), stream)?
+        let validated = validated_entries(api_key, entries);
+        sdk_headers_from_entries(None, &validated, stream)?
     } else {
-        sdk_headers(api_key, Some(supplied), stream)?
+        sdk_headers_from_entries(api_key, entries, stream)?
     };
     url_authorization(&mut headers, deployment)?;
     Ok(headers)
 }
-
 pub(crate) fn self_hosted_validated_headers(
-    supplied: &Headers,
+    entries: &[(String, String)],
     stream: bool,
     deployment: &Deployment,
 ) -> Result<HeaderMap, OperationError> {
     let mut headers = HeaderMap::new();
-    insert_headers(&mut headers, Some(supplied))?;
+    insert_ordered_headers(&mut headers, entries)?;
     mark_sensitive(&mut headers);
     url_authorization(&mut headers, deployment)?;
     if stream {
@@ -228,7 +286,6 @@ pub(crate) fn self_hosted_validated_headers(
     }
     Ok(headers)
 }
-
 pub(crate) fn openai_defaults(
     accept: &'static str,
     organization: Option<&str>,

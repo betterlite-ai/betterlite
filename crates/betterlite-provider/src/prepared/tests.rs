@@ -230,6 +230,8 @@ fn differently_cased_supplied_names_become_separate_values() {
 #[case::key("x-api-key")]
 #[case::api_key("Api-Key")]
 #[case::google("x-goog-api-key")]
+#[case::apim("ocp-apim-subscription-key")]
+#[case::apim_mixed("Ocp-Apim-Subscription-Key")]
 #[case::cookie("Cookie")]
 #[case::session("Set-Cookie")]
 #[case::auth("x-auth-token")]

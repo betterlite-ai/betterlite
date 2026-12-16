@@ -54,15 +54,17 @@ fn runtime(experimental: bool) -> Arc<RegionalRuntime> {
     Arc::new(runtime)
 }
 
-fn build_with(given: &Deployment, body: &str) -> PreparedRequest {
+fn prepare_with(given: &Deployment, body: &str) -> Result<PreparedRequest, OperationError> {
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         model: String::from(MODEL),
         request: support::chat_request(body),
         control: ControlOptions::default(),
     }));
-    OpenAi
-        .prepare(&operation, given, &support::composition().catalog)
-        .expect("the chat prepares")
+    OpenAi.prepare(&operation, given, &support::composition().catalog)
+}
+
+fn build_with(given: &Deployment, body: &str) -> PreparedRequest {
+    prepare_with(given, body).expect("the chat prepares")
 }
 
 fn build(body: &str) -> PreparedRequest {
@@ -173,6 +175,64 @@ fn differently_cased_caller_names_both_reach_the_wire() {
         .map(|value| value.to_str().unwrap())
         .collect();
     assert_eq!(reversed_values, vec!["body", "extra"]);
+}
+
+#[test]
+fn exact_replacements_keep_their_position_before_new_differently_cased_names() {
+    let body = format!(
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"headers":{{"x-trace":"old"}},"extra_headers":{{"x-trace":"replacement","X-Trace":"extra"}}}}"#
+    );
+    let PreparedRequest::Chat(chat) = build(&body) else {
+        panic!("a buffered chat request");
+    };
+    let values: Vec<&str> = chat
+        .http
+        .headers
+        .get_all("x-trace")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, vec!["replacement", "extra"]);
+}
+
+#[test]
+fn experimental_chat_uses_a_caller_authorization_without_a_deployment_key() {
+    let body = format!(
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"extra_headers":{{"Authorization":"Bearer caller-key"}}}}"#
+    );
+    let mut given = deployment();
+    given.api_key = None;
+    given.regional = Some(runtime(true));
+    let sent = RecordedRequest::of(&build_with(&given, &body)).expect("a prepared chat");
+    assert_eq!(sent.header("authorization"), Some("Bearer caller-key"));
+    let anonymous = format!(r#"{{"model":"{MODEL}","messages":{MESSAGES}}}"#);
+    let error = prepare_with(&given, &anonymous).expect_err("no credential at all");
+    assert!(matches!(error, OperationError::MissingApiKey));
+}
+
+#[test]
+fn experimental_keeps_lowercase_caller_authorization_beside_the_deployment_key() {
+    let body = format!(
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"extra_headers":{{"authorization":"Bearer caller-key"}}}}"#
+    );
+    let sdk = prepared(&body);
+    assert_eq!(sdk.header("authorization"), Some("Bearer caller-key"));
+    let mut given = deployment();
+    given.regional = Some(runtime(true));
+    let PreparedRequest::Chat(chat) = build_with(&given, &body) else {
+        panic!("a buffered chat request");
+    };
+    let values: Vec<&str> = chat
+        .http
+        .headers
+        .get_all("authorization")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, vec!["Bearer caller-key", "Bearer deployment-key"]);
+    let printed = format!("{chat:?}");
+    assert!(!printed.contains("caller-key"), "{printed}");
+    assert!(!printed.contains("deployment-key"), "{printed}");
 }
 
 #[test]

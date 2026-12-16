@@ -174,6 +174,25 @@ fn cohere_chat_sends_the_supplied_headers() {
 }
 
 #[test]
+fn cohere_chat_keeps_both_spellings_of_a_differently_cased_header() {
+    let mut fixture = ChatFixture::new("command-r");
+    fixture.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"X-Trace":"body"},"extra_headers":{"x-trace":"extra"}}"#,
+    )
+    .unwrap();
+    let prepared = fixture.prepared();
+    let mut values: Vec<&str> = prepared
+        .0
+        .headers
+        .get_all("x-trace")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    values.sort_unstable();
+    assert_eq!(values, vec!["body", "extra"]);
+}
+
+#[test]
 fn cohere_chat_redacts_caller_api_keys_and_mixed_case_authorization() {
     let mut fixture = ChatFixture::new("command-r");
     fixture.request = ChatRequest::parse(
