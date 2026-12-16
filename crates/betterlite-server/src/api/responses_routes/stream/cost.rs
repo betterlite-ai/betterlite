@@ -69,13 +69,7 @@ impl StreamCost {
                 });
         Self {
             server: Arc::clone(server),
-            model: server
-                .config
-                .model_list
-                .iter()
-                .find(|deployment| deployment.model_name == setup.model)
-                .and_then(|deployment| deployment.litellm_params.model.clone())
-                .unwrap_or_else(|| setup.model.clone()),
+            model: setup.model.clone(),
             provider: setup.custom_llm_provider.clone(),
             tokenization,
         }
