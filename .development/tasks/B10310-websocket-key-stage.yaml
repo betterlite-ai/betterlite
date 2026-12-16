@@ -66,6 +66,10 @@ scope:
     - crates/betterlite-server/src/routes/key_auth/**
     - crates/betterlite-server/src/auth/auth_route_patterns.rs
     - crates/betterlite-server-passthrough/src/passthrough_openai_routes/helpers.rs
+    - crates/betterlite-auth/src/auth_errors/request_state.rs
+    - crates/betterlite-auth/src/auth_errors/tests/request_state.rs
+    - crates/betterlite-auth/src/auth_key_validation.rs
+    - crates/betterlite-auth/src/auth_key_validation/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L643-L700
