@@ -250,7 +250,7 @@ async fn aws_credential_resolver_adapter_returns_resolved_credentials() {
     let native = native_sources();
     let cache = credential_cache();
     let secrets = SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidc),
         azure_tokens: Arc::new(NoOidc),
         clock: Arc::new(NoOidc),

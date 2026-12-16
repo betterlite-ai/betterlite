@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -59,7 +59,7 @@ impl SyncSecretReader for VaultReply {
 
 fn lookup(manager: Option<ManagerState>) -> SecretLookup {
     SecretLookup {
-        manager,
+        manager: Arc::new(RwLock::new(manager.map(Arc::new))),
         oidc_http: Arc::new(NoHttp),
         azure_tokens: Arc::new(NoAzure),
         clock: Arc::new(StillClock),

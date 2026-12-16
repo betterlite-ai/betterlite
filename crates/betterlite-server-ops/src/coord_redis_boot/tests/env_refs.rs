@@ -306,7 +306,7 @@ async fn secret_lookup_runs_a_blocking_oidc_read_off_the_worker() {
     let (sender, receiver) = sync_channel(0);
     let blocked_the_worker = Arc::new(AtomicBool::new(false));
     let lookup = Arc::new(SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(BlockingOidc {
             release: Mutex::new(receiver),
             blocked_the_worker: Arc::clone(&blocked_the_worker),

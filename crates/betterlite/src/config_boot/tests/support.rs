@@ -2,7 +2,7 @@
 
 use std::io::Result as IoResult;
 use std::io::Write;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
 use betterlite_config::loader::parse_view;
@@ -61,7 +61,7 @@ impl OidcClock for FixedClock {
 
 pub(crate) fn secret_lookup(manager: Option<ManagerState>) -> SecretLookup {
     SecretLookup {
-        manager,
+        manager: Arc::new(RwLock::new(manager.map(Arc::new))),
         oidc_http: Arc::new(NoOidcHttp),
         azure_tokens: Arc::new(NoAzureTokens),
         clock: Arc::new(FixedClock),

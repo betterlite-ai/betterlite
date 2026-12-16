@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Debug;
 use std::fmt::Write as _;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use aws_smithy_async::{
@@ -220,7 +220,7 @@ impl OidcClock for UnusedOidc {
 
 pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
     SecretLookup {
-        manager: Some(ManagerState {
+        manager: Arc::new(RwLock::new(Some(Arc::new(ManagerState {
             client: SecretManagerClient::Vault(Arc::new(FixedSecret(
                 token.map(SecretString::from),
             ))),
@@ -228,7 +228,7 @@ pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
             system: Some(KeyManagementSystem::HashicorpVault),
             access_mode: SecretAccessMode::ReadOnly,
             hosted_keys: None,
-        }),
+        })))),
         oidc_http: Arc::new(UnusedOidc),
         azure_tokens: Arc::new(UnusedOidc),
         clock: Arc::new(UnusedOidc),

@@ -6,6 +6,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::secret_helpers::{SecretManagerReadState, manager_read_is_enabled};
 use error::SecretLookupError;
 use manager::ManagerState;
+use manager::SharedManager;
 use no_oidc::NoOidcSources;
 use ports::{AzureOidcTokens, OidcClock, OidcHttp, OidcTokenCache};
 
@@ -28,8 +29,21 @@ pub enum SecretValue {
     Bool(bool),
 }
 
+pub enum ManagerSource<'snapshot> {
+    Live,
+    Snapshot(Option<&'snapshot ManagerState>),
+}
+
+pub struct SecretRequest<'request> {
+    pub source: ManagerSource<'request>,
+    pub env: &'request BTreeMap<String, String>,
+    pub name: &'request str,
+}
+
+pub type SecretResult = Result<Option<SecretValue>, SecretLookupError>;
+
 pub struct SecretLookup {
-    pub manager: Option<ManagerState>,
+    pub manager: SharedManager,
     pub oidc_http: Arc<dyn OidcHttp>,
     pub azure_tokens: Arc<dyn AzureOidcTokens>,
     pub clock: Arc<dyn OidcClock>,
@@ -44,7 +58,7 @@ impl Clone for SecretLookup {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         Self {
-            manager: self.manager.clone(),
+            manager: Arc::clone(&self.manager),
             oidc_http: Arc::clone(&self.oidc_http),
             azure_tokens: Arc::clone(&self.azure_tokens),
             clock: Arc::clone(&self.clock),
@@ -58,7 +72,7 @@ impl SecretLookup {
     #[must_use]
     pub fn environment_only() -> Self {
         Self {
-            manager: None,
+            manager: Arc::default(),
             oidc_http: Arc::new(NoOidcSources),
             azure_tokens: Arc::new(NoOidcSources),
             clock: Arc::new(NoOidcSources),
@@ -71,12 +85,33 @@ impl SecretLookup {
         env: &BTreeMap<String, String>,
         secret_name: &str,
         _default_value: Option<SecretValue>,
-    ) -> Result<Option<SecretValue>, SecretLookupError> {
-        let resolved_name = os_environ::resolve(secret_name);
+    ) -> SecretResult {
+        self.resolve(SecretRequest {
+            source: ManagerSource::Live,
+            env,
+            name: secret_name,
+        })
+    }
+
+    pub fn resolve(&self, request: SecretRequest<'_>) -> SecretResult {
+        let SecretRequest { source, env, name } = request;
+        let resolved_name = os_environ::resolve(name);
         if let Some(oidc_name) = resolved_name.strip_prefix(OIDC_PREFIX) {
             return oidc::read(self, env, &resolved_name, oidc_name);
         }
-        let managed = self.manager.as_ref().filter(|state| {
+        let current;
+        let snapshot = match source {
+            ManagerSource::Live => {
+                current = self
+                    .manager
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                current.as_deref()
+            }
+            ManagerSource::Snapshot(state) => state,
+        };
+        let managed = snapshot.filter(|state| {
             manager_read_is_enabled(SecretManagerReadState {
                 client_exists: true,
                 settings_exist: state.settings.is_some(),
@@ -96,9 +131,9 @@ impl SecretLookup {
         &self,
         environment: &BTreeMap<String, String>,
         name: &str,
-        default_value: Option<SecretValue>,
+        fallback: Option<SecretValue>,
     ) -> Result<Option<SecretString>, SecretLookupError> {
-        let secret = self.get_secret(environment, name, default_value)?;
+        let secret = self.get_secret(environment, name, fallback)?;
         match secret {
             Some(SecretValue::Text(text)) => Ok(Some(text)),
             Some(SecretValue::Bool(_)) | None => Ok(None),
