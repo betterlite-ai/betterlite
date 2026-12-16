@@ -791,7 +791,7 @@ fn ends_before_breakdown_handles_images() {
     ));
 }
 
-fn typed_usage<'view>(kind: ResponseKind, usage: BillingUsage<'view>) -> ResponseView<'view> {
+fn typed_usage(kind: ResponseKind, usage: BillingUsage<'_>) -> ResponseView<'_> {
     ResponseView::Typed(TypedResponse {
         kind,
         model: None,

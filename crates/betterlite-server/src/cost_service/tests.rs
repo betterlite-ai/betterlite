@@ -90,12 +90,15 @@ fn parsed_catalog() -> Arc<ModelCatalog> {
 fn service(adjustments: &AdjustmentSettings) -> CostService<ProviderFormulas, NoHfConfig> {
     configured_service(adjustments, NoHfConfig, 0, BTreeMap::new())
 }
-fn configured_service<Client: ModelInfoClient + 'static>(
+fn configured_service<Client>(
     adjustments: &AdjustmentSettings,
     client: Client,
     capacity: i64,
     environment: BTreeMap<String, String>,
-) -> CostService<ProviderFormulas, Client> {
+) -> CostService<ProviderFormulas, Client>
+where
+    Client: ModelInfoClient + 'static,
+{
     let settings = LookupSettings {
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
@@ -310,7 +313,8 @@ impl ModelInfoClient for TestClient {
         Ok(hf_answer())
     }
 }
-fn hf_service(capacity: i64) -> (CostService<ProviderFormulas, TestClient>, Arc<FetchLog>) {
+type HfService = CostService<ProviderFormulas, TestClient>;
+fn hf_service(capacity: i64) -> (HfService, Arc<FetchLog>) {
     let log = Arc::new(FetchLog::default());
     let client = TestClient(Arc::clone(&log), None);
     let defaults = AdjustmentSettings::default();
@@ -348,10 +352,13 @@ fn bill_call<'call, 'args>(args: &'call CompletionArgs<'args>) -> Call<'call, 'a
         counter: &COUNTER,
     }
 }
-async fn soft_charge<Client: ModelInfoClient + 'static>(
+async fn soft_charge<Client>(
     service: &CostService<ProviderFormulas, Client>,
     args: &CompletionArgs<'_>,
-) -> Decimal {
+) -> Decimal
+where
+    Client: ModelInfoClient + 'static,
+{
     let call = bill_call(args);
     service
         .completion_cost::<Stored, _>(&call, &mut clock, None)
@@ -359,7 +366,7 @@ async fn soft_charge<Client: ModelInfoClient + 'static>(
         .unwrap()
 }
 async fn logged_charge(
-    service: &CostService<ProviderFormulas, TestClient>,
+    service: &HfService,
     args: &CompletionArgs<'_>,
 ) -> (Decimal, Option<Decimal>) {
     let call = bill_call(args);
@@ -370,22 +377,21 @@ async fn logged_charge(
         .unwrap();
     (charge, stored.0)
 }
-async fn assert_response_cost<Client: ModelInfoClient + 'static>(
+async fn assert_response_cost<Client>(
     service: &CostService<ProviderFormulas, Client>,
     args: &CompletionArgs<'_>,
     cache_hit: bool,
     expected: Decimal,
-) {
+) where
+    Client: ModelInfoClient + 'static,
+{
     let call = bill_call(args);
     let cost = response_cost::<_, Stored, _, _>(service, &call, Some(cache_hit), &mut clock, None)
         .await
         .unwrap();
     assert_eq!(cost, expected);
 }
-fn assert_max_tokens<Client: ModelInfoClient>(
-    service: &CostService<ProviderFormulas, Client>,
-    key: &str,
-) {
+fn assert_max_tokens(service: &HfService, key: &str) {
     let record = service
         .lookup
         .effective_model_info(key, Some("huggingface"))
@@ -394,15 +400,12 @@ fn assert_max_tokens<Client: ModelInfoClient>(
         matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
     );
 }
-fn assert_no_helper_entry<Client: ModelInfoClient>(
-    service: &CostService<ProviderFormulas, Client>,
-    key: &str,
-) {
+fn assert_no_helper_entry(service: &HfService, key: &str) {
     let record = service.lookup.cache.find(key, Some("huggingface"), None);
     assert!(record.is_none());
 }
-async fn prefetch_expect<Client: ModelInfoClient>(
-    service: &CostService<ProviderFormulas, Client>,
+async fn prefetch_expect(
+    service: &HfService,
     log: &FetchLog,
     args: &CompletionArgs<'_>,
     key: Option<&str>,
