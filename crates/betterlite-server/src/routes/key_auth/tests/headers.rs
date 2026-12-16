@@ -1,12 +1,14 @@
 use axum::Router;
+use axum::body::Body;
 use axum::extract::Extension;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::middleware::from_fn_with_state;
 use axum::routing::get;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::{body_bytes, state_from_yaml, state_with_master_key, upgrade_request, with_key_auth};
+use crate::auth::auth_context_sources::rewrite::RawBodyAvailable;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_route_patterns::{AuthSettings, key_auth::http_auth_stage};
 
@@ -60,6 +62,24 @@ async fn websocket_fallback_headers() {
             ("content-encoding", "gzip"),
         ],
     );
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn key_auth_info_skips_rewrite() {
+    let route = get(|raw: Option<Extension<RawBodyAvailable>>| async move {
+        assert!(raw.is_none());
+        StatusCode::OK
+    });
+    let router = with_key_auth(
+        Router::new().route("/key/info", route),
+        &state_with_master_key(),
+    );
+    let request = Request::get("/key/info")
+        .header("authorization", "Bearer sk-master")
+        .body(Body::empty())
+        .unwrap();
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }
