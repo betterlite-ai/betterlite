@@ -289,6 +289,37 @@ fn multi_entry_headers_serialize_as_ordered_objects() {
 }
 
 #[test]
+fn replayed_header_objects_forward_both_mixed_case_values() {
+    let mut request = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-trace":"body"},"extra_headers":{"X-Trace":"extra"}}"#,
+    )
+    .unwrap();
+    request.passthrough.insert(
+        String::from("headers"),
+        serde_json::from_str::<Value>(r#"{"x-trace":"body","X-Trace":"second"}"#).unwrap(),
+    );
+    request.passthrough.insert(
+        String::from("extra_headers"),
+        serde_json::from_str::<Value>(r#"{"x-extra":"one","X-Extra":"two"}"#).unwrap(),
+    );
+    let entries = request.supplied_header_entries().unwrap();
+    let mut traces = entries
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("x-trace"))
+        .map(|(_, value)| value.as_str())
+        .collect::<Vec<_>>();
+    traces.sort_unstable();
+    assert_eq!(traces, ["body", "second"]);
+    let mut extras = entries
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("x-extra"))
+        .map(|(_, value)| value.as_str())
+        .collect::<Vec<_>>();
+    extras.sort_unstable();
+    assert_eq!(extras, ["one", "two"]);
+}
+
+#[test]
 fn the_extra_headers_reader_keeps_only_the_extra_map() {
     let request = ChatRequest::parse(
         br#"{"model":"m","messages":[],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-extra":"two","x-shared":"extra"}}"#,
