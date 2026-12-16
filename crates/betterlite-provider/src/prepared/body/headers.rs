@@ -72,7 +72,7 @@ pub(crate) fn insert_headers(
     insert_entries(headers, entries)
 }
 
-pub(crate) fn insert_request_headers(
+fn insert_request_headers(
     headers: &mut HeaderMap,
     request: &ChatRequest,
 ) -> Result<(), OperationError> {
@@ -138,35 +138,44 @@ pub(crate) fn url_authorization(
     }
     Ok(())
 }
-pub(crate) fn chat_headers(
-    headers: &mut HeaderMap,
-    supplied: Option<&Headers>,
+
+pub(crate) fn openai_headers(
     deployment: &Deployment,
-) -> Result<(), OperationError> {
+    stream: bool,
+    request: Option<&ChatRequest>,
+) -> Result<HeaderMap, OperationError> {
+    let credential = deployment
+        .credential()
+        .ok_or(OperationError::MissingApiKey)?;
+    let authorization = authorization_value(credential.expose_secret())?;
+    let mut headers = HeaderMap::new();
+    let accept = if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    headers.insert(ACCEPT, HeaderValue::from_static(accept));
     let experimental = is_experimental(deployment);
-    if !experimental && let Some(organization) = &deployment.organization {
+    if experimental {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    } else if let Some(organization) = &deployment.organization {
         headers.insert(
             HeaderName::from_static("openai-organization"),
             header_value(organization, "openai-organization")?,
         );
     }
-    insert_headers(headers, supplied)?;
-    if experimental {
-        if !headers.contains_key(CONTENT_TYPE) {
-            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        }
-        let credential = deployment
-            .credential()
-            .ok_or(OperationError::MissingApiKey)?;
-        headers.insert(
-            AUTHORIZATION,
-            authorization_value(credential.expose_secret())?,
-        );
-        return Ok(());
+    if let Some(chat) = request {
+        insert_request_headers(&mut headers, chat)?;
     }
-    url_authorization(headers, deployment)?;
-    Ok(())
+    // Only the SDK treats a bearer token as a default. URL credentials always take precedence.
+    if experimental || deployment.authorization.is_some() {
+        headers.insert(AUTHORIZATION, authorization);
+    } else {
+        headers.entry(AUTHORIZATION).or_insert(authorization);
+    }
+    Ok(headers)
 }
+
 pub(crate) fn sdk_headers(
     api_key: Option<&SecretString>,
     supplied: Option<&Headers>,

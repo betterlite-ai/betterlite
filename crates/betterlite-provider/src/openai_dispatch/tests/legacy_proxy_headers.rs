@@ -137,6 +137,20 @@ async fn proxy_base_handler_key_wins_and_omits_organization() {
 }
 
 #[tokio::test]
+async fn proxy_preserves_the_order_of_differently_cased_caller_headers() {
+    let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"headers":{"x-trace":"first"},"extra_headers":{"X-Trace":"second"}}"#;
+    let (serving, base) = fixture();
+    let given = deployment(&base, false, None);
+    let request = send(&given, body, serving).await;
+    let head = request.head.to_ascii_lowercase();
+    let traces: Vec<_> = head
+        .lines()
+        .filter_map(|line| line.strip_prefix("x-trace: "))
+        .collect();
+    assert_eq!(traces, ["first", "second"]);
+}
+
+#[tokio::test]
 async fn proxy_sdk_mode_keeps_the_callers_authorization_and_organization() {
     let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"body"},"extra_headers":{"Authorization":"Bearer caller"}}"#;
     let (serving, base) = fixture();

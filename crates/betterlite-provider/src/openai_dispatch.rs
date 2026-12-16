@@ -11,7 +11,7 @@ use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
 };
-use crate::prepared::body::headers as header_helpers;
+use crate::prepared::body::headers::openai_headers;
 use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
@@ -140,24 +140,10 @@ fn chat_request(
         catalog,
         deployment,
     )?)?;
-    let mut headers = chat_headers(deployment, stream)?;
-    header_helpers::chat_headers(&mut headers, None, deployment)?;
-    header_helpers::insert_request_headers(&mut headers, &chat.request)?;
-    if header_helpers::is_experimental(deployment) {
-        let credential = deployment
-            .credential()
-            .ok_or(OperationError::MissingApiKey)?;
-        headers.insert(
-            AUTHORIZATION,
-            authorization_value(credential.expose_secret())?,
-        );
-    } else {
-        header_helpers::url_authorization(&mut headers, deployment)?;
-    }
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),
-        headers,
+        headers: openai_headers(deployment, stream, Some(&chat.request))?,
         body,
         deadline: deployment.timeout,
         body_limit: None,
@@ -178,26 +164,6 @@ fn chat_request(
     } else {
         PreparedRequest::Chat(Box::new(prepared))
     })
-}
-
-fn chat_headers(deployment: &Deployment, stream: bool) -> Result<HeaderMap, OperationError> {
-    let authorization = deployment
-        .credential()
-        .ok_or(OperationError::MissingApiKey)?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        AUTHORIZATION,
-        authorization_value(authorization.expose_secret())?,
-    );
-    headers.insert(
-        ACCEPT,
-        HeaderValue::from_static(if stream {
-            "text/event-stream"
-        } else {
-            "application/json"
-        }),
-    );
-    Ok(headers)
 }
 
 fn embedding_request(
