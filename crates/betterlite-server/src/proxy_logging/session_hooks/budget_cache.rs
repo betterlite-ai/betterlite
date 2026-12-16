@@ -36,8 +36,8 @@ impl UsageSessionBudgetCache {
         amount: Decimal,
         ttl: Duration,
     ) {
-        if let Some(script) = script {
-            match self.run_increment_script(script, key, amount, ttl).await {
+        if let Some(active) = script {
+            match self.run_increment_script(active, key, amount, ttl).await {
                 Ok(_total) => return,
                 Err(failure) => {
                     tracing::warn!(

@@ -69,7 +69,8 @@ fn session_hooks_principal_reads_auth_fields() {
     assert_eq!(unkeyed.user_id, Some("user-1"));
     assert_eq!(unkeyed.team_id, Some("team-1"));
     assert_eq!(unkeyed.org_id, Some("org-1"));
-    let anonymous = SessionPrincipal::from(&auth_fields(&[]));
+    let anonymous_auth = auth_fields(&[]);
+    let anonymous = SessionPrincipal::from(&anonymous_auth);
     assert_eq!(anonymous.hashed_api_key, None);
     assert_eq!(anonymous.user_id, None);
     assert_eq!(anonymous.team_id, None);

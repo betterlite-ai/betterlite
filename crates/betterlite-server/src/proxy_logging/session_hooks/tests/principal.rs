@@ -70,7 +70,10 @@ async fn session_hooks_presented_credential_stays_out_of_debug_and_cache_keys() 
     pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut routed).await;
     assert_eq!(model_of(&routed), Some("routed-model"));
     let keys = cache.in_memory_cache.ttl_entries().expect("the local keys");
-    assert!(keys.iter().any(|(stored, _)| stored == &key));
+    assert!(
+        keys.iter()
+            .any(|(stored, _)| stored.as_str() == key.as_str())
+    );
     assert!(keys.iter().all(|(stored, _)| !stored.contains(presented)));
 }
 
@@ -106,7 +109,13 @@ async fn session_hooks_keyless_users_with_same_token_keep_separate_routes() {
     assert_memory_text(&cache, first_key.as_str(), "first-model").await;
     assert_memory_text(&cache, second_key.as_str(), "second-model").await;
     let keys = cache.in_memory_cache.ttl_entries().expect("the local keys");
-    assert!(keys.iter().any(|(stored, _)| stored == &first_key));
-    assert!(keys.iter().any(|(stored, _)| stored == &second_key));
+    assert!(
+        keys.iter()
+            .any(|(stored, _)| stored.as_str() == first_key.as_str())
+    );
+    assert!(
+        keys.iter()
+            .any(|(stored, _)| stored.as_str() == second_key.as_str())
+    );
     assert!(keys.iter().all(|(stored, _)| !stored.contains(token)));
 }
