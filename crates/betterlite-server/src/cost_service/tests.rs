@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::future::{Future, IntoFuture, pending, ready};
+use std::future::{Future, IntoFuture as _, pending, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Waker};
