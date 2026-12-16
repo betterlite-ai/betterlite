@@ -1,15 +1,21 @@
+use std::borrow::Cow;
+
 use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::resolved_key::auth::{ParentOtelSpan, UserAPIKeyAuth};
 use betterlite_auth::resolved_key::credential::safe_hash_api_key;
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
+use betterlite_config::sections::sensitive_data_routing::Settings as SensitiveRoutingSettings;
+use betterlite_models::key_digest::hashing::hash_token;
+use betterlite_redis::cache_primitives::decode::CachedValue;
+use betterlite_redis_fixture::server::RedisFixture;
 use secrecy::SecretString;
 
 use super::super::fields::SessionPrincipal;
-use super::support::{BUDGET_AGENT, auth_fields, environment};
+use super::support::{BUDGET_AGENT, auth_fields, environment, memory_usage, redis_cache};
 use super::{
-    agent_hooks, assert_budget_rejected, assert_memory_text, charge, keyed_routing_key, model_of,
-    pre_call_passes, route_session, routing_key, session_request,
+    agent_hooks, assert_budget_rejected, assert_memory_text, attach_hooks, charge,
+    keyed_routing_key, model_of, pre_call_passes, route_session, routing_key, session_request,
 };
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 
@@ -59,7 +65,7 @@ async fn session_hooks_presented_credential_stays_out_of_debug_and_cache_keys() 
     let auth = constructed_identity(Some(&secret), None, None).expect("the constructed auth");
     let principal = SessionPrincipal::from(&auth);
     let digest = safe_hash_api_key(presented);
-    assert_eq!(principal.hashed_api_key, Some(digest.as_str()));
+    assert_eq!(principal.hashed_api_key.as_deref(), Some(digest.as_str()));
     let debug = format!("{principal:?}");
     assert!(!debug.contains(presented));
     assert!(!debug.contains("sk-"));
@@ -118,4 +124,95 @@ async fn session_hooks_keyless_users_with_same_token_keep_separate_routes() {
             .any(|(stored, _)| stored.as_str() == second_key.as_str())
     );
     assert!(keys.iter().all(|(stored, _)| !stored.contains(token)));
+}
+
+#[tokio::test]
+async fn session_hooks_opaque_key_stays_out_of_both_tiers() {
+    let fixture = RedisFixture::start().await.expect("the redis fixture");
+    let redis = redis_cache(&fixture).await;
+    let cache = memory_usage();
+    let hooks = attach_hooks(&cache, &redis, None, SensitiveRoutingSettings::default());
+    let presented = "opaque-provider-credential";
+    let secret = SecretString::from(presented.to_owned());
+    let auth = constructed_identity(Some(&secret), None, None).expect("the constructed auth");
+    let principal = SessionPrincipal::from(&auth);
+    let digest = hash_token(presented);
+    assert_eq!(principal.hashed_api_key.as_deref(), Some(digest.as_str()));
+    assert!(!format!("{principal:?}").contains(presented));
+    route_session(&hooks, "one", "private", Some(&auth)).await;
+    let expected = routing_key(&digest, "one");
+    let plaintext = routing_key(presented, "one");
+    assert_memory_text(&cache, &expected, "private").await;
+    assert_eq!(cache.get_cache(&plaintext, true), None);
+    assert_eq!(
+        redis
+            .async_get_cache(&plaintext)
+            .await
+            .expect("redis lookup"),
+        None
+    );
+    assert_eq!(
+        redis
+            .async_get_cache(&expected)
+            .await
+            .expect("redis lookup"),
+        Some(CachedValue::Text("private".to_owned()))
+    );
+    let mut routed = session_request("one");
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut routed).await;
+    assert_eq!(model_of(&routed), Some("private"));
+}
+
+#[test]
+fn session_hooks_keep_service_aliases_and_borrow_ordinary_claims() {
+    let auth = auth_fields(&[("api_key", "litellm-cli"), ("user_id", "Ren\u{e9}")]);
+    let principal = SessionPrincipal::from(&auth);
+    assert_eq!(principal.hashed_api_key.as_deref(), Some("litellm-cli"));
+    assert!(matches!(
+        principal.user_id,
+        Some(Cow::Borrowed("Ren\u{e9}"))
+    ));
+    let jobs = auth_fields(&[("api_key", "litellm_internal_jobs")]);
+    assert_eq!(
+        SessionPrincipal::from(&jobs).hashed_api_key.as_deref(),
+        Some("litellm_internal_jobs")
+    );
+    let empty = auth_fields(&[("api_key", ""), ("user_id", "alice")]);
+    assert_eq!(
+        SessionPrincipal::from(&empty).hashed_api_key.as_deref(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn session_hooks_claim_separators_cannot_change_the_session_boundary() {
+    let (cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
+    let routing: &dyn ProxyCallback = hooks.sensitive_routing.as_ref();
+    let first = auth_fields(&[("user_id", "alice:blue")]);
+    let second = auth_fields(&[("user_id", "alice")]);
+    let escaped = auth_fields(&[("user_id", "alice%3Ablue")]);
+    route_session(&hooks, "s", "private", Some(&first)).await;
+    let mut overlapping = session_request("blue:s");
+    pre_call_passes(routing, &second, &mut overlapping).await;
+    assert_eq!(model_of(&overlapping), Some("gpt-4o"));
+    let mut literal = session_request("s");
+    pre_call_passes(routing, &escaped, &mut literal).await;
+    assert_eq!(model_of(&literal), Some("gpt-4o"));
+    let mut own = session_request("s");
+    pre_call_passes(routing, &first, &mut own).await;
+    assert_eq!(model_of(&own), Some("private"));
+    assert_memory_text(&cache, &routing_key("user:alice%3Ablue", "s"), "private").await;
+}
+
+#[tokio::test]
+async fn session_hooks_claim_separators_cannot_inject_another_claim() {
+    let (cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
+    let first = auth_fields(&[("user_id", "alice|team:blue"), ("org_id", "a:b")]);
+    let second = auth_fields(&[("user_id", "alice"), ("team_id", "blue"), ("org_id", "a:b")]);
+    route_session(&hooks, "s", "private", Some(&first)).await;
+    let mut other = session_request("s");
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &second, &mut other).await;
+    assert_eq!(model_of(&other), Some("gpt-4o"));
+    let key = routing_key("user:alice%7Cteam%3Ablue|org:a%3Ab", "s");
+    assert_memory_text(&cache, &key, "private").await;
 }

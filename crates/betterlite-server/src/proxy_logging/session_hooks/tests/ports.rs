@@ -54,10 +54,10 @@ fn session_hooks_principal_reads_auth_fields() {
     ]);
     let principal = SessionPrincipal::from(&auth);
     let digest = safe_hash_api_key("sk-test");
-    assert_eq!(principal.hashed_api_key, Some(digest.as_str()));
-    assert_eq!(principal.user_id, Some("user-1"));
-    assert_eq!(principal.team_id, Some("team-1"));
-    assert_eq!(principal.org_id, Some("org-1"));
+    assert_eq!(principal.hashed_api_key.as_deref(), Some(digest.as_str()));
+    assert_eq!(principal.user_id.as_deref(), Some("user-1"));
+    assert_eq!(principal.team_id.as_deref(), Some("team-1"));
+    assert_eq!(principal.org_id.as_deref(), Some("org-1"));
     let token_only = auth_fields(&[
         ("token", "shared-token"),
         ("user_id", "user-1"),
@@ -66,16 +66,16 @@ fn session_hooks_principal_reads_auth_fields() {
         ("agent_id", "agent-1"),
     ]);
     let unkeyed = SessionPrincipal::from(&token_only);
-    assert_eq!(unkeyed.hashed_api_key, None);
-    assert_eq!(unkeyed.user_id, Some("user-1"));
-    assert_eq!(unkeyed.team_id, Some("team-1"));
-    assert_eq!(unkeyed.org_id, Some("org-1"));
+    assert_eq!(unkeyed.hashed_api_key.as_deref(), None);
+    assert_eq!(unkeyed.user_id.as_deref(), Some("user-1"));
+    assert_eq!(unkeyed.team_id.as_deref(), Some("team-1"));
+    assert_eq!(unkeyed.org_id.as_deref(), Some("org-1"));
     let anonymous_auth = auth_fields(&[]);
     let anonymous = SessionPrincipal::from(&anonymous_auth);
-    assert_eq!(anonymous.hashed_api_key, None);
-    assert_eq!(anonymous.user_id, None);
-    assert_eq!(anonymous.team_id, None);
-    assert_eq!(anonymous.org_id, None);
+    assert_eq!(anonymous.hashed_api_key.as_deref(), None);
+    assert_eq!(anonymous.user_id.as_deref(), None);
+    assert_eq!(anonymous.team_id.as_deref(), None);
+    assert_eq!(anonymous.org_id.as_deref(), None);
 }
 
 fn session_of(text: &str) -> Option<String> {

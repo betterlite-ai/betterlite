@@ -31,9 +31,23 @@ deviations:
     why: >-
       LiteLLM's _in_memory_increment_spend reads the local cache and writes the new total in separate awaits, so
       overlapping charges can both read the same spend and one overwrites the other. A session counter that drops
-      charges lets requests past max_budget_per_session, so betterlite runs the in-memory read-add-write as one
-      synchronous cache operation guarded by a short local lock, while any Redis increment await stays outside it.
+      charges lets requests past max_budget_per_session. The cache serializes each poll of the handler update.
+      Its synchronous local read and write finish in one poll, and pending Redis calls release the lock.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_budget_per_session_limiter.py#L255-L268
+  - what: >-
+      The routing hook hashes opaque credentials before using them as tenant identifiers. It preserves recognized
+      digests and nonsecret system aliases.
+    why: >-
+      LiteLLM can pass an opaque provider key through credential normalization unchanged. Using that value directly
+      as a tenant exposes the credential in cache keys and diagnostics.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/sensitive_data_routing.py#L69-L70
+  - what: >-
+      Routing percent-encodes user, team and org claims containing a colon, pipe or percent sign before the handler
+      constructs a tenant. Ordinary claims and session IDs keep their original spelling.
+    why: >-
+      LiteLLM joins tenant and session components without escaping separators. Distinct keyless principals can
+      otherwise read or overwrite each other's routes by moving a delimiter between a claim and the session ID.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/sensitive_data_routing.py#L54-L80
 kept_bugs:
   - what: >-
       With a Redis cache configured, a missing spend key reads as zero and the local fallback counter is not
