@@ -20,7 +20,7 @@ use betterlite_openai::{
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     str::from_utf8,
     time::{Duration, UNIX_EPOCH},
 };
@@ -95,12 +95,14 @@ async fn inferred(
     leaf_key: Option<&SecretString>,
 ) -> Result<Output, DispatchError> {
     let setup = Context {
+        environment: BTreeMap::new(),
         catalog: ModelCatalog::parse(
             br#"{"us.openai.gpt-5.4":{"litellm_provider":"bedrock"}}"#,
             UnknownFields::Reject,
         )
         .unwrap(),
-        ..Context::default()
+        known: BTreeSet::new(),
+        custom: BTreeSet::new(),
     };
     let caller_key = SecretString::from("caller-key");
     let request = ResolutionRequest {
