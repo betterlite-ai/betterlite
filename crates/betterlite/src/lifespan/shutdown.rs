@@ -64,8 +64,9 @@ where
 impl Runner<'_> {
     async fn sequence(&mut self) -> Result<(), LifespanError> {
         let database = self.started.database;
-        self.start_steps().await?;
+        let started = self.start_steps().await;
         self.stop_worker_tasks().await;
+        started?;
         if database {
             self.database_early_steps().await?;
         }

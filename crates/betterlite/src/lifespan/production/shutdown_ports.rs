@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_db::gateway_request_tracking::commit_gateway_requests::{
@@ -12,7 +12,7 @@ use betterlite_db::spend_flush::redis::leader::dispatch::{
 };
 use betterlite_db::spend_flush::service::{ServiceFuture, SpendLogsService};
 use thiserror::Error;
-use tokio::time::timeout;
+use tokio::time::{error::Elapsed, timeout};
 use tokio_postgres::types::ToSql;
 
 use crate::background_jobs::bodies::error::JobBodyError;
@@ -57,7 +57,7 @@ pub(super) enum GatewayFlushFailure {
     #[error("the database session could not be acquired: {0}")]
     Session(#[source] DbError),
     #[error("the gateway request upsert timed out after {0:?}")]
-    Timeout(Duration),
+    Timeout(Duration, #[source] Elapsed),
     #[error("the gateway request upsert failed: {0}")]
     Driver(#[source] tokio_postgres::Error),
 }
@@ -89,7 +89,7 @@ impl GatewayRequestsDatabase for BoundedGatewayRequests {
             };
             timeout(self.deadline, upsert)
                 .await
-                .map_err(|_elapsed| GatewayFlushFailure::Timeout(self.deadline))?
+                .map_err(|source| GatewayFlushFailure::Timeout(self.deadline, source))?
         })
     }
 }
@@ -102,6 +102,13 @@ pub(super) async fn flush_spend(
     let Some(rt) = runtime else {
         return Ok(());
     };
+    rt.sender
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    rt.shutdown_signal.cancel();
+    rt.tasks.close();
+    rt.tasks.wait().await;
     let redis = PassAdapter(Arc::clone(redis_pass));
     let memory = PassAdapter(Arc::clone(memory_pass));
     Handler::select(rt.settings.use_redis_transaction_buffer, &redis, &memory)
