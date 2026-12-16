@@ -42,12 +42,40 @@ use super::gateway::{
 mod tests;
 
 // _complete_nlp_cloud: the arm's chains, then the handler's own request, reply and NUL-split stream.
-#[rustfmt::skip]
 pub(super) fn prepare(
     operation: &ChatOperation,
     deployment: &Deployment,
     stream: Option<bool>,
 ) -> Result<PreparedRequest, OperationError> {
+    let (messages, optional, named) = request_parts(operation, deployment, stream)?;
+    let supplied = operation
+        .request
+        .supplied_headers()
+        .map_err(body::headers::supplied_error)?;
+    let input = DispatchedInput {
+        messages: &messages,
+        optional: &optional,
+        headers: supplied.as_ref(),
+    };
+    let call = dispatched(Regional::NlpCloud, &input, deployment, named)?;
+    let built = built_request(&call, operation, supplied.as_ref())?;
+    let chat = chat_call(&built, deployment, operation.request.model.as_deref())?;
+    Ok(PreparedRequest::Regional(RegionalPrepared {
+        call: Call::NlpCloud(Box::new(NlpCloudCall {
+            chat,
+            model: call.model,
+            messages,
+        })),
+        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
+        stream: named,
+    }))
+}
+
+fn request_parts(
+    operation: &ChatOperation,
+    deployment: &Deployment,
+    stream: Option<bool>,
+) -> Result<(Vec<Message>, Object, bool), OperationError> {
     let mut fields = body::chat_request_fields(&operation.request)?;
     // the marker only says what the route named, so it is not a provider parameter
     fields
@@ -67,25 +95,7 @@ pub(super) fn prepare(
     }
     let mut optional: Object = body::convert(mapped)?;
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
-    let named = stream.unwrap_or(false);
-    let supplied = operation.request.supplied_headers().map_err(body::headers::supplied_error)?;
-    let input = DispatchedInput {
-        messages: &messages,
-        optional: &optional,
-        headers: supplied.as_ref(),
-    };
-    let call = dispatched(Regional::NlpCloud, &input, deployment, named)?;
-    let built = built_request(&call, operation, supplied.as_ref())?;
-    let chat = chat_call(&built, deployment, operation.request.model.as_deref())?;
-    Ok(PreparedRequest::Regional(RegionalPrepared {
-        call: Call::NlpCloud(Box::new(NlpCloudCall {
-            chat,
-            model: call.model,
-            messages,
-        })),
-        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
-        stream: named,
-    }))
+    Ok((messages, optional, stream.unwrap_or(false)))
 }
 
 fn built_request(

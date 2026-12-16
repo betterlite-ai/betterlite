@@ -1,16 +1,17 @@
 #[rustfmt::skip] use async_trait::async_trait;
-#[rustfmt::skip] use std::{error::Error as StdError, future::Future, pin::Pin, sync::Arc, time::Duration};
+#[rustfmt::skip] use std::{collections::BTreeMap, error::Error as StdError, future::Future, pin::Pin, sync::Arc, time::Duration};
 #[rustfmt::skip] use betterlite_config::sections::vertex_credential_sources::{VertexSettings, credential_source::ConfiguredCredentials};
 #[rustfmt::skip] use betterlite_config::vertex::VertexDispatchSettings;
 #[rustfmt::skip] use betterlite_core::vertex_completion_dispatch::Resolution;
 #[rustfmt::skip] use betterlite_http::{client_kind::ClientKind, error::HttpError, proxy::{limits::TransportLimits, outbound::{OutboundRequest, RequestBody}, transport_error::TransportError}};
 #[rustfmt::skip] use betterlite_models::{call_helpers::finish_reason::map_finish_reason, catalog::ModelCatalog, provider_model_sets::{ProviderModelSet, ProviderModelSets}, usage_sum::Usage, utf8_text::decode_replacing_invalid};
 #[rustfmt::skip] use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexFrameFailure, VertexRejection};
-#[rustfmt::skip] use betterlite_openai::openai_base_config::Headers;
 #[rustfmt::skip] use betterlite_prompts::{arguments::json::Object, message_content::Message};
 #[rustfmt::skip] use betterlite_tokenizer::count::{Counter, error::CountError, request::{Message as CountMessage, TextInput, TokenRequest}};
 #[rustfmt::skip] use betterlite_tokenizer::engine::{Engine, assets::bundled, error::EngineError, tiktoken::{Encoding, TiktokenEngine}};
-#[rustfmt::skip] use betterlite_vertex::{credential_sources::getters::VertexParams, gemini_options::defaults::GenerationDefaults};
+use betterlite_vertex::{
+    credential_sources::getters::VertexParams, gemini_options::defaults::GenerationDefaults,
+};
 #[rustfmt::skip] use betterlite_vertex::legacy_prediction::{client::PredictionClient, projection::{LegacyMessage, LegacyResult, LegacyUsage, ProjectionServices}, records::LegacyChunk};
 #[rustfmt::skip] use betterlite_vertex::legacy_vertex::{LegacyCompletion, LegacyDeps, LegacyRequest, cache::NoClientCache, complete, error::LegacyVertexError, fake_response};
 #[rustfmt::skip] use betterlite_vertex::token_cache::{error::CredentialCacheError, probe::AccessToken};
@@ -24,7 +25,7 @@
 #[rustfmt::skip] use uuid::Uuid;
 #[rustfmt::skip] use crate::adapters::vertex_agent_stream::{StreamDeps, StreamLogger, StreamPostCall, StreamRequest, UuidV4, VertexAgentStreamError, open, transport::{StreamHead, StreamTransport}};
 #[rustfmt::skip] use super::{error::{envelope, warn_rejection}, frames, options::mapped_options, runtime::VertexChatRuntime};
-#[rustfmt::skip] use crate::prepared::body::headers::insert_ordered_secret_defaults;
+use crate::prepared::body::headers::insert_ordered_secret_defaults;
 
 // B1320's legacy binder counts with the cl100k encoding, which the retired SDK's tokenizer always used.
 #[rustfmt::skip] pub struct LegacyState { pub sets: ProviderModelSets, pub encoding: Engine }
@@ -62,7 +63,7 @@
     let params = VertexParams { project: resolution.project.as_deref(), ai_project: None, location: resolution.location.as_deref(), ai_location: None, credentials: resolution.credentials.as_ref(), ai_credentials: None };
     let auth = AgentAuth { params, vertex: &vertex };
     let caller = request.request.supplied_header_entries()?;
-    let defaults = Box::pin(auth_headers(&auth, &Headers::new(), |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|source| rejected(500, VertexRejection::Credentials, &source))?;
+    let defaults = Box::pin(auth_headers(&auth, &BTreeMap::new(), |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|source| rejected(500, VertexRejection::Credentials, &source))?;
     let mut mapped = HeaderMap::new();
     insert_ordered_secret_defaults(&mut mapped, &caller, defaults).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
     let target = AgentEngineTarget { model: &request.model, project: resolution.project.as_deref(), location: resolution.location.as_deref() };

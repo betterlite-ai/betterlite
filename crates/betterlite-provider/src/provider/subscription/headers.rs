@@ -46,48 +46,66 @@ pub(super) struct Authenticated {
 }
 
 // ChatGPTConfig.provider_info or main.py's Copilot stanza: the member's key, base and default headers
-#[rustfmt::skip] pub(super) async fn chat(
+pub(super) async fn chat(
     member: Subscription,
     runtime: &SubscriptionRuntime,
     deployment: &Deployment,
     operation: &ChatOperation,
 ) -> Result<Authenticated, OperationError> {
-    let extra = operation.request.supplied_header_entries().map_err(supplied_error)?;
-    let experimental = runtime.experimental_handler;
+    let request = &operation.request;
+    let extra = request.supplied_header_entries().map_err(supplied_error)?;
     match member {
         Subscription::Chatgpt => {
-            let login = chatgpt_login_parts(runtime)?;
-            let mut config = chatgpt_config(runtime, login);
-            let provider = config
-                .provider_info(&operation.model, None, None, "chatgpt")
-                .await
-                .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
-            // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
-            let supplied = if experimental {
-                chatgpt_defaults(&mut config, provider.api_key.clone(), &extra)
-            } else {
-                merged_sources(Headers::new(), &extra)
-            };
-            let token = provider.api_key;
-            authenticated(deployment, runtime, token, supplied, &provider.api_base)
+            chatgpt_authenticated(runtime, deployment, operation, &extra).await
         }
         Subscription::GithubCopilot => {
-            let authenticator = copilot_authenticator_parts(runtime)?;
-            let mut config = copilot_config(runtime, authenticator);
-            let supplied_base = present_text(Some(deployment.api_base.as_str()));
-            let provider = config
-                .provider_info(&operation.model, supplied_base, None, "github_copilot")
-                .await
-                .map_err(|source| copilot_failure(&source))?;
-            // the authenticator's get_api_key never raises, and the "None" text is the credential it hands on
-            let token = provider
-                .api_key
-                .unwrap_or_else(|| SecretString::from("None"));
-            let supplied =
-                copilot_validated(&mut config, operation, &token, &extra, experimental).await?;
-            authenticated(deployment, runtime, token, supplied, &provider.api_base)
+            copilot_authenticated(runtime, deployment, operation, &extra).await
         }
     }
+}
+
+async fn chatgpt_authenticated(
+    runtime: &SubscriptionRuntime,
+    deployment: &Deployment,
+    operation: &ChatOperation,
+    extra: &HeaderEntries,
+) -> Result<Authenticated, OperationError> {
+    let login = chatgpt_login_parts(runtime)?;
+    let mut config = chatgpt_config(runtime, login);
+    let provider = config
+        .provider_info(&operation.model, None, None, "chatgpt")
+        .await
+        .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
+    // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
+    let supplied = if runtime.experimental_handler {
+        chatgpt_defaults(&mut config, provider.api_key.clone(), extra)
+    } else {
+        merged_sources(Headers::new(), extra)
+    };
+    let token = provider.api_key;
+    authenticated(deployment, runtime, token, supplied, &provider.api_base)
+}
+
+async fn copilot_authenticated(
+    runtime: &SubscriptionRuntime,
+    deployment: &Deployment,
+    operation: &ChatOperation,
+    extra: &HeaderEntries,
+) -> Result<Authenticated, OperationError> {
+    let authenticator = copilot_authenticator_parts(runtime)?;
+    let mut config = copilot_config(runtime, authenticator);
+    let supplied_base = present_text(Some(deployment.api_base.as_str()));
+    let provider = config
+        .provider_info(&operation.model, supplied_base, None, "github_copilot")
+        .await
+        .map_err(|source| copilot_failure(&source))?;
+    // the authenticator's get_api_key never raises, and the "None" text is the credential it hands on
+    let token = provider
+        .api_key
+        .unwrap_or_else(|| SecretString::from("None"));
+    let experimental = runtime.experimental_handler;
+    let supplied = copilot_validated(&mut config, operation, &token, extra, experimental).await?;
+    authenticated(deployment, runtime, token, supplied, &provider.api_base)
 }
 
 // Both token stores create their directory when opened, so a failure names the store
@@ -122,14 +140,11 @@ fn chatgpt_config(
 }
 
 // ChatGPTConfig.validate_environment: the defaults with the account id and session id, under the caller's headers.
-fn chatgpt_defaults<'extra, A>(
+fn chatgpt_defaults<'extra, A: Authenticator>(
     config: &mut ChatGptConfig<A>,
     token: SecretString,
     extra: &'extra HeaderEntries,
-) -> OrderedHeaders<'extra>
-where
-    A: Authenticator,
-{
+) -> OrderedHeaders<'extra> {
     config.base.api_key = Some(token);
     let defaults = config.validate_environment(
         &LitellmParamsInput::Absent,
@@ -160,14 +175,19 @@ fn copilot_config(
 }
 
 // the experimental handler calls validate_environment, which adds the initiator and vision headers
-#[rustfmt::skip] async fn copilot_validated<'extra>(
+async fn copilot_validated<'extra>(
     config: &mut GithubCopilotConfig<CopilotAuthenticatorParts, NoCapabilities>,
     operation: &ChatOperation,
     token: &SecretString,
     extra: &'extra HeaderEntries,
     experimental: bool,
 ) -> Result<OrderedHeaders<'extra>, OperationError> {
-    if !experimental { if extra.is_empty() { return Ok(merged_sources(copilot_default_headers(token, None), extra)); } return Ok(merged_sources(Headers::new(), extra)); }
+    if !experimental {
+        if extra.is_empty() {
+            return Ok(merged_sources(copilot_default_headers(token, None), extra));
+        }
+        return Ok(merged_sources(Headers::new(), extra));
+    }
     let messages: Vec<CopilotMessage> = convert(&operation.request.messages)?;
     config.base.api_key = Some(token.clone());
     let mut defaults = config
@@ -175,10 +195,21 @@ fn copilot_config(
         .await
         .map_err(|source| copilot_failure(&source))?;
     // Copilot computes role and vision after the caller overrides its defaults.
-    let initiator = defaults.remove("X-Initiator"); let vision = defaults.remove("Copilot-Vision-Request");
+    let initiator = defaults.remove("X-Initiator");
+    let vision = defaults.remove("Copilot-Vision-Request");
     let mut ordered = merged_sources(defaults, extra);
-    if let Some(value) = initiator { ordered.insert(String::from("X-Initiator"), HeaderSource::Text(Cow::Owned(value))); }
-    if let Some(value) = vision { ordered.insert(String::from("Copilot-Vision-Request"), HeaderSource::Text(Cow::Owned(value))); }
+    if let Some(value) = initiator {
+        ordered.insert(
+            String::from("X-Initiator"),
+            HeaderSource::Text(Cow::Owned(value)),
+        );
+    }
+    if let Some(value) = vision {
+        ordered.insert(
+            String::from("Copilot-Vision-Request"),
+            HeaderSource::Text(Cow::Owned(value)),
+        );
+    }
     Ok(ordered)
 }
 
