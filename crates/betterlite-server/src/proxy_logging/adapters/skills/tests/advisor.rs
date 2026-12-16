@@ -186,10 +186,10 @@ fn sample_call(kwargs: &IndexMap<String, Json>) -> AdvisorSubCall<'_> {
     }
 }
 
-fn ports_for<D: MessagesDispatch + 'static>(
-    state: &Arc<ServerState>,
-    concrete: Arc<D>,
-) -> Arc<AdvisorPorts> {
+fn ports_for<D>(state: &Arc<ServerState>, concrete: Arc<D>) -> Arc<AdvisorPorts>
+where
+    D: MessagesDispatch + 'static,
+{
     let dispatch: Arc<dyn MessagesDispatch> = concrete;
     let routing = SkillsRouting::new(state, Arc::clone(&dispatch));
     Arc::new(AdvisorPorts {
@@ -452,7 +452,9 @@ async fn skills_routing_selects_deployment_by_id_group_model_and_wildcard() {
     );
     assert_wildcard_call(&calls[3], "minimax/MiniMax-M2-special");
     assert_wildcard_call(&calls[4], "minimax/MiniMax-M2-/");
-    let failure = route_model(routing, "unlisted-model").await.unwrap_err();
+    let Err(failure) = route_model(routing, "unlisted-model").await else {
+        panic!("the unlisted model answered a message");
+    };
     let (status, message, error_type) = error_fields(&failure);
     assert_eq!(status, Some(400_u16));
     assert_eq!(error_type, Some("BadRequestError"));

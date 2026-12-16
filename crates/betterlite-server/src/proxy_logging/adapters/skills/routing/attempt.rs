@@ -1,6 +1,7 @@
+use super::SkillsRouting;
 use super::{provider_for, write_deployment};
 use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
+use crate::messages_call::outcome::MessagesOutcome;
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
@@ -28,7 +29,11 @@ impl SkillsRouting {
             self.dispatch_chain(data, &mut walk).await
         })
     }
-    fn dispatch_chain<'a>(&'a self, data: JsonMap, walk: &'a mut Walk) -> ChainFuture<'a> {
+    fn dispatch_chain<'route>(
+        &'route self,
+        data: JsonMap,
+        walk: &'route mut Walk,
+    ) -> ChainFuture<'route> {
         Box::pin(async move {
             let model = model_of(&data);
             match self.attempt_with_retries(&data, &model).await {
@@ -265,21 +270,21 @@ pub(crate) fn error_class(name: Option<&str>, status: Option<u16>) -> FailureCla
     match name {
         Some("ContextWindowExceededError") => FailureClass::ContextWindowExceeded,
         Some("ContentPolicyViolationError") => FailureClass::ContentPolicyViolation,
-        Some("Timeout") | Some("TimeoutError") => FailureClass::Timeout,
-        Some("RateLimitError") | Some("rate_limit_error") => FailureClass::RateLimit,
-        Some("AuthenticationError") | Some("authentication_error") => FailureClass::Authentication,
-        Some("BadRequestError") | Some("invalid_request_error") => FailureClass::BadRequest,
+        Some("Timeout" | "TimeoutError") => FailureClass::Timeout,
+        Some("RateLimitError" | "rate_limit_error") => FailureClass::RateLimit,
+        Some("AuthenticationError" | "authentication_error") => FailureClass::Authentication,
+        Some("BadRequestError" | "invalid_request_error") => FailureClass::BadRequest,
         Some("NotFoundError") => FailureClass::NotFound,
-        Some("PermissionDeniedError") | Some("permission_error") => FailureClass::PermissionDenied,
+        Some("PermissionDeniedError" | "permission_error") => FailureClass::PermissionDenied,
         Some("ServiceUnavailableError") => FailureClass::ServiceUnavailable,
-        Some("InternalServerError") | Some("internal_server_error") => FailureClass::InternalServer,
+        Some("InternalServerError" | "internal_server_error") => FailureClass::InternalServer,
         Some("UnsupportedParamsError") => FailureClass::UnsupportedParams,
         Some("MidStreamFallbackError") => FailureClass::MidStreamFallback,
         Some(_) | None => match status {
             Some(401_u16) => FailureClass::Authentication,
             Some(403_u16) => FailureClass::PermissionDenied,
             Some(404_u16) => FailureClass::NotFound,
-            Some(408_u16) | Some(504_u16) => FailureClass::Timeout,
+            Some(408_u16 | 504_u16) => FailureClass::Timeout,
             Some(422_u16) => FailureClass::UnprocessableEntity,
             Some(429_u16) => FailureClass::RateLimit,
             Some(502_u16) => FailureClass::BadGateway,

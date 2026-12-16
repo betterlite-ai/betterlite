@@ -1,6 +1,6 @@
 use super::advisor::AdvisorPorts;
 use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
+use crate::messages_call::outcome::MessagesOutcome;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::{
@@ -106,7 +106,10 @@ pub(super) fn request_map(input: &MessagesDispatchInput) -> MapResult {
     }
     Ok(data)
 }
-fn insert_optional<T: Serialize>(data: &mut JsonMap, key: &str, value: Option<&T>) -> FieldResult {
+fn insert_optional<T>(data: &mut JsonMap, key: &str, value: Option<&T>) -> FieldResult
+where
+    T: Serialize,
+{
     let Some(present) = value else {
         return Ok(());
     };

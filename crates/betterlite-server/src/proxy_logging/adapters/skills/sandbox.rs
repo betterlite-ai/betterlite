@@ -135,7 +135,7 @@ async fn start_sdk_sessions(
             let message = format!("the Python host task failed: {error}");
             drop(sender.send(Some(Err(start_failure(message)))));
         }
-        Ok(Ok(())) | Err(_elapsed) => {}
+        Ok(Ok(())) | Err(_) => {}
     }
 }
 fn initialize_host(

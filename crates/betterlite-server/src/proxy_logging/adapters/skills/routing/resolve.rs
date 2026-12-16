@@ -34,7 +34,9 @@ impl SkillsRouting {
                 let usable = self.filtered(pooled, team, &rewritten)?;
                 return self.pick(prioritize(usable, group), &rewritten);
             }
-        } else if !self.model_names.contains(&rewritten) {
+            return self.resolve_name(&rewritten, team);
+        }
+        if !self.model_names.contains(&rewritten) {
             let pooled = self.pattern_pool(&rewritten);
             if !pooled.is_empty() {
                 let usable = self.filtered(pooled, team, &rewritten)?;
@@ -198,16 +200,13 @@ impl SkillsRouting {
             return 1;
         }
         let rewritten = self.rewritten(model);
-        if let Some(group) = self.groups.callable_group(&rewritten) {
-            let grouped = self.group_pool(group).len();
-            if grouped > 0 {
-                return grouped;
-            }
-        } else if !self.model_names.contains(&rewritten) {
-            let patterned = self.pattern_pool(&rewritten).len();
-            if patterned > 0 {
-                return patterned;
-            }
+        let grouped = match self.groups.callable_group(&rewritten) {
+            Some(group) => self.group_pool(group).len(),
+            None if !self.model_names.contains(&rewritten) => self.pattern_pool(&rewritten).len(),
+            None => 0_usize,
+        };
+        if grouped > 0 {
+            return grouped;
         }
         let exact = self.pool(|deployment| deployment.model_group == rewritten);
         if !exact.is_empty() {
