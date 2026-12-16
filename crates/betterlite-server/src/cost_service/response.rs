@@ -10,8 +10,9 @@ use betterlite_core::cost::call_price::model_names::{
 };
 use betterlite_core::cost::completion::args::CompletionArgs;
 use betterlite_core::cost::completion::error::CompletionCostError;
+use betterlite_core::cost::completion::lookup::MetadataCacheKind;
 use betterlite_core::cost::completion::reading;
-use betterlite_core::cost::completion::resolver::{MetadataCacheKind, prefetch_target};
+use betterlite_core::cost::completion::resolver::prefetch_target;
 use betterlite_core::cost::prepare::CompletionBillingInput;
 use betterlite_core::cost::response::response_cost_calculator;
 use betterlite_core::routes::CallType;
@@ -164,13 +165,7 @@ pub(super) async fn prefetch_model_info<Formulas, Client>(
     let model = key.model_key(&names);
     service
         .lookup
-        .prefetch_with(
-            MetadataCacheKind::Helper,
-            hf,
-            model,
-            &names.provider,
-            &resolution,
-        )
+        .prefetch_with(MetadataCacheKind::Helper, hf, model, &names.provider)
         .await;
 }
 
@@ -233,25 +228,13 @@ async fn prefetch_selected<Formulas, Client>(
         let model = key.model_key(&names);
         service
             .lookup
-            .prefetch_with(
-                MetadataCacheKind::Helper,
-                hf,
-                model,
-                &names.provider,
-                &resolution,
-            )
+            .prefetch_with(MetadataCacheKind::Helper, hf, model, &names.provider)
             .await;
     }
     if full && let Some(provider) = target.provider.as_deref() {
         service
             .lookup
-            .prefetch_with(
-                MetadataCacheKind::Full,
-                hf,
-                &target.model,
-                provider,
-                &resolution,
-            )
+            .prefetch_with(MetadataCacheKind::Full, hf, &target.model, provider)
             .await;
     }
 }

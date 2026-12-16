@@ -167,7 +167,7 @@ fn unmapped_replicate(
     (listed || model.contains("replicate")) && lookup.raw_cost_map_entry(model).is_none()
 }
 
-fn pricing_type(call_type: CallType) -> PricingCallType {
+const fn pricing_type(call_type: CallType) -> PricingCallType {
     if matches!(call_type, CallType::Embedding) {
         PricingCallType::Embedding
     } else if matches!(call_type, CallType::Aembedding) {
@@ -225,7 +225,8 @@ pub fn has_reported_video_cost(
 }
 
 // Logged charges compute a token-type breakdown only when the response carries usage.
-pub fn response_usage_present(args: &CompletionArgs<'_>) -> bool {
+#[must_use]
+pub const fn response_usage_present(args: &CompletionArgs<'_>) -> bool {
     match args.billing.response {
         Some(ResponseView::Typed(typed)) => {
             !matches!(&typed.usage, BillingUsage::Absent | BillingUsage::Null)
@@ -239,6 +240,7 @@ pub fn response_usage_present(args: &CompletionArgs<'_>) -> bool {
 }
 
 // Ports completion_cost branches that return before get_token_type_cost_breakdown runs.
+#[must_use]
 pub fn ends_before_breakdown(args: &CompletionArgs<'_>, call_type: CallType) -> bool {
     if matches!(
         call_type,

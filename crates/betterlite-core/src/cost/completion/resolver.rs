@@ -1,23 +1,57 @@
+use std::collections::BTreeMap;
+
 use betterlite_models::decisions::Json;
-use betterlite_models::full_model_metadata::cache::ModelInfoCache;
-use betterlite_models::full_model_metadata::{
-    HelperQuery, HelperSources, get_model_info_helper_cached,
-};
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
-use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
+use betterlite_models::off_peak::schema::OffPeakBlockEntry;
+use betterlite_models::price_lookup::PricedModel;
 use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::resolution::{
-    ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
+    ProviderIdentity, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
+use betterlite_models::tiered_pricing::Tier;
 use indexmap::IndexMap;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
 
 use super::lookup::CatalogLookup;
-use crate::cost::call_price::model_names::{PrefetchTarget, bounded_repo_path, names_for};
+use crate::cost::call_price::model_names::PrefetchTarget;
 use crate::cost::context::{CostResponse, IdentityRequest, ProviderInference, billing_model_name};
 use crate::cost::prepare::{CompletionBillingInput, ResponseView};
 use crate::cost::special::policy::ModelResolver;
+
+const CACHE_READ_KEY: &str = "cache_read_input_token_cost";
+
+#[derive(Deserialize)]
+struct Tables<'raw> {
+    #[serde(borrow, default)]
+    tiered_pricing: Option<&'raw RawValue>,
+    #[serde(borrow, default)]
+    off_peak_pricing: Option<&'raw RawValue>,
+}
+
+pub(super) fn priced_model(raw: &str) -> Option<PricedModel> {
+    let record = serde_json::from_str(raw).ok()?;
+    let tables: Tables<'_> = serde_json::from_str(raw).ok()?;
+    let tiered_pricing = tables
+        .tiered_pricing
+        .and_then(|tiers| serde_json::from_str::<Vec<Tier>>(tiers.get()).ok())
+        .unwrap_or_default();
+    let off_peak_pricing = tables
+        .off_peak_pricing
+        .and_then(|block| serde_json::from_str::<OffPeakBlockEntry>(block.get()).ok())
+        .and_then(|entry| entry.as_block().cloned());
+    let off_peak_cache_read_present = tables
+        .off_peak_pricing
+        .and_then(|block| serde_json::from_str::<BTreeMap<String, IgnoredAny>>(block.get()).ok())
+        .is_some_and(|block| block.contains_key(CACHE_READ_KEY));
+    Some(PricedModel {
+        record,
+        tiered_pricing,
+        off_peak_pricing,
+        off_peak_cache_read_present,
+    })
+}
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("no provider can be inferred from the model name")]
@@ -27,74 +61,6 @@ pub struct NoProvider;
 pub enum MetadataCacheKind {
     Helper,
     Full,
-}
-
-impl<Client: ModelInfoClient> CatalogLookup<Client> {
-    pub async fn prefetch_model_info(
-        &self,
-        model: &str,
-        custom_llm_provider: Option<&str>,
-        region_name: Option<&str>,
-    ) {
-        let resolution = self.resolution();
-        let Ok(names) = names_for(model, custom_llm_provider, region_name, self, &resolution)
-        else {
-            return;
-        };
-        self.prefetch_with(
-            MetadataCacheKind::Helper,
-            &self.hf,
-            &names.model,
-            &names.provider,
-            &resolution,
-        )
-        .await;
-    }
-
-    pub async fn prefetch_with<Transport>(
-        &self,
-        kind: MetadataCacheKind,
-        hf: &HfConfigClient<Transport>,
-        model: &str,
-        provider: &str,
-        resolution: &ResolutionContext<'_>,
-    ) where
-        Transport: ModelInfoClient,
-    {
-        let cache = match kind {
-            MetadataCacheKind::Helper => &self.cache,
-            MetadataCacheKind::Full => &self.full_cache,
-        };
-        self.prefetch_into(cache, hf, model, provider, resolution)
-            .await;
-    }
-
-    async fn prefetch_into<Transport>(
-        &self,
-        cache: &ModelInfoCache,
-        hf: &HfConfigClient<Transport>,
-        model: &str,
-        provider: &str,
-        resolution: &ResolutionContext<'_>,
-    ) where
-        Transport: ModelInfoClient,
-    {
-        if provider == "huggingface" && !bounded_repo_path(model) {
-            return;
-        }
-        let query = HelperQuery {
-            model,
-            custom_llm_provider: Some(provider),
-            api_base: None,
-        };
-        let sources = HelperSources {
-            environment: &self.environment(resolution),
-            dynamic: &NoDynamicMetadata,
-            hf,
-        };
-        let mut keys = ModelCostKeys::default();
-        let _result = get_model_info_helper_cached(&query, &sources, &mut keys, cache).await;
-    }
 }
 
 impl<Client: ModelInfoClient> ModelResolver for CatalogLookup<Client> {
@@ -156,7 +122,7 @@ pub fn prefetch_target(
     })
 }
 
-fn response_cost_view<'view>(
+const fn response_cost_view<'view>(
     response: Option<&'view ResponseView<'view>>,
 ) -> Option<CostResponse<'view>> {
     match response {

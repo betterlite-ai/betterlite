@@ -28,8 +28,9 @@ use super::rig::{args, chat_usage, chat_view, dec};
 use crate::cost::call_price::model_names::{
     PrefetchTarget, ends_before_breakdown, response_usage_present, select_prefetch_target,
 };
-use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
-use crate::cost::completion::resolver::MetadataCacheKind;
+use crate::cost::completion::lookup::{
+    CatalogLookup, LookupSettings, MetadataCacheKind, NoHfConfig,
+};
 use crate::cost::context::ProviderInference as _;
 use crate::cost::image_dispatch::policy::ImageResponseView;
 use crate::cost::prepare::{DictionaryResponse, ResponseView, TypedResponse};
@@ -594,15 +595,8 @@ fn full_cache_mirrors_the_helper_cache_limit() {
 #[tokio::test]
 async fn prefetch_full_fills_only_the_full_cache() {
     let (catalog, urls) = mapped();
-    let resolution = catalog.resolution();
     catalog
-        .prefetch_with(
-            MetadataCacheKind::Full,
-            &catalog.hf,
-            MODEL,
-            "huggingface",
-            &resolution,
-        )
+        .prefetch_with(MetadataCacheKind::Full, &catalog.hf, MODEL, "huggingface")
         .await;
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
     assert!(catalog.cache.find(MODEL, HF, None).is_none());
