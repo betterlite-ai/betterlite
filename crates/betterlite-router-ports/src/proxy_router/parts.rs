@@ -9,6 +9,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::search_tool_routing::entry::SearchToolEntry;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
@@ -21,6 +22,7 @@ pub struct RouterParts {
     pub search_tools: Vec<SearchToolEntry>,
     pub cache_responses: bool,
     pub construction: ConstructionSettings,
+    pub timezones: TimeZoneDatabase,
 }
 
 impl RouterParts {
@@ -35,6 +37,7 @@ impl RouterParts {
             search_tools: Vec::new(),
             cache_responses: cache_enabled,
             construction: config.sections.deployment_construction.clone(),
+            timezones: TimeZoneDatabase::from_env(),
         }
     }
 }

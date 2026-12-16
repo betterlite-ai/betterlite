@@ -7,6 +7,7 @@ use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as 
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +33,7 @@ impl Helper for Op {
             search_tools: Vec::new(),
             cache_responses: false,
             construction: ConstructionSettings::default(),
+            timezones: TimeZoneDatabase::from_env(),
         })
         .or_value_error()?;
         let answer = router.model_info(&input.model, input.custom_llm_provider.as_deref());
