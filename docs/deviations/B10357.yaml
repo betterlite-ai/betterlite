@@ -1,0 +1,6 @@
+task: B10357
+deviations:
+  - what: A recreate lets each session already in use finish its query and drops the session when it comes back.
+    why: LiteLLM kills the query engine process, and every query in flight fails with it; a deadpool session can be retired without breaking the query it runs, and no working setup relies on that failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/prisma_client.py#L572-L586
+kept_bugs: []
