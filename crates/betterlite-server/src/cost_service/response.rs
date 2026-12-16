@@ -106,16 +106,15 @@ where
     Client: ModelInfoClient,
 {
     let hf = service.hf.as_ref()?;
-    let args = call.args;
-    let kind = effective_call_type(&args.billing);
-    let candidate = prefetch_target(&service.lookup, &args.billing, call.counter).await?;
-    let target = charge_target(service, args, kind, candidate)?;
+    let kind = effective_call_type(&call.args.billing);
+    let candidate = prefetch_target(&service.lookup, &call.args.billing, call.counter).await?;
+    let target = charge_target(service, call, kind, candidate)?;
     let provider = target.provider.as_deref()?;
     let lookup = &service.lookup;
     let model = &target.model;
-    if ends_before_breakdown(args, kind) {
+    if ends_before_breakdown(call.args, kind) {
         if kind == CallType::PrivateArealtime {
-            for name in realtime_models(service, args, model, provider, moment) {
+            for name in realtime_models(service, call.args, model, provider, moment) {
                 lookup.prefetch_with(Cache::Full, hf, &name, provider).await;
             }
         } else {
@@ -123,15 +122,15 @@ where
         }
         return None;
     }
-    if let Some((cache, key, resolved)) = rate_key(lookup, args, kind, &target) {
+    if let Some((cache, key, resolved)) = rate_key(lookup, call.args, kind, &target) {
         lookup.prefetch_with(cache, hf, &key, &resolved).await;
     }
-    let usage = normalized_usage(args);
-    if breakdown && args.charge.custom_cost_per_token.is_none() && usage.is_some() {
+    let usage = normalized_usage(call.args);
+    if breakdown && call.args.charge.custom_cost_per_token.is_none() && usage.is_some() {
         lookup.prefetch_with(Cache::Full, hf, model, provider).await;
     }
     // A failed token charge never reaches tools. Delay the prefix retry until pricing succeeds.
-    let cache = tool_metadata(args, provider, usage.as_ref())?;
+    let cache = tool_metadata(call.args, provider, usage.as_ref())?;
     let provider_name = target.provider?;
     Some(Box::pin(async move {
         lookup
@@ -142,10 +141,11 @@ where
 
 fn charge_target<Formulas, Client>(
     service: &CostService<Formulas, Client>,
-    args: &CompletionArgs<'_>,
+    call: &Call<'_, '_>,
     kind: CallType,
     candidate: PrefetchTarget,
 ) -> Option<PrefetchTarget> {
+    let args = call.args;
     let lookup = &service.lookup;
     if ends_before_breakdown(args, kind) {
         if is_video_call(kind) {
