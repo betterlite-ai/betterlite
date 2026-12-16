@@ -971,16 +971,16 @@ async fn experimental_copilot_headers_keep_lowercase_caller_entries_before_compu
 fn subscription_prepared_debug_hides_the_caller_headers() {
     let root = tempfile::tempdir().expect("a temp dir");
     let built = subscriber(root.path(), "https://chatgpt.example", false);
-    let operation = chat_operation(
-        "gpt-4o",
-        r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"Authorization":"Bearer header-sentinel"},"extra_headers":{"x-api-key":"extra-sentinel"}}"#,
-        false,
+    let operation = embedding_operation(
+        "text-embedding-3-small",
+        r#"{"input":"hello","extra_headers":{"Authorization":"Bearer embed-sentinel"}}"#,
     );
-    let prepared = prepared_chat(Subscription::GithubCopilot, &operation, &built);
+    let prepared = Subscription::GithubCopilot
+        .prepare(&operation, &built, &catalog())
+        .expect("a prepared copilot embedding");
     let printed = format!("{prepared:?}");
     assert!(printed.contains("SubscriptionPrepared"), "{printed}");
-    assert!(!printed.contains("header-sentinel"), "{printed}");
-    assert!(!printed.contains("extra-sentinel"), "{printed}");
+    assert!(!printed.contains("embed-sentinel"), "{printed}");
 }
 #[tokio::test]
 async fn copilot_chat_reports_an_unusable_organization_header() {

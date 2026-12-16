@@ -41,7 +41,6 @@ where
     }
     sources
 }
-
 pub(crate) fn insert_headers(
     headers: &mut HeaderMap,
     extra: Option<&Headers>,
@@ -59,7 +58,6 @@ pub(crate) enum HeaderSource<'text> {
 }
 
 pub(crate) type OrderedHeaders<'text> = IndexMap<String, HeaderSource<'text>>;
-
 pub(crate) fn generated_sources(headers: Headers) -> OrderedHeaders<'static> {
     headers
         .into_iter()
@@ -91,7 +89,6 @@ fn header_field(name: &str) -> Result<HeaderName, OperationError> {
         })),
     })
 }
-
 fn source_value(source: &HeaderSource<'_>, name: &str) -> Result<HeaderValue, OperationError> {
     match source {
         HeaderSource::Text(text) => header_value(text.as_ref(), name),
@@ -154,7 +151,6 @@ pub(crate) fn merge_header_entries(entries: &HeaderEntries, headers: &Headers) -
     merged.extend(headers.clone());
     merged
 }
-
 pub(crate) const fn supplied_error(source: JsonError) -> OperationError {
     OperationError::Parameters {
         source: ParameterError::Encode { source },

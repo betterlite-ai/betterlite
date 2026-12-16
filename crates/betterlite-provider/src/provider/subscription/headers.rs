@@ -90,7 +90,6 @@ async fn copilot_authenticated(
         .provider_info(&operation.model, supplied_base, None, "github_copilot")
         .await
         .map_err(|source| copilot_failure(&source))?;
-    // the authenticator's get_api_key never raises, and the "None" text is the credential it hands on
     let token = provider
         .api_key
         .unwrap_or_else(|| SecretString::from("None"));
@@ -188,7 +187,6 @@ async fn copilot_validated<'extra>(
         .validate_environment(&messages, Uuid::new_v4())
         .await
         .map_err(|source| copilot_failure(&source))?;
-    // Copilot computes role and vision after the caller overrides its defaults.
     let initiator = defaults.remove("X-Initiator");
     let vision = defaults.remove("Copilot-Vision-Request");
     let mut ordered = merged_sources(defaults, extra);

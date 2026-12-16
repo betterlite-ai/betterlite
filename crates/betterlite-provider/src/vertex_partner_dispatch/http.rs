@@ -18,19 +18,13 @@ use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::containers::container_file_http::proxied::reply_headers;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::model_policy::error::VertexAiError;
-use http::Method;
+use http::{HeaderMap, Method};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
 use super::{HandlerCall, VertexPartnerResult};
 
-pub(super) async fn send_raw(
-    client: &ProxiedClient,
-    call: &HandlerCall,
-    body: &Object,
-) -> Result<UpstreamResponse, VertexAiError> {
-    let url = Url::parse(&call.url).map_err(internal_error)?;
-    let encoded = serde_json::to_vec(body).map_err(internal_error)?;
+pub(super) fn ordered_wire_headers(call: &HandlerCall) -> Result<HeaderMap, VertexAiError> {
     let order = call.litellm_params.get("header_order");
     let names: Vec<String> = order.map(convert).transpose()?.unwrap_or_default();
     let mut ordered = HeaderEntries::new();
@@ -41,8 +35,17 @@ pub(super) async fn send_raw(
         }
     }
     ordered.extend(remaining);
-    let header_map =
-        validated_wire_headers(&call.access_token, &ordered).map_err(internal_error)?;
+    validated_wire_headers(&call.access_token, &ordered).map_err(internal_error)
+}
+
+pub(super) async fn send_raw(
+    client: &ProxiedClient,
+    call: &HandlerCall,
+    body: &Object,
+) -> Result<UpstreamResponse, VertexAiError> {
+    let url = Url::parse(&call.url).map_err(internal_error)?;
+    let encoded = serde_json::to_vec(body).map_err(internal_error)?;
+    let header_map = ordered_wire_headers(call)?;
     let response = client
         .send_following(OutboundRequest {
             method: Method::POST,

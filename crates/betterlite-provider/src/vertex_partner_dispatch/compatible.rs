@@ -1,7 +1,10 @@
 use super::logging::PartnerLogging;
+use crate::compatible_chat_call::error::CompatibleChatError;
 use crate::compatible_chat_call::execution::CompatibleChatExecution;
-use crate::compatible_chat_call::send::CompatibleChatOutcome;
+use crate::compatible_chat_call::send::{ChatAnswer, CompatibleChatOutcome, finish_chat};
 use crate::compatible_chat_call::stream::{CompatibleChatStream, LineChunks};
+use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::compatible_line_stream::CompatibleLineChunk;
 use betterlite_openai::compatible_wire::system_clock;
 use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
@@ -21,10 +24,10 @@ use betterlite_openai::chat_choices::wire::{
     ProviderField, StreamChoice, StreamDelta, StreamReply,
 };
 use betterlite_openai::compatible_line_stream::Mode;
-use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::openai_base_config::Object;
 use uuid::Uuid;
 
-use super::http::convert;
+use super::http::{convert, ordered_wire_headers};
 use super::{HandlerCall, PROVIDER, VertexAiError, VertexPartnerResult};
 
 pub(super) async fn compatible_chat(
@@ -36,14 +39,13 @@ pub(super) async fn compatible_chat(
     let optional_params = convert(options)?;
     let mut logging = PartnerLogging::new(&call.model)?;
     let env = logging.resources.environment();
-    let stream_headers = llama_stream.then(|| without_authorization(&call.headers));
     let execution = CompatibleChatExecution {
         model: &call.model,
         messages: &call.messages,
         custom_llm_provider: PROVIDER,
         api_base: Some(&call.url),
         api_key: Some(&call.access_token),
-        headers: stream_headers.as_ref(),
+        headers: None,
         optional_params: &optional_params,
         custom_endpoint: true,
         timeout: call.timeout,
@@ -54,14 +56,12 @@ pub(super) async fn compatible_chat(
         identifier: Uuid::new_v4,
         clock: system_clock,
     };
-    match execution
-        .execute(client, &mut logging.state, &env)
-        .await
-        .map_err(|error| VertexAiError {
-            status_code: error.status_code().unwrap_or(500),
-            message: error.to_string(),
-            headers: None,
-        })? {
+    let outcome = if llama_stream {
+        ordered_stream(client, call, &execution, &mut logging.state, &env).await?
+    } else {
+        execution.execute(client, &mut logging.state, &env).await?
+    };
+    match outcome {
         CompatibleChatOutcome::Reply(reply) => {
             Ok(VertexPartnerResult::Chat(Box::new(reply.response)))
         }
@@ -73,10 +73,35 @@ pub(super) async fn compatible_chat(
     }
 }
 
-fn without_authorization(headers: &Headers) -> Headers {
-    let mut filtered = headers.clone();
-    filtered.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
-    filtered
+impl From<CompatibleChatError> for VertexAiError {
+    fn from(error: CompatibleChatError) -> Self {
+        Self {
+            status_code: error.status_code().unwrap_or(500),
+            message: error.to_string(),
+            headers: None,
+        }
+    }
+}
+
+async fn ordered_stream(
+    client: &ProxiedClient,
+    call: &HandlerCall,
+    execution: &CompatibleChatExecution<'_>,
+    state: &mut LoggingState,
+    env: &PrePostEnv<'_>,
+) -> Result<CompatibleChatOutcome, VertexAiError> {
+    let plan = execution.plan(state, env)?;
+    let mut request = plan.request()?;
+    request.headers = ordered_wire_headers(call)?;
+    let response = client
+        .send_following(request)
+        .await
+        .map_err(|error| plan.send_failure(error))?;
+    let answer = ChatAnswer::Stream {
+        body: response.body_stream(),
+        limit: client.limits.body_bytes,
+    };
+    finish_chat(&plan, answer, state, env).map_err(VertexAiError::from)
 }
 
 pub(super) struct CompatibleStreamBridge {
