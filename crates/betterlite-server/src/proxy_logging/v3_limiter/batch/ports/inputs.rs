@@ -100,10 +100,8 @@ impl CredentialSource for RouterCredentials {
         model_id: &str,
         _team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Infallible> {
-        let rows = self
-            .0
-            .as_ref()
-            .and_then(|router| router.model_list().ok().flatten());
+        let router = self.0.as_ref();
+        let rows = router.and_then(|router| router.model_list().ok().flatten());
         Ok(rows.and_then(|rows| credentials_for(&rows, model_id)))
     }
 }

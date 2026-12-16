@@ -203,8 +203,7 @@ impl BatchCounterLimiter for PreCallBatchLimiter {
         increments: &[BatchDescriptorIncrements],
     ) -> impl Future<Output = Result<BatchCounterResponse, LimiterPortError>> + Send {
         let hook = Arc::clone(&self.0);
-        let raw_descriptors: Vec<RateLimitDescriptor> =
-            descriptors.iter().map(batch_to_v3_descriptor).collect();
+        let raw_descriptors: Vec<_> = descriptors.iter().map(batch_to_v3_descriptor).collect();
         let raw_increments: Vec<IncrementAmounts> = increments
             .iter()
             .map(|increment| IncrementAmounts {
@@ -252,8 +251,7 @@ fn batch_response_from_v3(
     let mapped = raw_statuses.into_iter().map(batch_status_from_v3);
     let statuses = mapped.collect::<Result<Vec<_>, LimiterPortError>>()?;
     let windows = response.reservation_windows.unwrap_or_default();
-    let reservation_windows: BTreeSet<BatchReservationWindow> =
-        windows.into_iter().map(batch_window_from_v3).collect();
+    let reservation_windows: BTreeSet<_> = windows.into_iter().map(batch_window_from_v3).collect();
     Ok(BatchCounterResponse {
         overall_code,
         statuses,

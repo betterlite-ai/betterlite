@@ -107,12 +107,11 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
                 "vertex_ai" => BatchInputProvider::VertexAi,
                 _ => return Err(StageError(None, format!("unsupported `{provider}`"))),
             };
-            let limiter = self.0;
             let accounting = BatchInputAccounting {
-                calls: limiter.limiter.1.as_ref(),
-                files: &limiter.files,
-                access: &limiter.access,
-                counter: limiter.counter.as_ref(),
+                calls: self.0.limiter.1.as_ref(),
+                files: &self.0.files,
+                access: &self.0.access,
+                counter: self.0.counter.as_ref(),
                 limits: ApiLimits::default(),
             };
             let input = BatchInputAccountingInput {
@@ -156,23 +155,29 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         usage: &BatchFileUsage,
         descriptors: Option<&[BatchLimitDescriptor]>,
     ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, StageError>> + Send {
-        async move {
-            let call = BatchLimitCounterCall::CheckAndIncrementBatchCounters {
-                data: data.clone(),
-                batch_usage: usage.clone(),
-                descriptors: descriptors.map(<[BatchLimitDescriptor]>::to_vec),
-            };
-            let answer = run_counters(self.0, &self.1, principal, call).await?;
-            let BatchLimitCounterAnswer::CheckAndIncrementBatchCounters { rejection } = answer
-            else {
-                return Err(StageError(None, UNEXPECTED.to_owned()));
-            };
-            Ok(rejection)
-        }
+        run_charge(self, principal, data, usage, descriptors)
     }
     fn http(&self, error: &StageError) -> Option<BatchHttpError> {
         error.0.clone()
     }
+}
+async fn run_charge<Files: BatchFileSource, Access: BatchModelAccess>(
+    stages: &BatchStages<'_, Files, Access>,
+    principal: &BatchLimitPrincipal,
+    data: &RequestData,
+    usage: &BatchFileUsage,
+    descriptors: Option<&[BatchLimitDescriptor]>,
+) -> Result<Option<Box<ProxyRateLimitError>>, StageError> {
+    let call = BatchLimitCounterCall::CheckAndIncrementBatchCounters {
+        data: data.clone(),
+        batch_usage: usage.clone(),
+        descriptors: descriptors.map(<[BatchLimitDescriptor]>::to_vec),
+    };
+    let answer = run_counters(stages.0, &stages.1, principal, call).await?;
+    let BatchLimitCounterAnswer::CheckAndIncrementBatchCounters { rejection } = answer else {
+        return Err(StageError(None, UNEXPECTED.to_owned()));
+    };
+    Ok(rejection)
 }
 fn file_usage(result: BatchInputAccountingResult) -> BatchFileUsage {
     let per_model_usage = result
