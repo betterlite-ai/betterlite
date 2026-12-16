@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
@@ -12,6 +13,7 @@ use betterlite_core::cost::completion::completion_cost as completion_stage;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
 use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::completion::resolver::uses_full_cache;
+use betterlite_core::cost::completion::tool_source::{RecordedSource, ToolReads};
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
 use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput, ResponseView};
@@ -95,6 +97,7 @@ struct Bound<'bound, Formulas> {
     tools: GroundingPricing<'bound, Formulas>,
     resolution: ResolutionContext<'bound>,
     full: response::FullPrices<'bound>,
+    tool_source: RecordedSource<'bound, CatalogLookup>,
 }
 
 impl<Formulas, Client> CostService<Formulas, Client>
@@ -135,7 +138,6 @@ where
         self.hf = Some(hf);
         self
     }
-
     fn calculator<'call>(
         &'call self,
         bound: &'call Bound<'call, Formulas>,
@@ -170,7 +172,7 @@ where
             price_policy: &*self.policies.price,
             resolution: &bound.resolution,
             tools: ToolBorrows {
-                source: &self.lookup,
+                source: &bound.tool_source,
                 policy: &bound.tools,
                 prices: &ToolPrices::PINNED,
             },
@@ -181,6 +183,7 @@ where
         &'call self,
         model_key: Option<&'call str>,
         moment: DateTime<Utc>,
+        reads: Arc<ToolReads>,
     ) -> Bound<'call, Formulas> {
         Bound {
             image: SyncImage {
@@ -199,6 +202,10 @@ where
             },
             resolution: self.lookup.resolution(),
             full: response::FullPrices(&self.lookup, None),
+            tool_source: RecordedSource {
+                source: &self.lookup,
+                reads,
+            },
         }
     }
 
@@ -215,14 +222,16 @@ where
         Clock: FnMut() -> SystemTime + Send,
     {
         let moment = reading(clock);
+        let reads = Arc::new(ToolReads::default());
         let prefetch = response::prefetch_for_charge(
             self,
             call,
             target.is_some(),
             moment.as_ref().copied().unwrap_or_default(),
+            Arc::clone(&reads),
         );
         let pricing = Box::pin(async move {
-            let bound = self.bound_at(call.args.billing.model, moment?);
+            let bound = self.bound_at(call.args.billing.model, moment?, reads);
             let calculator = self.calculator(&bound, call);
             completion_stage(&calculator, call.args, clock, target).await
         });
@@ -232,7 +241,6 @@ where
         }
     }
 }
-
 fn provider_stated_cost(response: Option<&ResponseView<'_>>) -> bool {
     let Some(ResponseView::Typed(typed)) = response else {
         return false;
@@ -245,7 +253,6 @@ fn provider_stated_cost(response: Option<&ResponseView<'_>>) -> bool {
     };
     !matches!(headers.get(COST_HEADER), None | Some(Json::Null))
 }
-
 pub(super) fn effective_call_type(billing: &CompletionBillingInput<'_>) -> CallType {
     let kind = match billing.response {
         Some(ResponseView::Typed(typed)) => typed.kind,
