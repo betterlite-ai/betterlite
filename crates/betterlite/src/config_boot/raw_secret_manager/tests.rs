@@ -56,6 +56,15 @@ fn primary_secret_name(state: &RawSecretManager) -> Option<&str> {
     settings.primary_secret_name.as_deref()
 }
 
+fn snapshot(state: &RawSecretManager) -> Option<Arc<ManagerState>> {
+    state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 struct RecordingReader {
     reads: Arc<Mutex<Vec<String>>>,
     value: &'static str,
@@ -102,7 +111,7 @@ impl EnvironmentLookup for StagedLookup<'_> {
 
 // a Vault read needs its server, so the staged load is served from the recording reader instead
 fn staged_load_with(
-    state: &mut RawSecretManager,
+    state: &RawSecretManager,
     source: &str,
     environment: &BTreeMap<String, String>,
     value: &'static str,
@@ -415,12 +424,7 @@ fn missing_azure_uri_can_retry() {
     state
         .initialize(&projection, None, &env(&[]), None)
         .unwrap();
-    let current = state
-        .lookup
-        .manager
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let current = snapshot(&state);
     let missing = current.as_ref().unwrap();
     assert!(missing.system.is_none());
     assert_eq!(missing.client.class_name(), "NoneType");
@@ -434,12 +438,7 @@ fn missing_azure_uri_can_retry() {
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
-    let retried = state
-        .lookup
-        .manager
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let retried = snapshot(&state);
     let manager = retried.as_ref().unwrap();
     assert_eq!(manager.system, Some(KeyManagementSystem::AzureKeyVault));
     assert!(manager.settings.is_some());
@@ -467,7 +466,7 @@ fn manager_only_credential_resolves_on_first_load() {
         current.as_ref().unwrap().system,
         Some(KeyManagementSystem::HashicorpVault)
     );
-    let (api_key, reads) = staged_load_with(&mut state, source, &environment, "sk-manager");
+    let (api_key, reads) = staged_load_with(&state, source, &environment, "sk-manager");
     assert_eq!(api_key.as_deref(), Some("sk-manager"));
     // azure_url_policy and bedrock_services_search resolve it too, so count names, not reads
     assert!(!reads.is_empty());

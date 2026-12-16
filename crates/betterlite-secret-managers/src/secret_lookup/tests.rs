@@ -11,7 +11,8 @@ use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::custom_interface::{
-    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+    CustomOperationFailure, CustomParams, CustomSecretError, CustomSecretFuture,
+    CustomSecretManager, CustomSecretOperation,
 };
 use crate::oidc::http_timeouts::OidcHttpTimeouts;
 use crate::secret_lookup::SecretLookup;

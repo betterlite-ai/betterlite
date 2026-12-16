@@ -103,6 +103,7 @@ impl RawSecretManager {
         {
             *current = Some(Arc::new(state));
         }
+        drop(current);
         Ok(())
     }
 

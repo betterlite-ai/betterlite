@@ -53,11 +53,11 @@ fn a_clone_reads_a_manager_installed_after_it() {
         custom_client_with(&manager),
         Some(SecretManagerSettings::default()),
     )));
-    let managed = mirror
+    let resolved = mirror
         .get_secret(&BTreeMap::new(), "db-password", None)
         .expect("the clone reads the manager installed after it was made");
     assert_eq!(
-        text_value(managed.as_ref()).as_deref(),
+        text_value(resolved.as_ref()).as_deref(),
         Some("manager-value")
     );
     assert_eq!(manager.reads(), vec!["db-password".to_owned()]);
@@ -98,9 +98,16 @@ impl CustomSecretManager for ClearingManager {
         let mut current = match self.cell.try_write() {
             Ok(guard) => guard,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => panic!("the manager read holds no selection lock"),
+            Err(TryLockError::WouldBlock) => {
+                return Err(CustomSecretError::Operation(CustomOperationFailure {
+                    operation: CustomSecretOperation::SyncRead,
+                    exception_type: "RuntimeError".to_owned(),
+                    message: "the manager read holds no selection lock".to_owned(),
+                }));
+            }
         };
         *current = None;
+        drop(current);
         Ok(Some(SecretString::from("manager-value")))
     }
 }
