@@ -23,9 +23,9 @@ const RETIRE_JOIN_THREAD_NAME: &str = "secret-manager-join";
 // CyberArk rollback can clear its client and immediately install Vault.
 const ROLLBACK_SLOTS: usize = 2;
 
-type RetireSender = mpsc::Sender<Arc<ManagerState>>;
-type RetirePermit = mpsc::OwnedPermit<Arc<ManagerState>>;
-type RetireSlots = Mutex<Vec<RetirePermit>>;
+pub(super) type RetireSender = mpsc::Sender<Arc<ManagerState>>;
+pub(super) type RetirePermit = mpsc::OwnedPermit<Arc<ManagerState>>;
+pub(super) type RetireSlots = Mutex<Vec<RetirePermit>>;
 
 #[derive(Debug, Error)]
 pub enum RetireWorkerError {
@@ -57,9 +57,9 @@ impl<T> From<TrySendError<T>> for RetireWorkerError {
 }
 
 pub(super) struct RetireWorker {
-    sender: Option<RetireSender>,
-    worker_thread: Option<JoinHandle<()>>,
-    slots: Arc<RetireSlots>,
+    pub(super) sender: Option<RetireSender>,
+    pub(super) worker_thread: Option<JoinHandle<()>>,
+    pub(super) slots: Arc<RetireSlots>,
 }
 
 impl RetireWorker {
@@ -78,17 +78,6 @@ impl RetireWorker {
             worker_thread: Some(worker_thread),
             slots: Arc::default(),
         })
-    }
-
-    #[cfg(test)]
-    pub(super) fn closed_for_test() -> Self {
-        let (sender, receiver) = mpsc::channel(1);
-        drop(receiver);
-        Self {
-            sender: Some(sender),
-            worker_thread: None,
-            slots: Arc::default(),
-        }
     }
 
     pub(super) fn preflight(&self) -> Result<(), RetireWorkerError> {

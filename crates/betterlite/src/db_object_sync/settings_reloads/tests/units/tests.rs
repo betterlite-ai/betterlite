@@ -56,7 +56,7 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::runtime::Handle;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use super::support::{FakeRuntime, Harness, dual_cache};
@@ -546,10 +546,14 @@ fn check_drained_queue(lookup: &SecretLookup, dropped: &AtomicUsize, ran_on_runt
 
 #[test]
 fn closed_retirement_channel_is_distinct_from_saturation() {
-    assert!(matches!(
-        RetireWorker::closed_for_test().preflight(),
-        Err(RetireWorkerError::Closed)
-    ));
+    let (sender, receiver) = mpsc::channel::<Arc<ManagerState>>(1);
+    drop(receiver);
+    let worker = RetireWorker {
+        sender: Some(sender),
+        worker_thread: None,
+        slots: Arc::default(),
+    };
+    assert!(matches!(worker.preflight(), Err(RetireWorkerError::Closed)));
 }
 
 #[tokio::test]
