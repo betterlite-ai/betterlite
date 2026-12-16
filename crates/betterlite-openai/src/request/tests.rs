@@ -275,6 +275,45 @@ fn the_extra_headers_reader_keeps_only_the_extra_map() {
 }
 
 #[test]
+fn supplied_header_entries_keep_replacement_positions_and_append_new_names() {
+    let replaced = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-trace":"old"},"extra_headers":{"x-trace":"replacement","X-Trace":"extra"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        replaced.supplied_header_entries().unwrap(),
+        vec![
+            (String::from("x-trace"), String::from("replacement")),
+            (String::from("X-Trace"), String::from("extra")),
+        ]
+    );
+    let body_first = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-trace":"body"},"extra_headers":{"X-Trace":"extra"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        body_first.supplied_header_entries().unwrap(),
+        vec![
+            (String::from("x-trace"), String::from("body")),
+            (String::from("X-Trace"), String::from("extra")),
+        ]
+    );
+    let extra_first = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"X-Trace":"body"},"extra_headers":{"x-trace":"extra"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        extra_first.supplied_header_entries().unwrap(),
+        vec![
+            (String::from("X-Trace"), String::from("body")),
+            (String::from("x-trace"), String::from("extra")),
+        ]
+    );
+    let absent = ChatRequest::parse(br#"{"model":"m","messages":[]}"#).unwrap();
+    assert!(absent.supplied_header_entries().unwrap().is_empty());
+}
+
+#[test]
 fn header_count_at_the_limit_parses_and_one_over_is_refused() {
     let entries = (0..super::MAX_SUPPLIED_HEADERS)
         .map(|index| format!(r#""h{index}":"v""#))

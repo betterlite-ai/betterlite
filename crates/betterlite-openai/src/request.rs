@@ -71,6 +71,41 @@ impl ChatRequest {
         Ok(merged)
     }
 
+    // body headers keep their positions, exact replacements update in place, and extra-only names append after them
+    pub fn supplied_header_entries(&self) -> Result<Vec<(String, String)>, serde_json::Error> {
+        let Some(merged) = self.supplied_headers()? else {
+            return Ok(Vec::new());
+        };
+        let mut entries: Vec<(String, String)> = Vec::with_capacity(merged.len());
+        for name in self.supplied_names("headers") {
+            if let Some(value) = merged.get(&name) {
+                entries.push((name, value.clone()));
+            }
+        }
+        for name in self.supplied_names("extra_headers") {
+            if !entries.iter().any(|(present, _value)| present == &name)
+                && let Some(value) = merged.get(&name)
+            {
+                entries.push((name, value.clone()));
+            }
+        }
+        Ok(entries)
+    }
+
+    fn supplied_names(&self, field: &str) -> Vec<String> {
+        match self.passthrough.get(field) {
+            Some(Value::Object(map)) => map.keys().cloned().collect(),
+            None
+            | Some(
+                Value::Null
+                | Value::Bool(_)
+                | Value::Number(_)
+                | Value::String(_)
+                | Value::Array(_),
+            ) => Vec::new(),
+        }
+    }
+
     // the key leaves the request here, so no body, log or Debug print of the request can carry it
     pub fn parse_with_api_key(bytes: &[u8]) -> Result<(Self, Option<SecretString>), RequestError> {
         let mut request = Self::parse_body(bytes)?;
