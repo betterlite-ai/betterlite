@@ -12,6 +12,7 @@ use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_K
 use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis_fixture::server::RedisFixture;
+use rstest::rstest;
 use secrecy::SecretString;
 
 use super::super::fields::{SessionPrincipal, routing_key_id};
@@ -343,29 +344,33 @@ async fn session_hooks_escaped_claims_leave_legacy_redis_entries_untouched() {
     assert_eq!(model_of(&after), Some("private"));
 }
 
+async fn assert_session_model(routing: &dyn ProxyCallback, auth: &UserAPIKeyAuth, expected: &str) {
+    let mut data = session_request("s");
+    pre_call_passes(routing, auth, &mut data).await;
+    assert_eq!(model_of(&data), Some(expected));
+}
+
+#[rstest]
+#[case::bare("opaque", "private")]
+#[case::mixed_case("bEaReR opaque", "private")]
+#[case::repeated_prefix("Bearer Bearer opaque", "gpt-4o")]
+#[case::extra_space("Bearer  opaque", "gpt-4o")]
+#[case::basic_scheme("Basic opaque", "gpt-4o")]
+#[case::missing_space("Beareropaque", "gpt-4o")]
 #[tokio::test]
-async fn session_hooks_presented_credentials_strip_one_bearer_prefix() {
+async fn session_hooks_presented_credentials_strip_one_bearer_prefix(
+    #[case] value: &str,
+    #[case] expected: &str,
+) {
     let (_cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
-    let routing: &dyn ProxyCallback = hooks.sensitive_routing.as_ref();
     let prefixed = presented_auth("Bearer opaque");
     route_session(&hooks, "s", "private", Some(&prefixed)).await;
-    for value in ["opaque", "bEaReR opaque"] {
-        let auth = presented_auth(value);
-        let mut data = session_request("s");
-        pre_call_passes(routing, &auth, &mut data).await;
-        assert_eq!(model_of(&data), Some("private"));
-    }
-    for value in [
-        "Bearer Bearer opaque",
-        "Bearer  opaque",
-        "Basic opaque",
-        "Beareropaque",
-    ] {
-        let auth = presented_auth(value);
-        let mut other = session_request("s");
-        pre_call_passes(routing, &auth, &mut other).await;
-        assert_eq!(model_of(&other), Some("gpt-4o"));
-    }
+    let auth = presented_auth(value);
+    assert_session_model(hooks.sensitive_routing.as_ref(), &auth, expected).await;
+}
+
+#[test]
+fn session_hooks_empty_bearer_credential_has_no_key_tenant() {
     let empty = presented_auth("Bearer ");
     assert_eq!(SessionPrincipal::from(&empty).tenant.as_deref(), None);
 }
@@ -380,25 +385,15 @@ async fn session_hooks_distinct_claims_never_share_the_ambiguous_litellm_route()
     raw_set(&fixture, legacy, r#""legacy""#).await;
     let embedded = auth_fields(&[("user_id", "alice|team:blue")]);
     let separate = auth_fields(&[("user_id", "alice"), ("team_id", "blue")]);
-    let routes = [
-        (
-            &embedded,
-            "embedded-model",
-            "{sensitive_route_v2:user:alice%7Cteam%3Ablue:s}:model",
-        ),
-        (
-            &separate,
-            "team-model",
-            "{sensitive_route_v2:user:alice|team:blue:s}:model",
-        ),
-    ];
-    for (auth, model, key) in routes {
-        let mut before = session_request("s");
-        pre_call_passes(hooks.sensitive_routing.as_ref(), auth, &mut before).await;
-        assert_eq!(model_of(&before), Some("gpt-4o"));
-        route_session(&hooks, "s", model, Some(auth)).await;
-        assert_memory_text(&cache, key, model).await;
-    }
+    let routing = hooks.sensitive_routing.as_ref();
+    assert_session_model(routing, &embedded, "gpt-4o").await;
+    route_session(&hooks, "s", "embedded-model", Some(&embedded)).await;
+    assert_session_model(routing, &separate, "gpt-4o").await;
+    route_session(&hooks, "s", "team-model", Some(&separate)).await;
+    let embedded_key = "{sensitive_route_v2:user:alice%7Cteam%3Ablue:s}:model";
+    let separate_key = "{sensitive_route_v2:user:alice|team:blue:s}:model";
+    assert_memory_text(&cache, embedded_key, "embedded-model").await;
+    assert_memory_text(&cache, separate_key, "team-model").await;
     assert_eq!(cache.get_cache(legacy, true), None);
     assert_eq!(
         redis.async_get_cache(legacy).await.expect("legacy route"),
@@ -410,9 +405,7 @@ async fn session_hooks_distinct_claims_never_share_the_ambiguous_litellm_route()
         None,
         SensitiveRoutingSettings::default(),
     );
-    for (auth, model, _) in routes {
-        let mut after = session_request("s");
-        pre_call_passes(fresh.sensitive_routing.as_ref(), auth, &mut after).await;
-        assert_eq!(model_of(&after), Some(model));
-    }
+    let reader = fresh.sensitive_routing.as_ref();
+    assert_session_model(reader, &embedded, "embedded-model").await;
+    assert_session_model(reader, &separate, "team-model").await;
 }
