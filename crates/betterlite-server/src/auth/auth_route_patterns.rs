@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_route_patterns::canonical::{
@@ -88,7 +88,8 @@ pub(crate) async fn run_auth_stage(
     mode: AuthDenial,
 ) -> Response {
     let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() else {
-        if matches!(mode, AuthDenial::WebSocket(_)) {
+        if let AuthDenial::WebSocket(content) = mode {
+            request.headers_mut().extend(content);
             key_auth::remove_key_protocols(request.headers_mut());
         }
         return Box::pin(super::authenticate(
@@ -123,15 +124,11 @@ async fn websocket_authorized(
     next: Next,
     content: HeaderMap,
 ) -> Response {
-    let headers = request.headers_mut();
-    if state.virtual_key_auth.custom.is_some()
-        || state.auth_headers.settings.custom_key_header_name.is_some()
-    {
-        headers.extend(content.clone());
-    } else {
-        for length in content.get_all(header::CONTENT_LENGTH) {
-            headers.append(header::CONTENT_LENGTH, length.clone());
-        }
+    let Some(original) = key_auth::use_decoded_route(&mut request) else {
+        return empty_forbidden();
+    };
+    if state.virtual_key_auth.custom.is_some() {
+        request.headers_mut().extend(content.clone());
     }
     match Box::pin(virtual_key_authorize(
         state,
@@ -142,6 +139,7 @@ async fn websocket_authorized(
     .await
     {
         Ok(mut authenticated) => {
+            *authenticated.uri_mut() = original;
             authenticated.headers_mut().extend(content);
             key_auth::remove_key_protocols(authenticated.headers_mut());
             next.run(authenticated).await

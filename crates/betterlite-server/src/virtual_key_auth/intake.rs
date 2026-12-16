@@ -12,6 +12,7 @@ use betterlite_auth::auth_errors::request_state::{
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{RequestBodyError, RequestBodyInput};
+use betterlite_core::api::request_destination::parameters::populate_request_parameters;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -84,7 +85,19 @@ impl BodySource for Source<'_> {
             .map_err(|_error| BodyReadError::Unreadable)
     }
     fn populate_path_params(&self, body: JsonObject) -> Result<JsonObject, PathParamsError> {
-        Ok(body)
+        if self.parts.extensions.get::<WebSocketBody>().is_none() {
+            return Ok(body);
+        }
+        let uri = &self.parts.uri;
+        let query = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            .into_owned()
+            .collect();
+        Ok(populate_request_parameters(
+            &body,
+            &JsonObject::new(),
+            &query,
+            uri.path(),
+        ))
     }
 }
 fn parse_exception(error: &RequestBodyError) -> ProxyException {

@@ -3,13 +3,16 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Extension, Request, State};
-use axum::http::{Extensions, HeaderMap, HeaderValue, Method, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, Uri, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALLER_KEY_HEADER;
+use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_server_passthrough::passthrough_openai_routes::helpers::is_websocket_upgrade;
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::auth::auth_context_sources::rewrite::RawBodyAvailable;
 use crate::auth::auth_route_patterns::{self, AuthDenial, AuthSettings, empty_forbidden};
 use crate::auth::route_match::{self, decoded_route_path};
 use crate::state::ServerState;
@@ -78,30 +81,51 @@ fn handshake(request: Request, route: String) -> Option<(Request, HeaderMap)> {
     }
     parts.headers.insert(header::AUTHORIZATION, authorization);
     mark_sensitive_headers(&mut parts.headers, custom_header);
-    let content = take_content_headers(&mut parts.headers);
-    let (socket, input) = WebSocketBody::from_query(route, parts.uri.query(), &content)?;
+    let (socket, input) = WebSocketBody::from_query(route, parts.uri.query(), &parts.headers)?;
+    let mut content = HeaderMap::new();
+    if !socket.raw_available
+        && let header::Entry::Occupied(entry) = parts.headers.entry(header::CONTENT_TYPE)
+    {
+        let (field, values) = entry.remove_entry_mult();
+        for value in values {
+            content.append(field.clone(), value);
+        }
+    }
     // Dispatched credentials can reach admission without the rewrite stage.
     let bytes = input.body.clone();
     parts.extensions.insert(input);
+    parts
+        .extensions
+        .insert(RawBodyAvailable(socket.raw_available));
     parts.extensions.insert(socket);
     Some((Request::from_parts(parts, Body::from(bytes)), content))
 }
 
-fn take_content_headers(headers: &mut HeaderMap) -> HeaderMap {
-    let mut content = HeaderMap::new();
-    for name in [
-        header::CONTENT_TYPE,
-        header::CONTENT_LENGTH,
-        header::CONTENT_ENCODING,
-    ] {
-        if let header::Entry::Occupied(entry) = headers.entry(name) {
-            let (field, values) = entry.remove_entry_mult();
-            for value in values {
-                content.append(field.clone(), value);
-            }
+// Keep decoded delimiters inside the path and prevent a second percent decode in auth stages.
+const PATH_ESCAPES: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'?')
+    .add(b'#')
+    .add(b'%')
+    .add(b'"')
+    .add(b'<')
+    .add(b'>')
+    .add(b'`');
+
+pub(super) fn use_decoded_route(request: &mut Request) -> Option<Uri> {
+    let path = &request.extensions().get::<RequestBodyInput>()?.route_path;
+    let original = request.uri().clone();
+    if original.path() != path.as_str() {
+        let mut target = utf8_percent_encode(path, PATH_ESCAPES).to_string();
+        if let Some(query) = original.query() {
+            target.push('?');
+            target.push_str(query);
         }
+        let mut parts = original.clone().into_parts();
+        parts.path_and_query = Some(target.parse().ok()?);
+        *request.uri_mut() = Uri::from_parts(parts).ok()?;
     }
-    content
+    Some(original)
 }
 
 fn websocket_route(request: &Request) -> Option<String> {

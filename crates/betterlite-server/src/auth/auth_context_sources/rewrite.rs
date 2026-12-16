@@ -79,10 +79,6 @@ pub(crate) async fn prepare(
     if !websocket && !is_llm_api_route(&RouteValue::Text(request.uri().path())) {
         return Ok(request);
     }
-    if websocket {
-        request.headers_mut().remove(header::CONTENT_TYPE);
-        request.headers_mut().remove(header::CONTENT_ENCODING);
-    }
     let jwt = jwt_keys::stage_input_for(request.headers(), request.extensions());
     let verification = jwt_verification::stage_input_for(request.headers(), request.extensions());
     let lookup = key_lookup_stage_input(&request);
@@ -103,6 +99,13 @@ pub(crate) async fn prepare(
         return Ok(request);
     };
     let seeded = if websocket {
+        if request
+            .extensions()
+            .get::<RawBodyAvailable>()
+            .is_some_and(|raw| !raw.0)
+        {
+            request.headers_mut().remove(header::CONTENT_TYPE);
+        }
         request.extensions_mut().remove::<RequestBodyInput>()
     } else {
         None
