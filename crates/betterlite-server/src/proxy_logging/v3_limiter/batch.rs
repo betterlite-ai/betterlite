@@ -236,11 +236,7 @@ fn http_to_unverifiable(http: BatchHttpError) -> RateLimitUnverifiableError {
             .into_iter()
             .map(|(key, value)| (key, json_scalar_text(&value)))
             .collect(),
-        other @ Json::Null
-        | other @ Json::Bool(_)
-        | other @ Json::Number(_)
-        | other @ Json::Text(_)
-        | other @ Json::List(_) => {
+        other @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
             BTreeMap::from([(String::from("error"), json_scalar_text(&other))])
         }
     };
