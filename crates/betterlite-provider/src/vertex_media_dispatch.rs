@@ -23,6 +23,7 @@ use url::Url;
 
 pub mod audio;
 pub mod image;
+pub mod rerank;
 mod tests;
 
 // The operation registry constructs the adapter by name. Borrowed media stay with the caller.
