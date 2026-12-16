@@ -1,4 +1,8 @@
+use crate::operation::{OperationError, success};
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_openai::videos::reply::VideoObject;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
@@ -13,7 +17,11 @@ use betterlite_vertex::vertex_veo_request::create::{CreateInput, create_request}
 use betterlite_vertex::vertex_veo_request::edit::{EditInput, edit_request};
 use betterlite_vertex::vertex_veo_request::error::VeoRequestError;
 use betterlite_vertex::vertex_veo_request::image::B1120Mime;
+use http::{HeaderMap, Method};
+use std::time::Duration;
+use url::Url;
 
+pub mod audio;
 mod tests;
 
 // The operation registry constructs the adapter by name. Borrowed media stay with the caller.
@@ -117,4 +125,29 @@ impl VertexMediaPrepared {
         };
         Ok(VertexMediaResult::Video(Box::new(video)))
     }
+}
+
+async fn post<Transport: TranscriptionTransport>(
+    transport: &Transport,
+    url: Url,
+    mut headers: HeaderMap,
+    body: Vec<u8>,
+    deadline: Duration,
+) -> Result<UpstreamResponse, OperationError> {
+    if let Some(value) = headers.get_mut("authorization") {
+        value.set_sensitive(true);
+    }
+    let request = OutboundRequest {
+        method: Method::POST,
+        url,
+        query: Vec::new(),
+        headers,
+        body: RequestBody::Json(body),
+        deadline,
+    };
+    let reply = transport
+        .send(request)
+        .await
+        .map_err(|source| OperationError::Http { source })?;
+    success(reply)
 }

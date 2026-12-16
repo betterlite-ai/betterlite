@@ -40,12 +40,10 @@ use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::xai_mistral::audio::Audio;
 use indexmap::IndexMap;
-use secrecy::SecretString;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 const OPENAI_MAX_RETRIES: u32 = 2;
-const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
+const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral", "vertex_ai"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "elevenlabs",
     "deepgram",
@@ -61,21 +59,31 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
+        let vertex = deployment.litellm_model.strip_prefix("vertex_ai/");
         let voxtral = deployment.litellm_model.strip_prefix("mistral/");
-        if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
+        if let Some(model) = vertex
+            .or(voxtral)
+            .or(openai_model(deployment, SPEECH_PROVIDERS)?)
+        {
             let request = SpeechRequest {
                 model,
                 input: call.input,
                 voice: call.voice,
                 options: call.options,
             };
-            let response = if voxtral.is_some() {
+            let response = if vertex.is_some() {
+                let server = state.ok_or_else(|| unsupported(deployment))?;
+                server
+                    .vertex_speech(deployment, request)
+                    .await
+                    .map_err(AudioFailure::Other)?
+            } else if voxtral.is_some() {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
                 let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
                 let reply = audio.speak(request).await;
                 reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
             } else {
-                run_speech(request, speech_connection(deployment), executor).await?
+                run_speech(request, connection_base(deployment), executor).await?
             };
             return Ok(ServedSpeech {
                 content_type: response.content_type,
@@ -95,6 +103,14 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
             return studio::transcription(executor, deployment, model, &call).await;
+        }
+        if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            let reply = server
+                .vertex_transcribe(deployment, model, call.data, call.upload)
+                .await
+                .map_err(AudioFailure::Other)?;
+            return transcription::served(reply, deployment);
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
             let config = &state.ok_or_else(|| unsupported(deployment))?.config;
@@ -160,28 +176,13 @@ fn openai_model<'deployment>(
     }
     Ok(None)
 }
-pub(super) struct ConnectionBase {
-    pub(super) api_key: Option<SecretString>,
-    pub(super) api_base: Option<String>,
-    pub(super) timeout: Duration,
-    pub(super) max_retries: u32,
-}
-pub(super) fn connection_base(deployment: &ChatDeployment) -> ConnectionBase {
+pub(super) fn connection_base(deployment: &ChatDeployment) -> SpeechConnection {
     let api_base = Some(deployment.api_base.clone()).filter(|base| !base.is_empty());
-    ConnectionBase {
+    SpeechConnection {
         api_key: deployment.api_key.clone(),
         api_base,
         timeout: deployment.timeout,
         max_retries: OPENAI_MAX_RETRIES,
-    }
-}
-fn speech_connection(deployment: &ChatDeployment) -> SpeechConnection {
-    let base = connection_base(deployment);
-    SpeechConnection {
-        api_key: base.api_key,
-        api_base: base.api_base,
-        timeout: base.timeout,
-        max_retries: base.max_retries,
         organization: deployment.organization.clone(),
         project: None,
         environment_organization: None,

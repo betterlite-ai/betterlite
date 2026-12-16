@@ -62,7 +62,5 @@ fn voice_name(voice: Option<&SpeechVoice>) -> Option<&str> {
     }
 }
 
-#[must_use]
-pub fn sniff_audio(bytes: &[u8]) -> Option<String> {
-    sniff_speech_audio(bytes, &AudioDecodeLimits::default()).map(str::to_owned)
-}
+pub const SNIFF_AUDIO: fn(&[u8]) -> Option<String> =
+    |bytes| sniff_speech_audio(bytes, &AudioDecodeLimits::default()).map(str::to_owned);

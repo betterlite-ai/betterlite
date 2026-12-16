@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::{SpeechInput, sniff_audio};
+use super::{SNIFF_AUDIO, SpeechInput};
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
@@ -61,6 +61,6 @@ fn speech_client_reset() {
 
 #[test]
 fn audio_sniffer_uses_signature() {
-    assert_eq!(sniff_audio(b"ID3abc").as_deref(), Some("audio/mpeg"));
-    assert_eq!(sniff_audio(b"unknown"), None);
+    assert_eq!(SNIFF_AUDIO(b"ID3abc").as_deref(), Some("audio/mpeg"));
+    assert_eq!(SNIFF_AUDIO(b"unknown"), None);
 }
