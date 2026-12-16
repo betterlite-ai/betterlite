@@ -14,14 +14,6 @@ macro_rules! callback_names {
                     .iter()
                     .copied()
                     .find(|callback| callback.as_str() == name)
-                    .or_else(|| {
-                        if name == "websearch_interception" {
-                            // Validation only: callback settings keep the configured name verbatim.
-                            Some(Self::CompressionInterception)
-                        } else {
-                            None
-                        }
-                    })
             }
 
             #[must_use]

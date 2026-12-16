@@ -134,6 +134,10 @@ fn variables(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
 #[case::empty_lists_load(Scenario::EmptyLists)]
 #[case::langsmith_in_callbacks_loads(Scenario::AcceptedName("callbacks", "langsmith"))]
 #[case::pagerduty_in_callbacks_loads(Scenario::AcceptedName("callbacks", "pagerduty"))]
+#[case::websearch_interception_is_accepted_but_not_a_logger_name(Scenario::AcceptedName(
+    "callbacks",
+    "websearch_interception",
+))]
 #[case::s3_in_success_callback_loads(Scenario::AcceptedName("success_callback", "s3"))]
 #[case::rubrik_in_failure_callback_loads(Scenario::AcceptedName("failure_callback", "rubrik"))]
 #[case::not_a_callback_fails_with_its_list_path(Scenario::RejectedName(
@@ -201,6 +205,9 @@ fn callback_registry_tests_behavior(#[case] scenario: Scenario) {
                 _ => &settings.failure_callback,
             };
             assert_eq!(stored, &[name.to_owned()]);
+            if name == "websearch_interception" {
+                assert_eq!(CallbackName::from_name(name), None);
+            }
         }
         Scenario::RejectedName(list, name) => {
             let source = format!("litellm_settings:\n  {list}: [\"{name}\"]\n");
