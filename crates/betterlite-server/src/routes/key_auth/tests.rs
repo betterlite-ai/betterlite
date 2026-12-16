@@ -302,6 +302,22 @@ async fn websocket_percent_encoded_path_uses_decoded_route() {
 }
 
 #[tokio::test]
+async fn websocket_encoded_path_prepares_query_model() {
+    let path = "/v1/%72ealtime";
+    let route = get(
+        |Extension(raw): Extension<RawBodyAvailable>, body: Bytes| async move {
+            assert!(raw.0);
+            assert_eq!(body.as_ref(), br#"{"model":"blue"}"#);
+            StatusCode::OK
+        },
+    );
+    let router = with_key_auth(Router::new().route(path, route), &state_with_master_key());
+    let request = subprotocol_upgrade("/v1/%72ealtime?model=blue");
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn websocket_handler_unauthorized_stays_unauthorized() {
     let state = state_with_master_key();
     let router = with_key_auth(
