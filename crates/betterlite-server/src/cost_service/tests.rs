@@ -39,7 +39,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::ocr_pricing::{OcrBilling, OcrResponseKind, OcrUsage};
-use betterlite_models::price_lookup::PriceLookup as _;
+use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::tiered_pricing::Scalar;
@@ -102,20 +102,14 @@ fn configured_service(
     };
     let catalog = ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Warn).unwrap();
     let lookup = CatalogLookup::new(CATALOG.as_bytes(), Arc::new(catalog), settings).unwrap();
-    CostService::new(
-        lookup,
-        adjustments,
-        Policies::native(),
-        TimeZoneDatabase::from_env(),
-    )
-    .expect("the fixture catalog parses")
-    .with_model_info(
-        HfConfigClient {
-            client,
-            base_url: HF_CONFIG_BASE_URL.to_owned(),
-        },
-        ModelInfoCache::new(capacity),
-    )
+    let database = TimeZoneDatabase::from_env();
+    let hf = HfConfigClient {
+        client,
+        base_url: HF_CONFIG_BASE_URL.to_owned(),
+    };
+    CostService::new(lookup, adjustments, Policies::native(), database)
+        .expect("the fixture catalog parses")
+        .with_model_info(hf, ModelInfoCache::new(capacity))
 }
 struct Counter;
 #[async_trait]
@@ -253,16 +247,13 @@ impl FetchLog {
     fn urls(&self) -> Vec<String> {
         self.urls.lock().unwrap().clone()
     }
-    fn record(&self, url: &str) {
-        self.urls.lock().unwrap().push(url.to_owned());
-    }
 }
 struct TestClient(Arc<FetchLog>, Option<Arc<Notify>>);
 impl ModelInfoClient for TestClient {
     type Error = Infallible;
 
     async fn get(&self, request: &ModelInfoRequest) -> Result<FetchResponse, Self::Error> {
-        self.0.record(&request.url);
+        self.0.urls.lock().unwrap().push(request.url.clone());
         if let Some(release) = &self.1 {
             release.notified().await;
         }
@@ -343,14 +334,16 @@ fn full_prices_preserve_all_catalog_views() {
     let prices = FullPrices(&service.lookup);
     let model = "gpt-4o";
     let provider = Some("openai");
-    let info = prices.effective_model_info(model, provider).unwrap();
+    let has_rate = |record: &PriceRecord| {
+        let rate = record.get("input_cost_per_token");
+        matches!(rate, Some(Scalar::Number(price)) if price.to_string() == "0.001")
+    };
     let raw = prices.raw_cost_map_entry(model).unwrap();
+    let info = prices.effective_model_info(model, provider).unwrap();
     let priced = prices.effective_priced_model(model, provider).unwrap();
-    for record in [raw, info, priced.record] {
-        assert!(
-            matches!(&record["input_cost_per_token"], Scalar::Number(price) if price.to_string() == "0.001")
-        );
-    }
+    assert!(has_rate(&raw));
+    assert!(has_rate(&info));
+    assert!(has_rate(&priced.record));
     assert_eq!(service.lookup.cache.cache_info().misses, 0);
 }
 fn assert_soft(service: &HfService) {
@@ -672,10 +665,10 @@ async fn logged_charge_fetches_by_rate(
     args.charge.custom_cost_per_second = seconds;
     args.charge.total_time = seconds.map(|_| dec("2000"));
     let expected = (dec(cost), Some(dec(cost)));
-    for _ in 0..2 {
-        assert_eq!(logged_charge(&service, &args).await, expected);
-        assert_eq!(log.urls(), vec![EXPLICIT_URL.to_owned(); count]);
-    }
+    assert_eq!(logged_charge(&service, &args).await, expected);
+    assert_eq!(log.urls(), vec![EXPLICIT_URL.to_owned(); count]);
+    assert_eq!(logged_charge(&service, &args).await, expected);
+    assert_eq!(log.calls(), count);
     if seconds.is_some() {
         assert_no_helper_entry(&service, EXPLICIT_KEY);
         assert_max_tokens(&service, EXPLICIT_KEY);
@@ -757,12 +750,15 @@ async fn batch_logged_charge_obeys_cache_capacity(
 #[tokio::test]
 async fn batch_pricing_does_not_promote_helper_entries() {
     let (service, log) = hf_service(2);
-    let batch = Some(CallType::RetrieveBatch);
-    let kinds = [None, None, batch, None, None];
-    for (model, kind) in ["a", "b", "a", "c", "b"].into_iter().zip(kinds) {
-        let args = billing_args(None, model, HF, kind);
-        assert_eq!(soft_charge(&service, &args).await, Decimal::ZERO);
-    }
+    let first = billing_args(None, "a", HF, None);
+    let second = billing_args(None, "b", HF, None);
+    let batch = billing_args(None, "a", HF, Some(CallType::RetrieveBatch));
+    let third = billing_args(None, "c", HF, None);
+    assert_eq!(soft_charge(&service, &first).await, Decimal::ZERO);
+    assert_eq!(soft_charge(&service, &second).await, Decimal::ZERO);
+    assert_eq!(soft_charge(&service, &batch).await, Decimal::ZERO);
+    assert_eq!(soft_charge(&service, &third).await, Decimal::ZERO);
+    assert_eq!(soft_charge(&service, &second).await, Decimal::ZERO);
     assert_eq!(
         log.urls(),
         ["a", "b", "a", "c"].map(|name| config_url(&format!("huggingface/{name}")))
@@ -930,10 +926,10 @@ async fn tool_pricing_retries_by_prefix(
     if maps.is_none() {
         args.charge.tools.response = web_search_tools();
     }
-    for _ in 0..2 {
-        assert_eq!(soft_charge(&service, &args).await, dec("0.2"));
-        assert_eq!(log.urls(), vec![EXPLICIT_URL.to_owned(); fetches]);
-    }
+    assert_eq!(soft_charge(&service, &args).await, dec("0.2"));
+    assert_eq!(log.urls(), vec![EXPLICIT_URL.to_owned(); fetches]);
+    assert_eq!(soft_charge(&service, &args).await, dec("0.2"));
+    assert_eq!(log.calls(), fetches);
 }
 #[tokio::test]
 async fn hf_image_response_prices_from_deployment_without_fetching() {
