@@ -33,13 +33,15 @@ impl MessagesDispatchAdapter {
             .get("model")
             .and_then(JsonValue::as_str)
             .unwrap_or_default();
-        let specific_deployment = if routing.is_recognized_model(model) {
+        let recognized =
+            routing.model_names.contains(model) || routing.deployment_by_id(model).is_some();
+        let specific_deployment = if recognized {
             false
         } else if is_provider_qualified(model) {
             return Ok(());
-        } else if routing.matches_pattern(model) {
+        } else if routing.patterns.route(model, None).is_some() {
             false
-        } else if routing.is_deployment_name(model) {
+        } else if routing.deployment_names.contains(model) {
             true
         } else {
             return Ok(());
@@ -61,16 +63,16 @@ impl MessagesDispatchAdapter {
             .get("model")
             .and_then(JsonValue::as_str)
             .unwrap_or_default();
-        if routing.is_recognized_model(model) {
+        if routing.model_names.contains(model) || routing.deployment_by_id(model).is_some() {
             return routing.anthropic_messages(data, false).await;
         }
         if is_provider_qualified(model) {
             return self.ports.dispatch.dispatch(data).await;
         }
-        if routing.matches_pattern(model) {
+        if routing.patterns.route(model, None).is_some() {
             return routing.anthropic_messages(data, false).await;
         }
-        if routing.is_deployment_name(model) {
+        if routing.deployment_names.contains(model) {
             return routing.anthropic_messages(data, true).await;
         }
         self.ports.dispatch.dispatch(data).await

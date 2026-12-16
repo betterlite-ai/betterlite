@@ -69,20 +69,9 @@ struct StalledImport {
 }
 
 impl StalledImport {
-    fn entered(&self) -> bool {
+    fn event_set(&self, event: &Py<PyAny>) -> bool {
         self.host.attach(|py| {
-            self.entered
-                .bind(py)
-                .call_method0("is_set")
-                .unwrap()
-                .extract::<bool>()
-                .unwrap()
-        })
-    }
-
-    fn finished(&self) -> bool {
-        self.host.attach(|py| {
-            self.finished
+            event
                 .bind(py)
                 .call_method0("is_set")
                 .unwrap()
@@ -134,7 +123,7 @@ fn install_stalled_import(host: &PythonHost) -> StalledImport {
 async fn wait_for_stalled_import_entered(stalled: &StalledImport) {
     let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
     loop {
-        if stalled.entered() {
+        if stalled.event_set(&stalled.entered) {
             return;
         }
         assert!(
@@ -145,7 +134,13 @@ async fn wait_for_stalled_import_entered(stalled: &StalledImport) {
     }
 }
 
-async fn wait_for_sdk_missing(opener: &SdkSessions) {
+#[derive(Clone, Copy)]
+enum StartOutcome {
+    Session,
+    SdkMissing,
+}
+
+async fn wait_for_initialization(opener: &SdkSessions, expected: StartOutcome, failure: &str) {
     let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
     loop {
         let settled = {
@@ -154,16 +149,19 @@ async fn wait_for_sdk_missing(opener: &SdkSessions) {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             slot.as_ref().is_some_and(|receiver| {
-                matches!(&*receiver.borrow(), Some(Err(SessionError::SdkMissing)))
+                let borrowed = receiver.borrow();
+                match expected {
+                    StartOutcome::Session => matches!(&*borrowed, Some(Ok(_))),
+                    StartOutcome::SdkMissing => {
+                        matches!(&*borrowed, Some(Err(SessionError::SdkMissing)))
+                    }
+                }
             })
         };
         if settled {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "the stalled SDK import did not settle after release"
-        );
+        assert!(Instant::now() < deadline, "{failure}");
         sleep(Duration::from_millis(5)).await;
     }
 }
@@ -479,28 +477,6 @@ async fn skills_sandbox_prevents_duplicate_initializers_after_timeout() {
     assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
 }
 
-async fn wait_for_initialized(opener: &SdkSessions) {
-    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
-    loop {
-        let done = {
-            let slot = opener
-                .initialization
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            slot.as_ref()
-                .is_some_and(|receiver| matches!(&*receiver.borrow(), Some(Ok(_))))
-        };
-        if done {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the Python host start did not finish"
-        );
-        sleep(Duration::from_millis(5)).await;
-    }
-}
-
 #[tokio::test]
 async fn skills_sandbox_retains_in_flight_start_across_caller_cancellation() {
     let gate = StartGateGuard {
@@ -524,9 +500,16 @@ async fn skills_sandbox_retains_in_flight_start_across_caller_cancellation() {
     };
     assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
     release_start_gate(&gate.gate);
-    timeout(Duration::from_secs(5), wait_for_initialized(&opener))
-        .await
-        .unwrap();
+    timeout(
+        Duration::from_secs(5),
+        wait_for_initialization(
+            &opener,
+            StartOutcome::Session,
+            "the Python host start did not finish",
+        ),
+    )
+    .await
+    .unwrap();
     let session = opener.open(&options).await.unwrap();
     assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
     assert_run(session.as_ref(), "print(1)", "out:print(1)").await;
@@ -586,10 +569,15 @@ async fn skills_sandbox_bounds_a_stalled_sdk_import_at_the_deadline() {
     wait_for_stalled_import_entered(&stalled).await;
     tasks.close();
     timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
-    assert!(!stalled.finished());
+    assert!(!stalled.event_set(&stalled.finished));
     stalled.release_import();
-    wait_for_sdk_missing(&opener).await;
-    assert!(stalled.finished());
+    wait_for_initialization(
+        &opener,
+        StartOutcome::SdkMissing,
+        "the stalled SDK import did not settle after release",
+    )
+    .await;
+    assert!(stalled.event_set(&stalled.finished));
 }
 
 #[test]

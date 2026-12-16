@@ -150,10 +150,11 @@ impl AdvisorSubCalls for AdvisorTransport {
         let Some(ports) = self.ports.upgrade() else {
             return false;
         };
-        ports
-            .routing
-            .as_ref()
-            .is_some_and(|router| router.serves(model))
+        ports.routing.as_ref().is_some_and(|router| {
+            router.model_names.contains(model)
+                || router.deployment_by_id(model).is_some()
+                || router.patterns.route(model, None).is_some()
+        })
     }
 
     async fn executor(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {

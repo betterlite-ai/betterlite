@@ -16,9 +16,9 @@ use crate::routing::simple_shuffle::pick_matching;
 pub(super) struct SkillsRouting {
     executor: Arc<ChatExecutor>,
     dispatch: Arc<dyn MessagesDispatch>,
-    model_names: BTreeSet<String>,
-    deployment_names: BTreeSet<String>,
-    patterns: PatternCatalog,
+    pub(super) model_names: BTreeSet<String>,
+    pub(super) deployment_names: BTreeSet<String>,
+    pub(super) patterns: PatternCatalog,
 }
 
 impl SkillsRouting {
@@ -60,22 +60,6 @@ impl SkillsRouting {
             deployment_names,
             patterns,
         })
-    }
-
-    pub(super) fn is_recognized_model(&self, model: &str) -> bool {
-        self.model_names.contains(model) || self.deployment_by_id(model).is_some()
-    }
-
-    pub(super) fn is_deployment_name(&self, model: &str) -> bool {
-        self.deployment_names.contains(model)
-    }
-
-    pub(super) fn serves(&self, model: &str) -> bool {
-        self.is_recognized_model(model) || self.matches_pattern(model)
-    }
-
-    pub(super) fn matches_pattern(&self, model: &str) -> bool {
-        self.patterns.route(model, None).is_some()
     }
 
     pub(super) fn matching_deployments(
@@ -205,7 +189,7 @@ impl SkillsRouting {
         deployments
     }
 
-    fn deployment_by_id(&self, model: &str) -> Option<&ChatDeployment> {
+    pub(super) fn deployment_by_id(&self, model: &str) -> Option<&ChatDeployment> {
         self.executor
             .deployments
             .iter()
