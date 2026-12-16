@@ -81,12 +81,14 @@ class ContentOutcome(TypedDict):
 
 class JobFailure(TypedDict, total=False):
     code: str | None
+    line: int | None
     message: str | None
+    param: str | None
 
 
 class JobErrors(TypedDict, total=False):
-    object: str
-    data: list[JobFailure]
+    object: str | None
+    data: list[JobFailure] | None
 
 
 class Job(TypedDict):
