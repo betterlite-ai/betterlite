@@ -87,7 +87,9 @@ pub fn cache_headers(
         let sensitive = is_credential_header(&field.to_ascii_lowercase());
         if let Some(existing) = merged.get_mut(field) {
             existing.0 = SecretString::from(text.as_str());
-            existing.1 |= sensitive;
+            if sensitive {
+                existing.1 = true;
+            }
         } else {
             merged.insert(
                 field.clone(),
