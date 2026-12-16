@@ -38,7 +38,9 @@ fn start_host(install_fake: bool) -> Result<PythonHost, SessionError> {
         source: SdkFailure::from(error.to_string()),
     })?;
     if install_fake {
-        let source = CString::new(FAKE_SDK).expect("the fake SDK source has no nul byte");
+        let source = CString::new(FAKE_SDK).map_err(|error| SessionError::Start {
+            source: SdkFailure::from(error.to_string()),
+        })?;
         host.attach(|py| {
             let module = PyModule::from_code(py, &source, c"llm_sandbox.py", c"llm_sandbox")
                 .expect("the fake SDK module compiles");
@@ -173,6 +175,7 @@ async fn skills_sandbox_times_out_a_stalled_host_start() {
                 .wait(released)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+        drop(released);
         Err(SessionError::Start {
             source: SdkFailure::from(String::from("released")),
         })

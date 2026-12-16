@@ -11,6 +11,7 @@ use betterlite_pyhost::host::PythonHost;
 use betterlite_pyhost::optional_library::{LibraryError, OptionalLibrary};
 use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 const SDK_MODULE: &str = "llm_sandbox";
 const SDK_INSTALL_HINT: &str = "llm-sandbox";
@@ -44,8 +45,8 @@ async fn start_sdk_sessions(
     initializer: HostInitializer,
 ) -> Result<CoreSdkSessions, SessionError> {
     let mut workers = JoinSet::new();
-    workers.spawn_blocking(move || initialize_host(initializer));
-    let joined = tokio::time::timeout(deadline, workers.join_next())
+    workers.spawn_blocking(move || initialize_host(&initializer));
+    let joined = timeout(deadline, workers.join_next())
         .await
         .map_err(|_elapsed| {
             start_failure(format!("the Python host did not start within {deadline:?}"))
@@ -68,7 +69,7 @@ async fn start_sdk_sessions(
 }
 
 fn initialize_host(
-    initializer: HostInitializer,
+    initializer: &HostInitializer,
 ) -> Result<(PythonHost, OptionalLibrary), SessionError> {
     let host = initializer()?;
     let library = OptionalLibrary::default();

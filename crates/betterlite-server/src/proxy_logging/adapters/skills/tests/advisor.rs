@@ -44,7 +44,7 @@ impl MessagesDispatch for FailingDispatch {
     }
 }
 
-fn sample_call<'call>(kwargs: &'call IndexMap<String, Json>) -> AdvisorSubCall<'call> {
+fn sample_call(kwargs: &IndexMap<String, Json>) -> AdvisorSubCall<'_> {
     AdvisorSubCall {
         model: "advisor-test",
         messages: &[],

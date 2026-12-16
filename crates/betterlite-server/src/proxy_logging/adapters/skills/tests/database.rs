@@ -189,7 +189,7 @@ async fn assert_repository_pages(repository: &OwnedSkillRepository, encoded: &st
     assert_eq!(all[0].file_content.as_deref(), Some(encoded));
 }
 
-fn assert_lookup_timeout(error: TableError) {
+fn assert_lookup_timeout(error: &TableError) {
     assert!(matches!(
         error,
         TableError::Database(DbError::Pool {
@@ -286,7 +286,7 @@ async fn skills_database_lookup_times_out_waiting_for_pool() {
         .find_unique("litellm_skill_missing")
         .await
         .unwrap_err();
-    assert_lookup_timeout(error);
+    assert_lookup_timeout(&error);
     drop(repository);
     drop(held);
     close(fixture, pool).await;
@@ -306,7 +306,7 @@ async fn skills_database_lookup_times_out_a_stalled_query() {
         .find_unique("litellm_skill_missing")
         .await
         .unwrap_err();
-    assert_lookup_timeout(error);
+    assert_lookup_timeout(&error);
     blocker.batch_execute("ROLLBACK").await.unwrap();
     drop(repository);
     drop(blocker);

@@ -13,6 +13,7 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use deadpool_postgres::{PoolError, TimeoutType};
+use tokio::time::timeout;
 
 pub(super) const SKILL_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -47,7 +48,7 @@ impl SkillRepository for OwnedSkillRepository {
 
     async fn find_unique(&self, skill_id: &str) -> Result<Option<SkillTable>, TableError> {
         let repository = self.repository();
-        let found = tokio::time::timeout(self.lookup_timeout, repository.find_unique(skill_id))
+        let found = timeout(self.lookup_timeout, repository.find_unique(skill_id))
             .await
             .map_err(|_elapsed| lookup_timeout())??;
         Ok(found.map(plain_base64_row))

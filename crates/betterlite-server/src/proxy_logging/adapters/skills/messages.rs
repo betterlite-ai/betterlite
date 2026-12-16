@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use super::advisor::{AdvisorPorts, build_ports};
 use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome, MessagesRouting as _};
+use crate::messages_call::outcome::MessagesOutcome;
 use crate::state::ServerState;
 
 pub struct MessagesDispatchAdapter {

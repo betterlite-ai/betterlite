@@ -35,7 +35,7 @@ pub(super) struct AdvisorTransport {
 pub(super) fn build_ports(state: &ServerState) -> Arc<AdvisorPorts> {
     Arc::new_cyclic(|weak: &Weak<AdvisorPorts>| {
         let transport: Arc<dyn AdvisorSubCalls> = Arc::new(AdvisorTransport {
-            ports: weak.clone(),
+            ports: Weak::clone(weak),
         });
         let validator = UrlValidator::new(
             SystemResolver,
