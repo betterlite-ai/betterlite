@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -13,6 +15,7 @@ use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
+use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALLER_KEY_HEADER;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -21,17 +24,18 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::with_key_auth;
-use crate::auth::auth_route_patterns::key_auth::is_websocket_path;
+use crate::auth::auth_route_patterns::key_auth::{is_websocket_path, websocket_key_from_sources};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 const PROTOCOL_KEY: &str = "openai-insecure-api-key.sk-master";
-const CREDENTIAL_HEADERS: [&str; 5] = [
+const CREDENTIAL_HEADERS: [&str; 6] = [
     "authorization",
     "api-key",
     "sec-websocket-protocol",
     "x-litellm-api-key",
     "x-custom-key",
+    MAPPED_ROUTE_CALLER_KEY_HEADER,
 ];
 
 async fn realtime_handler(Extension(auth): Extension<UserAPIKeyAuth>) -> Json<UserAPIKeyAuth> {
@@ -430,12 +434,41 @@ async fn websocket_synthesized_authorization_is_sensitive() {
     let headers = request.headers_mut();
     headers.append("api-key", HeaderValue::from_static("sk-master"));
     headers.append(
+        MAPPED_ROUTE_CALLER_KEY_HEADER,
+        HeaderValue::from_static("sk-mapped-first"),
+    );
+    headers.append(
+        MAPPED_ROUTE_CALLER_KEY_HEADER,
+        HeaderValue::from_static("sk-mapped-second"),
+    );
+    headers.append(
         "sec-websocket-protocol",
         HeaderValue::from_bytes(PROTOCOL_KEY.as_bytes()).unwrap(),
     );
     headers.append(
         "sec-websocket-protocol",
         HeaderValue::from_bytes(PROTOCOL_KEY.as_bytes()).unwrap(),
+    );
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn websocket_mapped_route_duplicate_credentials_are_sensitive() {
+    let state = state_with_master_key();
+    let router = with_key_auth(
+        Router::new().route("/deepgram/listen", get(sensitivity_handler)),
+        &state,
+    );
+    let mut request = upgrade_request("/deepgram/listen", &[("api-key", "sk-master")]);
+    let headers = request.headers_mut();
+    headers.append(
+        MAPPED_ROUTE_CALLER_KEY_HEADER,
+        HeaderValue::from_static("sk-master"),
+    );
+    headers.append(
+        MAPPED_ROUTE_CALLER_KEY_HEADER,
+        HeaderValue::from_static("sk-other"),
     );
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -456,8 +489,8 @@ async fn websocket_configured_key_header_is_sensitive(#[case] header_name: &str)
     let mut request = subprotocol_upgrade("/v1/realtime");
     let header = HeaderName::from_bytes(header_name.to_ascii_lowercase().as_bytes()).unwrap();
     let headers = request.headers_mut();
-    headers.append(header.clone(), HeaderValue::from_static("Bearer sk-master"));
-    headers.append(header, HeaderValue::from_static("Bearer sk-master"));
+    headers.append(&header, HeaderValue::from_static("Bearer sk-master"));
+    headers.append(&header, HeaderValue::from_static("Bearer sk-master"));
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }
@@ -494,6 +527,62 @@ async fn websocket_json_content_type_reaches_handler() {
     )
     .await;
     assert_master_key_reached(response).await;
+}
+
+#[tokio::test]
+async fn websocket_json_content_type_before_form_reaches_handler() {
+    let state = state_with_master_key();
+    let mut request = upgrade_request(
+        "/v1/realtime",
+        &[
+            ("sec-websocket-protocol", PROTOCOL_KEY),
+            ("content-type", "application/json"),
+        ],
+    );
+    request.headers_mut().append(
+        "content-type",
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    let response = keyed_router(&state, "/v1/realtime")
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_master_key_reached(response).await;
+}
+
+#[tokio::test]
+async fn websocket_form_content_type_with_latin1_parameter_is_rejected() {
+    let state = state_with_master_key();
+    let content_type =
+        HeaderValue::from_bytes(b"application/x-www-form-urlencoded; charset=\"\xff\"")
+            .expect("opaque bytes are a valid header value");
+    let request = Request::get("/v1/realtime")
+        .header("connection", "Upgrade")
+        .header("upgrade", "WebSocket")
+        .header("sec-websocket-protocol", PROTOCOL_KEY)
+        .header("content-type", content_type)
+        .body(Body::empty())
+        .unwrap();
+    let response = keyed_router(&state, "/v1/realtime")
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_empty_forbidden(response).await;
+}
+
+#[rstest]
+fn websocket_replays_the_key_auth_corpus(#[files("fuzz/corpus/websocket_key/*")] path: PathBuf) {
+    let bytes = fs::read(path).expect("a corpus seed is readable");
+    let seed = bytes.as_slice();
+    drop(websocket_key_from_sources(Some(seed), None, None));
+    drop(websocket_key_from_sources(None, Some(seed), None));
+    drop(websocket_key_from_sources(None, None, Some(seed)));
+    drop(websocket_key_from_sources(
+        Some(b""),
+        Some(seed),
+        Some(seed),
+    ));
+    drop(websocket_key_from_sources(Some(b""), Some(b""), Some(seed)));
 }
 
 #[tokio::test]

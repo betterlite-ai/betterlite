@@ -378,3 +378,10 @@ path = "fuzz_targets/preview_request.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "websocket_key"
+path = "fuzz_targets/websocket_key.rs"
+test = false
+doc = false
+bench = false
