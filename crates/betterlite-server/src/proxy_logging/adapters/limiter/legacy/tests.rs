@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod construction;
+mod facts;
+mod rejection;
 mod support;
 
 use std::collections::BTreeMap;
@@ -29,19 +32,21 @@ use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::CLASS_NAME;
-use super::cache::{LegacyDualCache, value_from_json};
+use super::cache::{LegacyDualCache, value_from_json, value_to_json};
 use super::events;
 use super::ports::{HandleDeploymentSnapshot, HandleProviderResolution};
+use super::slot::InstalledLimiter;
 use crate::api::proxy_endpoint_support::ParallelLimiterHooks as _;
 use crate::proxy_logging::startup;
 use crate::proxy_logging::state::{ProxyLoggingError, callbacks};
 use crate::proxy_logging::testing;
 use crate::proxy_router::handle::RouterHandle;
 use support::{
-    admit, assert_header, auth, count, decision, details, entries, event, exception,
-    expect_success_counters, fixture, fixture_with, flush_tasks, hashed_key, key_for, memory_cache,
-    minute_counter, payload, read_counter, read_entry, request, requests_for, response,
-    router_with_default_limits, stub_builtins, success_call, text, v3_set,
+    admit, assert_header, assert_rate_limit_rejection, auth, count, decision, details, entries,
+    event, exception, expect_success_counters, fixture, fixture_with, flush_tasks, hashed_key,
+    key_for, memory_cache, minute_counter, payload, payload_for_call, read_counter, read_entry,
+    request, requests_for, response, router_with_default_limits, stub_builtins, success_call, text,
+    v3_set,
 };
 
 #[tokio::test]
@@ -57,10 +62,7 @@ async fn legacy_second_concurrent_call_is_refused_and_admitted_after_success() {
     let refused = admit(&fixture.limiter, &auth, &mut data)
         .await
         .expect_err("the second concurrent call is refused");
-    let exception = exception(refused);
-    assert_eq!(exception.code, "429");
-    assert_eq!(exception.error_type, "rate_limit_error");
-    assert!(exception.headers.contains_key("retry-after"));
+    assert_rate_limit_rejection(refused);
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(
         read_counter(&fixture.limiter, &key).await,
@@ -94,6 +96,12 @@ async fn legacy_pre_call_reads_global_cap_from_request_metadata() {
         .expect_err("the global cap refuses the first call at one");
     let exception = exception(refused);
     assert_eq!(exception.code, "429");
+    assert_eq!(
+        exception.message,
+        CommonProxyErrors::MaxParallelRequestLimitReached.as_str()
+    );
+    assert_eq!(exception.error_type, "rate_limit_error");
+    assert_eq!(exception.openai_code.as_deref(), Some("429"));
     assert!(exception.headers.contains_key("retry-after"));
 }
 
@@ -102,12 +110,13 @@ async fn legacy_failed_call_frees_the_slot() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
-    let mut data = request(r#"{"model":"gpt-test"}"#);
+    let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
     admit(&fixture.limiter, &auth, &mut data)
         .await
         .expect("the first call admits");
     flush_tasks(&fixture.tasks).await;
-    let refused = admit(&fixture.limiter, &auth, &mut data)
+    let mut concurrent = request(r#"{"model":"gpt-test","litellm_call_id":"call-refused"}"#);
+    let refused = admit(&fixture.limiter, &auth, &mut concurrent)
         .await
         .expect_err("the second concurrent call is refused");
     assert_eq!(exception(refused).code, "429");
@@ -115,7 +124,10 @@ async fn legacy_failed_call_frees_the_slot() {
     fixture
         .limiter
         .failure
-        .async_log_failure_event(event(payload(None, Some("upstream failed")), metadata))
+        .async_log_failure_event(event(
+            payload_for_call("call-admitted", Some("upstream failed")),
+            metadata,
+        ))
         .await
         .expect("the failure logs");
     let key = key_for(&fixture.limiter, &hash);
@@ -193,6 +205,14 @@ async fn legacy_catalog_reads_deployment_defaults_and_none_without_router() {
 #[test]
 fn legacy_install_after_v3_fails() {
     let harness = testing::proxy_logging().expect("the test logging builds");
+    assert!(harness.logging.limiter.get().is_none());
+    assert!(
+        harness
+            .logging
+            .parallel_limiter()
+            .parallel_request_limiter()
+            .is_none()
+    );
     harness
         .logging
         .install_limiter(v3_set())
@@ -202,7 +222,10 @@ fn legacy_install_after_v3_fails() {
         harness.logging.install_legacy_limiter(legacy.limiter),
         Err(ProxyLoggingError::LimiterAlreadyInstalled)
     ));
-    assert!(harness.logging.legacy_limiter.get().is_none());
+    assert!(matches!(
+        harness.logging.limiter.inner.get(),
+        Some(InstalledLimiter::V3(_))
+    ));
     let mut registry = CallbackRegistry::new(100_usize);
     harness.logging.register_limiter_loggers(&mut registry);
     assert_eq!(
@@ -229,11 +252,10 @@ fn legacy_install_rejects_both_kinds_of_replacement() {
         harness.logging.install_legacy_limiter(next.limiter),
         Err(ProxyLoggingError::LimiterAlreadyInstalled)
     ));
-    let stored = harness
-        .logging
-        .legacy_limiter
-        .get()
-        .expect("the legacy limiter stays installed");
+    assert!(harness.logging.limiter.get().is_none());
+    let Some(InstalledLimiter::Legacy(stored)) = harness.logging.limiter.inner.get() else {
+        panic!("the legacy limiter stays installed");
+    };
     assert!(Arc::ptr_eq(&stored.proxy_hook, &installed));
 }
 
@@ -317,8 +339,9 @@ fn legacy_hook_reports_overrides_and_logger_flags() {
 #[tokio::test]
 async fn legacy_post_call_success_adds_remaining_headers_and_preserves_hidden() {
     let fixture = fixture();
-    let auth =
-        auth(r#"{"api_key":"key-1","tpm_limit":100,"rpm_limit":10,"max_parallel_requests":2}"#);
+    let auth = auth(
+        r#"{"api_key":"key-1","tpm_limit":100,"rpm_limit":10,"max_parallel_requests":2,"budget_reset_at":"2024-01-01T00:00:00"}"#,
+    );
     let mut data = request(r#"{"model":"gpt-test"}"#);
     admit(&fixture.limiter, &auth, &mut data)
         .await
@@ -412,6 +435,33 @@ async fn legacy_success_logger_settles_key_user_team_end_user_and_model_counters
             decision(r#"{"model_rpm_limit":{"gpt-test":5}}"#),
         ),
     ]);
+    let call_details =
+        details(r#"{"user":"end-1","litellm_params":{"metadata":{"model_group":"gpt-test"}}}"#);
+    let call = success_call(
+        call_details,
+        decision(r#"{"object":"chat.completion","usage":{"total_tokens":7}}"#),
+    );
+    fixture
+        .limiter
+        .success
+        .async_log_success_call(event(payload(None, None), metadata), call)
+        .await
+        .expect("the success logs");
+    expect_success_counters(&fixture.limiter, &hash, &minute).await;
+}
+
+#[tokio::test]
+async fn legacy_success_logger_ignores_payload_end_user_without_kwargs_user() {
+    let fixture = fixture();
+    let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
+    let hash = hashed_key(&auth);
+    let mut data = request(r#"{"model":"gpt-test"}"#);
+    admit(&fixture.limiter, &auth, &mut data)
+        .await
+        .expect("the call admits");
+    flush_tasks(&fixture.tasks).await;
+    let minute = fixture.limiter.handler.admission.handler.precise_minute();
+    let metadata = entries(&[("user_api_key", Json::Text(hash.clone()))]);
     let call_details = details(r#"{"litellm_params":{"metadata":{"model_group":"gpt-test"}}}"#);
     let call = success_call(
         call_details,
@@ -423,7 +473,15 @@ async fn legacy_success_logger_settles_key_user_team_end_user_and_model_counters
         .async_log_success_call(event(payload(Some("end-1"), None), metadata), call)
         .await
         .expect("the success logs");
-    expect_success_counters(&fixture.limiter, &hash, &minute).await;
+    let key = format!("{hash}::{minute}::request_count");
+    assert_eq!(
+        read_counter(&fixture.limiter, &key).await,
+        Some(minute_counter(0, 7, 1))
+    );
+    assert_eq!(
+        read_entry(&fixture.limiter, &format!("end-1::{minute}::request_count")).await,
+        None
+    );
 }
 
 #[tokio::test]
@@ -596,6 +654,34 @@ fn legacy_cache_parses_only_whole_numbers_and_complete_counters() {
     assert_eq!(value_from_json(&decision("null")), None);
     assert_eq!(value_from_json(&decision(r#""text""#)), None);
     assert_eq!(value_from_json(&decision("[1]")), None);
+    assert_eq!(
+        value_from_json(&decision("7.0")),
+        Some(LegacyCacheValue::Count(7))
+    );
+    assert_eq!(
+        value_from_json(&decision(
+            r#"{"current_requests":2.0,"current_tpm":3,"current_rpm":4,"extra":true}"#
+        )),
+        Some(LegacyCacheValue::Counter(minute_counter(2, 3, 4)))
+    );
+    assert_eq!(
+        value_from_json(&decision(
+            r#"{"current_requests":2.5,"current_tpm":3,"current_rpm":4}"#
+        )),
+        None
+    );
+}
+
+#[test]
+fn legacy_cache_encodes_counters_through_serde() {
+    assert_eq!(value_to_json(&LegacyCacheValue::Count(-1)), decision("-1"));
+    let encoded = value_to_json(&LegacyCacheValue::Counter(minute_counter(1, 2, 3)));
+    let Json::Object(fields) = encoded else {
+        panic!("the counter encodes as an object");
+    };
+    assert_eq!(fields.get("current_requests"), Some(&decision("1")));
+    assert_eq!(fields.get("current_tpm"), Some(&decision("2")));
+    assert_eq!(fields.get("current_rpm"), Some(&decision("3")));
 }
 
 #[test]

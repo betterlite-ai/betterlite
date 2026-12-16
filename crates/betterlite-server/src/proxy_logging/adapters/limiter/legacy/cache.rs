@@ -8,9 +8,8 @@ use betterlite_cache::dual_cache::{CacheOptions, DualCache};
 use betterlite_models::decisions::Json;
 use betterlite_rate_limit::legacy_completion_accounting::counter_cache::CounterCache;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::{
-    LegacyCacheValue, LegacyUsageCache, MinuteCounter, UsageCacheError,
+    LegacyCacheValue, LegacyUsageCache, UsageCacheError,
 };
-use indexmap::IndexMap;
 use num_traits::ToPrimitive as _;
 use serde_json::Number;
 
@@ -41,7 +40,13 @@ impl LegacyUsageCache for LegacyDualCache {
         }
         let fetched = self
             .cache
-            .async_batch_get_cache(&requested, batch_options(false))
+            .async_batch_get_cache(
+                &requested,
+                BatchReadOptions {
+                    local_only: false,
+                    throttle_redis: true,
+                },
+            )
             .await;
         let Some(stored) = fetched else {
             return Ok(None);
@@ -68,7 +73,11 @@ impl LegacyUsageCache for LegacyDualCache {
             .iter()
             .map(|(key, value)| (key.clone(), value_to_json(value)))
             .collect();
-        let options = write_options(ttl.to_f64(), local_only);
+        let options = CacheOptions {
+            ttl: ttl.to_f64(),
+            local_only,
+            refresh_ttl: false,
+        };
         self.cache.async_set_cache_pipeline(&encoded, options).await;
         Ok(())
     }
@@ -120,65 +129,43 @@ impl CounterCache for LegacyDualCache {
 
 async fn count_delta(cache: &DualCache<LocalMemoryOps>, key: &str, delta: i64, local_only: bool) {
     let amount = delta.to_f64().unwrap_or_default();
-    let options = write_options(None, local_only);
+    let options = CacheOptions {
+        ttl: None,
+        local_only,
+        refresh_ttl: false,
+    };
     let _counted = cache.async_increment_cache(key, amount, options).await;
 }
 
-const fn write_options(ttl: Option<f64>, local_only: bool) -> CacheOptions {
-    CacheOptions {
-        ttl,
-        local_only,
-        refresh_ttl: false,
-    }
-}
-
-const fn batch_options(local_only: bool) -> BatchReadOptions {
-    BatchReadOptions {
-        local_only,
-        throttle_redis: true,
-    }
-}
-
 pub(super) fn value_to_json(value: &LegacyCacheValue) -> Json {
-    match value {
-        LegacyCacheValue::Count(count) => Json::Number(Number::from(*count)),
-        LegacyCacheValue::Counter(counter) => Json::Object(IndexMap::from([
-            (
-                String::from("current_requests"),
-                Json::Number(Number::from(counter.current_requests)),
-            ),
-            (
-                String::from("current_tpm"),
-                Json::Number(Number::from(counter.current_tpm)),
-            ),
-            (
-                String::from("current_rpm"),
-                Json::Number(Number::from(counter.current_rpm)),
-            ),
-        ])),
-    }
+    let Ok(encoded) = serde_json::to_value(value) else {
+        return Json::Null;
+    };
+    serde_json::from_value::<Json>(encoded).unwrap_or(Json::Null)
 }
 
 pub(super) fn value_from_json(value: &Json) -> Option<LegacyCacheValue> {
+    let normalized = normalized_whole_numbers(value);
+    let encoded = serde_json::to_value(normalized).ok()?;
+    serde_json::from_value::<LegacyCacheValue>(encoded).ok()
+}
+
+// async_increment_cache writes bare floats, so whole-number values of either JSON representation stay whole
+fn normalized_whole_numbers(value: &Json) -> Json {
     match value {
-        Json::Number(number) => whole_i64(number).map(LegacyCacheValue::Count),
-        Json::Object(fields) => counter_from_fields(fields).map(LegacyCacheValue::Counter),
-        Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) => None,
-    }
-}
-
-fn counter_from_fields(fields: &IndexMap<String, Json>) -> Option<MinuteCounter> {
-    Some(MinuteCounter {
-        current_requests: counter_field(fields, "current_requests")?,
-        current_tpm: counter_field(fields, "current_tpm")?,
-        current_rpm: counter_field(fields, "current_rpm")?,
-    })
-}
-
-fn counter_field(fields: &IndexMap<String, Json>, name: &str) -> Option<i64> {
-    match fields.get(name) {
-        Some(Json::Number(number)) => whole_i64(number),
-        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
-        | None => None,
+        Json::Number(number) => whole_i64(number).map_or_else(
+            || Json::Number(number.clone()),
+            |whole| Json::Number(Number::from(whole)),
+        ),
+        Json::Bool(flag) => Json::Bool(*flag),
+        Json::Text(text) => Json::Text(text.clone()),
+        Json::Null => Json::Null,
+        Json::List(items) => Json::List(items.iter().map(normalized_whole_numbers).collect()),
+        Json::Object(fields) => Json::Object(
+            fields
+                .iter()
+                .map(|(key, item)| (key.clone(), normalized_whole_numbers(item)))
+                .collect(),
+        ),
     }
 }

@@ -3,11 +3,13 @@ pub mod catalog;
 pub mod events;
 pub mod handler;
 pub mod ports;
+pub(crate) mod slot;
 
 mod tests;
 
+use std::collections::VecDeque;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution};
@@ -52,6 +54,7 @@ pub struct LegacyLimiterInputs {
     pub usage_cache: Arc<DualCache<LocalMemoryOps>>,
     pub router: Arc<RouterHandle>,
     pub tasks: Arc<TaskTracker>,
+    pub set_verbose: bool,
 }
 
 #[must_use]
@@ -64,10 +67,23 @@ pub fn logger_identity(phase: &str) -> CallbackIdentity {
 
 #[must_use]
 pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
+    let clock: Arc<dyn LegacyClock> = Arc::new(SystemLegacyClock);
+    let verbose: Arc<dyn VerboseConsole> = Arc::new(SystemVerboseConsole {
+        writer: io::stdout(),
+    });
+    legacy_limiter_with_ports(inputs, clock, verbose)
+}
+
+fn legacy_limiter_with_ports(
+    inputs: LegacyLimiterInputs,
+    clock: Arc<dyn LegacyClock>,
+    verbose: Arc<dyn VerboseConsole>,
+) -> LegacyLimiter {
     let LegacyLimiterInputs {
         usage_cache,
         router,
         tasks,
+        set_verbose,
     } = inputs;
     let cache = Arc::new(LegacyDualCache { cache: usage_cache });
     let usage: Arc<dyn LegacyUsageCache> = Arc::<LegacyDualCache>::clone(&cache);
@@ -75,7 +91,7 @@ pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
     let catalog = Arc::new(HandleDeploymentLimitCatalog {
         router: Arc::clone(&router),
     });
-    let handler = build_handler(router, usage);
+    let handler = build_handler(router, usage, set_verbose, clock, verbose);
     let limit_port: Arc<dyn DeploymentLimitCatalog + Send + Sync> =
         Arc::<HandleDeploymentLimitCatalog>::clone(&catalog);
     let admission = LegacyAdmission {
@@ -87,6 +103,7 @@ pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
         admission,
         counters,
         catalog: Arc::clone(&catalog),
+        rejected_calls: Mutex::new(VecDeque::new()),
     });
     let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);
@@ -103,20 +120,19 @@ pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
 fn build_handler(
     router: Arc<RouterHandle>,
     usage: Arc<dyn LegacyUsageCache>,
+    set_verbose: bool,
+    clock: Arc<dyn LegacyClock>,
+    verbose: Arc<dyn VerboseConsole>,
 ) -> LegacyRateLimitHandler {
     let native: Arc<dyn ProviderResolution> = Arc::new(HandleProviderResolution {
         router: Arc::clone(&router),
     });
     let snapshot: Arc<dyn DeploymentSnapshot> = Arc::new(HandleDeploymentSnapshot { router });
-    let verbose: Arc<dyn VerboseConsole> = Arc::new(SystemVerboseConsole {
-        writer: io::stdout(),
-    });
-    let clock: Arc<dyn LegacyClock> = Arc::new(SystemLegacyClock);
     LegacyRateLimitHandler::new(LegacyHandlerFields {
         internal_usage_cache: usage,
         clock,
         verbose,
-        set_verbose: false,
+        set_verbose,
         native,
         router: Some(snapshot),
     })

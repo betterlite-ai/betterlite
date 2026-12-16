@@ -13,9 +13,9 @@ use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::proxy_logging::adapters::limiter::{
-    LimiterLoggers, legacy::LegacyLimiter, release::V3Release,
-};
+use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
+use crate::proxy_logging::adapters::limiter::legacy::slot::{InstalledLimiter, LimiterSlot};
+use crate::proxy_logging::adapters::limiter::release::V3Release;
 use crate::proxy_logging::adapters::{
     BuiltinProxyHook, HookParts, LimiterHookSet, RuntimeAlertHooks, assemble_hooks, limiter,
 };
@@ -165,9 +165,7 @@ pub struct ProxyLogging {
     pub(crate) service_logging: Option<Arc<dyn ProxyCallback>>,
     hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
     pub(crate) pre_call: RwLock<Option<Arc<PreCallHook>>>,
-    pub(crate) limiter: OnceCell<LimiterHookSet<RateLimitPreCallHook>>,
-    pub(crate) legacy_limiter: OnceCell<LegacyLimiter>,
-    limiter_claimed: OnceCell<()>,
+    pub(crate) limiter: LimiterSlot,
     pub(crate) alert_logger_handles: RwLock<Option<alerts::AlertLoggers>>,
     pub(crate) alert_loggers: RwLock<alerts::AlertLoggers>,
     pub(crate) scheduled_alerts: Option<Arc<dyn ScheduledAlertTasks>>,
@@ -212,9 +210,9 @@ impl ProxyLogging {
             service_logging: parts.service_logging,
             hooks: RwLock::new(hooks),
             pre_call: RwLock::new(pre_call),
-            limiter: OnceCell::new(),
-            legacy_limiter: OnceCell::new(),
-            limiter_claimed: OnceCell::new(),
+            limiter: LimiterSlot {
+                inner: OnceCell::new(),
+            },
             alert_logger_handles: RwLock::new(None),
             alert_loggers: RwLock::new(alerts::AlertLoggers::default()),
             scheduled_alerts: parts.scheduled_alerts,
@@ -265,9 +263,7 @@ impl ProxyLogging {
         set: LimiterHookSet<RateLimitPreCallHook>,
     ) -> Result<(), ProxyLoggingError> {
         let endpoint = Arc::clone(&set.callbacks.endpoint_hook);
-        if self.limiter_claimed.set(()).is_err() || self.limiter.set(set).is_err() {
-            return Err(ProxyLoggingError::LimiterAlreadyInstalled);
-        }
+        self.limiter.install(InstalledLimiter::V3(set))?;
         let installed_pre_call_hook = {
             let pre_call_guard = self.pre_call.read().unwrap_or_else(PoisonError::into_inner);
             pre_call_guard.as_ref().map(Arc::clone)
@@ -278,25 +274,21 @@ impl ProxyLogging {
         Ok(())
     }
     pub fn install_legacy_limiter(&self, limiter: LegacyLimiter) -> Result<(), ProxyLoggingError> {
-        if self.limiter_claimed.set(()).is_err() || self.legacy_limiter.set(limiter).is_err() {
-            return Err(ProxyLoggingError::LimiterAlreadyInstalled);
-        }
+        self.limiter.install(InstalledLimiter::Legacy(limiter))?;
         Ok(())
     }
     pub fn register_limiter_loggers(&self, registry: &mut CallbackRegistry) {
-        if let Some(installed) = self.limiter.get() {
-            limiter::register_phased_loggers(registry, LimiterLoggers::V3(&installed.callbacks));
-        }
-        if let Some(legacy) = self.legacy_limiter.get() {
-            limiter::register_phased_loggers(registry, LimiterLoggers::Legacy(legacy));
+        if let Some(loggers) = self.limiter.loggers() {
+            limiter::register_phased_loggers(registry, loggers);
         }
     }
     #[must_use]
     pub fn parallel_limiter(&self) -> LimiterReleasePort<V3Release> {
-        self.limiter
-            .get()
-            .map_or_else(LimiterReleasePort::older, |installed| {
+        match self.limiter.inner.get() {
+            Some(InstalledLimiter::V3(installed)) => {
                 LimiterReleasePort::v3(installed.callbacks.release.clone())
-            })
+            }
+            Some(InstalledLimiter::Legacy(_)) | None => LimiterReleasePort::older(),
+        }
     }
 }

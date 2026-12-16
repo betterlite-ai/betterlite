@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 
 use crate::alerting::runtime::update::RuntimeUpdate;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::proxy_logging::adapters::limiter::legacy::slot::InstalledLimiter;
 use crate::proxy_logging::state::{
     CallbackEntry, ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate, values,
 };
@@ -141,16 +142,11 @@ pub fn init_callbacks(
 }
 
 fn installed_limiter_hook(logging: &ProxyLogging) -> Option<Arc<dyn ProxyCallback>> {
-    logging
-        .limiter
-        .get()
-        .map(|set| Arc::clone(&set.callbacks.proxy_hook))
-        .or_else(|| {
-            logging
-                .legacy_limiter
-                .get()
-                .map(|limiter| Arc::clone(&limiter.proxy_hook))
-        })
+    match logging.limiter.inner.get() {
+        Some(InstalledLimiter::V3(set)) => Some(Arc::clone(&set.callbacks.proxy_hook)),
+        Some(InstalledLimiter::Legacy(limiter)) => Some(Arc::clone(&limiter.proxy_hook)),
+        None => None,
+    }
 }
 
 fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {

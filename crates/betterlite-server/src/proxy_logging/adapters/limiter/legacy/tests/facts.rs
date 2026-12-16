@@ -1,0 +1,77 @@
+#![cfg(test)]
+
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
+use rust_decimal::Decimal;
+
+use super::super::events;
+use super::support::{auth, details, error_information, hashed_key, payload, success_call};
+
+#[test]
+fn legacy_principal_facts_read_auth_with_timezone_free_budget_reset() {
+    let auth = auth(
+        r#"{"api_key":"key-1","key_alias":"alias-1","is_session_token":true,"max_budget":12.5,"team_id":"team-1","team_alias":"team-alias","project_id":"project-1","org_id":"org-1","user_id":"user-1","budget_reset_at":"2024-01-01T00:00:00"}"#,
+    );
+    let hash = hashed_key(&auth);
+    let facts = events::principal_facts(&auth);
+    assert_eq!(facts.api_key_hash.as_deref(), Some(hash.as_str()));
+    assert!(facts.is_session_token);
+    assert_eq!(facts.key_alias.as_deref(), Some("alias-1"));
+    assert_eq!(facts.spend, Decimal::ZERO);
+    assert_eq!(facts.max_budget, Some(Decimal::new(125_i64, 1_u32)));
+    assert_eq!(facts.team_id.as_deref(), Some("team-1"));
+    assert_eq!(facts.team_alias.as_deref(), Some("team-alias"));
+    assert_eq!(facts.project_id.as_deref(), Some("project-1"));
+    assert_eq!(facts.org_id.as_deref(), Some("org-1"));
+    assert_eq!(facts.user_id.as_deref(), Some("user-1"));
+    assert_eq!(facts.budget_reset_at, None);
+    assert!(facts.user_spend.is_none());
+    assert!(facts.user_max_budget.is_none());
+    assert!(facts.team_spend.is_none());
+    assert!(facts.team_max_budget.is_none());
+    assert!(facts.end_user_max_budget.is_none());
+    assert!(facts.project_alias.is_none());
+    assert!(facts.organization_alias.is_none());
+    assert!(facts.user_email.is_none());
+    assert!(facts.end_user_id.is_none());
+    assert!(facts.request_route.is_none());
+    assert!(facts.agent_id.is_none());
+    assert!(facts.invoked_agent_id.is_none());
+    assert!(facts.managed_agent_context.is_none());
+    assert!(facts.budget_reservation.is_none());
+    assert!(facts.matched_model_access_groups.is_empty());
+    assert!(facts.metadata.is_empty());
+    assert!(facts.team_metadata.is_none());
+    assert!(facts.project_metadata.is_none());
+    assert!(facts.organization_metadata.is_none());
+}
+
+#[test]
+fn legacy_events_read_end_user_from_kwargs_user() {
+    let text = success_call(details(r#"{"user":"end-1"}"#), Json::Null);
+    assert_eq!(events::end_user(&text).as_deref(), Some("end-1"));
+    let numeric = success_call(details(r#"{"user":7}"#), Json::Null);
+    assert_eq!(events::end_user(&numeric), None);
+    let null = success_call(details(r#"{"user":null}"#), Json::Null);
+    assert_eq!(events::end_user(&null), None);
+    let absent = success_call(IndexMap::new(), Json::Null);
+    assert_eq!(events::end_user(&absent), None);
+}
+
+#[test]
+fn legacy_events_read_failure_message_from_error_str_or_information() {
+    assert_eq!(
+        events::failure_message(&payload(None, Some("boom"))),
+        Some("boom")
+    );
+    let mut from_information = payload(None, None);
+    from_information.error_information = Some(error_information(Some("from information")));
+    assert_eq!(
+        events::failure_message(&from_information),
+        Some("from information")
+    );
+    let mut empty_information = payload(None, None);
+    empty_information.error_information = Some(error_information(None));
+    assert_eq!(events::failure_message(&empty_information), None);
+    assert_eq!(events::failure_message(&payload(None, None)), None);
+}

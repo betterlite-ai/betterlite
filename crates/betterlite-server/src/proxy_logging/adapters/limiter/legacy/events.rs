@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 
+use betterlite_auth::auth_limit_inputs::account::account_limits;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::session_token_codec::record::SessionRecord;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::callback_logger::event::SuccessCall;
+use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_rate_limit::legacy_completion_accounting::response_tokens::{
@@ -20,6 +23,7 @@ use rust_decimal::prelude::ToPrimitive as _;
 use serde_json::Number;
 
 use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
+use crate::spend::log_payload::metadata::row_json;
 
 #[must_use]
 pub(super) fn whole_i64(number: &Number) -> Option<i64> {
@@ -40,12 +44,40 @@ pub(super) fn whole_i64(number: &Number) -> Option<i64> {
 
 #[must_use]
 pub(super) fn principal_facts(auth: &UserAPIKeyAuth) -> PrincipalFacts {
-    serde_json::to_value(auth)
-        .and_then(serde_json::from_value::<PrincipalFacts>)
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "the authenticated key could not be read as principal facts");
-            PrincipalFacts::default()
-        })
+    let account = account_limits(auth);
+    let record = SessionRecord::from_auth(auth);
+    PrincipalFacts {
+        api_key_hash: account.hashed_api_key.map(str::to_owned),
+        is_session_token: record.is_session_token,
+        key_alias: record.key_alias,
+        spend: Decimal::ZERO,
+        max_budget: record.max_budget,
+        user_spend: None,
+        user_max_budget: None,
+        team_spend: None,
+        team_max_budget: None,
+        end_user_max_budget: None,
+        budget_reset_at: None,
+        team_id: account.team_id.map(str::to_owned),
+        team_alias: record.team_alias,
+        project_id: account.project_id.map(str::to_owned),
+        project_alias: None,
+        org_id: account.org_id.map(str::to_owned),
+        organization_alias: None,
+        user_id: record.user_id,
+        user_email: None,
+        end_user_id: None,
+        request_route: None,
+        agent_id: None,
+        invoked_agent_id: None,
+        managed_agent_context: None,
+        budget_reservation: None,
+        matched_model_access_groups: Vec::new(),
+        metadata: IndexMap::new(),
+        team_metadata: None,
+        project_metadata: None,
+        organization_metadata: None,
+    }
 }
 
 #[must_use]
@@ -79,6 +111,27 @@ pub(super) fn failure_metadata(metadata: &IndexMap<String, Json>) -> (Option<&st
         user_api_key,
         optional_count(metadata.get("global_max_parallel_requests")),
     )
+}
+
+#[must_use]
+pub(super) fn end_user(call: &SuccessCall) -> Option<String> {
+    match call.call_details.get("user") {
+        Some(Json::Text(user)) => Some(user.clone()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    }
+}
+
+#[must_use]
+pub(super) fn failure_message(payload: &StandardLoggingPayload) -> Option<&str> {
+    if let Some(error) = payload.error_str.as_deref() {
+        return Some(error);
+    }
+    let information = payload.error_information.as_ref()?;
+    match information.error_message.as_ref() {
+        Some(Some(message)) => Some(message.as_str()),
+        Some(None) | None => None,
+    }
 }
 
 #[must_use]
@@ -172,23 +225,7 @@ fn metadata_map(value: Option<&Json>) -> Option<BTreeMap<String, JsonData>> {
     Some(
         fields
             .iter()
-            .map(|(name, item)| (name.clone(), json_data(item)))
+            .map(|(name, item)| (name.clone(), row_json(item.clone())))
             .collect(),
     )
-}
-
-fn json_data(value: &Json) -> JsonData {
-    match value {
-        Json::Null => JsonData::Null,
-        Json::Bool(flag) => JsonData::Bool(*flag),
-        Json::Number(number) => JsonData::Number(number.clone()),
-        Json::Text(text) => JsonData::String(text.clone()),
-        Json::List(items) => JsonData::Array(items.iter().map(json_data).collect()),
-        Json::Object(fields) => JsonData::Object(
-            fields
-                .iter()
-                .map(|(name, item)| (name.clone(), json_data(item)))
-                .collect(),
-        ),
-    }
 }

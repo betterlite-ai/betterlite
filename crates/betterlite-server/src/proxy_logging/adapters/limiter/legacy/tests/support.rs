@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_limit_inputs::account::account_limits;
@@ -10,22 +10,26 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::fields::payload::records::ErrorInformation;
 use betterlite_models::decisions::Json;
 use betterlite_models::prompt_contracts::StandardCallbackDynamicParams;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
+use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::clock::LegacyClock;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::{
     LegacyCacheValue, MinuteCounter,
 };
+use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::verbose::VerboseConsole;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
-use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
-use super::super::{LegacyLimiter, LegacyLimiterInputs, legacy_limiter};
+use super::super::{LegacyLimiter, LegacyLimiterInputs, legacy_limiter, legacy_limiter_with_ports};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
 use crate::proxy_logging::adapters::BuiltinProxyHook;
@@ -54,11 +58,59 @@ model_list:
   - model_name: gpt-test
     litellm_params:
       model: openai/gpt-4o-mini
+      default_api_key_rpm_limit: 5
+      default_api_key_tpm_limit: 100
 ";
 
 pub(super) struct LegacyFixture {
     pub(super) tasks: Arc<TaskTracker>,
     pub(super) limiter: LegacyLimiter,
+    pub(super) console: Arc<RecordingVerboseConsole>,
+}
+
+pub(super) struct FixedLegacyClock {
+    pub(super) now: DateTime<FixedOffset>,
+}
+
+impl LegacyClock for FixedLegacyClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        self.now
+    }
+}
+
+pub(super) struct RecordingVerboseConsole {
+    pub(super) lines: Mutex<Vec<String>>,
+}
+
+impl RecordingVerboseConsole {
+    pub(super) fn lines(&self) -> Vec<String> {
+        self.lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl VerboseConsole for RecordingVerboseConsole {
+    fn print_line(&self, statement: &str) -> bool {
+        self.lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(statement.to_owned());
+        true
+    }
+}
+
+pub(super) fn fixed_clock() -> Arc<dyn LegacyClock> {
+    let now = DateTime::parse_from_rfc3339("2026-01-02T03:04:05.5+00:00")
+        .expect("the fixed clock parses");
+    Arc::new(FixedLegacyClock { now })
+}
+
+pub(super) fn recording_console() -> Arc<RecordingVerboseConsole> {
+    Arc::new(RecordingVerboseConsole {
+        lines: Mutex::new(Vec::new()),
+    })
 }
 
 pub(super) fn memory_cache() -> Arc<DualCache<LocalMemoryOps>> {
@@ -77,15 +129,59 @@ pub(super) fn memory_cache() -> Arc<DualCache<LocalMemoryOps>> {
     ))
 }
 
+fn fixture_with_ports(
+    handle: Arc<RouterHandle>,
+    set_verbose: bool,
+    clock: Arc<dyn LegacyClock>,
+    console: Arc<RecordingVerboseConsole>,
+) -> LegacyFixture {
+    let cache = memory_cache();
+    let tasks = Arc::new(TaskTracker::new());
+    let verbose: Arc<dyn VerboseConsole> = Arc::clone(&console);
+    let limiter = legacy_limiter_with_ports(
+        LegacyLimiterInputs {
+            usage_cache: cache,
+            router: handle,
+            tasks: Arc::clone(&tasks),
+            set_verbose,
+        },
+        clock,
+        verbose,
+    );
+    LegacyFixture {
+        tasks,
+        limiter,
+        console,
+    }
+}
+
 pub(super) fn fixture_with(handle: Arc<RouterHandle>) -> LegacyFixture {
+    fixture_with_ports(handle, false, fixed_clock(), recording_console())
+}
+
+pub(super) fn fixture_with_set_verbose(set_verbose: bool) -> LegacyFixture {
+    fixture_with_ports(
+        Arc::new(RouterHandle::new(None)),
+        set_verbose,
+        fixed_clock(),
+        recording_console(),
+    )
+}
+
+pub(super) fn system_fixture(set_verbose: bool) -> LegacyFixture {
     let cache = memory_cache();
     let tasks = Arc::new(TaskTracker::new());
     let limiter = legacy_limiter(LegacyLimiterInputs {
         usage_cache: cache,
-        router: handle,
+        router: Arc::new(RouterHandle::new(None)),
         tasks: Arc::clone(&tasks),
+        set_verbose,
     });
-    LegacyFixture { tasks, limiter }
+    LegacyFixture {
+        tasks,
+        limiter,
+        console: recording_console(),
+    }
 }
 
 pub(super) fn fixture() -> LegacyFixture {
@@ -140,6 +236,30 @@ pub(super) fn payload(end_user: Option<&str>, error: Option<&str>) -> StandardLo
     parsed.end_user = end_user.map(str::to_owned);
     parsed.error_str = error.map(str::to_owned);
     parsed
+}
+
+pub(super) fn payload_for_call(call_id: &str, error: Option<&str>) -> StandardLoggingPayload {
+    let mut parsed = payload(None, error);
+    parsed.litellm_call_id = Some(call_id.to_owned());
+    parsed
+}
+
+pub(super) fn error_information(message: Option<&str>) -> ErrorInformation {
+    ErrorInformation {
+        error_code: None,
+        error_class: None,
+        llm_provider: None,
+        traceback: None,
+        error_message: message.map(|text| Some(text.to_owned())),
+        error_provider_request_id: None,
+        error_rate_limit_category: None,
+        error_rate_limit_type: None,
+        error_budget_entity_type: None,
+        error_budget_entity_id: None,
+        normalized_error: None,
+        error_budget_limit: None,
+        error_budget_spend: None,
+    }
 }
 
 pub(super) fn event(
@@ -234,6 +354,34 @@ pub(super) fn exception(error: ProxyHookError) -> ProxyException {
     *inner
 }
 
+pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
+    let exception = exception(error);
+    assert_eq!(exception.code, "429");
+    assert_eq!(exception.error_type, "rate_limit_error");
+    assert_eq!(exception.param, None);
+    assert_eq!(exception.openai_code.as_deref(), Some("429"));
+    assert!(exception.provider_specific_fields.is_empty());
+    assert_eq!(
+        exception.message,
+        CommonProxyErrors::MaxParallelRequestLimitReached.as_str()
+    );
+    assert!(!exception.message.contains("LiteLLM"));
+    assert!(exception.headers.contains_key("retry-after"));
+}
+
+pub(super) async fn log_failure(
+    fixture: &LegacyFixture,
+    payload: StandardLoggingPayload,
+    metadata: IndexMap<String, Json>,
+) {
+    fixture
+        .limiter
+        .failure
+        .async_log_failure_event(event(payload, metadata))
+        .await
+        .expect("the failure logs");
+}
+
 pub(super) async fn admit(
     limiter: &LegacyLimiter,
     auth: &UserAPIKeyAuth,
@@ -277,16 +425,7 @@ pub(super) fn router_with_default_limits() -> ProxyRouter {
     }
     .load(MODEL_CONFIG)
     .expect("the router config loads");
-    let mut parts = RouterParts::from_config(&config, false);
-    let entry = parts.entries.first_mut().expect("one deployment");
-    let _rpm = entry.litellm_params.insert(
-        String::from("default_api_key_rpm_limit"),
-        Json::Number(Number::from(5_i64)),
-    );
-    let _tpm = entry.litellm_params.insert(
-        String::from("default_api_key_tpm_limit"),
-        Json::Number(Number::from(100_i64)),
-    );
+    let parts = RouterParts::from_config(&config, false);
     ProxyRouter::build(parts).expect("the router builds")
 }
 

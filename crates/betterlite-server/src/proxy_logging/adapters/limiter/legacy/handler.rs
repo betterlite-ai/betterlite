@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
@@ -8,6 +8,7 @@ use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
@@ -36,10 +37,44 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
 
+const MAX_REJECTED_CALLS: usize = 1024;
+
 pub struct LegacyHandler {
     pub(super) admission: LegacyAdmission,
     pub(super) counters: Arc<dyn CounterCache>,
     pub(super) catalog: Arc<HandleDeploymentLimitCatalog>,
+    pub(super) rejected_calls: Mutex<VecDeque<String>>,
+}
+
+impl LegacyHandler {
+    pub(super) fn remember_rejection(&self, data: &JsonMap) {
+        let Some(call_id) = rejection_call_id(data) else {
+            return;
+        };
+        let mut rejected = self
+            .rejected_calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if rejected.len() >= MAX_REJECTED_CALLS {
+            let _evicted = rejected.pop_front();
+        }
+        rejected.push_back(call_id.to_owned());
+    }
+
+    pub(super) fn take_rejected_call(&self, call_id: Option<&str>) -> bool {
+        let Some(call_id) = call_id else {
+            return false;
+        };
+        let mut rejected = self
+            .rejected_calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(position) = rejected.iter().position(|known| known == call_id) else {
+            return false;
+        };
+        let _removed = rejected.remove(position);
+        true
+    }
 }
 
 #[async_trait]
@@ -88,6 +123,14 @@ impl ProxyCallback for LegacyHandler {
             .admission
             .pre_call(user_api_key_dict, &mut request)
             .await;
+        if matches!(
+            &outcome,
+            Err(LegacyAdmissionError::RateLimit(
+                LegacyRateLimitError::Rejected(_)
+            ))
+        ) {
+            self.remember_rejection(data);
+        }
         if !request.metadata.is_empty() {
             let _replaced = data.insert(
                 String::from("metadata"),
@@ -154,7 +197,7 @@ impl CallbackLogger for LegacyHandler {
         let limit_catalog: &(dyn DeploymentLimitCatalog + Sync) = self.catalog.as_ref();
         let success = SuccessEvent {
             metadata,
-            end_user: event.payload.end_user.clone(),
+            end_user: events::end_user(&call),
             model_group,
             response,
             limit_catalog: Some(limit_catalog),
@@ -167,15 +210,27 @@ impl CallbackLogger for LegacyHandler {
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         let (user_api_key, global_max_parallel_requests) =
             events::failure_metadata(&event.litellm_metadata);
+        let rejected = self.take_rejected_call(event.payload.litellm_call_id.as_deref());
+        let exception = if rejected {
+            String::from(CommonProxyErrors::MaxParallelRequestLimitReached.as_str())
+        } else {
+            String::from(events::failure_message(&event.payload).unwrap_or_default())
+        };
         let failure = FailureEvent {
             user_api_key,
             global_max_parallel_requests,
-            exception: event.payload.error_str.as_deref().unwrap_or_default(),
+            exception: &exception,
             parent_otel_span: None,
         };
         log_failure_event(&self.admission.handler, self.counters.as_ref(), &failure).await;
         Ok(())
     }
+}
+
+fn rejection_call_id(data: &JsonMap) -> Option<&str> {
+    data.get("litellm_call_id")
+        .and_then(JsonValue::as_str)
+        .filter(|call_id| !call_id.is_empty())
 }
 
 fn metadata_from(data: &JsonMap) -> JsonMap {
@@ -196,7 +251,11 @@ fn admission_error(error: LegacyAdmissionError) -> ProxyHookError {
     match error {
         LegacyAdmissionError::RateLimit(LegacyRateLimitError::Rejected(rejected)) => {
             let headers = rate_limit_headers(rejected.headers.as_ref());
-            proxy_error(429, rejected.message, headers)
+            proxy_error(
+                429,
+                String::from(CommonProxyErrors::MaxParallelRequestLimitReached.as_str()),
+                headers,
+            )
         }
         failure @ (LegacyAdmissionError::RateLimit(LegacyRateLimitError::Header(_))
         | LegacyAdmissionError::Cache(_)
