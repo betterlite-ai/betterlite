@@ -41,6 +41,27 @@ impl CustomAuth for UserEchoAuth {
     }
 }
 
+struct VectorStoreEchoAuth;
+
+#[async_trait]
+impl CustomAuth for VectorStoreEchoAuth {
+    async fn authenticate(&self, request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
+        let vector_store_id = request.body.get("vector_store_id");
+        let vector_store_ids = request.body.get("vector_store_ids");
+        let fields = BTreeMap::from([
+            (
+                "api_key".to_owned(),
+                JsonData::String("custom-key".to_owned()),
+            ),
+            (
+                "user_id".to_owned(),
+                JsonData::String(format!("{vector_store_id:?}|{vector_store_ids:?}")),
+            ),
+        ]);
+        Ok(JsonData::Object(fields))
+    }
+}
+
 #[derive(Deserialize)]
 struct EchoedUser {
     user_id: Option<String>,
@@ -63,6 +84,28 @@ async fn websocket_bracket_prefixed_user_id_reaches_custom_auth() {
     assert_eq!(response.status(), StatusCode::OK);
     let echoed: EchoedUser = serde_json::from_slice(&body_bytes(response).await).unwrap();
     assert_eq!(echoed.user_id.as_deref(), Some("[alice]"));
+}
+
+#[tokio::test]
+async fn websocket_query_vector_store_id_wins_over_path() {
+    let mut state = state_with_master_key();
+    let port: Arc<dyn CustomAuth> = Arc::new(VectorStoreEchoAuth);
+    Arc::get_mut(&mut state)
+        .expect("the state is unshared")
+        .virtual_key_auth
+        .custom = Some(port);
+    let response = upgrade_response(
+        &state,
+        "/openai/vector_stores/vs_path/files?model=blue&vector_store_id=vs_query",
+        &[("sec-websocket-protocol", "openai-insecure-api-key.sk-other")],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let echoed: EchoedUser = serde_json::from_slice(&body_bytes(response).await).unwrap();
+    assert_eq!(
+        echoed.user_id.as_deref(),
+        Some(r#"Some(Text("vs_query"))|Some(List([Text("vs_path")]))"#)
+    );
 }
 
 #[tokio::test]

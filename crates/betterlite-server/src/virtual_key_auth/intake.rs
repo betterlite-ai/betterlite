@@ -92,12 +92,22 @@ impl BodySource for Source<'_> {
             return Ok(body);
         }
         let uri = &self.parts.uri;
+        let path_params = populate_request_parameters(
+            &JsonObject::new(),
+            &JsonObject::new(),
+            &IndexMap::new(),
+            uri.path(),
+        );
         let mut populated =
-            populate_request_parameters(&body, &JsonObject::new(), &IndexMap::new(), uri.path());
+            populate_request_parameters(&body, &path_params, &IndexMap::new(), uri.path());
         for (name, value) in decode_query(uri.query().unwrap_or_default()) {
-            populated
-                .entry(name)
-                .or_insert_with(|| Json::Text(value.expose_secret().to_owned()));
+            // LiteLLM lets the path-derived vector_store_ids list replace a scalar query value.
+            if body.contains_key(&name)
+                || (name == "vector_store_ids" && path_params.contains_key(&name))
+            {
+                continue;
+            }
+            populated.insert(name, Json::Text(value.expose_secret().to_owned()));
         }
         Ok(populated)
     }
