@@ -6,7 +6,7 @@ use betterlite_models::controls::call_params::DropParams;
 use betterlite_models::controls::json_value::JsonValue;
 use indexmap::IndexMap;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use std::collections::BTreeSet;
@@ -239,6 +239,8 @@ fn differently_cased_supplied_names_become_separate_values() {
 #[case::identity("x-id-token")]
 #[case::refresh("x-refresh-token")]
 #[case::aws("x-amz-security-token")]
+#[case::databricks("x-databricks-token")]
+#[case::mcp("x-mcp-auth")]
 #[case::custom_key("custom-api-key")]
 #[case::custom_token("custom-access-token")]
 fn every_credential_header_is_sensitive_and_kept_on_the_wire(#[case] name: &str) {
@@ -314,6 +316,16 @@ fn a_full_header_map_answers_a_parameter_error() {
     assert!(error.to_string().contains("max size reached"));
 }
 
+fn validated_text(entries: &IndexMap<String, String>) -> Vec<(String, String)> {
+    body::headers::validated_entries(None, entries)
+        .into_iter()
+        .map(|(name, source)| match source {
+            body::headers::HeaderSource::Text(value) => (name, value),
+            body::headers::HeaderSource::Secret(_) => panic!("unexpected secret for {name}"),
+        })
+        .collect()
+}
+
 #[test]
 fn validated_entries_add_the_default_content_type_only_when_absent() {
     let plain = IndexMap::from([(String::from("x-trace"), String::from("visible"))]);
@@ -322,16 +334,19 @@ fn validated_entries_add_the_default_content_type_only_when_absent() {
         String::from("Content-Type"),
         String::from("application/json"),
     );
-    assert_eq!(body::headers::validated_entries(None, &plain), expected);
+    assert_eq!(
+        validated_text(&plain),
+        expected.into_iter().collect::<Vec<_>>()
+    );
     let lowercase = IndexMap::from([(String::from("content-type"), String::from("text/plain"))]);
     assert_eq!(
-        body::headers::validated_entries(None, &lowercase),
-        lowercase
+        validated_text(&lowercase),
+        lowercase.into_iter().collect::<Vec<_>>()
     );
     let canonical = IndexMap::from([(String::from("Content-Type"), String::from("text/csv"))]);
     assert_eq!(
-        body::headers::validated_entries(None, &canonical),
-        canonical
+        validated_text(&canonical),
+        canonical.into_iter().collect::<Vec<_>>()
     );
     let other_case = IndexMap::from([(String::from("CONTENT-TYPE"), String::from("text/plain"))]);
     let mut expected_other = other_case.clone();
@@ -340,9 +355,38 @@ fn validated_entries_add_the_default_content_type_only_when_absent() {
         String::from("application/json"),
     );
     assert_eq!(
-        body::headers::validated_entries(None, &other_case),
-        expected_other
+        validated_text(&other_case),
+        expected_other.into_iter().collect::<Vec<_>>()
     );
+}
+
+fn content_type_values(headers: &HeaderMap) -> Vec<&str> {
+    headers
+        .get_all(CONTENT_TYPE)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn sdk_defaults_keep_content_type_before_lowercase_caller_spellings() {
+    let key = SecretString::from(String::from("deployment-key"));
+    let lowercase = IndexMap::from([(String::from("content-type"), String::from("text/plain"))]);
+    let sdk_lower = body::headers::sdk_headers_from_entries(Some(&key), &lowercase, false).unwrap();
+    assert_eq!(
+        content_type_values(&sdk_lower),
+        ["application/json", "text/plain"]
+    );
+    assert!(sdk_lower.get(AUTHORIZATION).unwrap().is_sensitive());
+    assert!(!format!("{sdk_lower:?}").contains("deployment-key"));
+    let canonical = IndexMap::from([(String::from("Content-Type"), String::from("text/plain"))]);
+    let sdk_canonical =
+        body::headers::sdk_headers_from_entries(Some(&key), &canonical, false).unwrap();
+    assert_eq!(content_type_values(&sdk_canonical), ["text/plain"]);
+    let base_lower = body::headers::validated_wire_headers(&key, &lowercase).unwrap();
+    assert_eq!(content_type_values(&base_lower), ["text/plain"]);
+    let base_canonical = body::headers::validated_wire_headers(&key, &canonical).unwrap();
+    assert_eq!(content_type_values(&base_canonical), ["text/plain"]);
 }
 
 #[test]

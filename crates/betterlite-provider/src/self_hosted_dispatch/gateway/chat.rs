@@ -15,8 +15,8 @@ use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::headers::{
-    compatible_headers, merge_header_entries, self_hosted_validated_headers, supplied_error,
-    validated_entries,
+    compatible_headers, merge_header_entries, self_hosted_keyed_headers,
+    self_hosted_validated_headers, supplied_error,
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -277,8 +277,7 @@ impl ChatPrepare<'_> {
             let headers = compatible_headers(key, ordered, self.stream, self.deployment)?;
             return Ok((url, headers));
         }
-        let validated = validated_entries(key, ordered);
-        let headers = self_hosted_validated_headers(&validated, self.stream, self.deployment)?;
+        let headers = self_hosted_keyed_headers(key, ordered, self.stream, self.deployment)?;
         Ok((url, headers))
     }
 }

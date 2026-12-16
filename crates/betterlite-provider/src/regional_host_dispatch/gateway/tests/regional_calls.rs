@@ -636,7 +636,12 @@ fn dashscope_chat_sends_the_supplied_headers_and_keeps_the_caller_authorization(
     assert_eq!(headers.get("x-body").unwrap(), "one");
     assert_eq!(headers.get("x-shared").unwrap(), "extra");
     assert_eq!(headers.get("x-extra").unwrap(), "two");
-    assert_eq!(headers.get("content-type").unwrap(), "text/plain");
+    let content_types: Vec<&str> = headers
+        .get_all("content-type")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(content_types, ["application/json", "text/plain"]);
     assert_eq!(
         headers.get("authorization").unwrap(),
         "Bearer caller",

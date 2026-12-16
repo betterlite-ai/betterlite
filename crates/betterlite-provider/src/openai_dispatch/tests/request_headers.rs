@@ -130,6 +130,18 @@ fn url_credentials_override_the_callers_authorization(#[case] experimental: bool
     );
 }
 
+fn content_type_values(prepared: &PreparedRequest) -> Vec<&str> {
+    let PreparedRequest::Chat(chat) = prepared else {
+        panic!("a buffered chat request");
+    };
+    chat.http
+        .headers
+        .get_all("content-type")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect()
+}
+
 #[test]
 fn caller_headers_override_the_sdk_default_and_the_base_handler_key_wins() {
     let body = format!(
@@ -137,12 +149,26 @@ fn caller_headers_override_the_sdk_default_and_the_base_handler_key_wins() {
     );
     let sdk = prepared(&body);
     assert_eq!(sdk.header("authorization"), Some("Bearer caller-key"));
-    assert_eq!(sdk.header("content-type"), Some("text/plain"));
+    assert_eq!(
+        content_type_values(&build(&body)),
+        ["application/json", "text/plain"]
+    );
     let mut given = deployment();
     given.regional = Some(runtime(true));
     let base = RecordedRequest::of(&build_with(&given, &body)).expect("a prepared chat");
     assert_eq!(base.header("authorization"), Some("Bearer deployment-key"));
-    assert_eq!(base.header("content-type"), Some("text/plain"));
+    assert_eq!(
+        content_type_values(&build_with(&given, &body)),
+        ["text/plain"]
+    );
+    let canonical = format!(
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"extra_headers":{{"Authorization":"Bearer caller-key","Content-Type":"text/plain"}}}}"#
+    );
+    assert_eq!(content_type_values(&build(&canonical)), ["text/plain"]);
+    assert_eq!(
+        content_type_values(&build_with(&given, &canonical)),
+        ["text/plain"]
+    );
 }
 
 #[test]
@@ -244,20 +270,16 @@ fn experimental_keeps_lowercase_caller_authorization_beside_the_deployment_key(
     assert!(!printed.contains("deployment-key"), "{printed}");
 }
 
-#[test]
-fn prepared_requests_redact_every_credential_header_but_send_it() {
-    let body = format!(
-        r#"{{"model":"{MODEL}","messages":{MESSAGES},"extra_headers":{{"authorization":"Bearer auth-sentinel","proxy-authorization":"Basic proxy-sentinel","x-api-key":"x-key-sentinel","api-key":"api-key-sentinel"}}}}"#
-    );
-    let built = build(&body);
-    let printed = format!("{built:?}");
-    assert!(!printed.contains("auth-sentinel"), "{printed}");
-    assert!(!printed.contains("proxy-sentinel"), "{printed}");
-    assert!(!printed.contains("x-key-sentinel"), "{printed}");
-    assert!(!printed.contains("api-key-sentinel"), "{printed}");
-    let PreparedRequest::Chat(chat) = built else {
+fn assert_credential_sentinels_are_sensitive(prepared: &PreparedRequest) {
+    let PreparedRequest::Chat(chat) = prepared else {
         panic!("a buffered chat request");
     };
+    let databricks = chat.http.headers.get("x-databricks-token").unwrap();
+    assert_eq!(databricks, "databricks-sentinel");
+    assert!(databricks.is_sensitive());
+    let mcp = chat.http.headers.get("x-mcp-auth").unwrap();
+    assert_eq!(mcp, "mcp-sentinel");
+    assert!(mcp.is_sensitive());
     assert_eq!(
         chat.http
             .headers
@@ -279,6 +301,29 @@ fn prepared_requests_redact_every_credential_header_but_send_it() {
         chat.http.headers.get("api-key").unwrap(),
         "api-key-sentinel"
     );
+}
+
+#[test]
+fn prepared_requests_redact_every_credential_header_but_send_it() {
+    let body = format!(
+        r#"{{"model":"{MODEL}","messages":{MESSAGES},"extra_headers":{{"authorization":"Bearer auth-sentinel","proxy-authorization":"Basic proxy-sentinel","x-api-key":"x-key-sentinel","api-key":"api-key-sentinel","x-databricks-token":"databricks-sentinel","x-mcp-auth":"mcp-sentinel"}}}}"#
+    );
+    let built = build(&body);
+    let printed = format!("{built:?}");
+    assert!(
+        [
+            "auth-sentinel",
+            "proxy-sentinel",
+            "x-key-sentinel",
+            "api-key-sentinel",
+            "databricks-sentinel",
+            "mcp-sentinel",
+        ]
+        .into_iter()
+        .all(|sentinel| !printed.contains(sentinel)),
+        "{printed}"
+    );
+    assert_credential_sentinels_are_sensitive(&built);
 }
 
 #[test]

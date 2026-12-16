@@ -7,10 +7,10 @@ use secrecy::SecretString;
 use super::{HostedPlatform, wire_headers};
 
 #[rstest]
-#[case::absent(None, "Content-Type", "application/json")]
-#[case::canonical(Some("Content-Type"), "Content-Type", "application/custom")]
-#[case::lowercase(Some("content-type"), "content-type", "application/custom")]
-fn chat_content_type(#[case] supplied: Option<&str>, #[case] name: &str, #[case] expected: &str) {
+#[case::absent(None, &["application/json"])]
+#[case::canonical(Some("Content-Type"), &["application/custom"])]
+#[case::lowercase(Some("content-type"), &["application/json", "application/custom"])]
+fn chat_content_type(#[case] supplied: Option<&str>, #[case] expected: &[&str]) {
     let mut entries = HeaderEntries::new();
     if let Some(key) = supplied {
         entries.insert(key.to_owned(), String::from("application/custom"));
@@ -22,7 +22,12 @@ fn chat_content_type(#[case] supplied: Option<&str>, #[case] name: &str, #[case]
         false,
     )
     .unwrap();
-    assert_eq!(headers.len(), 2);
-    assert_eq!(headers.get(name).unwrap(), expected);
+    let content_types: Vec<&str> = headers
+        .get_all("content-type")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(content_types, expected);
+    assert_eq!(headers.len(), expected.len() + 1);
     assert_eq!(headers.get("Authorization").unwrap(), "Bearer key");
 }

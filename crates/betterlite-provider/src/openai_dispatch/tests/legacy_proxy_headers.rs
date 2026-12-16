@@ -19,7 +19,7 @@ use secrecy::SecretString;
 
 use super::support;
 use crate::legacy_dispatch::Legacy;
-use crate::operation::{ChatOperation, OperationRequest};
+use crate::operation::{ChatOperation, EmbeddingOperation, OperationError, OperationRequest};
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
@@ -62,6 +62,15 @@ fn header_value(head: &str, name: &str) -> Option<String> {
         key.eq_ignore_ascii_case(name)
             .then(|| value.trim().to_owned())
     })
+}
+
+fn header_values<'head>(head: &'head str, name: &str) -> Vec<&'head str> {
+    head.lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+        .collect()
 }
 
 async fn send(given: &Deployment, body: &str, serving: Serving) -> Request {
@@ -220,4 +229,39 @@ async fn proxy_sdk_mode_keeps_the_callers_authorization_and_organization() {
     );
     assert!(!request.body.contains("extra_headers"), "{}", request.body);
     assert!(!request.body.contains("\"headers\""), "{}", request.body);
+}
+
+#[rstest]
+#[case::sdk_lowercase(false, "content-type", &["application/json", "text/plain"])]
+#[case::sdk_canonical(false, "Content-Type", &["text/plain"])]
+#[case::base_lowercase(true, "content-type", &["text/plain"])]
+#[case::base_canonical(true, "Content-Type", &["text/plain"])]
+#[tokio::test]
+async fn proxy_content_type_defaults_follow_the_caller_spelling(
+    #[case] experimental: bool,
+    #[case] name: &str,
+    #[case] expected: &[&str],
+) {
+    let body = format!(
+        r#"{{"model":"gpt-4o","messages":[{{"role":"user","content":"hi"}}],"extra_headers":{{"{name}":"text/plain"}}}}"#
+    );
+    let (serving, base) = fixture();
+    let given = deployment(&base, experimental, None);
+    let request = send(&given, &body, serving).await;
+    assert_eq!(header_values(&request.head, "content-type"), expected);
+}
+
+#[tokio::test]
+async fn proxy_embedding_without_a_key_is_refused_even_in_experimental_mode() {
+    let mut given = deployment("https://proxy.example/v1", false, None);
+    given.api_key = None;
+    given.regional = Some(runtime());
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("text-embedding-3-small"),
+        request: support::embedding_request(r#"{"input":"hello"}"#),
+    }));
+    let error = Provider::Legacy(Legacy::LitellmProxy)
+        .prepare(&operation, &given, &support::composition().catalog)
+        .expect_err("a keyless experimental embedding is refused");
+    assert!(matches!(error, OperationError::MissingApiKey));
 }

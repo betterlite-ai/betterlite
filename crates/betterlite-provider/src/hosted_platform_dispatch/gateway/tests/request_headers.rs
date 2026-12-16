@@ -103,7 +103,17 @@ fn header_precedence_for_perplexity_and_nvidia(
     assert_eq!(headers.get("x-shared").unwrap(), "extra");
     assert_eq!(headers.get("x-trace").unwrap(), "two");
     assert_eq!(headers.get("authorization").unwrap(), authorization);
-    assert_eq!(headers.get("content-type").unwrap(), "text/plain");
+    let content_types: Vec<&str> = headers
+        .get_all("content-type")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    let expected = if base_handler {
+        vec!["text/plain"]
+    } else {
+        vec!["application/json", "text/plain"]
+    };
+    assert_eq!(content_types, expected);
     let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
     assert!(!body.contains_key("headers") && !body.contains_key("extra_headers"));
 }
