@@ -14,11 +14,12 @@ use futures_util::stream;
 use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::support::{
     FailureOptions, LegacyFixture, admit, assert_rate_limit_rejection, auth, deliver_event,
-    deliver_failure, delivered_event, delivery_options, error_information, failure_metadata_for,
-    failure_payload, fixture, flush_tasks, hashed_key, key_for, payload, read_entry, request,
-    requests_for, run_pre_call, upstream_error, upstream_error_with_headers,
+    deliver_failure, delivered_event, delivery_options, error_information, exception,
+    failure_metadata_for, failure_payload, fixture, flush_tasks, hashed_key, key_for, payload,
+    read_entry, request, requests_for, run_pre_call, upstream_error, upstream_error_with_headers,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::adapters::limiter::error::proxy_error;
 
 async fn admit_global(fixture: &LegacyFixture, caller_auth: &UserAPIKeyAuth, call_id: &str) {
     let data = global_request(call_id);
@@ -552,4 +553,202 @@ async fn legacy_rejection_leaves_request_metadata_unchanged() {
     };
     assert_eq!(nested.len(), 1);
     assert_eq!(nested.get("team").and_then(JsonValue::as_str), Some("kept"));
+}
+
+#[tokio::test]
+async fn legacy_failure_logger_keeps_slot_when_rejection_gains_call_id_during_logging() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let active = request(r#"{"model":"gpt-test","litellm_call_id":"call-active"}"#);
+    let _admitted = run_pre_call(&fixture.limiter, &caller_auth, &active)
+        .await
+        .expect("the first call admits");
+    flush_tasks(&fixture.tasks).await;
+    let refused_data = request(r#"{"model":"gpt-test"}"#);
+    let refused = run_pre_call(&fixture.limiter, &caller_auth, &refused_data)
+        .await
+        .expect_err("the second call is refused");
+    assert_rate_limit_rejection(refused.clone());
+    let event = deliver_failure(
+        &fixture,
+        &refused,
+        failure_metadata_for(&refused_data, &hash),
+        &delivery_options("generated-call-id", &[]),
+    )
+    .await;
+    assert_eq!(
+        event.payload.litellm_call_id.as_deref(),
+        Some("generated-call-id")
+    );
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+}
+
+#[tokio::test]
+async fn legacy_failure_logger_releases_slot_when_admitted_error_carries_rejection_headers() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let first = request(r#"{"model":"gpt-test","litellm_call_id":"shared-call"}"#);
+    let admitted = run_pre_call(&fixture.limiter, &caller_auth, &first)
+        .await
+        .expect("the first call admits");
+    flush_tasks(&fixture.tasks).await;
+    let second = request(r#"{"model":"gpt-test","litellm_call_id":"shared-call"}"#);
+    let refused = run_pre_call(&fixture.limiter, &caller_auth, &second)
+        .await
+        .expect_err("the second call is refused");
+    assert_rate_limit_rejection(refused.clone());
+    let rejection_headers = exception(refused).headers;
+    assert!(rejection_headers.contains_key("retry-after"));
+    let error = proxy_error(500, String::from("upstream failed"), rejection_headers);
+    let _event = deliver_failure(
+        &fixture,
+        &error,
+        failure_metadata_for(&admitted, &hash),
+        &delivery_options("shared-call", &[]),
+    )
+    .await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+}
+
+#[tokio::test]
+async fn legacy_failure_logger_counts_each_matching_rejection() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let active = request(r#"{"model":"gpt-test","litellm_call_id":"call-active"}"#);
+    let _admitted = run_pre_call(&fixture.limiter, &caller_auth, &active)
+        .await
+        .expect("the active call admits");
+    flush_tasks(&fixture.tasks).await;
+    let first_data = request(r#"{"model":"gpt-test","litellm_call_id":"call-first"}"#);
+    let first_refused = run_pre_call(&fixture.limiter, &caller_auth, &first_data)
+        .await
+        .expect_err("the first call is refused");
+    let second_data = request(r#"{"model":"gpt-test","litellm_call_id":"call-second"}"#);
+    let second_refused = run_pre_call(&fixture.limiter, &caller_auth, &second_data)
+        .await
+        .expect_err("the second call is refused");
+    let rejection_headers = exception(first_refused.clone()).headers;
+    let key = key_for(&fixture.limiter, &hash);
+    let _first = deliver_failure(
+        &fixture,
+        &first_refused,
+        failure_metadata_for(&first_data, &hash),
+        &delivery_options("call-first", &[]),
+    )
+    .await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    let _second = deliver_failure(
+        &fixture,
+        &second_refused,
+        failure_metadata_for(&second_data, &hash),
+        &delivery_options("call-second", &[]),
+    )
+    .await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    let repeated_signature = proxy_error(
+        429,
+        String::from(RATE_LIMIT_REJECTION_MESSAGE),
+        rejection_headers,
+    );
+    let _third = deliver_failure(
+        &fixture,
+        &repeated_signature,
+        failure_metadata_for(&active, &hash),
+        &delivery_options("call-active", &[]),
+    )
+    .await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+}
+
+#[tokio::test]
+async fn legacy_failure_logger_releases_slot_when_rejection_signature_has_upstream_code() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let active = request(r#"{"model":"gpt-test","litellm_call_id":"call-active"}"#);
+    let _admitted = run_pre_call(&fixture.limiter, &caller_auth, &active)
+        .await
+        .expect("the active call admits");
+    flush_tasks(&fixture.tasks).await;
+    let refused_data = request(r#"{"model":"gpt-test","litellm_call_id":"call-refused"}"#);
+    let refused = run_pre_call(&fixture.limiter, &caller_auth, &refused_data)
+        .await
+        .expect_err("the second call is refused");
+    let rejection_headers = exception(refused).headers;
+    let error = proxy_error(
+        500,
+        String::from(RATE_LIMIT_REJECTION_MESSAGE),
+        rejection_headers,
+    );
+    let _event = deliver_failure(
+        &fixture,
+        &error,
+        failure_metadata_for(&active, &hash),
+        &delivery_options("call-active", &[]),
+    )
+    .await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+}
+
+#[tokio::test]
+async fn legacy_failure_logger_releases_slot_when_rejection_signature_has_other_headers() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let active = request(r#"{"model":"gpt-test","litellm_call_id":"call-active"}"#);
+    let _admitted = run_pre_call(&fixture.limiter, &caller_auth, &active)
+        .await
+        .expect("the active call admits");
+    flush_tasks(&fixture.tasks).await;
+    let refused_data = request(r#"{"model":"gpt-test","litellm_call_id":"call-refused"}"#);
+    let refused = run_pre_call(&fixture.limiter, &caller_auth, &refused_data)
+        .await
+        .expect_err("the second call is refused");
+    let mut provider_headers = exception(refused).headers;
+    let _previous = provider_headers.insert(String::from("retry-after"), String::from("1"));
+    let error = proxy_error(
+        429,
+        String::from(RATE_LIMIT_REJECTION_MESSAGE),
+        provider_headers,
+    );
+    let _event = deliver_failure(
+        &fixture,
+        &error,
+        failure_metadata_for(&active, &hash),
+        &delivery_options("call-active", &[]),
+    )
+    .await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+}
+
+#[tokio::test]
+async fn legacy_failure_logger_releases_slot_for_message_only_failure() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let active = request(r#"{"model":"gpt-test","litellm_call_id":"call-active"}"#);
+    let _admitted = run_pre_call(&fixture.limiter, &caller_auth, &active)
+        .await
+        .expect("the active call admits");
+    flush_tasks(&fixture.tasks).await;
+    let refused_data = request(r#"{"model":"gpt-test","litellm_call_id":"call-refused"}"#);
+    let _refused = run_pre_call(&fixture.limiter, &caller_auth, &refused_data)
+        .await
+        .expect_err("the second call is refused");
+    let raw_event = Arc::new(delivered_event(
+        payload(None, Some(RATE_LIMIT_REJECTION_MESSAGE)),
+        failure_metadata_for(&active, &hash),
+        &delivery_options("call-active", &[]),
+        &fixture,
+    ));
+    deliver_event(&fixture, raw_event).await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }

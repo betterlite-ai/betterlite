@@ -4,6 +4,7 @@ mod console;
 pub mod events;
 pub mod handler;
 pub mod ports;
+mod rejections;
 pub(crate) mod slot;
 
 mod tests;
@@ -32,18 +33,17 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::{
 use indexmap::IndexMap;
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
-use uuid::Uuid;
 
 use self::cache::LegacyDualCache;
 use self::catalog::HandleDeploymentLimitCatalog;
 use self::console::{BoundedVerboseConsole, MAX_PENDING_VERBOSE_LINES};
 use self::handler::LegacyHandler;
 use self::ports::{HandleDeploymentSnapshot, HandleProviderResolution};
+use self::rejections::RejectionLedger;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::proxy_router::handle::RouterHandle;
 
 pub const CLASS_NAME: &str = "_PROXY_MaxParallelRequestsHandler";
-const FIXTURE_REJECTION_SECRET: &str = "legacy-limiter-fixture-rejection-secret";
 
 // LiteLLM's one _PROXY_MaxParallelRequestsHandler instance as proxy hook, success logger and failure logger
 pub struct LegacyLimiter {
@@ -79,27 +79,13 @@ pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
         tasks: Arc::clone(&inputs.tasks),
         pending: Arc::new(Semaphore::new(MAX_PENDING_VERBOSE_LINES)),
     });
-    legacy_limiter_with_secret(inputs, clock, verbose, Uuid::new_v4().simple().to_string())
+    legacy_limiter_with_ports(inputs, clock, verbose)
 }
 
 fn legacy_limiter_with_ports(
     inputs: LegacyLimiterInputs,
     clock: Arc<dyn LegacyClock>,
     verbose: Arc<dyn VerboseConsole>,
-) -> LegacyLimiter {
-    legacy_limiter_with_secret(
-        inputs,
-        clock,
-        verbose,
-        String::from(FIXTURE_REJECTION_SECRET),
-    )
-}
-
-fn legacy_limiter_with_secret(
-    inputs: LegacyLimiterInputs,
-    clock: Arc<dyn LegacyClock>,
-    verbose: Arc<dyn VerboseConsole>,
-    rejection_secret: String,
 ) -> LegacyLimiter {
     let LegacyLimiterInputs {
         usage_cache,
@@ -125,7 +111,7 @@ fn legacy_limiter_with_secret(
         admission,
         counters,
         catalog: Arc::clone(&catalog),
-        rejection_secret,
+        rejections: RejectionLedger::default(),
     });
     let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);

@@ -388,10 +388,9 @@ pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
             .contains_key("x-betterlite-legacy-limiter-rejected")
     );
     assert!(
-        exception
+        !exception
             .headers
-            .get("x-betterlite-legacy-limiter-rejection-token")
-            .is_some_and(|token| !token.is_empty())
+            .contains_key("x-betterlite-legacy-limiter-rejection-token")
     );
 }
 
