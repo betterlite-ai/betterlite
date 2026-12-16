@@ -472,10 +472,38 @@ fn cache_headers_apply_extras_last() {
         "Bearer override".to_owned(),
     )]);
     let headers = cache_headers(&target, &extras).unwrap();
-    assert_eq!(
-        headers.get(AUTHORIZATION).unwrap().to_str().unwrap(),
-        "Bearer override"
-    );
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    assert_eq!(values.next().unwrap(), "Bearer token-abc");
+    assert_eq!(values.next().unwrap(), "Bearer override");
+    assert!(values.next().is_none());
+}
+
+#[test]
+fn cache_headers_append_mixed_case_and_sensitive_extras() {
+    let target = native_target();
+    let extras = BTreeMap::from([
+        ("X-Trace".to_owned(), "upper".to_owned()),
+        ("x-trace".to_owned(), "lower".to_owned()),
+        ("X-Databricks-Token".to_owned(), "dbx-sentinel".to_owned()),
+        ("X-MCP-Auth".to_owned(), "mcp-sentinel".to_owned()),
+    ]);
+    let headers = cache_headers(&target, &extras).unwrap();
+    let traces: Vec<_> = headers
+        .get_all("x-trace")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(traces, ["upper", "lower"]);
+    for (field, expected) in [
+        ("x-databricks-token", "dbx-sentinel"),
+        ("x-mcp-auth", "mcp-sentinel"),
+    ] {
+        let value = headers.get(field).unwrap();
+        assert!(value.is_sensitive());
+        assert_eq!(value.to_str().unwrap(), expected);
+    }
+    let printed = format!("{headers:?}");
+    assert!(!printed.contains("sentinel"), "{printed}");
 }
 
 #[test]
