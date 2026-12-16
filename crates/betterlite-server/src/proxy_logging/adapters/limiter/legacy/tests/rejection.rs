@@ -68,6 +68,36 @@ async fn admitted_pair(
     (fixture, caller_auth, hash, first, second, refused)
 }
 
+async fn rejected_call(
+    fixture: &LegacyFixture,
+    caller_auth: &UserAPIKeyAuth,
+    call_id: &str,
+) -> (JsonMap, ProxyHookError) {
+    let data = request(&format!(
+        r#"{{"model":"gpt-test","litellm_call_id":"{call_id}"}}"#
+    ));
+    let refused = run_pre_call(&fixture.limiter, caller_auth, &data)
+        .await
+        .expect_err("the call is refused");
+    (data, refused)
+}
+
+async fn deliver_rejection(
+    fixture: &LegacyFixture,
+    error: &ProxyHookError,
+    data: &JsonMap,
+    call_id: &str,
+    hash: &str,
+) {
+    let _event = deliver_failure(
+        fixture,
+        error,
+        failure_metadata_for(data, hash),
+        &delivery_options(call_id, &[]),
+    )
+    .await;
+}
+
 fn assert_provider_metadata_preserved(admitted: &JsonMap) {
     let Some(JsonValue::Object(metadata)) = admitted.get("metadata") else {
         panic!("the admitted request keeps its metadata");
@@ -624,29 +654,18 @@ async fn legacy_failure_logger_counts_each_matching_rejection() {
         .await
         .expect("the active call admits");
     flush_tasks(&fixture.tasks).await;
-    let first_data = request(r#"{"model":"gpt-test","litellm_call_id":"call-first"}"#);
-    let first_refused = run_pre_call(&fixture.limiter, &caller_auth, &first_data)
-        .await
-        .expect_err("the first call is refused");
-    let second_data = request(r#"{"model":"gpt-test","litellm_call_id":"call-second"}"#);
-    let second_refused = run_pre_call(&fixture.limiter, &caller_auth, &second_data)
-        .await
-        .expect_err("the second call is refused");
+    let (first_data, first_refused) = rejected_call(&fixture, &caller_auth, "call-first").await;
+    let (second_data, second_refused) = rejected_call(&fixture, &caller_auth, "call-second").await;
     let rejection_headers = exception(first_refused.clone()).headers;
     let key = key_for(&fixture.limiter, &hash);
-    let _first = deliver_failure(
-        &fixture,
-        &first_refused,
-        failure_metadata_for(&first_data, &hash),
-        &delivery_options("call-first", &[]),
-    )
-    .await;
+    deliver_rejection(&fixture, &first_refused, &first_data, "call-first", &hash).await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    let _second = deliver_failure(
+    deliver_rejection(
         &fixture,
         &second_refused,
-        failure_metadata_for(&second_data, &hash),
-        &delivery_options("call-second", &[]),
+        &second_data,
+        "call-second",
+        &hash,
     )
     .await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
@@ -655,13 +674,7 @@ async fn legacy_failure_logger_counts_each_matching_rejection() {
         String::from(RATE_LIMIT_REJECTION_MESSAGE),
         rejection_headers,
     );
-    let _third = deliver_failure(
-        &fixture,
-        &repeated_signature,
-        failure_metadata_for(&active, &hash),
-        &delivery_options("call-active", &[]),
-    )
-    .await;
+    deliver_rejection(&fixture, &repeated_signature, &active, "call-active", &hash).await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
 

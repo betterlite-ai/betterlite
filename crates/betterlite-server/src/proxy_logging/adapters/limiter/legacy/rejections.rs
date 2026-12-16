@@ -22,19 +22,13 @@ impl RejectionSignature {
         code: Option<&str>,
         headers: Option<&BTreeMap<String, String>>,
     ) -> bool {
-        if let Some(message) = message
-            && message != self.message
-        {
+        if message.is_some_and(|value| value != self.message.as_str()) {
             return false;
         }
-        if let Some(code) = code
-            && code != self.code
-        {
+        if code.is_some_and(|value| value != self.code.as_str()) {
             return false;
         }
-        if let Some(headers) = headers
-            && *headers != self.headers
-        {
+        if headers.is_some_and(|value| value != &self.headers) {
             return false;
         }
         headers.is_some() || (message.is_some() && code.is_some())
@@ -56,6 +50,8 @@ impl RejectionLedger {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let count = pending.entry(signature).or_insert(0);
         *count = count.saturating_add(1);
+        // significant_drop_tightening cannot see that the count reference borrows the guard
+        drop(pending);
     }
 
     #[must_use]
@@ -71,11 +67,12 @@ impl RejectionLedger {
         else {
             return false;
         };
-        let mut remove = false;
-        if let Some(count) = pending.get_mut(&signature) {
+        let remove = if let Some(count) = pending.get_mut(&signature) {
             *count = count.saturating_sub(1);
-            remove = *count == 0;
-        }
+            *count == 0
+        } else {
+            false
+        };
         if remove {
             let _removed = pending.remove(&signature);
         }
