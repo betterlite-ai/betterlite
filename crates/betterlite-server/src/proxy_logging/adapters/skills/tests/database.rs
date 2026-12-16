@@ -19,7 +19,9 @@ use betterlite_db::schema_identity_history::SCHEMA_UPDATE;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
-use deadpool_postgres::{GenericClient as _, Manager, Pool, PoolError, TimeoutType, Timeouts};
+use deadpool_postgres::{
+    GenericClient as _, Manager, Pool, PoolError, Runtime, TimeoutType, Timeouts,
+};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::error::Elapsed;
 use tokio_postgres::NoTls;
@@ -58,7 +60,9 @@ async fn database_with_wait(max_size: usize, wait_millis: Option<u64>) -> (Postg
     let fixture = task.resolve().await.unwrap();
     let config = fixture.options.url.expose_secret().parse().unwrap();
     let manager = Manager::new(config, NoTls);
-    let builder = Pool::builder(manager).max_size(max_size);
+    let builder = Pool::builder(manager)
+        .max_size(max_size)
+        .runtime(Runtime::Tokio1);
     let configured = match wait_millis {
         Some(millis) => builder.timeouts(Timeouts::wait_millis(millis)),
         None => builder,
