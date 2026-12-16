@@ -14,7 +14,7 @@ use betterlite_server_ops::deployment_checks::{
 use jiff::tz::TimeZoneDatabase;
 
 use super::RouterBootError;
-use super::deployment::{Context, Deployment, Resolver};
+use super::deployment::{Deployment, Resolver};
 use super::plugins;
 use super::value::Secrets;
 
@@ -42,12 +42,7 @@ pub(super) fn run(
     };
     let mut deployments = Vec::with_capacity(models.len());
     for entry in models {
-        let implicit_id = resolver.implicit_id(entry)?;
-        deployments.push(Deployment {
-            entry: resolver.resolve_object(entry, Context::Root)?,
-            pinned_id: None,
-            implicit_id,
-        });
+        deployments.push(resolver.resolve_deployment(entry)?);
     }
     let checked: Vec<JsonObject> = deployments
         .iter()
@@ -75,7 +70,7 @@ fn check_deployment(
     check_access_windows(&redacted, timezones)?;
     if carries_complexity_config(&redacted) {
         let id = {
-            let mut exposed = deployment.entry.render_object(Secrets::Visible);
+            let mut exposed = deployment.identity_entry.render_object(Secrets::Visible);
             pin_complexity_model_id(&mut exposed);
             pinned_id(&exposed)
         };

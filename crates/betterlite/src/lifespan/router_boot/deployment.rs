@@ -25,7 +25,6 @@ const FLOAT_PARAMS: [&str; 2] = ["timeout", "stream_timeout"];
 #[derive(Clone, Copy)]
 pub(super) enum Context {
     Plain,
-    NumericParams,
     Params,
     Secret,
     Root,
@@ -33,6 +32,7 @@ pub(super) enum Context {
 
 pub(super) struct Deployment {
     pub(super) entry: ResolvedValue,
+    pub(super) identity_entry: ResolvedValue,
     pub(super) pinned_id: Option<String>,
     pub(super) implicit_id: Option<String>,
 }
@@ -90,22 +90,60 @@ impl Resolver<'_> {
     pub(super) fn implicit_id(
         &self,
         source: &ConfigObject,
+        resolved: &ResolvedValue,
     ) -> Result<Option<String>, RouterBootError> {
-        if matches!(source.get(MODEL_INFO), Some(ConfigValue::Object(info)) if matches!(info.get("id"), Some(ConfigValue::Text(_))))
+        if matches!(source.get(MODEL_INFO), Some(ConfigValue::Object(info))
+            if matches!(info.get("id"), Some(value) if !matches!(value, ConfigValue::Null)))
         {
             return Ok(None);
         }
-        let Some(ConfigValue::Text(model_name)) = source.get(MODEL_NAME) else {
+        let fields = resolved.render_object(Secrets::Visible);
+        let Some(Json::Text(model_name)) = fields.get(MODEL_NAME) else {
             return Ok(None);
         };
-        let Some(ConfigValue::Object(params)) = source.get(LITELLM_PARAMS) else {
+        let Some(Json::Object(params)) = fields.get(LITELLM_PARAMS) else {
             return Ok(None);
         };
-        let resolved = self.resolve_object(params, Context::Params)?;
-        let Json::Object(resolved_params) = resolved.render(Secrets::Visible) else {
-            return Ok(None);
+        Ok(Some(generate_model_id(model_name, params)))
+    }
+
+    pub(super) fn resolve_deployment(
+        &self,
+        source: &ConfigObject,
+    ) -> Result<Deployment, RouterBootError> {
+        let identity_entry = self.resolve_object(source, Context::Root)?;
+        let implicit_id = self.implicit_id(source, &identity_entry)?;
+        let mut entry = identity_entry.clone();
+        self.convert_numeric_params(source, &mut entry)?;
+        Ok(Deployment {
+            entry,
+            identity_entry,
+            pinned_id: None,
+            implicit_id,
+        })
+    }
+
+    fn convert_numeric_params(
+        &self,
+        source: &ConfigObject,
+        resolved: &mut ResolvedValue,
+    ) -> Result<(), RouterBootError> {
+        let (Some(ConfigValue::Object(source_params)), ResolvedValue::Object(fields)) =
+            (source.get(LITELLM_PARAMS), resolved)
+        else {
+            return Ok(());
         };
-        Ok(Some(generate_model_id(model_name, &resolved_params)))
+        let Some((_, ResolvedValue::Object(params))) =
+            fields.iter_mut().find(|(key, _)| key == LITELLM_PARAMS)
+        else {
+            return Ok(());
+        };
+        for (key, source_value) in source_params {
+            if let Some((_, value)) = params.iter_mut().find(|(name, _)| name == key) {
+                *value = numeric_param(key, source_value, value.clone())?;
+            }
+        }
+        Ok(())
     }
 
     fn resolve(
@@ -150,12 +188,7 @@ impl Resolver<'_> {
         let mut output = Vec::with_capacity(entries.len());
         for (key, value) in entries {
             let child = self.resolve(value, self.child_context(context, key))?;
-            let mapped = if matches!(context, Context::NumericParams) {
-                numeric_param(key, value, child)?
-            } else {
-                child
-            };
-            output.push((key.clone(), mapped));
+            output.push((key.clone(), child));
         }
         Ok(ResolvedValue::Object(output))
     }
@@ -166,12 +199,12 @@ impl Resolver<'_> {
             Context::Secret => Context::Secret,
             Context::Root => {
                 if key == LITELLM_PARAMS {
-                    Context::NumericParams
+                    Context::Params
                 } else {
                     Context::Plain
                 }
             }
-            Context::NumericParams | Context::Params => {
+            Context::Params => {
                 if self.masker.is_sensitive_key(key, &[]) {
                     Context::Secret
                 } else {

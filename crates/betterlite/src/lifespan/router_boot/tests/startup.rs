@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use betterlite_env::EnvError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -8,8 +11,14 @@ use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router::io_token_reservations::limits::IoLimits;
 use betterlite_router::model_rate_limits::deployment::{ModelLimits, io_limits, model_limits};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server_ops::deployment_checks::DeploymentCheckError;
 use jiff::tz::TimeZoneDatabase;
+use secrecy::SecretString;
 use serde_json::Number;
 
 use super::super::RouterBootError;
@@ -21,6 +30,31 @@ use super::support::{
     refused_port, run_without_cache, text,
 };
 use crate::config_boot::test_support::{capture_logs, managed_state, secret_lookup};
+
+struct RotatingSecretReader {
+    reads: AtomicUsize,
+}
+
+impl SyncSecretReader for RotatingSecretReader {
+    fn sync_read_secret(&self, _secret_name: &str) -> Option<SecretString> {
+        let value = match self.reads.fetch_add(1, Ordering::Relaxed) {
+            0 => "first-credential",
+            _ => "second-credential",
+        };
+        Some(SecretString::from(value))
+    }
+}
+
+fn rotating_secret_lookup(reader: Arc<RotatingSecretReader>) -> SecretLookup {
+    let manager = ManagerState {
+        client: SecretManagerClient::Vault(reader),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::HashicorpVault),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    };
+    secret_lookup(Some(manager))
+}
 
 fn assert_team_metadata(spec: &DeploymentSpec, snapshot: &DeploymentCatalog) {
     assert_eq!(
@@ -180,6 +214,7 @@ fn resolved_secret_deployment() -> Deployment {
         .resolve_object(&source_entry, Context::Root)
         .expect("the model resolves");
     Deployment {
+        identity_entry: entry.clone(),
         entry,
         pinned_id: None,
         implicit_id: None,
@@ -427,6 +462,108 @@ fn implicit_deployment_id_matches_reconciliation_before_numeric_conversion() {
     assert_eq!(
         deployment.litellm_params.get("timeout"),
         Some(&Json::Number(Number::from_f64(30.0_f64).expect("finite")))
+    );
+}
+
+#[test]
+fn complexity_deployment_id_uses_resolved_params_before_numeric_conversion() {
+    let source = "model_list:\n  - model_name: timeout-complexity\n    litellm_params:\n      model: auto_router/complexity_router\n      timeout: os.environ/TIMEOUT\n      complexity_router_config:\n        classifier_type: heuristic\n";
+    let env = BootEnv::new(environment(&[("TIMEOUT", "30")]));
+    let mut config = config_with_lookup(source, &[("TIMEOUT", "30")]);
+    run_without_cache(&env, &mut config).expect("the complexity router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    let installed = &snapshot.models[0];
+    let mut complexity = JsonObject::new();
+    complexity.insert(
+        "classifier_type".to_owned(),
+        Json::Text("heuristic".to_owned()),
+    );
+    let mut params = JsonObject::new();
+    params.insert(
+        "complexity_router_config".to_owned(),
+        Json::Object(complexity),
+    );
+    params.insert(
+        "model".to_owned(),
+        Json::Text("auto_router/complexity_router".to_owned()),
+    );
+    params.insert("timeout".to_owned(), Json::Text("30".to_owned()));
+    let expected = generate_model_id("timeout-complexity", &params);
+    assert_eq!(raw_model_id(&config).as_deref(), Some(expected.as_str()));
+    assert_eq!(installed.model_info.get("id"), Some(&Json::Text(expected)));
+    assert_eq!(
+        installed.litellm_params["timeout"],
+        Json::Number(Number::from_f64(30.0_f64).expect("finite"))
+    );
+}
+
+#[test]
+fn loader_preserves_numeric_model_info_id_as_decimal_text_in_router() {
+    let source = "model_list:\n  - model_name: numbered-id\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: 7\n";
+    let env = BootEnv::new(environment(&[]));
+    let mut config = config_from(source);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(
+        snapshot.models[0].model_info.get("id"),
+        Some(&Json::Text("7".to_owned()))
+    );
+    assert_eq!(
+        raw_model_info(&config).and_then(|info| info.get("id")),
+        Some(&ConfigValue::Number(Number::from(7_i64)))
+    );
+}
+
+#[test]
+fn loader_resolves_environment_backed_model_name_before_implicit_id() {
+    let source = "model_list:\n  - model_name: os.environ/GROUP\n    litellm_params:\n      model: openai/gpt-4o\n";
+    let env = BootEnv::new(environment(&[("GROUP", "public")]));
+    let mut config = config_with_lookup(source, &[("GROUP", "public")]);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    let installed = &snapshot.models[0];
+    let params =
+        JsonObject::from_iter([("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()))]);
+    let expected = generate_model_id("public", &params);
+    assert_eq!(installed.model_name, "public");
+    assert_eq!(
+        installed.model_info.get("id"),
+        Some(&Json::Text(expected.clone()))
+    );
+    assert_eq!(raw_model_id(&config).as_deref(), Some(expected.as_str()));
+}
+
+#[test]
+fn deployment_uses_one_managed_secret_read_for_identity_and_installation() {
+    let source = "model_list:\n  - model_name: managed\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: os.environ/API_KEY\n";
+    let reader = Arc::new(RotatingSecretReader {
+        reads: AtomicUsize::new(0),
+    });
+    let env =
+        BootEnv::new(environment(&[])).with_secrets(rotating_secret_lookup(Arc::clone(&reader)));
+    let mut config = config_from(source);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    let installed = &snapshot.models[0];
+    assert_eq!(reader.reads.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        installed.litellm_params["api_key"],
+        Json::Text("first-credential".to_owned())
+    );
+    let params = JsonObject::from_iter([
+        (
+            "api_key".to_owned(),
+            Json::Text("first-credential".to_owned()),
+        ),
+        ("model".to_owned(), Json::Text("openai/gpt-4o".to_owned())),
+    ]);
+    assert_eq!(
+        installed.model_info.get("id"),
+        Some(&Json::Text(generate_model_id("managed", &params)))
     );
 }
 
