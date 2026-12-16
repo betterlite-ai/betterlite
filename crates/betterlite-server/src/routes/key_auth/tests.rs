@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::Json;
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
@@ -586,11 +586,16 @@ async fn websocket_json_content_type_before_form_reaches_handler() {
 async fn cached_body_handler(
     Extension(input): Extension<RequestBodyInput>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> StatusCode {
     assert!(!format!("{input:?}").contains("sk-master"));
     assert!(input.headers.is_empty());
     assert_eq!(headers.get("content-length").unwrap(), "0");
     let visible = input.cached_body.unwrap().visible();
+    assert_eq!(
+        body.as_ref(),
+        serde_json::to_vec(&visible).unwrap().as_slice()
+    );
     assert_eq!(visible.len(), 1);
     assert_eq!(visible.get("model").unwrap(), "gpt-\"\\n");
     assert_eq!(
