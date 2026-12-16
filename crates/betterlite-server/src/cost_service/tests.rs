@@ -855,7 +855,7 @@ async fn realtime_provider_is_filtered_for_prefetch() {
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
 }
 
-fn hf_typed<'view>(usage: &'view Usage, kind: ResponseKind) -> ResponseView<'view> {
+fn hf_typed(usage: &Usage, kind: ResponseKind) -> ResponseView<'_> {
     ResponseView::Typed(TypedResponse {
         kind,
         model: Some("org/model"),
