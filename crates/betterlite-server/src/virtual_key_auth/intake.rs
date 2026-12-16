@@ -29,6 +29,7 @@ const QUERY_CREDENTIAL_PATTERNS: [&str; 7] = [
     "passwd",
     "sig",
 ];
+const MAX_QUERY_JSON_DEPTH: usize = 16;
 
 pub(crate) type Headers = BTreeMap<String, String>;
 #[derive(Clone, Default)]
@@ -109,10 +110,10 @@ impl BodySource for Source<'_> {
         // Safety checks need the field names, but deferred bodies and failures can be printed.
         let query = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
             .map(|(name, value)| {
-                let field = if masker.is_sensitive_key(&name, &[]) {
+                let field = if sensitive_query_key(&masker, name.as_ref()) {
                     REDACTED.to_owned()
                 } else {
-                    value.into_owned()
+                    masked_json_text(&masker, value.as_ref(), 0)
                 };
                 (name.into_owned(), field)
             })
@@ -124,6 +125,66 @@ impl BodySource for Source<'_> {
             uri.path(),
         ))
     }
+}
+
+fn sensitive_query_key(masker: &SensitiveDataMasker, name: &str) -> bool {
+    if masker.is_sensitive_key(name, &[]) {
+        return true;
+    }
+    name.split(|character: char| matches!(character, '[' | ']' | '.'))
+        .any(|part| masker.is_sensitive_key(part, &[]))
+}
+
+fn masked_json_text(masker: &SensitiveDataMasker, text: &str, depth: usize) -> String {
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
+        return text.to_owned();
+    }
+    if depth >= MAX_QUERY_JSON_DEPTH {
+        return REDACTED.to_owned();
+    }
+    let Ok(parsed) = serde_json::from_str::<Json>(text) else {
+        return text.to_owned();
+    };
+    if !matches!(&parsed, Json::Object(_) | Json::List(_)) {
+        return text.to_owned();
+    }
+    let masked = masked_json(masker, &parsed, depth.saturating_add(1));
+    if masked == parsed {
+        return text.to_owned();
+    }
+    serde_json::to_string(&masked).unwrap_or_else(|_error| REDACTED.to_owned())
+}
+
+fn masked_json(masker: &SensitiveDataMasker, value: &Json, depth: usize) -> Json {
+    if depth > MAX_QUERY_JSON_DEPTH {
+        return Json::Text(REDACTED.to_owned());
+    }
+    match value {
+        Json::Null => Json::Null,
+        Json::Bool(flag) => Json::Bool(*flag),
+        Json::Number(number) => Json::Number(number.clone()),
+        Json::Text(text) => Json::Text(masked_json_text(masker, text, depth)),
+        Json::List(items) => Json::List(
+            items
+                .iter()
+                .map(|item| masked_json(masker, item, depth.saturating_add(1)))
+                .collect(),
+        ),
+        Json::Object(fields) => Json::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), masked_json_field(masker, key, value, depth)))
+                .collect(),
+        ),
+    }
+}
+
+fn masked_json_field(masker: &SensitiveDataMasker, key: &str, value: &Json, depth: usize) -> Json {
+    if masker.is_sensitive_key(key, &[]) {
+        return Json::Text(REDACTED.to_owned());
+    }
+    masked_json(masker, value, depth.saturating_add(1))
 }
 fn parse_exception(error: &RequestBodyError) -> ProxyException {
     let facts = error.facts();

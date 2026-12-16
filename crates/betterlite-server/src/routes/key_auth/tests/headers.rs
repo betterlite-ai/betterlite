@@ -141,6 +141,84 @@ async fn websocket_query_credentials_are_private(#[case] encoded: &str, #[case] 
     assert!(!format!("{failure:?}").contains("private-value"));
 }
 
+#[tokio::test]
+async fn websocket_bracketed_metadata_query_credentials_are_private() {
+    let path =
+        "/v1/realtime?metadata%5Blangsmith_api_key%5D=private%2Dlangsmith%2Dsecret&user=alice";
+    let (mut parts, _body) = upgrade_request(path, &[]).into_parts();
+    parts.extensions.insert(WebSocketBody {
+        model: "blue".to_owned(),
+    });
+    let state = state_with_master_key();
+    let mut source = Source {
+        parts: &parts,
+        bytes: &Bytes::new(),
+        state: &state,
+    };
+    let parsed = read_body_deferred(&mut source).await.unwrap();
+    let field = "metadata[langsmith_api_key]";
+    assert!(parsed.body.contains_key(field));
+    assert_eq!(
+        parsed.body.get(field),
+        Some(&Json::Text("REDACTED".to_owned()))
+    );
+    assert_eq!(
+        parsed.body.get("user"),
+        Some(&Json::Text("alice".to_owned()))
+    );
+    assert!(format!("{parsed:?}").contains(field));
+    assert!(!format!("{parsed:?}").contains("private-langsmith-secret"));
+    let failure = ValidationFailure {
+        source: Box::new(AuthFailure::Other {
+            message: "denied".to_owned(),
+            param: None,
+        }),
+        identity: None,
+        request_data: parsed.body,
+    };
+    assert!(!format!("{failure:?}").contains("private-langsmith-secret"));
+}
+
+#[tokio::test]
+async fn websocket_json_encoded_query_credentials_are_private() {
+    let path = "/v1/realtime?extra_body=%7B%22azure_ad_token%22%3A%22private%2Dazure%2Dsecret%22%2C%22api_base%22%3A%22https%3A%2F%2Fapi.example%22%7D";
+    let (mut parts, _body) = upgrade_request(path, &[]).into_parts();
+    parts.extensions.insert(WebSocketBody {
+        model: "blue".to_owned(),
+    });
+    let state = state_with_master_key();
+    let mut source = Source {
+        parts: &parts,
+        bytes: &Bytes::new(),
+        state: &state,
+    };
+    let parsed = read_body_deferred(&mut source).await.unwrap();
+    let Some(Json::Text(extra_body)) = parsed.body.get("extra_body") else {
+        panic!("extra_body stays JSON text");
+    };
+    let Ok(Json::Object(fields)) = serde_json::from_str::<Json>(extra_body) else {
+        panic!("extra_body is JSON");
+    };
+    assert_eq!(
+        fields.get("azure_ad_token"),
+        Some(&Json::Text("REDACTED".to_owned()))
+    );
+    assert_eq!(
+        fields.get("api_base"),
+        Some(&Json::Text("https://api.example".to_owned()))
+    );
+    assert!(!format!("{parsed:?}").contains("private-azure-secret"));
+    let failure = ValidationFailure {
+        source: Box::new(AuthFailure::Other {
+            message: "denied".to_owned(),
+            param: None,
+        }),
+        identity: None,
+        request_data: parsed.body,
+    };
+    assert!(!format!("{failure:?}").contains("private-azure-secret"));
+}
+
 async fn policy_media(request: Request<Body>) -> StatusCode {
     let header = request.headers().get("content-type").unwrap();
     assert!(header.is_sensitive());
