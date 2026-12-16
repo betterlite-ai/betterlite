@@ -320,13 +320,16 @@ fn a_full_header_map_answers_a_parameter_error() {
 }
 
 fn validated_text(entries: &IndexMap<String, String>) -> Vec<(String, String)> {
-    body_headers::validated_sources(None, body_headers::merged_sources(Headers::new(), entries))
-        .into_iter()
-        .map(|(name, source)| match source {
-            HeaderSource::Text(value) => (name, value.into_owned()),
-            HeaderSource::Secret(_) => panic!("unexpected secret for {name}"),
-        })
-        .collect()
+    body_headers::sources::validated_sources(
+        None,
+        body_headers::merged_sources(Headers::new(), entries),
+    )
+    .into_iter()
+    .map(|(name, source)| match source {
+        HeaderSource::Text(value) => (name, value.into_owned()),
+        HeaderSource::Secret(_) => panic!("unexpected secret for {name}"),
+    })
+    .collect()
 }
 
 #[test]
@@ -394,7 +397,7 @@ fn sdk_defaults_keep_content_type_before_lowercase_caller_spellings() {
 
 #[test]
 fn generated_sources_keep_credentials_secret_and_borrow_callers() {
-    let generated = body_headers::generated_sources(supplied(&[
+    let generated = body_headers::sources::generated_sources(supplied(&[
         ("Authorization", "Bearer copilot-key"),
         ("X-MCP-Auth", "mcp-key"),
         ("x-shared", "value"),
