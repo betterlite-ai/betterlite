@@ -83,20 +83,7 @@ pub fn cache_headers(
             }
         }
     }
-    for (field, text) in extra_headers {
-        let sensitive = is_credential_header(&field.to_ascii_lowercase());
-        if let Some(existing) = merged.get_mut(field) {
-            existing.0 = SecretString::from(text.as_str());
-            if sensitive {
-                existing.1 = true;
-            }
-        } else {
-            merged.insert(
-                field.clone(),
-                (SecretString::from(text.as_str()), sensitive),
-            );
-        }
-    }
+    merge_extras(&mut merged, extra_headers);
     // HeaderMap::get returns the first value, so case-variant Content-Type precedes the default
     let mut entries: Vec<_> = merged.into_iter().collect();
     let variant = entries
@@ -116,6 +103,26 @@ pub fn cache_headers(
         headers.append(header_name(&field)?, parsed);
     }
     Ok(headers)
+}
+
+fn merge_extras(
+    merged: &mut IndexMap<String, (SecretString, bool)>,
+    extra_headers: &BTreeMap<String, String>,
+) {
+    for (field, text) in extra_headers {
+        let sensitive = is_credential_header(&field.to_ascii_lowercase());
+        if let Some(existing) = merged.get_mut(field) {
+            existing.0 = SecretString::from(text.as_str());
+            if sensitive {
+                existing.1 = true;
+            }
+        } else {
+            merged.insert(
+                field.clone(),
+                (SecretString::from(text.as_str()), sensitive),
+            );
+        }
+    }
 }
 
 fn header_name(name: &str) -> Result<HeaderName, CacheLookupError> {
