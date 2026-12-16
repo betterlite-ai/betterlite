@@ -66,7 +66,7 @@ impl RejectionLedger {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(signature) = pending
             .keys()
-            .find(|signature| signature.matches(message.as_deref(), code, headers.as_ref()))
+            .find(|signature| signature.matches(message, code, headers.as_ref()))
             .cloned()
         else {
             return false;
