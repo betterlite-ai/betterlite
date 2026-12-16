@@ -30,6 +30,7 @@ use betterlite_provider::pricing::grounding::{
 };
 use betterlite_provider::pricing::image::ProviderImagePricing;
 use betterlite_provider::pricing::image::error::ImagePolicyError;
+use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
@@ -164,15 +165,12 @@ where
         }
     }
 
-    fn bound<'call, Clock>(
+    fn bound_at<'call>(
         &'call self,
         model_key: Option<&'call str>,
-        clock: &mut Clock,
-    ) -> Result<Bound<'call, Formulas>, CompletionCostError<ImagePolicyError>>
-    where
-        Clock: FnMut() -> SystemTime,
-    {
-        Ok(Bound {
+        moment: DateTime<Utc>,
+    ) -> Bound<'call, Formulas> {
+        Bound {
             image: SyncImage {
                 build: |lookup, database, moment| ProviderImagePricing {
                     lookup,
@@ -181,14 +179,14 @@ where
                 },
                 lookup: &self.lookup,
                 database: &self.database,
-                moment: reading(clock)?,
+                moment,
             },
             tools: GroundingPricing {
                 formulas: self.policies.formulas,
                 model_key,
             },
             resolution: self.lookup.resolution(),
-        })
+        }
     }
 
     // completion_cost with every collaborator this resource owns.
@@ -203,13 +201,14 @@ where
         Target: CostBreakdownTarget + Send,
         Clock: FnMut() -> SystemTime + Send,
     {
+        let moment = reading(clock);
         let pricing: response::PricingFuture<'charge> = Box::pin(async move {
-            let bound = self.bound(call.args.billing.model, clock)?;
+            let bound = self.bound_at(call.args.billing.model, moment?);
             let calculator = self.calculator(&bound, call.counter);
             completion_stage(&calculator, call.args, clock, target).await
         });
         let prefetch: response::PrefetchFuture<'charge> =
-            Box::pin(self.prefetch_for_charge(call.args));
+            Box::pin(response::prefetch_for_charge(self, call.args));
         response::CompletionCharge {
             stage: response::ChargeStage::Prefetch { prefetch, pricing },
         }

@@ -50,6 +50,7 @@ use betterlite_models::tool_signals::response::{OtherView, ToolBillingResponse};
 use betterlite_models::usage_sum::Usage as SumUsage;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_tokenizer::count::error::CountError;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
@@ -57,7 +58,7 @@ use rust_decimal::Decimal;
 use crate::server::shared_state::shared;
 use crate::state::cost_service::Slot;
 
-use super::response::response_cost;
+use super::response::{prefetch_model_info, response_cost};
 use super::{Call, CostService, Policies};
 
 const CATALOG: &str = r#"{
@@ -582,7 +583,7 @@ async fn absent_billing_model_skips_the_fetch() {
     let response = hf_view(&usage, None);
     let mut args = hf_args(&response);
     args.billing.model = None;
-    service.prefetch_model_info(&args.billing).await;
+    prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 0);
 }
 
@@ -738,8 +739,10 @@ async fn poll_runs_the_prefetch_before_pricing() {
         args: &args,
         counter: &Counter,
     };
-    let charge = service.completion_cost::<Stored, _>(&call, &mut clock, None);
-    let polled = charge.await.expect("the model is priced");
+    let polled = service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .expect("the model is priced");
     assert_eq!(polled, Decimal::ZERO);
     assert_eq!(log.calls(), 1);
 }
@@ -750,7 +753,7 @@ async fn response_model_selects_the_prefetched_key() {
     let usage = usage(10, 5);
     let response = hf_response(&usage, None, "other/model");
     let args = hf_args(&response);
-    service.prefetch_model_info(&args.billing).await;
+    prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(
         log.urls().as_slice(),
@@ -773,7 +776,7 @@ async fn hidden_provider_redirects_the_prefetch() {
     let response = hf_view(&usage, Some(&hidden));
     let mut args = hf_args(&response);
     args.billing.custom_llm_provider = Some("openai");
-    service.prefetch_model_info(&args.billing).await;
+    prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(
         log.urls().as_slice(),
@@ -795,7 +798,7 @@ async fn invalid_hidden_fields_skip_the_prefetch() {
     let hidden = hidden_fields(r#"{"custom_llm_provider": 5}"#);
     let response = hf_view(&usage, Some(&hidden));
     let args = hf_args(&response);
-    service.prefetch_model_info(&args.billing).await;
+    prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 0);
     assert!(log.urls().is_empty());
 }
@@ -807,7 +810,7 @@ async fn hidden_params_keep_the_prefetched_provider() {
     let hidden: IndexMap<String, Json> = IndexMap::new();
     let response = hf_view(&usage, Some(&hidden));
     let args = hf_args(&response);
-    service.prefetch_model_info(&args.billing).await;
+    prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
     let record = service
@@ -827,7 +830,7 @@ async fn explicit_pricing_drops_the_region_prefix() {
     let mut args = hf_args(&response);
     args.billing.region_name = Some("eu");
     args.billing.custom_pricing = Some(true);
-    service.prefetch_model_info(&args.billing).await;
+    prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
 }
@@ -846,7 +849,7 @@ async fn realtime_provider_is_filtered_for_prefetch() {
         usage: &usage,
     };
     let args = hf_args(&response);
-    service.prefetch_model_info(&args.billing).await;
+    prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
 }

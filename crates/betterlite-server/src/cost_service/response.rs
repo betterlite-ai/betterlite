@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::future::{Future, IntoFuture};
 use std::mem::replace;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -6,6 +6,8 @@ use std::time::SystemTime;
 
 use betterlite_core::cost::completion::args::CompletionArgs;
 use betterlite_core::cost::completion::error::CompletionCostError;
+use betterlite_core::cost::completion::lookup::CatalogLookup;
+use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::context::{IdentityRequest, billing_model_name};
 use betterlite_core::cost::prepare::{CompletionBillingInput, ResponseView};
 use betterlite_core::cost::response::response_cost_calculator;
@@ -15,7 +17,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_provider::pricing::grounding::GroundingFormulas;
 use betterlite_provider::pricing::image::error::ImagePolicyError;
-use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
@@ -37,27 +38,26 @@ pub(super) enum ChargeStage<'charge> {
     Done,
 }
 
-// The deferred charge: normal awaits finish the prefetch first, while B068's synchronous poll drops it and settles from cached or soft metadata.
+// The deferred charge: awaiting it runs the prefetch first, while B068's synchronous FutureExt::now_or_never polls &mut CompletionCharge and drops the prefetch.
 pub struct CompletionCharge<'charge> {
     pub(super) stage: ChargeStage<'charge>,
 }
 
-impl<'charge> CompletionCharge<'charge> {
-    #[must_use]
-    pub fn now_or_never(self) -> Option<Result<Decimal, CompletionCostError<ImagePolicyError>>> {
-        match self.stage {
-            ChargeStage::Prefetch { prefetch, pricing } => {
-                drop(prefetch);
-                pricing.now_or_never()
-            }
-            ChargeStage::Pricing { future } => future.now_or_never(),
-            ChargeStage::Done => None,
-        }
+pub struct DeferredCharge<'charge> {
+    stage: ChargeStage<'charge>,
+}
+
+impl<'charge> IntoFuture for CompletionCharge<'charge> {
+    type Output = ChargeResult;
+    type IntoFuture = DeferredCharge<'charge>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        DeferredCharge { stage: self.stage }
     }
 }
 
-impl<'charge> Future for CompletionCharge<'charge> {
-    type Output = Result<Decimal, CompletionCostError<ImagePolicyError>>;
+impl Future for DeferredCharge<'_> {
+    type Output = ChargeResult;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -66,22 +66,40 @@ impl<'charge> Future for CompletionCharge<'charge> {
         {
             return Poll::Pending;
         }
-        if matches!(&this.stage, ChargeStage::Prefetch { .. }) {
-            let stage = replace(&mut this.stage, ChargeStage::Done);
-            let ChargeStage::Prefetch { pricing, .. } = stage else {
-                return Poll::Pending;
-            };
-            this.stage = ChargeStage::Pricing { future: pricing };
-        }
-        let polled = match &mut this.stage {
-            ChargeStage::Pricing { future } => future.as_mut().poll(cx),
-            ChargeStage::Prefetch { .. } | ChargeStage::Done => return Poll::Pending,
-        };
-        if polled.is_ready() {
-            this.stage = ChargeStage::Done;
-        }
-        polled
+        enter_pricing(&mut this.stage);
+        poll_pricing(&mut this.stage, cx)
     }
+}
+
+impl Future for &mut CompletionCharge<'_> {
+    type Output = ChargeResult;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        enter_pricing(&mut this.stage);
+        poll_pricing(&mut this.stage, cx)
+    }
+}
+
+fn enter_pricing(stage: &mut ChargeStage<'_>) {
+    if !matches!(stage, ChargeStage::Prefetch { .. }) {
+        return;
+    }
+    let previous = replace(stage, ChargeStage::Done);
+    if let ChargeStage::Prefetch { pricing, .. } = previous {
+        *stage = ChargeStage::Pricing { future: pricing };
+    }
+}
+
+fn poll_pricing(stage: &mut ChargeStage<'_>, cx: &mut Context<'_>) -> Poll<ChargeResult> {
+    let polled = match stage {
+        ChargeStage::Pricing { future } => future.as_mut().poll(cx),
+        ChargeStage::Prefetch { .. } | ChargeStage::Done => return Poll::Pending,
+    };
+    if polled.is_ready() {
+        *stage = ChargeStage::Done;
+    }
+    polled
 }
 
 struct PrefetchTarget {
@@ -109,91 +127,103 @@ where
     Target: CostBreakdownTarget + Send,
     Clock: FnMut() -> SystemTime + Send,
 {
-    let bound = service.bound(call.args.billing.model, clock)?;
+    let bound = service.bound_at(call.args.billing.model, reading(clock)?);
     if cache_hit != Some(true) && !provider_stated_cost(call.args.billing.response) {
-        service.prefetch_for_charge(call.args).await;
+        prefetch_for_charge(service, call.args).await;
     }
     let calculator = service.calculator(&bound, call.counter);
     response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await
 }
 
-impl<Formulas, Client> CostService<Formulas, Client>
-where
+pub(super) async fn prefetch_model_info<Formulas, Client>(
+    service: &CostService<Formulas, Client>,
+    billing: &CompletionBillingInput<'_>,
+) where
     Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
     Client: ModelInfoClient + 'static,
 {
-    pub(super) async fn prefetch_model_info(&self, billing: &CompletionBillingInput<'_>) {
-        if billing.model.is_none() {
-            return;
-        }
-        let Some(hf) = &self.hf else {
-            return;
-        };
-        let Some(target) = self.prefetch_target(billing) else {
-            return;
-        };
-        self.lookup
-            .prefetch_with(
-                hf,
-                &target.model,
-                target.provider.as_deref(),
-                target.region.as_deref(),
-            )
-            .await;
+    if billing.model.is_none() {
+        return;
     }
+    let Some(hf) = &service.hf else {
+        return;
+    };
+    let Some(target) = prefetch_target(&service.lookup, billing) else {
+        return;
+    };
+    service
+        .lookup
+        .prefetch_with(
+            hf,
+            &target.model,
+            target.provider.as_deref(),
+            target.region.as_deref(),
+        )
+        .await;
+}
 
-    pub(super) async fn prefetch_for_charge(&self, args: &CompletionArgs<'_>) {
-        if args.charge.custom_cost_per_token.is_some()
-            || args.charge.custom_cost_per_second.is_some()
-        {
-            return;
-        }
-        self.prefetch_model_info(&args.billing).await;
+pub(super) async fn prefetch_for_charge<Formulas, Client>(
+    service: &CostService<Formulas, Client>,
+    args: &CompletionArgs<'_>,
+) where
+    Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
+    Client: ModelInfoClient + 'static,
+{
+    if args.charge.custom_cost_per_token.is_some() || args.charge.custom_cost_per_second.is_some() {
+        return;
     }
+    prefetch_model_info(service, &args.billing).await;
+}
 
-    fn prefetch_target(&self, billing: &CompletionBillingInput<'_>) -> Option<PrefetchTarget> {
-        let response = response_cost_view(billing.response);
-        let identity = IdentityRequest {
-            model: billing.model,
-            response: response.as_ref(),
-            base_model: billing.base_model,
-            custom_pricing: billing.custom_pricing,
-            custom_llm_provider: billing.custom_llm_provider,
-            router_model_id: billing.router_model_id,
-            region_name: billing.region_name,
-        };
-        let model = billing_model_name(&identity, &self.lookup, &self.lookup)?;
-        let mut provider = billing.custom_llm_provider.map(str::to_owned);
-        let mut region = billing.region_name.map(str::to_owned);
-        if !rebind_response(billing.response, &mut provider, &mut region) {
-            return None;
-        }
-        let explicit_pricing = billing.custom_pricing == Some(true) || billing.base_model.is_some();
-        let kept_region = if explicit_pricing { None } else { region };
-        if provider.is_none() {
-            return Some(self.resolved_target(model, kept_region));
-        }
-        Some(PrefetchTarget {
-            model,
-            provider,
-            region: kept_region,
-        })
+fn prefetch_target(
+    lookup: &CatalogLookup,
+    billing: &CompletionBillingInput<'_>,
+) -> Option<PrefetchTarget> {
+    let response = response_cost_view(billing.response);
+    let identity = IdentityRequest {
+        model: billing.model,
+        response: response.as_ref(),
+        base_model: billing.base_model,
+        custom_pricing: billing.custom_pricing,
+        custom_llm_provider: billing.custom_llm_provider,
+        router_model_id: billing.router_model_id,
+        region_name: billing.region_name,
+    };
+    let model = billing_model_name(&identity, lookup, lookup)?;
+    let mut provider = billing.custom_llm_provider.map(str::to_owned);
+    let mut region = billing.region_name.map(str::to_owned);
+    if !rebind_response(billing.response, &mut provider, &mut region) {
+        return None;
     }
+    let explicit_pricing = billing.custom_pricing == Some(true) || billing.base_model.is_some();
+    let kept_region = if explicit_pricing { None } else { region };
+    if provider.is_none() {
+        return Some(resolved_target(lookup, model, kept_region));
+    }
+    Some(PrefetchTarget {
+        model,
+        provider,
+        region: kept_region,
+    })
+}
 
-    fn resolved_target(&self, model: String, region: Option<String>) -> PrefetchTarget {
-        match self.lookup.resolve_model(&model) {
-            Ok(resolved) => PrefetchTarget {
-                model: resolved.model,
-                provider: Some(resolved.provider.slug().to_owned()),
+fn resolved_target(
+    lookup: &CatalogLookup,
+    model: String,
+    region: Option<String>,
+) -> PrefetchTarget {
+    match lookup.resolve_model(&model) {
+        Ok(resolved) => PrefetchTarget {
+            model: resolved.model,
+            provider: Some(resolved.provider.slug().to_owned()),
+            region,
+        },
+        Err(failure) => {
+            tracing::debug!(?failure, "Error inferring custom_llm_provider");
+            PrefetchTarget {
+                model,
+                provider: None,
                 region,
-            },
-            Err(failure) => {
-                tracing::debug!(?failure, "Error inferring custom_llm_provider");
-                PrefetchTarget {
-                    model,
-                    provider: None,
-                    region,
-                }
             }
         }
     }
@@ -205,10 +235,9 @@ fn rebind_response(
     region: &mut Option<String>,
 ) -> bool {
     match response {
-        Some(ResponseView::Typed(typed)) => match typed.hidden_params {
-            Some(hidden) => rebind_typed(hidden, provider, region),
-            None => true,
-        },
+        Some(ResponseView::Typed(typed)) => typed
+            .hidden_params
+            .is_none_or(|hidden| rebind_typed(hidden, provider, region)),
         Some(ResponseView::Realtime { .. }) => {
             *provider = provider.take().filter(|name| !name.is_empty());
             true

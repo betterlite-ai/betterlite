@@ -71,6 +71,18 @@ struct Output {
     fetches: usize,
 }
 
+fn lookup_settings() -> LookupSettings {
+    LookupSettings {
+        known_model_names: BTreeSet::new(),
+        custom_providers: BTreeSet::new(),
+        environment: BTreeMap::new(),
+        registry: JSONProviderRegistry::default(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+        normalizers: name_normalizers(),
+    }
+}
+
 impl Helper for Op {
     type Input = Input;
 
@@ -83,18 +95,9 @@ impl Helper for Op {
             },
             base_url: HF_CONFIG_BASE_URL.to_owned(),
         };
-        let settings = LookupSettings {
-            known_model_names: BTreeSet::new(),
-            custom_providers: BTreeSet::new(),
-            environment: BTreeMap::new(),
-            registry: JSONProviderRegistry::default(),
-            policies: ProviderPolicies::default(),
-            globals: GlobalCredentials::default(),
-            normalizers: name_normalizers(),
-        };
         let lookup = CatalogLookup::with_model_info(
             &serde_json::to_vec(&input.catalog)?,
-            settings,
+            lookup_settings(),
             hf,
             ModelInfoCache::new(64),
         )
