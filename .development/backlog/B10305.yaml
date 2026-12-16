@@ -2,7 +2,7 @@ id: B10305
 milestone: M8 platform
 title: Alice, Onyx, OpenAI moderation, Noma v2, Ovalix, MCP JWT signer, Rubrik, Azure and Agent 365 guardrails run as held guardrails
 status: todo
-depends_on: [B10300, B10304, B8666, B8521]
+depends_on: [B10300, B10304, B8666, B8521, B8613]
 file: tasks/B10305-scan-vendor-kinds.yaml
 covers: []
 parent: B8666
