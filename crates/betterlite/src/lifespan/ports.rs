@@ -14,6 +14,7 @@ use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
 use rust_decimal::Decimal;
@@ -24,6 +25,7 @@ use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJo
 use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::{BoxFuture, JobFn, ProxyScheduler};
 use crate::lifespan::auth_cache::GatewayAuthCache;
+use crate::lifespan::error::{ServeError, StepError};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::startup_checks::database_steps::{OpenDatabase, lifecycle::DatabaseLifecycle};
 use crate::verbose_levels::LevelPlan;
@@ -115,8 +117,40 @@ pub type StepResult<T> = Result<T, StepError>;
 pub type StepFuture<'run, T> = BoxFuture<'run, StepResult<T>>;
 pub type StepUnit<'run> = StepFuture<'run, ()>;
 
-pub use crate::lifespan::error::{ServeError, StepError};
-pub use crate::lifespan::production::{ProxyServe, RealProxyServe, ServeAddress};
+pub struct UsageRedisInputs<'run> {
+    pub db: Option<Db<'run>>,
+    pub config: &'run Config,
+    pub env: &'run Env,
+    pub lookup: &'run SecretLookup,
+    pub previous: Option<&'run Arc<RedisCache>>,
+    pub targets: Option<&'run CacheAttachTargets>,
+}
+
+pub struct ModelInfoRefreshRequest<'run> {
+    pub config: &'run Config,
+    pub env: &'run Env,
+    pub refresh: Option<JobFn>,
+    pub scheduler: Option<&'run mut ProxyScheduler>,
+    pub general_settings: SettingsStore,
+}
+
+#[derive(Clone, Copy)]
+pub struct ServeAddress<'serve> {
+    pub host: &'serve str,
+    pub port: u16,
+}
+
+pub trait ProxyServe: Send + Sync {
+    fn run<'serve>(
+        &'serve self,
+        config: Config,
+        environment: &'serve BTreeMap<String, String>,
+        address: ServeAddress<'serve>,
+        python_hooks: Arc<PythonHooks>,
+    ) -> BoxFuture<'serve, Result<(), ServeError>>;
+}
+
+pub struct RealProxyServe;
 
 pub trait TracingSession: Send + Sync {
     fn close(&self) -> BoxFuture<'_, Result<(), StepError>>;
@@ -149,12 +183,7 @@ pub trait StartupSteps: Send + Sync {
     ) -> StepFuture<'run, AgentGrantMigration>;
     fn select_usage_redis<'run>(
         &'run self,
-        db: Option<Db<'run>>,
-        cfg: &'run Config,
-        env: &'run Env,
-        lookup: &'run SecretLookup,
-        previous: Option<&'run Arc<RedisCache>>,
-        targets: Option<&'run CacheAttachTargets>,
+        inputs: UsageRedisInputs<'run>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>>;
     fn build_buffer_redis<'run>(
         &'run self,
@@ -208,11 +237,7 @@ pub trait StartupSteps: Send + Sync {
     }
     fn model_info_refresh<'run>(
         &'run self,
-        cfg: &'run Config,
-        env: &'run Env,
-        refresh: Option<JobFn>,
-        scheduler: Option<&'run mut ProxyScheduler>,
-        general_settings: SettingsStore,
+        request: ModelInfoRefreshRequest<'run>,
     ) -> StepFuture<'run, ModelInfoRefresh>;
     fn roi_scheduled_sync<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>>;

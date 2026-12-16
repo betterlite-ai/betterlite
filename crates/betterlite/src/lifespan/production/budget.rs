@@ -21,6 +21,7 @@ use betterlite_cache::coordinator::EventDrivenCacheCoordinator;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
+use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock as DbGateClock};
@@ -36,7 +37,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::ProductionStartup;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::ports::{StepError, StepResult};
+use crate::lifespan::error::StepError;
+use crate::lifespan::ports::StepResult;
 use crate::lifespan::production::{
     GLOBAL_SPEND_DEADLINE_SECONDS, IN_MEMORY_CACHE_KIB, TEAM_BUDGET_DEADLINE_SECONDS,
 };
@@ -85,7 +87,7 @@ pub(super) fn warm_spend(
     db: &DatabaseHandle,
     cfg: &Config,
     cache: &Arc<GatewayAuthCache>,
-) -> StepResult<()> {
+) {
     let spend = build_global_spend(steps, db, cfg, cache);
     warm_global_spend(
         cfg.sections.auth_key_validation.max_budget,
@@ -93,7 +95,6 @@ pub(super) fn warm_spend(
         Arc::new(spend),
         &steps.tasks(),
     );
-    Ok(())
 }
 
 pub(super) fn shared_cache(
@@ -150,28 +151,32 @@ fn build_global_spend(
     })
 }
 
+fn teams_list(cfg: &Config) -> StepResult<Option<&DefaultUserParams>> {
+    let lookup = &cfg.sections.auth_user_lookup;
+    let Some(params) = lookup.default_internal_user_params.as_ref() else {
+        return Ok(None);
+    };
+    match params.values.get("teams") {
+        None | Some(JsonData::Null) => Ok(None),
+        Some(JsonData::Array(entries)) if entries.is_empty() => Ok(None),
+        Some(JsonData::Array(_)) => Ok(Some(params)),
+        Some(
+            JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Object(_),
+        ) => Err(StepError::new(
+            "default_team_budgets",
+            StartupCheckError::TeamsNotAList,
+        )),
+    }
+}
+
 pub(super) async fn update_team_budgets(
     steps: &ProductionStartup,
     db: &DatabaseHandle,
     cfg: &Config,
 ) -> StepResult<()> {
-    let lookup = &cfg.sections.auth_user_lookup;
-    let Some(params) = lookup.default_internal_user_params.as_ref() else {
+    let Some(params) = teams_list(cfg)? else {
         return Ok(());
     };
-    match params.values.get("teams") {
-        None | Some(JsonData::Null) => return Ok(()),
-        Some(JsonData::Array(entries)) if entries.is_empty() => return Ok(()),
-        Some(JsonData::Array(_)) => {}
-        Some(
-            JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Object(_),
-        ) => {
-            return Err(StepError::new(
-                "default_team_budgets",
-                StartupCheckError::TeamsNotAList,
-            ));
-        }
-    }
     let Some(master_key) = steps.cached_master_key(cfg) else {
         let error = io::Error::other("master_key is required to update default team budgets");
         return Err(StepError::new("default_team_budgets", error));

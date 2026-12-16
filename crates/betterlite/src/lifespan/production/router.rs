@@ -11,7 +11,8 @@ use betterlite_router::deployment_model_info::refresh::{RefreshContext, refresh_
 
 use super::ProductionStartup;
 use crate::job_scheduler::{BoxFuture, JobFn};
-use crate::lifespan::ports::{Env, StepError, StepResult};
+use crate::lifespan::error::StepError;
+use crate::lifespan::ports::{Env, StepResult};
 
 struct NoModelListCache;
 
@@ -34,13 +35,13 @@ pub(super) fn router_refresh(
     );
     let router = Arc::clone(&steps.router.lock().unwrap_or_else(PoisonError::into_inner));
     let refresh: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
-        let router = Arc::clone(&router);
-        let policy = Arc::clone(&policy);
+        let active_router = Arc::clone(&router);
+        let outbound_policy = Arc::clone(&policy);
         Box::pin(async move {
-            let Some(active) = router.get() else {
+            let Some(active) = active_router.get() else {
                 return;
             };
-            let Ok(client) = ProxiedClient::outbound(&policy) else {
+            let Ok(client) = ProxiedClient::outbound(&outbound_policy) else {
                 tracing::warn!("the model info refresh could not build its HTTP client");
                 return;
             };

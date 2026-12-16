@@ -12,7 +12,7 @@ use betterlite_server_ops::coord_redis_boot::attach::{ConfigCacheTarget, UsageCa
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
 use crate::job_scheduler::BoxFuture;
-use crate::lifespan::production::ProductionShutdown;
+use crate::lifespan::production::shutdown::ProductionShutdown;
 
 #[derive(Clone, Default)]
 pub(super) struct AttachLog {

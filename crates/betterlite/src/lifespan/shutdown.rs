@@ -4,8 +4,8 @@ use std::process;
 use betterlite_logging::metrics_cleanup::mark_worker_exit;
 use betterlite_server_management::python_hooks::PythonHooks;
 
-use crate::lifespan::error::LifespanError;
-use crate::lifespan::ports::{ShutdownStep, ShutdownSteps, StepError};
+use crate::lifespan::error::{LifespanError, StepError};
+use crate::lifespan::ports::{ShutdownStep, ShutdownSteps};
 use crate::lifespan::startup::Started;
 
 const LANGFUSE_INCOMPLETE: &str = "Langfuse shutdown flush incomplete: a channel did not finish within 10000ms or a batch was rejected (see the export errors above); remaining spans are left to the background exporter";
@@ -63,28 +63,43 @@ where
 
 impl Runner<'_> {
     async fn sequence(&mut self) -> Result<(), LifespanError> {
-        let steps = self.inputs.steps;
         let database = self.started.database;
+        self.start_steps().await?;
+        self.stop_worker_tasks().await;
+        if database {
+            self.database_early_steps().await?;
+        }
+        self.finish_steps(database).await?;
+        self.shutdown_event(database).await?;
+        self.langfuse().await;
+        Ok(())
+    }
+
+    async fn start_steps(&mut self) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
         if let Some(job) = self.started.model_info.as_mut() {
             step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.scheduler.as_mut()));
         }
         step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.scheduler.as_mut()));
         step!(StartShutdown => steps.start_shutdown(&self.started.shutdown_state));
         step!(WaitForDrain => steps.wait_for_drain(&self.started.shutdown_state));
+        Ok(())
+    }
+
+    async fn stop_worker_tasks(&mut self) {
         self.started.health_cancel.cancel();
         self.started.tasks.close();
         self.started.tasks.wait().await;
-        if database {
-            self.database_early_steps().await?;
-        }
+    }
+
+    async fn finish_steps(&mut self, database: bool) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
         step!(DrainSpendProducer => steps.drain_spend_producer(self.started.spend_producer.as_deref()));
         if database {
             self.database_spend_steps().await?;
         }
         step!(StopConfigSync => steps.stop_config_sync(self.started.deployment_sync.as_ref()));
         step!(StopAuthInvalidation => steps.stop_auth_invalidation(self.started.deployment_sync.as_ref()));
-        self.shutdown_event(database).await?;
-        self.langfuse().await;
         Ok(())
     }
 

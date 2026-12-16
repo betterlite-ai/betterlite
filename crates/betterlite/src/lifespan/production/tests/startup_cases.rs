@@ -34,7 +34,7 @@ use super::support::{
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::initialize::{CliGeneralConfig, CliModelConfig, CliModelParams};
-use crate::lifespan::ports::{Env, StartupSteps as _};
+use crate::lifespan::ports::{Env, StartupSteps as _, UsageRedisInputs};
 use crate::lifespan::production::ProductionStartup;
 use crate::verbose_levels::{LevelPlan, LogLevel};
 
@@ -318,7 +318,14 @@ async fn the_usage_redis_is_none_without_redis_config() {
     let lookup = secret_lookup();
     assert!(
         startup
-            .select_usage_redis(None, &empty, &env, &lookup, None, None)
+            .select_usage_redis(UsageRedisInputs {
+                db: None,
+                config: &empty,
+                env: &env,
+                lookup: &lookup,
+                previous: None,
+                targets: None,
+            })
             .await
             .unwrap()
             .is_none()
@@ -332,14 +339,29 @@ async fn the_usage_redis_is_none_without_redis_config() {
         )]),
     );
     let error = startup
-        .select_usage_redis(None, &malformed, &env, &lookup, None, None)
+        .select_usage_redis(UsageRedisInputs {
+            db: None,
+            config: &malformed,
+            env: &env,
+            lookup: &lookup,
+            previous: None,
+            targets: None,
+        })
         .await
-        .expect_err("the malformed document is rejected");
+        .err()
+        .expect("the malformed document is rejected");
     assert_eq!(error.step, "select_usage_redis");
     let handle = empty_handle();
     assert!(
         startup
-            .select_usage_redis(Some(&handle), &empty, &env, &lookup, None, None)
+            .select_usage_redis(UsageRedisInputs {
+                db: Some(&handle),
+                config: &empty,
+                env: &env,
+                lookup: &lookup,
+                previous: None,
+                targets: None,
+            })
             .await
             .unwrap()
             .is_none()
@@ -359,14 +381,14 @@ async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
     let config = load_config("litellm_settings:\n  enable_redis_auth_cache: true\n", &[]);
     let (targets, log) = recording_targets();
     let selected = startup
-        .select_usage_redis(
-            None,
-            &config,
-            &env,
-            &secret_lookup(),
-            Some(&previous),
-            Some(targets.as_ref()),
-        )
+        .select_usage_redis(UsageRedisInputs {
+            db: None,
+            config: &config,
+            env: &env,
+            lookup: &secret_lookup(),
+            previous: Some(&previous),
+            targets: Some(targets.as_ref()),
+        })
         .await
         .unwrap()
         .expect("the previous cache is kept");
@@ -382,9 +404,17 @@ async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
     );
     let empty = load_config("", &[]);
     let missing = startup
-        .select_usage_redis(None, &empty, &env, &secret_lookup(), Some(&previous), None)
+        .select_usage_redis(UsageRedisInputs {
+            db: None,
+            config: &empty,
+            env: &env,
+            lookup: &secret_lookup(),
+            previous: Some(&previous),
+            targets: None,
+        })
         .await
-        .expect_err("an attached cache needs targets");
+        .err()
+        .expect("an attached cache needs targets");
     assert_eq!(missing.step, "select_usage_redis");
     assert!(
         missing

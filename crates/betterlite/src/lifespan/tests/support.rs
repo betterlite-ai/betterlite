@@ -24,7 +24,7 @@ use clap::Parser;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::lifespan::ports::StepError;
+use crate::lifespan::error::StepError;
 use crate::proxy_state::ProxyState;
 use crate::startup_checks::database_steps::lifecycle::LifecycleInputs;
 use crate::startup_checks::database_steps::{OpenDatabase, open_database as open_lifecycle};

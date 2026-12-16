@@ -7,7 +7,6 @@ use betterlite_logging::logging_service_events::clock::SystemClock as EventSyste
 use betterlite_logging::logging_service_events::sink::TracingSink;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server_ops::coord_redis_boot::attach::{
     ConfigCacheTarget, UsageAttach, UsageCacheTarget, UsageCaches,
@@ -25,7 +24,8 @@ use uuid::Uuid;
 
 use super::config_json;
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::lifespan::ports::{Db, Env, StepError, StepResult};
+use crate::lifespan::error::StepError;
+use crate::lifespan::ports::{Env, StepResult, UsageRedisInputs};
 use crate::startup_checks::database_steps::{
     self, DatabaseStepError, RedisWiringInputs, build_redis_wiring,
 };
@@ -52,82 +52,102 @@ impl ConfigCacheTarget for MissingTargetsProbe {
 struct MissingCacheTargets;
 
 pub(super) async fn attach_usage_redis(
-    db: Option<Db<'_>>,
-    cfg: &Config,
-    env: &Env,
-    lookup: &SecretLookup,
-    previous: Option<&Arc<RedisCache>>,
-    targets: Option<&CacheAttachTargets>,
+    inputs: UsageRedisInputs<'_>,
 ) -> StepResult<Option<Arc<RedisCache>>> {
-    let settings = CoordinationRedisSettings::from_config(&config_json(&cfg.document.values))
-        .map_err(|error| StepError::new("select_usage_redis", error))?;
-    let wiring = redis_wiring(cfg).map_err(|error| StepError::new("select_usage_redis", error))?;
-    let owned = Arc::new(lookup.clone());
+    let settings =
+        CoordinationRedisSettings::from_config(&config_json(&inputs.config.document.values))
+            .map_err(|error| StepError::new("select_usage_redis", error))?;
+    let wiring =
+        redis_wiring(inputs.config).map_err(|error| StepError::new("select_usage_redis", error))?;
+    let owned = Arc::new(inputs.lookup.clone());
     let secrets: &dyn CoordSecretLookup = &owned;
-    let context = ResolveContext { secrets, env };
-    let default_redis_ttl = Number::from(cfg.sections.redis_cache.default_ttl).as_f64();
+    let context = ResolveContext {
+        secrets,
+        env: inputs.env,
+    };
     let probe = MissingTargetsProbe::default();
-    let attach = match targets {
-        Some(targets) => UsageAttach {
-            caches: UsageCaches {
-                spend_counter: targets.spend_counter.as_ref(),
-                cli_sso: targets.cli_sso.as_ref(),
-                config: targets.config.as_target(),
-                auth: targets.auth.as_ref(),
-            },
-            default_redis_ttl,
-        },
-        None => UsageAttach {
-            caches: UsageCaches {
-                spend_counter: &probe,
-                cli_sso: &probe,
-                config: &probe,
-                auth: &probe,
-            },
-            default_redis_ttl,
-        },
+    let attach = UsageAttach {
+        caches: usage_caches(inputs.targets, &probe),
+        default_redis_ttl: Number::from(inputs.config.sections.redis_cache.default_ttl).as_f64(),
     };
-    let enable_auth = settings.litellm_settings.enable_redis_auth_cache == Some(true);
-    let configured = init_from_config(&settings, &context, &wiring, &attach)
-        .await
-        .map_err(|error| StepError::new("select_usage_redis", error))?;
-    let mut selected = match configured {
-        Some(redis) => Some(redis),
-        None => match previous {
-            Some(redis) => {
-                attach_to_caches(redis, enable_auth, &attach);
-                Some(Arc::clone(redis))
-            }
-            None => {
-                init_env_fallback(
-                    &settings.litellm_settings,
-                    &wiring,
-                    env,
-                    &AdminPing,
-                    &attach,
-                )
-                .await
-            }
-        },
-    };
-    if let Some(handle) = db {
-        let persisted = database_steps::select_usage_redis(
-            Some(DatabaseHandle::client(handle)),
-            cfg,
-            &context,
-            &wiring,
-            &attach,
-        )
-        .await
-        .map_err(|error| StepError::new("select_usage_redis", error))?;
-        if persisted.is_some() {
-            selected = persisted;
-        }
-    }
-    if targets.is_none() && probe.attached.load(Ordering::SeqCst) {
+    let selected =
+        select_initial_cache(&settings, &context, &wiring, &attach, inputs.previous).await?;
+    let selected = select_persisted_cache(&inputs, &context, &wiring, &attach, selected).await?;
+    if inputs.targets.is_none() && probe.attached.load(Ordering::SeqCst) {
         return Err(StepError::new("select_usage_redis", MissingCacheTargets));
     }
     Ok(selected)
+}
+
+async fn select_initial_cache(
+    settings: &CoordinationRedisSettings,
+    context: &ResolveContext<'_>,
+    wiring: &RedisCacheWiring,
+    attach: &UsageAttach<'_>,
+    previous: Option<&Arc<RedisCache>>,
+) -> StepResult<Option<Arc<RedisCache>>> {
+    let enable_auth = settings.litellm_settings.enable_redis_auth_cache == Some(true);
+    let configured = init_from_config(settings, context, wiring, attach)
+        .await
+        .map_err(|error| StepError::new("select_usage_redis", error))?;
+    if let Some(redis) = configured {
+        return Ok(Some(redis));
+    }
+    let Some(previous) = previous else {
+        let fallback = init_env_fallback(
+            &settings.litellm_settings,
+            wiring,
+            context.env,
+            &AdminPing,
+            attach,
+        )
+        .await;
+        return Ok(fallback);
+    };
+    attach_to_caches(previous, enable_auth, attach);
+    Ok(Some(Arc::clone(previous)))
+}
+
+async fn select_persisted_cache(
+    inputs: &UsageRedisInputs<'_>,
+    context: &ResolveContext<'_>,
+    wiring: &RedisCacheWiring,
+    attach: &UsageAttach<'_>,
+    current: Option<Arc<RedisCache>>,
+) -> StepResult<Option<Arc<RedisCache>>> {
+    let Some(handle) = inputs.db else {
+        return Ok(current);
+    };
+    let persisted = database_steps::select_usage_redis(
+        Some(DatabaseHandle::client(handle)),
+        inputs.config,
+        context,
+        wiring,
+        attach,
+    )
+    .await
+    .map_err(|error| StepError::new("select_usage_redis", error))?;
+    Ok(persisted.or(current))
+}
+
+fn usage_caches<'caches>(
+    targets: Option<&'caches CacheAttachTargets>,
+    probe: &'caches MissingTargetsProbe,
+) -> UsageCaches<'caches> {
+    targets.map_or(
+        UsageCaches {
+            spend_counter: probe,
+            cli_sso: probe,
+            config: probe,
+            auth: probe,
+        },
+        |installed| UsageCaches {
+            spend_counter: installed.spend_counter.as_ref(),
+            cli_sso: installed.cli_sso.as_ref(),
+            config: installed.config.as_target(),
+            auth: installed.auth.as_ref(),
+        },
+    )
 }
 
 pub(super) async fn build_buffer(

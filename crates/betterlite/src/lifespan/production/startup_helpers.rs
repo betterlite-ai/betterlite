@@ -16,7 +16,8 @@ use tracing_subscriber::filter::{LevelFilter, Targets};
 use super::ProductionStartup;
 use super::{TimezoneFailure, VERBOSE_TARGETS, config_json};
 use crate::db_config_overlay::state::settings_mapping;
-use crate::lifespan::ports::{Db, Env, StepError, StepFuture, StepResult};
+use crate::lifespan::error::StepError;
+use crate::lifespan::ports::{Db, Env, StepFuture, StepResult};
 use crate::proxy_state::ProxyState;
 use crate::startup_checks::database_steps::{
     OpenDatabase, lifecycle::LifecycleInputs, open_database, run_migrations, settings,

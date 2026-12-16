@@ -1,7 +1,8 @@
 use rust_decimal::Decimal;
 
 use crate::lifespan::LifespanError;
-use crate::lifespan::ports::{ServeError, ShutdownStep, StartupStep};
+use crate::lifespan::error::ServeError;
+use crate::lifespan::ports::{ShutdownStep, StartupStep};
 
 use super::{
     Answer, Harness, Langfuse, TRACING_CONFIG, assert_entries, base_harness, called, capture_logs,

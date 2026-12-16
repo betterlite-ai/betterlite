@@ -1,11 +1,11 @@
 use super::redis::{RedisSelection, select_redis};
-use super::{Runner, Started, boot};
+use super::{Runner, Started, boot, migrations};
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::LifespanError;
-use crate::lifespan::ports::{StartupSteps, TracingSession};
+use crate::lifespan::ports::{ModelInfoRefreshRequest, StartupSteps, TracingSession};
 use crate::startup_checks::database_steps::OpenDatabase;
 use crate::startup_checks::{transaction_buffer, warnings};
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -59,7 +59,7 @@ pub(super) async fn stop_tracked(tasks: &TaskTracker, cancel: &CancellationToken
 }
 pub(super) async fn close_opened(opened: OpenDatabase) {
     let OpenDatabase {
-        mut running,
+        running,
         handle,
         lifecycle,
         ..
@@ -67,6 +67,52 @@ pub(super) async fn close_opened(opened: OpenDatabase) {
     lifecycle.stop().await;
     running.shutdown().await;
     drop(handle);
+}
+pub(super) struct DatabaseSetup {
+    pub(super) failure_alerts: Arc<DbFailureAlerts>,
+    pub(super) agents: Arc<AgentRegistry>,
+    pub(super) lookup: SecretLookup,
+    pub(super) opened: Option<OpenDatabase>,
+}
+impl Runner<'_> {
+    pub(super) async fn connect_database(
+        &self,
+        tasks: &TaskTracker,
+        health_cancel: &CancellationToken,
+    ) -> Result<DatabaseSetup, LifespanError> {
+        let startup = Arc::clone(&self.inputs.startup);
+        let config = &self.inputs.config;
+        let failure_alerts = Arc::new(DbFailureAlerts::default());
+        let agents = Arc::new(AgentRegistry::default());
+        let lookup = SecretLookup::environment_only();
+        let opened = match self.database(&lookup, Arc::clone(&failure_alerts)).await {
+            Ok(opened) => opened,
+            Err(error) => {
+                stop_tracked(tasks, health_cancel).await;
+                return Err(error);
+            }
+        };
+        let migrated = match &opened {
+            Some(database) => startup.migrations(&database.handle, config).await,
+            None => Ok(()),
+        };
+        if let Err(error) = migrated {
+            stop_tracked(tasks, health_cancel).await;
+            if let Some(failed) = opened {
+                close_opened(failed).await;
+            }
+            return Err(LifespanError::from(error));
+        }
+        if let Some(database) = &opened {
+            migrations::run(startup.as_ref(), &database.handle, Arc::clone(&agents)).await;
+        }
+        Ok(DatabaseSetup {
+            failure_alerts,
+            agents,
+            lookup,
+            opened,
+        })
+    }
 }
 impl Upstream<'_, '_> {
     pub(super) async fn finish(mut self) -> Result<Started, LifespanError> {
@@ -142,9 +188,15 @@ impl Upstream<'_, '_> {
         startup.background_health_checks(database, config).await?;
         startup.adaptive_router_flusher().await?;
         let env = &self.runner.inputs.environment;
-        let refresh = startup.router_refresh(config, env)?;
+        let configured_refresh = startup.router_refresh(config, env)?;
         let refresh = startup
-            .model_info_refresh(config, env, refresh, scheduler.as_mut(), general_settings)
+            .model_info_refresh(ModelInfoRefreshRequest {
+                config,
+                env,
+                refresh: configured_refresh,
+                scheduler: scheduler.as_mut(),
+                general_settings,
+            })
             .await?;
         let model_info = match refresh {
             ModelInfoRefresh::Disabled => None,

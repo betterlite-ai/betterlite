@@ -15,8 +15,8 @@ use super::support::{
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
 use crate::background_jobs::{MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh};
 use crate::job_scheduler::SchedulerState;
-use crate::lifespan::ports::{ShutdownSteps as _, StartupSteps as _};
-use crate::lifespan::production::ProductionShutdown;
+use crate::lifespan::ports::{ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
+use crate::lifespan::production::shutdown::ProductionShutdown;
 
 fn chain_contains(error: &(dyn Error + 'static), needle: &str) -> bool {
     let mut current: Option<&(dyn Error + 'static)> = Some(error);
@@ -58,7 +58,13 @@ async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
     let env = environment_map(&[]);
     let settings = startup.general_settings_store(&config);
     let mut private = startup
-        .model_info_refresh(&config, &env, None, None, settings)
+        .model_info_refresh(ModelInfoRefreshRequest {
+            config: &config,
+            env: &env,
+            refresh: None,
+            scheduler: None,
+            general_settings: settings,
+        })
         .await
         .unwrap();
     shutdown.remove_info_job(&mut private, None).await.unwrap();
@@ -69,7 +75,13 @@ async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
     assert!(scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_none());
     let stopped_settings = startup.general_settings_store(&config);
     let stopped = startup
-        .model_info_refresh(&config, &env, None, None, stopped_settings)
+        .model_info_refresh(ModelInfoRefreshRequest {
+            config: &config,
+            env: &env,
+            refresh: None,
+            scheduler: None,
+            general_settings: stopped_settings,
+        })
         .await
         .unwrap();
     let ModelInfoRefresh::Private(mut stopped_scheduler) = stopped else {
@@ -166,8 +178,10 @@ async fn stop_in_flight_jobs_parses_timeouts_and_stops_a_running_scheduler() {
 async fn flush_spend_counters_selects_the_configured_pass() {
     let redis = Arc::new(RecordingPass::default());
     let memory = Arc::new(RecordingPass::default());
-    let redis_port: Arc<dyn SpendFlushPassPort> = Arc::clone(&redis);
-    let memory_port: Arc<dyn SpendFlushPassPort> = Arc::clone(&memory);
+    let redis_owned = Arc::clone(&redis);
+    let redis_port: Arc<dyn SpendFlushPassPort> = redis_owned;
+    let memory_owned = Arc::clone(&memory);
+    let memory_port: Arc<dyn SpendFlushPassPort> = memory_owned;
     let shutdown =
         ProductionShutdown::new(redis_port, memory_port, Arc::new(RecordingLogs::default()));
     shutdown.flush_spend_counters(None).await.unwrap();
@@ -210,7 +224,8 @@ async fn flush_spend_counters_reports_a_failing_pass() {
 #[tokio::test]
 async fn drain_spend_logs_drains_queued_rows_and_reports_failures() {
     let logs = Arc::new(RecordingLogs::with_queued(2));
-    let logs_port: Arc<dyn SpendLogsPort> = Arc::clone(&logs);
+    let logs_owned = Arc::clone(&logs);
+    let logs_port: Arc<dyn SpendLogsPort> = logs_owned;
     let shutdown = ProductionShutdown::new(
         Arc::new(RecordingPass::default()),
         Arc::new(RecordingPass::default()),

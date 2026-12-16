@@ -4,7 +4,7 @@ use std::sync::{Arc, PoisonError};
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_config::sections::settings::SettingsStore;
 use betterlite_config::types::Config;
-use betterlite_db::{auth_reconnect::clock::SystemClock, db_lifecycle::HealthFailureReporter};
+use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
@@ -23,14 +23,13 @@ use crate::background_jobs::{
     BackgroundJobInputs, ModelInfoRefresh, ModelInfoRefreshInputs, RegisteredJobs,
     register_background_jobs, register_model_info_refresh,
 };
-use crate::job_scheduler::{
-    JobFn, ProxyScheduler, SystemClock as JobSystemClock, env::JobDefaults,
-};
+use crate::job_scheduler::{JobFn, SystemClock as JobSystemClock, env::JobDefaults};
 use crate::lifespan::auth_cache::GatewayAuthCache;
+use crate::lifespan::error::StepError;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, Db, Env, StartupSteps, StepError, StepFuture, StepResult, StepUnit,
-    TracingSession,
+    AgentGrantMigration, Db, Env, ModelInfoRefreshRequest, StartupSteps, StepFuture, StepResult,
+    StepUnit, TracingSession, UsageRedisInputs,
 };
 use crate::startup_checks::database_steps::{
     OpenDatabase, migrate_agent_grants, migrate_passwords,
@@ -132,16 +131,9 @@ impl StartupSteps for ProductionStartup {
 
     fn select_usage_redis<'run>(
         &'run self,
-        db: Option<Db<'run>>,
-        cfg: &'run Config,
-        env: &'run Env,
-        lookup: &'run SecretLookup,
-        previous: Option<&'run Arc<RedisCache>>,
-        targets: Option<&'run CacheAttachTargets>,
+        inputs: UsageRedisInputs<'run>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
-        Box::pin(super::redis::attach_usage_redis(
-            db, cfg, env, lookup, previous, targets,
-        ))
+        Box::pin(super::redis::attach_usage_redis(inputs))
     }
 
     fn build_buffer_redis<'run>(
@@ -189,9 +181,10 @@ impl StartupSteps for ProductionStartup {
         cfg: &'run Config,
         cache: &'run Arc<GatewayAuthCache>,
     ) -> StepUnit<'run> {
-        Box::pin(std::future::ready(super::budget::warm_spend(
-            self, db, cfg, cache,
-        )))
+        Box::pin(async move {
+            super::budget::warm_spend(self, db, cfg, cache);
+            Ok(())
+        })
     }
 
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
@@ -223,7 +216,10 @@ impl StartupSteps for ProductionStartup {
         db: Option<Db<'run>>,
         cfg: &'run Config,
     ) -> StepUnit<'run> {
-        Box::pin(super::health::background_health_checks(self, db, cfg))
+        Box::pin(async move {
+            super::health::background_health_checks(self, db, cfg);
+            Ok(())
+        })
     }
 
     fn adaptive_router_flusher(&self) -> StepUnit<'_> {
@@ -240,18 +236,21 @@ impl StartupSteps for ProductionStartup {
 
     fn model_info_refresh<'run>(
         &'run self,
-        cfg: &'run Config,
-        env: &'run Env,
-        refresh: Option<JobFn>,
-        scheduler: Option<&'run mut ProxyScheduler>,
-        general_settings: SettingsStore,
+        request: ModelInfoRefreshRequest<'run>,
     ) -> StepFuture<'run, ModelInfoRefresh> {
         Box::pin(async move {
+            let ModelInfoRefreshRequest {
+                config,
+                env,
+                refresh,
+                scheduler,
+                general_settings,
+            } = request;
             let defaults = JobDefaults::from_env(env)
                 .map_err(|error| StepError::new("model_info_refresh", error))?;
-            let refresh = match refresh {
+            let refresh_job = match refresh {
                 Some(job) => job,
-                None => self.router_refresh(cfg, env)?.ok_or_else(|| {
+                None => self.router_refresh(config, env)?.ok_or_else(|| {
                     StepError::new(
                         "model_info_refresh",
                         io::Error::other("no model info refresh operation is available"),
@@ -262,7 +261,7 @@ impl StartupSteps for ProductionStartup {
                 clock: Arc::new(JobSystemClock),
                 defaults,
                 general_settings,
-                refresh,
+                refresh: refresh_job,
             };
             register_model_info_refresh(scheduler, inputs)
                 .map_err(|error| StepError::new("model_info_refresh", error))

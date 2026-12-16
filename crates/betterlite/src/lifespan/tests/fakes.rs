@@ -15,7 +15,7 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
-use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
+use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
@@ -26,7 +26,7 @@ use rust_decimal::Decimal;
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::job_scheduler::{BoxFuture, JobFn, ProxyScheduler};
+use crate::job_scheduler::{BoxFuture, ProxyScheduler};
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::startup_checks::database_steps::OpenDatabase;
@@ -35,9 +35,10 @@ use crate::verbose_levels::LevelPlan;
 
 use betterlite_postgres_fixture::connection::PostgresFixture;
 
+use super::super::error::StepError;
 use super::super::ports::{
-    AgentGrantMigration, ShutdownStep, ShutdownSteps, StartupStep, StartupSteps, StepError,
-    StepFuture, StepUnit, TracingSession,
+    AgentGrantMigration, ModelInfoRefreshRequest, ShutdownStep, ShutdownSteps, StartupStep,
+    StartupSteps, StepFuture, StepUnit, TracingSession, UsageRedisInputs,
 };
 use super::support;
 use super::{Answer, GrantAnswer, Langfuse, Log};
@@ -254,12 +255,7 @@ impl StartupSteps for RecordingStartup {
 
     fn select_usage_redis<'run>(
         &'run self,
-        _database: Option<&'run DatabaseHandle>,
-        _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>,
-        _lookup: &'run SecretLookup,
-        _previous: Option<&'run Arc<RedisCache>>,
-        _targets: Option<&'run CacheAttachTargets>,
+        _inputs: UsageRedisInputs<'run>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         let usage = self.usage_redis;
         self.log.push("select_usage_redis");
@@ -385,11 +381,7 @@ impl StartupSteps for RecordingStartup {
 
     fn model_info_refresh<'run>(
         &'run self,
-        _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>,
-        _refresh: Option<JobFn>,
-        _scheduler: Option<&'run mut ProxyScheduler>,
-        _general_settings: SettingsStore,
+        _request: ModelInfoRefreshRequest<'run>,
     ) -> StepFuture<'run, ModelInfoRefresh> {
         self.log.push("model_info_refresh");
         let answer = self.model_info;

@@ -17,16 +17,17 @@ use crate::job_scheduler::env::ShutdownTimeouts;
 use crate::job_scheduler::shutdown::{
     pause_scheduled_jobs as pause_jobs, stop_in_flight_jobs as stop_jobs,
 };
+use crate::lifespan::error::StepError;
 use crate::lifespan::ports::{
     Db, Env, GatewayRef, Job, ProducerRef, RegistryRef, RuntimeRef, SchedRef, ShutdownSteps,
-    StepError, StepFuture, StepUnit, SyncRef,
+    StepFuture, StepUnit, SyncRef,
 };
 use crate::lifespan::production::LANGFUSE_FLUSH_MS;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 
 const GATEWAY_FLUSH_DEADLINE: Duration = Duration::from_secs(5);
 
-pub struct ProductionShutdown {
+pub(crate) struct ProductionShutdown {
     redis_pass: Arc<dyn SpendFlushPassPort>,
     memory_pass: Arc<dyn SpendFlushPassPort>,
     spend_logs: Arc<dyn SpendLogsPort>,
@@ -35,7 +36,7 @@ pub struct ProductionShutdown {
 
 impl ProductionShutdown {
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         redis_pass: Arc<dyn SpendFlushPassPort>,
         memory_pass: Arc<dyn SpendFlushPassPort>,
         spend_logs: Arc<dyn SpendLogsPort>,
@@ -49,7 +50,7 @@ impl ProductionShutdown {
     }
 
     #[must_use]
-    pub fn with_gateway_deadline(mut self, deadline: Duration) -> Self {
+    pub(crate) const fn with_gateway_deadline(mut self, deadline: Duration) -> Self {
         self.gateway_deadline = deadline;
         self
     }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::types::Config;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_server::health_status_routes::state::HealthResultsSource as _;
 use tokio::task::yield_now;
@@ -19,7 +20,7 @@ use crate::background_jobs::{
     MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh, PROXY_WORKER_HEARTBEAT_JOB_ID,
 };
 use crate::job_scheduler::SchedulerState;
-use crate::lifespan::ports::{Env, ShutdownSteps as _, StartupSteps as _};
+use crate::lifespan::ports::{Env, ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
 use crate::lifespan::production::ProductionStartup;
 
 async fn stop_health(startup: &ProductionStartup) {
@@ -100,20 +101,10 @@ async fn background_health_checks_persist_results_with_a_database() {
         .await
         .unwrap();
     wait_for_unhealthy(&startup).await;
-    let count = timeout(Duration::from_secs(10), async {
-        loop {
-            let rows: i64 = query_value(
-                &opened.handle.store,
-                r#"SELECT count(*)::bigint FROM "LiteLLM_HealthCheckTable" WHERE $1::text IS NOT NULL"#,
-                "health",
-            )
-            .await;
-            if rows >= 1 {
-                return rows;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
+    let count = timeout(
+        Duration::from_secs(10),
+        wait_for_health_rows(&opened.handle.store),
+    )
     .await
     .expect("the cycle saves a health check row");
     assert!(count >= 1);
@@ -133,6 +124,21 @@ async fn adaptive_router_flusher_and_roi_sync_are_no_ops() {
     assert!(startup.start_tracing().await.unwrap().is_none());
 }
 
+async fn wait_for_health_rows(store: &PostgresStore) -> i64 {
+    loop {
+        let rows: i64 = query_value(
+            store,
+            r#"SELECT count(*)::bigint FROM "LiteLLM_HealthCheckTable" WHERE $1::text IS NOT NULL"#,
+            "health",
+        )
+        .await;
+        if rows >= 1 {
+            return rows;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
 async fn model_info_refresh_builds_or_disables(
     startup: &ProductionStartup,
     empty: &Config,
@@ -140,7 +146,13 @@ async fn model_info_refresh_builds_or_disables(
 ) {
     let settings = startup.general_settings_store(empty);
     let mut refresh = startup
-        .model_info_refresh(empty, env, None, None, settings)
+        .model_info_refresh(ModelInfoRefreshRequest {
+            config: empty,
+            env,
+            refresh: None,
+            scheduler: None,
+            general_settings: settings,
+        })
         .await
         .unwrap();
     let ModelInfoRefresh::Private(scheduler) = &refresh else {
@@ -155,7 +167,13 @@ async fn model_info_refresh_builds_or_disables(
     );
     let disabled_settings = startup.general_settings_store(&disabled);
     let disabled_refresh = startup
-        .model_info_refresh(&disabled, env, None, None, disabled_settings)
+        .model_info_refresh(ModelInfoRefreshRequest {
+            config: &disabled,
+            env,
+            refresh: None,
+            scheduler: None,
+            general_settings: disabled_settings,
+        })
         .await
         .unwrap();
     assert!(matches!(disabled_refresh, ModelInfoRefresh::Disabled));
@@ -173,7 +191,13 @@ async fn model_info_refresh_rejects_bad_settings(startup: &ProductionStartup, em
     );
     let malformed_settings = startup.general_settings_store(&malformed);
     let error = startup
-        .model_info_refresh(&malformed, &env, None, None, malformed_settings)
+        .model_info_refresh(ModelInfoRefreshRequest {
+            config: &malformed,
+            env: &env,
+            refresh: None,
+            scheduler: None,
+            general_settings: malformed_settings,
+        })
         .await
         .err()
         .expect("a non-bool setting is rejected");
@@ -181,7 +205,13 @@ async fn model_info_refresh_rejects_bad_settings(startup: &ProductionStartup, em
     let bad_env = environment_map(&[("APSCHEDULER_MAX_INSTANCES", "0")]);
     let settings = startup.general_settings_store(empty);
     let bad_env_error = startup
-        .model_info_refresh(empty, &bad_env, None, None, settings)
+        .model_info_refresh(ModelInfoRefreshRequest {
+            config: empty,
+            env: &bad_env,
+            refresh: None,
+            scheduler: None,
+            general_settings: settings,
+        })
         .await
         .err()
         .expect("a zero max_instances is rejected");
@@ -202,7 +232,13 @@ async fn model_info_refresh_returns_the_private_scheduler_or_disabled() {
     ]);
     let settings = startup.general_settings_store(&empty);
     let mut tuned = startup
-        .model_info_refresh(&empty, &tuned_env, None, None, settings)
+        .model_info_refresh(ModelInfoRefreshRequest {
+            config: &empty,
+            env: &tuned_env,
+            refresh: None,
+            scheduler: None,
+            general_settings: settings,
+        })
         .await
         .unwrap();
     tuned.shutdown(None).unwrap();
@@ -216,13 +252,13 @@ async fn model_info_refresh_registers_on_a_proxy_scheduler_when_given_one() {
     let settings = startup.general_settings_store(&empty);
     let mut scheduler = scheduler();
     let refresh = startup
-        .model_info_refresh(
-            &empty,
-            &env,
-            Some(noop_job()),
-            Some(&mut scheduler),
-            settings,
-        )
+        .model_info_refresh(ModelInfoRefreshRequest {
+            config: &empty,
+            env: &env,
+            refresh: Some(noop_job()),
+            scheduler: Some(&mut scheduler),
+            general_settings: settings,
+        })
         .await
         .unwrap();
     assert!(matches!(refresh, ModelInfoRefresh::Proxy));

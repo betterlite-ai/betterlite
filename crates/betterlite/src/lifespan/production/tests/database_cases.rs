@@ -26,7 +26,8 @@ use super::support::{
     refused_port, reporter, secret_lookup, set_general_settings,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::lifespan::ports::{Env, ShutdownSteps as _, StartupSteps as _};
+use crate::lifespan::auth_cache::GatewayAuthCache;
+use crate::lifespan::ports::{Env, ShutdownSteps as _, StartupSteps as _, UsageRedisInputs};
 use crate::lifespan::production::ProductionStartup;
 use crate::startup_checks::database_steps::OpenDatabase;
 
@@ -183,14 +184,28 @@ async fn select_usage_redis_ignores_bad_documents(
     lookup: &SecretLookup,
 ) {
     let empty = startup
-        .select_usage_redis(Some(handle), config, env, lookup, None, None)
+        .select_usage_redis(UsageRedisInputs {
+            db: Some(handle),
+            config,
+            env,
+            lookup,
+            previous: None,
+            targets: None,
+        })
         .await
         .unwrap();
     assert!(empty.is_none());
     set_general_settings(&handle.store, r#"{"coordination_redis":{"port":6380}}"#).await;
     let (logs, guard) = capture_logs();
     let targetless = startup
-        .select_usage_redis(Some(handle), config, env, lookup, None, None)
+        .select_usage_redis(UsageRedisInputs {
+            db: Some(handle),
+            config,
+            env,
+            lookup,
+            previous: None,
+            targets: None,
+        })
         .await
         .unwrap();
     drop(guard);
@@ -208,7 +223,14 @@ async fn select_usage_redis_ignores_bad_documents(
         )]),
     );
     let error = startup
-        .select_usage_redis(Some(handle), &malformed, env, lookup, None, None)
+        .select_usage_redis(UsageRedisInputs {
+            db: Some(handle),
+            config: &malformed,
+            env,
+            lookup,
+            previous: None,
+            targets: None,
+        })
         .await
         .err()
         .expect("the malformed document is rejected");
@@ -229,7 +251,14 @@ async fn select_usage_redis_ignores_unreadable_config(
     batch_execute(&handle.store, SQL_DROP_CONFIG).await;
     let (logs, guard) = capture_logs();
     let unreadable = startup
-        .select_usage_redis(Some(handle), config, env, lookup, None, None)
+        .select_usage_redis(UsageRedisInputs {
+            db: Some(handle),
+            config,
+            env,
+            lookup,
+            previous: None,
+            targets: None,
+        })
         .await
         .unwrap();
     drop(guard);
@@ -255,14 +284,14 @@ async fn select_usage_redis_uses_a_persisted_target() {
     set_general_settings(&handle.store, &row).await;
     let (targets, log) = recording_targets();
     let selected = startup
-        .select_usage_redis(
-            Some(handle),
-            &config,
-            &env,
-            &lookup,
-            None,
-            Some(targets.as_ref()),
-        )
+        .select_usage_redis(UsageRedisInputs {
+            db: Some(handle),
+            config: &config,
+            env: &env,
+            lookup: &lookup,
+            previous: None,
+            targets: Some(targets.as_ref()),
+        })
         .await
         .unwrap()
         .expect("the saved target builds a cache");
@@ -330,6 +359,19 @@ async fn ui_settings_syncs_a_stored_row() {
     close_opened(opened, fixture).await;
 }
 
+async fn wait_for_cached_proxy_spend(cache: &GatewayAuthCache) -> Json {
+    loop {
+        if let Some(value) = cache
+            .cache
+            .async_get(GLOBAL_PROXY_SPEND_CACHE_KEY, true)
+            .await
+        {
+            return value;
+        }
+        yield_now().await;
+    }
+}
+
 #[tokio::test]
 async fn warm_spend_caches_the_stored_proxy_spend() {
     let (fixture, opened) = open_fixture().await;
@@ -341,20 +383,9 @@ async fn warm_spend_caches_the_stored_proxy_spend() {
         .warm_spend(&opened.handle, &config, &cache)
         .await
         .unwrap();
-    let cached = timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(value) = cache
-                .cache
-                .async_get(GLOBAL_PROXY_SPEND_CACHE_KEY, true)
-                .await
-            {
-                return value;
-            }
-            yield_now().await;
-        }
-    })
-    .await
-    .expect("warming stores the proxy spend in the shared cache");
+    let cached = timeout(Duration::from_secs(10), wait_for_cached_proxy_spend(&cache))
+        .await
+        .expect("warming stores the proxy spend in the shared cache");
     let Json::Number(amount) = cached else {
         panic!("the cached proxy spend is a JSON number");
     };

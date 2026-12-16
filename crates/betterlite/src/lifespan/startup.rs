@@ -81,16 +81,11 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
     let prometheus_directory = prometheus_directory(&runner.inputs.environment);
     runner.early(prometheus_directory.as_deref()).await?;
     let config_path = runner.configuration().await?;
-    runner
-        .inputs
-        .startup
-        .configure_timezones(&runner.inputs.config)?;
+    let startup = Arc::clone(&runner.inputs.startup);
+    startup.configure_timezones(&runner.inputs.config)?;
     let tasks = TaskTracker::new();
     let health_cancel = CancellationToken::new();
-    runner
-        .inputs
-        .startup
-        .configure_runtime(tasks.clone(), health_cancel.clone());
+    startup.configure_runtime(tasks.clone(), health_cancel.clone());
     let auth_cache = match GatewayAuthCache::build(&runner.inputs.config.sections.auth_cache) {
         Ok(built) => Arc::new(built),
         Err(error) => {
@@ -102,36 +97,15 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
         runner::stop_tracked(&tasks, &health_cancel).await;
         return Err(error);
     }
-    let startup = Arc::clone(&runner.inputs.startup);
-    let config = &runner.inputs.config;
-    let failure_alerts = Arc::new(DbFailureAlerts::default());
-    let agents = Arc::new(AgentRegistry::default());
-    let lookup = SecretLookup::environment_only();
-    let opened = match runner.database(&lookup, Arc::clone(&failure_alerts)).await {
-        Ok(opened) => opened,
-        Err(error) => {
-            runner::stop_tracked(&tasks, &health_cancel).await;
-            return Err(error);
-        }
-    };
-    if let Some(open) = &opened {
-        if let Err(error) = startup.migrations(&open.handle, config).await {
-            runner::stop_tracked(&tasks, &health_cancel).await;
-            if let Some(open) = opened {
-                runner::close_opened(open).await;
-            }
-            return Err(LifespanError::from(error));
-        }
-        migrations::run(startup.as_ref(), &open.handle, Arc::clone(&agents)).await;
-    }
+    let database = runner.connect_database(&tasks, &health_cancel).await?;
     let upstream = runner::Upstream {
         runner: &runner,
         prometheus_directory,
         auth_cache,
-        failure_alerts,
-        agents,
-        lookup: &lookup,
-        opened,
+        failure_alerts: database.failure_alerts,
+        agents: database.agents,
+        lookup: &database.lookup,
+        opened: database.opened,
         tasks,
         health_cancel,
     };

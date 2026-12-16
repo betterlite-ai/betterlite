@@ -17,7 +17,8 @@ use tokio_postgres::types::ToSql;
 
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
-use crate::lifespan::ports::{RuntimeRef, StepError, StepResult};
+use crate::lifespan::error::StepError;
+use crate::lifespan::ports::{RuntimeRef, StepResult};
 
 pub(super) struct PassAdapter(pub(super) Arc<dyn SpendFlushPassPort>);
 
@@ -88,7 +89,7 @@ impl GatewayRequestsDatabase for BoundedGatewayRequests {
             };
             timeout(self.deadline, upsert)
                 .await
-                .map_err(|_| GatewayFlushFailure::Timeout(self.deadline))?
+                .map_err(|_elapsed| GatewayFlushFailure::Timeout(self.deadline))?
         })
     }
 }

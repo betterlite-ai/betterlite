@@ -7,6 +7,7 @@ use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettin
 use super::Runner;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::error::LifespanError;
+use crate::lifespan::ports::UsageRedisInputs;
 use crate::startup_checks::presence::RedisPresence;
 use crate::startup_checks::transaction_buffer;
 
@@ -44,7 +45,14 @@ pub(super) async fn select_redis(
     let env = &runner.inputs.environment;
     let targets = startup.cache_targets();
     let usage = startup
-        .select_usage_redis(database, config, env, lookup, None, targets.as_deref())
+        .select_usage_redis(UsageRedisInputs {
+            db: database,
+            config,
+            env,
+            lookup,
+            previous: None,
+            targets: targets.as_deref(),
+        })
         .await?;
     let buffer = if usage.is_some() {
         usage.as_ref().map(Arc::clone)
