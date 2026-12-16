@@ -92,10 +92,10 @@ impl SessionBudgetCache for UsageSessionBudgetCache {
     }
 
     async fn memory_spend(&self, key: &str) -> Option<CachedSpend> {
-        let local_key = super::local_cache_key(key);
-        self.cache
-            .get_cache(local_key.as_ref(), true)
-            .and_then(spend_from_json)
+        let local = super::local_cache_key(key);
+        // DualCache returns before its Redis await on both local-only paths, keeping the update in one poll.
+        let stored = self.cache.async_get_cache(&local, true).await;
+        stored.and_then(spend_from_json)
     }
 
     async fn memory_set_spend(&self, key: &str, value: CachedSpend, ttl: Duration) {
@@ -105,8 +105,8 @@ impl SessionBudgetCache for UsageSessionBudgetCache {
             local_only: true,
             refresh_ttl: false,
         };
-        let local_key = super::local_cache_key(key);
-        self.cache.set_cache(local_key.as_ref(), &stored, options);
+        let local = super::local_cache_key(key);
+        self.cache.async_set_cache(&local, &stored, options).await;
     }
 }
 

@@ -483,6 +483,35 @@ async fn redis_ports(fixture: &RedisFixture) -> (Arc<RedisCache>, Arc<DualCache<
 }
 
 #[tokio::test]
+async fn session_hooks_budget_local_update_finishes_in_one_poll_with_redis_attached() {
+    let fixture = RedisFixture::start().await.expect("the redis fixture");
+    let (redis, cache) = redis_ports(&fixture).await;
+    let port = UsageSessionBudgetCache {
+        cache,
+        local_lock: Mutex::new(()),
+    };
+    let key = "{session_budget:local}:spend";
+    let update = async {
+        assert_eq!(port.memory_spend(key).await, None);
+        port.memory_set_spend(
+            key,
+            CachedSpend::Number(Decimal::ONE),
+            Duration::from_secs(60),
+        )
+        .await;
+        port.memory_spend(key).await
+    };
+    assert_eq!(
+        update.now_or_never(),
+        Some(Some(CachedSpend::Text("1".to_owned())))
+    );
+    assert_eq!(
+        redis.async_get_cache(key).await.expect("the redis read"),
+        None
+    );
+}
+
+#[tokio::test]
 async fn session_hooks_budget_cache_runs_the_redis_script() {
     let fixture = RedisFixture::start().await.expect("the redis fixture");
     let (redis, cache) = redis_ports(&fixture).await;
