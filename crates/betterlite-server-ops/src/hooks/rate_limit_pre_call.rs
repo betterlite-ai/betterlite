@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -20,7 +21,7 @@ use serde::Serialize;
 mod tests;
 
 pub enum LimiterSelection {
-    V3(RateLimitPreCallHook),
+    V3(Arc<RateLimitPreCallHook>),
     Legacy,
 }
 
@@ -68,9 +69,9 @@ struct ProxyErrorEnvelope {
 
 impl RateLimitPreCallGate {
     #[must_use]
-    pub const fn main_limiter(&self) -> Option<&RateLimitPreCallHook> {
+    pub fn main_limiter(&self) -> Option<&RateLimitPreCallHook> {
         match &self.selection {
-            LimiterSelection::V3(limiter) => Some(limiter),
+            LimiterSelection::V3(limiter) => Some(limiter.as_ref()),
             LimiterSelection::Legacy => None,
         }
     }
