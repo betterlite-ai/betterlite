@@ -11,7 +11,7 @@ use axum::Json;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -26,6 +26,7 @@ use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
+mod headers;
 mod models;
 
 use super::with_key_auth;
@@ -305,7 +306,8 @@ async fn websocket_percent_encoded_path_uses_decoded_route() {
 async fn websocket_encoded_path_prepares_query_model() {
     let path = "/v1/%72ealtime";
     let route = get(
-        |Extension(raw): Extension<RawBodyAvailable>, body: Bytes| async move {
+        |Extension(raw): Extension<RawBodyAvailable>, uri: Uri, body: Bytes| async move {
+            assert_eq!(uri, "/v1/%72ealtime?model=blue");
             assert!(raw.0);
             assert_eq!(body.as_ref(), br#"{"model":"blue"}"#);
             StatusCode::OK

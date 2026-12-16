@@ -1,9 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
+use betterlite_auth::oauth_tokens::transport::{
+    TokenInfoRequest, TokenInfoResponse, TokenInfoTransport, TokenInfoTransportError,
+};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -15,6 +22,7 @@ use crate::auth::auth_context_sources::rewrite::RewriteRule;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
 use crate::router_views::RouterViews;
+use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 const FORM: &str = "Application/x-www-form-urlencoded; charset=UTF-8";
@@ -66,24 +74,32 @@ fn install_key(state: &mut Arc<ServerState>, token: UserAPIKeyAuth) {
         .expect("the resolver slot locks") = Some(resolver);
 }
 
-#[rstest]
-#[case::block(true)]
-#[case::allow(false)]
-#[tokio::test]
-async fn websocket_multipart_pricing(#[case] block: bool) {
-    let config = format!(
-        "general_settings:\n  master_key: sk-master\nlitellm_settings:\n  block_requests_for_models_without_pricing: {block}\nmodel_list:\n  - model_name: unpriced\n    model_info:\n      id: test-id\n    litellm_params:\n      model: openai/unpriced\n"
-    );
-    let mut state = state_from_yaml(&config);
-    install_key(&mut state, virtual_key_token(&["unpriced"], &[]));
+const UNPRICED: &str = "model_list:\n  - model_name: unpriced\n    model_info:\n      id: test-id\n    litellm_params:\n      model: openai/unpriced\n";
+
+fn install_pricing(state: &ServerState) {
     let router = router_from_config(&state.config, false);
     let views = RouterViews {
         handle: Arc::new(RouterHandle::new(Some(router))),
     };
     *state.virtual_key_auth.central_ports.router.lock().unwrap() = Some(Arc::new(views));
+}
+
+#[rstest]
+#[case::block("/v1/realtime?model=unpriced", true)]
+#[case::allow("/v1/realtime?model=unpriced", false)]
+#[case::encoded_block("/v1/%72ealtime?model=unpriced", true)]
+#[case::encoded_allow("/v1/%72ealtime?model=unpriced", false)]
+#[tokio::test]
+async fn websocket_multipart_pricing(#[case] path: &str, #[case] block: bool) {
+    let config = format!(
+        "general_settings:\n  master_key: sk-master\nlitellm_settings:\n  block_requests_for_models_without_pricing: {block}\n{UNPRICED}"
+    );
+    let mut state = state_from_yaml(&config);
+    install_key(&mut state, virtual_key_token(&["unpriced"], &["/v1"]));
+    install_pricing(&state);
     let response = upgrade_response(
         &state,
-        "/v1/realtime?model=unpriced",
+        path,
         &[("api-key", "sk-test"), ("content-type", MULTIPART)],
     )
     .await;
@@ -120,22 +136,13 @@ async fn websocket_alias_needs_json(
     #[case] allowed: bool,
 ) {
     let state = state_with_virtual_key(&[grant]);
-    let rule = RewriteRule {
-        key_aliases: None,
-        team_aliases: None,
-        key_settings: Some(
-            serde_json::from_str(r#"{"model_group_alias":{"alias-one":"group-one"}}"#).unwrap(),
-        ),
-        team_id: None,
-        teams: None,
-        endpoint_marker: None,
-        path_params: BTreeSet::new(),
-    };
     let mut request = upgrade_request(
         "/v1/realtime?model=alias-one",
         &[("api-key", "sk-test"), ("content-type", media)],
     );
-    request.extensions_mut().insert(Arc::new(rule));
+    request
+        .extensions_mut()
+        .insert(Arc::new(alias_rule("group-one")));
     let response = keyed_router(&state, "/v1/realtime")
         .oneshot(request)
         .await
@@ -157,4 +164,90 @@ async fn websocket_model_delimiters() {
     )
     .await;
     assert_virtual_key_reached(response).await;
+}
+
+fn alias_rule(target: &str) -> RewriteRule {
+    let aliases = JsonObject::from([("alias-one".to_owned(), Json::Text(target.to_owned()))]);
+    let settings = JsonObject::from([("model_group_alias".to_owned(), Json::Object(aliases))]);
+    RewriteRule {
+        key_aliases: None,
+        team_aliases: None,
+        key_settings: Some(Json::Object(settings)),
+        team_id: None,
+        teams: None,
+        endpoint_marker: None,
+        path_params: BTreeSet::new(),
+    }
+}
+
+#[tokio::test]
+async fn websocket_rejects_query_field() {
+    let state = state_with_virtual_key(&["blue&model_list=one"]);
+    let denied = upgrade_response(
+        &state,
+        "/v1/realtime?model=blue%26model_list%3Done&model_list=two",
+        &[("api-key", "sk-test"), ("content-type", FORM)],
+    )
+    .await;
+    assert_empty_forbidden(denied).await;
+}
+
+struct TokenInfo;
+
+#[async_trait]
+impl TokenInfoTransport for TokenInfo {
+    async fn send(
+        &self,
+        _request: TokenInfoRequest,
+    ) -> Result<TokenInfoResponse, TokenInfoTransportError> {
+        Ok(TokenInfoResponse {
+            status: 200,
+            body: br#"{"active":true,"sub":"user-1"}"#.to_vec(),
+        })
+    }
+}
+
+fn oauth_state() -> Arc<ServerState> {
+    let lookup = BTreeMap::from([(
+        "OAUTH_TOKEN_INFO_ENDPOINT".to_owned(),
+        "https://id.example/tokeninfo".to_owned(),
+    )]);
+    let config = ConfigLoader {lookup}.load(&format!(
+        "general_settings:\n  master_key: sk-master\n  enable_oauth2_auth: true\n  litellm_key_header_name: x-custom-key\nlitellm_settings:\n  block_requests_for_models_without_pricing: true\n{UNPRICED}"
+    )).unwrap();
+    let mut state = state_for(&config);
+    Arc::get_mut(&mut state).unwrap().oauth_tokens.transport = Arc::new(TokenInfo);
+    install_pricing(&state);
+    state
+}
+
+#[rstest]
+#[case::multipart_unpriced(MULTIPART, "unpriced", false)]
+#[case::multipart_unknown(MULTIPART, "unknown", true)]
+#[case::json_alias("application/json", "alias-one", false)]
+#[case::form_alias(FORM, "alias-one", true)]
+#[case::multipart_alias(MULTIPART, "alias-one", true)]
+#[tokio::test]
+async fn websocket_oauth_pricing(#[case] media: &str, #[case] model: &str, #[case] allowed: bool) {
+    let state = oauth_state();
+    let mut request = upgrade_request(
+        &format!("/v1/realtime?model={model}"),
+        &[
+            ("api-key", "opaque"),
+            ("x-custom-key", "Bearer opaque"),
+            ("content-type", media),
+        ],
+    );
+    request
+        .extensions_mut()
+        .insert(Arc::new(alias_rule("unpriced")));
+    let response = keyed_router(&state, "/v1/realtime")
+        .oneshot(request)
+        .await
+        .unwrap();
+    if allowed {
+        assert_virtual_key_reached(response).await;
+    } else {
+        assert_empty_forbidden(response).await;
+    }
 }
