@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::{fmt::Display, io, mem};
+use std::{fmt::Display, io, iter::repeat_with, mem};
 
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_config::tls::VerifySetting;
@@ -126,9 +126,10 @@ impl RetireWorker {
         let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
         let mut reserved = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         reserved.clear();
-        *reserved = (0..ROLLBACK_SLOTS)
-            .map(|_slot| sender.clone().try_reserve_owned())
+        *reserved = repeat_with(|| sender.clone().try_reserve_owned())
+            .take(ROLLBACK_SLOTS)
             .collect::<Result<Vec<_>, _>>()?;
+        drop(reserved);
         Ok(())
     }
     pub(super) async fn shutdown(
@@ -239,7 +240,7 @@ impl SecretManagerSelection for SelectingSecretManager {
             self.worker.take_or_reserve()
         };
         match permit {
-            Ok(permit) => self.replace_manager(None, permit),
+            Ok(acquired) => self.replace_manager(None, acquired),
             Err(error) => tracing::error!("could not retire the active secret manager: {error}"),
         }
     }
