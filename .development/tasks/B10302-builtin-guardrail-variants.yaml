@@ -2,7 +2,7 @@ id: B10302
 title: Bedrock, Lakera and Lakera v2 run as held guardrails, with Bedrock's production hook runtime
 description: >-
   B3682's CallbackSpec has three builtin vendor kinds, Bedrock, Lakera (LiteLLM's lakera_prompt_injection callback,
-  lakeraAI_Moderation) and LakeraV2 (LakeraAIGuardrail), and B8666's `LiveGuardrail::plan` answers NotBuilt for all
+  lakeraAI_Moderation) and LakeraV2 (LakeraAIGuardrail), and B8666's `LiveGuardrail::build` answers NotBuilt for all
   three, so a config that names one stops startup. Their classes exist: B3726's native hooks in betterlite-bedrock
   guardrail_hooks, B3727's incremental apply_guardrail in betterlite-guardrails bedrock_incremental_guardrail, B9451's
   `LegacyLakeraHooks` in third_party_hooks_a/lakera.rs over B3777's `LegacyLakeraModeration`, and the lakera_v2 module's
@@ -12,10 +12,10 @@ description: >-
   B10300's VendorHook seam.
 
 
-  Where. guardrail_dispatch/builtin_kinds.rs (B10300 left it holding `pub mod error;` and three stubs) and builtin_kinds/ with
-  bedrock.rs, bedrock_runtime.rs, scan_cache.rs, lakera.rs, lakera_v2.rs, error.rs (fill B10300's empty
-  `BuiltinBuildError`) and tests.rs. live.rs already calls B10300's NotBuilt stubs `builtin_kinds::bedrock`,
-  `lakera` and `lakera_v2` for the three CallbackSpec arms; replace their bodies, so this task leaves live.rs alone. Each builder returns a `Build` future, so a
+  Where. guardrail_dispatch/builtin_kinds.rs (B10300 left it holding three stubs) and builtin_kinds/ with
+  bedrock.rs, bedrock_runtime.rs, scan_cache.rs, lakera.rs, lakera_v2.rs and tests.rs, and fill B10300's empty
+  `BuiltinBuildError` in betterlite-guardrails guardrail_registry/classes/builtin_error.rs. live.rs already calls B10300's NotBuilt stubs `builtin_kinds::bedrock`,
+  `lakera` and `lakera_v2` for the three CallbackSpec arms; replace their bodies, so this task leaves live.rs alone. Each builder returns `Result<LiveGuardrail, ClassBuildError>`, so a
   constructor failure is logged and the guardrail skipped, as for B8666's classes. betterlite-server-guardrails gains
   `betterlite-bedrock-guardrails` in [dependencies] for `BedrockGuardrail` and `GuardrailTransport` (B10300 already
   added betterlite-bedrock; `cargo tree --offline -i betterlite-server-guardrails` shows neither reaches back).
@@ -66,7 +66,7 @@ description: >-
 
   Lakera v2. `lakera_v2::guardrail::construction::new(args, base, ports.client.client, &*ports.environment)`; class_name
   "LakeraAIGuardrail"; overrides pre_call, moderation and post_call.success. Each hook builds lakera_v2's HookContext
-  (scope from the args' skip flags, empty suppressed set, a new GuardrailInvocation, `ports.spans`, no log target) and
+  (scope from the args' skip flags, empty suppressed set, a new GuardrailInvocation, `ports.sink`, no log target) and
   calls hooks::pre_call, hooks::during_call or hooks::post_call; a HookOutcome's applied_guardrail is written to the
   applied-guardrails header through the same MetadataGuardrailRecorder.
 
@@ -85,6 +85,7 @@ scope:
     - Cargo.lock
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/**
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/builtin_error.rs
     - crates/betterlite-guardrails/src/lakera.rs
     - crates/betterlite-guardrails/src/lakera/tests.rs
     - crates/betterlite-guardrails/src/lakera/tests/lakera_moderation.rs
@@ -124,7 +125,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The seam and every ClassPorts field this task reads (aws, catalog, routes, usage_cache, environment, spans, legacy_guardrails): B10300."
+  - "The seam and every ClassPorts field this task reads (aws, catalog, routes, usage_cache, environment, legacy_guardrails): B10300. ClassPorts.sink: B8666."
   - "The class code: B3720 to B3727 and B3724 for Bedrock, B3755, B3777 and B9451 for legacy Lakera, B3766, B8218 and B8522 for Lakera v2."
   - "The legacy lakera_prompt_injection callback in litellm_settings.callbacks: B107, over LegacyLakeraVendor."
   - "The HTTP cases: B106 and B107."

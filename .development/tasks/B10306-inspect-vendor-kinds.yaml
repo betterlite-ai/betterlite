@@ -10,9 +10,10 @@ description: >-
   below lives in crates/betterlite-server-guardrails/src/guardrail_dispatch/.
 
 
-  Where. inspect_vendors.rs holds `pub mod error;`, `mod cisco;`, `mod panw;`, `mod purview;`, `mod straiker;` and
-  `#[cfg(test)] mod tests;` over inspect_vendors/. Declare `mod inspect_vendors;` in guardrail_dispatch.rs, add
-  `#[error(transparent)] InspectVendor(#[from] inspect_vendors::error::InspectVendorError)` to DispatchError, and give
+  Where. inspect_vendors.rs holds `mod cisco;`, `mod panw;`, `mod purview;`, `mod straiker;` and
+  `#[cfg(test)] mod tests;` over inspect_vendors/. Declare `mod inspect_vendors;` in guardrail_dispatch.rs, add `#[error(transparent)] InspectVendor(#[from] InspectVendorError)` to ClassBuildError, with
+  InspectVendorError in betterlite-guardrails guardrail_registry/classes/inspect_vendor_error.rs (declared in classes.rs, with a
+  skips_startup its ClassBuildError arm calls, as B10300's four are; it wraps only types betterlite-guardrails can see), and give
   the four kinds arms in vendors.rs calling `inspect_vendors::<vendor>::build(self, args, base)`. The hooks receive
   the caller's key through B10300's key arguments.
 
@@ -33,17 +34,14 @@ description: >-
   hooks cisco_inspection/hooks.rs generates, post_call_success through `async_post_call_success_hook`, and the
   streaming iterator through cisco_stream_scan's `scan_stream` over the VendorStream channels. Overrides pre_call,
   moderation, post_call_success and iterator, as the class defines (cisco_ai_defense.py L294-L419).
-  PANW: the class from PanwFolderArgs needs a TlsPolicy, so add `pub tls: TlsPolicy` (betterlite-config tls.rs) to
-  ClassPorts in ports.rs and test_ports.rs, filled in the crates/betterlite lifespan file
-  (lifespan/guardrail_classes.rs) with `TlsPolicy::resolve(config, &environment, None)`, the policy the shared
-  client is built with. Hooks: hooks/pre_call.rs, hooks/post_call.rs, hooks/streaming/hook.rs and prisma_airs/unified.rs
+  PANW: the class from PanwFolderArgs takes B8666's existing `ports.tls`, which B8613 fills. Hooks: hooks/pre_call.rs, hooks/post_call.rs, hooks/streaming/hook.rs and prisma_airs/unified.rs
   for apply_guardrail, each with its HookContext (`new_id: Uuid::new_v4`); should_run_guardrail through
   hooks/gate.rs (panw_prisma_airs.py L262).
   Purview: MicrosoftPurviewDLPGuardrail (purview_dlp_evaluation.rs) from PurviewArgs; pre_call, post_call_success and
   the streaming iterator through purview_dlp_hooks/ with a HookContext whose identity comes from the key's user_id
-  and end_user_id, a DualLocalCache the guardrail owns, the redactor, the base and `&*ports.spans`; logging_hook
+  and end_user_id, a DualLocalCache the guardrail owns, the redactor, the base and `&*ports.sink`; logging_hook
   through purview_async_logging_hook.rs with an AuditEngine over the same guardrail, cache and an Arc clone of the
-  spans port. LiteLLM's sync logging_hook (purview_dlp.py L596) runs only on the SDK's sync path, so the proxy needs
+  sink port. LiteLLM's sync logging_hook (purview_dlp.py L596) runs only on the SDK's sync path, so the proxy needs
   the async one only.
   Straiker: `StraikerDelivery { settings, transport: PooledPost over the client, delay: RandomDelay::try_new()?,
   blocked_turns: BlockedTurns::new(system_clock())? }` from StraikerArgs, with apply_guardrail through
@@ -63,10 +61,8 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
-    - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
-    - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
-    - crates/betterlite-server-guardrails/src/guardrail_dispatch/test_ports.rs
-    - crates/betterlite/src/lifespan/guardrail_classes.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/inspect_vendor_error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/cisco_ai_defense/cisco_ai_defense.py#L119-L460
@@ -82,8 +78,6 @@ references:
 dod:
   - text: Cisco, PANW, Purview and Straiker build from a held guardrail over VendorHook with their LiteLLM class names and overrides, and answer their hooks as their classes do.
     proof: [inspect-tests]
-  - text: PANW gets the lifespan's TlsPolicy through ClassPorts.
-    proof: [inspect-tests, tls-port]
   - text: VendorHook has a logging hook that defaults to no change, LiveGuardrail forwards it for vendors only, and Purview's audits through it.
     proof: [inspect-tests]
 checks:
@@ -92,9 +86,6 @@ checks:
     - id: inspect-tests
       why: a kind still answers NotBuilt, a hook is not forwarded, or the logging hook is missing
       run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::inspect_vendors::/)'
-    - id: tls-port
-      why: the TLS port is missing or the lifespan leaves it unset
-      run: grep -q 'pub tls:.TlsPolicy' crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs && grep -q 'TlsPolicy::resolve' crates/betterlite/src/lifespan/guardrail_classes.rs
 oracle_cases: []
 deviations: []
 out_of_scope:
@@ -106,7 +97,7 @@ pitfalls:
   - "Purview blocks only on a trusted user id; resolve it from the key's user_id and end_user_id as LiteLLM's resolve_user_id_for_blocking does, never from request metadata alone."
   - "The logging hook must never fail a request: map every audit error to a debug log, as LiteLLM's Logging object swallows them."
   - "PANW's should_run override reads the MCP compatibility map before the base gate; keep that order."
-  - "RandomDelay::try_new and BlockedTurns::new can fail, so build them inside the Build future and map their errors into InspectVendorError."
+  - "RandomDelay::try_new and BlockedTurns::new can fail, so build them inside build and map their errors into InspectVendorError."
 review_level: security
 budget:
   max_changed_lines: 1500

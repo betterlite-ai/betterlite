@@ -28,20 +28,21 @@ description: >-
   unreadable-credentials test asserts on access_token instead of new.
 
 
-  The variant. B10300 left guardrail_dispatch/model_armor.rs holding `pub mod error;` and a NotBuilt stub `build(ports,
+  The variant. B10300 left guardrail_dispatch/model_armor.rs holding a NotBuilt stub `build(ports,
   args, base)` that vendors.rs already calls for HookKind::ModelArmor; replace the stub's body and put the rest under
   model_armor/; vendors.rs and live.rs stay as B10300 left them. Build what LiteLLM's model_armor `initialize_guardrail` builds: `ModelArmorGuardrail::new` from
   B8521's `ModelArmorArgs` (template_id, project_id, location, credentials, api_endpoint, sanitize_error_detail,
   timeout, the guardrail base) with `async_handler` the ports' `client.client`; one `VertexArmorTokens::new(credentials,
   project_id, ports.vertex.clock, ports.vertex.executor, ports.client.tracker)` per guardrail, since VertexBase.__init__
   runs once per instance; and a `ModelArmorTransport` over that token source with a fresh `ResolvedProject`. A
-  `ModelArmorGuardrail::new` error goes into `ModelArmorBuildError` and is logged and skipped like other build failures. The
+  `ModelArmorGuardrail::new` error goes into B10300's empty `ModelArmorBuildError`
+  (betterlite-guardrails guardrail_registry/classes/model_armor_error.rs) and is logged and skipped like other build failures. The
   held value implements VendorHook with class_name "ModelArmorGuardrail" and overrides pre_call, moderation,
   post_call.success, streaming.iterator and apply_guardrail, the five hooks model_armor.py defines on its class.
 
 
   Hooks. pre_call and moderation call `ModelArmorHooks::pre_call` and `::moderation` with a `HookContext` whose
-  suppressed set is empty, invocation a new `GuardrailInvocation`, sink `ports.spans`, no log target and no
+  suppressed set is empty, invocation a new `GuardrailInvocation`, sink `ports.sink`, no log target and no
   model_call_details; the hook's HookError maps into GuardrailFailure (Blocked keeps its status 400 and detail).
   post_call_success turns the response GuardrailValue into B3732's `CallResponse`, runs `post_call_success`, and returns
   the masked response. apply_guardrail forwards to `ModelArmorHooks::apply_guardrail`. streaming_iterator collects
@@ -67,6 +68,7 @@ scope:
     - crates/betterlite-server-management/src/model_armor_tokens/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor/**
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/model_armor_error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/model_armor/__init__.py
@@ -99,7 +101,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The seam, ClassPorts.vertex and ClassPorts.spans: B10300. The class pieces: B3732, B3733, B3734, B3735, B9440."
+  - "The seam and ClassPorts.vertex: B10300. ClassPorts.sink: B8666. The class pieces: B3732, B3733, B3734, B3735, B9440."
   - "Dropping `pub mod model_armor_tokens;` from betterlite-server-management's lib.rs: the architect, since a task never edits a crate root."
   - "The HTTP cases: B106."
 pitfalls:

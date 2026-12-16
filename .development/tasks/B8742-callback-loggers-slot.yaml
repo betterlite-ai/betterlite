@@ -39,9 +39,16 @@ description: >-
 
 
   Startup. LiteLLM resolves and registers the callbacks before the server takes requests. In
-  crates/betterlite-server/src/app/callbacks.rs add one line to `start(state)` (the file is B8656's; touch nothing
-  else; B8891's `alerting::bindings::install` runs first): `state.shared.proxy_logging.init_callbacks(hooks::configured(&state)?)`,
-  awaited once before the listener opens. Right after it, one more line builds B115's
+  crates/betterlite-server/src/app/callbacks.rs add one line to `start(state)` (touch nothing else in the file):
+  `state.shared.proxy_logging.init_callbacks(hooks::configured(&state)?)`, awaited once before the listener opens.
+  When B8891's `crate::alerting::bindings::install(state)?;` line is already in start, put this line below it, since
+  init_callbacks must find the alert loggers installed. On main start is the stub `fn start(_state) -> Ready<()>` and
+  app::start (app.rs) drops its result, so make it `pub async fn start(state: &Arc<ServerState>) -> Result<(),
+  ServerError>`, where `?` turns a RegistryError into the ServerError::CallbackLoggers variant below, make app::start
+  return `Result<(), ServerError>` with `callbacks::start(state).await?`, and make aggregator_start_completes in
+  app/tests.rs assert Ok. Main has no production call to app::start; if server.rs awaits it by the time you start, add
+  `?` to that one call. B8891 makes the same signature change, so keep whatever part of it main already has. Right
+  after the init_callbacks line, one more line builds B115's
   `CatalogColdStorage::new(<litellm_settings.cold_storage_custom_logger from B1729's spend_storage section>, <the catalog Arc this slot holds>)`
   and hands it to the logging lifecycle. A RegistryError from init_callbacks stops startup with the message that names the
   callback.
@@ -74,6 +81,8 @@ scope:
   paths:
     - crates/betterlite-server/src/state/callback_loggers.rs
     - crates/betterlite-server/src/state/callback_loggers/**
+    - crates/betterlite-server/src/app.rs
+    - crates/betterlite-server/src/app/tests.rs
     - crates/betterlite-server/src/app/callbacks.rs
     - crates/betterlite-server/src/app/callbacks/hooks.rs
     - crates/betterlite-server/src/app/callbacks/hooks/**
@@ -94,7 +103,7 @@ dod:
   - text: litellm_agent resolves to a do nothing logger, newrelic without a team key reaches the catalog, other server names that give None stay None, and the two interception names that are not CallbackName values give None without reaching the catalog.
     proof: [slot-tests]
   - text: app::callbacks::start calls init_callbacks once with the configured hooks, application() fills the logging registry through the slot's resolver before start_logging, and a configured hook name with no built arm stops startup naming it.
-    proof: [slot-tests]
+    proof: [slot-tests, start-line]
   - text: application() installs the builtin hook objects before the registry is made and registers their loggers after the limiter's, so init_callbacks finds every PROXY_HOOKS name.
     proof: [slot-tests]
 checks:
@@ -103,11 +112,15 @@ checks:
     - id: slot-tests
       why: the slot does not join the two builders or loses the callback name in an error
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::callback_loggers::/) | test(/^app::callbacks::hooks::/)'
+    - id: start-line
+      why: app::callbacks::start never calls init_callbacks, or app::start drops the error it returns
+      run: grep -q 'init_callbacks(' crates/betterlite-server/src/app/callbacks.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::tests::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
   - "Building the builtin hook objects and their loggers: B10336 with B10337, B10338 and B10340. The model max budget limiter registration: B8610."
   - "The server arms and their caches: B8655. The catalog and its modules: B8741 and the logger tasks."
+  - "The alerting::bindings::install line above init_callbacks in app::callbacks::start, and the alert loggers it installs: B8891."
   - "The logger registration itself: B8399's register_callback_loggers. Per request selection: B248. The hook arms of hooks.rs: B8747 (anthropic_cache_control_hook) and B8749 (the dynamic rate limiters)."
   - "compression_interception, websearch_interception and code_interpreter_interception as SDK callbacks: B9821 builds the list, takes compression_interception out of hooks.rs and installs the list in start after the init_callbacks line; B9822, B9823 and B9824 register each one."
 pitfalls:
