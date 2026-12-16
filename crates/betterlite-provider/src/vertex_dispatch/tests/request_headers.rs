@@ -325,11 +325,11 @@ async fn serve_batch<const N: usize>(
     let mut seen = Vec::with_capacity(N);
     let mut exchange = JoinSet::new();
     for answer in answers {
-        let (stream, _peer) = timeout(BATCH_TIMEOUT, listener.accept())
+        let (connection, _peer) = timeout(BATCH_TIMEOUT, listener.accept())
             .await
             .expect("a connection timed out")
             .expect("a connection");
-        let mut stream = stream.into_std().expect("a blocking stream");
+        let mut stream = connection.into_std().expect("a blocking stream");
         exchange.spawn_blocking(move || answer_request(&mut stream, &answer));
         let request = exchange
             .join_next()
