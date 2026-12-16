@@ -12,7 +12,6 @@ use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
 use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
-use betterlite_core::cost::image_dispatch::policy::ImageResponseView;
 use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput, ResponseView};
 use betterlite_core::cost::special::policy::SpecialPricePolicy;
 use betterlite_core::cost::usage::{ResponseKind, infer_call_type};
@@ -204,15 +203,14 @@ where
     {
         let moment = reading(clock);
         let breakdown = target.is_some();
-        let pricing: response::PricingFuture<'charge> = Box::pin(async move {
+        let pricing = Box::pin(async move {
             let bound = self.bound_at(call.args.billing.model, moment?);
             let calculator = self.calculator(&bound, call.counter);
             completion_stage(&calculator, call.args, clock, target).await
         });
-        let prefetch: response::PrefetchFuture<'charge> =
-            Box::pin(response::prefetch_for_charge(self, call.args, breakdown));
         response::CompletionCharge {
-            stage: response::ChargeStage::Prefetch { prefetch, pricing },
+            prefetch: Box::pin(response::prefetch_for_charge(self, call.args, breakdown)),
+            pricing,
         }
     }
 }
@@ -272,26 +270,4 @@ const fn prefetch_key(call_type: CallType) -> Option<PrefetchKey> {
     } else {
         Some(PrefetchKey::Model)
     }
-}
-
-// An actual Hugging Face image response is priced from deployment prices and the raw cost map, never metadata.
-pub(super) fn is_hf_image_response(
-    args: &CompletionArgs<'_>,
-    call_type: CallType,
-    provider: Option<&str>,
-) -> bool {
-    let image_call = args.charge.passthrough_image
-        || matches!(
-            call_type,
-            CallType::ImageGeneration
-                | CallType::AimageGeneration
-                | CallType::ImageEdit
-                | CallType::AimageEdit
-        );
-    image_call
-        && provider == Some("huggingface")
-        && matches!(
-            args.charge.response.image.response,
-            ImageResponseView::Image(_)
-        )
 }

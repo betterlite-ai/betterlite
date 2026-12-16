@@ -204,14 +204,8 @@ pub const fn is_video_call(call_type: CallType) -> bool {
 }
 
 // Video pricing downloads metadata only when duration pricing needs it: no deployment table and no reported cost.
-pub fn video_fetches_metadata(
-    lookup: &dyn PriceLookup,
-    args: &CompletionArgs<'_>,
-    call_type: CallType,
-) -> bool {
-    if !is_video_call(call_type) {
-        return false;
-    }
+#[must_use]
+pub fn video_fetches_metadata(lookup: &dyn PriceLookup, args: &CompletionArgs<'_>) -> bool {
     let Some(usage) = args.charge.response.video_usage.as_ref() else {
         return false;
     };
@@ -226,10 +220,17 @@ pub fn video_fetches_metadata(
     matches!(deployment_info(&query, lookup), Ok(None))
 }
 
-fn copied_usage<'usage>(usage: &'usage BillingUsage<'_>) -> BillingUsage<'usage> {
-    match usage {
-        BillingUsage::Absent => BillingUsage::Absent,
-        BillingUsage::Null => BillingUsage::Null,
+// Logged charges compute a token-type breakdown only when the normalized cost usage exists.
+#[must_use]
+pub fn response_usage_present(args: &CompletionArgs<'_>) -> bool {
+    let (kind, supplied) = match args.billing.response {
+        Some(ResponseView::Typed(typed)) => (typed.kind, &typed.usage),
+        Some(ResponseView::Dictionary(dictionary)) => (ResponseKind::Other, &dictionary.usage),
+        Some(ResponseView::Realtime { .. }) => return true,
+        Some(ResponseView::Other) | None => return false,
+    };
+    let usage = match supplied {
+        BillingUsage::Absent | BillingUsage::Null => return false,
         BillingUsage::Chat(found) => BillingUsage::Chat(found),
         BillingUsage::Response(found) => BillingUsage::Response(found),
         BillingUsage::Transcription(found) => BillingUsage::Transcription(found),
@@ -238,22 +239,6 @@ fn copied_usage<'usage>(usage: &'usage BillingUsage<'_>) -> BillingUsage<'usage>
         BillingUsage::Interactions(found) => BillingUsage::Interactions(found),
         BillingUsage::Mapping(found) => BillingUsage::Mapping(found),
         BillingUsage::TypedRecord(found) => BillingUsage::TypedRecord(found),
-    }
-}
-
-// Logged charges compute a token-type breakdown only when the normalized cost usage exists.
-#[must_use]
-pub fn response_usage_present(args: &CompletionArgs<'_>) -> bool {
-    let Some(view) = args.billing.response else {
-        return false;
-    };
-    let (kind, usage) = match view {
-        ResponseView::Typed(typed) => (typed.kind, copied_usage(&typed.usage)),
-        ResponseView::Dictionary(dictionary) => {
-            (ResponseKind::Other, copied_usage(&dictionary.usage))
-        }
-        ResponseView::Realtime { usage, .. } => (ResponseKind::Other, BillingUsage::Chat(usage)),
-        ResponseView::Other => return false,
     };
     let billing = BillingResponse {
         kind,
@@ -281,6 +266,15 @@ pub fn ends_before_breakdown(args: &CompletionArgs<'_>, call_type: CallType) -> 
     {
         return true;
     }
+    if is_image_response(args, call_type) {
+        return true;
+    }
+    call_type == CallType::PrivateArealtime
+        && matches!(args.billing.response, Some(ResponseView::Realtime { .. }))
+}
+
+#[must_use]
+pub const fn is_image_response(args: &CompletionArgs<'_>, call_type: CallType) -> bool {
     let image_call = args.charge.passthrough_image
         || matches!(
             call_type,
@@ -289,12 +283,9 @@ pub fn ends_before_breakdown(args: &CompletionArgs<'_>, call_type: CallType) -> 
                 | CallType::ImageEdit
                 | CallType::AimageEdit
         );
-    if image_call {
-        return matches!(
+    image_call
+        && matches!(
             args.charge.response.image.response,
             ImageResponseView::Image(_)
-        );
-    }
-    call_type == CallType::PrivateArealtime
-        && matches!(args.billing.response, Some(ResponseView::Realtime { .. }))
+        )
 }

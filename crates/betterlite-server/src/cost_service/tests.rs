@@ -1,9 +1,7 @@
 #![cfg(test)]
 
-use std::future::{Future, IntoFuture as _};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::future::IntoFuture as _;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Waker};
 
 use async_trait::async_trait;
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
@@ -197,12 +195,12 @@ fn charge_inputs<'inputs>() -> ChargeInputs<'inputs> {
         },
     }
 }
-fn billing_args<'a>(
-    response: Option<&'a ResponseView<'a>>,
-    model: &'a str,
-    prov: Option<&'a str>,
+fn billing_args<'view>(
+    response: Option<&'view ResponseView<'view>>,
+    model: &'view str,
+    prov: Option<&'view str>,
     kind: Option<CallType>,
-) -> CompletionArgs<'a> {
+) -> CompletionArgs<'view> {
     CompletionArgs {
         billing: CompletionBillingInput {
             model: Some(model),
@@ -222,17 +220,21 @@ fn billing_args<'a>(
         charge: charge_inputs(),
     }
 }
-fn args<'a>(response: &'a ResponseView<'a>) -> CompletionArgs<'a> {
+fn args<'view>(response: &'view ResponseView<'view>) -> CompletionArgs<'view> {
     billing_args(Some(response), "gpt-4o", Some("openai"), None)
 }
-fn bare_args<'a>(
-    name: &'a str,
-    prov: Option<&'a str>,
+fn bare_args<'view>(
+    name: &'view str,
+    prov: Option<&'view str>,
     kind: Option<CallType>,
-) -> CompletionArgs<'a> {
+) -> CompletionArgs<'view> {
     billing_args(None, name, prov, kind)
 }
-fn call_args<'a>(model: &'a str, prov: Option<&'a str>, kind: CallType) -> CompletionArgs<'a> {
+fn call_args<'view>(
+    model: &'view str,
+    prov: Option<&'view str>,
+    kind: CallType,
+) -> CompletionArgs<'view> {
     bare_args(model, prov, Some(kind))
 }
 fn hidden_fields(text: &str) -> IndexMap<String, Json> {
@@ -274,27 +276,20 @@ fn image_billing() -> ImageBilling {
         usage: None,
     }
 }
+#[derive(Default)]
 struct FetchLog {
-    calls: AtomicUsize,
     urls: Mutex<Vec<String>>,
 }
 impl FetchLog {
     fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
+        self.urls.lock().unwrap().len()
     }
     fn urls(&self) -> Vec<String> {
         self.urls.lock().unwrap().clone()
     }
     fn record(&self, url: &str) {
-        self.calls.fetch_add(1, Ordering::SeqCst);
         self.urls.lock().unwrap().push(url.to_owned());
     }
-}
-fn fetch_log() -> Arc<FetchLog> {
-    Arc::new(FetchLog {
-        calls: AtomicUsize::new(0),
-        urls: Mutex::new(Vec::new()),
-    })
 }
 fn hf_answer() -> FetchResponse {
     FetchResponse::new(
@@ -303,40 +298,30 @@ fn hf_answer() -> FetchResponse {
         br#"{"max_position_embeddings":4096}"#.to_vec(),
     )
 }
-struct TestClient(Option<Arc<FetchLog>>, Option<Arc<Notify>>);
-impl TestClient {
-    async fn answer(&self, url: &str) -> Result<FetchResponse, Infallible> {
-        if let Some(log) = &self.0 {
-            log.record(url);
-        }
+struct TestClient(Arc<FetchLog>, Option<Arc<Notify>>);
+impl ModelInfoClient for TestClient {
+    type Error = Infallible;
+
+    async fn get(&self, request: &ModelInfoRequest) -> Result<FetchResponse, Self::Error> {
+        self.0.record(&request.url);
         if let Some(release) = &self.1 {
             release.notified().await;
         }
         Ok(hf_answer())
     }
 }
-impl ModelInfoClient for TestClient {
-    type Error = Infallible;
-
-    fn get(
-        &self,
-        request: &ModelInfoRequest,
-    ) -> impl Future<Output = Result<FetchResponse, Self::Error>> + Send {
-        self.answer(&request.url)
-    }
-}
 fn hf_service(capacity: i64) -> (CostService<ProviderFormulas, TestClient>, Arc<FetchLog>) {
-    let log = fetch_log();
-    let client = TestClient(Some(Arc::clone(&log)), None);
-    let service = configured_service(
-        &AdjustmentSettings::default(),
-        client,
-        capacity,
-        BTreeMap::new(),
-    );
+    let log = Arc::new(FetchLog::default());
+    let client = TestClient(Arc::clone(&log), None);
+    let defaults = AdjustmentSettings::default();
+    let service = configured_service(&defaults, client, capacity, BTreeMap::new());
     (service, log)
 }
-fn hf_response<'a>(usage: &'a Usage, hidden: Hidden<'a>, model: &'a str) -> ResponseView<'a> {
+fn hf_response<'view>(
+    usage: &'view Usage,
+    hidden: Hidden<'view>,
+    model: &'view str,
+) -> ResponseView<'view> {
     ResponseView::Typed(TypedResponse {
         kind: ResponseKind::Chat,
         model: Some(model),
@@ -345,7 +330,7 @@ fn hf_response<'a>(usage: &'a Usage, hidden: Hidden<'a>, model: &'a str) -> Resp
         hidden_params: hidden,
     })
 }
-fn hf_typed<'a>(kind: ResponseKind, usage: BillingUsage<'a>) -> ResponseView<'a> {
+fn hf_typed(kind: ResponseKind, usage: BillingUsage<'_>) -> ResponseView<'_> {
     ResponseView::Typed(TypedResponse {
         kind,
         model: Some("org/model"),
@@ -354,7 +339,7 @@ fn hf_typed<'a>(kind: ResponseKind, usage: BillingUsage<'a>) -> ResponseView<'a>
         hidden_params: None,
     })
 }
-fn hf_args<'a>(response: &'a ResponseView<'a>) -> CompletionArgs<'a> {
+fn hf_args<'view>(response: &'view ResponseView<'view>) -> CompletionArgs<'view> {
     billing_args(Some(response), "org/model", Some("huggingface"), None)
 }
 fn bill_call<'call, 'args>(args: &'call CompletionArgs<'args>) -> Call<'call, 'args> {
@@ -414,7 +399,7 @@ fn assert_no_helper_entry<Client: ModelInfoClient>(
     let record = service.lookup.cache.find(key, Some("huggingface"), None);
     assert!(record.is_none());
 }
-async fn prefetch_expect<Client: ModelInfoClient + 'static>(
+async fn prefetch_expect<Client: ModelInfoClient>(
     service: &CostService<ProviderFormulas, Client>,
     log: &FetchLog,
     args: &CompletionArgs<'_>,
@@ -422,10 +407,9 @@ async fn prefetch_expect<Client: ModelInfoClient + 'static>(
 ) {
     prefetch_for_charge(service, args, false).await;
     let urls: Vec<String> = key.map(config_url).into_iter().collect();
-    assert_eq!(log.calls(), urls.len());
     assert_eq!(log.urls(), urls);
-    if let Some(key) = key {
-        assert_max_tokens(service, key);
+    if let Some(expected) = key {
+        assert_max_tokens(service, expected);
     }
 }
 #[tokio::test]
@@ -517,7 +501,6 @@ async fn charge_prefetches_hf_metadata() {
     let args = hf_args(&response);
     let charge = soft_charge(&service, &args).await;
     assert_eq!(charge, Decimal::ZERO);
-    assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
     assert_max_tokens(&service, EXPLICIT_KEY);
 }
@@ -548,15 +531,14 @@ async fn inferred_provider_prefetches_under_the_price_key() {
     args.billing.model = Some(EXPLICIT_KEY);
     args.billing.custom_llm_provider = None;
     assert_eq!(soft_charge(&service, &args).await, Decimal::ZERO);
-    assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [INFERRED_URL]);
     assert_max_tokens(&service, INFERRED_KEY);
 }
 #[tokio::test]
 async fn skipped_charges_skip_hf_prefetch() {
     let (service, log) = hf_service(64);
-    let args = bare_args("org/model", Some("huggingface"), None);
-    assert_eq!(raw_charge(&service, &args, true).await, Decimal::ZERO);
+    let cached = bare_args("org/model", Some("huggingface"), None);
+    assert_eq!(raw_charge(&service, &cached, true).await, Decimal::ZERO);
     let usage = usage(10, 5);
     let hidden = header();
     let response = hf_response(&usage, Some(&hidden), "org/model");
@@ -567,7 +549,7 @@ async fn skipped_charges_skip_hf_prefetch() {
 #[tokio::test]
 async fn pending_transport_keeps_the_soft_charge() {
     let environment = BTreeMap::new();
-    let client = TestClient(None, Some(Arc::new(Notify::new())));
+    let client = TestClient(Arc::new(FetchLog::default()), Some(Arc::new(Notify::new())));
     let service = configured_service(&AdjustmentSettings::default(), client, 64, environment);
     let usage = usage(10, 5);
     let response = hf_response(&usage, None, "org/model");
@@ -595,23 +577,20 @@ fn sync_charge_returns_the_known_price() {
 }
 #[tokio::test]
 async fn poll_runs_the_prefetch_before_pricing() {
-    let log = fetch_log();
+    let log = Arc::new(FetchLog::default());
     let release = Arc::new(Notify::new());
-    let client = TestClient(Some(Arc::clone(&log)), Some(Arc::clone(&release)));
+    let client = TestClient(Arc::clone(&log), Some(Arc::clone(&release)));
     let environment = BTreeMap::new();
     let service = configured_service(&AdjustmentSettings::default(), client, 64, environment);
     let usage = usage(10, 5);
     let response = hf_response(&usage, None, "org/model");
     let args = hf_args(&response);
     let call = bill_call(&args);
-    let mut context = Context::from_waker(Waker::noop());
     let mut ticker = clock;
-    let mut charge = Box::pin(
-        service
-            .completion_cost::<Stored, _>(&call, &mut ticker, None)
-            .into_future(),
-    );
-    assert!(charge.as_mut().poll(&mut context).is_pending());
+    let mut charge = service
+        .completion_cost::<Stored, _>(&call, &mut ticker, None)
+        .into_future();
+    assert!(charge.as_mut().now_or_never().is_none());
     assert_eq!(log.calls(), 1);
     assert_no_helper_entry(&service, EXPLICIT_KEY);
     let hits = service.lookup.cache.cache_info().hits;
@@ -623,39 +602,24 @@ async fn poll_runs_the_prefetch_before_pricing() {
     assert_max_tokens(&service, EXPLICIT_KEY);
 }
 #[rstest]
-#[case::response_model(
-    None,
-    "org/model",
-    Some("huggingface"),
-    "other/model",
-    Some("huggingface/other/model")
-)]
+#[case::response_model(None, "huggingface", "other/model", Some("huggingface/other/model"))]
 #[case::hidden_provider(
     Some(r#"{"custom_llm_provider": "huggingface"}"#),
-    "org/model",
-    Some("openai"),
-    "org/model",
+    "openai",
+    INFERRED_KEY,
     Some("openai/org/model")
 )]
 #[case::invalid_hidden(
     Some(r#"{"custom_llm_provider": 5}"#),
-    "org/model",
-    Some("huggingface"),
-    "org/model",
+    "huggingface",
+    INFERRED_KEY,
     None
 )]
-#[case::empty_hidden(
-    Some("{}"),
-    "org/model",
-    Some("huggingface"),
-    "org/model",
-    Some("huggingface/org/model")
-)]
+#[case::empty_hidden(Some("{}"), "huggingface", INFERRED_KEY, Some(EXPLICIT_KEY))]
 #[tokio::test]
 async fn prefetch_key_follows_response_hidden_and_provider(
     #[case] hidden: Option<&str>,
-    #[case] billing_model: &str,
-    #[case] provider: Option<&str>,
+    #[case] provider: &str,
     #[case] response_model: &str,
     #[case] expected_key: Option<&str>,
 ) {
@@ -663,7 +627,7 @@ async fn prefetch_key_follows_response_hidden_and_provider(
     let usage = usage(10, 5);
     let fields = hidden.map(hidden_fields);
     let response = hf_response(&usage, fields.as_ref(), response_model);
-    let args = billing_args(Some(&response), billing_model, provider, None);
+    let args = billing_args(Some(&response), INFERRED_KEY, Some(provider), None);
     prefetch_expect(&service, &log, &args, expected_key).await;
 }
 #[tokio::test]
@@ -706,6 +670,7 @@ async fn speech_and_transcription_prefetch_without_the_prefix(
     let mut args = hf_args(&response);
     args.billing.call_type = call_type;
     prefetch_expect(&service, &log, &args, Some(INFERRED_KEY)).await;
+    assert_no_helper_entry(&service, INFERRED_KEY);
 }
 #[rstest]
 #[case::inferred_send_message(None, ResponseKind::SendMessage)]
@@ -732,7 +697,6 @@ async fn logged_hf_charge_fetches_helper_and_full_records() {
     let args = hf_args(&response);
     let expected = (Decimal::ZERO, Some(Decimal::ZERO));
     assert_eq!(logged_charge(&service, &args).await, expected);
-    assert_eq!(log.calls(), 2);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL, EXPLICIT_URL]);
     assert_eq!(logged_charge(&service, &args).await, expected);
     assert_eq!(log.calls(), 2);
@@ -758,7 +722,6 @@ async fn logged_hf_charge_with_custom_seconds_fetches_the_full_record() {
     args.charge.total_time = Some(dec("2000"));
     let expected = (dec("4"), Some(dec("4")));
     assert_eq!(logged_charge(&service, &args).await, expected);
-    assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
     assert_no_helper_entry(&service, EXPLICIT_KEY);
     assert_max_tokens(&service, EXPLICIT_KEY);
@@ -777,8 +740,17 @@ async fn unmapped_replicate_skips_the_prefetch() {
 #[tokio::test]
 async fn search_prefetches_the_provider_category(#[case] call_type: CallType) {
     let (service, log) = hf_service(64);
-    let args = bare_args("huggingface/foo", None, Some(call_type));
-    prefetch_expect(&service, &log, &args, Some(SEARCH_KEY)).await;
+    let usage = usage(10, 5);
+    let response = hf_response(&usage, None, "foo");
+    let args = billing_args(Some(&response), "huggingface/foo", None, Some(call_type));
+    let call = bill_call(&args);
+    let mut stored = Stored::default();
+    let _result = service
+        .completion_cost(&call, &mut clock, Some(&mut stored))
+        .await;
+    assert_eq!(log.urls().as_slice(), [SEARCH_URL]);
+    assert_no_helper_entry(&service, SEARCH_KEY);
+    assert_max_tokens(&service, SEARCH_KEY);
 }
 #[rstest]
 #[case::vector_store(CallType::VectorStoreSearch)]
@@ -814,7 +786,6 @@ async fn logged_hf_charge_without_usage_skips_the_full_record() {
     let args = hf_args(&response);
     let expected = (Decimal::ZERO, Some(Decimal::ZERO));
     assert_eq!(logged_charge(&service, &args).await, expected);
-    assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
 }
 #[tokio::test]
@@ -826,7 +797,6 @@ async fn batch_logged_charge_uses_one_full_model_fetch() {
     args.billing.call_type = Some(CallType::RetrieveBatch);
     let expected = (Decimal::ZERO, Some(Decimal::ZERO));
     assert_eq!(logged_charge(&service, &args).await, expected);
-    assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
     assert_no_helper_entry(&service, EXPLICIT_KEY);
     assert_max_tokens(&service, EXPLICIT_KEY);
@@ -850,7 +820,6 @@ async fn search_custom_rates_fill_the_full_cache(#[case] token_rate: bool) {
     assert_no_helper_entry(&service, SEARCH_KEY);
     let second = bare_args(SEARCH_KEY, Some("huggingface"), None);
     prefetch_for_charge(&service, &second, false).await;
-    assert_eq!(log.calls(), 2);
     assert_eq!(log.urls().as_slice(), [SEARCH_URL, SEARCH_URL]);
 }
 #[tokio::test]
@@ -872,6 +841,8 @@ async fn video_deployment_pricing_skips_hf_prefetch() {
     args.charge.logging.params = Some(&params);
     args.charge.response.video_usage = Some(video_usage(Some(dec("5")), None));
     assert_eq!(soft_charge(&service, &args).await, dec("2.5"));
+    args.charge.response.video_usage = Some(video_usage(Some(dec("5")), Some(dec("1.5"))));
+    assert_eq!(soft_charge(&service, &args).await, dec("2.5"));
     assert_eq!(log.calls(), 0);
 }
 #[rstest]
@@ -890,8 +861,8 @@ async fn video_fetches_the_resolved_repository(#[case] billing: &str, #[case] ex
 }
 #[tokio::test]
 async fn together_threshold_environment_changes_the_target() {
-    let log = fetch_log();
-    let client = TestClient(Some(Arc::clone(&log)), None);
+    let log = Arc::new(FetchLog::default());
+    let client = TestClient(Arc::clone(&log), None);
     let environment = BTreeMap::from([("TOGETHER_AI_4_B".to_owned(), "7".to_owned())]);
     let service = configured_service(&AdjustmentSettings::default(), client, 64, environment);
     let args = bare_args("huggingface/togethercomputer/example-7b", None, None);
@@ -919,7 +890,6 @@ async fn transcription_duration_breakdown_follows_normalized_usage(#[case] custo
     }
     let expected = (Decimal::ZERO, Some(Decimal::ZERO));
     assert_eq!(logged_charge(&service, &args).await, expected);
-    assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [INFERRED_URL]);
     assert_no_helper_entry(&service, INFERRED_KEY);
     assert_max_tokens(&service, INFERRED_KEY);
@@ -946,7 +916,6 @@ async fn web_search_tools_fetch_model_info_independently(#[case] custom_tokens_o
     };
     assert_eq!(soft_charge(&service, &args).await, expected);
     let fetches = usize::from(!custom_tokens_on).saturating_add(1);
-    assert_eq!(log.calls(), fetches);
     assert_eq!(log.urls(), vec![EXPLICIT_URL.to_owned(); fetches]);
     if custom_tokens_on {
         assert_no_helper_entry(&service, EXPLICIT_KEY);
@@ -974,7 +943,6 @@ async fn full_record_eviction_rebuilds_each_charge() {
     let hf_call = hf_args(&response);
     let zero = (Decimal::ZERO, Some(Decimal::ZERO));
     assert_eq!(logged_charge(&service, &hf_call).await, zero);
-    assert_eq!(log.calls(), 2);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL, EXPLICIT_URL]);
     let openai_response = hf_response(&usage, None, "gpt-4o");
     let openai_args = args(&openai_response);
@@ -986,10 +954,41 @@ async fn full_record_eviction_rebuilds_each_charge() {
     custom.charge.total_time = Some(dec("2000"));
     let custom_expected = (dec("4"), Some(dec("4")));
     assert_eq!(logged_charge(&service, &custom).await, custom_expected);
-    assert_eq!(log.calls(), 3);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL; 3]);
     assert_no_helper_entry(&service, EXPLICIT_KEY);
     assert_max_tokens(&service, EXPLICIT_KEY);
     assert_eq!(logged_charge(&service, &custom).await, custom_expected);
     assert_eq!(log.calls(), 3);
+}
+
+#[tokio::test]
+async fn disabled_cache_keeps_the_soft_record() {
+    let (service, log) = hf_service(0);
+    let args = bare_args(INFERRED_KEY, Some("huggingface"), None);
+    assert_eq!(soft_charge(&service, &args).await, Decimal::ZERO);
+    let record = service
+        .lookup
+        .effective_model_info(EXPLICIT_KEY, Some("huggingface"))
+        .unwrap();
+    assert!(matches!(record.get("max_tokens"), Some(Scalar::Null)));
+    assert_eq!(log.calls(), 1);
+}
+#[tokio::test]
+async fn eviction_leaves_a_soft_record_until_the_next_charge() {
+    let (service, log) = hf_service(1);
+    let args = bare_args(INFERRED_KEY, Some("huggingface"), None);
+    soft_charge(&service, &args).await;
+    assert_max_tokens(&service, EXPLICIT_KEY);
+    service
+        .lookup
+        .prefetch_model_info("gpt-4o", Some("openai"), None)
+        .await;
+    let record = service
+        .lookup
+        .effective_model_info(EXPLICIT_KEY, Some("huggingface"))
+        .unwrap();
+    assert!(matches!(record.get("max_tokens"), Some(Scalar::Null)));
+    soft_charge(&service, &args).await;
+    assert_max_tokens(&service, EXPLICIT_KEY);
+    assert_eq!(log.urls().as_slice(), [EXPLICIT_URL; 2]);
 }

@@ -1,12 +1,11 @@
 use std::future::{Future, IntoFuture};
-use std::mem::replace;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::SystemTime;
 
 use betterlite_core::cost::call_price::model_names::{
-    PrefetchTarget, ends_before_breakdown, is_video_call, names_for, response_usage_present,
-    select_prefetch_target, video_fetches_metadata,
+    PrefetchTarget, ends_before_breakdown, is_image_response, is_video_call, names_for,
+    response_usage_present, select_prefetch_target, video_fetches_metadata,
 };
 use betterlite_core::cost::completion::args::CompletionArgs;
 use betterlite_core::cost::completion::error::CompletionCostError;
@@ -20,62 +19,30 @@ use betterlite_core::cost::response::response_cost_calculator;
 use betterlite_core::routes::CallType;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
-use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_provider::pricing::grounding::GroundingFormulas;
 use betterlite_provider::pricing::image::error::ImagePolicyError;
+use futures_util::future::BoxFuture;
 use rust_decimal::Decimal;
 
-use super::{
-    Call, CostService, effective_call_type, is_hf_image_response, prefetch_key,
-    provider_stated_cost,
-};
+use super::{Call, CostService, effective_call_type, prefetch_key, provider_stated_cost};
 
 pub(super) type ChargeResult = Result<Decimal, CompletionCostError<ImagePolicyError>>;
-pub(super) type PrefetchFuture<'charge> = Pin<Box<dyn Future<Output = ()> + Send + 'charge>>;
-pub(super) type PricingFuture<'charge> =
-    Pin<Box<dyn Future<Output = ChargeResult> + Send + 'charge>>;
 
-pub(super) enum ChargeStage<'charge> {
-    Prefetch {
-        prefetch: PrefetchFuture<'charge>,
-        pricing: PricingFuture<'charge>,
-    },
-    Pricing {
-        future: PricingFuture<'charge>,
-    },
-    Done,
-}
-
-// The deferred charge: awaiting it runs the prefetch first, while B068's synchronous FutureExt::now_or_never polls &mut CompletionCharge and drops the prefetch.
+// Awaited charges wait for metadata. B068 polls a borrowed charge once and can only use cached prices.
 pub struct CompletionCharge<'charge> {
-    pub(super) stage: ChargeStage<'charge>,
-}
-
-pub struct DeferredCharge<'charge> {
-    stage: ChargeStage<'charge>,
+    pub(super) prefetch: BoxFuture<'charge, ()>,
+    pub(super) pricing: BoxFuture<'charge, ChargeResult>,
 }
 
 impl<'charge> IntoFuture for CompletionCharge<'charge> {
     type Output = ChargeResult;
-    type IntoFuture = DeferredCharge<'charge>;
+    type IntoFuture = BoxFuture<'charge, ChargeResult>;
 
     fn into_future(self) -> Self::IntoFuture {
-        DeferredCharge { stage: self.stage }
-    }
-}
-
-impl Future for DeferredCharge<'_> {
-    type Output = ChargeResult;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        if let ChargeStage::Prefetch { prefetch, .. } = &mut this.stage
-            && prefetch.as_mut().poll(cx).is_pending()
-        {
-            return Poll::Pending;
-        }
-        enter_pricing(&mut this.stage);
-        poll_pricing(&mut this.stage, cx)
+        Box::pin(async move {
+            self.prefetch.await;
+            self.pricing.await
+        })
     }
 }
 
@@ -83,31 +50,8 @@ impl Future for &mut CompletionCharge<'_> {
     type Output = ChargeResult;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        enter_pricing(&mut this.stage);
-        poll_pricing(&mut this.stage, cx)
+        self.get_mut().pricing.as_mut().poll(cx)
     }
-}
-
-fn enter_pricing(stage: &mut ChargeStage<'_>) {
-    if !matches!(stage, ChargeStage::Prefetch { .. }) {
-        return;
-    }
-    let previous = replace(stage, ChargeStage::Done);
-    if let ChargeStage::Prefetch { pricing, .. } = previous {
-        *stage = ChargeStage::Pricing { future: pricing };
-    }
-}
-
-fn poll_pricing(stage: &mut ChargeStage<'_>, cx: &mut Context<'_>) -> Poll<ChargeResult> {
-    let polled = match stage {
-        ChargeStage::Pricing { future } => future.as_mut().poll(cx),
-        ChargeStage::Prefetch { .. } | ChargeStage::Done => return Poll::Pending,
-    };
-    if polled.is_ready() {
-        *stage = ChargeStage::Done;
-    }
-    polled
 }
 
 // response_cost_calculator with every collaborator the cost service owns.
@@ -132,114 +76,62 @@ where
     response_cost_calculator(&calculator, call.args, cache_hit, clock, target).await
 }
 
-struct Prefetcher<'call, 'args, Formulas, Client> {
-    service: &'call CostService<Formulas, Client>,
-    hf: &'call HfConfigClient<Client>,
-    args: &'call CompletionArgs<'args>,
-    call_type: CallType,
-}
-
-impl<'call, 'args, Formulas, Client> Prefetcher<'call, 'args, Formulas, Client>
-where
-    Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
-    Client: ModelInfoClient + 'static,
-{
-    async fn special(&self, candidate: PrefetchTarget) -> Option<PrefetchTarget> {
-        if is_hf_image_response(self.args, self.call_type, candidate.provider.as_deref()) {
-            return None;
-        }
-        if is_video_call(self.call_type) {
-            self.video(&candidate).await;
-            return None;
-        }
-        if matches!(self.call_type, CallType::Search | CallType::Asearch) {
-            self.search(candidate).await;
-            return None;
-        }
-        Some(candidate)
-    }
-
-    async fn video(&self, target: &PrefetchTarget) {
-        if !video_fetches_metadata(&self.service.lookup, self.args, self.call_type) {
-            return;
-        }
-        let Some(provider) = target.provider.as_deref() else {
-            return;
-        };
-        self.fetch(Cache::Full, &target.model, provider).await;
-    }
-
-    async fn search(&self, candidate: PrefetchTarget) {
-        let Some(target) = self.target(candidate) else {
-            return;
-        };
-        let Some(provider) = target.provider.as_deref() else {
-            return;
-        };
-        self.fetch(Cache::Full, &target.model, provider).await;
-    }
-
-    fn target(&self, candidate: PrefetchTarget) -> Option<PrefetchTarget> {
-        let resolution = self.service.lookup.resolution();
-        let tiers = together_tiers(resolution.environment);
-        select_prefetch_target(
-            &self.service.lookup,
-            &self.service.models,
-            candidate,
-            self.call_type,
-            &tiers,
-        )
-    }
-
-    async fn fetch(&self, kind: Cache, model: &str, provider: &str) {
-        self.service
-            .lookup
-            .prefetch_with(kind, self.hf, model, provider)
-            .await;
-    }
-
-    async fn run(&self, plan: PrefetchPlan) {
-        if let Some((model, provider)) = &plan.helper {
-            self.fetch(Cache::Helper, model, provider).await;
-        }
-        for (model, provider) in &plan.full {
-            self.fetch(Cache::Full, model, provider).await;
-        }
-    }
-}
-
 pub(super) async fn prefetch_for_charge<Formulas, Client>(
     service: &CostService<Formulas, Client>,
     args: &CompletionArgs<'_>,
     breakdown: bool,
 ) where
-    Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
-    Client: ModelInfoClient + 'static,
+    Formulas: Sync,
+    Client: ModelInfoClient,
 {
-    let call_type = effective_call_type(&args.billing);
-    if prefetch_key(call_type).is_none() || args.billing.model.is_none() {
+    let Some(hf) = &service.hf else {
         return;
+    };
+    let Some(plan) = charge_plan(service, args, breakdown) else {
+        return;
+    };
+    let lookup = &service.lookup;
+    if let Some((model, provider)) = plan.helper {
+        lookup
+            .prefetch_with(Cache::Helper, hf, &model, &provider)
+            .await;
     }
-    let (Some(hf), Some(candidate)) = (
-        service.hf.as_ref(),
-        prefetch_target(&service.lookup, &args.billing),
-    ) else {
-        return;
+    for (model, provider) in plan.full {
+        lookup
+            .prefetch_with(Cache::Full, hf, &model, &provider)
+            .await;
+    }
+}
+
+fn charge_plan<Formulas, Client>(
+    service: &CostService<Formulas, Client>,
+    args: &CompletionArgs<'_>,
+    breakdown: bool,
+) -> Option<PrefetchPlan> {
+    let call_type = effective_call_type(&args.billing);
+    prefetch_key(call_type)?;
+    args.billing.model?;
+    let lookup = &service.lookup;
+    let candidate = prefetch_target(lookup, &args.billing)?;
+    if candidate.provider.as_deref() == Some("huggingface") && is_image_response(args, call_type) {
+        return None;
+    }
+    // Video resolves its repository before Together and Replicate token pricing can change it.
+    let target = if is_video_call(call_type) {
+        if !video_fetches_metadata(lookup, args) {
+            return None;
+        }
+        candidate
+    } else {
+        let tiers = together_tiers(lookup.resolution().environment);
+        select_prefetch_target(lookup, &service.models, candidate, call_type, &tiers)?
     };
-    let prefetcher = Prefetcher {
-        service,
-        hf,
-        args,
-        call_type,
-    };
-    let Some(candidate) = prefetcher.special(candidate).await else {
-        return;
-    };
-    let Some(target) = prefetcher.target(candidate) else {
-        return;
-    };
-    let plan = plan_regular(&service.lookup, args, call_type, &target, breakdown);
-    prefetcher.run(plan).await;
+    if is_video_call(call_type) || matches!(call_type, CallType::Search | CallType::Asearch) {
+        let mut plan = PrefetchPlan::default();
+        plan.add_full(&target.model, target.provider.as_deref()?);
+        return Some(plan);
+    }
+    Some(plan_regular(lookup, args, call_type, &target, breakdown))
 }
 
 fn plan_regular(
@@ -263,11 +155,10 @@ fn plan_regular(
         )
         && let Some(key) = prefetch_key(call_type)
     {
-        let model = key.model_key(&names);
         if uses_full_cache(call_type) {
-            plan.add_full(model, &names.provider);
+            plan.add_full(key.model_key(&names), &names.provider);
         } else {
-            plan.helper = Some((model.to_owned(), names.provider.clone()));
+            plan.helper = Some((key.model_key(&names).to_owned(), names.provider));
         }
     }
     add_full_records(&mut plan, args, call_type, target, breakdown);
