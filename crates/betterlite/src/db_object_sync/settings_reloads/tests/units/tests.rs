@@ -46,8 +46,8 @@ use betterlite_server_management::config_override_support::environment::Environm
 use betterlite_server_ops::config_param_cache::{CONFIG_CACHE_PREFIX, ConfigParamCache};
 use betterlite_server_ops::db_settings_reload::SettingsReloadError;
 use betterlite_server_ops::db_settings_reload::ports::{
-    SecretManagerSelection as _, SemanticFilterConfig, SemanticFilterReload as _,
-    SettingsRows as _, WebsearchInterception as _,
+    SecretManagerSelection, SemanticFilterConfig, SemanticFilterReload as _, SettingsRows as _,
+    WebsearchInterception as _,
 };
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use rstest::rstest;
@@ -61,7 +61,7 @@ use crate::config_boot::test_support::capture_logs;
 use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
 use crate::db_object_sync::settings_reloads::rows::{availability_snapshot, native_fault};
 use crate::db_object_sync::settings_reloads::secret_manager::{
-    RETIRE_QUEUE_CAPACITY, SelectingSecretManager, system_name,
+    RETIRE_QUEUE_CAPACITY, RetireWorker, SelectingSecretManager, system_name,
 };
 use crate::db_object_sync::settings_reloads::semantic_filter::SemanticFilterSlotReload;
 use crate::db_object_sync::settings_reloads::websearch::WebsearchCallbacks;
@@ -413,11 +413,13 @@ fn dropping_the_selection_drains_a_retiring_manager() {
 
 fn fill_retirement_queue(
     lookup: &SecretLookup,
-    selection: &mut SelectingSecretManager,
+    selection: &mut dyn SecretManagerSelection,
+    worker: &RetireWorker,
     dropped: &Arc<AtomicUsize>,
     ran_on_runtime: &Arc<AtomicBool>,
 ) {
-    for _slot in 0..RETIRE_QUEUE_CAPACITY {
+    for remaining in (1..=RETIRE_QUEUE_CAPACITY).rev() {
+        assert_eq!(worker.ready(), remaining >= 2_usize);
         let (manager, _queued_handle) =
             probe_state(None, Arc::clone(dropped), Arc::clone(ran_on_runtime));
         *lookup
@@ -458,34 +460,34 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
         .await
         .expect("the first retirement starts")
         .expect("the first probe notifies its drop");
-    fill_retirement_queue(&lookup, &mut selection, &dropped, &ran_on_runtime);
+    let (mut control, worker) = selection.into_control();
+    fill_retirement_queue(
+        &lookup,
+        control.as_mut(),
+        &worker,
+        &dropped,
+        &ran_on_runtime,
+    );
     let (refused, _refused_handle) =
         probe_state(None, Arc::clone(&dropped), Arc::clone(&ran_on_runtime));
     *lookup
         .manager
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(refused));
-    selection.drop_active_manager();
-    assert_eq!(
-        selection.active_manager(),
-        Some(KeyManagementSystem::Custom)
-    );
+    control.drop_active_manager();
+    assert_eq!(control.active_manager(), Some(KeyManagementSystem::Custom));
     assert_eq!(dropped.load(Ordering::SeqCst), 1_usize);
     let vault = EnvironmentSnapshot {
         values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
     };
-    let refused_selection = selection
+    let refused_selection = control
         .initialize(KeyManagementSystem::HashicorpVault, &vault)
         .expect_err("a full retirement queue refuses a selection");
     assert_eq!(
         refused_selection.message,
         "the secret manager retirement queue is full"
     );
-    assert_eq!(
-        selection.active_manager(),
-        Some(KeyManagementSystem::Custom)
-    );
-    let (control, worker) = selection.into_control();
+    assert_eq!(control.active_manager(), Some(KeyManagementSystem::Custom));
     assert!(!worker.ready());
     drop(control);
     let mut shutdown = Box::pin(worker.shutdown());
@@ -525,12 +527,13 @@ async fn busy_worker_preserves_the_override_until_the_next_reload() {
     *harness.lookup.manager.write().unwrap() = Some(Arc::new(manager));
     guard.control.drop_active_manager();
     assert!(retired_off_runtime(probe).await);
-    for remaining in (1..=RETIRE_QUEUE_CAPACITY).rev() {
-        assert_eq!(reloads.retirement.ready(), remaining >= 2_usize);
-        let (queued, _handle) = probe_manager(None);
-        *harness.lookup.manager.write().unwrap() = Some(Arc::new(queued));
-        guard.control.drop_active_manager();
-    }
+    fill_retirement_queue(
+        &harness.lookup,
+        guard.control.as_mut(),
+        &reloads.retirement,
+        &Arc::default(),
+        &Arc::default(),
+    );
     assert!(!reloads.retirement.ready());
     let marker = JsonValue::Bool(true);
     guard.state.vault_last_config = Some(marker.clone());

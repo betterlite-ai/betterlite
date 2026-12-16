@@ -20,7 +20,7 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use betterlite_server_ops::periodic_reloads::PeriodicReloadChecks;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard};
 use tokio::time::timeout;
 
 use self::beta_headers::ReloadPorts;
@@ -171,24 +171,27 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             .await;
     }
 
-    pub async fn reload_vault_config(&self) {
-        let reloader = &mut *self.reloader.lock().await;
+    async fn begin_override(&self) -> Option<MutexGuard<'_, SettingsReloader<PoolReconnect>>> {
+        let mut reloader = self.reloader.lock().await;
         if !self.retirement.ready() {
-            return;
+            return None;
         }
         self.prepare_environment(&mut reloader.environment).await;
-        reloader.reload_vault(self).await;
-        self.publish_environment(&reloader.environment).await;
+        Some(reloader)
+    }
+
+    pub async fn reload_vault_config(&self) {
+        if let Some(mut reloader) = self.begin_override().await {
+            reloader.reload_vault(self).await;
+            self.publish_environment(&reloader.environment).await;
+        }
     }
 
     pub async fn reload_cyberark_config(&self) {
-        let reloader = &mut *self.reloader.lock().await;
-        if !self.retirement.ready() {
-            return;
+        if let Some(mut reloader) = self.begin_override().await {
+            reloader.reload_cyberark(self).await;
+            self.publish_environment(&reloader.environment).await;
         }
-        self.prepare_environment(&mut reloader.environment).await;
-        reloader.reload_cyberark(self).await;
-        self.publish_environment(&reloader.environment).await;
     }
 
     async fn prepare_environment(&self, environment: &mut RuntimeEnvironment) {
