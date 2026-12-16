@@ -56,6 +56,7 @@ struct Endpoint<'case> {
 
 impl TranscriptionTransport for Endpoint<'_> {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        std::future::ready(()).await;
         let path = if self.field == "REFERENCE_TYPE_MASK" {
             "/v1/projects/demo-project/locations/us-east1/publishers/google/models/imagen-3.0-capability-001:predict"
         } else {

@@ -34,7 +34,7 @@ pub struct VertexMediaRequest;
 pub enum Video<'call> {
     Create {
         model: &'call str,
-        input: CreateInput<'call>,
+        input: Box<CreateInput<'call>>,
     },
     Edit(EditInput<'call>),
     Fetch {
@@ -52,7 +52,7 @@ pub enum Fetch {
 }
 
 #[derive(Clone, Debug)]
-enum Decode {
+pub(crate) enum Decode {
     Created(String),
     Edited,
     Fetched(Fetch),
@@ -60,9 +60,9 @@ enum Decode {
 
 #[derive(Clone, Debug)]
 pub struct VertexMediaPrepared {
-    pub url: String,
-    pub body: Object,
-    decode: Decode,
+    pub(crate) url: String,
+    pub(crate) body: Object,
+    pub(crate) decode: Decode,
 }
 
 pub enum VertexMediaResult {
@@ -82,7 +82,7 @@ impl VertexMediaRequest {
     pub fn prepare_video(self, request: Video<'_>) -> Result<VertexMediaPrepared, VideoError> {
         let (url, body, decode) = match request {
             Video::Create { model, input } => {
-                let form = create_request(input, &B1120Mime)?;
+                let form = create_request(*input, &B1120Mime)?;
                 (form.url, form.body, Decode::Created(model.to_owned()))
             }
             Video::Edit(input) => {
@@ -130,13 +130,16 @@ impl VertexMediaPrepared {
     }
 }
 
-async fn post<Transport: TranscriptionTransport>(
+async fn post<Transport>(
     transport: &Transport,
     url: Url,
     mut headers: HeaderMap,
     body: Vec<u8>,
     deadline: Duration,
-) -> Result<UpstreamResponse, OperationError> {
+) -> Result<UpstreamResponse, OperationError>
+where
+    Transport: TranscriptionTransport,
+{
     if let Some(value) = headers.get_mut("authorization") {
         value.set_sensitive(true);
     }

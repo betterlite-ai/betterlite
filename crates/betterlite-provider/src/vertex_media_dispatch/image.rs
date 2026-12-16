@@ -18,14 +18,10 @@ use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::vertex_gemini_edit::{
     self as gemini_edit, error::GeminiEditError, request::GeminiEditFile,
 };
-use betterlite_vertex::vertex_gemini_images::request::{
-    // ast-grep-ignore: no-long-names
-    transform_image_generation_request as gemini_generation_request,
-};
-use betterlite_vertex::vertex_gemini_images::response::{
-    // ast-grep-ignore: no-long-names
-    transform_image_generation_response as gemini_generation_response,
-};
+// ast-grep-ignore: no-long-names
+use betterlite_vertex::vertex_gemini_images::request::transform_image_generation_request as gemini_generation_request;
+// ast-grep-ignore: no-long-names
+use betterlite_vertex::vertex_gemini_images::response::transform_image_generation_response as gemini_generation_response;
 use betterlite_vertex::vertex_gemini_images::{self as gemini, error::GeminiImageError};
 use betterlite_vertex::vertex_image_identity::{
     error::ImageIdentityError,
@@ -38,14 +34,10 @@ use betterlite_vertex::vertex_image_policy::config::{
 use betterlite_vertex::vertex_imagen_edit::{
     self as imagen_edit, error::ImagenEditError, input::ImagenFileInput,
 };
-use betterlite_vertex::vertex_imagen_generation::request::{
-    // ast-grep-ignore: no-long-names
-    transform_image_generation_request as imagen_generation_request,
-};
-use betterlite_vertex::vertex_imagen_generation::response::{
-    // ast-grep-ignore: no-long-names
-    transform_image_generation_response as imagen_generation_response,
-};
+// ast-grep-ignore: no-long-names
+use betterlite_vertex::vertex_imagen_generation::request::transform_image_generation_request as imagen_generation_request;
+// ast-grep-ignore: no-long-names
+use betterlite_vertex::vertex_imagen_generation::response::transform_image_generation_response as imagen_generation_response;
 use betterlite_vertex::vertex_imagen_generation::{
     self as imagen, error::ImagenGenerationError, response::ImagenGenerationResponse,
 };
@@ -110,13 +102,16 @@ pub enum ImageError {
 }
 
 impl Image<'_> {
-    pub async fn execute<Transport: TranscriptionTransport>(
+    pub async fn execute<Transport>(
         &self,
         transport: &Transport,
         cache: &CredentialCache,
         action: Action<'_>,
         options: &ImageParams,
-    ) -> Result<(ImageGenerationReply, Json), ImageError> {
+    ) -> Result<(ImageGenerationReply, Json), ImageError>
+    where
+        Transport: TranscriptionTransport,
+    {
         let auth = ValidationRequest {
             params: self.target.params,
             api_base: self.target.api_base,
@@ -124,7 +119,7 @@ impl Image<'_> {
             headers: &ImageHeaders::new(),
         };
         let headers = validate_environment(cache, self.identity, &auth).await?;
-        let prepared = self.prepare(action, options)?;
+        let prepared = self.prepare(&action, options)?;
         let url = Url::parse(&prepared.url)?;
         let reply = post(
             transport,
@@ -137,7 +132,7 @@ impl Image<'_> {
         prepared.dialect.decode(&reply, self.created)
     }
 
-    fn prepare(&self, action: Action<'_>, options: &ImageParams) -> Result<Prepared, ImageError> {
+    fn prepare(&self, action: &Action<'_>, options: &ImageParams) -> Result<Prepared, ImageError> {
         let (dialect, body) = match action {
             Action::Generate {
                 prompt,
@@ -151,13 +146,13 @@ impl Image<'_> {
                             &Object::new(),
                             self.shaping,
                         )?;
-                        let request = gemini_generation_request(prompt, &mapped.params)?;
+                        let request = gemini_generation_request(*prompt, &mapped.params)?;
                         serde_json::to_vec(&request)?
                     }
                     GenerationConfig::Imagen => {
                         let mapped =
                             imagen::options::map_openai_params(options, &ImageParams::new())?;
-                        let request = imagen_generation_request(prompt, &mapped, litellm_params);
+                        let request = imagen_generation_request(*prompt, &mapped, *litellm_params);
                         serde_json::to_vec(&request)?
                     }
                 };
@@ -167,7 +162,7 @@ impl Image<'_> {
                 prompt,
                 images,
                 mask,
-            } => self.prepare_edit(prompt, images, mask, options)?,
+            } => self.prepare_edit(*prompt, images, *mask, options)?,
         };
         let url = dialect.target_url(self.identity, &self.target)?;
         Ok(Prepared { url, body, dialect })

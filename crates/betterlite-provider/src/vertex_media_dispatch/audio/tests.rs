@@ -63,6 +63,7 @@ impl MintAccessToken for Fixture {
 }
 impl TranscriptionTransport for Fixture {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        std::future::ready(()).await;
         assert_eq!(request.url.host_str(), Some("vertex.test"));
         assert_eq!(request.url.path(), self.path);
         assert_eq!(request.deadline, Duration::from_secs(8));

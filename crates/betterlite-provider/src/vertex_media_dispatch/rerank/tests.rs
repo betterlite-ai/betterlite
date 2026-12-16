@@ -25,6 +25,7 @@ use std::time::Duration;
 struct Discovery;
 impl TranscriptionTransport for Discovery {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        std::future::ready(()).await;
         assert_eq!(
             request.url.as_str(),
             "https://discoveryengine.googleapis.com/v1/projects/project-id/locations/global/rankingConfigs/default_ranking_config:rank"

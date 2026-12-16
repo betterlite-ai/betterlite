@@ -91,18 +91,16 @@ impl Wire {
     }
 
     fn take(&self) -> Captured {
-        match self.captured.lock() {
-            Ok(mut slot) => match slot.take() {
-                Some(captured) => captured,
-                None => panic!("the transport captured no request"),
-            },
-            Err(_error) => panic!("the captured request lock is poisoned"),
-        }
+        self.captured.lock().unwrap().take().map_or_else(
+            || panic!("the transport captured no request"),
+            |captured| captured,
+        )
     }
 }
 
 impl TranscriptionTransport for Wire {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        std::future::ready(()).await;
         let RequestBody::Json(body) = request.body else {
             panic!("expected a JSON image request");
         };

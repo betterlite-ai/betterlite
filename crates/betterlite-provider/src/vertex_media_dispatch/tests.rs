@@ -24,7 +24,7 @@ fn created_prepared(image: &mut Cursor<Vec<u8>>) -> VertexMediaPrepared {
     let extra = Object::new();
     let request = Video::Create {
         model: "chosen",
-        input: CreateInput {
+        input: Box::new(CreateInput {
             prompt: "sea",
             api_base: "https://vertex.test/models/chosen",
             extra: &extra,
@@ -35,7 +35,7 @@ fn created_prepared(image: &mut Cursor<Vec<u8>>) -> VertexMediaPrepared {
                 aspect_ratio: None,
                 duration_seconds: Some(5),
             },
-        },
+        }),
     };
     VertexMediaRequest.prepare_video(request).unwrap()
 }

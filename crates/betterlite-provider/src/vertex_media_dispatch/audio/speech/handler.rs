@@ -72,18 +72,20 @@ impl TextToSpeechConfig for Outgoing {
 
     fn map_openai_params(
         &self,
-        _model: &str,
-        optional: Object,
+        model: &str,
+        optional_params: Object,
         options: &SpeechMappingOptions,
     ) -> (Option<String>, Object) {
         let name = match &options.voice {
             Some(SpeechVoice::Name(name)) => Some(name.clone()),
             Some(SpeechVoice::Options(_)) | None => None,
         };
-        (name, optional)
+        let _ = model;
+        (name, optional_params)
     }
 
-    fn speech_request(&self, _request: &SpeechRequestInput<'_>) -> TextToSpeechRequestData {
+    fn speech_request(&self, request: &SpeechRequestInput<'_>) -> TextToSpeechRequestData {
+        let _ = request;
         TextToSpeechRequestData {
             dict_body: Some(self.body.clone()),
             ssml_body: None,
@@ -91,8 +93,9 @@ impl TextToSpeechConfig for Outgoing {
         }
     }
 
-    fn speech_response(&self, _model: &str, response: UpstreamResponse) -> BinaryContent {
-        BinaryContent::from_response(response)
+    fn speech_response(&self, model: &str, raw_response: UpstreamResponse) -> BinaryContent {
+        let _ = model;
+        BinaryContent::from_response(raw_response)
     }
 }
 
@@ -102,7 +105,10 @@ struct Source<'call, Transport> {
     timeout: Duration,
 }
 
-impl<Transport: TranscriptionTransport> ClientSource for Source<'_, Transport> {
+impl<Transport> ClientSource for Source<'_, Transport>
+where
+    Transport: TranscriptionTransport,
+{
     type Client = Self;
 
     fn client(&self, _verify: Option<bool>) -> Result<Self, ClientError> {
@@ -114,7 +120,10 @@ impl<Transport: TranscriptionTransport> ClientSource for Source<'_, Transport> {
     }
 }
 
-impl<Transport: TranscriptionTransport> WriteTransport for Source<'_, Transport> {
+impl<Transport> WriteTransport for Source<'_, Transport>
+where
+    Transport: TranscriptionTransport,
+{
     fn default_timeout(&self) -> Duration {
         self.timeout
     }

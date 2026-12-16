@@ -147,12 +147,15 @@ fn speech_mapping(call: &Call<'_, '_>) -> mapping::SpeechMapping {
     mapping::map_openai_params(voice.as_ref(), &options, &mapping::SpeechKwargs::default())
 }
 
-fn prepared_outgoing<T: Serialize>(
+fn prepared_outgoing<T>(
     url: String,
     headers: RequestHeaders,
     body: T,
     music: bool,
-) -> Result<Outgoing, AudioError> {
+) -> Result<Outgoing, AudioError>
+where
+    T: Serialize,
+{
     Ok(Outgoing {
         url,
         headers,

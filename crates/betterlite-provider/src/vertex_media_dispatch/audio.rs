@@ -96,6 +96,14 @@ pub struct Audio<'call, Transport> {
     pub drop: DropParams,
 }
 
+fn wire_text(value: WireField) -> Option<String> {
+    match value {
+        WireField::Missing(_) => Some(String::from("None")),
+        WireField::Text(text) => Some(text),
+        WireField::Null => None,
+    }
+}
+
 impl<'call, Transport> Audio<'call, Transport> {
     #[must_use]
     pub fn bind(
@@ -128,6 +136,48 @@ impl<'call, Transport> Audio<'call, Transport> {
                 request: deployment.drop_policy.drop_params.unwrap_or(false),
             },
         }
+    }
+
+    pub async fn transcribe(
+        &self,
+        model: &str,
+        data: &JsonObject,
+        upload: &ProcessedAudioFile,
+        timeout: Duration,
+    ) -> Result<TranscriptionAnswer, AudioError>
+    where
+        Transport: TranscriptionTransport,
+    {
+        let selected =
+            select_transcription_config(model, ProviderId::VertexAi, self.catalog, self.catalog);
+        let use_gemini = selected == Some(AudioTranscriptionConfigTag::VertexGemini);
+        let fields: JsonObject = convert(recognition::map_openai_params(
+            &convert(data)?,
+            &Object::new(),
+            self.drop,
+        )?)?;
+        let language = fields.get("language");
+        let target = &self.target;
+        let project = target.project.as_deref();
+        let access = self.mint.mint(target.credentials.as_ref(), project).await?;
+        let headers =
+            recognition::validate_environment(HeaderMap::new(), &access.token, &access.project)?;
+        let base = target.api_base.as_deref();
+        let location = target.location.as_deref();
+        let recovered = Some(access.project.as_str());
+        let (url, body) = if use_gemini {
+            (
+                gemini::complete_url(base, location, project, recovered, model)?,
+                serde_json::to_vec(&gemini::transcription_request(upload, language))?,
+            )
+        } else {
+            (
+                recognition::complete_url(base, location, project, recovered)?,
+                serde_json::to_vec(&recognition::recognize_request(model, upload, language))?,
+            )
+        };
+        let reply = post(self.transport, Url::parse(&url)?, headers, body, timeout).await?;
+        decode(&reply, use_gemini)
     }
 }
 
@@ -213,54 +263,6 @@ impl AudioError {
     }
 }
 
-fn wire_text(value: WireField) -> Option<String> {
-    match value {
-        WireField::Missing(_) => Some(String::from("None")),
-        WireField::Text(text) => Some(text),
-        WireField::Null => None,
-    }
-}
-
-impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
-    pub async fn transcribe(
-        &self,
-        model: &str,
-        data: &JsonObject,
-        upload: &ProcessedAudioFile,
-        timeout: Duration,
-    ) -> Result<TranscriptionAnswer, AudioError> {
-        let selected =
-            select_transcription_config(model, ProviderId::VertexAi, self.catalog, self.catalog);
-        let use_gemini = selected == Some(AudioTranscriptionConfigTag::VertexGemini);
-        let fields: JsonObject = convert(recognition::map_openai_params(
-            &convert(data)?,
-            &Object::new(),
-            self.drop,
-        )?)?;
-        let language = fields.get("language");
-        let target = &self.target;
-        let project = target.project.as_deref();
-        let access = self.mint.mint(target.credentials.as_ref(), project).await?;
-        let headers =
-            recognition::validate_environment(HeaderMap::new(), &access.token, &access.project)?;
-        let base = target.api_base.as_deref();
-        let location = target.location.as_deref();
-        let recovered = Some(access.project.as_str());
-        let (url, body) = if use_gemini {
-            (
-                gemini::complete_url(base, location, project, recovered, model)?,
-                serde_json::to_vec(&gemini::transcription_request(upload, language))?,
-            )
-        } else {
-            (
-                recognition::complete_url(base, location, project, recovered)?,
-                serde_json::to_vec(&recognition::recognize_request(model, upload, language))?,
-            )
-        };
-        let reply = post(self.transport, Url::parse(&url)?, headers, body, timeout).await?;
-        decode(&reply, use_gemini)
-    }
-}
 fn decode(reply: &UpstreamResponse, use_gemini: bool) -> Result<TranscriptionAnswer, AudioError> {
     let response = if use_gemini {
         // ast-grep-ignore: no-long-names
