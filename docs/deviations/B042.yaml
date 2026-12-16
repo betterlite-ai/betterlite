@@ -9,4 +9,15 @@ deviations:
       decoder already preserves every field other than model and text; the HTTP cases use usage null
       so LiteLLM and betterlite can still be compared on the same response.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/audio_transcription/transformation.py#L181-L193
+  - what: >-
+      Databricks GPT-5 sampling validation rejects non-1 temperature and top_p even when the
+      provider-stripped model has supports_none_reasoning_effort or default_reasoning_effort set to
+      none, so databricks/gpt-5.1 can reject or drop sampling parameters that LiteLLM accepts.
+    why: >-
+      The shared betterlite_openai Responses mapper performs these checks asynchronously through
+      ResponsesCapabilities, while ResponsesParamProvider::map_params is synchronous and the
+      Databricks provider is not given model-capability predicates. Calling the shared async rule
+      would require changing the out-of-scope provider trait and its callers. The Databricks-specific
+      synchronous gate is retained and its known difference is covered by a Rust test.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/responses/transformation.py#L207-L268
 kept_bugs: []

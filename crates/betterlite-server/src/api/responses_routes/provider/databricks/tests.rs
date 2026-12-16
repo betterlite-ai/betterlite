@@ -380,6 +380,18 @@ fn gpt5_none_effort_does_not_bypass_databricks_sampling_restrictions() {
 }
 
 #[test]
+fn databricks_gpt_5_1_default_none_sampling_deviation_is_documented() {
+    let environment = BTreeMap::new();
+    let request = provider(&environment, test_client());
+    let params: Params =
+        serde_json::from_str(r#"{"temperature":0.5,"top_p":0.9}"#).expect("the params parse");
+    assert!(matches!(
+        request.map_params(&params, "databricks/gpt-5.1", false),
+        Err(ResponsesParametersError::UnsupportedParams { .. })
+    ));
+}
+
+#[test]
 fn provider_metadata_and_default_hooks_reach_the_databricks_operation() {
     let environment = BTreeMap::new();
     let request = provider(&environment, test_client());

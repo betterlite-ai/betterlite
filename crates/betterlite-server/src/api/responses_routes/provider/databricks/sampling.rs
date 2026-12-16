@@ -6,6 +6,8 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::reasoning_models::{ReasoningPolicy, select_policy};
 
+// Databricks parameter mapping is synchronous, unlike OpenAI's capability-aware Responses mapper.
+// Keep this provider-specific gate until its trait can receive async model capabilities.
 pub(super) fn map_gpt_5_sampling_params(
     params: &mut Params,
     model: &str,
