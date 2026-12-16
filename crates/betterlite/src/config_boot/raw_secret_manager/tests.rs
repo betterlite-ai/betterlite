@@ -558,3 +558,54 @@ fn initialize_selects_after_another_holder_cleared_it() {
     assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
     assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
 }
+
+#[test]
+fn environment_system_resolution_ignores_a_newer_manager() {
+    let environment = env(&[("KMS", "hashicorp_vault")]);
+    let state = RawSecretManager::new(secret_lookup(None));
+    let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+        reads: Arc::clone(&reads),
+        value: "unrelated-manager-secret",
+    });
+    let mut manager = recording_manager(client);
+    manager.hosted_keys = None;
+    *state
+        .lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
+    let resolved = state
+        .resolve_system("os.environ/KMS", &environment, None)
+        .expect("the environment system resolves");
+    assert_eq!(resolved.as_deref(), Some("hashicorp_vault"));
+    let oidc = state
+        .resolve_system("os.environ/oidc/env/KMS", &environment, None)
+        .expect("the OIDC system resolves");
+    assert_eq!(oidc.as_deref(), Some("hashicorp_vault"));
+    assert!(
+        reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    );
+}
+
+#[test]
+fn environment_system_resolution_uses_the_initial_snapshot() {
+    let environment = env(&[("KMS", "from-environment")]);
+    let state = RawSecretManager::new(secret_lookup(None));
+    let reads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+        reads: Arc::clone(&reads),
+        value: "from-snapshot",
+    });
+    let mut manager = recording_manager(client);
+    manager.hosted_keys = None;
+    let resolved = state
+        .resolve_system("os.environ/KMS", &environment, Some(&manager))
+        .expect("the snapshot system resolves");
+    assert_eq!(resolved.as_deref(), Some("from-snapshot"));
+    let recorded = reads.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(recorded, vec!["KMS".to_owned()]);
+}

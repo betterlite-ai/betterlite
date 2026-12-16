@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::PoisonError;
 use std::thread::{self, JoinHandle};
 
 use betterlite_config::sections::bedrock_settings::AwsSettings;
@@ -138,18 +137,9 @@ async fn environment_region(
     secrets: &SecretLookup,
     region_worker: &ManagedRegionWorker,
 ) -> Result<String, EmbeddingIoError> {
-    let current = secrets
-        .manager
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let (name, standard) = if current.is_some() {
-        region_worker
-            .lookup(environment.clone(), secrets.clone())
-            .await?
-    } else {
-        region_secrets(environment, secrets)?
-    };
+    let (name, standard) = region_worker
+        .lookup(environment.clone(), secrets.clone())
+        .await?;
     Ok(standard.or(name).map_or_else(
         || DEFAULT_AWS_REGION.to_owned(),
         |text| text.expose_secret().to_owned(),

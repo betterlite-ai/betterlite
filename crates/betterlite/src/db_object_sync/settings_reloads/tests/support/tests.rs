@@ -258,11 +258,11 @@ impl Harness {
         ).unwrap();
         DatabaseSettingsReloads::new(DatabaseSettingsReloadsParts {
             environment: Arc::clone(&self.environment),
-            selection: SelectingSecretManager {
-                manager: Arc::clone(&self.lookup.manager),
-                settings: raw.convert(&BTreeMap::new()).unwrap(),
-                ssl_verify: Some(VerifySetting::Bool(false)),
-            },
+            selection: SelectingSecretManager::new(
+                Arc::clone(&self.lookup.manager),
+                raw.convert(&BTreeMap::new()).unwrap(),
+                Some(VerifySetting::Bool(false)),
+            ),
             handle,
             periodic_reloads: Arc::clone(&self.periodic_reloads),
             reload_sources: self.reload_sources.clone(),

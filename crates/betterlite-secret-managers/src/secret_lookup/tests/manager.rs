@@ -243,3 +243,36 @@ fn manager_without_a_system_reads_the_environment_without_a_dispatch_error() {
     assert_eq!(text_value(value.as_ref()).as_deref(), Some("env-value"));
     assert!(!logs.text().contains("Defaulting to os.environ value"));
 }
+
+#[test]
+fn manager_snapshot_resolution_does_not_consult_the_live_cell() {
+    let live = Arc::new(FakeManager::with(ManagerReply::Text("live-value")));
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
+        custom_client_with(&live),
+        Some(SecretManagerSettings::default()),
+    )));
+    let variables = environment(&[("KMS", "env-value")]);
+    let host = lookup
+        .get_secret_with_manager(None, &variables, "os.environ/KMS", None)
+        .expect("the environment branch should succeed");
+    assert_eq!(text_value(host.as_ref()).as_deref(), Some("env-value"));
+    assert_eq!(live.reads(), Vec::<String>::new());
+    let snapshot_manager = Arc::new(FakeManager::with(ManagerReply::Text("snapshot-value")));
+    let snapshot = manager_state(
+        custom_client_with(&snapshot_manager),
+        Some(SecretManagerSettings::default()),
+    );
+    let managed = lookup
+        .get_secret_with_manager(Some(&snapshot), &BTreeMap::new(), "db-password", None)
+        .expect("the snapshot manager read should succeed");
+    assert_eq!(
+        text_value(managed.as_ref()).as_deref(),
+        Some("snapshot-value")
+    );
+    assert_eq!(live.reads(), Vec::<String>::new());
+    assert_eq!(snapshot_manager.reads(), vec!["db-password".to_owned()]);
+}

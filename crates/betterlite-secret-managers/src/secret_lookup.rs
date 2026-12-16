@@ -5,6 +5,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::secret_helpers::{SecretManagerReadState, manager_read_is_enabled};
 use error::SecretLookupError;
+use manager::ManagerState;
 use manager::SharedManager;
 use no_oidc::NoOidcSources;
 use ports::{AzureOidcTokens, OidcClock, OidcHttp, OidcTokenCache};
@@ -70,18 +71,28 @@ impl SecretLookup {
         &self,
         env: &BTreeMap<String, String>,
         secret_name: &str,
+        default_value: Option<SecretValue>,
+    ) -> Result<Option<SecretValue>, SecretLookupError> {
+        let current = self
+            .manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        self.get_secret_with_manager(current.as_deref(), env, secret_name, default_value)
+    }
+
+    pub fn get_secret_with_manager(
+        &self,
+        snapshot: Option<&ManagerState>,
+        env: &BTreeMap<String, String>,
+        secret_name: &str,
         _default_value: Option<SecretValue>,
     ) -> Result<Option<SecretValue>, SecretLookupError> {
         let resolved_name = os_environ::resolve(secret_name);
         if let Some(oidc_name) = resolved_name.strip_prefix(OIDC_PREFIX) {
             return oidc::read(self, env, &resolved_name, oidc_name);
         }
-        let current = self
-            .manager
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let managed = current.as_deref().filter(|state| {
+        let managed = snapshot.filter(|state| {
             manager_read_is_enabled(SecretManagerReadState {
                 client_exists: true,
                 settings_exist: state.settings.is_some(),

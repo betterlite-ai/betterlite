@@ -11,7 +11,9 @@ use betterlite_config::sections::secret_manager_bootstrap::Settings as Bootstrap
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::VerifySetting;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::SecretValue;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use secrecy::ExposeSecret as _;
@@ -67,13 +69,19 @@ impl RawSecretManager {
         env: &BTreeMap<String, String>,
         litellm_ssl_verify: Option<&VerifySetting>,
     ) -> Result<(), RawSecretManagerError> {
-        if self.has_client() {
+        let initial = self
+            .lookup
+            .manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if Self::has_client(initial.as_deref()) {
             return Ok(());
         }
         let Some(raw_system) = projection.key_management_system.as_deref() else {
             return Ok(());
         };
-        let Some(system) = self.resolve_system(raw_system, env)? else {
+        let Some(system) = self.resolve_system(raw_system, env, initial.as_deref())? else {
             return Ok(());
         };
         if let Some(settings) = projection
@@ -107,28 +115,31 @@ impl RawSecretManager {
         Ok(())
     }
     // LiteLLM returns on secret_manager_client is not None; the NoneType placeholder stands for no client
-    fn has_client(&self) -> bool {
-        let current = self
-            .lookup
-            .manager
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        current
-            .as_ref()
-            .is_some_and(|state| !matches!(state.client, SecretManagerClient::Uninitialized))
+    fn has_client(snapshot: Option<&ManagerState>) -> bool {
+        snapshot.is_some_and(|installed| {
+            !matches!(installed.client, SecretManagerClient::Uninitialized)
+        })
     }
 
     fn resolve_system(
         &self,
         raw_system: &str,
         env: &BTreeMap<String, String>,
+        snapshot: Option<&ManagerState>,
     ) -> Result<Option<String>, RawSecretManagerError> {
         let Some(variable) = raw_system.strip_prefix(ENVIRONMENT_PREFIX) else {
             return Ok(Some(raw_system.to_owned()));
         };
-        let resolved = self.lookup.get_secret_str(env, variable, None)?;
-        Ok(resolved.map(|secret| secret.expose_secret().to_owned()))
+        // LiteLLM has no client for the NoneType placeholder, so bootstrap resolution stays on the environment
+        let installed =
+            snapshot.filter(|state| !matches!(state.client, SecretManagerClient::Uninitialized));
+        let resolved = self
+            .lookup
+            .get_secret_with_manager(installed, env, variable, None)?;
+        Ok(match resolved {
+            Some(SecretValue::Text(secret)) => Some(secret.expose_secret().to_owned()),
+            Some(SecretValue::Bool(_)) | None => None,
+        })
     }
 }
 

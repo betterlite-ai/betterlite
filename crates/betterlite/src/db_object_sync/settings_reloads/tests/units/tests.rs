@@ -1,14 +1,22 @@
 #![cfg(test)]
 
 use betterlite_config::sections::key_management_settings::Settings;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_server_management::config_override_support::models::OverrideKind;
 use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error as _;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -25,7 +33,7 @@ use betterlite_db::reload_schedule::evictor::ConfigParamEvictor as _;
 use betterlite_db::table_ops::{OperationCallType, TableFailureEvent, TableOpsError};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as RequestObject;
-use betterlite_secret_managers::secret_types::KeyManagementSystem;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server::proxy_logging::state::callbacks;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server_guardrails::guardrails::callback_caps::traits::{
@@ -41,6 +49,8 @@ use betterlite_server_ops::db_settings_reload::ports::{
 };
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use rstest::rstest;
+use secrecy::SecretString;
+use tokio::runtime::Handle;
 
 use super::support::{FakeRuntime, Harness, dual_cache};
 use crate::config_boot::test_support::capture_logs;
@@ -144,11 +154,8 @@ fn system_name_maps_every_key_management_system(
 #[test]
 fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
     let lookup = SecretLookup::environment_only();
-    let mut selection = SelectingSecretManager {
-        manager: Arc::clone(&lookup.manager),
-        settings: Settings::default(),
-        ssl_verify: None,
-    };
+    let mut selection =
+        SelectingSecretManager::new(Arc::clone(&lookup.manager), Settings::default(), None);
     assert_eq!(selection.active_manager(), None);
     let vault = EnvironmentSnapshot {
         values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
@@ -169,11 +176,8 @@ fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
 fn selection_installs_and_drops_through_the_lookup_cell() {
     let lookup = SecretLookup::environment_only();
     let mirror = lookup.clone();
-    let mut selection = SelectingSecretManager {
-        manager: Arc::clone(&lookup.manager),
-        settings: Settings::default(),
-        ssl_verify: None,
-    };
+    let mut selection =
+        SelectingSecretManager::new(Arc::clone(&lookup.manager), Settings::default(), None);
     let vault = EnvironmentSnapshot {
         values: BTreeMap::from([
             (
@@ -207,6 +211,171 @@ fn selection_installs_and_drops_through_the_lookup_cell() {
         .clone();
     assert!(dropped.is_none());
     assert_eq!(selection.active_manager(), None);
+}
+
+struct RetirementProbe {
+    notify_drop: SyncSender<()>,
+    ran_on_runtime: Arc<AtomicBool>,
+    gate: Option<Arc<(Mutex<bool>, Condvar)>>,
+}
+
+impl Drop for RetirementProbe {
+    fn drop(&mut self) {
+        self.ran_on_runtime
+            .store(Handle::try_current().is_ok(), Ordering::SeqCst);
+        let _sent = self.notify_drop.try_send(());
+        if let Some(gate) = &self.gate {
+            let (locked, ready) = &**gate;
+            let mut released = locked.lock().unwrap_or_else(PoisonError::into_inner);
+            while !*released {
+                released = ready.wait(released).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+    }
+}
+
+impl CustomSecretManager for RetirementProbe {
+    fn secret_manager_name(&self) -> &str {
+        "retirement-probe"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        _secret_name: &'borrowed str,
+        _optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result: Result<Option<SecretString>, CustomSecretError> = Ok(None);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        _secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        Ok(None)
+    }
+}
+
+struct ProbeHandle {
+    finished: Receiver<()>,
+    ran_on_runtime: Arc<AtomicBool>,
+}
+
+fn probe_manager(gate: Option<Arc<(Mutex<bool>, Condvar)>>) -> (ManagerState, ProbeHandle) {
+    let (notify_drop, finished) = sync_channel(1);
+    let ran_on_runtime = Arc::new(AtomicBool::new(true));
+    let probe = RetirementProbe {
+        notify_drop,
+        ran_on_runtime: Arc::clone(&ran_on_runtime),
+        gate,
+    };
+    let client: Arc<dyn CustomSecretManager> = Arc::new(probe);
+    let state = ManagerState {
+        client: SecretManagerClient::Custom(client),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    };
+    (
+        state,
+        ProbeHandle {
+            finished,
+            ran_on_runtime,
+        },
+    )
+}
+
+#[tokio::test]
+async fn clearing_retires_the_previous_manager_off_the_runtime() {
+    let lookup = SecretLookup::environment_only();
+    let mut selection =
+        SelectingSecretManager::new(Arc::clone(&lookup.manager), Settings::default(), None);
+    let (manager, probe) = probe_manager(None);
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
+    selection.drop_active_manager();
+    assert!(
+        lookup
+            .manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    );
+    probe
+        .finished
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the retired manager drops off the runtime");
+    assert!(!probe.ran_on_runtime.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn replacing_retires_the_previous_manager_off_the_runtime() {
+    let lookup = SecretLookup::environment_only();
+    let mut selection =
+        SelectingSecretManager::new(Arc::clone(&lookup.manager), Settings::default(), None);
+    let (manager, probe) = probe_manager(None);
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
+    let vault = EnvironmentSnapshot {
+        values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
+    };
+    selection
+        .initialize(KeyManagementSystem::HashicorpVault, &vault)
+        .expect("vault credentials select a manager");
+    assert_eq!(
+        selection.active_manager(),
+        Some(KeyManagementSystem::HashicorpVault)
+    );
+    probe
+        .finished
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the retired manager drops off the runtime");
+    assert!(!probe.ran_on_runtime.load(Ordering::SeqCst));
+}
+
+#[test]
+fn dropping_the_selection_drains_a_retiring_manager() {
+    let lookup = SecretLookup::environment_only();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let mut selection =
+        SelectingSecretManager::new(Arc::clone(&lookup.manager), Settings::default(), None);
+    let (manager, probe) = probe_manager(Some(Arc::clone(&gate)));
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
+    selection.drop_active_manager();
+    probe
+        .finished
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the retirement worker starts");
+    let (finished, finished_rx) = sync_channel(1);
+    let dropper = thread::Builder::new()
+        .name("selection-dropper".to_owned())
+        .spawn(move || {
+            drop(selection);
+            let _sent = finished.try_send(());
+        })
+        .expect("the dropper thread starts");
+    assert!(
+        finished_rx
+            .recv_timeout(Duration::from_millis(100))
+            .is_err()
+    );
+    let (locked, ready) = &*gate;
+    *locked.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    ready.notify_all();
+    finished_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the selection drop waits for the retiring worker");
+    dropper.join().unwrap();
+    assert!(!probe.ran_on_runtime.load(Ordering::SeqCst));
 }
 
 fn check_rejected_selection(selection: &mut SelectingSecretManager, vault: &EnvironmentSnapshot) {
