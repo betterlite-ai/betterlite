@@ -288,3 +288,51 @@ async fn legacy_global_rejection_failure_keeps_global_and_key_counts() {
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
 }
+
+#[tokio::test]
+async fn legacy_rejection_marks_request_metadata_and_existing_litellm_metadata() {
+    let fixture = fixture();
+    let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&auth);
+    let mut admitted = request(r#"{"model":"gpt-test"}"#);
+    admit(&fixture.limiter, &auth, &mut admitted)
+        .await
+        .expect("the first call admits");
+    flush_tasks(&fixture.tasks).await;
+    let mut refused_data = request(
+        r#"{"model":"gpt-test","metadata":{"trace":"kept"},"litellm_metadata":{"team":"kept"}}"#,
+    );
+    let refused = admit(&fixture.limiter, &auth, &mut refused_data)
+        .await
+        .expect_err("the second call is refused");
+    assert_rate_limit_rejection(refused);
+    let marker = fixture.limiter.handler.rejection_marker.as_str();
+    let Some(JsonValue::Object(metadata)) = refused_data.get("metadata") else {
+        panic!("the rejected request keeps metadata");
+    };
+    assert_eq!(
+        metadata
+            .get(REJECTION_METADATA_KEY)
+            .and_then(JsonValue::as_str),
+        Some(marker)
+    );
+    assert_eq!(
+        metadata.get("trace").and_then(JsonValue::as_str),
+        Some("kept")
+    );
+    let Some(JsonValue::Object(litellm)) = refused_data.get("litellm_metadata") else {
+        panic!("the rejected request keeps litellm metadata");
+    };
+    assert_eq!(
+        litellm
+            .get(REJECTION_METADATA_KEY)
+            .and_then(JsonValue::as_str),
+        Some(marker)
+    );
+    assert_eq!(
+        litellm.get("team").and_then(JsonValue::as_str),
+        Some("kept")
+    );
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+}
