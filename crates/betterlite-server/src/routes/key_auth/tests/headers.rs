@@ -309,13 +309,23 @@ async fn forwarded_policy(request: Request<Body>) -> StatusCode {
     assert_eq!(header, "Bearer sk-master");
     let context = request.extensions().get::<AuthContext>();
     let body = Bytes::from_static(br#"{"model":"blue","access_token":"private-forwarded-token"}"#);
+    assert_forwarded_stage_redaction(&request, context, &body);
+    assert_plain_stage_redaction(context);
+    StatusCode::OK
+}
+
+fn assert_forwarded_stage_redaction(
+    request: &Request<Body>,
+    context: Option<&AuthContext>,
+    body: &Bytes,
+) {
     let Ok(StageInput::AuthRequestPolicy(policy_input)) =
-        auth_request_policy::stage_input(&request, context, Some(&body))
+        auth_request_policy::stage_input(request, context, Some(body))
     else {
         panic!("expected request policy");
     };
     let Ok(StageInput::RequestBodySafety(safety_input)) =
-        request_body_safety::stage_input(&request, context, Some(&body))
+        request_body_safety::stage_input(request, context, Some(body))
     else {
         panic!("expected body safety");
     };
@@ -331,6 +341,9 @@ async fn forwarded_policy(request: Request<Body>) -> StatusCode {
         policy_input.forwarded_for.as_deref(),
         Some("Bearer sk-master")
     );
+}
+
+fn assert_plain_stage_redaction(context: Option<&AuthContext>) {
     let mut plain = Request::builder()
         .method("POST")
         .uri("/v1/files")
@@ -366,7 +379,6 @@ async fn forwarded_policy(request: Request<Body>) -> StatusCode {
         plain_safety.content_type.as_deref(),
         Some("Bearer private-content-type")
     );
-    StatusCode::OK
 }
 
 #[tokio::test]
