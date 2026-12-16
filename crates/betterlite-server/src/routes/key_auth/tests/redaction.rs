@@ -18,17 +18,23 @@ use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::virtual_key_auth::intake::Source;
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 
-struct UserEchoAuth;
+struct BodyEchoAuth;
 
 #[async_trait]
-impl CustomAuth for UserEchoAuth {
+impl CustomAuth for BodyEchoAuth {
     async fn authenticate(&self, request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
-        let user_id = match request.body.get("user") {
-            Some(Json::Text(text)) => text.clone(),
-            Some(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
-            )
-            | None => String::new(),
+        let user_id = if request.body.contains_key("vector_store_id") {
+            let vector_store_id = request.body.get("vector_store_id");
+            let vector_store_ids = request.body.get("vector_store_ids");
+            format!("{vector_store_id:?}|{vector_store_ids:?}")
+        } else {
+            match request.body.get("user") {
+                Some(Json::Text(text)) => text.clone(),
+                Some(
+                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
+                )
+                | None => String::new(),
+            }
         };
         let fields = BTreeMap::from([
             (
@@ -36,27 +42,6 @@ impl CustomAuth for UserEchoAuth {
                 JsonData::String("custom-key".to_owned()),
             ),
             ("user_id".to_owned(), JsonData::String(user_id)),
-        ]);
-        Ok(JsonData::Object(fields))
-    }
-}
-
-struct VectorStoreEchoAuth;
-
-#[async_trait]
-impl CustomAuth for VectorStoreEchoAuth {
-    async fn authenticate(&self, request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
-        let vector_store_id = request.body.get("vector_store_id");
-        let vector_store_ids = request.body.get("vector_store_ids");
-        let fields = BTreeMap::from([
-            (
-                "api_key".to_owned(),
-                JsonData::String("custom-key".to_owned()),
-            ),
-            (
-                "user_id".to_owned(),
-                JsonData::String(format!("{vector_store_id:?}|{vector_store_ids:?}")),
-            ),
         ]);
         Ok(JsonData::Object(fields))
     }
@@ -70,7 +55,7 @@ struct EchoedUser {
 #[tokio::test]
 async fn websocket_bracket_prefixed_user_id_reaches_custom_auth() {
     let mut state = state_with_master_key();
-    let port: Arc<dyn CustomAuth> = Arc::new(UserEchoAuth);
+    let port: Arc<dyn CustomAuth> = Arc::new(BodyEchoAuth);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -89,7 +74,7 @@ async fn websocket_bracket_prefixed_user_id_reaches_custom_auth() {
 #[tokio::test]
 async fn websocket_query_vector_store_id_wins_over_path() {
     let mut state = state_with_master_key();
-    let port: Arc<dyn CustomAuth> = Arc::new(VectorStoreEchoAuth);
+    let port: Arc<dyn CustomAuth> = Arc::new(BodyEchoAuth);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
