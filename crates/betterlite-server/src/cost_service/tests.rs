@@ -977,23 +977,24 @@ async fn winning_candidate_owns_the_deferred_tool_metadata_fetch() {
     assert_eq!(logged_charge(&service, &args).await, expected);
     assert_eq!(log.calls(), 0);
 }
+#[rstest]
+#[case::custom_pricing((Some(true), None, EXPLICIT_KEY, INFERRED_KEY))]
+#[case::base_model((None, Some("org/base"), "huggingface/org/base", "org/base"))]
 #[tokio::test]
-async fn realtime_prefetch_keeps_the_selected_model_for_pricing_overrides() {
+async fn realtime_prefetch_keeps_the_selected_model_for_pricing_overrides(
+    #[case] case: (Option<bool>, Option<&str>, &str, &str),
+) {
+    let (custom_pricing, base_model, selected, resolved) = case;
     let record = &realtime_record(Vec::new());
     let usage = &chat_usage();
     let response = ResponseView::Realtime { record, usage };
-    for (custom_pricing, base_model, selected, resolved) in [
-        (Some(true), None, EXPLICIT_KEY, INFERRED_KEY),
-        (None, Some("org/base"), "huggingface/org/base", "org/base"),
-    ] {
-        let (service, log) = hf_service(64);
-        let mut args = billing_args(Some(&response), "org/model", HF, None);
-        args.billing.model = Some(EXPLICIT_KEY);
-        args.billing.custom_llm_provider = None;
-        args.billing.call_type = Some(CallType::PrivateArealtime);
-        args.billing.custom_pricing = custom_pricing;
-        args.billing.base_model = base_model;
-        assert_eq!(soft_charge(&service, &args).await, Decimal::ZERO);
-        assert_eq!(log.urls(), vec![config_url(selected), config_url(resolved)]);
-    }
+    let (service, log) = hf_service(64);
+    let mut args = billing_args(Some(&response), "org/model", HF, None);
+    args.billing.model = Some(EXPLICIT_KEY);
+    args.billing.custom_llm_provider = None;
+    args.billing.call_type = Some(CallType::PrivateArealtime);
+    args.billing.custom_pricing = custom_pricing;
+    args.billing.base_model = base_model;
+    assert_eq!(soft_charge(&service, &args).await, Decimal::ZERO);
+    assert_eq!(log.urls(), vec![config_url(selected), config_url(resolved)]);
 }
