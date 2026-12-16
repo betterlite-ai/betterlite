@@ -352,6 +352,19 @@ fn multipart_metadata_selectors_preserve_part_names_and_payloads() {
     );
 }
 
+#[test]
+fn multipart_fields_compare_independently_of_field_order() {
+    let left = vec![upload(Value::Array(vec![
+        field_part("model", "cloud-audio"),
+        field_part("language", "en"),
+    ]))];
+    let right = vec![upload(Value::Array(vec![
+        field_part("language", "en"),
+        field_part("model", "cloud-audio"),
+    ]))];
+    assert_eq!(failure(&left, &right, &comparing(&[], &[])), None);
+}
+
 #[rstest]
 #[case::listed_authorization("authorization", true)]
 #[case::unlisted_channel_token("x-mcp-channel-token", false)]

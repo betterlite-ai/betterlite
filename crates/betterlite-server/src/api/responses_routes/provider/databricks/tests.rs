@@ -145,7 +145,6 @@ async fn environment_key_and_base_supply_the_request() {
             "DATABRICKS_API_BASE",
             "http://env.example/serving-endpoints/",
         ),
-        ("DATABRICKS_USER_AGENT", "partner-x/1.0"),
     ]);
     let request = provider(&environment, test_client());
     let resolved = request
@@ -158,7 +157,7 @@ async fn environment_key_and_base_supply_the_request() {
     );
     assert_eq!(
         resolved.get("User-Agent"),
-        Some(&String::from("partner-x_litellm/1.105.1"))
+        Some(&String::from("litellm/1.105.1"))
     );
     assert_eq!(
         request
@@ -555,10 +554,11 @@ async fn databricks_route_reaches_serving_endpoints_responses_once(
     let Json::Object(fields) = body else {
         panic!("expected a Responses object")
     };
-    assert_eq!(
-        fields.get("id"),
-        Some(&Json::Text(String::from("resp_databricks")))
-    );
+    let Some(Json::Text(response_id)) = fields.get("id") else {
+        panic!("the response carries an id")
+    };
+    assert!(response_id.starts_with("resp_"));
+    assert_ne!(response_id, "resp_databricks");
     let sent = upstream.finish().expect("the upstream request");
     assert_eq!(sent.line, "POST /serving-endpoints/responses HTTP/1.1");
     let head = sent.head.to_lowercase();

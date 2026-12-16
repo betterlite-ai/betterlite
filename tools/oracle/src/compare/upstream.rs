@@ -180,7 +180,9 @@ fn compare_body(
             right_part.content_type = None;
         }
     }
-    // two decoded captures compare part by part, so only their random boundaries may differ
+    left_parts.sort_by(|left_part, right_part| left_part.name.cmp(&right_part.name));
+    right_parts.sort_by(|left_part, right_part| left_part.name.cmp(&right_part.name));
+    // Multipart field order is transport detail; preserve duplicate-name order while comparing fields.
     let Some(pointer) = first_part_difference(&left_parts, &right_parts) else {
         return Ok(());
     };
