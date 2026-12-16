@@ -1,0 +1,24 @@
+kind: helper
+name: stream-log-assembly-logged-aanthropic-messages-unchanged
+call:
+  b9840:
+    step: logged_result
+    stream: true
+    call_type: aanthropic_messages
+    result:
+      id: msg_1
+      type: message
+      role: assistant
+      model: claude
+      content:
+      - type: text
+        text: hello
+      stop_reason: end_turn
+      stop_sequence: null
+      usage:
+        input_tokens: 2
+        output_tokens: 3
+    streamed_anthropic_message_id: msg_unrelated
+env: {}
+compare:
+  ignore: []
