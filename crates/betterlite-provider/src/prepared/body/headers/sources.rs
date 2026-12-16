@@ -28,8 +28,11 @@ pub(crate) fn mark_sensitive(headers: &mut HeaderMap) {
     }
 }
 
-fn borrowed_sources(headers: &Headers) -> OrderedHeaders<'_> {
-    let mut sources: OrderedHeaders<'_> = OrderedHeaders::new();
+fn borrowed_sources<'map, I>(headers: I) -> OrderedHeaders<'map>
+where
+    I: IntoIterator<Item = (&'map String, &'map String)>,
+{
+    let mut sources: OrderedHeaders<'map> = OrderedHeaders::new();
     for (name, value) in headers {
         sources.insert(
             name.clone(),

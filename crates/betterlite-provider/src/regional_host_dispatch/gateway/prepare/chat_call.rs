@@ -3,6 +3,7 @@ use super::super::{
 };
 use super::{DispatchedInput, TEXT_COMPLETION_STREAM_ABSENT, dispatched, minimax_call, options};
 use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body::headers::supplied_error;
 use crate::prepared::{PreparedRequest, body, deployment::Deployment};
 use crate::regional_host_dispatch::logging::convert;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -24,7 +25,7 @@ pub(super) fn gateway_chat(
     let optional = options(regional, &fields.params, deployment, catalog, stream)?;
     let named = stream.unwrap_or(false);
     let request_headers = operation.request.supplied_headers();
-    let supplied = request_headers.map_err(body::headers::supplied_error)?;
+    let supplied = request_headers.map_err(supplied_error)?;
     let input = DispatchedInput {
         messages: &messages,
         optional: &optional,

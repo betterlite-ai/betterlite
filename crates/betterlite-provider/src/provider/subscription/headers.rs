@@ -131,11 +131,14 @@ fn chatgpt_config(
 }
 
 // ChatGPTConfig.validate_environment: the defaults with the account id and session id, under the caller's headers.
-fn chatgpt_defaults<'extra, A: Authenticator>(
+fn chatgpt_defaults<'extra, A>(
     config: &mut ChatGptConfig<A>,
     token: SecretString,
     extra: &'extra HeaderEntries,
-) -> OrderedHeaders<'extra> {
+) -> OrderedHeaders<'extra>
+where
+    A: Authenticator,
+{
     config.base.api_key = Some(token);
     let defaults = config.validate_environment(
         &LitellmParamsInput::Absent,

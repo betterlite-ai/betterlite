@@ -21,6 +21,8 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use crate::operation::OperationError;
 
 use super::body;
+use super::body::headers as body_headers;
+use super::body::headers::HeaderSource;
 use super::deployment::{Deployment, DeploymentError};
 
 fn text(value: &str) -> JsonValue {
@@ -216,7 +218,7 @@ fn differently_cased_supplied_names_become_separate_values() {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("default"));
     let extra = supplied(&[("Content-Type", "text/plain"), ("content-type", "text/csv")]);
-    body::headers::insert_headers(&mut headers, Some(&extra)).unwrap();
+    body_headers::insert_headers(&mut headers, Some(&extra)).unwrap();
     let values: Vec<&str> = headers
         .get_all(CONTENT_TYPE)
         .iter()
@@ -247,7 +249,7 @@ fn differently_cased_supplied_names_become_separate_values() {
 fn every_credential_header_is_sensitive_and_kept_on_the_wire(#[case] name: &str) {
     let extra = supplied(&[(name, "credential-sentinel"), ("x-trace", "visible")]);
     let mut headers = HeaderMap::new();
-    body::headers::insert_headers(&mut headers, Some(&extra)).unwrap();
+    body_headers::insert_headers(&mut headers, Some(&extra)).unwrap();
     let value = headers.get(name).unwrap();
     assert!(value.is_sensitive(), "{name} is sensitive");
     assert_eq!(value.to_str().unwrap(), "credential-sentinel");
@@ -265,7 +267,7 @@ fn mark_sensitive_redacts_existing_credential_headers() {
     let mut visible = HeaderValue::from_static("visible");
     visible.set_sensitive(true);
     headers.insert("x-other", visible);
-    body::headers::mark_sensitive(&mut headers);
+    body_headers::mark_sensitive(&mut headers);
     assert!(headers.get(AUTHORIZATION).unwrap().is_sensitive());
     assert!(headers.get("x-api-key").unwrap().is_sensitive());
     assert!(headers.get("x-other").unwrap().is_sensitive());
@@ -278,7 +280,7 @@ fn mark_sensitive_redacts_existing_credential_headers() {
 fn an_invalid_header_name_keeps_its_typed_source() {
     let extra = supplied(&[("bad name", "value")]);
     let mut headers = HeaderMap::new();
-    let error = body::headers::insert_headers(&mut headers, Some(&extra)).unwrap_err();
+    let error = body_headers::insert_headers(&mut headers, Some(&extra)).unwrap_err();
     assert!(matches!(error, OperationError::Encode { .. }));
     assert!(error.to_string().contains("bad name"));
     let mut typed = false;
@@ -312,17 +314,17 @@ fn filled_header_map() -> HeaderMap {
 fn a_full_header_map_answers_a_parameter_error() {
     let mut headers = filled_header_map();
     let extra = supplied(&[("x-over", "v")]);
-    let error = body::headers::insert_headers(&mut headers, Some(&extra)).unwrap_err();
+    let error = body_headers::insert_headers(&mut headers, Some(&extra)).unwrap_err();
     assert!(matches!(error, OperationError::Parameters { .. }));
     assert!(error.to_string().contains("max size reached"));
 }
 
 fn validated_text(entries: &IndexMap<String, String>) -> Vec<(String, String)> {
-    body::headers::validated_sources(None, body::headers::merged_sources(Headers::new(), entries))
+    body_headers::validated_sources(None, body_headers::merged_sources(Headers::new(), entries))
         .into_iter()
         .map(|(name, source)| match source {
-            body::headers::HeaderSource::Text(value) => (name, value.into_owned()),
-            body::headers::HeaderSource::Secret(_) => panic!("unexpected secret for {name}"),
+            HeaderSource::Text(value) => (name, value.into_owned()),
+            HeaderSource::Secret(_) => panic!("unexpected secret for {name}"),
         })
         .collect()
 }
@@ -373,7 +375,7 @@ fn content_type_values(headers: &HeaderMap) -> Vec<&str> {
 fn sdk_defaults_keep_content_type_before_lowercase_caller_spellings() {
     let key = SecretString::from(String::from("deployment-key"));
     let lowercase = IndexMap::from([(String::from("content-type"), String::from("text/plain"))]);
-    let sdk_lower = body::headers::sdk_headers_from_entries(Some(&key), &lowercase, false).unwrap();
+    let sdk_lower = body_headers::sdk_headers_from_entries(Some(&key), &lowercase, false).unwrap();
     assert_eq!(
         content_type_values(&sdk_lower),
         ["application/json", "text/plain"]
@@ -382,17 +384,17 @@ fn sdk_defaults_keep_content_type_before_lowercase_caller_spellings() {
     assert!(!format!("{sdk_lower:?}").contains("deployment-key"));
     let canonical = IndexMap::from([(String::from("Content-Type"), String::from("text/plain"))]);
     let sdk_canonical =
-        body::headers::sdk_headers_from_entries(Some(&key), &canonical, false).unwrap();
+        body_headers::sdk_headers_from_entries(Some(&key), &canonical, false).unwrap();
     assert_eq!(content_type_values(&sdk_canonical), ["text/plain"]);
-    let base_lower = body::headers::validated_wire_headers(&key, &lowercase).unwrap();
+    let base_lower = body_headers::validated_wire_headers(&key, &lowercase).unwrap();
     assert_eq!(content_type_values(&base_lower), ["text/plain"]);
-    let base_canonical = body::headers::validated_wire_headers(&key, &canonical).unwrap();
+    let base_canonical = body_headers::validated_wire_headers(&key, &canonical).unwrap();
     assert_eq!(content_type_values(&base_canonical), ["text/plain"]);
 }
 
 #[test]
 fn generated_sources_keep_credentials_secret_and_borrow_callers() {
-    let generated = body::headers::generated_sources(supplied(&[
+    let generated = body_headers::generated_sources(supplied(&[
         ("Authorization", "Bearer copilot-key"),
         ("X-MCP-Auth", "mcp-key"),
         ("x-shared", "value"),
@@ -400,24 +402,21 @@ fn generated_sources_keep_credentials_secret_and_borrow_callers() {
     assert!(
         matches!(
             generated.get("Authorization"),
-            Some(body::headers::HeaderSource::Secret(_))
+            Some(HeaderSource::Secret(_))
         ),
         "Authorization stays a secret"
     );
     assert!(
-        matches!(
-            generated.get("X-MCP-Auth"),
-            Some(body::headers::HeaderSource::Secret(_))
-        ),
+        matches!(generated.get("X-MCP-Auth"), Some(HeaderSource::Secret(_))),
         "X-MCP-Auth stays a secret"
     );
-    let Some(body::headers::HeaderSource::Text(plain)) = generated.get("x-shared") else {
+    let Some(HeaderSource::Text(plain)) = generated.get("x-shared") else {
         panic!("the plain header stays readable text");
     };
     assert!(matches!(plain, Cow::Owned(_)));
     let entries = IndexMap::from([(String::from("x-shared"), String::from("caller"))]);
-    let borrowed = body::headers::merged_sources(Headers::new(), &entries);
-    let Some(body::headers::HeaderSource::Text(value)) = borrowed.get("x-shared") else {
+    let borrowed = body_headers::merged_sources(Headers::new(), &entries);
+    let Some(HeaderSource::Text(value)) = borrowed.get("x-shared") else {
         panic!("the caller header stays readable text");
     };
     assert!(matches!(value, Cow::Borrowed(_)));
@@ -431,7 +430,7 @@ fn merge_header_entries_overlays_matching_names_in_place() {
         (String::from("x-body"), String::from("one")),
     ]);
     let overlay = supplied(&[("X-New", "two"), ("x-shared", "extra")]);
-    let merged = body::headers::merge_header_entries(&entries, &overlay);
+    let merged = body_headers::merge_header_entries(&entries, &overlay);
     assert_eq!(
         merged.into_iter().collect::<Vec<_>>(),
         vec![

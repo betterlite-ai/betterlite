@@ -23,6 +23,7 @@ use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::handler::{ChatCompletionHandler, HandlerError};
 use crate::operation::{OperationError, OperationRequest, RequestKind};
 use crate::prepared::body;
+use crate::prepared::body::headers::insert_headers;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::chat;
@@ -256,15 +257,7 @@ fn minimax_call(
         call.optional_params.clone(),
     )?);
     let encoded = serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?;
-    let mut headers = HeaderMap::new();
-    body::headers::insert_headers(&mut headers, call.headers.as_ref())?;
-    if !headers.contains_key(CONTENT_TYPE) {
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    }
-    if let Some(key) = &call.api_key {
-        let value = body::authorization_value(&format!("Bearer {}", key.expose_secret()))?;
-        headers.insert(AUTHORIZATION, value);
-    }
+    let headers = minimax_headers(call)?;
     Ok(PreparedChat {
         http: PreparedHttp {
             method: Method::POST,
@@ -277,4 +270,17 @@ fn minimax_call(
         retry: TransformRetry::DISABLED,
         client_model: request_model.map(str::to_owned),
     })
+}
+
+fn minimax_headers(call: &CompletionCall) -> Result<HeaderMap, OperationError> {
+    let mut headers = HeaderMap::new();
+    insert_headers(&mut headers, call.headers.as_ref())?;
+    if !headers.contains_key(CONTENT_TYPE) {
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
+    if let Some(key) = &call.api_key {
+        let value = body::authorization_value(&format!("Bearer {}", key.expose_secret()))?;
+        headers.insert(AUTHORIZATION, value);
+    }
+    Ok(headers)
 }

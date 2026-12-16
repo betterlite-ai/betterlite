@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::operation::{ChatOperation, OperationError, OperationResult};
 use crate::prepared::body;
+use crate::prepared::body::headers::{insert_headers, supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::logging as regional_logging;
@@ -51,7 +52,7 @@ pub(super) fn prepare(
     let supplied = operation
         .request
         .supplied_headers()
-        .map_err(body::headers::supplied_error)?;
+        .map_err(supplied_error)?;
     let input = DispatchedInput {
         messages: &messages,
         optional: &optional,
@@ -127,7 +128,7 @@ fn chat_call(
         ))
     })?;
     let mut headers = HeaderMap::new();
-    body::headers::insert_headers(&mut headers, Some(&built.headers))?;
+    insert_headers(&mut headers, Some(&built.headers))?;
     let encoded =
         serde_json::to_vec(&built.body).map_err(|source| OperationError::Encode { source })?;
     Ok(PreparedChat {
