@@ -305,9 +305,9 @@ fn assert_transcription_request(upstream: &Upstream, model: &str, path: &str) {
 }
 
 fn assert_elevenlabs_transcription(body: &[u8]) {
-    let body = str::from_utf8(body).unwrap();
-    assert!(body.contains("language_code"));
-    assert!(!body.contains("name=\"user\""));
+    let body_text = str::from_utf8(body).unwrap();
+    assert!(body_text.contains("language_code"));
+    assert!(!body_text.contains("name=\"user\""));
 }
 
 fn assert_deepgram_transcription(first: &Captured) {
