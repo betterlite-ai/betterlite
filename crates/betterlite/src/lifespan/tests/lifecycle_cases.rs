@@ -177,6 +177,26 @@ async fn a_fatal_shutdown_step_stops_the_sequence_but_closes_tracing() {
 }
 
 #[tokio::test]
+async fn a_fatal_start_step_failure_still_stops_tracked_tasks() {
+    let mut harness = Harness::new(TRACING_CONFIG);
+    harness.startup.track_worker_task = true;
+    harness.startup.tracing = Answer::Yes;
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StartShutdown);
+    let outcome = harness.run().await;
+    assert!(called(&outcome, "tracked_task_stopped"));
+    assert!(
+        position(&outcome.entries, "tracked_task_stopped")
+            < position(&outcome.entries, "tracing_close")
+    );
+    assert!(!called(&outcome, "step WaitForDrain"));
+    assert!(!called(&outcome, "step DrainPostCallRedisBatches"));
+    assert!(called(&outcome, "tracing_close"));
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::Step(_)));
+    assert!(error.to_string().contains("shutdown step failed"));
+}
+
+#[tokio::test]
 async fn a_serve_failure_wins_over_a_shutdown_failure() {
     let (logs, _guard) = capture_logs();
     let mut harness = Harness::new(TRACING_CONFIG);

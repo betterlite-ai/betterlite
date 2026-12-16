@@ -22,6 +22,8 @@ use betterlite_server_management::proxy_request_contracts::coordination_redis::B
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
 use rust_decimal::Decimal;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::deployment_sync::DeploymentSync;
@@ -113,6 +115,7 @@ pub(super) struct RecordingStartup {
     pub(super) steps_that_fail: Mutex<Vec<StartupStep>>,
     pub(super) password_error: Mutex<Option<&'static str>>,
     pub(super) grants: Mutex<VecDeque<GrantAnswer>>,
+    pub(super) track_worker_task: bool,
     fixtures: Mutex<Vec<PostgresFixture>>,
 }
 
@@ -131,6 +134,7 @@ impl RecordingStartup {
             steps_that_fail: Mutex::new(Vec::new()),
             password_error: Mutex::new(None),
             grants: Mutex::new(VecDeque::new()),
+            track_worker_task: false,
             fixtures: Mutex::new(Vec::new()),
         }
     }
@@ -196,6 +200,17 @@ impl StartupSteps for RecordingStartup {
     fn apply_verbose_levels(&self, plan: LevelPlan) {
         let package = plan.package;
         self.log.push(&format!("apply_verbose_levels {package:?}"));
+    }
+
+    fn configure_runtime(&self, tasks: TaskTracker, health_cancel: CancellationToken) {
+        if !self.track_worker_task {
+            return;
+        }
+        let log = self.log.clone();
+        let _handle = tasks.spawn(async move {
+            health_cancel.cancelled().await;
+            log.push("tracked_task_stopped");
+        });
     }
 
     fn coordination_settings(

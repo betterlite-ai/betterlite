@@ -1,12 +1,14 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_db::spend_queues::entity::SpendUpdateTransactions;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_server::health_shared::background::DeploymentSource;
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, ConfigCacheSlot};
+use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server_ops::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget};
 
 use crate::background_jobs::bodies::error::JobBodyError;
@@ -193,6 +195,38 @@ pub(super) fn test_shutdown() -> ProductionShutdown {
         Arc::new(RecordingPass::default()),
         Arc::new(RecordingLogs::default()),
     )
+}
+
+pub(super) struct InspectingPass {
+    runtime: Arc<SpendRuntime>,
+    seen: Mutex<Vec<SpendUpdateTransactions>>,
+}
+
+impl InspectingPass {
+    pub(super) fn new(runtime: Arc<SpendRuntime>) -> Self {
+        Self {
+            runtime,
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(super) fn seen(&self) -> Vec<SpendUpdateTransactions> {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl SpendFlushPassPort for InspectingPass {
+    fn commit_spend_updates(&self, _retries: u32) -> BoxFuture<'_, Result<(), JobBodyError>> {
+        let transactions = self.runtime.entity.flush_aggregated_transactions().unwrap();
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(transactions);
+        Box::pin(async { Ok(()) })
+    }
 }
 
 pub(super) struct StaticDeployments(Vec<DeploymentSpec>);

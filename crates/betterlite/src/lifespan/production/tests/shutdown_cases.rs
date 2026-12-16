@@ -1,13 +1,22 @@
 use std::error::Error;
+use std::future::pending;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_config::types::Config;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_db::redis_spend::log_row::SpendLogRow;
 use betterlite_db::spend_flush::redis::jobs::SPEND_JOB_RETRIES;
+use betterlite_db::spend_queues::entity::SpendAmount;
+use betterlite_db::spend_writer::accounting::{SpendAccounting, SpendAccountingAdmission as _};
+use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server_ops::database_startup::native::Running;
+use rust_decimal::Decimal;
+use tokio::time::error::Elapsed;
+use tokio::time::timeout;
 
-use super::doubles::{RecordingLogs, RecordingPass, test_shutdown};
+use super::doubles::{InspectingPass, RecordingLogs, RecordingPass, test_shutdown};
 use super::support::{
     active_registry, add_refresh_job, cache_runtime, cache_tracker, capture_logs, detached_startup,
     empty_handle, empty_running, environment_map, load_config, scheduler, shutdown_state,
@@ -19,6 +28,7 @@ use crate::job_scheduler::SchedulerState;
 use crate::lifespan::ports::{Env, ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
 use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::production::shutdown::ProductionShutdown;
+use crate::lifespan::production::shutdown_ports::GatewayFlushFailure;
 
 fn chain_contains(error: &(dyn Error + 'static), needle: &str) -> bool {
     let mut current: Option<&(dyn Error + 'static)> = Some(error);
@@ -219,6 +229,67 @@ async fn flush_spend_counters_reports_a_failing_pass() {
     assert_eq!(error.step, "flush_spend_counters");
     assert!(chain_contains(&error, "the in-memory spend flush failed"));
     assert!(chain_contains(&error, "spend flush failed"));
+}
+
+fn admitted_work() -> SpendAccounting {
+    SpendAccounting {
+        response_cost: Some(SpendAmount(Decimal::new(25, 2))),
+        user_id: Some("alice".to_owned()),
+        hashed_token: Some("hash-1".to_owned()),
+        team_id: None,
+        org_id: None,
+        project_id: None,
+        end_user_id: None,
+        model_access_groups: Vec::new(),
+        payload: SpendLogRow::new(),
+    }
+}
+
+fn assert_flushed_counters(runtime: &SpendRuntime, pass: &InspectingPass) {
+    assert!(runtime.shutdown_signal.is_cancelled());
+    assert!(runtime.tasks.is_closed());
+    assert!(runtime.sender.lock().unwrap().is_none());
+    let seen = pass.seen();
+    assert_eq!(seen.len(), 1);
+    let amount = SpendAmount(Decimal::new(25, 2));
+    assert_eq!(seen[0].user_list_transactions.get("alice"), Some(&amount));
+    assert_eq!(seen[0].key_list_transactions.get("hash-1"), Some(&amount));
+}
+
+#[tokio::test]
+async fn flush_spend_counters_waits_for_admitted_accounting_before_commit() {
+    let runtime = spend_runtime(false, None);
+    let pass = Arc::new(InspectingPass::new(Arc::clone(&runtime)));
+    let pass_owned = Arc::clone(&pass);
+    let pass_port: Arc<dyn SpendFlushPassPort> = pass_owned;
+    let logs = Arc::new(RecordingLogs::with_queued(1));
+    let logs_owned = Arc::clone(&logs);
+    let logs_port: Arc<dyn SpendLogsPort> = logs_owned;
+    let shutdown =
+        ProductionShutdown::new(Arc::new(RecordingPass::default()), pass_port, logs_port);
+    runtime.admit(admitted_work()).await.unwrap();
+    timeout(
+        Duration::from_secs(5),
+        shutdown.flush_spend_counters(Some(&runtime)),
+    )
+    .await
+    .expect("the flush finishes after draining accounting")
+    .unwrap();
+    assert_flushed_counters(&runtime, &pass);
+    shutdown.drain_spend_logs(Some(&runtime)).await.unwrap();
+    assert_eq!(logs.run_calls(), 1);
+}
+
+#[tokio::test]
+async fn gateway_flush_timeout_keeps_the_elapsed_source() {
+    let elapsed = timeout(Duration::ZERO, pending::<()>()).await.unwrap_err();
+    let error = GatewayFlushFailure::Timeout(Duration::from_secs(1), elapsed);
+    assert_eq!(
+        error.to_string(),
+        "the gateway request upsert timed out after 1s"
+    );
+    let source = error.source().expect("the elapsed error is the source");
+    assert!(source.downcast_ref::<Elapsed>().is_some());
 }
 
 #[tokio::test]

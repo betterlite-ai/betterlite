@@ -1,11 +1,16 @@
 use std::env::current_dir;
+use std::fs::{create_dir_all, write};
 use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::health_status_routes::state::HealthResultsSource as _;
+use betterlite_server::proxy_router::handle::RouterHandle;
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
@@ -30,10 +35,10 @@ async fn stop_health(startup: &ProductionStartup) {
     tasks.wait().await;
 }
 
-async fn wait_for_unhealthy(startup: &ProductionStartup) {
+async fn wait_for_unhealthy(results: &HealthResultsCache) {
     timeout(Duration::from_secs(10), async {
         loop {
-            if startup.health_results.snapshot().unhealthy_count == 1 {
+            if results.snapshot().unhealthy_count == 1 {
                 return;
             }
             yield_now().await;
@@ -41,6 +46,20 @@ async fn wait_for_unhealthy(startup: &ProductionStartup) {
     })
     .await
     .expect("the health cycle publishes its results");
+}
+
+fn live_router_startup(model_id: &str) -> (ProductionStartup, Arc<HealthResultsCache>) {
+    let source = format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: {model_id}\n"
+    );
+    let config = load_config(&source, &[]);
+    let parts = RouterParts::from_config(&config, false);
+    let router = ProxyRouter::build(parts).expect("the health router builds");
+    let startup = detached_startup();
+    startup.install_router(Arc::new(RouterHandle::new(Some(router))));
+    let results = Arc::new(HealthResultsCache::default());
+    startup.install_health_results(Arc::clone(&results));
+    (startup, results)
 }
 
 #[tokio::test]
@@ -70,37 +89,47 @@ async fn background_health_checks_spawn_only_when_enabled() {
 
 #[tokio::test]
 async fn background_health_checks_probe_live_deployments_without_a_database() {
-    let startup = detached_startup();
-    startup.install_deployment_source(Arc::new(StaticDeployments::new(vec![deployment_spec(
-        "gpt-4o",
-        "openai/gpt-4o",
-        "dep-1",
-    )])));
+    let (startup, results) = live_router_startup("dep-1");
     startup
         .background_health_checks(None, &background_health_check_config())
         .await
         .unwrap();
-    wait_for_unhealthy(&startup).await;
-    let snapshot = startup.health_results.snapshot();
+    wait_for_unhealthy(&results).await;
+    let snapshot = results.snapshot();
     assert_eq!(snapshot.unhealthy_count, 1);
     assert_eq!(snapshot.healthy_count, 0);
     stop_health(&startup).await;
 }
 
 #[tokio::test]
-async fn background_health_checks_persist_results_with_a_database() {
-    let (fixture, opened) = open_fixture().await;
+async fn background_health_checks_use_an_installed_deployment_source() {
     let startup = detached_startup();
+    let results = Arc::new(HealthResultsCache::default());
+    startup.install_health_results(Arc::clone(&results));
     startup.install_deployment_source(Arc::new(StaticDeployments::new(vec![deployment_spec(
         "gpt-4o",
         "openai/gpt-4o",
-        "dep-db",
+        "dep-static",
     )])));
+    startup
+        .background_health_checks(None, &background_health_check_config())
+        .await
+        .unwrap();
+    wait_for_unhealthy(&results).await;
+    assert_eq!(results.snapshot().unhealthy_count, 1);
+    stop_health(&startup).await;
+}
+
+#[tokio::test]
+async fn background_health_checks_persist_results_with_a_database() {
+    let (fixture, opened) = open_fixture().await;
+    let (startup, results) = live_router_startup("dep-db");
     startup
         .background_health_checks(Some(&opened.handle), &background_health_check_config())
         .await
         .unwrap();
-    wait_for_unhealthy(&startup).await;
+    wait_for_unhealthy(&results).await;
+    assert_eq!(results.snapshot().unhealthy_count, 1);
     let count = timeout(
         Duration::from_secs(10),
         wait_for_health_rows(&opened.handle.store),
@@ -289,11 +318,35 @@ async fn configure_timezones_reports_a_missing_directory() {
     let config = load_config("", &[("TZDIR", directory)]);
     let error = startup
         .configure_timezones(&config)
+        .await
         .expect_err("the missing timezone directory is rejected");
     assert_eq!(error.step, "configure_timezones");
     assert!(error.to_string().contains("could not be loaded"));
     assert!(error.to_string().contains(directory));
-    startup.configure_timezones(&load_config("", &[])).unwrap();
+    startup
+        .configure_timezones(&load_config("", &[]))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn configure_timezones_loads_the_configured_directory() {
+    let startup = detached_startup();
+    drop(
+        startup
+            .zone_database()
+            .get("Test/Olympus")
+            .expect_err("the custom zone is not bundled"),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let zone_file = root.path().join("Test").join("Olympus");
+    create_dir_all(zone_file.parent().unwrap()).unwrap();
+    let (_, tzif) = jiff_tzdb::get("Asia/Tokyo").unwrap();
+    write(&zone_file, tzif).unwrap();
+    let directory = root.path().to_str().unwrap();
+    let config = load_config("", &[("TZDIR", directory)]);
+    startup.configure_timezones(&config).await.unwrap();
+    drop(startup.zone_database().get("Test/Olympus").unwrap());
 }
 
 #[tokio::test]

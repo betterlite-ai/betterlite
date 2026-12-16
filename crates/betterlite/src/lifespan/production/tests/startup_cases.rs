@@ -125,6 +125,64 @@ async fn apply_verbose_levels_preserves_existing_and_default_levels() {
 }
 
 #[tokio::test]
+async fn apply_verbose_levels_applies_a_realizable_plan_over_existing_levels() {
+    let (layer, handle): (
+        reload::Layer<Targets, Registry>,
+        reload::Handle<Targets, Registry>,
+    ) = reload::Layer::new(
+        Targets::new()
+            .with_default(LevelFilter::WARN)
+            .with_target("LiteLLM", LevelFilter::INFO),
+    );
+    let subscriber = registry().with(layer);
+    let _guard = set_default(subscriber);
+    let startup = ProductionStartup::new(handle.clone());
+    startup.apply_verbose_levels(LevelPlan {
+        package: None,
+        router: Some(LogLevel::Debug),
+        proxy: Some(LogLevel::Debug),
+    });
+    let targets = handle.clone_current().unwrap();
+    assert!(targets.would_enable("LiteLLM", &Level::INFO));
+    assert!(!targets.would_enable("LiteLLM", &Level::DEBUG));
+    assert!(targets.would_enable("LiteLLM Router", &Level::DEBUG));
+    assert!(!targets.would_enable("LiteLLM Router", &Level::TRACE));
+    assert!(targets.would_enable("LiteLLM Proxy", &Level::DEBUG));
+    assert!(!targets.would_enable("LiteLLM Proxy", &Level::TRACE));
+    assert!(targets.would_enable("other", &Level::WARN));
+    assert!(!targets.would_enable("other", &Level::INFO));
+}
+
+#[tokio::test]
+async fn apply_verbose_levels_preserves_inherited_prefix_levels_for_an_empty_plan() {
+    let (layer, handle): (
+        reload::Layer<Targets, Registry>,
+        reload::Handle<Targets, Registry>,
+    ) = reload::Layer::new(
+        Targets::new()
+            .with_default(LevelFilter::WARN)
+            .with_target("LiteLLM", LevelFilter::INFO),
+    );
+    let subscriber = registry().with(layer);
+    let _guard = set_default(subscriber);
+    let startup = ProductionStartup::new(handle.clone());
+    startup.apply_verbose_levels(LevelPlan {
+        package: None,
+        router: None,
+        proxy: None,
+    });
+    let targets = handle.clone_current().unwrap();
+    assert!(targets.would_enable("LiteLLM", &Level::INFO));
+    assert!(!targets.would_enable("LiteLLM", &Level::DEBUG));
+    assert!(targets.would_enable("LiteLLM Router", &Level::INFO));
+    assert!(!targets.would_enable("LiteLLM Router", &Level::DEBUG));
+    assert!(targets.would_enable("LiteLLM Proxy", &Level::INFO));
+    assert!(!targets.would_enable("LiteLLM Proxy", &Level::DEBUG));
+    assert!(targets.would_enable("other", &Level::WARN));
+    assert!(!targets.would_enable("other", &Level::INFO));
+}
+
+#[tokio::test]
 async fn coordination_settings_reads_the_document() {
     let startup = detached_startup();
     let empty = load_config("", &[]);
@@ -565,7 +623,7 @@ async fn install_cli_model_refuses_the_quick_start() {
     );
 }
 
-fn judge_detector() -> PromptInjectionDetection {
+pub(super) fn judge_detector() -> PromptInjectionDetection {
     PromptInjectionDetection::new(
         Some(PromptInjectionParams {
             heuristics_check: false,
@@ -587,6 +645,15 @@ fn startup_with_judge_detector() -> ProductionStartup {
     startup
 }
 
+fn judge_model_config(model_name: &str, params: &str) -> Config {
+    load_config(
+        &format!(
+            "model_list:\n  - model_name: {model_name}\n    litellm_params:\n      model: openai/gpt-4o\n{params}"
+        ),
+        &[],
+    )
+}
+
 #[tokio::test]
 async fn prompt_injection_validates_the_judge_model() {
     let plain = detached_startup();
@@ -599,13 +666,13 @@ async fn prompt_injection_validates_the_judge_model() {
         .await
         .expect("without a registered detector nothing validates");
     let startup = startup_with_judge_detector();
-    startup.prompt_injection(&empty).await.unwrap();
-    let valid = load_config(
-        &format!(
-            "model_list:\n  - model_name: judge\n    litellm_params:\n      model: openai/gpt-4o\n{params}"
-        ),
-        &[],
-    );
+    let error = startup
+        .prompt_injection(&empty)
+        .await
+        .expect_err("a registered judge requires a model list");
+    assert_eq!(error.step, "prompt_injection");
+    assert!(error.to_string().contains("Model List not set"));
+    let valid = judge_model_config("judge", params);
     startup.prompt_injection(&valid).await.unwrap();
     assert_eq!(startup.detectors.lock().unwrap().len(), 1);
     let error = startup
@@ -613,12 +680,7 @@ async fn prompt_injection_validates_the_judge_model() {
         .await
         .expect_err("the judge model must be listed");
     assert_eq!(error.step, "prompt_injection");
-    let wrong = load_config(
-        &format!(
-            "model_list:\n  - model_name: other\n    litellm_params:\n      model: openai/gpt-4o\n{params}"
-        ),
-        &[],
-    );
+    let wrong = judge_model_config("other", params);
     let wrong_error = startup
         .prompt_injection(&wrong)
         .await
