@@ -98,6 +98,7 @@ fn direct_initialize_reports_a_closed_worker_as_a_typed_source() {
             slots: Arc::default(),
             lifecycle: Arc::default(),
         },
+        preflighted_only: false,
     };
     let refusal = selection
         .initialize_direct(KeyManagementSystem::HashicorpVault, &vault_environment())
