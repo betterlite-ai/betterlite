@@ -14,7 +14,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_rate_limit::legacy_completion_accounting::counter_cache::CounterCache as _;
@@ -203,23 +203,33 @@ fn legacy_install_after_v3_fails() {
         Err(ProxyLoggingError::LimiterAlreadyInstalled)
     ));
     assert!(harness.logging.legacy_limiter.get().is_none());
-    let second = testing::proxy_logging().expect("the test logging builds");
-    let legacy_second = fixture();
-    let installed = Arc::clone(&legacy_second.limiter.proxy_hook);
-    second
+    let mut registry = CallbackRegistry::new(100_usize);
+    harness.logging.register_limiter_loggers(&mut registry);
+    assert_eq!(
+        registry.list_identities(CallbackList::Callbacks).len(),
+        2_usize
+    );
+}
+
+#[test]
+fn legacy_install_rejects_both_kinds_of_replacement() {
+    let harness = testing::proxy_logging().expect("the test logging builds");
+    let original = fixture();
+    let installed = Arc::clone(&original.limiter.proxy_hook);
+    harness
         .logging
-        .install_legacy_limiter(legacy_second.limiter)
+        .install_legacy_limiter(original.limiter)
         .expect("the legacy limiter installs");
     assert!(matches!(
-        second.logging.install_limiter(v3_set()),
+        harness.logging.install_limiter(v3_set()),
         Err(ProxyLoggingError::LimiterAlreadyInstalled)
     ));
     let next = fixture();
     assert!(matches!(
-        second.logging.install_legacy_limiter(next.limiter),
+        harness.logging.install_legacy_limiter(next.limiter),
         Err(ProxyLoggingError::LimiterAlreadyInstalled)
     ));
-    let stored = second
+    let stored = harness
         .logging
         .legacy_limiter
         .get()
@@ -258,23 +268,24 @@ async fn legacy_register_builtin_hooks_answers_legacy_hook() {
 fn legacy_register_limiter_loggers_and_release_port() {
     let harness = testing::proxy_logging().expect("the test logging builds");
     let legacy = fixture();
+    let shared = Arc::clone(&legacy.limiter.success);
+    assert!(Arc::ptr_eq(&shared, &legacy.limiter.failure));
     harness
         .logging
         .install_legacy_limiter(legacy.limiter)
         .expect("the legacy limiter installs");
     let mut registry = CallbackRegistry::new(100_usize);
     harness.logging.register_limiter_loggers(&mut registry);
-    let expected = vec![
-        super::logger_identity("success"),
-        super::logger_identity("failure"),
-    ];
-    let identities = registry.list_identities(CallbackList::Callbacks);
-    assert_eq!(identities, expected.as_slice());
-    let first = identities.first().expect("the success logger identity");
-    let second = identities
-        .get(1_usize)
-        .expect("the failure logger identity");
-    assert_ne!(first.key(), second.key());
+    harness.logging.register_limiter_loggers(&mut registry);
+    let success_loggers = registry.loggers(CallbackPhase::Success);
+    let failure_loggers = registry.loggers(CallbackPhase::Failure);
+    assert!(matches!(success_loggers.as_slice(), [logger] if Arc::ptr_eq(logger, &shared)));
+    assert!(matches!(failure_loggers.as_slice(), [logger] if Arc::ptr_eq(logger, &shared)));
+    let success = super::logger_identity("success");
+    let failure = super::logger_identity("failure");
+    assert_ne!(success.key(), failure.key());
+    assert_eq!(registry.list_identities(CallbackList::Success), &[success]);
+    assert_eq!(registry.list_identities(CallbackList::Failure), &[failure]);
     assert!(
         harness
             .logging

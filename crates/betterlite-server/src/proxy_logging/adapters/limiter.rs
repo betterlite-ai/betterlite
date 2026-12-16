@@ -21,7 +21,6 @@ use std::sync::Arc;
 
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
@@ -29,7 +28,6 @@ use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
-use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::hook::V3Hook;
 use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
 use crate::proxy_logging::adapters::limiter::loggers::{
@@ -78,40 +76,29 @@ impl LimiterCallbackFactory<RateLimitPreCallHook> for V3LimiterCallbacks {
     }
 }
 
-pub fn register_installed_loggers(
-    registry: &mut CallbackRegistry,
-    limiter: Option<&LimiterHookSet<RateLimitPreCallHook>>,
-    legacy: Option<&LegacyLimiter>,
-) {
-    if let Some(installed_v3) = limiter {
-        register_logger_pair(
-            registry,
-            logger_identity,
-            &installed_v3.callbacks.success,
-            &installed_v3.callbacks.failure,
-        );
-    }
-    if let Some(installed_legacy) = legacy {
-        register_logger_pair(
-            registry,
-            legacy::logger_identity,
-            &installed_legacy.success,
-            &installed_legacy.failure,
+pub(crate) fn register_v3_loggers(registry: &mut CallbackRegistry, callbacks: &LimiterCallbacks) {
+    for (phase, logger) in [
+        ("success", &callbacks.success),
+        ("failure", &callbacks.failure),
+    ] {
+        let _registration = registry.register(
+            logger_identity(phase),
+            CallbackSink::Logger(Arc::clone(logger)),
+            CallbackList::Callbacks,
         );
     }
 }
 
-fn register_logger_pair(
-    registry: &mut CallbackRegistry,
-    identity: fn(&str) -> CallbackIdentity,
-    success: &Arc<dyn CallbackLogger>,
-    failure: &Arc<dyn CallbackLogger>,
-) {
-    for (phase, logger) in [("success", success), ("failure", failure)] {
+pub(crate) fn register_legacy_loggers(registry: &mut CallbackRegistry, legacy: &LegacyLimiter) {
+    // Both phases share one handler, so two general callbacks would count each completion twice.
+    for (phase, logger, list) in [
+        ("success", &legacy.success, CallbackList::Success),
+        ("failure", &legacy.failure, CallbackList::Failure),
+    ] {
         let _registration = registry.register(
-            identity(phase),
+            legacy::logger_identity(phase),
             CallbackSink::Logger(Arc::clone(logger)),
-            CallbackList::Callbacks,
+            list,
         );
     }
 }

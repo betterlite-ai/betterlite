@@ -13,11 +13,9 @@ use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
-use crate::proxy_logging::adapters::limiter::register_installed_loggers;
-use crate::proxy_logging::adapters::limiter::release::V3Release;
+use crate::proxy_logging::adapters::limiter::{legacy::LegacyLimiter, release::V3Release};
 use crate::proxy_logging::adapters::{
-    BuiltinProxyHook, HookParts, LimiterHookSet, RuntimeAlertHooks, assemble_hooks,
+    BuiltinProxyHook, HookParts, LimiterHookSet, RuntimeAlertHooks, assemble_hooks, limiter,
 };
 use crate::proxy_logging::ports::{
     LimiterReleasePort, ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
@@ -283,9 +281,13 @@ impl ProxyLogging {
         }
         Ok(())
     }
-    // ast-grep-ignore: no-one-line-functions - registers the installed v3 or legacy limiter's loggers
     pub fn register_limiter_loggers(&self, registry: &mut CallbackRegistry) {
-        register_installed_loggers(registry, self.limiter.get(), self.legacy_limiter.get());
+        if let Some(installed) = self.limiter.get() {
+            limiter::register_v3_loggers(registry, &installed.callbacks);
+        }
+        if let Some(legacy) = self.legacy_limiter.get() {
+            limiter::register_legacy_loggers(registry, legacy);
+        }
     }
     #[must_use]
     pub fn parallel_limiter(&self) -> LimiterReleasePort<V3Release> {
