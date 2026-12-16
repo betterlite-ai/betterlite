@@ -38,10 +38,18 @@ pub struct ValidationRequest {
     pub end_user_object: Option<LiteLLMEndUserTable>,
 }
 
-#[derive(Debug)]
 pub struct ValidationOutcome {
     pub token: UserAPIKeyAuth,
     pub request_data: JsonObject,
+}
+
+impl fmt::Debug for ValidationOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValidationOutcome")
+            .field("token", &self.token)
+            .field("request_data", &JsonKeys(&self.request_data))
+            .finish()
+    }
 }
 
 #[derive(thiserror::Error)]

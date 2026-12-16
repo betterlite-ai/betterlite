@@ -256,17 +256,22 @@ async fn policy_media(request: Request<Body>) -> StatusCode {
     assert!(header.is_sensitive());
     assert_eq!(header, "Bearer sk-master");
     let context = request.extensions().get::<AuthContext>();
+    let body = Bytes::from_static(br#"{"model":"blue","access_token":"private-stage-token"}"#);
     let Ok(StageInput::AuthRequestPolicy(policy_input)) =
-        auth_request_policy::stage_input(&request, context, None)
+        auth_request_policy::stage_input(&request, context, Some(&body))
     else {
         panic!("expected request policy");
     };
     let Ok(StageInput::RequestBodySafety(safety_input)) =
-        request_body_safety::stage_input(&request, context, None)
+        request_body_safety::stage_input(&request, context, Some(&body))
     else {
         panic!("expected body safety");
     };
-    assert!(!format!("{policy_input:?} {safety_input:?}").contains("Bearer sk-master"));
+    let debug = format!("{policy_input:?} {safety_input:?}");
+    assert!(debug.contains("AuthRequestPolicyStageInput"));
+    assert!(debug.contains("RequestBodySafetyStageInput"));
+    assert!(!debug.contains("Bearer sk-master"));
+    assert!(!debug.contains("private-stage-token"));
     assert_eq!(
         policy_input.content_type.as_deref(),
         Some("application/json")

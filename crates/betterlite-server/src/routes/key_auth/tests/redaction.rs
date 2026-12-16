@@ -7,7 +7,6 @@ use axum::http::StatusCode;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::request_state::read_body_deferred;
 use betterlite_auth::auth_key_validation::ValidationFailure;
-use betterlite_auth::request_body_safety::MAX_METADATA_DEPTH;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 use serde::Deserialize;
@@ -68,13 +67,9 @@ async fn websocket_bracket_prefixed_user_id_reaches_custom_auth() {
 
 #[tokio::test]
 async fn websocket_over_depth_extra_body_with_banned_field_is_forbidden() {
-    let depth = MAX_METADATA_DEPTH + 1;
-    let deep = format!(
-        "{}{}{}",
-        "{\"level\":".repeat(depth),
-        "{\"api_base\":\"https://evil.example\"}",
-        "}".repeat(depth)
-    );
+    let levels = 130_usize;
+    let nested = format!("{}0{}", "[".repeat(levels), "]".repeat(levels));
+    let deep = format!(r#"{{"api_base":"https://evil.example","sibling":{nested}}}"#);
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("extra_body", &deep)
         .append_pair("model", "blue")

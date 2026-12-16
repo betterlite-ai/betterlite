@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -20,7 +21,7 @@ use crate::state::auth_request_policy::Slot;
 
 mod tests;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AuthRequestPolicyStageInput {
     pub context: AuthContext,
     pub content_length: Option<String>,
@@ -30,6 +31,21 @@ pub struct AuthRequestPolicyStageInput {
     pub content_type: Option<String>,
     pub body: Bytes,
     pub slot: Option<Slot>,
+}
+
+impl fmt::Debug for AuthRequestPolicyStageInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthRequestPolicyStageInput")
+            .field("context", &self.context)
+            .field("content_length", &self.content_length)
+            .field("forwarded_for", &self.forwarded_for)
+            .field("client_host", &self.client_host)
+            .field("route", &self.route)
+            .field("content_type", &self.content_type)
+            .field("body_len", &self.body.len())
+            .field("slot", &self.slot)
+            .finish()
+    }
 }
 
 pub(crate) fn stage_input(

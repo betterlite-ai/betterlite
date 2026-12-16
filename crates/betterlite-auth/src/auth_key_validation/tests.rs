@@ -4,7 +4,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use crate::auth_errors::conversion::AuthFailure;
-use crate::auth_key_validation::ValidationFailure;
+use crate::auth_key_validation::{ValidationFailure, ValidationOutcome, constructed_identity};
 
 mod assembly;
 mod budgets;
@@ -63,4 +63,30 @@ fn validation_failure_debug_hides_duplicate_metadata_credentials() {
     let rendered = format!("{failed:?}");
     assert!(rendered.contains("extra_body"));
     assert!(!rendered.contains("private-duplicate-key"));
+}
+
+#[test]
+fn validation_outcome_debug_lists_only_top_level_keys() {
+    let token = constructed_identity(None, None, None).unwrap();
+    let nested = JsonObject::from([(
+        "metadata[langsmith_api_key]".to_owned(),
+        Json::Text("private-outcome-nested".to_owned()),
+    )]);
+    let body = JsonObject::from([
+        (
+            "access_token".to_owned(),
+            Json::Text("private-outcome-token".to_owned()),
+        ),
+        ("extra_body".to_owned(), Json::Object(nested)),
+    ]);
+    let outcome = ValidationOutcome {
+        token,
+        request_data: body,
+    };
+    let rendered = format!("{outcome:?}");
+    assert!(rendered.contains("ValidationOutcome"));
+    assert!(rendered.contains("access_token"));
+    assert!(rendered.contains("extra_body"));
+    assert!(!rendered.contains("private-outcome-token"));
+    assert!(!rendered.contains("private-outcome-nested"));
 }

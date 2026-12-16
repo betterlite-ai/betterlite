@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -21,12 +22,23 @@ use crate::state::request_body_safety::Slot;
 
 mod tests;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RequestBodySafetyStageInput {
     pub context: AuthContext,
     pub content_type: Option<String>,
     pub body: Bytes,
     pub slot: Option<Slot>,
+}
+
+impl fmt::Debug for RequestBodySafetyStageInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestBodySafetyStageInput")
+            .field("context", &self.context)
+            .field("content_type", &self.content_type)
+            .field("body_len", &self.body.len())
+            .field("slot", &self.slot)
+            .finish()
+    }
 }
 
 pub(crate) fn stage_input(

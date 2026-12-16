@@ -17,6 +17,8 @@ use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExce
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, Utc};
+use indexmap::IndexMap;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 
 pub(crate) type Headers = BTreeMap<String, String>;
@@ -90,16 +92,28 @@ impl BodySource for Source<'_> {
             return Ok(body);
         }
         let uri = &self.parts.uri;
-        let query = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-            .into_owned()
-            .collect();
+        let query = decode_query(uri.query().unwrap_or_default());
+        let exposed = expose_query(&query);
         Ok(populate_request_parameters(
             &body,
             &JsonObject::new(),
-            &query,
+            &exposed,
             uri.path(),
         ))
     }
+}
+
+fn decode_query(raw: &str) -> IndexMap<String, SecretString> {
+    form_urlencoded::parse(raw.as_bytes())
+        .map(|(name, value)| (name.into_owned(), SecretString::from(value.into_owned())))
+        .collect()
+}
+
+fn expose_query(query: &IndexMap<String, SecretString>) -> IndexMap<String, String> {
+    query
+        .iter()
+        .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+        .collect()
 }
 
 fn parse_exception(error: &RequestBodyError) -> ProxyException {
