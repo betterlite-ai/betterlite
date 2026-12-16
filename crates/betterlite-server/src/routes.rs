@@ -6,7 +6,7 @@ mod access_group_read;
 mod access_group_write;
 mod agent_daily_activity;
 mod agent_discovery;
-mod anthropic_messages;
+pub(crate) mod anthropic_messages;
 mod assistant_object;
 mod assistant_runs;
 mod assistant_thread;
