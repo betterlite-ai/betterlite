@@ -1,6 +1,7 @@
 pub mod convert;
 pub mod error;
 pub mod hook;
+pub mod legacy;
 pub mod loggers;
 pub mod release;
 pub mod shared;
@@ -19,13 +20,21 @@ mod tests;
 use std::sync::Arc;
 
 use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
+use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::hook::V3Hook;
-use crate::proxy_logging::adapters::limiter::loggers::{V3FailureLogger, V3SuccessLogger};
+use crate::proxy_logging::adapters::limiter::legacy::{self, LegacyLimiter};
+use crate::proxy_logging::adapters::limiter::loggers::{
+    V3FailureLogger, V3SuccessLogger, logger_identity,
+};
 use crate::proxy_logging::adapters::limiter::release::V3Release;
 use crate::proxy_logging::adapters::limiter::shared::HookShared;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
@@ -66,5 +75,42 @@ impl LimiterCallbackFactory<RateLimitPreCallHook> for V3LimiterCallbacks {
             endpoint_hook,
             release: V3Release { shared },
         }
+    }
+}
+
+pub fn register_installed_loggers(
+    registry: &mut CallbackRegistry,
+    limiter: Option<&LimiterHookSet<RateLimitPreCallHook>>,
+    legacy: Option<&LegacyLimiter>,
+) {
+    if let Some(installed) = limiter {
+        register_logger_pair(
+            registry,
+            logger_identity,
+            &installed.callbacks.success,
+            &installed.callbacks.failure,
+        );
+    } else if let Some(installed) = legacy {
+        register_logger_pair(
+            registry,
+            legacy::logger_identity,
+            &installed.success,
+            &installed.failure,
+        );
+    }
+}
+
+fn register_logger_pair(
+    registry: &mut CallbackRegistry,
+    identity: fn(&str) -> CallbackIdentity,
+    success: &Arc<dyn CallbackLogger>,
+    failure: &Arc<dyn CallbackLogger>,
+) {
+    for (phase, logger) in [("success", success), ("failure", failure)] {
+        let _registration = registry.register(
+            identity(phase),
+            CallbackSink::Logger(Arc::clone(logger)),
+            CallbackList::Callbacks,
+        );
     }
 }

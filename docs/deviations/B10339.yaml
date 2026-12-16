@@ -1,0 +1,6 @@
+task: B10339
+deviations:
+  - what: LegacyRateLimitHandler::new takes one LegacyHandlerFields value holding the six fields in their order, where the task text asks for six positional arguments.
+    why: clippy.toml sets too-many-arguments-threshold to 5 and the workspace denies clippy::too_many_arguments while this task has max_new_expects 0, so the grouped fields name each dependency at the call site without an expect.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L54-L58
+kept_bugs: []

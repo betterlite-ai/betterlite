@@ -140,6 +140,19 @@ pub fn init_callbacks(
     Ok(())
 }
 
+fn installed_limiter_hook(logging: &ProxyLogging) -> Option<Arc<dyn ProxyCallback>> {
+    logging
+        .limiter
+        .get()
+        .map(|set| Arc::clone(&set.callbacks.proxy_hook))
+        .or_else(|| {
+            logging
+                .legacy_limiter
+                .get()
+                .map(|limiter| Arc::clone(&limiter.proxy_hook))
+        })
+}
+
 fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
     let usage_cache = logging.internal_usage_cache();
     for (name, requires_database) in PROXY_HOOKS {
@@ -151,10 +164,7 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
             continue;
         }
         let installed = if name == "parallel_request_limiter" {
-            logging
-                .limiter
-                .get()
-                .map(|set| Arc::clone(&set.callbacks.proxy_hook))
+            installed_limiter_hook(logging)
         } else {
             None
         };

@@ -1,0 +1,189 @@
+use std::collections::BTreeMap;
+
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_principal_metadata::PrincipalFacts;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_logging::callback_logger::event::SuccessCall;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
+use betterlite_rate_limit::legacy_completion_accounting::response_tokens::{
+    CompletionResponse, ResponseUsage,
+};
+use betterlite_rate_limit::legacy_completion_accounting::success_event::{
+    SuccessMetadata, UserApiKeyField,
+};
+use betterlite_router::model_recognition::kwargs::{CallbackKwargs, model_group_from_kwargs};
+use indexmap::IndexMap;
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive as _;
+use serde_json::Number;
+
+use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
+
+#[must_use]
+pub(super) fn whole_i64(number: &Number) -> Option<i64> {
+    if let Some(value) = number.as_i64() {
+        return Some(value);
+    }
+    if let Some(value) = number.as_u64() {
+        return i64::try_from(value).ok();
+    }
+    let float = number.as_f64()?;
+    let decimal = Decimal::from_f64_retain(float)?;
+    if decimal.fract().is_zero() {
+        decimal.to_i64()
+    } else {
+        None
+    }
+}
+
+#[must_use]
+pub(super) fn principal_facts(auth: &UserAPIKeyAuth) -> PrincipalFacts {
+    serde_json::to_value(auth)
+        .and_then(serde_json::from_value::<PrincipalFacts>)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "the authenticated key could not be read as principal facts");
+            PrincipalFacts::default()
+        })
+}
+
+#[must_use]
+pub(super) fn success_metadata(metadata: &IndexMap<String, Json>) -> SuccessMetadata {
+    SuccessMetadata {
+        global_max_parallel_requests: optional_count(metadata.get("global_max_parallel_requests")),
+        user_api_key: user_api_key_field(metadata.get("user_api_key")),
+        user_api_key_user_id: text_field(metadata.get("user_api_key_user_id")),
+        user_api_key_team_id: text_field(metadata.get("user_api_key_team_id")),
+        user_api_key_model_max_budget: metadata_map(metadata.get("user_api_key_model_max_budget")),
+        user_api_key_metadata: metadata_map(metadata.get("user_api_key_metadata"))
+            .unwrap_or_default(),
+        user_api_key_team_metadata: metadata_map(metadata.get("user_api_key_team_metadata")),
+    }
+}
+
+#[must_use]
+pub(super) fn failure_metadata(metadata: &IndexMap<String, Json>) -> (Option<&str>, Option<i64>) {
+    let user_api_key = match metadata.get("user_api_key") {
+        Some(Json::Text(text)) => Some(text.as_str()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    };
+    (
+        user_api_key,
+        optional_count(metadata.get("global_max_parallel_requests")),
+    )
+}
+
+#[must_use]
+pub(super) fn model_group(call: &SuccessCall) -> Option<String> {
+    let encoded = serde_json::to_value(&call.call_details).ok()?;
+    let kwargs: CallbackKwargs = serde_json::from_value(encoded).ok()?;
+    model_group_from_kwargs(&kwargs).map(str::to_owned)
+}
+
+#[must_use]
+pub(super) fn completion_response(response: &Json) -> CompletionResponse {
+    let Json::Object(fields) = response else {
+        return CompletionResponse::Other;
+    };
+    let Some(Json::Text(kind)) = fields.get("object") else {
+        return CompletionResponse::Other;
+    };
+    let usage = response_usage(fields);
+    match kind.as_str() {
+        "chat.completion" => CompletionResponse::Chat(usage),
+        "text_completion" => CompletionResponse::TextCompletion(usage),
+        "list" => CompletionResponse::Embedding(usage),
+        _ => CompletionResponse::Other,
+    }
+}
+
+#[must_use]
+pub(super) fn hidden_headers(response: &JsonValue) -> Option<AdditionalHeaders> {
+    let JsonValue::Object(fields) = response else {
+        return None;
+    };
+    let Some(JsonValue::Object(hidden)) = fields.get("_hidden_params") else {
+        return None;
+    };
+    match hidden.get("additional_headers") {
+        Some(JsonValue::Object(existing)) => Some(object_from_map(existing).unwrap_or_default()),
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::String(_)
+            | JsonValue::Array(_),
+        )
+        | None => Some(AdditionalHeaders::new()),
+    }
+}
+
+fn response_usage(fields: &IndexMap<String, Json>) -> Option<ResponseUsage> {
+    let Some(Json::Object(usage)) = fields.get("usage") else {
+        return None;
+    };
+    match usage.get("total_tokens") {
+        Some(Json::Number(number)) => {
+            whole_i64(number).map(|total_tokens| ResponseUsage { total_tokens })
+        }
+        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    }
+}
+
+fn optional_count(value: Option<&Json>) -> Option<i64> {
+    match value {
+        Some(Json::Number(number)) => whole_i64(number),
+        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    }
+}
+
+fn user_api_key_field(value: Option<&Json>) -> UserApiKeyField {
+    match value {
+        None => UserApiKeyField::Missing,
+        Some(Json::Null) => UserApiKeyField::Null,
+        Some(Json::Text(key)) => UserApiKeyField::Key(key.clone()),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            UserApiKeyField::Missing
+        }
+    }
+}
+
+fn text_field(value: Option<&Json>) -> Option<String> {
+    match value {
+        Some(Json::Text(text)) => Some(text.clone()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    }
+}
+
+fn metadata_map(value: Option<&Json>) -> Option<BTreeMap<String, JsonData>> {
+    let Some(Json::Object(fields)) = value else {
+        return None;
+    };
+    Some(
+        fields
+            .iter()
+            .map(|(name, value)| (name.clone(), json_data(value)))
+            .collect(),
+    )
+}
+
+fn json_data(value: &Json) -> JsonData {
+    match value {
+        Json::Null => JsonData::Null,
+        Json::Bool(flag) => JsonData::Bool(*flag),
+        Json::Number(number) => JsonData::Number(number.clone()),
+        Json::Text(text) => JsonData::String(text.clone()),
+        Json::List(items) => JsonData::Array(items.iter().map(json_data).collect()),
+        Json::Object(fields) => JsonData::Object(
+            fields
+                .iter()
+                .map(|(name, value)| (name.clone(), json_data(value)))
+                .collect(),
+        ),
+    }
+}

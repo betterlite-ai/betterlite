@@ -13,7 +13,8 @@ use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
+use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
+use crate::proxy_logging::adapters::limiter::register_installed_loggers;
 use crate::proxy_logging::adapters::limiter::release::V3Release;
 use crate::proxy_logging::adapters::{
     BuiltinProxyHook, HookParts, LimiterHookSet, RuntimeAlertHooks, assemble_hooks,
@@ -37,8 +38,6 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::hanging_requests::clock::Clock;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::phases::CallbackList;
-use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_redis::redis_cache::RedisCache;
@@ -167,6 +166,8 @@ pub struct ProxyLogging {
     hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
     pub(crate) pre_call: RwLock<Option<Arc<PreCallHook>>>,
     pub(crate) limiter: OnceCell<LimiterHookSet<RateLimitPreCallHook>>,
+    pub(crate) legacy_limiter: OnceCell<LegacyLimiter>,
+    limiter_claimed: OnceCell<()>,
     pub(crate) alert_logger_handles: RwLock<Option<alerts::AlertLoggers>>,
     pub(crate) alert_loggers: RwLock<alerts::AlertLoggers>,
     pub(crate) scheduled_alerts: Option<Arc<dyn ScheduledAlertTasks>>,
@@ -184,10 +185,8 @@ impl ProxyLogging {
     ) -> Result<Self, ProxyLoggingError> {
         let tasks = parts.runtime.tasks.clone();
         let core = Core::build(user_api_key_cache, premium_user, parts.runtime)?;
-        let alerts = Arc::new(RuntimeAlertHooks {
-            runtime: Arc::clone(&core.slack_alerting),
-            tasks,
-        });
+        let runtime = Arc::clone(&core.slack_alerting);
+        let alerts = Arc::new(RuntimeAlertHooks { runtime, tasks });
         let mut pre_call = None;
         let hooks: Option<Arc<dyn ProxyHooks>> = if let Some(hook_set) = parts.hook_parts.take() {
             let cache = Arc::clone(&core.capability_cache);
@@ -214,6 +213,8 @@ impl ProxyLogging {
             hooks: RwLock::new(hooks),
             pre_call: RwLock::new(pre_call),
             limiter: OnceCell::new(),
+            legacy_limiter: OnceCell::new(),
+            limiter_claimed: OnceCell::new(),
             alert_logger_handles: RwLock::new(None),
             alert_loggers: RwLock::new(alerts::AlertLoggers::default()),
             scheduled_alerts: parts.scheduled_alerts,
@@ -264,7 +265,7 @@ impl ProxyLogging {
         set: LimiterHookSet<RateLimitPreCallHook>,
     ) -> Result<(), ProxyLoggingError> {
         let endpoint = Arc::clone(&set.callbacks.endpoint_hook);
-        if self.limiter.set(set).is_err() {
+        if self.limiter_claimed.set(()).is_err() || self.limiter.set(set).is_err() {
             return Err(ProxyLoggingError::LimiterAlreadyInstalled);
         }
         let installed_pre_call_hook = {
@@ -276,20 +277,15 @@ impl ProxyLogging {
         }
         Ok(())
     }
-    pub fn register_limiter_loggers(&self, registry: &mut CallbackRegistry) {
-        let Some(installed) = self.limiter.get() else {
-            return;
-        };
-        for (phase, logger) in [
-            ("success", Arc::clone(&installed.callbacks.success)),
-            ("failure", Arc::clone(&installed.callbacks.failure)),
-        ] {
-            let _registration = registry.register(
-                logger_identity(phase),
-                CallbackSink::Logger(logger),
-                CallbackList::Callbacks,
-            );
+    pub fn install_legacy_limiter(&self, limiter: LegacyLimiter) -> Result<(), ProxyLoggingError> {
+        if self.limiter_claimed.set(()).is_err() || self.legacy_limiter.set(limiter).is_err() {
+            return Err(ProxyLoggingError::LimiterAlreadyInstalled);
         }
+        Ok(())
+    }
+    // ast-grep-ignore: no-one-line-functions - registers the installed v3 or legacy limiter's loggers
+    pub fn register_limiter_loggers(&self, registry: &mut CallbackRegistry) {
+        register_installed_loggers(registry, self.limiter.get(), self.legacy_limiter.get());
     }
     #[must_use]
     pub fn parallel_limiter(&self) -> LimiterReleasePort<V3Release> {
