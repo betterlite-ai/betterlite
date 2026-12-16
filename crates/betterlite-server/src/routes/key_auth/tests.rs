@@ -69,15 +69,17 @@ async fn sensitivity_handler(
     }
 }
 
-async fn content_type_handler(
-    Extension(_auth): Extension<UserAPIKeyAuth>,
-    headers: HeaderMap,
-) -> String {
-    headers
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned()
+async fn content_type_handler(headers: HeaderMap) -> Result<String, StatusCode> {
+    let values = headers.get_all("content-type");
+    let mut iter = values.iter();
+    match (iter.next(), iter.next()) {
+        (Some(value), None) => value
+            .to_str()
+            .map(str::to_owned)
+            .map_err(|_| StatusCode::BAD_REQUEST),
+        (None, _) => Err(StatusCode::NOT_FOUND),
+        (Some(_), Some(_)) => Err(StatusCode::CONFLICT),
+    }
 }
 
 #[derive(Deserialize)]
