@@ -6,33 +6,46 @@ use betterlite_core::api::messages_native_call::records::{
     MessagesNativeCallResult, MessagesNativeRequest,
 };
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::skills::wiring::messages::MessagesDispatchService;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use chrono::{DateTime, FixedOffset, Utc};
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use thiserror::Error;
 
+use super::advisor::{AdvisorPorts, build_ports};
 use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
-use crate::routes::anthropic_messages::gateway::GatewayMessagesDispatch;
+use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome, MessagesRouting as _};
 use crate::state::ServerState;
 
 pub struct MessagesDispatchAdapter {
-    gateway: GatewayMessagesDispatch,
+    ports: Arc<AdvisorPorts>,
 }
 
 impl MessagesDispatchAdapter {
     #[must_use]
     pub fn new(state: &ServerState) -> Self {
-        let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> = Arc::from(Vec::new());
-        let clock: Arc<dyn Fn() -> DateTime<FixedOffset> + Send + Sync> =
-            Arc::new(|| Utc::now().fixed_offset());
         Self {
-            gateway: GatewayMessagesDispatch::new(state, interceptors, clock),
+            ports: build_ports(state),
         }
+    }
+
+    async fn dispatch_routed(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
+        let Some(routing) = self.ports.routing.as_deref() else {
+            return self.ports.dispatch.dispatch(data).await;
+        };
+        let model = data
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if routing.is_recognized_model(&model) {
+            return routing.anthropic_messages(data, false).await;
+        }
+        if routing.is_deployment_name(&model) {
+            return routing.anthropic_messages(data, true).await;
+        }
+        self.ports.dispatch.dispatch(data).await
     }
 }
 
@@ -40,6 +53,10 @@ impl MessagesDispatchAdapter {
 pub enum MessagesDispatchAdapterError {
     #[error("the messages input carries no request")]
     MissingRequest,
+    #[error("the messages request field {field} conflicts with the forwarded request map")]
+    DuplicateField { field: String },
+    #[error("the messages request field client cannot be sent through the gateway request map")]
+    UnsupportedClient,
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
@@ -57,8 +74,7 @@ impl MessagesDispatchService for MessagesDispatchAdapter {
     ) -> Result<MessagesNativeCallResult, MessagesDispatchAdapterError> {
         let data = request_map(&input)?;
         let outcome = self
-            .gateway
-            .dispatch(data)
+            .dispatch_routed(data)
             .await
             .map_err(|error| MessagesDispatchAdapterError::Gateway(Box::new(error)))?;
         match outcome {
@@ -116,12 +132,22 @@ pub(super) fn request_map(
     let Some(request) = input.request.as_ref() else {
         return Err(MessagesDispatchAdapterError::MissingRequest);
     };
+    if request.client.is_some() {
+        return Err(MessagesDispatchAdapterError::UnsupportedClient);
+    }
     // The gateway reads its CallSettings from ServerState, so input.settings is not a request-map key.
-    let mut data = JsonMap::with_capacity(input.forwarded.len().saturating_add(17));
+    let mut typed = JsonMap::with_capacity(17);
+    insert_request(&mut typed, request)?;
+    let mut data = JsonMap::with_capacity(input.forwarded.len().saturating_add(typed.len()));
     for (key, value) in &input.forwarded {
         data.insert(key.clone(), serde_json::to_value(value)?);
     }
-    insert_request(&mut data, request)?;
+    for (key, value) in typed {
+        if data.contains_key(&key) {
+            return Err(MessagesDispatchAdapterError::DuplicateField { field: key });
+        }
+        data.insert(key, value);
+    }
     Ok(data)
 }
 

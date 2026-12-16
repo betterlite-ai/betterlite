@@ -1,4 +1,3 @@
-use std::future::ready;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,23 +7,20 @@ use betterlite_core::skills::sandbox::session::{
     SandboxSession, SdkFailure, SessionError, SessionOpener, SessionOptions,
 };
 use betterlite_pyhost::blocking_work::WorkTracker;
-use betterlite_pyhost::host::{HostConfig, PythonHost};
-use betterlite_pyhost::optional_library::OptionalLibrary;
+use betterlite_pyhost::host::PythonHost;
+use betterlite_pyhost::optional_library::{LibraryError, OptionalLibrary};
 use tokio::sync::OnceCell;
+use tokio::task::JoinSet;
+
+const SDK_MODULE: &str = "llm_sandbox";
+const SDK_INSTALL_HINT: &str = "llm-sandbox";
+
+pub(super) type HostInitializer = Arc<dyn Fn() -> Result<PythonHost, SessionError> + Send + Sync>;
 
 pub struct SdkSessions {
-    deadline: Duration,
-    sessions: OnceCell<CoreSdkSessions>,
-}
-
-impl SdkSessions {
-    #[must_use]
-    pub const fn new(deadline: Duration) -> Self {
-        Self {
-            deadline,
-            sessions: OnceCell::const_new(),
-        }
-    }
+    pub(super) deadline: Duration,
+    pub(super) sessions: OnceCell<CoreSdkSessions>,
+    pub(super) initializer: HostInitializer,
 }
 
 #[async_trait]
@@ -34,22 +30,63 @@ impl SessionOpener for SdkSessions {
         options: &SessionOptions,
     ) -> Result<Box<dyn SandboxSession>, SessionError> {
         let deadline = self.deadline;
+        let initializer = Arc::clone(&self.initializer);
         let sessions = self
             .sessions
-            .get_or_try_init(|| ready(start_sdk_sessions(deadline)))
+            .get_or_try_init(move || start_sdk_sessions(deadline, initializer))
             .await?;
         sessions.open(options).await
     }
 }
 
-fn start_sdk_sessions(deadline: Duration) -> Result<CoreSdkSessions, SessionError> {
-    let host = PythonHost::start(&HostConfig::default()).map_err(|error| SessionError::Start {
-        source: SdkFailure::from(error.to_string()),
-    })?;
-    Ok(CoreSdkSessions {
-        host,
-        tracker: Arc::new(WorkTracker::default()),
-        library: OptionalLibrary::default(),
-        deadline,
-    })
+async fn start_sdk_sessions(
+    deadline: Duration,
+    initializer: HostInitializer,
+) -> Result<CoreSdkSessions, SessionError> {
+    let mut workers = JoinSet::new();
+    workers.spawn_blocking(move || initialize_host(initializer));
+    let joined = tokio::time::timeout(deadline, workers.join_next())
+        .await
+        .map_err(|_elapsed| {
+            start_failure(format!("the Python host did not start within {deadline:?}"))
+        })?;
+    match joined {
+        Some(Ok(Ok((host, library)))) => Ok(CoreSdkSessions {
+            host,
+            tracker: Arc::new(WorkTracker::default()),
+            library,
+            deadline,
+        }),
+        Some(Ok(Err(error))) => Err(error),
+        Some(Err(error)) => Err(start_failure(format!(
+            "the Python host task failed: {error}"
+        ))),
+        None => Err(start_failure(String::from(
+            "the Python host task ended without a result",
+        ))),
+    }
+}
+
+fn initialize_host(
+    initializer: HostInitializer,
+) -> Result<(PythonHost, OptionalLibrary), SessionError> {
+    let host = initializer()?;
+    let library = OptionalLibrary::default();
+    library
+        .import(&host, SDK_MODULE, SDK_INSTALL_HINT)
+        .map_err(|error| library_failure(&error))?;
+    Ok((host, library))
+}
+
+pub(super) fn library_failure(error: &LibraryError) -> SessionError {
+    if let LibraryError::NotInstalled { .. } = error {
+        return SessionError::SdkMissing;
+    }
+    start_failure(error.to_string())
+}
+
+const fn start_failure(message: String) -> SessionError {
+    SessionError::Start {
+        source: SdkFailure { message },
+    }
 }

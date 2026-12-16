@@ -1,3 +1,4 @@
+mod advisor;
 pub mod lookup;
 pub mod messages;
 mod repository;
@@ -8,14 +9,17 @@ use std::sync::Arc;
 
 use betterlite_core::api::skills::hook::settings::{HookKwargs, HookSettings};
 use betterlite_core::api::skills::wiring::sandbox::{SkillsSandboxAdapter, sandbox_executor};
+use betterlite_core::skills::sandbox::session::{SdkFailure, SessionError};
+use betterlite_pyhost::host::{HostConfig, PythonHost};
 use betterlite_server_ops::hooks::litellm_skills::SkillsProxyHook;
+use tokio::sync::OnceCell;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 
 use self::lookup::SkillsLookup;
 use self::messages::MessagesDispatchAdapter;
-use self::sandbox::SdkSessions;
+use self::sandbox::{HostInitializer, SdkSessions};
 
 pub type SkillsHook =
     SkillsProxyHook<SkillsLookup, (), SkillsSandboxAdapter<SdkSessions>, MessagesDispatchAdapter>;
@@ -25,7 +29,19 @@ pub type SkillsHook =
 pub fn skills_hook(state: &Arc<ServerState>) -> Arc<SkillsHook> {
     let settings = HookSettings::from(HookKwargs::default());
     let lookup = SkillsLookup::new(cli_writer_store(state));
-    let sandbox = sandbox_executor(&settings, SdkSessions::new(settings.sandbox_timeout));
+    let initializer: HostInitializer = Arc::new(|| {
+        PythonHost::start(&HostConfig::default()).map_err(|error| SessionError::Start {
+            source: SdkFailure::from(error.to_string()),
+        })
+    });
+    let sandbox = sandbox_executor(
+        &settings,
+        SdkSessions {
+            deadline: settings.sandbox_timeout,
+            sessions: OnceCell::const_new(),
+            initializer,
+        },
+    );
     let messages = MessagesDispatchAdapter::new(state);
     Arc::new(SkillsProxyHook::new(
         lookup,
