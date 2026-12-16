@@ -5,8 +5,6 @@
 )]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use axum::Router;
@@ -518,12 +516,7 @@ async fn databricks_route_reaches_serving_endpoints_responses_once(
         upstream.address
     ))
     .expect("the config loads");
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let invalid_response = app
         .clone()
         .oneshot(
