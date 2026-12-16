@@ -518,8 +518,7 @@ pub(super) async fn run_pre_call(
     caller_auth: &UserAPIKeyAuth,
     data: &JsonMap,
 ) -> Result<JsonMap, ProxyHookError> {
-    let pre_call =
-        crate::proxy_logging::adapters::limiter::tests::support_guardrails::guardrail_pre_call();
+    let pre_call = super::support_guardrails::guardrail_pre_call();
     let callbacks = std::slice::from_ref(&limiter.proxy_hook);
     let returned = pre_call
         .run(

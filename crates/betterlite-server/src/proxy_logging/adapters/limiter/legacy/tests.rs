@@ -4,6 +4,8 @@ mod construction;
 mod facts;
 mod rejection;
 mod support;
+#[path = "../tests/support_guardrails.rs"]
+mod support_guardrails;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

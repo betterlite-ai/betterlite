@@ -96,7 +96,7 @@ impl AlertHooks for NoAlerts {
     fn start_hanging_request_check(&self, _data: Option<JsonMap>) {}
 }
 
-pub(crate) fn guardrail_pre_call() -> Arc<PreCallHook> {
+pub(super) fn guardrail_pre_call() -> Arc<PreCallHook> {
     let unified: Arc<dyn UnifiedHooks> = Arc::new(NoUnified);
     let balancer: Arc<dyn GuardrailBalancer> = Arc::new(NoBalancer);
     let bases: Arc<dyn GuardrailBases> = Arc::new(NoBases);
