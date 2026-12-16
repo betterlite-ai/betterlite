@@ -1,3 +1,4 @@
+use std::fs::{create_dir_all, write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -276,6 +277,24 @@ fn access_windows_use_the_supplied_time_zone_database() {
     run_without_cache(&working_env, &mut working_config)
         .expect("the supplied database validates the window");
     assert!(working_env.router().is_some());
+}
+
+#[test]
+fn router_build_uses_the_injected_zone_database() {
+    let root = tempfile::tempdir().unwrap();
+    let zone_file = root.path().join("Test").join("Olympus");
+    create_dir_all(zone_file.parent().unwrap()).unwrap();
+    let (_, tzif) = jiff_tzdb::get("Asia/Tokyo").unwrap();
+    write(&zone_file, tzif).unwrap();
+    let zones = TimeZoneDatabase::from_dir(root.path()).unwrap();
+    let source = "model_list:\n  - model_name: injected\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: Test/Olympus\n          team_ids:\n            - team-a\n";
+    let env = BootEnv::new(environment(&[])).with_timezones(zones);
+    let mut config = config_from(source);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    assert_eq!(snapshot.models[0].model_name, "injected");
 }
 
 #[test]
