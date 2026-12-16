@@ -7,6 +7,7 @@ use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
+use betterlite_models::image_cost::ImageBilling;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
@@ -14,17 +15,27 @@ use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::price_lookup::PriceLookup;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_fees::model_info::Rate;
 use betterlite_models::tool_fees::ports::ToolPriceSource as _;
+use betterlite_models::usage_sum::Usage as SumUsage;
 
 use rstest::rstest;
 
-use super::rig::dec;
+use super::rig::{args, chat_usage, chat_view, dec};
+use crate::cost::call_price::model_names::{
+    PrefetchTarget, ends_before_breakdown, response_usage_present, select_prefetch_target,
+};
 use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
 use crate::cost::context::ProviderInference as _;
+use crate::cost::image_dispatch::policy::ImageResponseView;
+use crate::cost::prepare::{DictionaryResponse, ResponseView, TypedResponse};
+use crate::cost::realtime::RealtimeBilling;
 use crate::cost::special::policy::ModelResolver as _;
+use crate::cost::usage::{BillingUsage, ResponseKind};
+use crate::routes::CallType;
 
 const CATALOG: &str = r#"{
     "gpt-4o": {
@@ -64,6 +75,18 @@ const CATALOG: &str = r#"{
         "input_cost_per_token": 0,
         "output_cost_per_token": 0,
         "code_interpreter_cost_per_session": 6.5
+    },
+    "together_ai/registry-7b": {
+        "litellm_provider": "together_ai",
+        "mode": "chat",
+        "input_cost_per_token": 0.001,
+        "output_cost_per_token": 0.002
+    },
+    "replicate/llama-7b": {
+        "litellm_provider": "replicate",
+        "mode": "chat",
+        "input_cost_per_token": 0.001,
+        "output_cost_per_token": 0.002
     }
 }"#;
 
@@ -278,6 +301,18 @@ fn assert_hf(lookup: &dyn PriceLookup, expected: Option<i64>) {
     assert_eq!(tokens, expected);
 }
 
+fn target(model: &str, provider: Option<&str>) -> PrefetchTarget {
+    PrefetchTarget {
+        model: model.to_owned(),
+        provider: provider.map(str::to_owned),
+        region: None,
+    }
+}
+
+fn selected_target(target: PrefetchTarget, call_type: CallType) -> Option<PrefetchTarget> {
+    select_prefetch_target(&lookup(), &ProviderModelSets::default(), target, call_type)
+}
+
 #[tokio::test]
 async fn prefetch_fills_hf_metadata() {
     let (catalog, urls) = mapped();
@@ -374,13 +409,13 @@ async fn prefetch_uses_the_price_key() {
     inferred
         .prefetch_model_info("huggingface/org/model", None, None)
         .await;
-    assert_eq!(inferred_urls.lock().unwrap().as_slice(), [inferred_url]);
     let record = inferred
         .effective_model_info("huggingface/org/model", HF)
         .expect("the inferred prefetch cached under the resolved provider key");
     assert!(
         matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
     );
+    assert_eq!(inferred_urls.lock().unwrap().as_slice(), [inferred_url]);
 }
 
 #[test]
@@ -543,4 +578,207 @@ async fn config_limit(#[case] body: &[u8], #[case] expected: Option<i64>) {
     catalog.prefetch_model_info(MODEL, HF, None).await;
     assert_hf(&catalog, expected);
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
+}
+
+#[test]
+fn full_cache_mirrors_the_helper_cache_limit() {
+    let cached = lookup().with_cache(ModelInfoCache::new(7));
+    assert_eq!(cached.cache.cache_info().maxsize, 7);
+    assert_eq!(cached.full_cache.cache_info().maxsize, 7);
+    let mapped_catalog = mapped().0;
+    assert_eq!(mapped_catalog.cache.cache_info().maxsize, 64);
+    assert_eq!(mapped_catalog.full_cache.cache_info().maxsize, 64);
+}
+
+#[tokio::test]
+async fn prefetch_full_fills_only_the_full_cache() {
+    let (catalog, urls) = mapped();
+    let resolution = catalog.resolution();
+    catalog
+        .prefetch_full_with(&catalog.hf, MODEL, "huggingface", &resolution)
+        .await;
+    assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
+    assert!(catalog.cache.find(MODEL, HF, None).is_none());
+    assert!(catalog.full_cache.find(MODEL, HF, None).is_some());
+    let priced = catalog.effective_priced_model(MODEL, HF).unwrap();
+    assert!(
+        matches!(priced.record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
+    );
+}
+
+#[test]
+fn search_prefetch_names_follow_the_model_shape() {
+    let plain = selected_target(target("foo", Some("huggingface")), CallType::Search)
+        .expect("a plain search model uses the provider category");
+    assert_eq!(plain.model, "huggingface/search");
+    let empty = selected_target(target("foo", None), CallType::Search)
+        .expect("a providerless search model keeps its name");
+    assert_eq!(empty.model, "foo");
+    let path = selected_target(target("org/model", Some("huggingface")), CallType::Asearch)
+        .expect("a repository path keeps its name");
+    assert_eq!(path.model, "org/model");
+}
+
+#[test]
+fn together_targets_follow_the_cost_branches() {
+    let computer = selected_target(
+        target("togethercomputer/example-7b", None),
+        CallType::Completion,
+    )
+    .expect("a togethercomputer model is selected");
+    assert_eq!(computer.model, "together-ai-4.1b-8b");
+    let named = selected_target(target("together_ai/example-7b", None), CallType::Completion)
+        .expect("a together_ai model is selected");
+    assert_eq!(named.model, "together-ai-4.1b-8b");
+    let embedding = selected_target(
+        target("togethercomputer/embed-100m", None),
+        CallType::Embedding,
+    )
+    .expect("an embedding call uses the embedding table");
+    assert_eq!(embedding.model, "together-ai-embedding-up-to-150m");
+    let plain = selected_target(
+        target("org/llama-7b", Some("huggingface")),
+        CallType::Completion,
+    )
+    .expect("a non-together model is selected");
+    assert_eq!(plain.model, "org/llama-7b");
+    let registry = selected_target(
+        target("together_ai/registry-7b", Some("together_ai")),
+        CallType::Completion,
+    )
+    .expect("a registry priced together model keeps its name");
+    assert_eq!(registry.model, "together_ai/registry-7b");
+}
+
+#[test]
+fn replicate_targets_follow_the_cost_branches() {
+    let catalogued = selected_target(
+        target("replicate/llama-7b", Some("replicate")),
+        CallType::Completion,
+    )
+    .expect("a catalogued replicate model keeps its target");
+    assert_eq!(catalogued.model, "replicate/llama-7b");
+    let unmapped = selected_target(
+        target("org/replicate-demo", Some("replicate")),
+        CallType::Completion,
+    );
+    assert!(unmapped.is_none());
+}
+
+#[test]
+fn response_usage_present_reads_each_response_shape() {
+    let usage = chat_usage(10, 5);
+    let absent = ResponseView::Typed(TypedResponse {
+        kind: ResponseKind::Chat,
+        model: None,
+        usage: BillingUsage::Absent,
+        service_tier: None,
+        hidden_params: None,
+    });
+    let null = ResponseView::Dictionary(DictionaryResponse {
+        model: None,
+        usage: BillingUsage::Null,
+        service_tier: None,
+    });
+    let dictionary = ResponseView::Dictionary(DictionaryResponse {
+        model: None,
+        usage: BillingUsage::Chat(&usage),
+        service_tier: None,
+    });
+    let chat = chat_view(&usage, None, None);
+    let realtime_record = RealtimeBilling {
+        results: Vec::new(),
+        usage: SumUsage::default(),
+        service_tier: None,
+    };
+    let realtime = ResponseView::Realtime {
+        record: &realtime_record,
+        usage: &usage,
+    };
+    assert!(!response_usage_present(&args(Some(&absent))));
+    assert!(!response_usage_present(&args(Some(&null))));
+    assert!(!response_usage_present(&args(Some(&ResponseView::Other))));
+    assert!(!response_usage_present(&args(None)));
+    assert!(response_usage_present(&args(Some(&dictionary))));
+    assert!(response_usage_present(&args(Some(&chat))));
+    assert!(response_usage_present(&args(Some(&realtime))));
+}
+
+#[test]
+fn ends_before_breakdown_stops_protocol_and_video_calls() {
+    let usage = chat_usage(10, 5);
+    let chat = chat_view(&usage, None, None);
+    let normal = args(Some(&chat));
+    assert!(!ends_before_breakdown(&normal, CallType::Completion));
+    let early = [
+        CallType::SendMessage,
+        CallType::AsendMessage,
+        CallType::CallMcpTool,
+        CallType::CreateVideo,
+        CallType::AcreateVideo,
+        CallType::VideoEdit,
+        CallType::AvideoEdit,
+        CallType::VideoRemix,
+        CallType::AvideoRemix,
+        CallType::Search,
+        CallType::Asearch,
+        CallType::VectorStoreSearch,
+        CallType::AvectorStoreSearch,
+    ];
+    for call_type in early {
+        assert!(ends_before_breakdown(&normal, call_type));
+    }
+}
+
+#[test]
+fn ends_before_breakdown_handles_realtime() {
+    let usage = chat_usage(10, 5);
+    let chat = chat_view(&usage, None, None);
+    let realtime_record = RealtimeBilling {
+        results: Vec::new(),
+        usage: SumUsage::default(),
+        service_tier: None,
+    };
+    let realtime = ResponseView::Realtime {
+        record: &realtime_record,
+        usage: &usage,
+    };
+    assert!(ends_before_breakdown(
+        &args(Some(&realtime)),
+        CallType::PrivateArealtime
+    ));
+    assert!(!ends_before_breakdown(
+        &args(Some(&realtime)),
+        CallType::Completion
+    ));
+    assert!(!ends_before_breakdown(
+        &args(Some(&chat)),
+        CallType::PrivateArealtime
+    ));
+}
+
+#[test]
+fn ends_before_breakdown_handles_images() {
+    let usage = chat_usage(10, 5);
+    let chat = chat_view(&usage, None, None);
+    let image_billing = ImageBilling {
+        image_count: 1,
+        size: None,
+        quality: None,
+        usage: None,
+    };
+    let mut image_args = args(Some(&chat));
+    image_args.charge.response.image.response = ImageResponseView::Image(&image_billing);
+    assert!(ends_before_breakdown(
+        &image_args,
+        CallType::ImageGeneration
+    ));
+    assert!(!ends_before_breakdown(&image_args, CallType::Completion));
+    image_args.charge.passthrough_image = true;
+    assert!(ends_before_breakdown(&image_args, CallType::Completion));
+    image_args.charge.response.image.response = ImageResponseView::Other;
+    assert!(!ends_before_breakdown(
+        &image_args,
+        CallType::ImageGeneration
+    ));
 }
