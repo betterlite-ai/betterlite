@@ -186,8 +186,8 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_populated_error
     let metadata = failure_metadata_for(&refused_data, &hash);
     let excluded_fields = excluded(&["error_information", "litellm_call_id"]);
     let options = delivery_options("call-refused", &excluded_fields);
-    let payload = Arc::new(failure_payload(&refused, options.call_id));
-    let event = Arc::new(delivered_event(&fixture, metadata, options, &payload));
+    let payload = failure_payload(&refused, options.call_id);
+    let event = Arc::new(delivered_event(payload, metadata, options, &fixture));
     let error_str = event
         .payload
         .error_str
@@ -207,12 +207,12 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_upstream_error_
         admitted_pair("call-first", "call-refused").await;
     let metadata = failure_metadata_for(&refused_data, &hash);
     let rejection_options = delivery_options("call-refused", &[]);
-    let rejection_payload = Arc::new(failure_payload(&refused, rejection_options.call_id));
+    let rejection_payload = failure_payload(&refused, rejection_options.call_id);
     let rejection_event = Arc::new(delivered_event(
-        &fixture,
+        rejection_payload,
         metadata.clone(),
         rejection_options,
-        &rejection_payload,
+        &fixture,
     ));
     let mut failed_payload = payload(None, Some("upstream failed"));
     failed_payload.hidden_params = rejection_event.payload.hidden_params.clone();
@@ -221,12 +221,11 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_upstream_error_
         .as_deref()
         .expect("error_str is populated");
     assert!(error_str.contains("upstream failed"));
-    let failed_event_payload = Arc::new(failed_payload);
     let failed_event = Arc::new(delivered_event(
-        &fixture,
+        failed_payload,
         metadata,
         delivery_options("call-refused", &[]),
-        &failed_event_payload,
+        &fixture,
     ));
     deliver_event(&fixture, failed_event).await;
     let key = key_for(&fixture.limiter, &hash);
@@ -456,12 +455,11 @@ async fn legacy_failure_logger_ignores_metadata_rejection_marker() {
         String::from("litellm_legacy_limiter_rejected"),
         Json::Text(String::from("another-handler")),
     );
-    let raw_payload = Arc::new(payload(None, None));
     let raw_event = Arc::new(delivered_event(
-        &fixture,
+        payload(None, None),
         metadata,
         delivery_options("call-admitted", &[]),
-        &raw_payload,
+        &fixture,
     ));
     deliver_event(&fixture, raw_event).await;
     let key = key_for(&fixture.limiter, &hash);
@@ -481,12 +479,11 @@ async fn legacy_failure_logger_reads_marker_from_error_information() {
     let marker = CommonProxyErrors::MaxParallelRequestLimitReached.as_str();
     let mut failed_payload = payload(None, None);
     failed_payload.error_information = Some(error_information(Some(marker)));
-    let raw_payload = Arc::new(failed_payload);
     let raw_event = Arc::new(delivered_event(
-        &fixture,
+        failed_payload,
         failure_metadata_for(&admitted, &hash),
         delivery_options("call-admitted", &[]),
-        &raw_payload,
+        &fixture,
     ));
     deliver_event(&fixture, raw_event).await;
     let key = key_for(&fixture.limiter, &hash);

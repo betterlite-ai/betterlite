@@ -42,11 +42,11 @@ use crate::proxy_logging::state::{ProxyLoggingError, callbacks};
 use crate::proxy_logging::testing;
 use crate::proxy_router::handle::RouterHandle;
 use support::{
-    admit, assert_header, assert_rate_limit_rejection, auth, count, decision, details, entries,
-    event, exception, expect_success_counters, fixture, fixture_with, flush_tasks, hashed_key,
-    install_default_router, key_for, memory_cache, minute_counter, payload, payload_for_call,
-    read_counter, read_entry, request, requests_for, response, stub_builtins, success_call, text,
-    v3_set,
+    admit, assert_header, assert_rate_limit_rejection, auth, count, decision, delivered_event,
+    details, entries, exception, expect_success_counters, fixture, fixture_with, flush_tasks,
+    hashed_key, install_default_router, key_for, memory_cache, minute_counter, payload,
+    payload_for_call, plain_delivery, read_counter, read_entry, request, requests_for, response,
+    stub_builtins, success_call, text, v3_set,
 };
 
 #[tokio::test]
@@ -55,11 +55,11 @@ async fn legacy_second_concurrent_call_is_refused_and_admitted_after_success() {
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
     let mut data = request(r#"{"model":"gpt-test"}"#);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the first call admits");
     flush_tasks(&fixture.tasks).await;
-    let refused = admit(&fixture.limiter, &auth, &mut data)
+    let refused = admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect_err("the second concurrent call is refused");
     assert_rate_limit_rejection(refused);
@@ -73,13 +73,14 @@ async fn legacy_second_concurrent_call_is_refused_and_admitted_after_success() {
         IndexMap::new(),
         decision(r#"{"object":"chat.completion","usage":{"total_tokens":0}}"#),
     );
+    let event = delivered_event(payload(None, None), metadata, plain_delivery(), &fixture);
     fixture
         .limiter
         .success
-        .async_log_success_call(event(payload(None, None), metadata), call)
+        .async_log_success_call(Arc::new(event), call)
         .await
         .expect("the success logs");
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the finished call frees the slot");
     flush_tasks(&fixture.tasks).await;
@@ -91,7 +92,7 @@ async fn legacy_pre_call_reads_global_cap_from_request_metadata() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1"}"#);
     let mut data = request(r#"{"model":"gpt-test","metadata":{"global_max_parallel_requests":1}}"#);
-    let refused = admit(&fixture.limiter, &auth, &mut data)
+    let refused = admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect_err("the global cap refuses the first call at one");
     assert_rate_limit_rejection(refused);
@@ -103,12 +104,12 @@ async fn legacy_failed_call_frees_the_slot() {
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
     let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the first call admits");
     flush_tasks(&fixture.tasks).await;
     let mut concurrent = request(r#"{"model":"gpt-test","litellm_call_id":"call-refused"}"#);
-    let refused = admit(&fixture.limiter, &auth, &mut concurrent)
+    let refused = admit(&mut concurrent, &auth, &fixture.limiter)
         .await
         .expect_err("the second concurrent call is refused");
     assert_eq!(exception(refused).code, "429");
@@ -116,15 +117,17 @@ async fn legacy_failed_call_frees_the_slot() {
     fixture
         .limiter
         .failure
-        .async_log_failure_event(event(
+        .async_log_failure_event(Arc::new(delivered_event(
             payload_for_call("call-admitted", Some("upstream failed")),
             metadata,
-        ))
+            plain_delivery(),
+            &fixture,
+        )))
         .await
         .expect("the failure logs");
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the failed call frees the slot");
     flush_tasks(&fixture.tasks).await;
@@ -136,7 +139,7 @@ async fn legacy_success_counts_response_tokens_in_minute_tpm() {
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
     let mut data = request(r#"{"model":"gpt-test"}"#);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
@@ -145,10 +148,11 @@ async fn legacy_success_counts_response_tokens_in_minute_tpm() {
         IndexMap::new(),
         decision(r#"{"object":"chat.completion","usage":{"total_tokens":42}}"#),
     );
+    let event = delivered_event(payload(None, None), metadata, plain_delivery(), &fixture);
     fixture
         .limiter
         .success
-        .async_log_success_call(event(payload(None, None), metadata), call)
+        .async_log_success_call(Arc::new(event), call)
         .await
         .expect("the success logs");
     let key = key_for(&fixture.limiter, &hash);
@@ -177,7 +181,7 @@ async fn legacy_catalog_reads_deployment_defaults_and_none_without_router() {
     );
     let auth = auth(r#"{"api_key":"key-1"}"#);
     let mut data = request(r#"{"model":"gpt-test"}"#);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the model limits admit");
     flush_tasks(&fixture.tasks).await;
@@ -336,7 +340,7 @@ async fn legacy_post_call_success_adds_remaining_headers_and_preserves_hidden() 
         r#"{"api_key":"key-1","tpm_limit":100,"rpm_limit":10,"max_parallel_requests":2,"budget_reset_at":"2024-01-01T00:00:00"}"#,
     );
     let mut data = request(r#"{"model":"gpt-test"}"#);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
@@ -414,7 +418,7 @@ async fn legacy_success_logger_settles_key_user_team_end_user_and_model_counters
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
     let hash = hashed_key(&auth);
     let mut data = request(r#"{"model":"gpt-test"}"#);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
@@ -434,10 +438,11 @@ async fn legacy_success_logger_settles_key_user_team_end_user_and_model_counters
         call_details,
         decision(r#"{"object":"chat.completion","usage":{"total_tokens":7}}"#),
     );
+    let event = delivered_event(payload(None, None), metadata, plain_delivery(), &fixture);
     fixture
         .limiter
         .success
-        .async_log_success_call(event(payload(None, None), metadata), call)
+        .async_log_success_call(Arc::new(event), call)
         .await
         .expect("the success logs");
     expect_success_counters(&fixture.limiter, &hash, &minute).await;
@@ -449,7 +454,7 @@ async fn legacy_success_logger_ignores_payload_end_user_without_kwargs_user() {
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
     let hash = hashed_key(&auth);
     let mut data = request(r#"{"model":"gpt-test"}"#);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
@@ -463,7 +468,15 @@ async fn legacy_success_logger_ignores_payload_end_user_without_kwargs_user() {
     fixture
         .limiter
         .success
-        .async_log_success_call(event(payload(Some("end-1"), None), metadata), call)
+        .async_log_success_call(
+            Arc::new(delivered_event(
+                payload(Some("end-1"), None),
+                metadata,
+                plain_delivery(),
+                &fixture,
+            )),
+            call,
+        )
         .await
         .expect("the success logs");
     let key = format!("{hash}::{minute}::request_count");
@@ -487,7 +500,15 @@ async fn legacy_success_logger_ignores_an_event_without_user_api_key() {
     fixture
         .limiter
         .success
-        .async_log_success_call(event(payload(None, None), IndexMap::new()), call)
+        .async_log_success_call(
+            Arc::new(delivered_event(
+                payload(None, None),
+                IndexMap::new(),
+                plain_delivery(),
+                &fixture,
+            )),
+            call,
+        )
         .await
         .expect("the success logging never fails the caller");
     assert_eq!(
@@ -502,16 +523,18 @@ async fn legacy_failure_logger_skips_limiter_errors_and_missing_key() {
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
     let mut data = request(r#"{"model":"gpt-test"}"#);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
     let limit_text = CommonProxyErrors::MaxParallelRequestLimitReached.as_str();
     let skipped_message = format!("{limit_text} from the limiter");
-    let skipped = event(
+    let skipped = Arc::new(delivered_event(
         payload(None, Some(&skipped_message)),
         entries(&[("user_api_key", Json::Text(hash.clone()))]),
-    );
+        plain_delivery(),
+        &fixture,
+    ));
     fixture
         .limiter
         .failure
@@ -520,7 +543,12 @@ async fn legacy_failure_logger_skips_limiter_errors_and_missing_key() {
         .expect("the failure logs");
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    let missing = event(payload(None, Some("other")), IndexMap::new());
+    let missing = Arc::new(delivered_event(
+        payload(None, Some("other")),
+        IndexMap::new(),
+        plain_delivery(),
+        &fixture,
+    ));
     fixture
         .limiter
         .failure
@@ -536,11 +564,11 @@ async fn legacy_failure_logger_releases_key_and_global_slots() {
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
     let mut data = request(r#"{"model":"gpt-test"}"#);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
-    let global = event(
+    let global = Arc::new(delivered_event(
         payload(None, Some("other")),
         entries(&[
             ("user_api_key", Json::Text(hash.clone())),
@@ -549,7 +577,9 @@ async fn legacy_failure_logger_releases_key_and_global_slots() {
                 Json::Number(Number::from(5_i64)),
             ),
         ]),
-    );
+        plain_delivery(),
+        &fixture,
+    ));
     fixture
         .limiter
         .failure

@@ -651,21 +651,25 @@ pub(super) async fn run_pre_call(
     Ok(returned.expect("the pre-call returns the request data"))
 }
 
-pub(super) struct FailureOptions<'a> {
-    pub(super) call_id: &'a str,
-    pub(super) excluded_fields: &'a [String],
+pub(super) struct FailureOptions<'delivery> {
+    pub(super) call_id: &'delivery str,
+    pub(super) excluded_fields: &'delivery [String],
     pub(super) redaction: RequestRedaction,
 }
 
-pub(super) const fn delivery_options<'a>(
-    call_id: &'a str,
-    excluded_fields: &'a [String],
-) -> FailureOptions<'a> {
+pub(super) const fn delivery_options<'delivery>(
+    call_id: &'delivery str,
+    excluded_fields: &'delivery [String],
+) -> FailureOptions<'delivery> {
     FailureOptions {
         call_id,
         excluded_fields,
         redaction: RequestRedaction::LoggerDecides,
     }
+}
+
+pub(super) const fn plain_delivery() -> FailureOptions<'static> {
+    delivery_options("", &[])
 }
 
 fn proxy_exception_ref(error: &ProxyHookError) -> &ProxyException {
@@ -738,13 +742,13 @@ pub(super) fn failure_payload(error: &ProxyHookError, call_id: &str) -> Standard
 }
 
 pub(super) fn delivered_event(
-    fixture: &LegacyFixture,
+    payload: StandardLoggingPayload,
     metadata: IndexMap<String, Json>,
     options: FailureOptions<'_>,
-    payload: &Arc<StandardLoggingPayload>,
+    fixture: &LegacyFixture,
 ) -> LoggerEvent {
-    let delivery = FailureDelivery {
-        payload,
+    FailureDelivery {
+        payload: &Arc::new(payload),
         dynamic_params: Arc::new(Json::Object(IndexMap::new())),
         litellm_metadata: Arc::new(metadata),
         stream: false,
@@ -754,10 +758,9 @@ pub(super) fn delivered_event(
             created: 0,
         },
         request_redaction: options.redaction,
-    };
-    delivery
-        .event_for(fixture.limiter.failure.as_ref())
-        .expect("the failure event builds")
+    }
+    .event_for(fixture.limiter.failure.as_ref())
+    .expect("the failure event builds")
 }
 
 pub(super) async fn deliver_failure(
@@ -766,8 +769,12 @@ pub(super) async fn deliver_failure(
     metadata: IndexMap<String, Json>,
     options: FailureOptions<'_>,
 ) -> Arc<LoggerEvent> {
-    let payload = Arc::new(failure_payload(error, options.call_id));
-    let event = Arc::new(delivered_event(fixture, metadata, options, &payload));
+    let event = Arc::new(delivered_event(
+        failure_payload(error, options.call_id),
+        metadata,
+        options,
+        fixture,
+    ));
     deliver_event(fixture, Arc::clone(&event)).await;
     event
 }
