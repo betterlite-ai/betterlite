@@ -113,9 +113,7 @@ async fn legacy_bounded_verbose_console_offloads_writes_and_caps_pending_lines()
     assert!(accepted);
     assert!(!bounded.print_line("line-overflow"));
     let (mutex, ready) = gate.as_ref();
-    let mut released = mutex.lock().unwrap_or_else(PoisonError::into_inner);
-    *released = true;
-    drop(released);
+    *mutex.lock().unwrap_or_else(PoisonError::into_inner) = true;
     ready.notify_all();
     flush_tasks(&tasks).await;
     let printed = console
