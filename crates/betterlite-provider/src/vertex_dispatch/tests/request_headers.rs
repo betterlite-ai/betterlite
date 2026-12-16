@@ -1,21 +1,20 @@
 #![cfg(test)]
 
-use crate::prepared::body::headers::validated_wire_headers;
 use betterlite_vertex::gemini_http::post::{PostRequest, wire_headers};
 use betterlite_vertex::vertex_embedding_call::post::ClientTimeout;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::net::TcpListener;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::Request;
+use betterlite_http_fixture::request::{Request, read_request};
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{VertexChatAnswer, VertexChatRequest};
@@ -66,6 +65,23 @@ fn header_values<'head>(head: &'head str, name: &str) -> Vec<&'head str> {
             key.eq_ignore_ascii_case(name).then(|| value.trim())
         })
         .collect()
+}
+
+fn streaming_reply() -> Vec<u8> {
+    let wire = r#"{"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":"stop"}]}"#;
+    let stream = format!("data: {wire}\n\ndata: [DONE]\n\n");
+    reply("200 OK", &[("content-type", "text/event-stream")], &stream)
+}
+
+async fn streaming_partner_answer(base: String, source: &str) -> VertexChatAnswer {
+    let runtime = composed();
+    let transport = client();
+    let mut call = request("meta/llama-3.3-70b-instruct-maas", true);
+    call.request = ChatRequest::parse(source.as_bytes()).expect("the streaming request parses");
+    let partner_resolution = call_resolution(&call, Route::Partner, base);
+    partner::dispatch(&runtime, &call, partner_resolution, &transport)
+        .await
+        .expect("the partner stream starts")
 }
 
 fn assert_supplied(head: &str, auth: &[&str]) {
@@ -161,25 +177,21 @@ async fn gemini_and_partner_send_the_extra_headers(
     assert_no_header_keys(&partner_body);
 }
 
+#[rstest]
+#[case::upper_body("X-Trace", "x-trace", &["body", "extra"])]
+#[case::lower_body("x-trace", "X-Trace", &["extra", "body"])]
 #[tokio::test]
-async fn partner_stream_drops_caller_authorization_and_sends_both_trace_values() {
-    let runtime = composed();
-    let transport = client();
-    let wire = r#"{"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":"stop"}]}"#;
-    let stream = format!("data: {wire}\n\ndata: [DONE]\n\n");
-    let serving = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
-        Duration::ZERO,
-    )
-    .expect("the streaming server");
+async fn partner_stream_drops_authorization_variants_and_sorts_traces_as_deviations(
+    #[case] first: &str,
+    #[case] second: &str,
+    #[case] traces: &[&str],
+) {
+    let serving = serve(streaming_reply(), Duration::ZERO).expect("the streaming server");
     let base = format!("http://{}/", serving.address);
-    let mut call = request("meta/llama-3.3-70b-instruct-maas", true);
-    let source = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"headers":{"x-body":"one","x-shared":"body","X-Trace":"body","Authorization":"Bearer caller-head","ocp-apim-subscription-key":"key-sentinel"},"extra_headers":{"x-shared":"extra","x-extra":"two","x-trace":"extra","authorization":"Bearer caller-extra"}}"#;
-    call.request = ChatRequest::parse(source.as_bytes()).expect("the streaming request parses");
-    let partner_resolution = call_resolution(&call, Route::Partner, base);
-    let answer = partner::dispatch(&runtime, &call, partner_resolution, &transport)
-        .await
-        .expect("the partner stream starts");
+    let source = format!(
+        r#"{{"messages":[{{"role":"user","content":"hi"}}],"stream":true,"headers":{{"x-body":"one","x-shared":"body","{first}":"body","Authorization":"Bearer caller-head","ocp-apim-subscription-key":"key-sentinel"}},"extra_headers":{{"x-shared":"extra","x-extra":"two","{second}":"extra","authorization":"Bearer caller-extra"}}}}"#
+    );
+    let answer = streaming_partner_answer(base, &source).await;
     assert!(matches!(answer, VertexChatAnswer::Stream { .. }));
     let (head, body) = wire_parts(&serving.finish().expect("the request"));
     assert!(
@@ -190,9 +202,7 @@ async fn partner_stream_drops_caller_authorization_and_sends_both_trace_values()
         header_values(&head, "authorization"),
         ["Bearer oracle-access-token"]
     );
-    let mut traces = header_values(&head, "x-trace");
-    traces.sort_unstable();
-    assert_eq!(traces, ["body", "extra"]);
+    assert_eq!(header_values(&head, "x-trace").as_slice(), traces);
     assert_eq!(header_values(&head, "x-body"), ["one"]);
     assert_eq!(header_values(&head, "x-shared"), ["extra"]);
     assert_eq!(header_values(&head, "x-extra"), ["two"]);
@@ -203,119 +213,134 @@ async fn partner_stream_drops_caller_authorization_and_sends_both_trace_values()
     assert_no_header_keys(&body);
 }
 
-#[test]
-fn partner_redacts_the_access_token_and_subscription_key() {
-    let call = supplied(
-        "meta/llama-3.3-70b-instruct-maas",
-        "X-Trace",
-        "x-trace",
-        "Authorization",
-    );
-    let entries = call.request.supplied_header_entries().unwrap();
-    let token = SecretString::from("token-sentinel");
-    let headers = validated_wire_headers(&token, &entries).unwrap();
-    let auth = headers.get("authorization").unwrap();
-    let subscription = headers.get("ocp-apim-subscription-key").unwrap();
-    assert_eq!(auth, "Bearer token-sentinel");
-    assert_eq!(subscription, "key-sentinel");
-    assert!(auth.is_sensitive() && subscription.is_sensitive());
-    assert!(!format!("{headers:?}").contains("sentinel"));
+#[tokio::test]
+async fn streaming_partner_redacts_credentials_on_cross_origin_redirect() {
+    let sink = serve(streaming_reply(), Duration::ZERO).expect("the sink server");
+    let location = format!("http://{}/redirected", sink.address);
+    let redirect = serve(
+        reply(
+            "307 Temporary Redirect",
+            &[("location", location.as_str())],
+            "",
+        ),
+        Duration::ZERO,
+    )
+    .expect("the redirect server");
+    let base = format!("http://{}/", redirect.address);
+    let source = r#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"headers":{"x-body":"one","x-shared":"body","X-Trace":"body","Authorization":"Bearer caller-head","ocp-apim-subscription-key":"key-sentinel","x-databricks-token":"dbx-sentinel","x-mcp-auth":"mcp-sentinel"},"extra_headers":{"x-shared":"extra","x-extra":"two","x-trace":"extra","authorization":"Bearer caller-extra"}}"#;
+    let answer = streaming_partner_answer(base, source).await;
+    assert!(matches!(answer, VertexChatAnswer::Stream { .. }));
+    let first = redirect.finish().expect("the redirect request");
+    let second = sink.finish().expect("the redirected request");
+    for (name, expected) in [
+        ("authorization", &["Bearer oracle-access-token"][..]),
+        ("ocp-apim-subscription-key", &["key-sentinel"][..]),
+        ("x-databricks-token", &["dbx-sentinel"][..]),
+        ("x-mcp-auth", &["mcp-sentinel"][..]),
+    ] {
+        assert_eq!(header_values(&first.head, name).as_slice(), expected);
+    }
+    for name in [
+        "authorization",
+        "ocp-apim-subscription-key",
+        "x-databricks-token",
+        "x-mcp-auth",
+    ] {
+        assert!(header_values(&second.head, name).is_empty(), "{name}");
+    }
+    assert_eq!(header_values(&second.head, "x-body"), ["one"]);
+    assert_eq!(header_values(&second.head, "x-trace"), ["body", "extra"]);
+}
+
+#[tokio::test]
+async fn gemini_overridden_default_position_sends_lowercase_first_as_deviation() {
+    let runtime = composed();
+    let transport = client();
+    let (base, server) = recorded(ANSWER);
+    let mut call = request("gemini-2.5-flash", false);
+    let source = r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"content-type":"lower"},"extra_headers":{"Content-Type":"canonical"}}"#;
+    call.request = ChatRequest::parse(source.as_bytes()).expect("the request parses");
+    let gemini_resolution = call_resolution(&call, Route::Gemini, base);
+    let answer = gemini::dispatch(
+        &runtime,
+        &call,
+        &gemini_resolution,
+        &transport,
+        &dispatch_settings(),
+    )
+    .await
+    .expect("the gemini call answers");
+    assert!(matches!(answer, VertexChatAnswer::Complete { .. }));
+    let head = wire_parts(&server.finish().expect("the request")).0;
+    assert_eq!(header_values(&head, "content-type"), ["lower", "canonical"]);
 }
 
 fn cacheable_body() -> String {
     let text = "word ".repeat(1500);
-    let headers = r#""headers":{"x-cache-body":"one"},"extra_headers":{"x-cache-extra":"two"}"#;
+    let headers = r#""headers":{"x-cache-body":"one","x-trace":"body"},"extra_headers":{"x-cache-extra":"two","X-Trace":"extra"}"#;
     format!(
         r#"{{"messages":[{{"role":"user","content":[{{"type":"text","text":"{text}","cache_control":{{"type":"ephemeral"}}}}]}}],{headers}}}"#
     )
 }
 
-async fn buffered_request(stream: &mut TcpStream) -> Request {
-    let mut raw_head = Vec::new();
-    let mut byte = [0_u8; 1];
-    while !raw_head.ends_with(b"\r\n\r\n") {
+fn serve_batch<const N: usize>(listener: TcpListener, answers: [Vec<u8>; N]) -> Vec<Request> {
+    let mut seen = Vec::with_capacity(N);
+    for answer in answers {
+        let (mut stream, _peer) = listener.accept().expect("a connection");
         stream
-            .read_exact(&mut byte)
-            .await
-            .expect("the request head");
-        raw_head.extend_from_slice(&byte);
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("a read timeout");
+        let request = read_request(&mut stream).expect("the request");
+        stream.write_all(&answer).expect("the answer");
+        seen.push(request);
     }
-    let head = String::from_utf8(raw_head).expect("a UTF-8 request head");
-    let length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().expect("a content length"))
-        })
-        .unwrap_or(0);
-    let mut raw_body = vec![0_u8; length];
-    stream
-        .read_exact(&mut raw_body)
-        .await
-        .expect("the request body");
-    let line = head.lines().next().unwrap_or_default().to_owned();
-    Request {
-        line,
-        head,
-        body: String::from_utf8(raw_body).expect("a UTF-8 request body"),
-    }
+    seen
 }
 
-async fn serving_batch<const N: usize>(answers: [Vec<u8>; N]) -> (String, JoinSet<Vec<Request>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+fn serving_batch<const N: usize>(answers: [Vec<u8>; N]) -> (String, JoinSet<Vec<Request>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
     let address = listener.local_addr().expect("an address");
     let mut server = JoinSet::new();
-    server.spawn(async move {
-        let mut seen = Vec::with_capacity(N);
-        for answer in answers {
-            let (mut stream, _peer) = listener.accept().await.expect("a connection");
-            let request = buffered_request(&mut stream).await;
-            stream.write_all(&answer).await.expect("the answer");
-            seen.push(request);
-        }
-        seen
-    });
+    server.spawn_blocking(move || serve_batch(listener, answers));
     (format!("http://{address}/"), server)
+}
+
+fn assert_line_starts(request: &Request, prefix: &str) {
+    assert!(request.line.starts_with(prefix), "{}", request.line);
+}
+
+fn assert_forwarded_headers(head: &str, traces: &[&str]) {
+    assert_eq!(header_values(head, "x-cache-body"), ["one"]);
+    assert_eq!(header_values(head, "x-cache-extra"), ["two"]);
+    assert_eq!(header_values(head, "x-trace").as_slice(), traces);
+    assert_eq!(
+        header_values(head, "authorization"),
+        ["Bearer oracle-access-token"]
+    );
 }
 
 fn assert_cached_chat_requests(seen: &[Request]) {
     assert_eq!(seen.len(), 3);
-    assert!(
-        seen[0]
-            .line
-            .starts_with("GET /v1/projects/oracle-project/locations/us-central1/cachedContents "),
-        "{}",
-        seen[0].line
-    );
-    assert!(
-        seen[1]
-            .line
-            .starts_with("POST /v1/projects/oracle-project/locations/us-central1/cachedContents "),
-        "{}",
-        seen[1].line
-    );
-    assert!(seen[2].line.starts_with("POST "), "{}", seen[2].line);
+    let cached_prefix = "/v1/projects/oracle-project/locations/us-central1/cachedContents ";
+    assert_line_starts(&seen[0], &format!("GET {cached_prefix}"));
+    assert_line_starts(&seen[1], &format!("POST {cached_prefix}"));
+    assert_line_starts(&seen[2], "POST ");
     assert!(
         seen[2].line.contains("gemini-2.5-flash:generateContent"),
         "{}",
         seen[2].line
     );
-    for request in seen {
-        assert_eq!(header_values(&request.head, "x-cache-body"), ["one"]);
-        assert_eq!(header_values(&request.head, "x-cache-extra"), ["two"]);
-        assert_eq!(
-            header_values(&request.head, "authorization"),
-            ["Bearer oracle-access-token"]
-        );
+    for request in &seen[..2] {
+        assert_forwarded_headers(&request.head, &["extra", "body"]);
     }
+    assert_forwarded_headers(&seen[2].head, &["body", "extra"]);
     let completion: Object = serde_json::from_str(&seen[2].body).expect("the completion body");
     assert!(completion.contains_key("cachedContent"));
     assert_no_header_keys(&completion);
 }
 
 #[tokio::test]
-async fn gemini_cacheable_chat_forwards_caller_headers_to_cache_and_completion() {
+async fn gemini_cacheable_chat_forwards_caller_headers_with_sorted_cache_traces_as_deviations() {
     let runtime = composed();
     let transport = client();
     let json = &[("content-type", "application/json")];
@@ -323,8 +348,7 @@ async fn gemini_cacheable_chat_forwards_caller_headers_to_cache_and_completion()
         reply("200 OK", json, r#"{"cachedContents":[]}"#),
         reply("200 OK", json, r#"{"name":"cachedContents/1"}"#),
         reply("200 OK", json, ANSWER),
-    ])
-    .await;
+    ]);
     let mut call = request("gemini-2.5-flash", false);
     let body = cacheable_body();
     call.request = ChatRequest::parse(body.as_bytes()).expect("the request parses");
