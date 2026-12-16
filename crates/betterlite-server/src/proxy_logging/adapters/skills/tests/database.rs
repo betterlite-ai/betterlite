@@ -134,30 +134,14 @@ fn expected_state() -> JsonValue {
     JsonValue::Object(state)
 }
 
-fn assert_skill_tool(tool: &JsonValue) {
-    assert_eq!(
-        tool.get("name").and_then(JsonValue::as_str),
-        Some("litellm_skill_demo")
-    );
+fn assert_tool(tool: &JsonValue, name: &str, description: &str, schema: &str) {
+    assert_eq!(tool.get("name").and_then(JsonValue::as_str), Some(name));
     assert_eq!(
         tool.get("description").and_then(JsonValue::as_str),
-        Some("Use the skill.")
+        Some(description)
     );
-    let schema = parse_json(EMPTY_SCHEMA);
-    assert_eq!(tool.get("input_schema"), Some(&schema));
-}
-
-fn assert_code_tool(tool: &JsonValue) {
-    assert_eq!(
-        tool.get("name").and_then(JsonValue::as_str),
-        Some("litellm_code_execution")
-    );
-    assert_eq!(
-        tool.get("description").and_then(JsonValue::as_str),
-        Some(CODE_EXECUTION_DESCRIPTION)
-    );
-    let schema = parse_json(CODE_SCHEMA);
-    assert_eq!(tool.get("input_schema"), Some(&schema));
+    let expected = parse_json(schema);
+    assert_eq!(tool.get("input_schema"), Some(&expected));
 }
 
 fn assert_injected_payload(data: &JsonMap) {
@@ -168,8 +152,18 @@ fn assert_injected_payload(data: &JsonMap) {
     );
     let tools = data.get("tools").and_then(JsonValue::as_array).unwrap();
     assert_eq!(tools.len(), 2_usize);
-    assert_skill_tool(&tools[0]);
-    assert_code_tool(&tools[1]);
+    assert_tool(
+        &tools[0],
+        "litellm_skill_demo",
+        "Use the skill.",
+        EMPTY_SCHEMA,
+    );
+    assert_tool(
+        &tools[1],
+        "litellm_code_execution",
+        CODE_EXECUTION_DESCRIPTION,
+        CODE_SCHEMA,
+    );
     let state = expected_state();
     assert_eq!(data.get("_litellm_skills_state"), Some(&state));
 }

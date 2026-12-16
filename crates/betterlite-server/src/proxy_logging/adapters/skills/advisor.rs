@@ -64,6 +64,11 @@ pub(super) fn build_ports(state: &ServerState) -> Arc<AdvisorPorts> {
     })
 }
 
+enum SubCallPath {
+    Dispatch,
+    Routing,
+}
+
 #[async_trait]
 impl AdvisorSubCalls for AdvisorTransport {
     fn serves(&self, model: &str) -> bool {
@@ -76,15 +81,15 @@ impl AdvisorSubCalls for AdvisorTransport {
     }
 
     async fn executor(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
-        self.forward_dispatch(&call).await
+        self.forward(&call, SubCallPath::Dispatch).await
     }
 
     async fn routed(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
-        self.forward_routing(&call).await
+        self.forward(&call, SubCallPath::Routing).await
     }
 
     async fn direct(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
-        self.forward_dispatch(&call).await
+        self.forward(&call, SubCallPath::Dispatch).await
     }
 }
 
@@ -95,33 +100,23 @@ impl AdvisorTransport {
             .ok_or_else(|| unavailable("the advisor transport is detached"))
     }
 
-    async fn forward_dispatch(
+    async fn forward(
         &self,
         call: &AdvisorSubCall<'_>,
+        path: SubCallPath,
     ) -> Result<Json, MessagesExecuteError> {
         let data = call_map(call)?;
         let ports = self.connected()?;
-        let outcome = ports
-            .dispatch
-            .dispatch(data)
-            .await
-            .map_err(translate_failure)?;
-        outcome_json(outcome)
-    }
-
-    async fn forward_routing(
-        &self,
-        call: &AdvisorSubCall<'_>,
-    ) -> Result<Json, MessagesExecuteError> {
-        let data = call_map(call)?;
-        let ports = self.connected()?;
-        let Some(routing) = ports.routing.as_ref() else {
-            return Err(unavailable("the advisor router is not configured"));
-        };
-        let outcome = routing
-            .anthropic_messages(data, false)
-            .await
-            .map_err(translate_failure)?;
+        let outcome = match path {
+            SubCallPath::Dispatch => ports.dispatch.dispatch(data).await,
+            SubCallPath::Routing => {
+                let Some(routing) = ports.routing.as_ref() else {
+                    return Err(unavailable("the advisor router is not configured"));
+                };
+                routing.anthropic_messages(data, false).await
+            }
+        }
+        .map_err(translate_failure)?;
         outcome_json(outcome)
     }
 }

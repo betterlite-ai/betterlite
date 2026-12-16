@@ -16,6 +16,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
+use betterlite_core::api::messages_advisor::sub_call::AdvisorSubCalls as _;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::records::{CallSettings, MessagesNativeCallResult};
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
@@ -42,6 +43,7 @@ use self::support::{
     MESSAGE, STREAM, anthropic_config, caller, capture, dispatch_input, no_database_config, object,
     principal,
 };
+use super::advisor::{AdvisorTransport, build_ports};
 use super::lookup::SkillsLookup;
 use super::messages::{MessagesDispatchAdapter, MessagesDispatchAdapterError, request_map};
 use super::repository::{OwnedSkillRepository, SKILL_LOOKUP_TIMEOUT};
@@ -72,6 +74,17 @@ fn skills_building_the_hook_starts_no_python() {
     let hook = skills_hook(&state);
     assert_eq!(hook.class_name(), "SkillsInjectionHook");
     assert!(Python::try_attach(|_| ()).is_none());
+}
+
+#[test]
+fn skills_advisor_transport_serves_router_models_only() {
+    let state = state_for(&anthropic_config("http://127.0.0.1:1"));
+    let ports = build_ports(&state);
+    let transport = AdvisorTransport {
+        ports: Arc::downgrade(&ports),
+    };
+    assert!(transport.serves("messages-test"));
+    assert!(!transport.serves("unlisted-model"));
 }
 
 #[tokio::test]
