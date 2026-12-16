@@ -24,12 +24,11 @@ use http::header::AUTHORIZATION;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use crate::openai_dispatch::error::OpenAiProviderError;
-use crate::openai_dispatch::headers::{chat_headers_entries, present_text};
+use crate::openai_dispatch::headers::present_text;
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::{
     convert,
-    headers::{insert_ordered_headers, supplied_error},
+    headers::{deployment_headers, insert_ordered_headers, supplied_error},
 };
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
@@ -246,7 +245,7 @@ fn authenticated(
         insert_ordered_headers(&mut validated, supplied)?;
         validated
     } else {
-        chat_headers_entries(&resolved, supplied, false).map_err(openai_failure)?
+        deployment_headers(&resolved, supplied, false, None)?
     };
     Ok(Authenticated {
         url: complete_url(runtime, base),
@@ -274,16 +273,4 @@ pub(super) fn copilot_embedding_failure(error: &CopilotEmbeddingError) -> Operat
         return provider_error(status, error);
     }
     failure(error.to_string())
-}
-
-fn openai_failure(error: OpenAiProviderError) -> OperationError {
-    let message = error.to_string();
-    match error {
-        OpenAiProviderError::Operation(source) => source,
-        OpenAiProviderError::UnsupportedOperation
-        | OpenAiProviderError::Deployment(_)
-        | OpenAiProviderError::Text(_)
-        | OpenAiProviderError::Reply { .. }
-        | OpenAiProviderError::FieldType { .. } => failure(message),
-    }
 }

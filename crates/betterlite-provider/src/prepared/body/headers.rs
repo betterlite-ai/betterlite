@@ -125,21 +125,6 @@ const fn accept_literal(stream: bool) -> &'static str {
         "application/json"
     }
 }
-pub(crate) fn experimental_headers(
-    deployment: &Deployment,
-    accept: Option<&'static str>,
-    entries: &HeaderEntries,
-) -> Result<HeaderMap, OperationError> {
-    let ordered = validated_entries(deployment.api_key.as_ref(), entries);
-    let mut headers = HeaderMap::new();
-    if let Some(value) = accept {
-        headers.insert(ACCEPT, HeaderValue::from_static(value));
-    }
-    insert_ordered_headers(&mut headers, &ordered)?;
-    url_authorization(&mut headers, deployment)?;
-    Ok(headers)
-}
-
 pub(crate) fn openai_headers(
     deployment: &Deployment,
     stream: bool,
@@ -149,32 +134,46 @@ pub(crate) fn openai_headers(
         Some(chat) => chat.supplied_header_entries().map_err(supplied_error)?,
         None => HeaderEntries::new(),
     };
-    if is_experimental(deployment) {
-        return experimental_headers(deployment, Some(accept_literal(stream)), &entries);
-    }
-    sdk_chat_headers(deployment, accept_literal(stream), &entries)
+    deployment_headers(
+        deployment,
+        &entries,
+        is_experimental(deployment),
+        Some(accept_literal(stream)),
+    )
 }
 
-pub(crate) fn sdk_chat_headers(
+// The adapter sets Accept for each call. The SDK composition uses JSON even on a stream.
+pub(crate) fn deployment_headers(
     deployment: &Deployment,
-    accept: &'static str,
     entries: &HeaderEntries,
+    experimental: bool,
+    accept: Option<&'static str>,
 ) -> Result<HeaderMap, OperationError> {
-    let credential = deployment
-        .credential()
-        .ok_or(OperationError::MissingApiKey)?;
-    let mut ordered = HeaderEntries::from([
-        (
-            String::from("Authorization"),
-            credential.expose_secret().to_owned(),
-        ),
-        (String::from("Accept"), accept.to_owned()),
-    ]);
-    if let Some(org) = &deployment.organization {
-        ordered.insert(String::from("OpenAI-Organization"), org.clone());
-    }
-    ordered.extend(entries.clone());
     let mut headers = HeaderMap::new();
+    let ordered = if experimental {
+        if let Some(value) = accept {
+            headers.insert(ACCEPT, HeaderValue::from_static(value));
+        }
+        validated_entries(deployment.api_key.as_ref(), entries)
+    } else {
+        let credential = deployment
+            .credential()
+            .ok_or(OperationError::MissingApiKey)?;
+        let bearer = credential.expose_secret().to_owned();
+        let sdk_accept = accept.unwrap_or("application/json").to_owned();
+        let mut defaults = HeaderEntries::from([
+            (String::from("Authorization"), bearer),
+            (String::from("Accept"), sdk_accept),
+        ]);
+        if let Some(org) = &deployment.organization {
+            defaults.insert(String::from("OpenAI-Organization"), org.clone());
+        }
+        if accept.is_none() {
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        }
+        defaults.extend(entries.clone());
+        defaults
+    };
     insert_ordered_headers(&mut headers, &ordered)?;
     url_authorization(&mut headers, deployment)?;
     Ok(headers)

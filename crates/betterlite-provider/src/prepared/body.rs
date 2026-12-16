@@ -228,7 +228,9 @@ where
     U: DeserializeOwned,
 {
     let wire = serde_json::to_value(value).map_err(|source| OperationError::Encode { source })?;
-    serde_json::from_value(wire).map_err(headers::supplied_error)
+    serde_json::from_value(wire).map_err(|source| OperationError::Parameters {
+        source: ParameterError::Encode { source },
+    })
 }
 
 pub(crate) fn encode(fields: IndexMap<String, JsonValue>) -> Result<Vec<u8>, OperationError> {

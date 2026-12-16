@@ -6,7 +6,7 @@ use secrecy::ExposeSecret as _;
 
 use crate::operation::OperationError;
 use crate::prepared::body::authorization_value;
-use crate::prepared::body::headers::{experimental_headers, insert_headers, sdk_chat_headers};
+use crate::prepared::body::headers::{deployment_headers, insert_headers};
 use crate::prepared::deployment::Deployment;
 
 use super::call::Composition;
@@ -51,22 +51,7 @@ pub fn chat_headers(
         .flatten()
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    chat_headers_entries(deployment, &entries, experimental)
-}
-
-pub fn chat_headers_entries(
-    deployment: &Deployment,
-    entries: &HeaderEntries,
-    experimental: bool,
-) -> Result<HeaderMap, OpenAiProviderError> {
-    if experimental {
-        return experimental_headers(deployment, None, entries).map_err(OpenAiProviderError::from);
-    }
-    let mut headers = sdk_chat_headers(deployment, "application/json", entries)?;
-    headers
-        .entry(CONTENT_TYPE)
-        .or_insert(HeaderValue::from_static("application/json"));
-    Ok(headers)
+    deployment_headers(deployment, &entries, experimental, None).map_err(OpenAiProviderError::from)
 }
 
 pub fn embedding_headers(
