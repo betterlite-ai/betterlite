@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::http::{HeaderMap, Method, header};
 use betterlite_core::api::deepgram::listen_metadata::query::decode_listen_query;
-use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput, parse_binary_body};
+use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput};
 use serde::Serialize;
 
 use super::is_form_content_type;
@@ -27,7 +27,7 @@ impl WebSocketBody {
             model: query_model(&route, query),
         };
         let body = serde_json::to_vec(&socket).ok()?;
-        let parsed = ParsedBody::from_client_body(parse_binary_body(&body));
+        let parsed = ParsedBody::from_client_body(serde_json::from_slice(&body).ok()?);
         let input = RequestBodyInput {
             method: Method::GET.to_string(),
             route_path: route,
