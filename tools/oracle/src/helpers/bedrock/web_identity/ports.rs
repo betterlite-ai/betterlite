@@ -9,7 +9,7 @@ use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSet
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use secrecy::SecretString;
 use std::fmt::Debug;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::with_default;
@@ -45,13 +45,13 @@ impl OidcClock for Ports {
 pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
     let client = SecretManagerClient::Vault(Arc::new(Ports(token.map(SecretString::from))));
     SecretLookup {
-        manager: Some(ManagerState {
+        manager: Arc::new(RwLock::new(Some(Arc::new(ManagerState {
             client,
             settings: Some(SecretManagerSettings::default()),
             system: Some(KeyManagementSystem::HashicorpVault),
             access_mode: SecretAccessMode::ReadOnly,
             hosted_keys: None,
-        }),
+        })))),
         oidc_http: Arc::new(Ports(None)),
         azure_tokens: Arc::new(Ports(None)),
         clock: Arc::new(Ports(None)),

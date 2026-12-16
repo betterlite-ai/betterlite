@@ -759,7 +759,7 @@ async fn client_b594_resolver_forwards_static_keys() {
         timeout: Duration::from_secs(5),
     };
     let secrets = SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(Ports),
         azure_tokens: Arc::new(Ports),
         clock: Arc::new(Ports),

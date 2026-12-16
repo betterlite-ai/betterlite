@@ -62,7 +62,7 @@ impl OidcClock for Offline {
 
 fn secrets() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(Offline),
         azure_tokens: Arc::new(Offline),
         clock: Arc::new(Offline),

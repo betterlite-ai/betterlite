@@ -1,3 +1,4 @@
+use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 use betterlite_http_fixture::reply::reply;
@@ -14,7 +15,12 @@ use crate::shared_ports::secrets::{OidcHttpClient, production_secret_lookup, tra
 #[test]
 fn secrets_production_lookup_has_no_manager_and_the_system_clock() {
     let lookup = production_secret_lookup(&environment(&[]));
-    assert!(lookup.manager.is_none());
+    let manager = lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(manager.is_none());
     assert!(lookup.clock.unix_seconds() > 1_600_000_000);
     let started = Instant::now();
     let current = lookup.clock.now();

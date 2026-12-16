@@ -263,7 +263,7 @@ impl OidcClock for NoOidc {
 
 fn chain() -> AwsCredentialChain {
     let secrets = SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidc),
         azure_tokens: Arc::new(NoOidc),
         clock: Arc::new(NoOidc),

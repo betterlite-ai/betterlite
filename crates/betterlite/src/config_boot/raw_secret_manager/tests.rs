@@ -112,7 +112,11 @@ fn staged_load_with(
         reads: Arc::clone(&reads),
         value,
     });
-    state.lookup.manager = Some(recording_manager(client));
+    *state
+        .lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(recording_manager(client)));
     let config = ConfigLoader {
         lookup: StagedLookup {
             secrets: &state.lookup,
@@ -141,11 +145,23 @@ fn absent_system_noop() {
     state
         .initialize(&projection, None, &env(&[]), None)
         .unwrap();
-    assert!(state.lookup.manager.is_none());
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(current.is_none());
     assert!(state.settings.is_none());
     let numeric = project("general_settings:\n  key_management_system: 5\n", &env(&[]));
     state.initialize(&numeric, None, &env(&[]), None).unwrap();
-    assert!(state.lookup.manager.is_none());
+    let after_numeric = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(after_numeric.is_none());
 }
 
 #[test]
@@ -163,7 +179,13 @@ fn system_from_environment() {
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
-    let manager = state.lookup.manager.as_ref().unwrap();
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
     assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
     assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
     let missing = project(
@@ -174,7 +196,13 @@ fn system_from_environment() {
     absent
         .initialize(&missing, None, &environment, None)
         .unwrap();
-    assert!(absent.lookup.manager.is_none());
+    let absent_current = absent
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(absent_current.is_none());
 }
 
 #[test]
@@ -207,7 +235,13 @@ fn literal_system_errors_are_reported() {
             source: ConfigBootError::InvalidKeyManagementSystem
         }
     ));
-    assert!(empty_state.lookup.manager.is_none());
+    let empty_current = empty_state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(empty_current.is_none());
 }
 
 #[test]
@@ -229,7 +263,13 @@ fn existing_client_skips_new_settings() {
             None,
         )
         .unwrap();
-    let manager = state.lookup.manager.as_ref().unwrap();
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
     assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
     assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
     assert!(state.settings.is_none());
@@ -279,7 +319,13 @@ fn settings_before_selection() {
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
-    let manager = state.lookup.manager.as_ref().unwrap();
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
     assert_eq!(manager.system, Some(KeyManagementSystem::AwsSecretManager));
     assert_eq!(manager.access_mode, SecretAccessMode::ReadAndWrite);
     assert_eq!(
@@ -309,7 +355,13 @@ fn selection_error_keeps_settings() {
             source: ConfigBootError::CustomManagerConfigPath
         }
     ));
-    assert!(state.lookup.manager.is_none());
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(current.is_none());
     let settings = state.settings.as_ref().unwrap();
     assert_eq!(settings.access_mode, SecretAccessMode::WriteOnly);
     assert_eq!(
@@ -340,8 +392,14 @@ fn settings_without_a_mapping_are_retained() {
         &environment,
     );
     assert_eq!(primary_secret_name(&state), Some("primary"));
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(
-        state.lookup.manager.as_ref().unwrap().system,
+        current.as_ref().unwrap().system,
         Some(KeyManagementSystem::AwsSecretManager)
     );
 }
@@ -357,7 +415,13 @@ fn missing_azure_uri_can_retry() {
     state
         .initialize(&projection, None, &env(&[]), None)
         .unwrap();
-    let missing = state.lookup.manager.as_ref().unwrap();
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let missing = current.as_ref().unwrap();
     assert!(missing.system.is_none());
     assert_eq!(missing.client.class_name(), "NoneType");
     assert_eq!(
@@ -370,7 +434,13 @@ fn missing_azure_uri_can_retry() {
     state
         .initialize(&projection, None, &environment, None)
         .unwrap();
-    let manager = state.lookup.manager.as_ref().unwrap();
+    let retried = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = retried.as_ref().unwrap();
     assert_eq!(manager.system, Some(KeyManagementSystem::AzureKeyVault));
     assert!(manager.settings.is_some());
     assert_eq!(
@@ -387,8 +457,14 @@ fn manager_only_credential_resolves_on_first_load() {
     let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
     let mut state = RawSecretManager::new(secret_lookup(None));
     initialize_with(&mut state, source, &environment);
+    let current = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(
-        state.lookup.manager.as_ref().unwrap().system,
+        current.as_ref().unwrap().system,
         Some(KeyManagementSystem::HashicorpVault)
     );
     let (api_key, reads) = staged_load_with(&mut state, source, &environment, "sk-manager");
@@ -401,8 +477,85 @@ fn manager_only_credential_resolves_on_first_load() {
         "general_settings:\n  key_management_system: aws_secret_manager\n",
         &environment,
     );
+    let still_installed = state
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(
-        state.lookup.manager.as_ref().unwrap().system,
+        still_installed.as_ref().unwrap().system,
         Some(KeyManagementSystem::HashicorpVault)
     );
+}
+
+#[test]
+fn initialize_reaches_a_lookup_cloned_before_it() {
+    let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
+    let mut state = RawSecretManager::new(secret_lookup(None));
+    let lookup_clone = state.lookup.clone();
+    initialize_with(
+        &mut state,
+        "general_settings:\n  key_management_system: hashicorp_vault\n",
+        &environment,
+    );
+    let current = lookup_clone
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
+    assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
+    assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
+}
+
+#[test]
+fn initialize_keeps_a_manager_another_holder_installed() {
+    let environment = env(&[("AWS_REGION_NAME", "us-east-1")]);
+    let mut state = RawSecretManager::new(secret_lookup(None));
+    let holder = state.lookup.clone();
+    let client: Arc<dyn SyncSecretReader> = Arc::new(RecordingReader {
+        reads: Arc::new(Mutex::new(Vec::new())),
+        value: "sk-manager",
+    });
+    *holder
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(recording_manager(client)));
+    initialize_with(
+        &mut state,
+        "general_settings:\n  key_management_system: aws_secret_manager\n  key_management_settings:\n    primary_secret_name: primary\n",
+        &environment,
+    );
+    assert!(state.settings.is_none());
+    let current = holder
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
+    assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
+    assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
+}
+
+#[test]
+fn initialize_selects_after_another_holder_cleared_it() {
+    let environment = env(&[("HCP_VAULT_TOKEN", "token")]);
+    let source = "general_settings:\n  key_management_system: hashicorp_vault\n";
+    let mut state = RawSecretManager::new(secret_lookup(None));
+    let holder = state.lookup.clone();
+    initialize_with(&mut state, source, &environment);
+    *holder
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    initialize_with(&mut state, source, &environment);
+    let current = holder
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = current.as_ref().unwrap();
+    assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
+    assert_eq!(manager.client.class_name(), "HashicorpSecretManager");
 }

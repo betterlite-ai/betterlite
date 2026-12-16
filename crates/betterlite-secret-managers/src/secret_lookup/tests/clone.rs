@@ -6,12 +6,15 @@ fn secret_lookup_clone_keeps_the_manager_and_the_tokens() {
         answer("second-token"),
         answer("third-token"),
     ];
-    let (mut lookup, http) = scripted_lookup(replies, &clock);
+    let (lookup, http) = scripted_lookup(replies, &clock);
     let manager = Arc::new(FakeManager::with(ManagerReply::Text("manager-value")));
-    lookup.manager = Some(manager_state(
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
         custom_client_with(&manager),
         Some(SecretManagerSettings::default()),
-    ));
+    )));
     let fetched = lookup
         .get_secret(&BTreeMap::new(), "oidc/google/first", None)
         .expect("the first token read should succeed");
@@ -36,4 +39,96 @@ fn secret_lookup_clone_keeps_the_manager_and_the_tokens() {
         .expect("the original does not see the clone's new token");
     assert_eq!(text_value(origin.as_ref()).as_deref(), Some("third-token"));
     assert_eq!(http.requests().len(), 3);
+}
+
+#[test]
+fn a_clone_reads_a_manager_installed_after_it() {
+    let original = base_lookup();
+    let mirror = original.clone();
+    let manager = Arc::new(FakeManager::with(ManagerReply::Text("manager-value")));
+    *original
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
+        custom_client_with(&manager),
+        Some(SecretManagerSettings::default()),
+    )));
+    let managed = mirror
+        .get_secret(&BTreeMap::new(), "db-password", None)
+        .expect("the clone reads the manager installed after it was made");
+    assert_eq!(
+        text_value(managed.as_ref()).as_deref(),
+        Some("manager-value")
+    );
+    assert_eq!(manager.reads(), vec!["db-password".to_owned()]);
+    *mirror
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    let variables = environment(&[("db-password", "env-value")]);
+    let local = original
+        .get_secret(&variables, "db-password", None)
+        .expect("the original reads the environment once the manager is cleared");
+    assert_eq!(text_value(local.as_ref()).as_deref(), Some("env-value"));
+}
+
+struct ClearingManager {
+    cell: SharedManager,
+}
+
+impl CustomSecretManager for ClearingManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "clearing"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        _secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        let mut current = match self.cell.try_write() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => panic!("the manager read holds no selection lock"),
+        };
+        *current = None;
+        Ok(Some(SecretString::from("manager-value")))
+    }
+}
+
+#[test]
+fn a_manager_read_holds_no_selection_lock() {
+    let lookup = base_lookup();
+    let clearing = Arc::new(ClearingManager {
+        cell: Arc::clone(&lookup.manager),
+    });
+    let client: Arc<dyn CustomSecretManager> = clearing;
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
+        SecretManagerClient::Custom(client),
+        Some(SecretManagerSettings::default()),
+    )));
+    let managed = lookup
+        .get_secret(&BTreeMap::new(), "db-password", None)
+        .expect("the manager read succeeds");
+    assert_eq!(
+        text_value(managed.as_ref()).as_deref(),
+        Some("manager-value")
+    );
+    let variables = environment(&[("db-password", "env-value")]);
+    let local = lookup
+        .get_secret(&variables, "db-password", None)
+        .expect("the next read answers the environment");
+    assert_eq!(text_value(local.as_ref()).as_deref(), Some("env-value"));
 }

@@ -1,11 +1,14 @@
 #[test]
 fn manager_reads_a_text_value_through_the_client() {
     let manager = Arc::new(FakeManager::with(ManagerReply::Text("manager-value")));
-    let mut lookup = base_lookup();
-    lookup.manager = Some(manager_state(
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
         custom_client_with(&manager),
         Some(SecretManagerSettings::default()),
-    ));
+    )));
     let value = lookup
         .get_secret(&BTreeMap::new(), "db-password", None)
         .expect("the manager read should succeed");
@@ -26,11 +29,14 @@ fn manager_text_becomes_a_boolean_only_for_the_python_literals(
     #[case] expected_bool: Option<bool>,
     #[case] expected_text: Option<&str>,
 ) {
-    let mut lookup = base_lookup();
-    lookup.manager = Some(manager_state(
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
         custom_client(ManagerReply::Text(text)),
         Some(SecretManagerSettings::default()),
-    ));
+    )));
     let value = lookup
         .get_secret(&BTreeMap::new(), "db-password", None)
         .expect("the manager read should succeed");
@@ -41,11 +47,14 @@ fn manager_text_becomes_a_boolean_only_for_the_python_literals(
 #[test]
 fn manager_dispatch_error_falls_back_to_the_environment() {
     let (logs, _guard) = capture_logs();
-    let mut lookup = base_lookup();
-    lookup.manager = Some(manager_state(
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
         custom_client(ManagerReply::Failure),
         Some(SecretManagerSettings::default()),
-    ));
+    )));
     let environment = environment(&[("db-password", "True")]);
     let value = lookup
         .get_secret(&environment, "db-password", None)
@@ -60,11 +69,14 @@ fn manager_dispatch_error_falls_back_to_the_environment() {
 
 #[test]
 fn manager_dispatch_error_without_an_environment_value_returns_none() {
-    let mut lookup = base_lookup();
-    lookup.manager = Some(manager_state(
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
         custom_client(ManagerReply::Failure),
         Some(SecretManagerSettings::default()),
-    ));
+    )));
     let value = lookup
         .get_secret(&BTreeMap::new(), "db-password", None)
         .expect("a missing fallback is not an error");
@@ -78,8 +90,11 @@ fn manager_none_result_does_not_fall_back_to_the_environment() {
         Some(SecretManagerSettings::default()),
     );
     state.system = Some(KeyManagementSystem::AwsSecretManager);
-    let mut lookup = base_lookup();
-    lookup.manager = Some(state);
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(state));
     let environment = environment(&[("db-password", "env-value")]);
     let value = lookup
         .get_secret(&environment, "db-password", None)
@@ -95,8 +110,11 @@ fn manager_hosted_keys_excluding_the_name_reads_the_environment_locally() {
         Some(SecretManagerSettings::default()),
     );
     state.hosted_keys = Some(vec!["other-key".to_owned()]);
-    let mut lookup = base_lookup();
-    lookup.manager = Some(state);
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(state));
     let variables = environment(&[("db-password", "true")]);
     let literal = lookup
         .get_secret(&variables, "db-password", None)
@@ -117,8 +135,11 @@ fn manager_hosted_keys_including_the_name_reads_the_manager() {
         Some(SecretManagerSettings::default()),
     );
     state.hosted_keys = Some(vec!["db-password".to_owned()]);
-    let mut lookup = base_lookup();
-    lookup.manager = Some(state);
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(state));
     let value = lookup
         .get_secret(&BTreeMap::new(), "db-password", None)
         .expect("the manager read should succeed");
@@ -132,8 +153,11 @@ fn manager_hosted_keys_match_the_name_after_the_prefix_is_removed() {
         Some(SecretManagerSettings::default()),
     );
     state.hosted_keys = Some(vec!["db-password".to_owned()]);
-    let mut lookup = base_lookup();
-    lookup.manager = Some(state);
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(state));
     let value = lookup
         .get_secret(&BTreeMap::new(), "os.environ/db-password", None)
         .expect("the manager read should succeed");
@@ -148,8 +172,11 @@ fn manager_write_only_access_reads_the_environment() {
         Some(SecretManagerSettings::default()),
     );
     state.access_mode = SecretAccessMode::WriteOnly;
-    let mut lookup = base_lookup();
-    lookup.manager = Some(state);
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(state));
     let environment = environment(&[("db-password", "true")]);
     let value = lookup
         .get_secret(&environment, "db-password", None)
@@ -166,8 +193,11 @@ fn manager_oidc_names_bypass_the_configured_manager() {
         Some(SecretManagerSettings::default()),
     );
     state.hosted_keys = Some(vec!["oidc/env/TOKEN".to_owned()]);
-    let mut lookup = base_lookup();
-    lookup.manager = Some(state);
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(state));
     let variables = environment(&[("TOKEN", "env-token")]);
     let value = lookup
         .get_secret(&variables, "oidc/env/TOKEN", None)
@@ -178,8 +208,14 @@ fn manager_oidc_names_bypass_the_configured_manager() {
 
 #[test]
 fn manager_without_settings_reads_the_environment() {
-    let mut lookup = base_lookup();
-    lookup.manager = Some(manager_state(custom_client(ManagerReply::Failure), None));
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager_state(
+        custom_client(ManagerReply::Failure),
+        None,
+    )));
     let environment = environment(&[("db-password", "env-value")]);
     let value = lookup
         .get_secret(&environment, "db-password", None)
@@ -195,8 +231,11 @@ fn manager_without_a_system_reads_the_environment_without_a_dispatch_error() {
         Some(SecretManagerSettings::default()),
     );
     state.system = None;
-    let mut lookup = base_lookup();
-    lookup.manager = Some(state);
+    let lookup = base_lookup();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(state));
     let environment = environment(&[("db-password", "env-value")]);
     let value = lookup
         .get_secret(&environment, "db-password", None)

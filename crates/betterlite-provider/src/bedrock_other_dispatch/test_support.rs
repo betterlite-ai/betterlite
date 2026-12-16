@@ -140,7 +140,7 @@ impl OidcClock for NoOidc {
 #[must_use]
 pub fn secret_lookup() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidc),
         azure_tokens: Arc::new(NoOidc),
         clock: Arc::new(NoOidc),

@@ -28,7 +28,7 @@ use self::azure::ProductionAzureTokens;
 #[must_use]
 pub fn production_secret_lookup(environment: &BTreeMap<String, String>) -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(OidcHttpClient {
             environment: environment.clone(),
         }),

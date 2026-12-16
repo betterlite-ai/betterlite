@@ -9,7 +9,6 @@ use betterlite_config::tls::VerifySetting;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::pending;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::Mutex as AsyncMutex;
@@ -184,7 +183,7 @@ pub(crate) struct Harness {
     pub(crate) websearch: Arc<WebsearchCallbacks>,
     pub(crate) semantic_filter: Arc<SemanticFilterSlotReload>,
     pub(crate) environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
-    pub(crate) lookup: Arc<RwLock<SecretLookup>>,
+    pub(crate) lookup: SecretLookup,
     router: Option<Arc<dyn SemanticFilterRuntime>>,
 }
 
@@ -226,7 +225,7 @@ impl Harness {
             semantic_filter: Arc::new(SemanticFilterSlotReload::new(logging.as_ref())),
             logging,
             environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
-            lookup: Arc::new(RwLock::new(SecretLookup::environment_only())),
+            lookup: SecretLookup::environment_only(),
             router,
         }
     }
@@ -260,7 +259,7 @@ impl Harness {
         DatabaseSettingsReloads::new(DatabaseSettingsReloadsParts {
             environment: Arc::clone(&self.environment),
             selection: SelectingSecretManager {
-                lookup: Arc::clone(&self.lookup),
+                manager: Arc::clone(&self.lookup.manager),
                 settings: raw.convert(&BTreeMap::new()).unwrap(),
                 ssl_verify: Some(VerifySetting::Bool(false)),
             },

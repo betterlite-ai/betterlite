@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
@@ -330,7 +330,7 @@ impl OidcClock for Ports {
 
 pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
     SecretLookup {
-        manager: Some(ManagerState {
+        manager: Arc::new(RwLock::new(Some(Arc::new(ManagerState {
             client: SecretManagerClient::Vault(Arc::new(Ports(
                 token.map(|value| SecretString::from(value.to_owned())),
             ))),
@@ -338,7 +338,7 @@ pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
             system: Some(KeyManagementSystem::HashicorpVault),
             access_mode: SecretAccessMode::ReadOnly,
             hosted_keys: None,
-        }),
+        })))),
         oidc_http: Arc::new(Ports(None)),
         azure_tokens: Arc::new(Ports(None)),
         clock: Arc::new(Ports(None)),

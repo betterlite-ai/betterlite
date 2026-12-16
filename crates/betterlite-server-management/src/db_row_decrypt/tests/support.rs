@@ -80,7 +80,7 @@ impl OidcClock for FixedClock {
 
 pub(crate) fn secret_lookup() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidcHttp),
         azure_tokens: Arc::new(NoAzureTokens),
         clock: Arc::new(FixedClock),

@@ -2,6 +2,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::Section as _;
@@ -90,14 +91,30 @@ impl RawSecretManager {
             env,
             litellm_ssl_verify,
         )?;
-        self.lookup.manager = Some(state);
+        let mut current = self
+            .lookup
+            .manager
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        // the NoneType placeholder is no client, so a retry replaces it while a real manager stays
+        if current
+            .as_ref()
+            .is_none_or(|installed| matches!(installed.client, SecretManagerClient::Uninitialized))
+        {
+            *current = Some(Arc::new(state));
+        }
         Ok(())
     }
 
     // LiteLLM returns on secret_manager_client is not None; the NoneType placeholder stands for no client
     fn has_client(&self) -> bool {
-        self.lookup
+        let current = self
+            .lookup
             .manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        current
             .as_ref()
             .is_some_and(|state| !matches!(state.client, SecretManagerClient::Uninitialized))
     }

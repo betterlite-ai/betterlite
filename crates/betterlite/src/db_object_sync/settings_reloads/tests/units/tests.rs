@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error as _;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -143,8 +143,9 @@ fn system_name_maps_every_key_management_system(
 
 #[test]
 fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
+    let lookup = SecretLookup::environment_only();
     let mut selection = SelectingSecretManager {
-        lookup: Arc::new(RwLock::new(SecretLookup::environment_only())),
+        manager: Arc::clone(&lookup.manager),
         settings: Settings::default(),
         ssl_verify: None,
     };
@@ -161,6 +162,50 @@ fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
     );
     check_rejected_selection(&mut selection, &vault);
     selection.drop_active_manager();
+    assert_eq!(selection.active_manager(), None);
+}
+
+#[test]
+fn selection_installs_and_drops_through_the_lookup_cell() {
+    let lookup = SecretLookup::environment_only();
+    let mirror = lookup.clone();
+    let mut selection = SelectingSecretManager {
+        manager: Arc::clone(&lookup.manager),
+        settings: Settings::default(),
+        ssl_verify: None,
+    };
+    let vault = EnvironmentSnapshot {
+        values: BTreeMap::from([
+            (
+                "HCP_VAULT_ADDR".to_owned(),
+                "http://vault.test:8200".to_owned(),
+            ),
+            ("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned()),
+        ]),
+    };
+    selection
+        .initialize(KeyManagementSystem::HashicorpVault, &vault)
+        .expect("vault credentials select a manager");
+    let installed = mirror
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let manager = installed
+        .as_ref()
+        .expect("the clone sees the installed manager");
+    assert_eq!(manager.system, Some(KeyManagementSystem::HashicorpVault));
+    assert_eq!(
+        selection.active_manager(),
+        Some(KeyManagementSystem::HashicorpVault)
+    );
+    selection.drop_active_manager();
+    let dropped = mirror
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(dropped.is_none());
     assert_eq!(selection.active_manager(), None);
 }
 

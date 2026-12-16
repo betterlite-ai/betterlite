@@ -186,7 +186,7 @@ pub(crate) fn execute(call: &Call) -> Result<Execution, Failure> {
         regions: Mutex::new(Vec::new()),
     };
     let secrets = SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoPorts),
         azure_tokens: Arc::new(NoPorts),
         clock: Arc::new(NoPorts),
