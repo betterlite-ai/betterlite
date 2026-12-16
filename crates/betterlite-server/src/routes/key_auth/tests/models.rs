@@ -260,3 +260,20 @@ async fn websocket_oauth_pricing(#[case] media: &str, #[case] model: &str, #[cas
         assert_empty_forbidden(response).await;
     }
 }
+
+#[tokio::test]
+async fn websocket_oauth_admin_route_decodes_space() {
+    let state = oauth_state();
+    let headers = [("api-key", "opaque"), ("x-custom-key", "Bearer opaque")];
+    let path = "/openai/live%20chat?model=unknown";
+    let allowed = upgrade_response(&state, path, &headers).await;
+    assert_virtual_key_reached(allowed).await;
+    let mut restricted = oauth_state();
+    Arc::get_mut(&mut restricted)
+        .unwrap()
+        .auth_route_policy
+        .admin_only_routes
+        .push("/openai/live chat".to_owned());
+    let denied = upgrade_response(&restricted, path, &headers).await;
+    assert_empty_forbidden(denied).await;
+}

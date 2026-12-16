@@ -1,9 +1,13 @@
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::middleware::from_fn_with_state;
 use axum::routing::get;
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::auth_errors::request_state::read_body_deferred;
+use betterlite_auth::auth_key_validation::ValidationFailure;
+use betterlite_models::decisions::Json;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -12,8 +16,11 @@ use super::{
     with_key_auth,
 };
 use crate::auth::auth_context_sources::rewrite::RawBodyAvailable;
-use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_identity::{AuthContext, StageInput};
+use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::auth_route_patterns::{AuthSettings, key_auth::http_auth_stage};
+use crate::auth::{auth_request_policy, request_body_safety};
+use crate::virtual_key_auth::intake::Source;
 
 #[rstest]
 #[case::media("content-type", "application/json", true)]
@@ -87,6 +94,96 @@ async fn key_auth_info_skips_rewrite() {
         .header("authorization", "Bearer sk-master")
         .body(Body::empty())
         .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[rstest]
+#[case::api_key("api%5Fkey", "api_key")]
+#[case::hyphen("API-Key", "API-Key")]
+#[case::compact("apiKey", "apiKey")]
+#[case::token("token", "token")]
+#[case::access("access_token", "access_token")]
+#[case::refresh("refreshToken", "refreshToken")]
+#[case::secret("client_secret", "client_secret")]
+#[tokio::test]
+async fn websocket_query_credentials_are_private(#[case] encoded: &str, #[case] field: &str) {
+    let path = format!("/v1/realtime?{encoded}=private%2Dvalue&user=alice&model=wrong");
+    let (mut parts, _body) = upgrade_request(&path, &[]).into_parts();
+    parts.extensions.insert(WebSocketBody {
+        model: "blue".to_owned(),
+    });
+    let state = state_with_master_key();
+    let mut source = Source {
+        parts: &parts,
+        bytes: &Bytes::new(),
+        state: &state,
+    };
+    let parsed = read_body_deferred(&mut source).await.unwrap();
+    assert!(parsed.body.contains_key(field));
+    assert_eq!(
+        parsed.body.get("model"),
+        Some(&Json::Text("blue".to_owned()))
+    );
+    assert_eq!(
+        parsed.body.get("user"),
+        Some(&Json::Text("alice".to_owned()))
+    );
+    assert!(!format!("{parsed:?}").contains("private-value"));
+    let failure = ValidationFailure {
+        source: Box::new(AuthFailure::Other {
+            message: "denied".to_owned(),
+            param: None,
+        }),
+        identity: None,
+        request_data: parsed.body,
+    };
+    assert!(!format!("{failure:?}").contains("private-value"));
+}
+
+async fn policy_media(request: Request<Body>) -> StatusCode {
+    let header = request.headers().get("content-type").unwrap();
+    assert!(header.is_sensitive());
+    assert_eq!(header, "Bearer sk-master");
+    let context = request.extensions().get::<AuthContext>();
+    let Ok(StageInput::AuthRequestPolicy(policy_input)) =
+        auth_request_policy::stage_input(&request, context, None)
+    else {
+        panic!("expected request policy");
+    };
+    let Ok(StageInput::RequestBodySafety(safety_input)) =
+        request_body_safety::stage_input(&request, context, None)
+    else {
+        panic!("expected body safety");
+    };
+    assert!(!format!("{policy_input:?} {safety_input:?}").contains("Bearer sk-master"));
+    assert_eq!(
+        policy_input.content_type.as_deref(),
+        Some("application/json")
+    );
+    assert_eq!(
+        safety_input.content_type.as_deref(),
+        Some("application/json")
+    );
+    StatusCode::OK
+}
+
+#[tokio::test]
+async fn websocket_content_type_credential_is_private() {
+    let state = state_from_yaml(
+        "general_settings:\n  master_key: sk-master\n  litellm_key_header_name: content-type\n",
+    );
+    let router = with_key_auth(
+        Router::new().route("/v1/realtime", get(policy_media)),
+        &state,
+    );
+    let request = upgrade_request(
+        "/v1/realtime?model=blue",
+        &[
+            ("api-key", "sk-other"),
+            ("content-type", "Bearer sk-master"),
+        ],
+    );
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }
