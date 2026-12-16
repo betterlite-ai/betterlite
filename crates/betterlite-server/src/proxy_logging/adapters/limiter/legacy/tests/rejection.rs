@@ -5,6 +5,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::LegacyCacheValue;
+use rstest::rstest;
 
 use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::support::{
@@ -205,31 +206,33 @@ async fn legacy_admitted_failure_with_rejection_headers_releases_only_admitted_s
     assert_eq!(requests_for(&fixture.limiter, &first_key).await, 1);
 }
 
+#[rstest]
+#[case::limit_message(CommonProxyErrors::MaxParallelRequestLimitReached.as_str())]
+#[case::rejection_message(RATE_LIMIT_REJECTION_MESSAGE)]
 #[tokio::test]
-async fn legacy_failure_logger_releases_slot_for_provider_error_messages() {
-    let limit_text = CommonProxyErrors::MaxParallelRequestLimitReached.as_str();
-    for message in [RATE_LIMIT_REJECTION_MESSAGE, limit_text] {
-        let fixture = fixture();
-        let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
-        let hash = hashed_key(&caller_auth);
-        let admitted = admit_call(&fixture, &caller_auth, "call-admitted").await;
-        let error = upstream_error(message);
-        let event = deliver_failure(
-            &fixture,
-            &error,
-            failure_metadata_for(&admitted, &hash),
-            &delivery_options("call-admitted", &[]),
-        )
-        .await;
-        let error_str = event
-            .payload
-            .error_str
-            .as_deref()
-            .expect("the provider error keeps its message");
-        assert!(error_str.contains(message));
-        let key = key_for(&fixture.limiter, &hash);
-        assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    }
+async fn legacy_failure_logger_releases_slot_for_provider_error_messages(
+    #[case] message: &'static str,
+) {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let admitted = admit_call(&fixture, &caller_auth, "call-admitted").await;
+    let error = upstream_error(message);
+    let event = deliver_failure(
+        &fixture,
+        &error,
+        failure_metadata_for(&admitted, &hash),
+        &delivery_options("call-admitted", &[]),
+    )
+    .await;
+    let error_str = event
+        .payload
+        .error_str
+        .as_deref()
+        .expect("the provider error keeps its message");
+    assert!(error_str.contains(message));
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
 
 #[tokio::test]
