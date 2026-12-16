@@ -10,7 +10,6 @@ use betterlite_server_management::config_override_support::environment::Environm
 use betterlite_server_management::config_override_support::state::SecretManagerInitError;
 use betterlite_server_ops::db_settings_reload::ports::SecretManagerSelection;
 use thiserror::Error;
-use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::{JoinError, JoinSet};
@@ -42,6 +41,15 @@ pub enum RetireWorkerError {
     Closed,
 }
 
+impl From<TrySendError<()>> for RetireWorkerError {
+    fn from(error: TrySendError<()>) -> Self {
+        match error {
+            TrySendError::Full(()) => Self::Saturated,
+            TrySendError::Closed(()) => Self::Closed,
+        }
+    }
+}
+
 pub(super) struct RetireWorker {
     sender: Option<mpsc::Sender<Arc<ManagerState>>>,
     worker_thread: Option<JoinHandle<()>>,
@@ -64,24 +72,23 @@ impl RetireWorker {
         })
     }
 
-    pub(super) fn ready(&self) -> bool {
+    pub(super) fn preflight(&self) -> Result<(), RetireWorkerError> {
         // The reloader mutex excludes other producers until the override finishes.
-        if self
-            .sender
-            .as_ref()
-            .is_some_and(|sender| sender.try_reserve_many(ROLLBACK_SLOTS).is_ok())
-        {
-            return true;
-        }
-        tracing::error!("deferring secret manager reload until retirement capacity is available");
-        false
+        let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
+        drop(sender.try_reserve_many(ROLLBACK_SLOTS)?);
+        Ok(())
     }
 
-    pub(super) async fn shutdown(mut self) -> Result<(), RetireWorkerError> {
-        drop(self.sender.take());
-        let worker = self.worker_thread.take().ok_or(RetireWorkerError::Closed)?;
+    pub(super) async fn shutdown(
+        mut self,
+        control: Box<dyn SecretManagerSelection>,
+    ) -> Result<(), RetireWorkerError> {
         let mut joins = JoinSet::new();
         joins.spawn_blocking(move || {
+            // The control may own the last blocking Vault client as well as a sender.
+            drop(control);
+            drop(self.sender.take());
+            let worker = self.worker_thread.take().ok_or(RetireWorkerError::Closed)?;
             worker
                 .join()
                 .map_err(|_panic| RetireWorkerError::WorkerPanicked)
@@ -94,21 +101,18 @@ impl RetireWorker {
     }
 
     fn reserve(&self) -> Result<mpsc::Permit<'_, Arc<ManagerState>>, RetireWorkerError> {
-        let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
-        sender.try_reserve().map_err(|error| match error {
-            TrySendError::Full(()) => RetireWorkerError::Saturated,
-            TrySendError::Closed(()) => RetireWorkerError::Closed,
-        })
+        self.sender
+            .as_ref()
+            .ok_or(RetireWorkerError::Closed)?
+            .try_reserve()
+            .map_err(RetireWorkerError::from)
     }
 }
 
 impl Drop for RetireWorker {
     fn drop(&mut self) {
         drop(self.sender.take());
-        // On a runtime the closed queue lets the worker drain and exit; shutdown joins off the runtime.
-        if Handle::try_current().is_ok() {
-            return;
-        }
+        // Synchronous owners still drain the worker when no async shutdown took its handle.
         if let Some(worker_thread) = self.worker_thread.take()
             && let Err(_panic) = worker_thread.join()
         {

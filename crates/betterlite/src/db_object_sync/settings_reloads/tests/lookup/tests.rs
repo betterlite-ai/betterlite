@@ -49,6 +49,7 @@ fn vault_reload_reaches_a_lookup_cloned_before_it() {
         .unwrap()
         .unwrap();
     assert_eq!(local.expose_secret(), "fallback");
+    runtime.block_on(reloads.shutdown()).unwrap();
     runtime.block_on(servers.shutdown());
     runtime.block_on(harness.close());
 }

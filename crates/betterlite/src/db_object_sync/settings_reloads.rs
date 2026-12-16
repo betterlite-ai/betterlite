@@ -119,8 +119,9 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     }
 
     pub async fn shutdown(self) -> Result<(), RetireWorkerError> {
-        drop(self.reloader);
-        self.retirement.shutdown().await
+        self.retirement
+            .shutdown(self.reloader.into_inner().control)
+            .await
     }
 
     pub async fn reload_sso_settings(&self) {
@@ -173,7 +174,8 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
 
     async fn begin_override(&self) -> Option<MutexGuard<'_, SettingsReloader<PoolReconnect>>> {
         let mut reloader = self.reloader.lock().await;
-        if !self.retirement.ready() {
+        if let Err(error) = self.retirement.preflight() {
+            tracing::error!("deferring secret manager reload: {error}");
             return None;
         }
         self.prepare_environment(&mut reloader.environment).await;

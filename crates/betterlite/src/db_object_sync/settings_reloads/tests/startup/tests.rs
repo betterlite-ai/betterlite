@@ -81,6 +81,7 @@ async fn database_updates_startup_callbacks(
         callbacks::callbacks(harness.logging.as_ref()).await.len(),
         count
     );
+    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -108,18 +109,21 @@ async fn unchanged_reload_uses_request_time_index_readiness() {
         .batch_execute(r#"LOCK TABLE "LiteLLM_Config" IN ACCESS EXCLUSIVE MODE"#)
         .await
         .unwrap();
-    let reload = reloads.reload_semantic_filter();
-    tokio::pin!(reload);
-    assert!(reload.as_mut().now_or_never().is_none());
-    yield_now().await;
-    assert!(reload.as_mut().now_or_never().is_none());
-    index_tools(&harness).await;
-    assert!(runtime.ready.load(Ordering::SeqCst));
-    transaction.rollback().await.unwrap();
-    drop(session);
-    reload.await;
+    {
+        let reload = reloads.reload_semantic_filter();
+        tokio::pin!(reload);
+        assert!(reload.as_mut().now_or_never().is_none());
+        yield_now().await;
+        assert!(reload.as_mut().now_or_never().is_none());
+        index_tools(&harness).await;
+        assert!(runtime.ready.load(Ordering::SeqCst));
+        transaction.rollback().await.unwrap();
+        drop(session);
+        reload.await;
+    }
     assert!(harness.semantic_filter.is_ready().await);
     assert_eq!(runtime.builds(), 2);
+    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -163,6 +167,7 @@ async fn intercepts_native_bedrock_web_search() {
     );
     assert_eq!(changed["stream"], false);
     assert_eq!(changed["_websearch_interception_emit_native_blocks"], true);
+    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -247,6 +252,7 @@ async fn dispatch_search(
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
     reloads.reload_websearch_interception().await;
+    reloads.shutdown().await.unwrap();
     let hook: Arc<dyn PreRequestHook> = Arc::<WebsearchCallbacks>::clone(&harness.websearch);
     let hooks = [hook];
     let resolver = FixedResolver { provider };
@@ -352,6 +358,7 @@ async fn semantic_rebuild_does_not_wait_for_index_readiness() {
         .await
         .unwrap();
     assert_eq!(runtime.builds(), 1);
+    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -378,6 +385,7 @@ async fn stalled_semantic_index_does_not_block_a_websearch_reload() {
     .await
     .unwrap();
     assert!(harness.websearch.is_registered());
+    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -401,5 +409,6 @@ async fn stalled_semantic_readiness_is_bounded_and_rebuilds() {
     assert!(logs.contents().contains(
         "Semantic filter settings unchanged, but hook is missing or uninitialized. Reinitializing."
     ));
+    reloads.shutdown().await.unwrap();
     harness.close().await;
 }

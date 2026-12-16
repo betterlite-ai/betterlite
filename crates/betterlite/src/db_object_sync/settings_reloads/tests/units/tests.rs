@@ -53,7 +53,7 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::runtime::Handle;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use super::support::{FakeRuntime, Harness, dual_cache};
@@ -78,6 +78,7 @@ async fn retains_the_deployment_cipher_and_warning_memory() {
     drop(reloader);
     assert!(harness.warnings.first_stdio_flag());
     assert!(!warnings.first_stdio_flag());
+    reloads.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -93,6 +94,7 @@ async fn reconnect_uses_policy_defaults_and_checks_the_pool() {
         .await
         .unwrap_err();
     assert_eq!(error.error_type, ErrorType::Connect);
+    reloads.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -111,6 +113,7 @@ async fn table_ports_use_the_noop_retry_helpers() {
     };
     table.sink.record(event).await;
     table.invalidator.invalidate_param("param").await;
+    reloads.shutdown().await.unwrap();
 }
 
 #[test]
@@ -334,9 +337,8 @@ async fn clearing_retires_the_previous_manager_off_the_runtime() {
     );
     assert!(retired_off_runtime(probe).await);
     let (control, worker) = selection.into_control();
-    assert!(worker.ready());
-    drop(control);
-    timeout(Duration::from_secs(5), worker.shutdown())
+    worker.preflight().unwrap();
+    timeout(Duration::from_secs(5), worker.shutdown(control))
         .await
         .expect("shutdown finishes within the timeout")
         .expect("the retirement worker joins");
@@ -365,9 +367,8 @@ async fn replacing_retires_the_previous_manager_off_the_runtime() {
     );
     assert!(retired_off_runtime(probe).await);
     let (control, worker) = selection.into_control();
-    assert!(worker.ready());
-    drop(control);
-    timeout(Duration::from_secs(5), worker.shutdown())
+    worker.preflight().unwrap();
+    timeout(Duration::from_secs(5), worker.shutdown(control))
         .await
         .expect("shutdown finishes within the timeout")
         .expect("the retirement worker joins");
@@ -419,7 +420,7 @@ fn fill_retirement_queue(
     ran_on_runtime: &Arc<AtomicBool>,
 ) {
     for remaining in (1..=RETIRE_QUEUE_CAPACITY).rev() {
-        assert_eq!(worker.ready(), remaining >= 2_usize);
+        assert_eq!(worker.preflight().is_ok(), remaining >= 2_usize);
         let (manager, _queued_handle) =
             probe_state(None, Arc::clone(dropped), Arc::clone(ran_on_runtime));
         *lookup
@@ -469,9 +470,11 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
         &ran_on_runtime,
     );
     check_refused_changes(&lookup, control.as_mut(), &dropped, &ran_on_runtime);
-    assert!(!worker.ready());
-    drop(control);
-    check_shutdown_waits(worker.shutdown(), gate_sender).await;
+    assert!(matches!(
+        worker.preflight(),
+        Err(RetireWorkerError::Saturated)
+    ));
+    check_shutdown_waits(worker.shutdown(control), gate_sender).await;
     check_drained_queue(&lookup, &dropped, &ran_on_runtime);
 }
 
@@ -536,6 +539,48 @@ fn check_drained_queue(lookup: &SecretLookup, dropped: &AtomicUsize, ran_on_runt
     );
 }
 
+#[test]
+fn closed_retirement_channel_is_distinct_from_saturation() {
+    let (sender, receiver) = mpsc::channel::<()>(RETIRE_QUEUE_CAPACITY);
+    drop(receiver);
+    let failure = sender.try_reserve_many(2).unwrap_err();
+    assert!(matches!(
+        RetireWorkerError::from(failure),
+        RetireWorkerError::Closed
+    ));
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_a_pending_manager_retirement() {
+    let harness = Harness::unconnected(None);
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let (release, gate) = oneshot::channel();
+    let (manager, probe) = probe_manager(Some(gate));
+    *harness.lookup.manager.write().unwrap() = Some(Arc::new(manager));
+    reloads.reloader.lock().await.control.drop_active_manager();
+    assert!(retired_off_runtime(probe).await);
+    check_shutdown_waits(reloads.shutdown(), release).await;
+    assert!(harness.lookup.manager.read().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn shutdown_drops_the_last_populated_cell_on_a_blocking_thread() {
+    let harness = Harness::unconnected(None);
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let (release, gate) = oneshot::channel();
+    let (manager, probe) = probe_manager(Some(gate));
+    *harness.lookup.manager.write().unwrap() = Some(Arc::new(manager));
+    let cell = Arc::downgrade(&harness.lookup.manager);
+    drop(harness);
+    assert_eq!(cell.strong_count(), 1);
+    // The probe's blocking_recv would panic if the final drop ran on the executor.
+    check_shutdown_waits(reloads.shutdown(), release).await;
+    probe.finished.await.unwrap();
+    assert!(cell.upgrade().is_none());
+}
+
 #[tokio::test]
 async fn busy_worker_preserves_the_override_until_the_next_reload() {
     let harness = Harness::unconnected(None);
@@ -543,10 +588,10 @@ async fn busy_worker_preserves_the_override_until_the_next_reload() {
     let reloads = harness.reloads(&dual);
     let (gate_sender, gate) = oneshot::channel();
     let (manager, probe) = probe_manager(Some(gate));
-    let mut guard = reloads.reloader.lock().await;
     *harness.lookup.manager.write().unwrap() = Some(Arc::new(manager));
-    guard.control.drop_active_manager();
+    reloads.reloader.lock().await.control.drop_active_manager();
     assert!(retired_off_runtime(probe).await);
+    let mut guard = reloads.reloader.lock().await;
     fill_retirement_queue(
         &harness.lookup,
         guard.control.as_mut(),
@@ -554,7 +599,10 @@ async fn busy_worker_preserves_the_override_until_the_next_reload() {
         &Arc::default(),
         &Arc::default(),
     );
-    assert!(!reloads.retirement.ready());
+    assert!(matches!(
+        reloads.retirement.preflight(),
+        Err(RetireWorkerError::Saturated)
+    ));
     let marker = JsonValue::Bool(true);
     guard.state.vault_last_config = Some(marker.clone());
     guard.state.cyberark_last_config = Some(marker.clone());
@@ -858,6 +906,7 @@ async fn read_failures_retain_the_cache_and_override_sources() {
     assert_eq!(failed.database.error_type, ErrorType::Other);
     let error = SettingsReloadError::from(failed);
     assert!(error.source().unwrap().is::<TableOpsError<Infallible>>());
+    reloads.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -893,6 +942,7 @@ async fn override_read_classifies_pool_failures_without_losing_the_source() {
         source.database_source(),
         Some(NativeDbError::Pool { .. })
     ));
+    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 
@@ -922,4 +972,5 @@ async fn malformed_cached_settings_preserve_the_decoder_error() {
         Some(ConfigParamCacheError::Decode { .. })
     ));
     assert!(cache.source().unwrap().is::<serde_json::Error>());
+    reloads.shutdown().await.unwrap();
 }
