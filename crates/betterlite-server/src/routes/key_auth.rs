@@ -8,7 +8,6 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALLER_KEY_HEADER;
 use betterlite_core::api::deepgram::listen_metadata::query::decode_listen_query;
-use betterlite_core::api::request_body::{MediaTypeKind, classify_media_type};
 use betterlite_server_passthrough::passthrough_openai_routes::helpers::is_websocket_upgrade;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -73,9 +72,9 @@ pub(crate) async fn http_auth_stage(
         parts.headers.remove(LITELLM_API_KEY_HEADER);
     }
     let model = query_model(route.as_str(), parts.uri.query());
-    let synthetic = websocket_synthetic_body(&parts.headers, model.as_deref());
     parts.headers.insert(header::AUTHORIZATION, authorization);
     mark_sensitive_headers(&mut parts.headers, custom_header);
+    let synthetic = websocket_synthetic_body(&parts.headers, model.as_deref());
     if synthetic.seed_request_body {
         let seeded = seeded_request_body(&parts, &synthetic.bytes, model.as_deref());
         parts.extensions.insert(seeded);
@@ -115,21 +114,26 @@ fn has_form_content_type(headers: &HeaderMap) -> bool {
 
 #[must_use]
 pub fn is_form_content_type(content_type: &[u8]) -> bool {
-    let parameterized = content_type.contains(&b';');
-    let media_type = content_type
+    if content_type.contains(&b';') {
+        FORM_MEDIA_TYPES.contains(&media_type(content_type))
+    } else {
+        is_form_media_type(content_type)
+    }
+}
+
+fn media_type(content_type: &[u8]) -> &[u8] {
+    content_type
         .split(|byte| *byte == b';')
         .next()
-        .unwrap_or_default();
-    let trimmed = latin1_trim(media_type);
-    if parameterized {
-        FORM_MEDIA_TYPES.contains(&trimmed)
-    } else {
-        let text = trimmed
-            .iter()
-            .map(|byte| char::from(*byte))
-            .collect::<String>();
-        classify_media_type(&text) == MediaTypeKind::Form
-    }
+        .map(latin1_trim)
+        .unwrap_or_default()
+}
+
+fn is_form_media_type(content_type: &[u8]) -> bool {
+    let name = media_type(content_type);
+    FORM_MEDIA_TYPES
+        .iter()
+        .any(|expected| name.eq_ignore_ascii_case(expected))
 }
 
 fn query_model(route: &str, query: Option<&str>) -> Option<String> {

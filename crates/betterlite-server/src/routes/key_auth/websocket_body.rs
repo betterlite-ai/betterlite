@@ -1,16 +1,14 @@
 use std::collections::BTreeMap;
 
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, header};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_contracts::cache::RealtimeRequestBodyCache;
-use betterlite_core::api::request_body::{
-    MediaTypeKind, ParsedBody, RequestBodyInput, classify_media_type, form_body,
-};
+use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput, form_body};
 use betterlite_core::api::request_form::values::PartValue;
 use form_urlencoded::Serializer;
 
-use crate::auth::auth_headers::lowercased_headers;
+use super::is_form_media_type;
 use crate::multipart_parts::charset::decode_part;
 use crate::multipart_parts::disposition::disposition_param_bytes;
 use crate::request_form::decode_request_form;
@@ -22,28 +20,22 @@ pub struct SyntheticBody {
 
 #[must_use]
 pub fn websocket_synthetic_body(headers: &HeaderMap, model: Option<&str>) -> SyntheticBody {
-    let Some(content_type_value) = headers.get(header::CONTENT_TYPE) else {
-        return SyntheticBody {
-            bytes: RealtimeRequestBodyCache::new().body(model),
-            seed_request_body: false,
-        };
-    };
-    let content_type = latin1_text(content_type_value);
-    if classify_media_type(&content_type) != MediaTypeKind::Form {
-        return SyntheticBody {
-            bytes: RealtimeRequestBodyCache::new().body(model),
-            seed_request_body: false,
-        };
-    }
-    let Some(bytes) = form_encoded_body(&content_type, model.unwrap_or_default()) else {
-        return SyntheticBody {
-            bytes: RealtimeRequestBodyCache::new().body(model),
-            seed_request_body: true,
-        };
-    };
+    let form = headers
+        .get(header::CONTENT_TYPE)
+        .filter(|value| is_form_media_type(value.as_bytes()));
+    let encoded = form
+        .filter(|value| !value.is_sensitive())
+        .and_then(|value| {
+            let content_type = value
+                .as_bytes()
+                .iter()
+                .map(|byte| char::from(*byte))
+                .collect::<String>();
+            form_encoded_body(&content_type, model.unwrap_or_default())
+        });
     SyntheticBody {
-        bytes,
-        seed_request_body: true,
+        bytes: encoded.unwrap_or_else(|| RealtimeRequestBodyCache::new().body(model)),
+        seed_request_body: form.is_some(),
     }
 }
 
@@ -58,22 +50,13 @@ pub(crate) fn seeded_request_body(
     RequestBodyInput {
         method: parts.method.to_string(),
         route_path: parts.uri.path().to_owned(),
-        headers: lowercased_headers(&parts.headers),
+        headers: BTreeMap::new(),
         query_params: BTreeMap::new(),
         body: body.to_vec(),
         client_requested_model: model.map(str::to_owned),
         cached_body,
         form_fields: None,
     }
-}
-
-#[must_use]
-fn latin1_text(value: &HeaderValue) -> String {
-    value
-        .as_bytes()
-        .iter()
-        .map(|byte| char::from(*byte))
-        .collect()
 }
 
 #[must_use]
