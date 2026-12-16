@@ -29,14 +29,18 @@ pub(super) struct SessionPrincipal<'auth> {
 impl<'auth> From<&'auth UserAPIKeyAuth> for SessionPrincipal<'auth> {
     fn from(auth: &'auth UserAPIKeyAuth) -> Self {
         let source = source_identity(auth);
-        // constructed_identity restores the presented key, including any Bearer scheme.
-        let credential =
-            account_limits(auth)
-                .hashed_api_key
-                .map(|value| match value.split_once(' ') {
-                    Some((scheme, key)) if scheme.eq_ignore_ascii_case("bearer") => key,
-                    Some(_) | None => value,
-                });
+        // construct normalizes both fields together. Only constructed_identity restores the raw API key.
+        let credential = account_limits(auth).hashed_api_key.map(|value| {
+            if let Some((scheme, key)) = value.split_once(' ')
+                && scheme.eq_ignore_ascii_case("bearer")
+                && let Some(normalized) = key_identity(auth).token_hash
+                && !bool::from(normalized.as_bytes().ct_eq(value.as_bytes()))
+            {
+                key
+            } else {
+                value
+            }
+        });
         let tenant = credential
             .filter(|value| !value.is_empty())
             .map(|value| routing_key_id(auth, &source, value));

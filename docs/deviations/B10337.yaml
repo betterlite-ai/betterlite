@@ -37,8 +37,8 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_budget_per_session_limiter.py#L255-L268
   - what: >-
       Routing keeps verified virtual-key digests and recognized system aliases. Other credentials, including
-      literal digest text, receive a domain-separated SHA-256 fingerprint after removing one case-insensitive
-      Bearer prefix.
+      literal digest text, receive a domain-separated SHA-256 fingerprint. A case-insensitive Bearer prefix
+      is removed once, either by auth construction or by routing when the raw credential was restored.
     why: >-
       LiteLLM can pass an opaque provider key through credential normalization unchanged. Using that value directly
       as a tenant exposes the credential in cache keys and diagnostics. Inferring trust from the spelling of a

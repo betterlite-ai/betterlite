@@ -376,6 +376,25 @@ fn session_hooks_empty_bearer_credential_has_no_key_tenant() {
 }
 
 #[tokio::test]
+async fn session_hooks_custom_auth_preserves_an_already_normalized_bearer_prefix() {
+    let (_cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
+    let routing = hooks.sensitive_routing.as_ref();
+    let single = auth_fields(&[("api_key", "Bearer opaque")]);
+    let repeated = auth_fields(&[("api_key", "Bearer Bearer opaque")]);
+
+    route_session(&hooks, "s", "single", Some(&single)).await;
+    assert_session_model(routing, &repeated, "gpt-4o").await;
+    route_session(&hooks, "s", "repeated", Some(&repeated)).await;
+    assert_session_model(routing, &single, "single").await;
+    assert_session_model(routing, &repeated, "repeated").await;
+
+    let raw_single = presented_auth("Bearer opaque");
+    let raw_repeated = presented_auth("Bearer Bearer opaque");
+    assert_session_model(routing, &raw_single, "single").await;
+    assert_session_model(routing, &raw_repeated, "repeated").await;
+}
+
+#[tokio::test]
 async fn session_hooks_distinct_claims_never_share_the_ambiguous_litellm_route() {
     let fixture = RedisFixture::start().await.expect("the redis fixture");
     let redis = redis_cache(&fixture).await;
