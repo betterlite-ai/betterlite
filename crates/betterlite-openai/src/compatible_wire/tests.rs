@@ -276,14 +276,10 @@ fn header_map_marks_credential_names_sensitive_in_any_case() {
         ("X-Trace", "visible"),
     ]))
     .unwrap();
-    for name in [
-        "authorization",
-        "x-databricks-token",
-        "x-mcp-auth",
-        "x-api-key",
-    ] {
-        assert!(map.get(name).unwrap().is_sensitive(), "{name}");
-    }
+    assert!(map.get("authorization").unwrap().is_sensitive());
+    assert!(map.get("x-databricks-token").unwrap().is_sensitive());
+    assert!(map.get("x-mcp-auth").unwrap().is_sensitive());
+    assert!(map.get("x-api-key").unwrap().is_sensitive());
     assert!(!map.get("x-trace").unwrap().is_sensitive());
     let printed = format!("{map:?}");
     assert!(!printed.contains("sentinel"), "{printed}");

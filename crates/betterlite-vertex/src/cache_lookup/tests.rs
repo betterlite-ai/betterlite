@@ -494,14 +494,12 @@ fn cache_headers_append_mixed_case_and_sensitive_extras() {
         .map(|value| value.to_str().unwrap())
         .collect();
     assert_eq!(traces, ["upper", "lower"]);
-    for (field, expected) in [
-        ("x-databricks-token", "dbx-sentinel"),
-        ("x-mcp-auth", "mcp-sentinel"),
-    ] {
-        let value = headers.get(field).unwrap();
-        assert!(value.is_sensitive());
-        assert_eq!(value.to_str().unwrap(), expected);
-    }
+    let databricks = headers.get("x-databricks-token").unwrap();
+    assert!(databricks.is_sensitive());
+    assert_eq!(databricks.to_str().unwrap(), "dbx-sentinel");
+    let mcp = headers.get("x-mcp-auth").unwrap();
+    assert!(mcp.is_sensitive());
+    assert_eq!(mcp.to_str().unwrap(), "mcp-sentinel");
     let printed = format!("{headers:?}");
     assert!(!printed.contains("sentinel"), "{printed}");
 }

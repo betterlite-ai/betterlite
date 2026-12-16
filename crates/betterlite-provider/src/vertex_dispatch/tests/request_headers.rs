@@ -233,22 +233,23 @@ async fn streaming_partner_redacts_credentials_on_cross_origin_redirect() {
     assert!(matches!(answer, VertexChatAnswer::Stream { .. }));
     let first = redirect.finish().expect("the redirect request");
     let second = sink.finish().expect("the redirected request");
-    for (name, expected) in [
-        ("authorization", &["Bearer oracle-access-token"][..]),
-        ("ocp-apim-subscription-key", &["key-sentinel"][..]),
-        ("x-databricks-token", &["dbx-sentinel"][..]),
-        ("x-mcp-auth", &["mcp-sentinel"][..]),
-    ] {
-        assert_eq!(header_values(&first.head, name).as_slice(), expected);
-    }
-    for name in [
-        "authorization",
-        "ocp-apim-subscription-key",
-        "x-databricks-token",
-        "x-mcp-auth",
-    ] {
-        assert!(header_values(&second.head, name).is_empty(), "{name}");
-    }
+    assert_eq!(
+        header_values(&first.head, "authorization"),
+        ["Bearer oracle-access-token"]
+    );
+    assert_eq!(
+        header_values(&first.head, "ocp-apim-subscription-key"),
+        ["key-sentinel"]
+    );
+    assert_eq!(
+        header_values(&first.head, "x-databricks-token"),
+        ["dbx-sentinel"]
+    );
+    assert_eq!(header_values(&first.head, "x-mcp-auth"), ["mcp-sentinel"]);
+    assert!(header_values(&second.head, "authorization").is_empty());
+    assert!(header_values(&second.head, "ocp-apim-subscription-key").is_empty());
+    assert!(header_values(&second.head, "x-databricks-token").is_empty());
+    assert!(header_values(&second.head, "x-mcp-auth").is_empty());
     assert_eq!(header_values(&second.head, "x-body"), ["one"]);
     assert_eq!(header_values(&second.head, "x-trace"), ["body", "extra"]);
 }
