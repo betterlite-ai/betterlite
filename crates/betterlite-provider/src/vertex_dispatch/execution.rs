@@ -9,7 +9,9 @@
 #[rustfmt::skip] use betterlite_prompts::{arguments::json::Object, message_content::Message};
 #[rustfmt::skip] use betterlite_tokenizer::count::{Counter, error::CountError, request::{Message as CountMessage, TextInput, TokenRequest}};
 #[rustfmt::skip] use betterlite_tokenizer::engine::{Engine, assets::bundled, error::EngineError, tiktoken::{Encoding, TiktokenEngine}};
-#[rustfmt::skip] use betterlite_vertex::{credential_sources::getters::VertexParams, gemini_options::defaults::GenerationDefaults, google_count_tokens::transport::header_map};
+use betterlite_vertex::{
+    credential_sources::getters::VertexParams, gemini_options::defaults::GenerationDefaults,
+};
 #[rustfmt::skip] use betterlite_vertex::legacy_prediction::{client::PredictionClient, projection::{LegacyMessage, LegacyResult, LegacyUsage, ProjectionServices}, records::LegacyChunk};
 #[rustfmt::skip] use betterlite_vertex::legacy_vertex::{LegacyCompletion, LegacyDeps, LegacyRequest, cache::NoClientCache, complete, error::LegacyVertexError, fake_response};
 #[rustfmt::skip] use betterlite_vertex::token_cache::{error::CredentialCacheError, probe::AccessToken};
@@ -23,6 +25,7 @@
 #[rustfmt::skip] use uuid::Uuid;
 #[rustfmt::skip] use crate::adapters::vertex_agent_stream::{StreamDeps, StreamLogger, StreamPostCall, StreamRequest, UuidV4, VertexAgentStreamError, open, transport::{StreamHead, StreamTransport}};
 #[rustfmt::skip] use super::{error::{envelope, warn_rejection}, frames, options::mapped_options, runtime::VertexChatRuntime};
+use crate::prepared::body::headers::insert_ordered_secret_defaults;
 
 // B1320's legacy binder counts with the cl100k encoding, which the retired SDK's tokenizer always used.
 #[rustfmt::skip] pub struct LegacyState { pub sets: ProviderModelSets, pub encoding: Engine }
@@ -59,8 +62,10 @@
     let vertex = VertexSettings::default();
     let params = VertexParams { project: resolution.project.as_deref(), ai_project: None, location: resolution.location.as_deref(), ai_location: None, credentials: resolution.credentials.as_ref(), ai_credentials: None };
     let auth = AgentAuth { params, vertex: &vertex };
-    let headers = Box::pin(auth_headers(&auth, &BTreeMap::new(), |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|source| rejected(500, VertexRejection::Credentials, &source))?;
-    let mapped = header_map(&headers).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
+    let caller = request.request.supplied_header_entries()?;
+    let defaults = Box::pin(auth_headers(&auth, &BTreeMap::new(), |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|source| rejected(500, VertexRejection::Credentials, &source))?;
+    let mut mapped = HeaderMap::new();
+    insert_ordered_secret_defaults(&mut mapped, &caller, defaults).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
     let target = AgentEngineTarget { model: &request.model, project: resolution.project.as_deref(), location: resolution.location.as_deref() };
     let url = complete_url(&target).map_err(|source| agent_failure(&source))?;
     let payload = transform_request(&messages, &resolution.optional_params, Uuid::new_v4()).map_err(|source| agent_failure(&source))?;

@@ -38,6 +38,7 @@ use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::vllm::completion::ENGINE_ERROR;
 
 mod member_edges;
+mod request_headers;
 mod stream_usage;
 
 const NO_SETTINGS: &str = "model_list: []\n";
