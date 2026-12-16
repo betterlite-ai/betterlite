@@ -244,7 +244,8 @@ fn rig_fetch(response: BatchFileFetch) -> Rig {
         AllowAccess,
         counter,
     ));
-    let installed: Arc<dyn CallTypeRateLimiter> = Arc::clone(&batch);
+    let erased = Arc::clone(&batch);
+    let installed: Arc<dyn CallTypeRateLimiter> = erased;
     limiter.hook.assembly.set_batch_limiter(installed);
     Rig {
         limiter,
@@ -528,26 +529,32 @@ async fn batch_limiter_file_source_answers_managed_and_unsupported_provider_requ
 #[tokio::test]
 async fn batch_limiter_model_access_reports_fallback_decisions() {
     let access = KeyModelAccess;
-    let auth = auth(r#"{"api_key":"key"}"#);
+    let caller = auth(r#"{"api_key":"key"}"#);
     assert!(!access.database_available());
     assert!(matches!(
         access.team("team").await.unwrap(),
         BatchTeamLookup::Failed
     ));
     assert!(matches!(
-        access.key_group_grants("model", &auth, &()).await.unwrap(),
+        access
+            .key_group_grants("model", &caller, &())
+            .await
+            .unwrap(),
         BatchKeyGrant::Denied
     ));
     assert!(matches!(
-        access.member_can_access("model", &auth, &()).await.unwrap(),
+        access
+            .member_can_access("model", &caller, &())
+            .await
+            .unwrap(),
         BatchAccessCheck::Allowed
     ));
     assert!(matches!(
-        access.team_can_access("model", &auth, &()).await.unwrap(),
+        access.team_can_access("model", &caller, &()).await.unwrap(),
         BatchAccessCheck::Failed { .. }
     ));
     assert!(matches!(
-        access.key_can_call("model", &auth).await.unwrap(),
+        access.key_can_call("model", &caller).await.unwrap(),
         BatchAccessCheck::Allowed
     ));
     let restricted = auth(r#"{"api_key":"scoped","models":["gpt-4o"]}"#);

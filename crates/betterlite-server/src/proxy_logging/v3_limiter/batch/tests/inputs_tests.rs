@@ -8,7 +8,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_rate_limit::token_estimation::services::{InputTokenCounter, TokenCounterRequest};
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::{
-    Message, NamedToolChoice, TextInput, TokenFunctionName, TokenRequest, ToolChoice,
+    Message, NamedToolChoice, TextInput, TokenRequest, ToolChoice, ToolFunctionName,
 };
 
 use super::super::ports::inputs::{InputTokenCounterPort, RouterCredentials};
@@ -50,7 +50,8 @@ fn captured(answer: Option<i64>) -> (Arc<Captured>, InputTokenCounterPort) {
         requests: Mutex::new(Vec::new()),
         answer,
     });
-    let counter: Arc<dyn InputTokenCounter> = Arc::clone(&state);
+    let handle = Arc::clone(&state);
+    let counter: Arc<dyn InputTokenCounter> = handle;
     (state, InputTokenCounterPort { counter })
 }
 

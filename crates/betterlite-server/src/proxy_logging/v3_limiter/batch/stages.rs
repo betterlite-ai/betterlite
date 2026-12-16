@@ -93,8 +93,10 @@ pub(crate) struct BatchStages<'limiter, Files, Access>(
     pub(crate) &'limiter BatchRateLimiter<Files, Access>,
     pub(crate) Arc<SlotBatchStash>,
 );
-impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
-    for BatchStages<'_, Files, Access>
+impl<Files, Access> BatchPrecallStages for BatchStages<'_, Files, Access>
+where
+    Files: BatchFileSource,
+    Access: BatchModelAccess<Error = Infallible>,
 {
     type Error = StageError<Files::Error>;
     fn should_skip(

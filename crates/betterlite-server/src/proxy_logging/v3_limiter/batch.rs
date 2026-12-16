@@ -36,6 +36,7 @@ use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTo
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_rate_limit::request_stash::RequestStashSlot;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Instant, UNIX_EPOCH};
 use uuid::Uuid;
@@ -147,7 +148,7 @@ pub(super) fn install_batch_limiter(
 impl<Files, Access> CallTypeRateLimiter for BatchRateLimiter<Files, Access>
 where
     Files: BatchFileSource,
-    Access: BatchModelAccess,
+    Access: BatchModelAccess<Error = Infallible>,
 {
     async fn async_pre_call_hook(
         &self,
