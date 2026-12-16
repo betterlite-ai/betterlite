@@ -1,258 +1,249 @@
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router::wildcard_catalog::{Candidate, PatternCatalog};
+use crate::cost_estimate_route::deployments::routing_groups;
+use crate::messages_call::outcome::MessagesDispatch;
+use crate::routing::access_windows::deployment_windows;
+use crate::routing::retry_policy::{RetrySettings, resolve as resolve_retry};
+use crate::state::ServerState;
+use betterlite_auth::auth_model_lists::providers::is_declared_provider;
+use betterlite_config::sections::{
+    deployment_request_params::DeploymentRequestParams,
+    fallback_plans::Settings as FallbackSettings, settings::JsonValue,
+};
+use betterlite_models::{
+    catalog::ModelCatalog,
+    decisions::Json,
+    json_provider_registry::JSONProviderRegistry,
+    provider_defaults_a::policies::ProviderPolicies,
+    provider_defaults_b::globals::GlobalCredentials,
+    resolution::{ResolutionContext, inferred::inferred_provider},
+};
+use betterlite_openai::{
+    chat::{deployment::ChatDeployment, execution::ChatExecutor},
+    openai_base_config::Object as JsonMap,
+};
+use betterlite_router::{
+    access_windows::window::ModelAccessWindow,
+    routing_groups::index::RoutingGroupIndex,
+    wildcard_catalog::{Candidate, PatternCatalog},
+};
+use jiff::tz::TimeZoneDatabase;
 use secrecy::ExposeSecret as _;
-
-use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
-use crate::routing::simple_shuffle::pick_matching;
-
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+mod attempt;
+mod resolve;
 pub(super) struct SkillsRouting {
-    executor: Arc<ChatExecutor>,
-    dispatch: Arc<dyn MessagesDispatch>,
+    pub(super) executor: Arc<ChatExecutor>,
+    pub(super) dispatch: Arc<dyn MessagesDispatch>,
     pub(super) model_names: BTreeSet<String>,
-    pub(super) deployment_names: BTreeSet<String>,
+    aliases: BTreeMap<String, String>,
     pub(super) patterns: PatternCatalog,
+    pub(super) groups: RoutingGroupIndex,
+    windows: Vec<Option<Vec<ModelAccessWindow>>>,
+    pub(super) declared: Vec<Option<String>>,
+    pub(super) retry: RetrySettings,
+    pub(super) fallbacks: FallbackSettings,
+    pub(super) deployment_retries: Vec<Option<u32>>,
+    pub(super) environment: BTreeMap<String, String>,
+    pub(super) registry: JSONProviderRegistry,
 }
-
 impl SkillsRouting {
-    pub(super) fn new(
-        executor: Arc<ChatExecutor>,
-        dispatch: Arc<dyn MessagesDispatch>,
-    ) -> Arc<Self> {
-        let mut patterns = PatternCatalog::default();
-        for deployment in &executor.deployments {
-            if !deployment.model_group.contains('*') {
-                continue;
-            }
-            let candidate = Candidate {
-                model_id: Some(deployment.model_id.clone()),
-                model: deployment.litellm_model.clone(),
-            };
-            if let Err(error) = patterns.add_pattern(&deployment.model_group, candidate) {
-                tracing::warn!(
-                    %error,
-                    model_group = %deployment.model_group,
-                    "ignoring an advisor wildcard pattern that does not compile"
-                );
-            }
-        }
-        let model_names = executor
-            .deployments
-            .iter()
-            .map(|deployment| deployment.model_group.clone())
-            .collect();
-        let deployment_names = executor
-            .deployments
-            .iter()
-            .map(|deployment| deployment.litellm_model.clone())
-            .collect();
+    pub(super) fn new(state: &ServerState, dispatch: Arc<dyn MessagesDispatch>) -> Arc<Self> {
+        let executor = Arc::clone(&state.executor);
+        let registry = JSONProviderRegistry::load();
+        let names = model_names(&executor);
+        let retry_section = &state.config.sections.retry_policy;
         Arc::new(Self {
-            executor,
             dispatch,
-            model_names,
-            deployment_names,
-            patterns,
+            groups: routing_group_index(state, &names),
+            model_names: names,
+            aliases: aliases(state),
+            patterns: patterns(&executor),
+            windows: access_windows(state),
+            declared: state
+                .config
+                .sections
+                .provider_resolution
+                .deployments
+                .clone(),
+            retry: resolve_retry(retry_section),
+            fallbacks: state.config.sections.fallback_plans.clone(),
+            deployment_retries: retry_section.deployment_num_retries.clone(),
+            environment: state.shared.environment.clone(),
+            registry,
+            executor,
         })
     }
-
-    pub(super) fn matching_deployments(
-        &self,
-        model: &str,
-        specific_deployment: bool,
-    ) -> Vec<&ChatDeployment> {
-        let group = matching_deployments(
-            self.executor.deployments.as_slice(),
-            model,
-            specific_deployment,
-        );
-        if specific_deployment || !group.is_empty() {
-            return group;
-        }
-        if let Some(deployment) = self.deployment_by_id(model) {
-            return vec![deployment];
-        }
-        self.pattern_deployments(model)
-    }
-
-    pub(super) async fn anthropic_messages(
-        &self,
-        mut data: JsonMap,
-        specific_deployment: bool,
-    ) -> Result<MessagesOutcome, MessagesCallError> {
-        let model = data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let Some((deployment, resolved)) = self.resolve_deployment(&model, specific_deployment)
-        else {
-            return Err(MessagesCallError::NotFound(ProxyModelNotFoundError::new(
-                route_endpoint("anthropic_messages").unwrap_or("anthropic_messages"),
-                &model,
-                true,
-            )));
-        };
-        write_deployment(&mut data, deployment, &resolved);
-        let mut outcome = self.dispatch.dispatch(data).await?;
-        let hidden = outcome.hidden_mut();
-        hidden.insert(
-            "model_id".to_owned(),
-            JsonValue::String(deployment.model_id.clone()),
-        );
-        hidden.insert(
-            "api_base".to_owned(),
-            JsonValue::String(deployment.api_base.clone()),
-        );
-        Ok(outcome)
-    }
-
-    fn resolve_deployment(
-        &self,
-        model: &str,
-        specific_deployment: bool,
-    ) -> Option<(&ChatDeployment, String)> {
-        if specific_deployment {
-            let matching: Vec<&ChatDeployment> = self
-                .executor
-                .deployments
-                .iter()
-                .filter(|deployment| deployment.litellm_model == model)
-                .collect();
-            let picked =
-                pick_matching(&self.executor, model, &matching, "a deployment name").ok()?;
-            return Some((picked, picked.litellm_model.clone()));
-        }
-        let group: Vec<&ChatDeployment> = self
-            .executor
-            .deployments
-            .iter()
-            .filter(|deployment| deployment.model_group == model)
-            .collect();
-        if !group.is_empty() {
-            let picked = pick_matching(&self.executor, model, &group, "a model group").ok()?;
-            return Some((picked, picked.litellm_model.clone()));
-        }
-        if let Some(deployment) = self.deployment_by_id(model) {
-            return Some((deployment, deployment.litellm_model.clone()));
-        }
-        self.pattern_route(model)
-    }
-
-    fn pattern_route(&self, model: &str) -> Option<(&ChatDeployment, String)> {
-        let candidates = self.patterns.route(model, None)?;
-        let mut matching = Vec::new();
-        for candidate in candidates {
-            let Some(model_id) = candidate.model_id.as_deref() else {
-                continue;
-            };
-            if let Some(deployment) = self.deployment_by_id(model_id) {
-                matching.push((deployment, candidate.model));
-            }
-        }
-        if matching.len() == 1 {
-            return matching.pop();
-        }
-        let deployments: Vec<&ChatDeployment> =
-            matching.iter().map(|(deployment, _)| *deployment).collect();
-        let picked = pick_matching(
-            &self.executor,
-            model,
-            &deployments,
-            "an advisor pattern deployment",
-        )
-        .ok()?;
-        matching
-            .into_iter()
-            .find(|(deployment, _)| deployment.model_id == picked.model_id)
-    }
-
-    fn pattern_deployments(&self, model: &str) -> Vec<&ChatDeployment> {
-        let Some(candidates) = self.patterns.route(model, None) else {
-            return Vec::new();
-        };
-        let mut deployments = Vec::new();
-        for candidate in &candidates {
-            let Some(model_id) = candidate.model_id.as_deref() else {
-                continue;
-            };
-            if let Some(deployment) = self.deployment_by_id(model_id) {
-                deployments.push(deployment);
-            }
-        }
-        deployments
-    }
-
-    pub(super) fn deployment_by_id(&self, model: &str) -> Option<&ChatDeployment> {
-        self.executor
-            .deployments
-            .iter()
-            .find(|deployment| deployment.model_id == model)
+    pub(super) fn serves(&self, model: &str) -> bool {
+        self.model_names.contains(model)
+            || self.deployment_id(model).is_some()
+            || self.aliases.contains_key(model)
+            || self.groups.callable_group(model).is_some()
+            || self.patterns.route(model, None).is_some()
     }
 }
-
-pub(super) fn matching_deployments<'deployment>(
-    deployments: &'deployment [ChatDeployment],
-    model: &str,
-    specific_deployment: bool,
-) -> Vec<&'deployment ChatDeployment> {
+fn model_names(executor: &ChatExecutor) -> BTreeSet<String> {
+    let deployments = &executor.deployments;
     deployments
         .iter()
-        .filter(|deployment| matches_model(deployment, model, specific_deployment))
+        .map(|item| item.model_group.clone())
         .collect()
 }
-
-fn matches_model(deployment: &ChatDeployment, model: &str, specific_deployment: bool) -> bool {
-    if specific_deployment {
-        deployment.litellm_model == model
-    } else {
-        deployment.model_group == model
-    }
+fn aliases(state: &ServerState) -> BTreeMap<String, String> {
+    let entries = &state.config.sections.deployment_catalog.model_group_alias;
+    entries
+        .iter()
+        .map(|(name, entry)| (name.clone(), entry.model.clone()))
+        .collect()
 }
-
-// Router hands the picked deployment's wire settings to the provider call
-fn write_deployment(data: &mut JsonMap, deployment: &ChatDeployment, model: &str) {
-    data.insert("model".to_owned(), JsonValue::String(model.to_owned()));
-    data.insert(
-        "api_base".to_owned(),
-        JsonValue::String(deployment.api_base.clone()),
-    );
-    if let Some(api_key) = &deployment.api_key {
-        data.insert(
-            "api_key".to_owned(),
-            JsonValue::String(api_key.expose_secret().to_owned()),
-        );
+fn patterns(executor: &ChatExecutor) -> PatternCatalog {
+    let mut catalog = PatternCatalog::default();
+    for deployment in &executor.deployments {
+        if !deployment.model_group.contains('*') {
+            continue;
+        }
+        let candidate = Candidate {
+            model_id: Some(deployment.model_id.clone()),
+            model: deployment.litellm_model.clone(),
+        };
+        if let Err(error) = catalog.add_pattern(&deployment.model_group, candidate) {
+            let group = &deployment.model_group;
+            tracing::warn!(%error, model_group = %group, "ignoring an advisor wildcard pattern");
+        }
     }
-    data.insert(
-        "timeout".to_owned(),
-        JsonValue::from(deployment.timeout_seconds),
-    );
+    catalog
+}
+fn routing_group_index(state: &ServerState, names: &BTreeSet<String>) -> RoutingGroupIndex {
+    routing_groups(&state.config, names).unwrap_or_else(|error| {
+        tracing::warn!(%error, "ignoring advisor routing groups that do not build");
+        RoutingGroupIndex::default()
+    })
+}
+fn access_windows(state: &ServerState) -> Vec<Option<Vec<ModelAccessWindow>>> {
+    let database = TimeZoneDatabase::from_env();
+    let section = &state.config.sections.access_windows;
+    deployment_windows(section, &database).unwrap_or_else(|error| {
+        tracing::warn!(%error, "ignoring advisor access windows that do not build");
+        Vec::new()
+    })
+}
+fn provider_for(
+    declared: Option<&str>,
+    model: &str,
+    catalog: &ModelCatalog,
+    environment: &BTreeMap<String, String>,
+    registry: &JSONProviderRegistry,
+) -> Option<String> {
+    if let Some(provider) = declared.filter(|value| !value.is_empty()) {
+        return Some(provider.to_owned());
+    }
+    if model.is_empty() {
+        return None;
+    }
+    if let Some((prefix, _)) = model.split_once('/')
+        && is_declared_provider(prefix)
+    {
+        return Some(prefix.to_owned());
+    }
+    let empty = BTreeSet::new();
+    let context = ResolutionContext {
+        catalog,
+        known_model_names: &empty,
+        custom_providers: &empty,
+        environment,
+        registry: registry.clone(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+    };
+    inferred_provider(model, &context).map(|identity| identity.slug().to_owned())
+}
+pub(super) fn write_deployment(
+    data: &mut JsonMap,
+    deployment: &ChatDeployment,
+    model: &str,
+    provider: Option<&str>,
+) {
+    data.insert(String::from("model"), JsonValue::String(model.to_owned()));
+    if let Some(provider) = provider {
+        let name = JsonValue::String(provider.to_owned());
+        data.insert(String::from("custom_llm_provider"), name);
+    }
+    if !deployment.api_base.is_empty() {
+        let base = JsonValue::String(deployment.api_base.clone());
+        put(data, "api_base", Some(base));
+    }
+    if let Some(api_key) = &deployment.api_key {
+        let secret = JsonValue::String(api_key.expose_secret().to_owned());
+        put(data, "api_key", Some(secret));
+    }
+    write_timeout(data, deployment.timeout_seconds);
+    write_params(data, &deployment.request_params);
     write_model_info(data, &deployment.model_id);
 }
-
-// Router sets litellm_metadata.model_info.id so the provider call finds the deployment it picked
+fn put(data: &mut JsonMap, key: &str, candidate: Option<JsonValue>) {
+    let Some(present) = candidate else { return };
+    if data.get(key).is_none_or(JsonValue::is_null) {
+        data.insert(key.to_owned(), present);
+    }
+}
+fn write_timeout(data: &mut JsonMap, seconds: f64) {
+    if data.get("timeout").is_some_and(|value| !value.is_null()) {
+        return;
+    }
+    let existing = data.get("request_timeout").filter(|value| !value.is_null());
+    let timeout = existing
+        .cloned()
+        .unwrap_or_else(|| JsonValue::from(seconds));
+    data.insert(String::from("timeout"), timeout);
+}
+fn encode_optional<T: Serialize>(field: Option<&T>) -> Option<JsonValue> {
+    field.map(|inner| serde_json::to_value(inner).unwrap_or(JsonValue::Null))
+}
+macro_rules! forward {
+    ($data:expr, $params:expr, $($key:literal => $field:ident),* $(,)?) => {
+        $(put($data, $key, encode_optional($params.$field.as_ref()));)*
+    };
+}
+fn write_params(data: &mut JsonMap, params: &DeploymentRequestParams) {
+    forward!(data, params,
+        "reasoning_effort" => reasoning_effort, "user" => user, "service_tier" => service_tier, "prompt_cache_key" => prompt_cache_key, "prompt_cache_retention" => prompt_cache_retention, "safety_identifier" => safety_identifier, "verbosity" => verbosity, "temperature" => temperature, "top_p" => top_p, "presence_penalty" => presence_penalty, "frequency_penalty" => frequency_penalty,
+        "n" => choice_count, "max_tokens" => max_tokens, "max_completion_tokens" => max_completion_tokens, "seed" => seed, "top_logprobs" => top_logprobs, "parallel_tool_calls" => parallel_tool_calls, "logprobs" => logprobs, "store" => store, "modalities" => modalities, "stop" => stop, "logit_bias" => logit_bias, "response_format" => response_format, "prediction" => prediction, "audio" => audio, "functions" => functions, "function_call" => function_call, "thinking" => thinking, "web_search_options" => web_search_options, "metadata" => metadata, "reasoning" => reasoning, "output_config" => output_config, "extra_body" => extra_body, "tool_choice" => tool_choice,
+    );
+    merge_tools(data, params);
+}
+fn merge_tools(data: &mut JsonMap, params: &DeploymentRequestParams) {
+    let mut merged = Vec::new();
+    if let Some(Json::List(items)) = params.tools.as_ref() {
+        merged.extend(items.iter().map(wire));
+    }
+    if let Some(JsonValue::Array(items)) = data.get("tools") {
+        merged.extend(items.iter().cloned());
+    }
+    if !merged.is_empty() {
+        data.insert(String::from("tools"), JsonValue::Array(merged));
+    }
+}
+fn wire(value: &Json) -> JsonValue {
+    serde_json::to_value(value).unwrap_or(JsonValue::Null)
+}
 fn write_model_info(data: &mut JsonMap, model_id: &str) {
-    let metadata = data
+    let slot = data
         .entry("litellm_metadata".to_owned())
         .or_insert_with(|| JsonValue::Object(JsonMap::new()));
-    if !metadata.is_object() {
-        *metadata = JsonValue::Object(JsonMap::new());
+    if !slot.is_object() {
+        *slot = JsonValue::Object(JsonMap::new());
     }
-    if let JsonValue::Object(fields) = metadata {
-        let info = fields
-            .entry("model_info".to_owned())
-            .or_insert_with(|| JsonValue::Object(JsonMap::new()));
-        if !info.is_object() {
-            *info = JsonValue::Object(JsonMap::new());
-        }
-        if let JsonValue::Object(info_fields) = info {
-            info_fields.insert("id".to_owned(), JsonValue::String(model_id.to_owned()));
-        }
+    let JsonValue::Object(metadata) = slot else {
+        return;
+    };
+    let info_slot = metadata
+        .entry("model_info".to_owned())
+        .or_insert_with(|| JsonValue::Object(JsonMap::new()));
+    if !info_slot.is_object() {
+        *info_slot = JsonValue::Object(JsonMap::new());
     }
+    let JsonValue::Object(info) = info_slot else {
+        return;
+    };
+    info.insert("id".to_owned(), JsonValue::String(model_id.to_owned()));
 }

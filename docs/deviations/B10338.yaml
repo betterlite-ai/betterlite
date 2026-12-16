@@ -3,6 +3,3 @@ deviations:
   - what: Skill lookup waits at most 10 seconds for a PostgreSQL connection and query, with a transaction-local server statement timeout, then treats the skill as missing.
     why: LiteLLM awaits the Prisma query with no deadline, so a stalled database blocks the skill pre-call indefinitely; a finite deadline keeps the hook bounded while preserving the warning and missing-skill fallback.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L342
-  - what: The Messages adapter rejects explicit api_base, api_key and timeout request fields that differ from the deployment the model routes to, naming the conflicting fields in the error.
-    why: LiteLLM's continuation loop calls litellm.anthropic.acreate with only model, messages, tools and max_tokens, so routing ignores request transport fields; standalone routing overwrites them with deployment settings, and rejecting the mismatch stops explicit endpoints and credentials from being discarded silently.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L590-L597

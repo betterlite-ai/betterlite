@@ -33,11 +33,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 use pyo3::Python;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::Number;
 
 use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback as _};
@@ -47,7 +44,7 @@ use self::support::{
     MESSAGE, STREAM, anthropic_config, caller, capture, dispatch_input, no_database_config, object,
     principal,
 };
-use super::advisor::{AdvisorPorts, AdvisorTransport, build_ports};
+use super::advisor::{AdvisorTransport, build_ports};
 use super::lookup::SkillsLookup;
 use super::messages::{MessagesDispatchAdapter, MessagesDispatchAdapterError, request_map};
 use super::repository::{OwnedSkillRepository, SKILL_LOOKUP_TIMEOUT, statement_timeout_setting};
@@ -378,99 +375,6 @@ fn skills_statement_timeout_setting_clamps_lookup_deadline() {
     assert_eq!(statement_timeout_setting(Duration::ZERO), "1ms");
     let huge = Duration::from_millis(u64::MAX);
     assert_eq!(statement_timeout_setting(huge), "2147483647ms");
-}
-
-fn assert_transport_conflicts(
-    ports: &AdvisorPorts,
-    data: &JsonMap,
-    model: &str,
-    specific_deployment: bool,
-    expected: &[&str],
-) {
-    let conflicts = ports.transport_conflicts(data, model, specific_deployment);
-    assert_eq!(conflicts.as_slice(), expected);
-}
-
-#[test]
-fn skills_transport_conflicts_accept_matching_and_absent_fields() {
-    let state = state_for(&anthropic_config("http://127.0.0.1:1"));
-    let ports = build_ports(&state);
-    let deployment = &state.executor.deployments[0];
-    let api_key = deployment
-        .api_key
-        .as_ref()
-        .unwrap()
-        .expose_secret()
-        .to_owned();
-    let mut matching = JsonMap::new();
-    matching.insert(
-        String::from("api_base"),
-        JsonValue::String(deployment.api_base.clone()),
-    );
-    matching.insert(String::from("api_key"), JsonValue::String(api_key));
-    matching.insert(
-        String::from("timeout"),
-        JsonValue::from(deployment.timeout_seconds),
-    );
-    assert_transport_conflicts(&ports, &matching, "messages-test", false, &[]);
-    assert_transport_conflicts(&ports, &matching, &deployment.litellm_model, true, &[]);
-    let conflicting =
-        object(r#"{"api_base":"http://127.0.0.1:9","api_key":"sk-other","timeout":1}"#);
-    let all = ["api_base", "api_key", "timeout"];
-    assert_transport_conflicts(&ports, &conflicting, "messages-test", false, &all);
-    assert_transport_conflicts(&ports, &conflicting, &deployment.litellm_model, true, &all);
-    let nulls = object(r#"{"api_base":null,"api_key":null,"timeout":null}"#);
-    assert_transport_conflicts(&ports, &nulls, "messages-test", false, &[]);
-    let without_transport = object(r#"{"model":"messages-test"}"#);
-    assert_transport_conflicts(&ports, &without_transport, "messages-test", false, &[]);
-    assert_transport_conflicts(&ports, &conflicting, "unlisted", false, &[]);
-}
-
-#[test]
-fn skills_transport_conflicts_ignore_deployments_without_api_key() {
-    let state = state_for(&support::load(
-        "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n",
-    ));
-    let ports = build_ports(&state);
-    let data = object(r#"{"api_key":"sk-explicit"}"#);
-    assert_transport_conflicts(&ports, &data, "messages-test", false, &[]);
-}
-
-#[test]
-fn skills_transport_conflicts_reject_empty_and_non_string_api_key() {
-    let state = state_for(&anthropic_config("http://127.0.0.1:1"));
-    let ports = build_ports(&state);
-    let non_string = object(r#"{"api_key":7}"#);
-    assert_transport_conflicts(&ports, &non_string, "messages-test", false, &["api_key"]);
-    let empty = object(r#"{"api_key":""}"#);
-    assert_transport_conflicts(&ports, &empty, "messages-test", false, &["api_key"]);
-}
-
-#[tokio::test]
-async fn skills_dispatch_rejects_transport_conflicts_with_the_routed_deployment() {
-    let state = state_for(&anthropic_config("http://127.0.0.1:1"));
-    let adapter = MessagesDispatchAdapter {
-        ports: build_ports(&state),
-    };
-    let mut input = dispatch_input("http://127.0.0.1:2", false);
-    let request = input.request.as_mut().unwrap();
-    request.model = String::from("messages-test");
-    request.api_key = Some(SecretString::from("sk-explicit"));
-    input
-        .forwarded
-        .insert(String::from("timeout"), Json::Number(Number::from(5_u64)));
-    let Err(error) = adapter.dispatch(input).await else {
-        panic!("the dispatch adapter accepted conflicting transport fields");
-    };
-    assert_eq!(
-        error.to_string(),
-        "the messages request transport fields api_base, api_key, timeout conflict with the routed deployment"
-    );
-    let MessagesDispatchAdapterError::TransportConflict { fields } = error else {
-        panic!("the dispatch adapter did not report a transport conflict");
-    };
-    let expected: Vec<&'static str> = vec!["api_base", "api_key", "timeout"];
-    assert_eq!(fields, expected);
 }
 
 #[tokio::test]

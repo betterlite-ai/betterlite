@@ -1,3 +1,8 @@
+#![allow(
+    clippy::too_many_lines,
+    reason = "each continuation scenario drives the full hook loop through scripted servers and checks every recorded request"
+)]
+
 use std::collections::BTreeMap;
 use std::io::ErrorKind::{Interrupted, WouldBlock};
 use std::io::{self, ErrorKind, Read, Write as _};
@@ -17,7 +22,6 @@ use betterlite_core::api::skills::hook::response::HookResponse;
 use betterlite_core::api::skills::wiring::messages::MessagesDispatchContinuation;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::{Request, read_request};
-use betterlite_http_fixture::server::serve;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -37,8 +41,14 @@ const TOOL_HISTORY: &str = r#"[{"role":"user","content":"hello"},{"role":"assist
 const SKILL_TOOL: &str = r#"{"name":"litellm_skill_demo","description":"Use the skill.","input_schema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}"#;
 const ADVISOR_TOOL: &str =
     r#"{"type":"advisor_20260301","name":"advisor","model":"advisor-deployment","max_uses":2}"#;
+const ADVISOR_GROUP_TOOL: &str =
+    r#"{"type":"advisor_20260301","name":"advisor","model":"advisor-test","max_uses":2}"#;
 const WILDCARD_ADVISOR_TOOL: &str =
     r#"{"type":"advisor_20260301","name":"advisor","model":"advisor-special","max_uses":2}"#;
+const PROVIDER_MODEL: &str = "anthropic/claude-3-haiku-20240307";
+const CATALOG_MODEL: &str = "claude-3-haiku-20240307";
+const ADVISOR_FAILURE: &str =
+    r#"{"type":"error","error":{"type":"api_error","message":"advisor unavailable"}}"#;
 
 const TOOL_USE_REPLY: &str = r#"{"id":"msg_tool","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"checking"},{"type":"tool_use","id":"toolu_1","name":"litellm_skill_demo","input":{"query":"x"}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}"#;
 
@@ -221,24 +231,40 @@ fn text_at<'body>(body: &'body JsonValue, pointer: &str) -> Option<&'body str> {
     body.pointer(pointer).and_then(JsonValue::as_str)
 }
 
+fn provider_environment_at(api_base: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (
+            String::from("ANTHROPIC_API_KEY"),
+            String::from("sk-environment"),
+        ),
+        (String::from("ANTHROPIC_API_BASE"), api_base.to_owned()),
+    ])
+}
+
 fn advisor_config(executor_base: &str, advisor_base: &str) -> Config {
-    support::load(&format!(
-        "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {executor_base}\n      api_key: sk-upstream\n    model_info:\n      id: executor-deployment\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {advisor_base}\n      api_key: sk-advisor\n    model_info:\n      id: advisor-deployment\n"
-    ))
+    support::load_with_environment(
+        &format!(
+            "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {advisor_base}\n      api_key: sk-advisor\n    model_info:\n      id: advisor-deployment\n"
+        ),
+        provider_environment_at(executor_base),
+    )
 }
 
 fn wildcard_advisor_config(executor_base: &str, advisor_base: &str) -> Config {
-    support::load(&format!(
-        "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {executor_base}\n      api_key: sk-upstream\n    model_info:\n      id: executor-deployment\n  - model_name: advisor-*\n    litellm_params:\n      model: minimax/MiniMax-M2-*\n      api_base: {advisor_base}\n      api_key: sk-wildcard\n    model_info:\n      id: wildcard-deployment\n"
-    ))
-}
-
-fn environment_config(environment: BTreeMap<String, String>, deployment_base: &str) -> Config {
     support::load_with_environment(
         &format!(
-            "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: executor-deployment\n"
+            "model_list:\n  - model_name: advisor-*\n    litellm_params:\n      model: minimax/MiniMax-M2-*\n      api_base: {advisor_base}\n      api_key: sk-wildcard\n    model_info:\n      id: wildcard-deployment\n"
         ),
-        environment,
+        provider_environment_at(executor_base),
+    )
+}
+
+fn advisor_fallback_config(executor_base: &str, first_base: &str, fallback_base: &str) -> Config {
+    support::load_with_environment(
+        &format!(
+            "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {first_base}\n      api_key: sk-advisor\n    model_info:\n      id: advisor-deployment\n  - model_name: advisor-fallback\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {fallback_base}\n      api_key: sk-fallback\n    model_info:\n      id: fallback-deployment\nrouter_settings:\n  num_retries: 0\n  fallbacks:\n    - advisor-test: [advisor-fallback]\n"
+        ),
+        provider_environment_at(executor_base),
     )
 }
 
@@ -326,7 +352,7 @@ fn assert_skill_tool(body: &JsonValue) {
 }
 
 fn assert_anthropic_request(request: &Request) {
-    let body = assert_request_envelope(request, "sk-upstream", 64_u64, "claude-3-haiku-20240307");
+    let body = assert_request_envelope(request, "sk-environment", 64_u64, CATALOG_MODEL);
     assert_fields(&body, ANTHROPIC_FIELDS);
     assert_skill_tool(&body);
 }
@@ -337,7 +363,7 @@ fn assert_executor_first(request: &Request) {
         request
             .head
             .to_ascii_lowercase()
-            .contains("x-api-key: sk-upstream")
+            .contains("x-api-key: sk-environment")
     );
     assert!(!request.body.contains("advisor_20260301"));
     let body = body_json(request);
@@ -345,7 +371,7 @@ fn assert_executor_first(request: &Request) {
         body.pointer("/max_tokens").and_then(JsonValue::as_u64),
         Some(32_u64)
     );
-    assert!(text_at(&body, "/model").is_some_and(|model| model.contains("MiniMax-M2")));
+    assert!(text_at(&body, "/model").is_some_and(|model| model.contains(CATALOG_MODEL)));
     assert_eq!(text_at(&body, "/tools/0/name"), Some("litellm_skill_demo"));
     assert_eq!(text_at(&body, "/tools/1/name"), Some("advisor"));
     assert!(
@@ -383,7 +409,7 @@ fn assert_executor_second(request: &Request) {
         request
             .head
             .to_ascii_lowercase()
-            .contains("x-api-key: sk-upstream")
+            .contains("x-api-key: sk-environment")
     );
     assert!(!request.body.contains("advisor_20260301"));
     let body = body_json(request);
@@ -391,6 +417,7 @@ fn assert_executor_second(request: &Request) {
         body.pointer("/max_tokens").and_then(JsonValue::as_u64),
         Some(32_u64)
     );
+    assert!(text_at(&body, "/model").is_some_and(|model| model.contains(CATALOG_MODEL)));
     assert_executor_second_tools(&body);
     assert_executor_second_messages(&body);
 }
@@ -433,24 +460,25 @@ fn assert_executor_second_messages(body: &JsonValue) {
 
 #[tokio::test]
 async fn skills_continuation_tool_use_routes_through_server_state() {
-    let upstream = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            TOOL_USE_REPLY,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let api_base = format!("http://{}", upstream.address);
-    let state = state_for(&support::anthropic_config(&api_base));
+    let environment_server = ScriptedServer::start(vec![reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        TOOL_USE_REPLY,
+    )]);
+    let deployment_server = message_server();
+    let environment = provider_environment_at(&format!("http://{}", environment_server.address));
+    let deployment_base = format!("http://{}", deployment_server.address);
+    let model_list = format!(
+        "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: executor-deployment\n"
+    );
+    let state = state_for(&support::load_with_environment(&model_list, environment));
     let continuation = MessagesDispatchContinuation {
         dispatch: MessagesDispatchAdapter {
             ports: build_ports(&state),
         },
     };
     let request = continuation_request(
-        "messages-test",
+        PROVIDER_MODEL,
         &format!("[{SKILL_TOOL}]"),
         64_u64,
         TOOL_HISTORY,
@@ -469,11 +497,15 @@ async fn skills_continuation_tool_use_routes_through_server_state() {
         Some("litellm_skill_demo")
     );
     assert_eq!(text_at(&rendered, "/content/1/input/query"), Some("x"));
-    assert_anthropic_request(&upstream.finish().unwrap());
+    let environment_requests = environment_server.finish().await;
+    let deployment_requests = deployment_server.finish().await;
+    assert_eq!(environment_requests.len(), 1_usize);
+    assert!(deployment_requests.is_empty());
+    assert_anthropic_request(&environment_requests[0]);
 }
 
 #[tokio::test]
-async fn skills_continuation_runs_minimax_advisor_loop_with_skill_tool() {
+async fn skills_continuation_runs_advisor_loop_with_skill_tool() {
     let (executor, advisor) = start_advisor_servers();
     let config = advisor_config(
         &format!("http://{}", executor.address),
@@ -486,7 +518,7 @@ async fn skills_continuation_runs_minimax_advisor_loop_with_skill_tool() {
         },
     };
     let request = continuation_request(
-        "messages-test",
+        PROVIDER_MODEL,
         &format!("[{SKILL_TOOL},{ADVISOR_TOOL}]"),
         32_u64,
         GREETING_HISTORY,
@@ -522,7 +554,7 @@ async fn skills_continuation_routes_advisor_wildcard_to_pattern_deployment() {
         },
     };
     let request = continuation_request(
-        "messages-test",
+        PROVIDER_MODEL,
         &format!("[{SKILL_TOOL},{WILDCARD_ADVISOR_TOOL}]"),
         32_u64,
         GREETING_HISTORY,
@@ -544,35 +576,34 @@ async fn skills_continuation_routes_advisor_wildcard_to_pattern_deployment() {
     assert_executor_second(&executor_requests[1]);
 }
 
-fn message_server() -> ScriptedServer {
-    ScriptedServer::start(vec![reply(
+#[tokio::test]
+async fn skills_continuation_falls_back_to_configured_advisor_endpoint() {
+    let executor = ScriptedServer::start(vec![
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            EXECUTOR_FIRST,
+        ),
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            EXECUTOR_FINAL,
+        ),
+    ]);
+    let failed = ScriptedServer::start(vec![reply(
+        "500 Internal Server Error",
+        &[("content-type", "application/json")],
+        ADVISOR_FAILURE,
+    )]);
+    let fallback = ScriptedServer::start(vec![reply(
         "200 OK",
         &[("content-type", "application/json")],
-        support::MESSAGE,
-    )])
-}
-
-fn provider_environment(server: &ScriptedServer) -> BTreeMap<String, String> {
-    BTreeMap::from([
-        (
-            String::from("ANTHROPIC_API_KEY"),
-            String::from("sk-environment"),
-        ),
-        (
-            String::from("ANTHROPIC_API_BASE"),
-            format!("http://{}", server.address),
-        ),
-    ])
-}
-
-#[tokio::test]
-async fn skills_continuation_uses_environment_credentials_for_provider_model() {
-    let environment_server = message_server();
-    let deployment_server = message_server();
-    let environment = provider_environment(&environment_server);
-    let config = environment_config(
-        environment,
-        &format!("http://{}", deployment_server.address),
+        ADVISOR_REPLY,
+    )]);
+    let config = advisor_fallback_config(
+        &format!("http://{}", executor.address),
+        &format!("http://{}", failed.address),
+        &format!("http://{}", fallback.address),
     );
     let state = state_for(&config);
     let continuation = MessagesDispatchContinuation {
@@ -581,11 +612,51 @@ async fn skills_continuation_uses_environment_credentials_for_provider_model() {
         },
     };
     let request = continuation_request(
-        "anthropic/claude-3-haiku-20240307",
-        &format!("[{SKILL_TOOL}]"),
-        64_u64,
+        PROVIDER_MODEL,
+        &format!("[{SKILL_TOOL},{ADVISOR_GROUP_TOOL}]"),
+        32_u64,
         GREETING_HISTORY,
     );
+    let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
+        .await
+        .unwrap()
+        .unwrap();
+    let rendered = rendered_response(response);
+    assert_eq!(text_at(&rendered, "/id"), Some("msg_exec_2"));
+    assert_eq!(text_at(&rendered, "/content/0/text"), Some("hello"));
+    let executor_requests = executor.finish().await;
+    let failed_requests = failed.finish().await;
+    let fallback_requests = fallback.finish().await;
+    assert_eq!(executor_requests.len(), 2_usize);
+    assert_eq!(failed_requests.len(), 1_usize);
+    assert_eq!(fallback_requests.len(), 1_usize);
+    assert_executor_first(&executor_requests[0]);
+    assert_advisor_request_with(&failed_requests[0], "sk-advisor", "MiniMax-M2");
+    assert_advisor_request_with(&fallback_requests[0], "sk-fallback", "MiniMax-M2");
+    assert_executor_second(&executor_requests[1]);
+}
+
+fn message_server() -> ScriptedServer {
+    ScriptedServer::start(vec![reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        support::MESSAGE,
+    )])
+}
+
+async fn assert_environment_continuation(
+    config: Config,
+    model: &str,
+    environment_server: ScriptedServer,
+    deployment_server: ScriptedServer,
+) {
+    let state = state_for(&config);
+    let continuation = MessagesDispatchContinuation {
+        dispatch: MessagesDispatchAdapter {
+            ports: build_ports(&state),
+        },
+    };
+    let request = continuation_request(model, &format!("[{SKILL_TOOL}]"), 64_u64, GREETING_HISTORY);
     let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
         .await
         .unwrap()
@@ -601,7 +672,59 @@ async fn skills_continuation_uses_environment_credentials_for_provider_model() {
         &environment_requests[0],
         "sk-environment",
         64_u64,
-        "claude-3-haiku-20240307",
+        CATALOG_MODEL,
     );
     assert_skill_tool(&body);
+}
+
+#[tokio::test]
+async fn skills_continuation_uses_environment_credentials_for_provider_model() {
+    let environment_server = message_server();
+    let deployment_server = message_server();
+    let environment = provider_environment_at(&format!("http://{}", environment_server.address));
+    let deployment_base = format!("http://{}", deployment_server.address);
+    let model_list = format!(
+        "model_list:\n  - model_name: anthropic/claude-3-haiku-20240307\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: model-name-decoy\n  - model_name: decoy-deployment\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: anthropic/claude-3-haiku-20240307\n"
+    );
+    let config = support::load_with_environment(&model_list, environment);
+    assert_environment_continuation(
+        config,
+        PROVIDER_MODEL,
+        environment_server,
+        deployment_server,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn skills_continuation_uses_environment_credentials_for_deployment_id_model() {
+    let environment_server = message_server();
+    let deployment_server = message_server();
+    let environment = provider_environment_at(&format!("http://{}", environment_server.address));
+    let deployment_base = format!("http://{}", deployment_server.address);
+    let model_list = format!(
+        "model_list:\n  - model_name: decoy-deployment\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: anthropic/claude-3-haiku-20240307\n"
+    );
+    let config = support::load_with_environment(&model_list, environment);
+    assert_environment_continuation(
+        config,
+        PROVIDER_MODEL,
+        environment_server,
+        deployment_server,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn skills_continuation_uses_environment_credentials_for_bare_catalog_model() {
+    let environment_server = message_server();
+    let deployment_server = message_server();
+    let environment = provider_environment_at(&format!("http://{}", environment_server.address));
+    let deployment_base = format!("http://{}", deployment_server.address);
+    let model_list = format!(
+        "model_list:\n  - model_name: \"claude-*\"\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: wildcard-decoy\n"
+    );
+    let config = support::load_with_environment(&model_list, environment);
+    assert_environment_continuation(config, CATALOG_MODEL, environment_server, deployment_server)
+        .await;
 }
