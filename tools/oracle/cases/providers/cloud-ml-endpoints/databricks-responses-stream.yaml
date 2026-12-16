@@ -47,3 +47,5 @@ steps:
           why: Response ID encryption uses a fresh random nonce.
         - pointer: /1/response/id
           why: Response ID encryption uses a fresh random nonce.
+        - pointer: /1/response/usage/cost
+          why: The B080-owned stream cost difference is documented in docs/deviations/B042.yaml.
