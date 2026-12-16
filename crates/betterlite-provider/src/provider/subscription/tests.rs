@@ -22,8 +22,8 @@ use betterlite_openai::embedding::{EmbeddingResponse, EmbeddingVector};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
-use http::HeaderMap;
 use http::header::AUTHORIZATION;
+use http::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde::Deserialize;
@@ -782,7 +782,7 @@ async fn copilot_chat_marks_the_authorization_header_sensitive(#[case] experimen
 fn authorization_values(headers: &HeaderMap) -> Vec<&str> {
     let values = headers.get_all(AUTHORIZATION);
     assert!(
-        values.iter().all(|value| value.is_sensitive()),
+        values.iter().all(HeaderValue::is_sensitive),
         "every authorization value is sensitive"
     );
     values.iter().map(|value| value.to_str().unwrap()).collect()
