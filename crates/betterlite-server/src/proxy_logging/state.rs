@@ -13,7 +13,9 @@ use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::proxy_logging::adapters::limiter::{legacy::LegacyLimiter, release::V3Release};
+use crate::proxy_logging::adapters::limiter::{
+    LimiterLoggers, legacy::LegacyLimiter, release::V3Release,
+};
 use crate::proxy_logging::adapters::{
     BuiltinProxyHook, HookParts, LimiterHookSet, RuntimeAlertHooks, assemble_hooks, limiter,
 };
@@ -283,10 +285,10 @@ impl ProxyLogging {
     }
     pub fn register_limiter_loggers(&self, registry: &mut CallbackRegistry) {
         if let Some(installed) = self.limiter.get() {
-            limiter::register_v3_loggers(registry, &installed.callbacks);
+            limiter::register_phased_loggers(registry, LimiterLoggers::V3(&installed.callbacks));
         }
         if let Some(legacy) = self.legacy_limiter.get() {
-            limiter::register_legacy_loggers(registry, legacy);
+            limiter::register_phased_loggers(registry, LimiterLoggers::Legacy(legacy));
         }
     }
     #[must_use]

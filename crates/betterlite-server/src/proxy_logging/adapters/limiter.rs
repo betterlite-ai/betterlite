@@ -29,7 +29,7 @@ use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
 use crate::proxy_logging::adapters::limiter::hook::V3Hook;
-use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
+use crate::proxy_logging::adapters::limiter::legacy::{self, LegacyLimiter};
 use crate::proxy_logging::adapters::limiter::loggers::{
     V3FailureLogger, V3SuccessLogger, logger_identity,
 };
@@ -76,29 +76,44 @@ impl LimiterCallbackFactory<RateLimitPreCallHook> for V3LimiterCallbacks {
     }
 }
 
-pub(crate) fn register_v3_loggers(registry: &mut CallbackRegistry, callbacks: &LimiterCallbacks) {
-    for (phase, logger) in [
-        ("success", &callbacks.success),
-        ("failure", &callbacks.failure),
-    ] {
-        let _registration = registry.register(
-            logger_identity(phase),
-            CallbackSink::Logger(Arc::clone(logger)),
-            CallbackList::Callbacks,
-        );
-    }
+pub(crate) enum LimiterLoggers<'a> {
+    V3(&'a LimiterCallbacks),
+    Legacy(&'a LegacyLimiter),
 }
 
-pub(crate) fn register_legacy_loggers(registry: &mut CallbackRegistry, legacy: &LegacyLimiter) {
-    // Both phases share one handler, so two general callbacks would count each completion twice.
-    for (phase, logger, list) in [
-        ("success", &legacy.success, CallbackList::Success),
-        ("failure", &legacy.failure, CallbackList::Failure),
-    ] {
-        let _registration = registry.register(
-            legacy::logger_identity(phase),
-            CallbackSink::Logger(Arc::clone(logger)),
-            list,
-        );
+pub(crate) fn register_phased_loggers(
+    registry: &mut CallbackRegistry,
+    loggers: LimiterLoggers<'_>,
+) {
+    let entries = match loggers {
+        LimiterLoggers::V3(callbacks) => [
+            (
+                logger_identity("success"),
+                &callbacks.success,
+                CallbackList::Callbacks,
+            ),
+            (
+                logger_identity("failure"),
+                &callbacks.failure,
+                CallbackList::Callbacks,
+            ),
+        ],
+        // Both phases share one handler, so two general callbacks would count each completion twice.
+        LimiterLoggers::Legacy(legacy) => [
+            (
+                legacy::logger_identity("success"),
+                &legacy.success,
+                CallbackList::Success,
+            ),
+            (
+                legacy::logger_identity("failure"),
+                &legacy.failure,
+                CallbackList::Failure,
+            ),
+        ],
+    };
+    for (identity, logger, list) in entries {
+        let _registration =
+            registry.register(identity, CallbackSink::Logger(Arc::clone(logger)), list);
     }
 }
