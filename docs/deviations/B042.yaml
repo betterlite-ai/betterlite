@@ -20,4 +20,18 @@ deviations:
       would require changing the out-of-scope provider trait and its callers. The Databricks-specific
       synchronous gate is retained and its known difference is covered by a Rust test.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/responses/transformation.py#L207-L268
+  - what: >-
+      The Watsonx audio HTTP case sends multipart fields in a different order than LiteLLM: betterlite
+      sends language before model, while LiteLLM sends model before project_id and optional fields.
+    why: >-
+      Multipart part order is significant under B900. The field serialization order belongs to the
+      Watsonx transcription implementation owned by B9220/B2453, outside B042's allowed paths.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/audio_transcription/transformation.py#L103-L115
+  - what: >-
+      The Databricks Responses stream terminal event has no usage.cost in betterlite, while LiteLLM
+      stamps a cost of 1.2999000000000003e-6 for the captured token usage.
+    why: >-
+      Responses stream cost stamping is shared endpoint behavior owned by B080 and outside B042's
+      allowed paths. The oracle fixture keeps the provider reply free of a cost so the mismatch stays visible.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L1591-L1592
 kept_bugs: []
