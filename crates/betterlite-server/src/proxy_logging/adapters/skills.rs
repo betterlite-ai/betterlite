@@ -2,8 +2,6 @@ pub mod lookup;
 pub mod messages;
 mod repository;
 pub mod sandbox;
-
-#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
