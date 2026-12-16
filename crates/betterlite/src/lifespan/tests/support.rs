@@ -53,6 +53,18 @@ async fn provision_test_fixture() -> Result<PostgresFixture, StepError> {
         .map_err(|error| StepError::new("database_setup", error))
 }
 
+fn lifecycle_inputs(reporter: Arc<dyn HealthFailureReporter>) -> LifecycleInputs {
+    LifecycleInputs {
+        writer_generation: None,
+        reader_generation: None,
+        reporter,
+        clock: Arc::new(SystemClock),
+        health_check_disabled: true,
+        reader: None,
+        state: Arc::new(ProxyState::default()),
+    }
+}
+
 pub(super) async fn open_database(
     config: &Config,
     environment: &BTreeMap<String, String>,
@@ -64,15 +76,7 @@ pub(super) async fn open_database(
         "DATABASE_URL".to_owned(),
         fixture.options.url.expose_secret().to_owned(),
     );
-    let inputs = LifecycleInputs {
-        writer_generation: None,
-        reader_generation: None,
-        reporter,
-        clock: Arc::new(SystemClock),
-        health_check_disabled: true,
-        reader: None,
-        state: Arc::new(ProxyState::default()),
-    };
+    let inputs = lifecycle_inputs(reporter);
     let opened = match open_lifecycle(
         config,
         &open_environment,

@@ -2,6 +2,7 @@ use std::error::Error;
 use std::sync::Arc;
 
 use betterlite_auth::jwt_claims::handler::JwtHandler;
+use betterlite_config::types::Config;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::spend_flush::redis::jobs::SPEND_JOB_RETRIES;
 use betterlite_server_ops::database_startup::native::Running;
@@ -15,7 +16,8 @@ use super::support::{
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
 use crate::background_jobs::{MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh};
 use crate::job_scheduler::SchedulerState;
-use crate::lifespan::ports::{ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
+use crate::lifespan::ports::{Env, ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
+use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::production::shutdown::ProductionShutdown;
 
 fn chain_contains(error: &(dyn Error + 'static), needle: &str) -> bool {
@@ -52,38 +54,36 @@ async fn remove_job_from_scheduler(
     }
 }
 
-async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
-    let startup = detached_startup();
-    let config = load_config("", &[]);
-    let env = environment_map(&[]);
-    let settings = startup.general_settings_store(&config);
-    let mut private = startup
+async fn private_refresh(
+    startup: &ProductionStartup,
+    config: &Config,
+    env: &Env,
+) -> ModelInfoRefresh {
+    let settings = startup.general_settings_store(config);
+    startup
         .model_info_refresh(ModelInfoRefreshRequest {
-            config: &config,
-            env: &env,
+            config,
+            env,
             refresh: None,
             scheduler: None,
             general_settings: settings,
         })
         .await
-        .unwrap();
+        .unwrap()
+}
+
+async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
+    let startup = detached_startup();
+    let config = load_config("", &[]);
+    let env = environment_map(&[]);
+    let mut private = private_refresh(&startup, &config, &env).await;
     shutdown.remove_info_job(&mut private, None).await.unwrap();
     let ModelInfoRefresh::Private(scheduler) = private else {
         panic!("the default refresh owns a private scheduler");
     };
     assert_eq!(scheduler.state(), SchedulerState::Stopped);
     assert!(scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_none());
-    let stopped_settings = startup.general_settings_store(&config);
-    let stopped = startup
-        .model_info_refresh(ModelInfoRefreshRequest {
-            config: &config,
-            env: &env,
-            refresh: None,
-            scheduler: None,
-            general_settings: stopped_settings,
-        })
-        .await
-        .unwrap();
+    let stopped = private_refresh(&startup, &config, &env).await;
     let ModelInfoRefresh::Private(mut stopped_scheduler) = stopped else {
         panic!("the default refresh owns a private scheduler");
     };

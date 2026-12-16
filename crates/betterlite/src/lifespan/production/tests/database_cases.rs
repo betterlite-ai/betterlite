@@ -10,6 +10,7 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -112,8 +113,7 @@ async fn the_stop_steps_close_the_pool_once() {
         .store
         .session()
         .await
-        .err()
-        .expect("the closed pool refuses sessions");
+        .expect_err("the closed pool refuses sessions");
     assert!(matches!(refused, DbError::Pool { .. }));
     drop(handle);
     yield_now().await;
@@ -214,6 +214,14 @@ async fn select_usage_redis_ignores_bad_documents(
         logs.contents()
             .contains("names no connection target; ignoring it.")
     );
+}
+
+async fn select_usage_redis_rejects_malformed_config(
+    startup: &ProductionStartup,
+    handle: &DatabaseHandle,
+    env: &Env,
+    lookup: &SecretLookup,
+) {
     let mut malformed = redis_config();
     config_with_litellm(
         &mut malformed,
@@ -269,6 +277,17 @@ async fn select_usage_redis_ignores_unreadable_config(
     );
 }
 
+fn assert_persisted_usage_redis(selected: &RedisCache, port: u16) {
+    assert_eq!(selected.transport.family, RedisCacheFamily::Standalone);
+    assert_eq!(
+        selected.transport.settings.host.as_deref(),
+        Some("127.0.0.1")
+    );
+    assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
+    assert_eq!(selected.default_ttl, 120);
+    assert_eq!(selected.redis_major_version, 6);
+}
+
 #[tokio::test]
 async fn select_usage_redis_uses_a_persisted_target() {
     let (fixture, opened) = open_fixture().await;
@@ -278,6 +297,7 @@ async fn select_usage_redis_uses_a_persisted_target() {
     let lookup = secret_lookup();
     let handle = &opened.handle;
     select_usage_redis_ignores_bad_documents(&startup, handle, &config, &env, &lookup).await;
+    select_usage_redis_rejects_malformed_config(&startup, handle, &env, &lookup).await;
     let refused = refused_port();
     let port = refused.address.port();
     let row = format!(r#"{{"coordination_redis":{{"host":"127.0.0.1","port":{port}}}}}"#);
@@ -295,14 +315,7 @@ async fn select_usage_redis_uses_a_persisted_target() {
         .await
         .unwrap()
         .expect("the saved target builds a cache");
-    assert_eq!(selected.transport.family, RedisCacheFamily::Standalone);
-    assert_eq!(
-        selected.transport.settings.host.as_deref(),
-        Some("127.0.0.1")
-    );
-    assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
-    assert_eq!(selected.default_ttl, 120);
-    assert_eq!(selected.redis_major_version, 6);
+    assert_persisted_usage_redis(&selected, port);
     assert_eq!(
         log.entries(),
         vec![

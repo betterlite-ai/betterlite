@@ -11,6 +11,7 @@ use betterlite_guardrails::prompt_injection::pool::HeuristicsPool;
 use betterlite_models::decisions::Json;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings;
 use rust_decimal::Decimal;
@@ -310,6 +311,34 @@ async fn password_migration_and_agent_grant_errors_without_a_database() {
     assert_eq!(grant_error.step, "agent_grant_migration");
 }
 
+async fn select_usage_redis_rejects_malformed_config(
+    startup: &ProductionStartup,
+    env: &Env,
+    lookup: &SecretLookup,
+) {
+    let mut malformed = load_config("", &[]);
+    config_with_litellm(
+        &mut malformed,
+        ConfigObject::from([(
+            "enable_redis_auth_cache".to_owned(),
+            ConfigValue::Text("yes".to_owned()),
+        )]),
+    );
+    let error = startup
+        .select_usage_redis(UsageRedisInputs {
+            db: None,
+            config: &malformed,
+            env,
+            lookup,
+            previous: None,
+            targets: None,
+        })
+        .await
+        .err()
+        .expect("the malformed document is rejected");
+    assert_eq!(error.step, "select_usage_redis");
+}
+
 #[tokio::test]
 async fn the_usage_redis_is_none_without_redis_config() {
     let startup = detached_startup();
@@ -330,27 +359,7 @@ async fn the_usage_redis_is_none_without_redis_config() {
             .unwrap()
             .is_none()
     );
-    let mut malformed = load_config("", &[]);
-    config_with_litellm(
-        &mut malformed,
-        ConfigObject::from([(
-            "enable_redis_auth_cache".to_owned(),
-            ConfigValue::Text("yes".to_owned()),
-        )]),
-    );
-    let error = startup
-        .select_usage_redis(UsageRedisInputs {
-            db: None,
-            config: &malformed,
-            env: &env,
-            lookup: &lookup,
-            previous: None,
-            targets: None,
-        })
-        .await
-        .err()
-        .expect("the malformed document is rejected");
-    assert_eq!(error.step, "select_usage_redis");
+    select_usage_redis_rejects_malformed_config(&startup, &env, &lookup).await;
     let handle = empty_handle();
     assert!(
         startup
@@ -365,6 +374,32 @@ async fn the_usage_redis_is_none_without_redis_config() {
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+async fn select_usage_redis_requires_targets_for_previous_cache(
+    startup: &ProductionStartup,
+    previous: &Arc<RedisCache>,
+    env: &Env,
+) {
+    let empty = load_config("", &[]);
+    let missing = startup
+        .select_usage_redis(UsageRedisInputs {
+            db: None,
+            config: &empty,
+            env,
+            lookup: &secret_lookup(),
+            previous: Some(previous),
+            targets: None,
+        })
+        .await
+        .err()
+        .expect("an attached cache needs targets");
+    assert_eq!(missing.step, "select_usage_redis");
+    assert!(
+        missing
+            .to_string()
+            .contains("no cache attachment targets were installed")
     );
 }
 
@@ -402,25 +437,7 @@ async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
             String::from("config"),
         ]
     );
-    let empty = load_config("", &[]);
-    let missing = startup
-        .select_usage_redis(UsageRedisInputs {
-            db: None,
-            config: &empty,
-            env: &env,
-            lookup: &secret_lookup(),
-            previous: Some(&previous),
-            targets: None,
-        })
-        .await
-        .err()
-        .expect("an attached cache needs targets");
-    assert_eq!(missing.step, "select_usage_redis");
-    assert!(
-        missing
-            .to_string()
-            .contains("no cache attachment targets were installed")
-    );
+    select_usage_redis_requires_targets_for_previous_cache(&startup, &previous, &env).await;
 }
 
 async fn build_buffer_redis_reuses_and_skips(
@@ -698,7 +715,7 @@ async fn warm_spend_skips_zero_and_logs_failures_in_background() {
     );
 }
 
-async fn default_team_budgets_requires_a_master_key(
+async fn default_team_budgets_tolerates_missing_or_empty_teams(
     startup: &ProductionStartup,
     handle: &DatabaseHandle,
 ) {
@@ -727,6 +744,12 @@ async fn default_team_budgets_requires_a_master_key(
         &[],
     );
     startup.default_team_budgets(handle, &teams).await.unwrap();
+}
+
+async fn default_team_budgets_rejects_invalid_team_lists(
+    startup: &ProductionStartup,
+    handle: &DatabaseHandle,
+) {
     let non_list = load_config(
         "litellm_settings:\n  default_internal_user_params:\n    teams:\n      a: b\n",
         &[],
@@ -755,6 +778,14 @@ async fn default_team_budgets_requires_a_master_key(
             .to_string()
             .contains("master_key is required to update default team budgets")
     );
+}
+
+async fn default_team_budgets_requires_a_master_key(
+    startup: &ProductionStartup,
+    handle: &DatabaseHandle,
+) {
+    default_team_budgets_tolerates_missing_or_empty_teams(startup, handle).await;
+    default_team_budgets_rejects_invalid_team_lists(startup, handle).await;
 }
 
 async fn default_team_budgets_accepts_valid_and_cached_settings(
