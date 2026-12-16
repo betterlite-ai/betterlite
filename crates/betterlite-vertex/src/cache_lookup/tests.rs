@@ -466,16 +466,18 @@ fn cache_headers_carry_the_gemini_key() {
 
 #[test]
 fn cache_headers_apply_extras_last() {
-    let target = native_target();
-    let extras = BTreeMap::from([(
-        AUTHORIZATION.as_str().to_owned(),
-        "Bearer override".to_owned(),
-    )]);
-    let headers = cache_headers(&target, &extras).unwrap();
+    let custom = "application/vnd.betterlite+json";
+    let extras = BTreeMap::from([
+        ("authorization".to_owned(), "Bearer override".to_owned()),
+        ("content-type".to_owned(), custom.to_owned()),
+    ]);
+    let headers = cache_headers(&native_target(), &extras).unwrap();
     let mut values = headers.get_all(AUTHORIZATION).iter();
     assert_eq!(values.next().unwrap(), "Bearer token-abc");
     assert_eq!(values.next().unwrap(), "Bearer override");
     assert!(values.next().is_none());
+    assert_eq!(headers.get(CONTENT_TYPE).unwrap(), custom);
+    assert_eq!(headers.get_all(CONTENT_TYPE).iter().count(), 2);
 }
 
 #[test]

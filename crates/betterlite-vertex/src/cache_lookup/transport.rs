@@ -97,8 +97,20 @@ pub fn cache_headers(
             );
         }
     }
+    // HeaderMap::get returns the first value, so case-variant Content-Type precedes the default
+    let mut entries: Vec<_> = merged.into_iter().collect();
+    let variant = entries
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, entry)| entry.0.eq_ignore_ascii_case("Content-Type"))
+        .map(|(index, _)| index);
+    if let Some(index) = variant {
+        let moved = entries.remove(index);
+        entries.insert(0, moved);
+    }
     let mut headers = HeaderMap::new();
-    for (field, (secret, sensitive)) in merged {
+    for (field, (secret, sensitive)) in entries {
         let mut parsed = header_value(secret.expose_secret())?;
         parsed.set_sensitive(sensitive);
         headers.append(header_name(&field)?, parsed);
