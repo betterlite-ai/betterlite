@@ -1,0 +1,10 @@
+task: B1077
+deviations:
+  - what: >-
+      Redact secrets in provider search errors before writing warnings, recording
+      vector_store_search_failures or building the grounding error message.
+    why: >-
+      Provider errors can contain credentials. Copying their raw text exposes
+      secrets to log readers and callers receiving the grounding error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/vector_store_integrations/vector_store_pre_call_hook.py#L338
+kept_bugs: []

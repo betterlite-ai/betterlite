@@ -1,17 +1,19 @@
-use self::{postgres::PostgresLifecycle, reconnect::PostgresReconnect};
+use self::{
+    postgres::{PostgresLifecycle, ServingPoolGeneration},
+    reconnect::{DirectGate, PostgresReconnect},
+};
 use super::OpenDatabase;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::proxy_state::ProxyState;
 use betterlite_config::types::Config;
-use betterlite_db::auth_reconnect::clock::SystemClock;
-use betterlite_db::auth_reconnect::lock::TokioLock;
+use betterlite_db::auth_reconnect::clock::ReconnectClock;
 use betterlite_db::auth_reconnect::policy::AuthReconnect;
 use betterlite_db::auth_reconnect::request::ReconnectHistory;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_refresh::access::RefreshTrigger;
 use betterlite_db::database_refresh::generation::{Observation, PoolGeneration};
 use betterlite_db::database_refresh::native::{
-    DatabaseFailureRef, NativePool, NativePoolProvider, recovery_pool,
+    DatabaseFailureRef, NativePool, NativePoolError, NativePoolProvider, recovery_pool,
 };
 use betterlite_db::database_refresh::replacement::wait_for_pool_replacement;
 use betterlite_db::db_lifecycle::health::{HealthChecker, HealthFailure};
@@ -38,13 +40,19 @@ pub(super) mod postgres;
 mod reconnect;
 pub(super) const LIFECYCLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 type LifecycleViews = Arc<ViewSetup<PostgresLifecycle, HealthChecker<PostgresLifecycle>>>;
-type LifecycleWatchdog = Arc<Watchdog<PostgresLifecycle, PostgresReconnect>>;
+type LifecycleWatchdog =
+    Arc<Watchdog<PostgresLifecycle, PostgresReconnect, Arc<dyn ReconnectClock>>>;
 #[derive(Debug, thiserror::Error)]
 pub enum LifecycleDatabaseError {
     #[error("the database lifecycle operation failed")]
     Database {
         #[from]
         source: DbError,
+    },
+    #[error("the database lifecycle operation failed")]
+    NativePool {
+        #[from]
+        source: NativePoolError,
     },
     #[error("the database lifecycle operation timed out")]
     Timeout,
@@ -59,6 +67,7 @@ impl DatabaseFailure for LifecycleDatabaseError {
     fn is_connection_failure(&self) -> bool {
         match self {
             Self::Database { source } => DatabaseFailureRef::Session(source).is_transport_error(),
+            Self::NativePool { source } => source.is_connection_failure(),
             Self::Timeout => true,
             Self::MissingRelation(_) | Self::DuplicateRelation(_) | Self::ReadOnly => false,
         }
@@ -90,7 +99,7 @@ pub struct LifecycleInputs {
     pub writer_generation: Option<WriterGeneration>,
     pub reader_generation: Option<Arc<dyn ProbeGeneration>>,
     pub reporter: Arc<dyn HealthFailureReporter>,
-    pub clock: SystemClock,
+    pub clock: Arc<dyn ReconnectClock>,
     pub health_check_disabled: bool,
     pub reader: Option<Arc<PostgresStore>>,
     pub state: Arc<ProxyState>,
@@ -165,7 +174,7 @@ fn start_views(
 fn start_watchdog(
     config: &Config,
     database: &PostgresLifecycle,
-    clock: SystemClock,
+    clock: Arc<dyn ReconnectClock>,
     url: Option<SecretString>,
 ) -> LifecycleWatchdog {
     let reconnect = Arc::new(PostgresReconnect {
@@ -173,8 +182,8 @@ fn start_watchdog(
         policy: AuthReconnect::new(
             database.clone(),
             config.sections.auth_reconnect,
-            clock,
-            TokioLock::default(),
+            Arc::clone(&clock),
+            DirectGate,
             ReconnectHistory::default(),
         ),
     });
@@ -203,24 +212,35 @@ fn start_watchdog(
         },
     })
 }
+fn serving_generation(
+    writer_generation: Option<WriterGeneration>,
+    serving_pool: &Arc<NativePool>,
+) -> Arc<dyn ProbeGeneration> {
+    match writer_generation {
+        Some(bind) => bind(Arc::clone(serving_pool)),
+        None => Arc::new(ServingPoolGeneration {
+            pool: Arc::clone(serving_pool),
+        }),
+    }
+}
+
 pub(super) async fn start(
     config: &Config,
     inputs: LifecycleInputs,
     handle: &DatabaseHandle,
-    writer: Option<&Arc<NativePool>>,
+    serving_pool: &Arc<NativePool>,
     url: Option<SecretString>,
 ) -> (DatabaseLifecycle, Option<LifecycleDatabaseError>) {
     let tasks = TaskTracker::new();
     let cancel = CancellationToken::new();
+    let writer_generation = serving_generation(inputs.writer_generation, serving_pool);
     let database = PostgresLifecycle {
         cancel: cancel.clone(),
         store: Arc::clone(&handle.store),
         availability: Arc::clone(&handle.availability),
+        serving_pool: Arc::clone(serving_pool),
         reader: inputs.reader,
-        generation: inputs
-            .writer_generation
-            .zip(writer)
-            .map(|(bind, pool)| bind(Arc::clone(pool))),
+        generation: Some(writer_generation),
         reader_generation: inputs.reader_generation,
         probe_timeout: LIFECYCLE_OPERATION_TIMEOUT,
     };

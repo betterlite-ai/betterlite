@@ -1,6 +1,6 @@
 use super::{
     converse,
-    gateway::{Carried, malformed},
+    gateway::{Carried, malformed, provider_error},
     transform::Inputs,
 };
 use crate::{
@@ -17,8 +17,9 @@ use betterlite_bedrock::{
     invoke_agent_reply::{reply::transform_response, wire::ModelResponse},
     invoke_events::fake::FakeStream,
     invoke_response::{InvokeReply, InvokeReplyCall, RawInvokeReply, decode_invoke_reply},
+    moonshot::reply as moonshot,
     qwen_deepseek::{
-        QwenProjection,
+        QwenProjection, decode_deepseek_reply,
         reply::{Choice, Message, Reply, Usage},
         transform_qwen_response,
     },
@@ -31,7 +32,7 @@ use betterlite_logging::logging_pre_post::{args::RawBody, context::LogContext};
 use betterlite_models::{call_helpers::headers::AdditionalHeaders, decisions::Json};
 use betterlite_openai::{
     chat::{FunctionCall, choice_finish_reason, response::ChatResponse},
-    chat_choices::decode_chat_choices,
+    chat_choices::{decode_chat_choices, reply::ResponseReply},
     compatible_wire::{self, LogInput, ReplyOptions},
 };
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -53,11 +54,20 @@ pub(crate) async fn decode(input:&Inputs<'_>,shared:&AnthropicRuntime,raw:&Upstr
     let now=DateTime::<Utc>::from((sources.now)()).fixed_offset();
     let model=&input.call.model;
     let (mut state,env)=logging::state(&logging::TracingSink,&shared.redactor,model,&id,now).map_err(malformed)?;
-    let log=LogContext{state:&mut state,env:&env};
+    let mut log=LogContext{state:&mut state,env:&env};
     let headers=header_pairs(&raw.headers);
     let mut fields:Fields=if let Some(call_plan)=plan{
         let reply=RerankHttpReply{status:raw.status,headers,body:raw.body.clone()};
         convert(converse::response(input,shared,call_plan,reply,log)?)?
+    }else if input.call.tag == Tag::Moonshot {
+        let reply = ResponseReply { status: raw.status, body: &raw.body, headers: &headers.into_iter().collect() };
+        let args = LogInput { messages: convert(&input.chat.request.messages)?, data: RawBody::Object(data) };
+        let response = moonshot::transform_response(&reply, &mut log, args, clock.next_id)
+            .map_err(|error| match error {
+                moonshot::ReplyError::Response {status_code, ..} => provider_error(status_code, error),
+                moonshot::ReplyError::Parent(_) | moonshot::ReplyError::Shape(_) => malformed(error),
+            })?;
+        convert(response)?
     }else if matches!(input.call.tag,Tag::OpenAi|Tag::RuntimeChatCompletions)||input.call.target.is_none(){
         compatible(input,raw,data,log,json_mode)?
     }else{
@@ -253,6 +263,9 @@ impl Native<'_> {
         let raw=RawInvokeReply{status,headers:&self.headers,body};
         let now=(sources.now)().duration_since(UNIX_EPOCH).map_err(malformed)?.as_secs_f64();
         let args=InvokeReplyCall{model,messages:&convert(messages)?,counted_messages:&prompt_messages,request_data,optional_params,optional:&convert(&call.optional)?,litellm_params,tool_name_mappings:&IndexMap::new(),json_mode:self.json_mode,disable_add_prefix_to_prompt,now,ids:&sources,log};
+        if call.tag == Tag::DeepSeekR1 {
+            return convert(decode_deepseek_reply(args, &raw, seed, &counter, &counter).await.map_err(malformed)?);
+        }
         if matches!(call.tag,Tag::Qwen2|Tag::Qwen3){
             let projection=if call.tag==Tag::Qwen2{QwenProjection::Qwen2}else{QwenProjection::Qwen3};
             return convert(transform_qwen_response(projection,args,&raw,seed).map_err(malformed)?);

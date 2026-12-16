@@ -245,7 +245,8 @@ optional:
     after_green: true
     run: |-
       set -eo pipefail
-      scratch="${GATE_LOG_DIR}/mutants-tmp"
+      # short: a test socket under TMPDIR must stay under the 108-byte sun_path limit
+      scratch="${GATE_LOG_DIR}/mt"
       rm -rf "${scratch}"
       mkdir -p "${scratch}"
       trap 'rm -rf "${scratch}"' EXIT

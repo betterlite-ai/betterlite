@@ -34,7 +34,7 @@ description: >-
   [dependencies] in crates/betterlite/Cargo.toml unless B10288 already did.
 
 
-  Config claim. Main's loader refuses a config with a top-level `search_tools` list before boot_router runs: no section claims the key, and crates/betterlite-config/tests/fixtures/unsupported/agentcore_websearch_config_yaml/search_tools, bing_grounding_websearch_config_yaml/search_tools and websearch_interception_config_yaml/search_tools in the same folder record the refusal. Extend crates/betterlite-config/src/search_settings.rs: Raw gains the top-level `search_tools` and `general_settings.search_tools`, both `Option<JsonValue>` kept intact, and Settings carries them as `search_tools` and `general_search_tools` beside its other stored blocks. The boot keeps reading the tools through parse_search_tools over document.values, so the claim only has to stop the refusal and keep the values. Delete the three fixture files; the three fixture tests in crates/betterlite-config/tests/config_tests/mod.rs then load their configs and write new snapshots. Add search_settings tests for both keys, absent and present, and load the router_boot config search tool tests through ConfigLoader from YAML with a top-level search_tools list instead of inject().
+  Config claim. Main's loader refuses a config with a top-level `search_tools` list before boot_router runs: no section claims the key, and crates/betterlite-config/tests/fixtures/unsupported/agentcore_websearch_config_yaml/search_tools, bing_grounding_websearch_config_yaml/search_tools and websearch_interception_config_yaml/search_tools in the same folder record the refusal. Extend crates/betterlite-config/src/search_settings.rs: Raw gains the top-level `search_tools` and `general_settings.search_tools`, both `Option<JsonValue>` kept intact, and Settings carries them as `search_tools` and `general_search_tools` beside its other stored blocks. The boot keeps reading the tools through parse_search_tools over document.values, so the claim only has to stop the refusal and keep the values. Delete the three fixture files. With search_tools claimed, the loader goes on to refuse `litellm_settings.callbacks: ["websearch_interception"]` in all three configs, a name B9821 accepts in callback_settings.rs; so add an empty `litellm_settings.callbacks` file beside each deleted one, and the three fixture tests in crates/betterlite-config/tests/config_tests/mod.rs then expect exactly that refusal. Leave callback_settings and its names.rs alone: B9821 keeps the interception names out of CallbackName on purpose. The router_boot search tool YAML lists search_tools without that callback, so it loads. Add search_settings tests for both keys, absent and present, and load the router_boot config search tool tests through ConfigLoader from YAML with a top-level search_tools list instead of inject().
 
 
   Guardrails. `boot_guardrails(...) -> Result<GuardrailBoot, GuardrailBootError>` builds B3682's
@@ -68,9 +68,9 @@ scope:
     - crates/betterlite-config/tests/fixtures/unsupported/agentcore_websearch_config_yaml/search_tools
     - crates/betterlite-config/tests/fixtures/unsupported/bing_grounding_websearch_config_yaml/search_tools
     - crates/betterlite-config/tests/fixtures/unsupported/websearch_interception_config_yaml/search_tools
-    - crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__agentcore_websearch_config_yaml.snap
-    - crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__bing_grounding_websearch_config_yaml.snap
-    - crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__websearch_interception_config_yaml.snap
+    - crates/betterlite-config/tests/fixtures/unsupported/agentcore_websearch_config_yaml/litellm_settings.callbacks
+    - crates/betterlite-config/tests/fixtures/unsupported/bing_grounding_websearch_config_yaml/litellm_settings.callbacks
+    - crates/betterlite-config/tests/fixtures/unsupported/websearch_interception_config_yaml/litellm_settings.callbacks
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6355-L6388
@@ -86,7 +86,7 @@ dod:
     proof: [router-boot]
   - text: boot_guardrails builds one GuardrailRuntime over DatabaseGuardrailRows and starts the legacy and configured guardrails at their positions.
     proof: [guardrail-boot]
-  - text: The loader accepts a top-level and a general_settings search_tools list, search_settings keeps both, the three search_tools fixtures are gone and their configs load, and the router_boot search tool tests load their config through ConfigLoader.
+  - text: The loader accepts a top-level and a general_settings search_tools list, search_settings keeps both, the three search_tools fixtures are gone and those configs stop only at litellm_settings.callbacks, and the router_boot search tool tests load their config through ConfigLoader.
     proof: [config-search-tools, router-boot]
 checks:
   optional: [mutants]
@@ -109,6 +109,9 @@ out_of_scope:
   - "Resolving routing and complexity plugins in place of the refusal: B363. The semantic cache deps: B8651."
   - "The vendor guardrail hook ports and the MCP JWT signer slot handed to them: B10300. GuardrailClasses: B8613."
   - "Calling these in order and holding the values in Started: B10298."
+  - "Hashing deployment ids in the config file's key order (review finding 5): the loaded document sorts its keys, and B10367 keeps the file's order and updates the startup id test."
+  - "Router construction's own access window check against TimeZoneDatabase::from_env() in proxy_router/construction.rs (review finding 4): B10368 passes boot_router's zone database through RouterParts."
+  - "Accepting websearch_interception in litellm_settings.callbacks and deleting the three litellm_settings.callbacks fixtures this task adds: B9821."
 pitfalls:
   - "pin_complexity_model_id must run on the raw params before B363 swaps plugin paths for loaded handles, or B8381's later reconcile hashes different params and evicts the deployment."
   - "The usage Redis can come from the coordination block, the database block or the response cache backend; attach_redis must get whichever won, after init_cache, or rate limits and the router use different clients."

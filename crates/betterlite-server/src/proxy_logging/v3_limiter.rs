@@ -49,6 +49,7 @@ use crate::proxy_logging::v3_limiter::scripts::{
 };
 
 pub mod caches;
+pub mod hook_ports;
 pub mod scripts;
 mod tests;
 
