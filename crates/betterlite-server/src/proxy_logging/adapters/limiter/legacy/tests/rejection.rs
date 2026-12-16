@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -16,9 +18,9 @@ use super::super::handler::{
 };
 use super::support::{
     FailureOptions, LegacyFixture, admit, assert_rate_limit_rejection, auth, deliver_event,
-    deliver_failure, delivery_options, error_information, event, failure_event,
-    failure_metadata_for, fixture, flush_tasks, hashed_key, key_for, log_failure, payload,
-    read_entry, request, requests_for, run_pre_call, upstream_error, upstream_error_with_headers,
+    deliver_failure, delivered_event, delivery_options, error_information, failure_metadata_for,
+    failure_payload, fixture, flush_tasks, hashed_key, key_for, payload, read_entry, request,
+    requests_for, run_pre_call, upstream_error, upstream_error_with_headers,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
@@ -39,42 +41,34 @@ fn global_request(call_id: &str) -> JsonMap {
     data
 }
 
-async fn refused_after_admitted() -> (
+async fn admitted_pair(
+    first_id: &str,
+    second_id: &str,
+) -> (
     LegacyFixture,
     UserAPIKeyAuth,
     String,
+    JsonMap,
     JsonMap,
     ProxyHookError,
 ) {
     let fixture = fixture();
     let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&caller_auth);
-    let first = request(r#"{"model":"gpt-test","litellm_call_id":"call-first"}"#);
+    let first = request(&format!(
+        r#"{{"model":"gpt-test","litellm_call_id":"{first_id}"}}"#
+    ));
     let _admitted = run_pre_call(&fixture.limiter, &caller_auth, &first)
         .await
         .expect("the first call admits");
     flush_tasks(&fixture.tasks).await;
-    let second = request(r#"{"model":"gpt-test","litellm_call_id":"call-refused"}"#);
+    let second = request(&format!(
+        r#"{{"model":"gpt-test","litellm_call_id":"{second_id}"}}"#
+    ));
     let refused = run_pre_call(&fixture.limiter, &caller_auth, &second)
         .await
         .expect_err("the second call is refused");
-    (fixture, caller_auth, hash, second, refused)
-}
-
-async fn shared_call_pair() -> (LegacyFixture, String, JsonMap, JsonMap, ProxyHookError) {
-    let fixture = fixture();
-    let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
-    let hash = hashed_key(&auth);
-    let admitted = request(r#"{"model":"gpt-test","litellm_call_id":"shared-call"}"#);
-    let _returned = run_pre_call(&fixture.limiter, &auth, &admitted)
-        .await
-        .expect("the first call admits");
-    flush_tasks(&fixture.tasks).await;
-    let rejected = request(r#"{"model":"gpt-test","litellm_call_id":"shared-call"}"#);
-    let refused = run_pre_call(&fixture.limiter, &auth, &rejected)
-        .await
-        .expect_err("the second call is refused");
-    (fixture, hash, admitted, rejected, refused)
+    (fixture, caller_auth, hash, first, second, refused)
 }
 
 fn assert_rejection_header(event: &LoggerEvent) {
@@ -142,7 +136,8 @@ async fn refuse_more(fixture: &LegacyFixture, caller: &UserAPIKeyAuth, count: u3
 
 #[tokio::test]
 async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payload_fields() {
-    let (fixture, _auth, hash, refused_data, refused) = refused_after_admitted().await;
+    let (fixture, _auth, hash, _first, refused_data, refused) =
+        admitted_pair("call-first", "call-refused").await;
     assert_rate_limit_rejection(refused.clone());
     let metadata = failure_metadata_for(&refused_data, &hash);
     let excluded_fields = excluded(&[
@@ -170,7 +165,8 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payloa
 
 #[tokio::test]
 async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_message_redaction() {
-    let (fixture, _auth, hash, refused_data, refused) = refused_after_admitted().await;
+    let (fixture, _auth, hash, _first, refused_data, refused) =
+        admitted_pair("call-first", "call-refused").await;
     let metadata = failure_metadata_for(&refused_data, &hash);
     let options = FailureOptions {
         call_id: "call-refused",
@@ -185,15 +181,13 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_message_redacti
 
 #[tokio::test]
 async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_populated_error_str() {
-    let (fixture, _auth, hash, refused_data, refused) = refused_after_admitted().await;
+    let (fixture, _auth, hash, _first, refused_data, refused) =
+        admitted_pair("call-first", "call-refused").await;
     let metadata = failure_metadata_for(&refused_data, &hash);
     let excluded_fields = excluded(&["error_information", "litellm_call_id"]);
-    let event = failure_event(
-        &fixture,
-        &refused,
-        metadata,
-        delivery_options("call-refused", &excluded_fields),
-    );
+    let options = delivery_options("call-refused", &excluded_fields);
+    let payload = Arc::new(failure_payload(&refused, options.call_id));
+    let event = Arc::new(delivered_event(&fixture, metadata, options, &payload));
     let error_str = event
         .payload
         .error_str
@@ -209,14 +203,17 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_populated_error
 
 #[tokio::test]
 async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_upstream_error_str() {
-    let (fixture, _auth, hash, refused_data, refused) = refused_after_admitted().await;
+    let (fixture, _auth, hash, _first, refused_data, refused) =
+        admitted_pair("call-first", "call-refused").await;
     let metadata = failure_metadata_for(&refused_data, &hash);
-    let rejection_event = failure_event(
+    let rejection_options = delivery_options("call-refused", &[]);
+    let rejection_payload = Arc::new(failure_payload(&refused, rejection_options.call_id));
+    let rejection_event = Arc::new(delivered_event(
         &fixture,
-        &refused,
         metadata.clone(),
-        delivery_options("call-refused", &[]),
-    );
+        rejection_options,
+        &rejection_payload,
+    ));
     let mut failed_payload = payload(None, Some("upstream failed"));
     failed_payload.hidden_params = rejection_event.payload.hidden_params.clone();
     let error_str = failed_payload
@@ -224,14 +221,22 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_upstream_error_
         .as_deref()
         .expect("error_str is populated");
     assert!(error_str.contains("upstream failed"));
-    deliver_event(&fixture, event(failed_payload, metadata)).await;
+    let failed_event_payload = Arc::new(failed_payload);
+    let failed_event = Arc::new(delivered_event(
+        &fixture,
+        metadata,
+        delivery_options("call-refused", &[]),
+        &failed_event_payload,
+    ));
+    deliver_event(&fixture, failed_event).await;
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
 }
 
 #[tokio::test]
 async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_only_error_information() {
-    let (fixture, _auth, hash, refused_data, refused) = refused_after_admitted().await;
+    let (fixture, _auth, hash, _first, refused_data, refused) =
+        admitted_pair("call-first", "call-refused").await;
     let metadata = failure_metadata_for(&refused_data, &hash);
     let excluded_fields = excluded(&["error_str", "litellm_call_id", "messages", "response"]);
     let event = deliver_failure(
@@ -349,7 +354,8 @@ async fn legacy_failure_logger_keeps_slot_for_delayed_rejection_after_many_rejec
 
 #[tokio::test]
 async fn legacy_failure_callbacks_shared_call_id_admitted_failure_first() {
-    let (fixture, hash, admitted, rejected, refused) = shared_call_pair().await;
+    let (fixture, _auth, hash, admitted, rejected, refused) =
+        admitted_pair("shared-call", "shared-call").await;
     let key = key_for(&fixture.limiter, &hash);
     let error = upstream_error("upstream failed");
     let admitted_event = deliver_failure(
@@ -380,7 +386,8 @@ async fn legacy_failure_callbacks_shared_call_id_admitted_failure_first() {
 
 #[tokio::test]
 async fn legacy_failure_callbacks_shared_call_id_reverse_order_rejected_failure_first() {
-    let (fixture, hash, admitted, rejected, refused) = shared_call_pair().await;
+    let (fixture, _auth, hash, admitted, rejected, refused) =
+        admitted_pair("shared-call", "shared-call").await;
     let key = key_for(&fixture.limiter, &hash);
     let rejected_event = deliver_failure(
         &fixture,
@@ -449,7 +456,14 @@ async fn legacy_failure_logger_ignores_metadata_rejection_marker() {
         String::from("litellm_legacy_limiter_rejected"),
         Json::Text(String::from("another-handler")),
     );
-    log_failure(&fixture, payload(None, None), metadata).await;
+    let raw_payload = Arc::new(payload(None, None));
+    let raw_event = Arc::new(delivered_event(
+        &fixture,
+        metadata,
+        delivery_options("call-admitted", &[]),
+        &raw_payload,
+    ));
+    deliver_event(&fixture, raw_event).await;
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
@@ -467,12 +481,14 @@ async fn legacy_failure_logger_reads_marker_from_error_information() {
     let marker = CommonProxyErrors::MaxParallelRequestLimitReached.as_str();
     let mut failed_payload = payload(None, None);
     failed_payload.error_information = Some(error_information(Some(marker)));
-    log_failure(
+    let raw_payload = Arc::new(failed_payload);
+    let raw_event = Arc::new(delivered_event(
         &fixture,
-        failed_payload,
         failure_metadata_for(&admitted, &hash),
-    )
-    .await;
+        delivery_options("call-admitted", &[]),
+        &raw_payload,
+    ));
+    deliver_event(&fixture, raw_event).await;
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
 }
@@ -511,14 +527,14 @@ async fn legacy_rejection_leaves_request_metadata_unchanged() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let mut admitted = request(r#"{"model":"gpt-test"}"#);
-    admit(&fixture.limiter, &auth, &mut admitted)
+    admit(&mut admitted, &auth, &fixture.limiter)
         .await
         .expect("the first call admits");
     flush_tasks(&fixture.tasks).await;
     let mut refused_data = request(
         r#"{"model":"gpt-test","metadata":{"trace":"kept"},"litellm_metadata":{"team":"kept"}}"#,
     );
-    let refused = admit(&fixture.limiter, &auth, &mut refused_data)
+    let refused = admit(&mut refused_data, &auth, &fixture.limiter)
         .await
         .expect_err("the second call is refused");
     assert_rate_limit_rejection(refused);

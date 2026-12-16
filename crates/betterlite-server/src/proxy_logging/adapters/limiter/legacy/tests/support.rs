@@ -40,7 +40,6 @@ use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_logging::payload::builder::{PayloadBuilder, PayloadBuilderConfig};
 use betterlite_logging::payload::deps::{PayloadSettings, PayloadSources};
 use betterlite_models::decisions::Json;
-use betterlite_models::prompt_contracts::StandardCallbackDynamicParams;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::clock::LegacyClock;
@@ -309,20 +308,6 @@ pub(super) fn error_information(message: Option<&str>) -> ErrorInformation {
     }
 }
 
-pub(super) fn event(
-    payload: StandardLoggingPayload,
-    metadata: IndexMap<String, Json>,
-) -> Arc<LoggerEvent> {
-    let dynamic: StandardCallbackDynamicParams = Json::Object(IndexMap::new());
-    Arc::new(LoggerEvent {
-        payload: Arc::new(payload),
-        dynamic_params: Arc::new(dynamic),
-        litellm_metadata: Arc::new(metadata),
-        stream: false,
-        guardrail_snapshot: None,
-    })
-}
-
 pub(super) fn success_call(
     call_details: IndexMap<String, Json>,
     response: Json,
@@ -451,29 +436,16 @@ pub(super) fn failure_metadata_for(data: &JsonMap, hash: &str) -> IndexMap<Strin
     metadata
 }
 
-pub(super) async fn log_failure(
-    fixture: &LegacyFixture,
-    payload: StandardLoggingPayload,
-    metadata: IndexMap<String, Json>,
-) {
-    fixture
-        .limiter
-        .failure
-        .async_log_failure_event(event(payload, metadata))
-        .await
-        .expect("the failure logs");
-}
-
 pub(super) async fn admit(
-    limiter: &LegacyLimiter,
-    auth: &UserAPIKeyAuth,
     data: &mut JsonMap,
+    auth: &UserAPIKeyAuth,
+    limiter: &LegacyLimiter,
 ) -> Result<(), ProxyHookError> {
-    let _returned = limiter
+    limiter
         .proxy_hook
         .pre_call(auth, data, CallType::Acompletion)
-        .await?;
-    Ok(())
+        .await
+        .map(|_returned| ())
 }
 
 fn header_value<'value>(response: &'value JsonValue, name: &str) -> Option<&'value JsonValue> {
@@ -738,7 +710,7 @@ fn failure_state(redactor: &Redactor, call_id: &str) -> LoggingState {
     .expect("the logging state builds")
 }
 
-fn failure_payload(error: &ProxyHookError, call_id: &str) -> StandardLoggingPayload {
+pub(super) fn failure_payload(error: &ProxyHookError, call_id: &str) -> StandardLoggingPayload {
     let exception = exception_facts(CLASS_NAME, proxy_exception_ref(error));
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the fixture redactor compiles");
     let state = failure_state(&redactor, call_id);
@@ -765,12 +737,12 @@ fn failure_payload(error: &ProxyHookError, call_id: &str) -> StandardLoggingPayl
     .expect("the failure payload builds")
 }
 
-fn delivered_event(
+pub(super) fn delivered_event(
     fixture: &LegacyFixture,
-    payload: &Arc<StandardLoggingPayload>,
     metadata: IndexMap<String, Json>,
     options: FailureOptions<'_>,
-) -> Arc<LoggerEvent> {
+    payload: &Arc<StandardLoggingPayload>,
+) -> LoggerEvent {
     let delivery = FailureDelivery {
         payload,
         dynamic_params: Arc::new(Json::Object(IndexMap::new())),
@@ -783,20 +755,9 @@ fn delivered_event(
         },
         request_redaction: options.redaction,
     };
-    let event = delivery
+    delivery
         .event_for(fixture.limiter.failure.as_ref())
-        .expect("the failure event builds");
-    Arc::new(event)
-}
-
-pub(super) fn failure_event(
-    fixture: &LegacyFixture,
-    error: &ProxyHookError,
-    metadata: IndexMap<String, Json>,
-    options: FailureOptions<'_>,
-) -> Arc<LoggerEvent> {
-    let payload = Arc::new(failure_payload(error, options.call_id));
-    delivered_event(fixture, &payload, metadata, options)
+        .expect("the failure event builds")
 }
 
 pub(super) async fn deliver_failure(
@@ -805,13 +766,9 @@ pub(super) async fn deliver_failure(
     metadata: IndexMap<String, Json>,
     options: FailureOptions<'_>,
 ) -> Arc<LoggerEvent> {
-    let event = failure_event(fixture, error, metadata, options);
-    fixture
-        .limiter
-        .failure
-        .async_log_failure_event(Arc::clone(&event))
-        .await
-        .expect("the failure logs");
+    let payload = Arc::new(failure_payload(error, options.call_id));
+    let event = Arc::new(delivered_event(fixture, metadata, options, &payload));
+    deliver_event(fixture, Arc::clone(&event)).await;
     event
 }
 

@@ -40,11 +40,11 @@ async fn legacy_verbose_console_prints_only_when_enabled() {
     let loud = fixture_with_set_verbose(true);
     let auth = auth(r#"{"api_key":"key-1"}"#);
     let mut quiet_data = request(r#"{"model":"gpt-test"}"#);
-    admit(&quiet.limiter, &auth, &mut quiet_data)
+    admit(&mut quiet_data, &auth, &quiet.limiter)
         .await
         .expect("the quiet call admits");
     let mut loud_data = request(r#"{"model":"gpt-test"}"#);
-    admit(&loud.limiter, &auth, &mut loud_data)
+    admit(&mut loud_data, &auth, &loud.limiter)
         .await
         .expect("the loud call admits");
     flush_tasks(&quiet.tasks).await;
@@ -63,7 +63,7 @@ async fn legacy_fixed_clock_keys_counters_and_retry_after() {
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
     let mut data = request(r#"{"model":"gpt-test"}"#);
-    admit(&fixture.limiter, &auth, &mut data)
+    admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the first call admits");
     flush_tasks(&fixture.tasks).await;
@@ -72,7 +72,7 @@ async fn legacy_fixed_clock_keys_counters_and_retry_after() {
         read_counter(&fixture.limiter, &key).await,
         Some(minute_counter(1, 0, 1))
     );
-    let refused = admit(&fixture.limiter, &auth, &mut data)
+    let refused = admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect_err("the second call is refused");
     let exception = exception(refused);
@@ -87,7 +87,7 @@ async fn legacy_production_builder_uses_system_ports() {
     let fixture = system_fixture(false);
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":0}"#);
     let mut data = request(r#"{"model":"gpt-test"}"#);
-    let refused = admit(&fixture.limiter, &auth, &mut data)
+    let refused = admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect_err("the system port limiter refuses a zero limit");
     assert_rate_limit_rejection(refused);
