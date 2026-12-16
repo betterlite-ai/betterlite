@@ -83,16 +83,12 @@ impl SkillsRouting {
         model: &str,
         specific_deployment: bool,
     ) -> Vec<&ChatDeployment> {
-        if specific_deployment {
-            return matching_deployments(self.executor.deployments.as_slice(), model, true);
-        }
-        let group: Vec<&ChatDeployment> = self
-            .executor
-            .deployments
-            .iter()
-            .filter(|deployment| deployment.model_group == model)
-            .collect();
-        if !group.is_empty() {
+        let group = matching_deployments(
+            self.executor.deployments.as_slice(),
+            model,
+            specific_deployment,
+        );
+        if specific_deployment || !group.is_empty() {
             return group;
         }
         if let Some(deployment) = self.deployment_by_id(model) {
@@ -176,24 +172,21 @@ impl SkillsRouting {
                 matching.push((deployment, candidate.model));
             }
         }
-        match matching.len() {
-            0 => None,
-            1 => matching.pop(),
-            _ => {
-                let deployments: Vec<&ChatDeployment> =
-                    matching.iter().map(|(deployment, _)| *deployment).collect();
-                let picked = pick_matching(
-                    &self.executor,
-                    model,
-                    &deployments,
-                    "an advisor pattern deployment",
-                )
-                .ok()?;
-                matching
-                    .into_iter()
-                    .find(|(deployment, _)| deployment.model_id == picked.model_id)
-            }
+        if matching.len() == 1 {
+            return matching.pop();
         }
+        let deployments: Vec<&ChatDeployment> =
+            matching.iter().map(|(deployment, _)| *deployment).collect();
+        let picked = pick_matching(
+            &self.executor,
+            model,
+            &deployments,
+            "an advisor pattern deployment",
+        )
+        .ok()?;
+        matching
+            .into_iter()
+            .find(|(deployment, _)| deployment.model_id == picked.model_id)
     }
 
     fn pattern_deployments(&self, model: &str) -> Vec<&ChatDeployment> {
