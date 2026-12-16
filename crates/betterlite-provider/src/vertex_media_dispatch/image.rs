@@ -146,13 +146,13 @@ impl Image<'_> {
                             &Object::new(),
                             self.shaping,
                         )?;
-                        let request = gemini_generation_request(*prompt, &mapped.params)?;
+                        let request = gemini_generation_request(prompt, &mapped.params)?;
                         serde_json::to_vec(&request)?
                     }
                     GenerationConfig::Imagen => {
                         let mapped =
                             imagen::options::map_openai_params(options, &ImageParams::new())?;
-                        let request = imagen_generation_request(*prompt, &mapped, *litellm_params);
+                        let request = imagen_generation_request(prompt, &mapped, *litellm_params);
                         serde_json::to_vec(&request)?
                     }
                 };

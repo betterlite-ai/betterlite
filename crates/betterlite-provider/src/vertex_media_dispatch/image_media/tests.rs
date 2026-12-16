@@ -34,6 +34,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
 use std::future::Future;
+use std::future::ready;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -91,16 +92,17 @@ impl Wire {
     }
 
     fn take(&self) -> Captured {
-        self.captured.lock().unwrap().take().map_or_else(
-            || panic!("the transport captured no request"),
-            |captured| captured,
-        )
+        self.captured
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| panic!("the transport captured no request"))
     }
 }
 
 impl TranscriptionTransport for Wire {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        std::future::ready(()).await;
+        ready(()).await;
         let RequestBody::Json(body) = request.body else {
             panic!("expected a JSON image request");
         };

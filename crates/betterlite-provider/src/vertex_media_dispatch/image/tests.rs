@@ -19,6 +19,7 @@ use betterlite_vertex::vertex_image_identity::target::ImageTarget;
 use http::HeaderMap;
 use rstest::rstest;
 use std::future::Future;
+use std::future::ready;
 use std::pin::Pin;
 use std::str;
 use std::sync::Arc;
@@ -56,7 +57,7 @@ struct Endpoint<'case> {
 
 impl TranscriptionTransport for Endpoint<'_> {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        std::future::ready(()).await;
+        ready(()).await;
         let path = if self.field == "REFERENCE_TYPE_MASK" {
             "/v1/projects/demo-project/locations/us-east1/publishers/google/models/imagen-3.0-capability-001:predict"
         } else {

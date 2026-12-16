@@ -20,13 +20,14 @@ use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::vertex_interactions::mint::ProjectOnlyMint;
 use http::HeaderMap;
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::time::Duration;
 use uuid::Uuid;
 
 struct Discovery;
 impl TranscriptionTransport for Discovery {
     async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
-        std::future::ready(()).await;
+        ready(()).await;
         assert_eq!(
             request.url.as_str(),
             "https://discoveryengine.googleapis.com/v1/projects/project-id/locations/global/rankingConfigs/default_ranking_config:rank"

@@ -36,8 +36,10 @@ use tokio_util::task::TaskTracker;
 
 use super::counter::RuntimeTextCounter;
 use super::executor::VertexCredentialExecutor;
-use super::{VertexEmbeddingSetupError, vertex_embedding_calls};
+use super::{VertexEmbeddingSetupError, vertex_credential_cache, vertex_embedding_calls};
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
 
 const EPOCH_SECONDS: u64 = 1_000;
 // the fixed clock plus the executor's assumed 600 second token lifetime
@@ -158,6 +160,28 @@ fn a_vertex_deployment_builds_the_call() {
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let calls = vertex_embedding_calls(&config, &chat, &TaskTracker::new(), &chain(&[])).unwrap();
     assert!(calls.is_some());
+}
+
+#[tokio::test]
+async fn vertex_credential_cache_uses_the_server_executor() {
+    let config = load_config(VERTEX);
+    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
+    let shared = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    let cache = vertex_credential_cache(&state);
+    let invalid = ConfiguredCredentials::from_text("garbage".to_owned()).unwrap();
+
+    assert!(matches!(
+        cache
+            .get_access_token(Some(&invalid), Some("pinned-project"))
+            .await,
+        Err(CredentialCacheError::Load(_))
+    ));
 }
 
 #[test]

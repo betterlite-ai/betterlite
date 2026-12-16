@@ -51,6 +51,7 @@ scope:
     - crates/betterlite-server/src/api/rerank_routes/operations.rs
     - crates/betterlite-server/src/api/rerank_routes/direct.rs
     - crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding/tests.rs
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/vertex_media_dispatch.rs
     - crates/betterlite-provider/src/vertex_media_dispatch/**

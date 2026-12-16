@@ -71,7 +71,7 @@ impl TextToSpeechConfig for Outgoing {
 
     fn map_openai_params(
         &self,
-        model: &str,
+        _model: &str,
         optional_params: Object,
         options: &SpeechMappingOptions,
     ) -> (Option<String>, Object) {
@@ -79,12 +79,10 @@ impl TextToSpeechConfig for Outgoing {
             Some(SpeechVoice::Name(name)) => Some(name.clone()),
             Some(SpeechVoice::Options(_)) | None => None,
         };
-        let _ = model;
         (name, optional_params)
     }
 
-    fn speech_request(&self, request: &SpeechRequestInput<'_>) -> TextToSpeechRequestData {
-        let _ = request;
+    fn speech_request(&self, _request: &SpeechRequestInput<'_>) -> TextToSpeechRequestData {
         TextToSpeechRequestData {
             dict_body: Some(self.body.clone()),
             ssml_body: None,
@@ -92,8 +90,7 @@ impl TextToSpeechConfig for Outgoing {
         }
     }
 
-    fn speech_response(&self, model: &str, raw_response: UpstreamResponse) -> BinaryContent {
-        let _ = model;
+    fn speech_response(&self, _model: &str, raw_response: UpstreamResponse) -> BinaryContent {
         BinaryContent::from_response(raw_response)
     }
 }
@@ -143,11 +140,14 @@ where
     }
 }
 
-fn build_source<'call, Transport: TranscriptionTransport>(
+fn build_source<'call, Transport>(
     transport: &'call Transport,
     headers: &RequestHeaders,
     timeout: Duration,
-) -> Result<Source<'call, Transport>, StudioBindingError> {
+) -> Result<Source<'call, Transport>, StudioBindingError>
+where
+    Transport: TranscriptionTransport,
+{
     let mut mapped = header_map(headers)?;
     if let Some(value) = mapped.get_mut("authorization") {
         value.set_sensitive(true);
@@ -159,12 +159,15 @@ fn build_source<'call, Transport: TranscriptionTransport>(
     })
 }
 
-pub(super) async fn execute<Transport: TranscriptionTransport>(
+pub(super) async fn execute<Transport>(
     transport: &Transport,
     call: &Call<'_, '_>,
     outgoing: &Outgoing,
     log: &mut LogContext<'_, '_>,
-) -> Result<BinaryContent, AudioError> {
+) -> Result<BinaryContent, AudioError>
+where
+    Transport: TranscriptionTransport,
+{
     let source = build_source(transport, &outgoing.headers, call.timeout)?;
     let deps = SpeechDeps {
         config: outgoing,
