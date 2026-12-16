@@ -58,24 +58,28 @@ impl GeminiPost for ProxiedClient {
     }
 
     fn open<'request>(&'request self, request: PostRequest<'request>) -> OpenFuture<'request> {
-        Box::pin(streaming(self, request, &[]))
+        request.open_stream(self, &[])
     }
 }
 
 pub type CallerHeaders = [(String, SecretString)];
 
-pub async fn streaming(
-    client: &ProxiedClient,
-    request: PostRequest<'_>,
-    supplied: &CallerHeaders,
-) -> Result<OpenedReply, PostError> {
-    send(client, &request, supplied)
-        .await
-        .map(|mut stream| OpenedReply {
-            status: stream.response.status().as_u16(),
-            headers: mem::take(stream.response.headers_mut()),
-            body: stream.body_stream(),
+impl<'request> PostRequest<'request> {
+    #[must_use]
+    pub fn open_stream(
+        self,
+        client: &'request ProxiedClient,
+        supplied: &'request CallerHeaders,
+    ) -> OpenFuture<'request> {
+        Box::pin(async move {
+            let mut stream = send(client, &self, supplied).await?;
+            Ok(OpenedReply {
+                status: stream.response.status().as_u16(),
+                headers: mem::take(stream.response.headers_mut()),
+                body: stream.body_stream(),
+            })
         })
+    }
 }
 
 pub async fn buffered(

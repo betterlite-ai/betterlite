@@ -139,7 +139,7 @@ impl GeminiPost for DeploymentTransport {
 
     // LiteLLM hands a streamed call no timeout at all, so the transport keeps its handler default there
     fn open<'request>(&'request self, request: PostRequest<'request>) -> OpenFuture<'request> {
-        Box::pin(post::streaming(&self.client, request, &self.supplied))
+        request.open_stream(&self.client, &self.supplied)
     }
 }
 

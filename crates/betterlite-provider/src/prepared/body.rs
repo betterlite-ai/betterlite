@@ -177,10 +177,7 @@ where
             }
         })?;
     }
-    *optional =
-        serde_json::from_value(document.json).map_err(|source| OperationError::Parameters {
-            source: ParameterError::Encode { source },
-        })?;
+    *optional = serde_json::from_value(document.json).map_err(headers::supplied_error)?;
     Ok(())
 }
 
