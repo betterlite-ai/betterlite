@@ -112,13 +112,13 @@ impl SecretLookup {
         &self,
         environment: &BTreeMap<String, String>,
         name: &str,
-        default_value: Option<SecretValue>,
+        fallback: Option<SecretValue>,
     ) -> Result<Option<SecretString>, SecretLookupError> {
-        let secret = self.get_secret(environment, name, default_value)?;
-        match secret {
-            Some(SecretValue::Text(text)) => Ok(Some(text)),
-            Some(SecretValue::Bool(_)) | None => Ok(None),
-        }
+        let secret = self.get_secret(environment, name, fallback)?;
+        let Some(SecretValue::Text(text)) = secret else {
+            return Ok(None);
+        };
+        Ok(Some(text))
     }
 
     pub fn get_secret_bool(
