@@ -1,11 +1,10 @@
 use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderValue};
 use secrecy::ExposeSecret as _;
 
 use crate::operation::OperationError;
-use crate::prepared::body::headers::insert_headers;
-use crate::prepared::body::{authorization_value, header_value};
+use crate::prepared::body::headers::{authorization_value, insert_headers, insert_organization};
 use crate::prepared::deployment::Deployment;
 
 use super::call::Composition;
@@ -89,20 +88,6 @@ pub fn embedding_headers(
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     insert_headers(&mut headers, extra)?;
     Ok(headers)
-}
-
-fn insert_organization(
-    headers: &mut HeaderMap,
-    organization: Option<&str>,
-) -> Result<(), OpenAiProviderError> {
-    let Some(organization_id) = organization else {
-        return Ok(());
-    };
-    headers.insert(
-        HeaderName::from_static("openai-organization"),
-        header_value(organization_id, "openai-organization")?,
-    );
-    Ok(())
 }
 
 #[must_use]

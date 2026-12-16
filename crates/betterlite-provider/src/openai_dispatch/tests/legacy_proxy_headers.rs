@@ -151,6 +151,19 @@ async fn proxy_preserves_the_order_of_differently_cased_caller_headers() {
 }
 
 #[tokio::test]
+async fn proxy_sdk_applies_caller_organization_over_the_configured_default() {
+    let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"extra_headers":{"OpenAI-Organization":"org-caller"}}"#;
+    let (serving, base) = fixture();
+    let given = deployment(&base, false, None);
+    let request = send(&given, body, serving).await;
+    assert_eq!(
+        header_value(&request.head, "openai-organization").as_deref(),
+        Some("org-caller")
+    );
+    assert!(!request.head.contains("org-1"));
+}
+
+#[tokio::test]
 async fn proxy_sdk_mode_keeps_the_callers_authorization_and_organization() {
     let body = r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"body"},"extra_headers":{"Authorization":"Bearer caller"}}"#;
     let (serving, base) = fixture();

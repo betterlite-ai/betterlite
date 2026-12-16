@@ -148,6 +148,7 @@ pub(crate) fn openai_headers(
         .credential()
         .ok_or(OperationError::MissingApiKey)?;
     let authorization = authorization_value(credential.expose_secret())?;
+
     let mut headers = HeaderMap::new();
     let accept = if stream {
         "text/event-stream"
@@ -155,18 +156,17 @@ pub(crate) fn openai_headers(
         "application/json"
     };
     headers.insert(ACCEPT, HeaderValue::from_static(accept));
+
     let experimental = is_experimental(deployment);
     if experimental {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    } else if let Some(organization) = &deployment.organization {
-        headers.insert(
-            HeaderName::from_static("openai-organization"),
-            header_value(organization, "openai-organization")?,
-        );
+    } else {
+        insert_organization(&mut headers, deployment.organization.as_deref())?;
     }
     if let Some(chat) = request {
         insert_request_headers(&mut headers, chat)?;
     }
+
     // Only the SDK treats a bearer token as a default. URL credentials always take precedence.
     if experimental || deployment.authorization.is_some() {
         headers.insert(AUTHORIZATION, authorization);
@@ -227,4 +227,15 @@ pub(crate) fn self_hosted_validated_headers(
             .or_insert_with(|| HeaderValue::from_static("text/event-stream"));
     }
     Ok(headers)
+}
+
+pub(crate) fn insert_organization(
+    headers: &mut HeaderMap,
+    organization: Option<&str>,
+) -> Result<(), OperationError> {
+    if let Some(value) = organization {
+        let name = "openai-organization";
+        headers.insert(name, header_value(value, name)?);
+    }
+    Ok(())
 }
