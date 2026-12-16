@@ -889,3 +889,25 @@ async fn live_effects_unpriced_switch_get_reads_runtime_overrides() {
     assert_eq!(next_status, StatusCode::OK);
     assert_eq!(next_body, parse_json(r#"{"enabled": true}"#));
 }
+
+#[test]
+fn live_effects_apply_snapshot_value_replays_changed_value() {
+    let mut current = BTreeMap::from([(
+        "litellm_settings".to_owned(),
+        serde_json::json!({"cost_margin_config": "concurrent"}),
+    )]);
+    let before = serde_json::json!({"cost_margin_config": "before"});
+    let saved = serde_json::json!({"cost_margin_config": "saved"});
+
+    super::reconcile::apply_snapshot_value(
+        &mut current,
+        "litellm_settings".to_owned(),
+        &before,
+        saved,
+    );
+
+    assert_eq!(
+        current.get("litellm_settings"),
+        Some(&serde_json::json!({"cost_margin_config": "saved"}))
+    );
+}
