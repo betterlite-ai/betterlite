@@ -1,0 +1,39 @@
+task: B042
+deviations:
+  - what: >-
+      A Watsonx audio transcription response that carries a usage object is accepted and its usage
+      field is preserved, where LiteLLM fails with a TypeError because its transform passes usage to
+      TranscriptionResponse, whose constructor accepts only text.
+    why: >-
+      No working LiteLLM setup can rely on that crash, and betterlite's existing Watsonx audio
+      decoder already preserves every field other than model and text; the HTTP cases use usage null
+      so LiteLLM and betterlite can still be compared on the same response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/audio_transcription/transformation.py#L181-L193
+  - what: >-
+      Databricks GPT-5 sampling validation rejects non-1 temperature and top_p even when the
+      provider-stripped model has supports_none_reasoning_effort or default_reasoning_effort set to
+      none, so databricks/gpt-5.1 can reject or drop sampling parameters that LiteLLM accepts.
+    why: >-
+      The shared betterlite_openai Responses mapper performs these checks asynchronously through
+      ResponsesCapabilities, while ResponsesParamProvider::map_params is synchronous and the
+      Databricks provider is not given model-capability predicates. Calling the shared async rule
+      would require changing the out-of-scope provider trait and its callers. The Databricks-specific
+      synchronous gate is retained and its known difference is covered by a Rust test.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/responses/transformation.py#L207-L268
+  - what: >-
+      The Databricks Responses stream terminal event has no usage.cost in betterlite, while LiteLLM
+      stamps a cost of 1.2999000000000003e-6 for the captured token usage.
+    why: >-
+      Responses stream cost stamping is shared endpoint behavior owned by B080 and outside B042's
+      allowed paths. The oracle fixture keeps the provider reply free of a cost so the mismatch stays visible.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L1591-L1592
+  - what: >-
+      Watsonx audio transcription does not follow a 302 or 307 response after its ordered multipart
+      request is sent as a raw body, while LiteLLM's transcription HTTP clients follow redirects.
+    why: >-
+      The shared betterlite transcription wire encoder only preserves redirect following for its
+      encoded multipart path. B042's ordered request body uses the raw path to preserve part order;
+      adding ordered parts to the encoded wire path is owned by B2453/B173 and is outside this task's
+      paths. The route test records the current behavior so the difference stays explicit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L618-L625
+kept_bugs: []

@@ -1,10 +1,12 @@
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::multipart::{MultipartPart, encode};
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::transcription_contract::{
-    AudioTranscriptionData, AudioTranscriptionFileValue, AudioTranscriptionFiles,
-    AudioTranscriptionRequestData, TranscriptionResponse,
+    AudioTranscriptionData, AudioTranscriptionRequestData, TranscriptionResponse,
 };
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::watsonx_audio::WatsonxAudioConfig;
@@ -17,6 +19,7 @@ use betterlite_openai::watsonx_audio::request::{
 use betterlite_openai::watsonx_auth::WatsonxAuth;
 use betterlite_openai::watsonx_auth::transport::WatsonxTransport;
 use http::header::HeaderMap;
+use uuid::Uuid;
 
 use super::error::WatsonxTranscriptionError;
 use crate::api::transcription_contract::{
@@ -89,7 +92,7 @@ impl<T: WatsonxTransport> AudioTranscriptionConfig for BoundConfig<'_, T> {
             optional_params,
         );
         match transformed {
-            Ok(request) => Ok(request_data(request)),
+            Ok(request) => request_data(request),
             Err(error) => {
                 *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
                 Err(TranscriptionContractError::MissingRequestTransform)
@@ -132,18 +135,62 @@ impl<T: WatsonxTransport> TranscriptionHttpConfig for BoundConfig<'_, T> {
     }
 }
 
-// B2453's files map carries bytes only, so the prepared filename and media type never reach the part
-fn request_data(request: WatsonxTranscriptionRequest) -> AudioTranscriptionRequestData {
-    let mut fields = Object::new();
-    for (name, value) in request.fields {
-        fields.insert(name, value);
+// Keep LiteLLM's field order, which the shared map-based multipart contract cannot represent
+fn request_data(
+    request: WatsonxTranscriptionRequest,
+) -> Result<AudioTranscriptionRequestData, TranscriptionContractError> {
+    let mut parts = Vec::new();
+    for (name, raw_value) in request.fields {
+        let field: Json = serde_json::from_value(raw_value)
+            .map_err(|_source| TranscriptionContractError::MissingRequestTransform)?;
+        match field {
+            Json::Null => {}
+            Json::List(items) => {
+                for item in items {
+                    parts.push(text_part(&name, item)?);
+                }
+            }
+            scalar @ (Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
+                parts.push(text_part(&name, scalar)?);
+            }
+        }
     }
-    AudioTranscriptionRequestData {
-        data: AudioTranscriptionData::Object(fields),
-        files: Some(AudioTranscriptionFiles::from([(
-            String::from("file"),
-            AudioTranscriptionFileValue::Bytes(request.file.file_content),
-        )])),
+    parts.push(MultipartPart {
+        name: String::from("file"),
+        file_name: Some(request.file.filename),
+        content_type: Some(request.file.content_type),
+        data: request.file.file_content,
+    });
+    let (boundary, body) = loop {
+        let candidate = format!("betterlite-{}", Uuid::new_v4().simple());
+        match encode(&candidate, &parts) {
+            Ok(body) => break (candidate, body),
+            Err(TransportError::MultipartBoundary { .. }) => {}
+            Err(_) => return Err(TranscriptionContractError::MissingRequestTransform),
+        }
+    };
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    Ok(AudioTranscriptionRequestData {
+        data: AudioTranscriptionData::Bytes(body),
+        files: None,
+        content_type: Some(content_type),
+    })
+}
+
+fn text_part(name: &str, value: Json) -> Result<MultipartPart, TranscriptionContractError> {
+    let text = match value {
+        Json::Text(text) => text,
+        Json::Number(number) => number.to_string(),
+        Json::Bool(flag) => flag.to_string(),
+        Json::Null => String::new(),
+        Json::List(_) | Json::Object(_) => {
+            return Err(TranscriptionContractError::MissingRequestTransform);
+        }
+    };
+    Ok(MultipartPart {
+        name: name.to_owned(),
+        file_name: None,
         content_type: None,
-    }
+        data: text.into_bytes(),
+    })
 }

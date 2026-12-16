@@ -77,6 +77,9 @@ description: >-
   Architect, 12-15: the three wirings are in (61e2267f154, 2324e8ff7b5). Your blocked report was right on all three points. The cloud-rerank alias needs B8636's router port, so the three watsonx-rerank cases and the rerank alias moved to B8636, which now depends on this task. The new-http-cases check now expects kind: http_scenario, the tag the oracle accepts. The composition test is gone, since betterlite-server-ops cannot boot the application; the wiring-tests check runs your unit tests instead, and the plan change that wrote this note removed the empty server-ops placeholder module. Move the rerank route test from audio_routes/production/rerank_operations/tests.rs to crates/betterlite-server/src/api/rerank_routes/operations/tests.rs, now in scope.
 scope:
   paths:
+    - "crates/betterlite-provider/src/watsonx_transcription/config.rs"
+    - crates/betterlite-provider/src/watsonx_transcription/tests.rs
+    - docs/deviations/B9220.yaml
     - crates/betterlite-server/src/api/audio_routes/production.rs
     - crates/betterlite-server/src/api/audio_routes/production/**
     - crates/betterlite-provider/src/api/rerank_operations/choice.rs
@@ -89,6 +92,8 @@ scope:
     - crates/betterlite-core/src/api/responses_routes/configs/**
     - tools/oracle/cases/providers/cloud-ml-endpoints/**
     - tools/oracle/fixtures/multipart-oracle/cloud-ml/**
+    - tools/oracle/src/compare/upstream.rs
+    - tools/oracle/src/compare/upstream/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9053-L9058
