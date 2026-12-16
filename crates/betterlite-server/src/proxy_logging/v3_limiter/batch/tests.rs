@@ -24,6 +24,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionError, ResolvedModel};
 use betterlite_rate_limit::identity_descriptors::agent_registry::AgentPolicyRegistry;
+use betterlite_rate_limit::limiter_assembly::CallTypeRateLimiter;
 use betterlite_rate_limit::limiter_records::{
     ModelGroupResolver, TagRateLimit, TagRateLimitResolver,
 };
@@ -49,6 +50,10 @@ use super::{BatchRateLimiter, BatchShared};
 use crate::proxy_logging::v3_limiter::{
     HookPorts, ScriptSet, V3Limiter, V3LimiterInputs, v3_limiter,
 };
+
+mod inputs_tests;
+mod ports_tests;
+mod stages_tests;
 
 const FILE: &str = r#"{"custom_id":"c1","body":{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":5}}
 "#;
@@ -148,7 +153,7 @@ fn dual() -> Arc<DualCache<LocalMemoryOps>> {
 }
 
 struct FakeFiles {
-    content: Vec<u8>,
+    response: BatchFileFetch,
     fetches: Arc<AtomicUsize>,
 }
 
@@ -158,7 +163,7 @@ impl BatchFileSource for FakeFiles {
 
     async fn fetch(&self, _request: BatchFileRequest<'_>) -> Result<BatchFileFetch, Infallible> {
         self.fetches.fetch_add(1, Ordering::SeqCst);
-        Ok(BatchFileFetch::Content(self.content.clone()))
+        Ok(self.response.clone())
     }
 }
 
@@ -205,9 +210,14 @@ struct Rig {
     limiter: V3Limiter,
     cache: Arc<DualCache<LocalMemoryOps>>,
     fetches: Arc<AtomicUsize>,
+    batch: Arc<BatchRateLimiter<FakeFiles, AllowAccess>>,
 }
 
 fn rig(content: &str) -> Rig {
+    rig_fetch(BatchFileFetch::Content(content.as_bytes().to_vec()))
+}
+
+fn rig_fetch(response: BatchFileFetch) -> Rig {
     let cache = dual();
     let inputs = V3LimiterInputs {
         settings: Settings::default(),
@@ -219,7 +229,7 @@ fn rig(content: &str) -> Rig {
     let limiter = v3_limiter(inputs);
     let fetches = Arc::new(AtomicUsize::new(0));
     let files = FakeFiles {
-        content: content.as_bytes().to_vec(),
+        response,
         fetches: Arc::clone(&fetches),
     };
     let scripts = ScriptSet::new(&cache);
@@ -227,18 +237,20 @@ fn rig(content: &str) -> Rig {
     let counter = Arc::new(InputTokenCounterPort {
         counter: Arc::clone(&limiter.hook.input_tokens),
     });
-    let batch = BatchRateLimiter::new(
+    let batch = Arc::new(BatchRateLimiter::new(
         Arc::clone(&limiter.hook),
         shared,
         files,
         AllowAccess,
         counter,
-    );
-    limiter.hook.assembly.set_batch_limiter(Arc::new(batch));
+    ));
+    let installed: Arc<dyn CallTypeRateLimiter> = Arc::clone(&batch);
+    limiter.hook.assembly.set_batch_limiter(installed);
     Rig {
         limiter,
         cache,
         fetches,
+        batch,
     }
 }
 
@@ -419,6 +431,10 @@ async fn batch_limiter_malformed_file_id_answers_unverifiable() {
         panic!("expected unverifiable, got {failed:?}");
     };
     assert_eq!(error.status_code, 400_u16);
+    assert_eq!(
+        error.detail.get("error").map(String::as_str),
+        Some("the batch request field input_file_id has the wrong type")
+    );
 }
 
 #[test]
@@ -483,14 +499,29 @@ async fn batch_limiter_file_source_answers_managed_and_unsupported_provider_requ
             betterlite_core::api::batch_input_accounting::error::BatchManagedFileError::HookMissing
         )
     );
-    let params = JsonObject::from([(
-        "custom_llm_provider".to_owned(),
-        Json::Text("azure".to_owned()),
-    )]);
+    let params = JsonObject::from([
+        (
+            "custom_llm_provider".to_owned(),
+            Json::Text("azure".to_owned()),
+        ),
+        ("api_key".to_owned(), Json::Bool(true)),
+    ]);
     assert!(
         matches!(source.fetch(BatchFileRequest::Provider { file_id: "f", params: &params, caller: None }).await.unwrap(),
         BatchFileFetch::Http(error)
             if error.status == 400 && error.detail == Json::Text("unsupported `azure`".to_owned()))
+    );
+    let openai_params = JsonObject::from([
+        (
+            "custom_llm_provider".to_owned(),
+            Json::Text("openai".to_owned()),
+        ),
+        ("api_key".to_owned(), Json::Bool(true)),
+    ]);
+    assert!(
+        matches!(source.fetch(BatchFileRequest::Provider { file_id: "f", params: &openai_params, caller: None }).await.unwrap(),
+        BatchFileFetch::Http(error)
+            if error.status == 400 && error.detail == Json::Text("invalid batch file args".to_owned()))
     );
 }
 
