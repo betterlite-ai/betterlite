@@ -33,14 +33,14 @@ pub(super) fn apply_snapshot_value(
         current.insert(key, JsonValue::Object(saved_section));
         return;
     };
-    for (setting, value) in saved_section {
-        if before_section.get(&setting) != Some(&value) {
-            current_section.insert(setting, value);
-        }
-    }
     for setting in before_section.keys() {
         if !saved_section.contains_key(setting) {
             current_section.remove(setting);
+        }
+    }
+    for (setting, value) in saved_section {
+        if before_section.get(&setting) != Some(&value) {
+            current_section.insert(setting, value);
         }
     }
 }
