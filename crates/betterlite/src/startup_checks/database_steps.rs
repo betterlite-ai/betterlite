@@ -146,8 +146,11 @@ async fn finish(
     url: Option<SecretString>,
 ) -> Result<OpenDatabase, DatabaseStepError> {
     let state = Arc::clone(&inputs.state);
-    let (lifecycle, failure) =
-        lifecycle::start(config, inputs, &handle, running.pool.as_ref(), url).await;
+    let Some(serving_pool) = running.pool.as_ref() else {
+        running.shutdown().await;
+        return Err(DatabaseStepError::NoPool);
+    };
+    let (lifecycle, failure) = lifecycle::start(config, inputs, &handle, serving_pool, url).await;
     if let Some(source) = failure {
         if !settings::outage_tolerated(config) || !source.is_connection_failure() {
             lifecycle.stop().await;

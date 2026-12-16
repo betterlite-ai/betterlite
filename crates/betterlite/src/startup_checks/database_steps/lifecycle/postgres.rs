@@ -2,6 +2,9 @@ use super::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleDatabaseError, ProbeGeneration
 use betterlite_db::auth_reconnect::probe::{
     WriterProbeError, writer_is_read_only as read_only_probe, writer_select_one,
 };
+use betterlite_db::database_refresh::generation::Observation;
+use betterlite_db::database_refresh::native::NativePool;
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_views::contracts::{
     ExecuteFuture, QueryFuture, SupportsExecuteRaw, SupportsRawQueries,
@@ -53,11 +56,40 @@ fn pool(
         source: DbError::NoDbConnected,
     })
 }
+pub(super) struct ServingPoolGeneration {
+    pub(super) pool: Arc<NativePool>,
+}
+
+impl ProbeGeneration for ServingPoolGeneration {
+    fn snapshot(&self) -> Observation<NativePool> {
+        let state = self.pool.observe();
+        Observation {
+            generation: state.generation,
+            handle: Some(Arc::clone(&self.pool)),
+            connected: state.connected,
+        }
+    }
+
+    fn recovery_pool(&self, expected: Option<u64>) -> Option<Pool> {
+        if Some(self.pool.observe().generation) == expected {
+            self.pool.store().pool
+        } else {
+            None
+        }
+    }
+
+    fn settle(&self, wait: Duration) -> LifecycleFuture<'_, ()> {
+        Box::pin(async move {
+            drop(self.pool.acquire_recreate_gate(Some(wait)).await);
+        })
+    }
+}
 #[derive(Clone)]
 pub(super) struct PostgresLifecycle {
     pub(super) store: Arc<PostgresStore>,
     pub(super) cancel: CancellationToken,
     pub(super) availability: Arc<Availability>,
+    pub(super) serving_pool: Arc<NativePool>,
     pub(super) reader: Option<Arc<PostgresStore>>,
     pub(super) generation: Option<Arc<dyn ProbeGeneration>>,
     pub(super) reader_generation: Option<Arc<dyn ProbeGeneration>>,
@@ -94,13 +126,7 @@ impl HealthTarget for PostgresLifecycle {
     fn probe(&self) -> StoreOperation<'_, ()> {
         Box::pin(async move {
             let writer = pool(&self.store, self.generation.as_deref())?;
-            let query = time_limit(self.probe_timeout, writer_select_one(&writer));
-            self.cancel
-                .run_until_cancelled(query)
-                .await
-                .ok_or(LifecycleDatabaseError::Timeout)?
-                .map_err(|_elapsed| LifecycleDatabaseError::Timeout)?
-                .map_err(LifecycleDatabaseError::from)
+            self.writer_select(&writer).await
         })
     }
     fn wait_for_replacement(&self, settle: Duration) -> LifecycleFuture<'_, ()> {
@@ -210,26 +236,36 @@ impl ViewCatalog for PostgresLifecycle {
     }
 }
 impl PostgresLifecycle {
-    pub(super) async fn recover_writer(
+    pub(super) async fn writer_select(&self, writer: &Pool) -> Result<(), LifecycleDatabaseError> {
+        let query = time_limit(self.probe_timeout, writer_select_one(writer));
+        self.cancel
+            .run_until_cancelled(query)
+            .await
+            .ok_or(LifecycleDatabaseError::Timeout)?
+            .map_err(|_elapsed| LifecycleDatabaseError::Timeout)?
+            .map_err(LifecycleDatabaseError::from)
+    }
+
+    pub(super) async fn repair_writer(
         &self,
-        expected: Option<u64>,
+        expected_generation: Option<u64>,
     ) -> Result<bool, LifecycleDatabaseError> {
-        let selected = match &self.generation {
-            Some(service) => service.recovery_pool(expected),
-            None if expected == Some(0) => self.store.pool.clone(),
-            None => None,
-        };
-        let Some(writer) = selected else {
+        let Some(hold) = self.serving_pool.acquire_recreate_gate(None).await else {
             return Ok(false);
         };
-        drop(writer.retain(|_client, _metrics| false));
-        let read_only = database_operation(read_only_probe(&writer)).await;
-        if expected != Some(self.generation()) {
+        let recreated = self
+            .serving_pool
+            .recreate_locked(expected_generation)
+            .await?;
+        if !recreated {
             return Ok(false);
         }
-        if read_only? {
+        let read_only =
+            database_operation(read_only_probe(self.serving_pool.observe().pool)).await?;
+        if read_only {
             return Err(LifecycleDatabaseError::ReadOnly);
         }
+        drop(hold);
         Ok(true)
     }
 }

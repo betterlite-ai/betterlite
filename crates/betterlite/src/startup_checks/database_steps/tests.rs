@@ -8,8 +8,10 @@ use super::migrations::RotationOutcome;
 use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_db::auth_reconnect::clock::SystemClock;
+use betterlite_db::auth_reconnect::clock::{ReconnectClock, SystemClock};
 use betterlite_db::database_reencryption::outcome::{MigrationOutcome, NothingToMigrate};
+use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
+use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -89,26 +91,23 @@ impl CredentialRefresh for CountingRefresh {
 pub(super) struct ConfigDatabase {
     fixture: PostgresFixture,
     pool: Pool,
+    pub(super) serving: Arc<NativePool>,
     pub(super) handle: DatabaseHandle,
 }
 
 impl ConfigDatabase {
     pub(super) async fn open(statements: Vec<String>) -> Self {
         let fixture = provision_fixture(statements).await;
-        let pg_config: PgConfig = fixture.options.url.expose_secret().parse().unwrap();
-        let pool = Pool::builder(Manager::new(pg_config, NoTls))
-            .max_size(2)
-            .build()
-            .unwrap();
+        let serving = native_pool(fixture.options.url.expose_secret(), 2);
+        let pool = serving.store().pool.expect("the native pool keeps a pool");
         let handle = DatabaseHandle {
-            store: Arc::new(PostgresStore {
-                pool: Some(pool.clone()),
-            }),
+            store: Arc::new(serving.store()),
             availability: Arc::new(Availability::default()),
         };
         Self {
             fixture,
             pool,
+            serving,
             handle,
         }
     }
@@ -117,13 +116,45 @@ impl ConfigDatabase {
         let Self {
             fixture,
             pool,
+            serving,
             handle,
         } = self;
         drop(handle);
+        drop(serving);
         pool.close();
         yield_now().await;
         fixture.close_async().await.unwrap();
     }
+}
+
+fn native_url(raw: &str) -> SecretString {
+    let separator = if raw.contains('?') { '&' } else { '?' };
+    SecretString::from(format!("{raw}{separator}sslmode=disable"))
+}
+
+fn native_pool(raw: &str, max_size: usize) -> Arc<NativePool> {
+    let url = native_url(raw);
+    Arc::new(
+        NativePoolProvider
+            .build(
+                &url,
+                Some(&PoolTransport {
+                    max_size: Some(max_size),
+                }),
+            )
+            .expect("the native pool builds"),
+    )
+}
+
+pub(super) fn unreachable_pool() -> Arc<NativePool> {
+    let pool = native_pool("postgres://postgres:postgres@127.0.0.1:1/postgres", 1);
+    pool.close();
+    pool
+}
+
+pub(super) fn stalled_pool() -> Arc<NativePool> {
+    // A pool with no checkout permits keeps probes waiting without network time.
+    native_pool("postgres://postgres:postgres@127.0.0.1:5432/postgres", 0)
 }
 
 fn environment_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -165,8 +196,9 @@ pub(super) fn stalled_handle() -> DatabaseHandle {
 }
 
 pub(super) fn lifecycle_inputs() -> LifecycleInputs {
+    let clock: Arc<dyn ReconnectClock> = Arc::new(SystemClock);
     LifecycleInputs {
-        clock: SystemClock,
+        clock,
         reporter: Arc::new(Reporter::default()),
         health_check_disabled: false,
         reader: None,

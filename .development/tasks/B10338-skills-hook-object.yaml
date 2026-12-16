@@ -15,9 +15,12 @@ description: >-
 
   - An owned SkillRepository over `Option<Arc<PostgresStore>>` that makes a PrismaSkillRepository per call. Without a
     database its availability answers the not-connected TableError, as fetch_skill_from_db fails without prisma_client.
+    The store comes from `crate::app::spend::cli_writer_store(state)`, the lookup the other database routes use (for
+    example api/claude_plugin_read.rs); ServerState has no database field of its own.
 
   - MessagesDispatchService over the server's one Messages call, `GatewayMessagesDispatch`
-    (routes/anthropic_messages/gateway.rs), the call LiteLLM's loop makes as litellm.anthropic.acreate (main.py L590):
+    (routes/anthropic_messages/gateway.rs, reachable as crate::routes::anthropic_messages::gateway since the plan made
+    that module pub(crate) in routes.rs), the call LiteLLM's loop makes as litellm.anthropic.acreate (main.py L590):
     turn MessagesDispatchInput into the request map, send it, and turn the non-streaming MessagesOutcome into the
     MessagesNativeCallResult the continuation reads; a streaming outcome answers the adapter's error.
 
@@ -25,7 +28,7 @@ description: >-
     skill never starts Python.
 
   - `pub type SkillsHook` naming the concrete SkillsProxyHook over those three with PromptHandler `()`, and
-    `pub fn skills_hook(state: &ServerState) -> Arc<SkillsHook>` building it with B3394's default HookSettings; the
+    `pub fn skills_hook(state: &Arc<ServerState>) -> Arc<SkillsHook>` building it with B3394's default HookSettings; the
     concrete type lets B9825 call post_call_success_deployment.
 
 
