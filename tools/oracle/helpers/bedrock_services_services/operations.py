@@ -8,7 +8,7 @@ import litellm
 from litellm.llms.bedrock.common_utils import BedrockError
 from litellm.llms.custom_httpx.http_handler import HTTPHandler
 from litellm.types.llms.openai import CreateBatchRequest
-from litellm.types.utils import LlmProviders
+from litellm.types.utils import LiteLLMBatch, LlmProviders
 from litellm.utils import ProviderConfigManager
 from pydantic import JsonValue, TypeAdapter
 
@@ -156,14 +156,14 @@ def creation(file_id: str, reply: models.Reply) -> JsonValue:
     match created:
         case Awaitable():
             raise TypeError("the batch handler returned an awaitable")
-        case models.LiteLLMBatch() as batch:
+        case LiteLLMBatch() as batch:
             body = recorder.body
             if body is None:
                 raise ValueError("the batch handler sent no request")
             job = TypeAdapter(models.Job).validate_json(batch.model_dump_json())
-            request = models.BATCH_REQUEST.validate_json(body)
+            bedrock_request = models.BATCH_REQUEST.validate_json(body)
             return {
-                "request": models.JSON.validate_python(request),
+                "request": models.JSON.validate_python(bedrock_request),
                 "id": job["id"],
                 "status": job["status"],
                 "input": job["input_file_id"],
