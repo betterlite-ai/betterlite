@@ -91,13 +91,12 @@ fn websocket_route(request: &Request) -> Option<String> {
 }
 
 fn configured_key_header(extensions: &Extensions) -> Option<&str> {
-    extensions.get::<Arc<ServerState>>().and_then(|state| {
-        state
-            .auth_headers
-            .settings
-            .custom_key_header_name
-            .as_deref()
-    })
+    let state = extensions.get::<Arc<ServerState>>()?;
+    state
+        .auth_headers
+        .settings
+        .custom_key_header_name
+        .as_deref()
 }
 
 fn has_form_content_type(headers: &HeaderMap) -> bool {
