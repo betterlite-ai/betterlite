@@ -162,19 +162,23 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         error.0.clone()
     }
 }
-async fn run_charge<Files: BatchFileSource, Access: BatchModelAccess>(
+async fn run_charge<Files, Access>(
     stages: &BatchStages<'_, Files, Access>,
     principal: &BatchLimitPrincipal,
     data: &RequestData,
     usage: &BatchFileUsage,
     descriptors: Option<&[BatchLimitDescriptor]>,
-) -> Result<Option<Box<ProxyRateLimitError>>, StageError> {
+) -> Result<Option<Box<ProxyRateLimitError>>, StageError>
+where
+    Files: BatchFileSource,
+    Access: BatchModelAccess,
+{
     let call = BatchLimitCounterCall::CheckAndIncrementBatchCounters {
         data: data.clone(),
         batch_usage: usage.clone(),
         descriptors: descriptors.map(<[BatchLimitDescriptor]>::to_vec),
     };
-    let answer = run_counters(stages.0, stages.1.as_ref(), principal, call).await?;
+    let answer = run_counters(stages.0, &stages.1, principal, call).await?;
     let BatchLimitCounterAnswer::CheckAndIncrementBatchCounters { rejection } = answer else {
         return Err(StageError(None, UNEXPECTED.to_owned()));
     };
@@ -200,13 +204,18 @@ fn file_usage(result: BatchInputAccountingResult) -> BatchFileUsage {
         per_model_usage,
     }
 }
-async fn run_counters<Files: BatchFileSource, Access: BatchModelAccess>(
+async fn run_counters<Files, Access>(
     limiter: &BatchRateLimiter<Files, Access>,
     stash: &Arc<SlotBatchStash>,
     principal: &BatchLimitPrincipal,
     call: BatchLimitCounterCall,
-) -> Result<BatchLimitCounterAnswer, StageError> {
-    let counter_stash: Arc<dyn BatchCounterStash> = Arc::clone(stash);
+) -> Result<BatchLimitCounterAnswer, StageError>
+where
+    Files: BatchFileSource,
+    Access: BatchModelAccess,
+{
+    let concrete_stash = Arc::clone(stash);
+    let counter_stash: Arc<dyn BatchCounterStash> = concrete_stash;
     let counters = BatchLimitCounters {
         clock: Arc::clone(&limiter.clock),
         limiter: limiter.limiter.clone(),
