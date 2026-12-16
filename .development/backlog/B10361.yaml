@@ -2,7 +2,7 @@ id: B10361
 milestone: M8 platform
 title: Mint RDS and Azure database tokens in production for the serving pools and the CLI
 status: todo
-depends_on: [B10358, B10359]
+depends_on: [B10358]
 file: tasks/B10361-database-token-minting.yaml
 covers: []
 parent: B8613
