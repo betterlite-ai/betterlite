@@ -10,7 +10,6 @@ use betterlite_core::cost::completion::args::{
 use betterlite_core::cost::completion::completion_cost as completion_stage;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
 use betterlite_core::cost::completion::reading;
-use betterlite_core::cost::context::CostResponse;
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
 use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput, ResponseView};
@@ -203,37 +202,17 @@ where
         Clock: FnMut() -> SystemTime + Send,
     {
         let moment = reading(clock);
+        let breakdown = target.is_some();
         let pricing: response::PricingFuture<'charge> = Box::pin(async move {
             let bound = self.bound_at(call.args.billing.model, moment?);
             let calculator = self.calculator(&bound, call.counter);
             completion_stage(&calculator, call.args, clock, target).await
         });
         let prefetch: response::PrefetchFuture<'charge> =
-            Box::pin(response::prefetch_for_charge(self, call.args));
+            Box::pin(response::prefetch_for_charge(self, call.args, breakdown));
         response::CompletionCharge {
             stage: response::ChargeStage::Prefetch { prefetch, pricing },
         }
-    }
-}
-
-const fn response_cost_view<'view>(
-    response: Option<&'view ResponseView<'view>>,
-) -> Option<CostResponse<'view>> {
-    match response {
-        Some(ResponseView::Typed(typed)) => Some(CostResponse::Object {
-            model: typed.model,
-            hidden_params: typed.hidden_params,
-            response_ms: None,
-        }),
-        Some(ResponseView::Realtime { .. }) => Some(CostResponse::Object {
-            model: None,
-            hidden_params: None,
-            response_ms: None,
-        }),
-        Some(ResponseView::Dictionary(dictionary)) => Some(CostResponse::Dictionary {
-            model: dictionary.model,
-        }),
-        Some(ResponseView::Other) | None => None,
     }
 }
 
@@ -248,6 +227,15 @@ fn provider_stated_cost(response: Option<&ResponseView<'_>>) -> bool {
         return false;
     };
     !matches!(headers.get(COST_HEADER), None | Some(Json::Null))
+}
+
+pub(super) fn effective_call_type(billing: &CompletionBillingInput<'_>) -> CallType {
+    let kind = match billing.response {
+        Some(ResponseView::Typed(typed)) => typed.kind,
+        Some(ResponseView::Realtime { .. } | ResponseView::Dictionary(_) | ResponseView::Other)
+        | None => ResponseKind::Other,
+    };
+    infer_call_type(billing.call_type, kind).unwrap_or(CallType::Completion)
 }
 
 #[derive(Clone, Copy)]
@@ -265,26 +253,19 @@ impl PrefetchKey {
     }
 }
 
-const fn prefetch_key(billing: &CompletionBillingInput<'_>) -> Option<PrefetchKey> {
-    let kind = match billing.response {
-        Some(ResponseView::Typed(typed)) => typed.kind,
-        Some(ResponseView::Realtime { .. } | ResponseView::Dictionary(_) | ResponseView::Other)
-        | None => ResponseKind::Other,
-    };
-    let call_type = infer_call_type(billing.call_type, kind);
+const fn prefetch_key(call_type: CallType) -> Option<PrefetchKey> {
     if matches!(
         call_type,
-        Some(CallType::SendMessage | CallType::AsendMessage | CallType::CallMcpTool)
+        CallType::SendMessage
+            | CallType::AsendMessage
+            | CallType::CallMcpTool
+            | CallType::VectorStoreSearch
+            | CallType::AvectorStoreSearch
     ) {
         None
     } else if matches!(
         call_type,
-        Some(
-            CallType::Speech
-                | CallType::Aspeech
-                | CallType::Transcription
-                | CallType::Atranscription
-        )
+        CallType::Speech | CallType::Aspeech | CallType::Transcription | CallType::Atranscription
     ) {
         Some(PrefetchKey::WithoutPrefix)
     } else {

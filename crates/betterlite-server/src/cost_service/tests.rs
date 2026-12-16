@@ -1,13 +1,9 @@
 #![cfg(test)]
 
-use std::future::{Future, pending, ready};
+use std::future::{Future, IntoFuture, pending, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-
-use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
-use std::str::FromStr as _;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::task::{Context, Waker};
 
 use async_trait::async_trait;
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
@@ -26,7 +22,9 @@ use betterlite_core::cost::prepare::{
 };
 use betterlite_core::cost::realtime::RealtimeBilling;
 use betterlite_core::cost::special::replicate::ReplicateStamps;
-use betterlite_core::cost::special::request::{ImageParts, LoggingView, TranscriptionDuration};
+use betterlite_core::cost::special::request::{
+    ImageParts, LoggingView, TranscriptionDuration, VideoUsage,
+};
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::routes::CallType;
 use betterlite_http::proxy::ProxiedClient;
@@ -55,6 +53,11 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
 use rust_decimal::Decimal;
+use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
+use std::str::FromStr as _;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::Notify;
 
 use crate::server::shared_state::shared;
 use crate::state::cost_service::Slot;
@@ -62,42 +65,22 @@ use crate::state::cost_service::Slot;
 use super::response::{prefetch_model_info, response_cost};
 use super::{Call, CostService, Policies};
 
-const CATALOG: &str = r#"{
-    "gpt-4o": {
-        "litellm_provider": "openai",
-        "mode": "chat",
-        "input_cost_per_token": 0.001,
-        "output_cost_per_token": 0.002
-    },
-    "dall-e-3": {
-        "litellm_provider": "openai",
-        "mode": "image_generation",
-        "input_cost_per_token": 0,
-        "output_cost_per_token": 0,
-        "input_cost_per_image": 0.04
-    },
-    "huggingface/eu/org/model": {
-        "litellm_provider": "huggingface",
-        "mode": "chat",
-        "input_cost_per_token": 0,
-        "output_cost_per_token": 0
-    }
-}"#;
+const CATALOG: &str = r#"{"gpt-4o": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 0.001, "output_cost_per_token": 0.002}, "dall-e-3": {"litellm_provider": "openai", "mode": "image_generation", "input_cost_per_token": 0, "output_cost_per_token": 0, "input_cost_per_image": 0.04}, "huggingface/eu/org/model": {"litellm_provider": "huggingface", "mode": "chat", "input_cost_per_token": 0, "output_cost_per_token": 0}}"#;
 const EXPLICIT_URL: &str = "https://huggingface.co/huggingface/org/model/raw/main/config.json";
 const INFERRED_URL: &str = "https://huggingface.co/org/model/raw/main/config.json";
+const TOGETHER_URL: &str = "https://huggingface.co/together-ai-4.1b-8b/raw/main/config.json";
+const SEARCH_URL: &str = "https://huggingface.co/huggingface/search/raw/main/config.json";
+const REGIONAL_URL: &str = "https://huggingface.co/huggingface/eu/org/model/raw/main/config.json";
 
 fn dec(text: &str) -> Decimal {
     Decimal::from_str(text).expect("the fixture is a decimal")
 }
-
 fn clock() -> SystemTime {
     UNIX_EPOCH
 }
-
 fn service(adjustments: &AdjustmentSettings) -> CostService<ProviderFormulas, NoHfConfig> {
     configured_service(adjustments, NoHfConfig, 0)
 }
-
 fn configured_service<Client>(
     adjustments: &AdjustmentSettings,
     client: Client,
@@ -138,9 +121,7 @@ where
         ModelInfoCache::new(capacity),
     )
 }
-
 struct Counter;
-
 #[async_trait]
 impl BillingTokenCounter for Counter {
     async fn count_messages(&self, _model: &str, _messages: &[Json]) -> Result<usize, CountError> {
@@ -151,10 +132,8 @@ impl BillingTokenCounter for Counter {
         Ok(text.chars().count())
     }
 }
-
 #[derive(Default)]
 struct Stored(Option<Decimal>);
-
 impl CostBreakdownTarget for Stored {
     type Failure = Infallible;
 
@@ -163,7 +142,6 @@ impl CostBreakdownTarget for Stored {
         Ok(())
     }
 }
-
 fn usage(prompt: i64, completion: i64) -> Usage {
     Usage {
         prompt_tokens: prompt,
@@ -176,7 +154,6 @@ fn usage(prompt: i64, completion: i64) -> Usage {
         extras: IndexMap::new(),
     }
 }
-
 fn charge_inputs<'inputs>() -> ChargeInputs<'inputs> {
     ChargeInputs {
         passthrough_image: false,
@@ -216,7 +193,6 @@ fn charge_inputs<'inputs>() -> ChargeInputs<'inputs> {
         },
     }
 }
-
 fn args<'args>(response: &'args ResponseView<'args>) -> CompletionArgs<'args> {
     CompletionArgs {
         billing: CompletionBillingInput {
@@ -237,7 +213,6 @@ fn args<'args>(response: &'args ResponseView<'args>) -> CompletionArgs<'args> {
         charge: charge_inputs(),
     }
 }
-
 fn hidden_fields(text: &str) -> IndexMap<String, Json> {
     let found: Json = serde_json::from_str(text).expect("the fixture is JSON");
     let Json::Object(fields) = found else {
@@ -245,12 +220,10 @@ fn hidden_fields(text: &str) -> IndexMap<String, Json> {
     };
     fields
 }
-
 fn header() -> IndexMap<String, Json> {
     let fixture = r#"{"additional_headers": {"llm_provider-x-litellm-response-cost": 0.5}}"#;
     hidden_fields(fixture)
 }
-
 #[tokio::test]
 async fn a_chat_call_is_priced_through_the_effective_lookup() {
     let service = service(&AdjustmentSettings::default());
@@ -269,7 +242,6 @@ async fn a_chat_call_is_priced_through_the_effective_lookup() {
     assert_eq!(charge, dec("0.02"));
     assert_eq!(stored.0, Some(dec("0.02")));
 }
-
 #[tokio::test]
 async fn the_configured_discount_reaches_the_charge() {
     let mut adjustments = AdjustmentSettings::default();
@@ -280,17 +252,9 @@ async fn the_configured_discount_reaches_the_charge() {
     let usage = usage(10, 5);
     let response = hf_response(&usage, None, "gpt-4o");
     let args = args(&response);
-    let call = Call {
-        args: &args,
-        counter: &Counter,
-    };
-    let charge = service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .unwrap();
+    let charge = soft_charge(&service, &args).await;
     assert_eq!(charge, dec("0.01"));
 }
-
 #[tokio::test]
 async fn a_cache_hit_costs_nothing() {
     let service = service(&AdjustmentSettings::default());
@@ -306,7 +270,6 @@ async fn a_cache_hit_costs_nothing() {
         .unwrap();
     assert_eq!(charge, dec("0"));
 }
-
 #[tokio::test]
 async fn the_provider_header_wins_over_the_token_prices() {
     let service = service(&AdjustmentSettings::default());
@@ -323,7 +286,6 @@ async fn the_provider_header_wins_over_the_token_prices() {
         .unwrap();
     assert_eq!(charge, dec("0.5"));
 }
-
 #[tokio::test]
 async fn an_image_call_is_priced_by_the_provider_image_policy() {
     let service = service(&AdjustmentSettings::default());
@@ -344,17 +306,9 @@ async fn an_image_call_is_priced_by_the_provider_image_policy() {
     args.billing.model = Some("dall-e-3");
     args.billing.call_type = Some(CallType::ImageGeneration);
     args.charge.response.image.response = ImageResponseView::Image(&image);
-    let call = Call {
-        args: &args,
-        counter: &Counter,
-    };
-    let charge = service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .unwrap();
+    let charge = soft_charge(&service, &args).await;
     assert_eq!(charge, dec("0.04"));
 }
-
 #[test]
 fn the_slot_builds_the_shared_service_from_the_bundled_catalog() {
     let config = ConfigLoader {
@@ -381,17 +335,14 @@ fn the_slot_builds_the_shared_service_from_the_bundled_catalog() {
     assert!(Arc::ptr_eq(&hf.client.deployments, &state.http.deployments));
     assert_eq!(service.lookup.cache.cache_info().maxsize, 7);
 }
-
 fn transport() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
 }
-
 struct FetchLog {
     calls: AtomicUsize,
     urls: Mutex<Vec<String>>,
 }
-
 impl FetchLog {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
@@ -401,9 +352,7 @@ impl FetchLog {
         self.urls.lock().unwrap().clone()
     }
 }
-
 struct ConfigClient(Arc<FetchLog>);
-
 impl ModelInfoClient for ConfigClient {
     type Error = Infallible;
 
@@ -420,9 +369,7 @@ impl ModelInfoClient for ConfigClient {
         )))
     }
 }
-
 struct PendingClient;
-
 impl ModelInfoClient for PendingClient {
     type Error = Infallible;
 
@@ -433,7 +380,30 @@ impl ModelInfoClient for PendingClient {
         pending()
     }
 }
+struct GatedClient {
+    log: Arc<FetchLog>,
+    release: Arc<Notify>,
+}
+impl ModelInfoClient for GatedClient {
+    type Error = Infallible;
 
+    fn get(
+        &self,
+        request: &ModelInfoRequest,
+    ) -> impl Future<Output = Result<FetchResponse, Self::Error>> + Send {
+        self.log.calls.fetch_add(1, Ordering::SeqCst);
+        self.log.urls.lock().unwrap().push(request.url.clone());
+        let release = Arc::clone(&self.release);
+        async move {
+            release.notified().await;
+            Ok(FetchResponse::new(
+                200,
+                Vec::new(),
+                br#"{"max_position_embeddings":4096}"#.to_vec(),
+            ))
+        }
+    }
+}
 fn hf_service(capacity: i64) -> (CostService<ProviderFormulas, ConfigClient>, Arc<FetchLog>) {
     let log = Arc::new(FetchLog {
         calls: AtomicUsize::new(0),
@@ -445,7 +415,6 @@ fn hf_service(capacity: i64) -> (CostService<ProviderFormulas, ConfigClient>, Ar
         log,
     )
 }
-
 fn hf_response<'view>(
     usage: &'view Usage,
     hidden: Option<&'view IndexMap<String, Json>>,
@@ -459,7 +428,6 @@ fn hf_response<'view>(
         hidden_params: hidden,
     })
 }
-
 fn hf_view<'view>(
     usage: &'view Usage,
     hidden: Option<&'view IndexMap<String, Json>>,
@@ -467,12 +435,51 @@ fn hf_view<'view>(
     let model = "org/model";
     hf_response(usage, hidden, model)
 }
-
 fn hf_args<'args>(response: &'args ResponseView<'args>) -> CompletionArgs<'args> {
     let mut inputs = args(response);
     inputs.billing.model = Some("org/model");
     inputs.billing.custom_llm_provider = Some("huggingface");
     inputs
+}
+async fn soft_charge<Client>(
+    service: &CostService<ProviderFormulas, Client>,
+    args: &CompletionArgs<'_>,
+) -> Decimal
+where
+    Client: ModelInfoClient + 'static,
+{
+    let call = Call {
+        args,
+        counter: &Counter,
+    };
+    service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .unwrap()
+}
+async fn logged_charge(
+    service: &CostService<ProviderFormulas, ConfigClient>,
+    args: &CompletionArgs<'_>,
+) -> (Decimal, Option<Decimal>) {
+    let call = Call {
+        args,
+        counter: &Counter,
+    };
+    let mut stored = Stored::default();
+    let charge = service
+        .completion_cost(&call, &mut clock, Some(&mut stored))
+        .await
+        .unwrap();
+    (charge, stored.0)
+}
+fn assert_max_tokens(service: &CostService<ProviderFormulas, ConfigClient>, key: &str) {
+    let record = service
+        .lookup
+        .effective_model_info(key, Some("huggingface"))
+        .unwrap();
+    assert!(
+        matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
+    );
 }
 
 #[tokio::test]
@@ -481,24 +488,11 @@ async fn charge_prefetches_hf_metadata() {
     let usage = usage(10, 5);
     let response = hf_view(&usage, None);
     let args = hf_args(&response);
-    let call = Call {
-        args: &args,
-        counter: &Counter,
-    };
-    let charge = service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .unwrap();
+    let charge = soft_charge(&service, &args).await;
     assert_eq!(charge, Decimal::ZERO);
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
-    let record = service
-        .lookup
-        .effective_model_info("huggingface/org/model", Some("huggingface"))
-        .unwrap();
-    assert!(
-        matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
-    );
+    assert_max_tokens(&service, "huggingface/org/model");
 }
 
 #[tokio::test]
@@ -516,10 +510,7 @@ async fn charge_caches_the_config() {
         .unwrap();
     assert_eq!(charge, Decimal::ZERO);
     assert_eq!(log.calls(), 1);
-    service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .unwrap();
+    soft_charge(&service, &args).await;
     assert_eq!(log.calls(), 1);
 }
 
@@ -529,14 +520,7 @@ async fn disabled_cache_keeps_the_soft_record() {
     let usage = usage(10, 5);
     let response = hf_view(&usage, None);
     let args = hf_args(&response);
-    let call = Call {
-        args: &args,
-        counter: &Counter,
-    };
-    let charge = service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .unwrap();
+    let charge = soft_charge(&service, &args).await;
     assert_eq!(charge, Decimal::ZERO);
     let record = service
         .lookup
@@ -552,14 +536,7 @@ async fn eviction_leaves_a_soft_record_until_the_next_charge() {
     let usage = usage(10, 5);
     let response = hf_view(&usage, None);
     let args = hf_args(&response);
-    let call = Call {
-        args: &args,
-        counter: &Counter,
-    };
-    service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .unwrap();
+    soft_charge(&service, &args).await;
     service
         .lookup
         .prefetch_model_info("gpt-4o", Some("openai"), None)
@@ -570,10 +547,7 @@ async fn eviction_leaves_a_soft_record_until_the_next_charge() {
         .unwrap();
     assert!(matches!(record.get("max_tokens"), Some(Scalar::Null)));
     assert_eq!(log.calls(), 1);
-    service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .unwrap();
+    soft_charge(&service, &args).await;
     assert_eq!(log.calls(), 2);
 }
 
@@ -596,24 +570,11 @@ async fn inferred_provider_prefetches_under_the_price_key() {
     let mut args = hf_args(&response);
     args.billing.model = Some("huggingface/org/model");
     args.billing.custom_llm_provider = None;
-    let call = Call {
-        args: &args,
-        counter: &Counter,
-    };
-    let charge = service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .unwrap();
+    let charge = soft_charge(&service, &args).await;
     assert_eq!(charge, Decimal::ZERO);
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [INFERRED_URL]);
-    let record = service
-        .lookup
-        .effective_model_info("org/model", Some("huggingface"))
-        .expect("the prefetch caches the record under the pricing key");
-    assert!(
-        matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
-    );
+    assert_max_tokens(&service, "org/model");
 }
 
 #[tokio::test]
@@ -648,50 +609,6 @@ async fn provider_cost_header_skips_hf_prefetch() {
         .await
         .unwrap();
     assert_eq!(charge, dec("0.5"));
-    assert_eq!(log.calls(), 0);
-}
-
-#[tokio::test]
-async fn custom_token_rates_skip_hf_prefetch() {
-    let (service, log) = hf_service(64);
-    let usage = usage(10, 5);
-    let response = hf_view(&usage, None);
-    let mut args = hf_args(&response);
-    args.charge.custom_cost_per_token = Some(CustomCostPerToken {
-        input_cost_per_token: dec("0.01"),
-        output_cost_per_token: dec("0.02"),
-        cache_read_input_token_cost: None,
-        cache_creation_cost: None,
-    });
-    let call = Call {
-        args: &args,
-        counter: &Counter,
-    };
-    let charge = service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .unwrap();
-    assert_eq!(charge, dec("0.2"));
-    assert_eq!(log.calls(), 0);
-}
-
-#[tokio::test]
-async fn custom_second_rate_skips_hf_prefetch() {
-    let (service, log) = hf_service(64);
-    let usage = usage(10, 5);
-    let response = hf_view(&usage, None);
-    let mut args = hf_args(&response);
-    args.charge.custom_cost_per_second = Some(dec("2"));
-    args.charge.total_time = Some(dec("2000"));
-    let call = Call {
-        args: &args,
-        counter: &Counter,
-    };
-    let charge = service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .unwrap();
-    assert_eq!(charge, dec("4"));
     assert_eq!(log.calls(), 0);
 }
 
@@ -732,7 +649,16 @@ fn sync_charge_returns_the_known_price() {
 
 #[tokio::test]
 async fn poll_runs_the_prefetch_before_pricing() {
-    let (service, log) = hf_service(64);
+    let log = Arc::new(FetchLog {
+        calls: AtomicUsize::new(0),
+        urls: Mutex::new(Vec::new()),
+    });
+    let release = Arc::new(Notify::new());
+    let client = GatedClient {
+        log: Arc::clone(&log),
+        release: Arc::clone(&release),
+    };
+    let service = configured_service(&AdjustmentSettings::default(), client, 64);
     let usage = usage(10, 5);
     let response = hf_view(&usage, None);
     let args = hf_args(&response);
@@ -740,12 +666,27 @@ async fn poll_runs_the_prefetch_before_pricing() {
         args: &args,
         counter: &Counter,
     };
-    let polled = service
-        .completion_cost::<Stored, _>(&call, &mut clock, None)
-        .await
-        .expect("the model is priced");
-    assert_eq!(polled, Decimal::ZERO);
+    let mut context = Context::from_waker(Waker::noop());
+    let mut charge = Box::pin(
+        service
+            .completion_cost::<Stored, _>(&call, &mut clock, None)
+            .into_future(),
+    );
+    assert!(charge.as_mut().poll(&mut context).is_pending());
     assert_eq!(log.calls(), 1);
+    assert!(
+        service
+            .lookup
+            .cache
+            .find("huggingface/org/model", Some("huggingface"), None)
+            .is_none(),
+        "pricing must not run before the config arrives"
+    );
+    release.notify_one();
+    let settled = charge.await.expect("the model is priced");
+    assert_eq!(settled, Decimal::ZERO);
+    assert_eq!(log.calls(), 1);
+    assert_max_tokens(&service, "huggingface/org/model");
 }
 
 #[tokio::test]
@@ -760,13 +701,7 @@ async fn response_model_selects_the_prefetched_key() {
         log.urls().as_slice(),
         ["https://huggingface.co/huggingface/other/model/raw/main/config.json"]
     );
-    let record = service
-        .lookup
-        .effective_model_info("huggingface/other/model", Some("huggingface"))
-        .expect("the response model prefetch fills the pricing key");
-    assert!(
-        matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
-    );
+    assert_max_tokens(&service, "huggingface/other/model");
 }
 
 #[tokio::test]
@@ -783,13 +718,7 @@ async fn hidden_provider_redirects_the_prefetch() {
         log.urls().as_slice(),
         ["https://huggingface.co/openai/org/model/raw/main/config.json"]
     );
-    let record = service
-        .lookup
-        .effective_model_info("openai/org/model", Some("huggingface"))
-        .expect("the hidden provider prefetch fills the pricing key");
-    assert!(
-        matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
-    );
+    assert_max_tokens(&service, "openai/org/model");
 }
 
 #[tokio::test]
@@ -814,13 +743,7 @@ async fn hidden_params_keep_the_prefetched_provider() {
     prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
-    let record = service
-        .lookup
-        .effective_model_info("huggingface/org/model", Some("huggingface"))
-        .expect("the hidden params keep the provider pricing key");
-    assert!(
-        matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
-    );
+    assert_max_tokens(&service, "huggingface/org/model");
 }
 
 #[tokio::test]
@@ -854,7 +777,6 @@ async fn realtime_provider_is_filtered_for_prefetch() {
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
 }
-
 fn hf_typed(usage: &Usage, kind: ResponseKind) -> ResponseView<'_> {
     ResponseView::Typed(TypedResponse {
         kind,
@@ -864,7 +786,6 @@ fn hf_typed(usage: &Usage, kind: ResponseKind) -> ResponseView<'_> {
         hidden_params: None,
     })
 }
-
 #[rstest]
 #[case::speech(None, ResponseKind::Speech)]
 #[case::async_speech(Some(CallType::Aspeech), ResponseKind::Chat)]
@@ -883,16 +804,8 @@ async fn speech_and_transcription_prefetch_without_the_prefix(
     prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [INFERRED_URL]);
-    let record = service
-        .lookup
-        .effective_model_info("org/model", Some("huggingface"))
-        .expect("the speech or transcription prefetch fills the pricing key");
-    assert!(matches!(
-        record.get("max_tokens"),
-        Some(Scalar::Number(value)) if value.as_i64() == Some(4096)
-    ));
+    assert_max_tokens(&service, "org/model");
 }
-
 #[rstest]
 #[case::inferred_send_message(None, ResponseKind::SendMessage)]
 #[case::send_message(Some(CallType::SendMessage), ResponseKind::Chat)]
@@ -911,4 +824,177 @@ async fn protocol_calls_skip_hf_prefetch(
     prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 0);
     assert!(log.urls().is_empty());
+}
+#[tokio::test]
+async fn logged_hf_charge_fetches_helper_and_full_records() {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage, None);
+    let args = hf_args(&response);
+    let expected = (Decimal::ZERO, Some(Decimal::ZERO));
+    assert_eq!(logged_charge(&service, &args).await, expected);
+    assert_eq!(log.calls(), 2);
+    assert_eq!(log.urls().as_slice(), [EXPLICIT_URL, EXPLICIT_URL]);
+    assert_eq!(logged_charge(&service, &args).await, expected);
+    assert_eq!(log.calls(), 2);
+}
+#[tokio::test]
+async fn logged_hf_charge_with_custom_tokens_fetches_nothing() {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage, None);
+    let mut args = hf_args(&response);
+    args.charge.custom_cost_per_token = Some(CustomCostPerToken {
+        input_cost_per_token: dec("0.01"),
+        output_cost_per_token: dec("0.02"),
+        cache_read_input_token_cost: None,
+        cache_creation_cost: None,
+    });
+    let expected = (dec("0.2"), Some(dec("0.2")));
+    assert_eq!(logged_charge(&service, &args).await, expected);
+    assert_eq!(logged_charge(&service, &args).await, expected);
+    assert_eq!(log.calls(), 0);
+    assert!(log.urls().is_empty());
+}
+#[tokio::test]
+async fn logged_hf_charge_with_custom_seconds_fetches_the_full_record() {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage, None);
+    let mut args = hf_args(&response);
+    args.charge.custom_cost_per_second = Some(dec("2"));
+    args.charge.total_time = Some(dec("2000"));
+    let expected = (dec("4"), Some(dec("4")));
+    assert_eq!(logged_charge(&service, &args).await, expected);
+    assert_eq!(log.calls(), 1);
+    assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
+    assert_eq!(logged_charge(&service, &args).await, expected);
+    assert_eq!(log.calls(), 1);
+}
+#[tokio::test]
+async fn together_category_rewrites_the_prefetch_model() {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_response(&usage, None, "togethercomputer/example-7b");
+    let mut args = hf_args(&response);
+    args.billing.model = Some("huggingface/togethercomputer/example-7b");
+    args.billing.custom_llm_provider = None;
+    prefetch_model_info(&service, &args.billing).await;
+    assert_eq!(log.calls(), 1);
+    assert_eq!(log.urls().as_slice(), [TOGETHER_URL]);
+    assert_max_tokens(&service, "together-ai-4.1b-8b");
+}
+#[tokio::test]
+async fn unmapped_replicate_skips_the_prefetch() {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_response(&usage, None, "org/replicate-demo");
+    let mut args = hf_args(&response);
+    args.billing.model = Some("huggingface/org/replicate-demo");
+    args.billing.custom_llm_provider = None;
+    prefetch_model_info(&service, &args.billing).await;
+    assert_eq!(log.calls(), 0);
+    assert!(log.urls().is_empty());
+}
+#[rstest]
+#[case::search(CallType::Search)]
+#[case::async_search(CallType::Asearch)]
+#[tokio::test]
+async fn search_prefetches_the_provider_category(#[case] call_type: CallType) {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_response(&usage, None, "foo");
+    let mut args = hf_args(&response);
+    args.billing.model = Some("huggingface/foo");
+    args.billing.custom_llm_provider = None;
+    args.billing.call_type = Some(call_type);
+    prefetch_model_info(&service, &args.billing).await;
+    assert_eq!(log.calls(), 1);
+    assert_eq!(log.urls().as_slice(), [SEARCH_URL]);
+    assert_max_tokens(&service, "huggingface/search");
+}
+#[rstest]
+#[case::vector_store(CallType::VectorStoreSearch)]
+#[case::async_vector_store(CallType::AvectorStoreSearch)]
+#[tokio::test]
+async fn vector_store_search_skips_hf_prefetch(#[case] call_type: CallType) {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage, None);
+    let mut args = hf_args(&response);
+    args.billing.call_type = Some(call_type);
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let _error = service
+        .completion_cost::<Stored, _>(&call, &mut clock, None)
+        .await
+        .unwrap_err();
+    assert_eq!(log.calls(), 0);
+}
+#[tokio::test]
+async fn reported_video_cost_skips_hf_prefetch() {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_view(&usage, None);
+    let mut args = hf_args(&response);
+    args.billing.call_type = Some(CallType::CreateVideo);
+    args.charge.response.video_usage = Some(VideoUsage {
+        provider_reported_cost_usd: Some(dec("1.5")),
+        ..VideoUsage::default()
+    });
+    let charge = soft_charge(&service, &args).await;
+    assert_eq!(charge, dec("1.5"));
+    assert_eq!(log.calls(), 0);
+}
+#[tokio::test]
+async fn regional_response_prefetches_the_regional_key() {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let hidden = hidden_fields(r#"{"region_name": "eu"}"#);
+    let response = hf_response(&usage, Some(&hidden), "huggingface/org/model");
+    let mut args = hf_args(&response);
+    args.billing.region_name = Some("us");
+    prefetch_model_info(&service, &args.billing).await;
+    assert_eq!(log.calls(), 1);
+    assert_eq!(log.urls().as_slice(), [REGIONAL_URL]);
+    assert_max_tokens(&service, "huggingface/eu/org/model");
+}
+#[tokio::test]
+async fn logged_hf_charge_without_usage_skips_the_full_record() {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = ResponseView::Typed(TypedResponse {
+        kind: ResponseKind::Chat,
+        model: Some("org/model"),
+        usage: BillingUsage::Absent,
+        service_tier: None,
+        hidden_params: None,
+    });
+    let args = hf_args(&response);
+    let expected = (Decimal::ZERO, Some(Decimal::ZERO));
+    assert_eq!(logged_charge(&service, &args).await, expected);
+    assert_eq!(log.calls(), 1);
+    assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
+}
+#[tokio::test]
+async fn logged_search_charge_skips_the_full_record() {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_response(&usage, None, "foo");
+    let mut args = hf_args(&response);
+    args.billing.model = Some("huggingface/foo");
+    args.billing.custom_llm_provider = None;
+    args.billing.call_type = Some(CallType::Search);
+    let call = Call {
+        args: &args,
+        counter: &Counter,
+    };
+    let mut stored = Stored::default();
+    let _result = service
+        .completion_cost(&call, &mut clock, Some(&mut stored))
+        .await;
+    assert_eq!(log.calls(), 1);
+    assert_eq!(log.urls().as_slice(), [SEARCH_URL]);
 }
