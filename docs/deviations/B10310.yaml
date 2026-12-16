@@ -1,0 +1,9 @@
+task: B10310
+deviations:
+  - what: WebSocket authentication serializes the query model as a JSON string with escaping.
+    why: Direct interpolation lets quotes or backslashes in a model name change the value or structure checked during authorization.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/realtime_utils.py#L12
+  - what: WebSocket handlers receive only noncredential protocol offers, in their original order.
+    why: Selecting the first offer can echo a browser API key in the switching-protocols response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3096-L3102
+kept_bugs: []

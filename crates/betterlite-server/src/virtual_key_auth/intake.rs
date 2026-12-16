@@ -1,4 +1,5 @@
 use crate::auth::auth_headers::lowercased_headers;
+use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::request_body_safety::request_object;
 use crate::request_body::read_request_body;
 use crate::state::ServerState;
@@ -51,7 +52,11 @@ impl BodySource for Source<'_> {
         let input = RequestBodyInput {
             method: self.parts.method.to_string(),
             route_path: self.parts.uri.path().to_owned(),
-            headers: lowercased_headers(&self.parts.headers),
+            headers: if self.parts.extensions.get::<WebSocketBody>().is_some() {
+                BTreeMap::new()
+            } else {
+                lowercased_headers(&self.parts.headers)
+            },
             query_params: BTreeMap::new(),
             body: self.bytes.to_vec(),
             client_requested_model: None,

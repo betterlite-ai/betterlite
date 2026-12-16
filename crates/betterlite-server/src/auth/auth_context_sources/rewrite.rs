@@ -22,6 +22,7 @@ use secrecy::SecretString;
 
 use crate::auth::auth_errors::FailureContext;
 use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageInput, dispatch};
+use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::auth::jwt_keys;
@@ -129,16 +130,20 @@ async fn buffered(
     let mut input = RequestBodyInput {
         route_path: request.uri().path().to_owned(),
         method: request.method().to_string(),
-        headers: request
-            .headers()
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|text| (name.to_string(), text.to_owned()))
-            })
-            .collect(),
+        headers: if request.extensions().get::<WebSocketBody>().is_some() {
+            BTreeMap::new()
+        } else {
+            request
+                .headers()
+                .iter()
+                .filter_map(|(name, value)| {
+                    value
+                        .to_str()
+                        .ok()
+                        .map(|text| (name.to_string(), text.to_owned()))
+                })
+                .collect()
+        },
         body: bytes.to_vec(),
         query_params: BTreeMap::new(),
         client_requested_model: None,
@@ -153,7 +158,7 @@ async fn buffered(
 }
 
 fn restore_body(request: &mut Request<Body>, bytes: Bytes, rewritten: Option<Vec<u8>>) {
-    if rewritten.is_some() {
+    if rewritten.is_some() && request.extensions().get::<WebSocketBody>().is_none() {
         request.headers_mut().remove(header::CONTENT_LENGTH);
     }
     *request.body_mut() = rewritten.map_or_else(|| Body::from(bytes), Body::from);

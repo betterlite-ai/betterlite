@@ -10,9 +10,8 @@ use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALL
 use betterlite_core::api::deepgram::listen_metadata::query::decode_listen_query;
 use betterlite_server_passthrough::passthrough_openai_routes::helpers::is_websocket_upgrade;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Serialize;
 
-use self::websocket_body::{seeded_request_body, websocket_synthetic_body};
-use crate::auth::auth_identity::StageFailure;
 use crate::auth::auth_route_patterns::{self, AuthDenial, AuthSettings, empty_forbidden};
 use crate::auth::route_match::{self, decoded_route_path};
 use crate::state::ServerState;
@@ -33,8 +32,11 @@ const KEY_PROTOCOL_PREFIX: &str = "openai-insecure-api-key.";
 const LITELLM_API_KEY_HEADER: &str = "x-litellm-api-key";
 const FORM_MEDIA_TYPES: [&[u8]; 2] = [b"application/x-www-form-urlencoded", b"multipart/form-data"];
 
-#[path = "key_auth/websocket_body.rs"]
-pub mod websocket_body;
+// Both auth readers decode this JSON independently of the client's handshake headers.
+#[derive(Clone, Serialize)]
+pub(crate) struct WebSocketBody {
+    model: String,
+}
 
 pub fn with_key_auth(router: Router, state: &Arc<ServerState>) -> Router {
     let auth = AuthSettings {
@@ -71,20 +73,21 @@ pub(crate) async fn http_auth_stage(
     if !keep_litellm_header {
         parts.headers.remove(LITELLM_API_KEY_HEADER);
     }
-    let model = query_model(route.as_str(), parts.uri.query());
+    let synthetic = WebSocketBody {
+        model: query_model(route.as_str(), parts.uri.query()),
+    };
+    let Ok(bytes) = serde_json::to_vec(&synthetic) else {
+        return empty_forbidden();
+    };
     parts.headers.insert(header::AUTHORIZATION, authorization);
     mark_sensitive_headers(&mut parts.headers, custom_header);
-    let synthetic = websocket_synthetic_body(&parts.headers, model.as_deref());
-    if synthetic.seed_request_body {
-        let seeded = seeded_request_body(&parts, &synthetic.bytes, model.as_deref());
-        parts.extensions.insert(seeded);
-    }
-    let websocket_request = Request::from_parts(parts, Body::from(synthetic.bytes));
+    parts.extensions.insert(synthetic);
+    let websocket_request = Request::from_parts(parts, Body::from(bytes));
     auth_route_patterns::run_auth_stage(
         settings,
         websocket_request,
         next,
-        websocket_failure_response,
+        |_failure| empty_forbidden(),
         AuthDenial::WebSocket,
     )
     .await
@@ -114,41 +117,29 @@ fn has_form_content_type(headers: &HeaderMap) -> bool {
 
 #[must_use]
 pub fn is_form_content_type(content_type: &[u8]) -> bool {
-    if content_type.contains(&b';') {
-        FORM_MEDIA_TYPES.contains(&media_type(content_type))
+    let mut pieces = content_type.split(|byte| *byte == b';');
+    let name = latin1_trim(pieces.next().unwrap_or_default());
+    if pieces.next().is_some() {
+        FORM_MEDIA_TYPES.contains(&name)
     } else {
-        is_form_media_type(content_type)
+        FORM_MEDIA_TYPES
+            .iter()
+            .any(|expected| name.eq_ignore_ascii_case(expected))
     }
 }
 
-fn media_type(content_type: &[u8]) -> &[u8] {
-    content_type
-        .split(|byte| *byte == b';')
-        .next()
-        .map(latin1_trim)
-        .unwrap_or_default()
-}
-
-fn is_form_media_type(content_type: &[u8]) -> bool {
-    let name = media_type(content_type);
-    FORM_MEDIA_TYPES
-        .iter()
-        .any(|expected| name.eq_ignore_ascii_case(expected))
-}
-
-fn query_model(route: &str, query: Option<&str>) -> Option<String> {
+fn query_model(route: &str, query: Option<&str>) -> String {
     let search = query.unwrap_or_default();
     if DEEPGRAM_LISTEN_PATHS.contains(&route) {
-        return Some(
-            decode_listen_query(search.as_bytes())
-                .requested_model()
-                .to_owned(),
-        );
+        return decode_listen_query(search.as_bytes())
+            .requested_model()
+            .to_owned();
     }
     form_urlencoded::parse(search.as_bytes())
         .filter(|(name, _value)| name == "model")
         .map(|(_name, value)| value.into_owned())
         .last()
+        .unwrap_or_default()
 }
 
 pub fn websocket_key_from_sources(
@@ -172,9 +163,7 @@ pub fn websocket_key_from_sources(
                 .collect::<String>(),
         ));
     }
-    let selected = protocols?
-        .split(|byte| *byte == b',')
-        .map(latin1_trim)
+    let selected = offered_protocols(protocols?)
         .find_map(|protocol| protocol.strip_prefix(KEY_PROTOCOL_PREFIX.as_bytes()))
         .filter(|token| !token.is_empty())?;
     Some(SecretString::from(
@@ -183,6 +172,39 @@ pub fn websocket_key_from_sources(
             .map(|byte| char::from(*byte))
             .collect::<String>(),
     ))
+}
+
+fn offered_protocols(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    value
+        .split(|byte| *byte == b',')
+        .map(latin1_trim)
+        .filter(|protocol| !protocol.is_empty())
+}
+
+// Pass-through handlers negotiate the first offer, so a credential must never reach that list.
+pub(super) fn remove_key_protocols(headers: &mut HeaderMap) {
+    let mut removed = false;
+    let offered = headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .into_iter()
+        .flat_map(|value| offered_protocols(value.as_bytes()))
+        .filter(|protocol| {
+            let credential = protocol.starts_with(KEY_PROTOCOL_PREFIX.as_bytes());
+            removed |= credential;
+            !credential
+        })
+        .collect::<Vec<_>>();
+    if !removed {
+        return;
+    }
+    let remaining = offered.join(&b',');
+    headers.remove(header::SEC_WEBSOCKET_PROTOCOL);
+    if !remaining.is_empty()
+        && let Ok(mut value) = HeaderValue::from_bytes(&remaining)
+    {
+        value.set_sensitive(true);
+        headers.insert(header::SEC_WEBSOCKET_PROTOCOL, value);
+    }
 }
 
 fn websocket_key(headers: &HeaderMap) -> Option<SecretString> {
@@ -233,9 +255,4 @@ pub(crate) fn is_websocket_path(path: &str) -> bool {
     WEBSOCKET_PATHS.contains(&path)
         || path.starts_with("/openai/")
         || path.starts_with("/openai_passthrough/")
-}
-
-fn websocket_failure_response(failure: &StageFailure) -> Response {
-    tracing::debug!(?failure, "the WebSocket key check was rejected");
-    empty_forbidden()
 }

@@ -83,12 +83,15 @@ pub(crate) async fn stage(
 
 pub(crate) async fn run_auth_stage(
     settings: AuthSettings,
-    request: Request,
+    mut request: Request,
     next: Next,
     failure_response: fn(&StageFailure) -> Response,
     mode: AuthDenial,
 ) -> Response {
     let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() else {
+        if matches!(mode, AuthDenial::WebSocket) {
+            key_auth::remove_key_protocols(request.headers_mut());
+        }
         return Box::pin(super::authenticate(
             State(settings.master_key),
             request,
@@ -129,13 +132,11 @@ async fn websocket_authorized(
     ))
     .await
     {
-        Ok(authenticated) => next.run(authenticated).await,
-        Err(denied) => {
-            if let Some(failure) = denied.failure.as_deref() {
-                tracing::debug!(?failure, "the WebSocket key check was rejected");
-            }
-            empty_forbidden()
+        Ok(mut authenticated) => {
+            key_auth::remove_key_protocols(authenticated.headers_mut());
+            next.run(authenticated).await
         }
+        Err(_denied) => empty_forbidden(),
     }
 }
 
