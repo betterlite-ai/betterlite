@@ -1,8 +1,7 @@
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use secrecy::SecretString;
-use serde::Serialize;
-use serde::ser::Serializer;
 use std::sync::{Mutex, PoisonError};
 use tokio_util::task::TaskTracker;
 use tracing_subscriber::{Registry, filter::Targets, reload};
@@ -46,26 +45,26 @@ impl Drop for ProductionStartup {
 }
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ProductionShutdown;
-pub(super) struct ConfigJsonObject<'a>(pub(super) &'a ConfigObject);
-struct ConfigJsonValue<'a>(&'a ConfigValue);
-impl Serialize for ConfigJsonObject<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(
-            self.0
-                .iter()
-                .map(|(key, value)| (key.as_str(), ConfigJsonValue(value))),
-        )
-    }
+pub(super) fn config_json(fields: &ConfigObject) -> JsonValue {
+    JsonValue::Object(
+        fields
+            .iter()
+            .map(|(key, value)| (key.clone(), config_json_value(value)))
+            .collect(),
+    )
 }
-impl Serialize for ConfigJsonValue<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self.0 {
-            ConfigValue::Null => serializer.serialize_unit(),
-            ConfigValue::Bool(flag) => serializer.serialize_bool(*flag),
-            ConfigValue::Number(number) => number.serialize(serializer),
-            ConfigValue::Text(text) => serializer.serialize_str(text),
-            ConfigValue::List(items) => serializer.collect_seq(items.iter().map(ConfigJsonValue)),
-            ConfigValue::Object(fields) => ConfigJsonObject(fields).serialize(serializer),
-        }
+fn config_json_value(value: &ConfigValue) -> JsonValue {
+    match value {
+        ConfigValue::Null => JsonValue::Null,
+        ConfigValue::Bool(flag) => JsonValue::Bool(*flag),
+        ConfigValue::Number(number) => JsonValue::Number(number.clone()),
+        ConfigValue::Text(text) => JsonValue::String(text.clone()),
+        ConfigValue::List(items) => JsonValue::Array(items.iter().map(config_json_value).collect()),
+        ConfigValue::Object(fields) => JsonValue::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), config_json_value(value)))
+                .collect(),
+        ),
     }
 }

@@ -253,20 +253,19 @@ pub(super) fn capture_logs() -> (LogBuffer, DefaultGuard) {
 }
 
 pub(super) fn config_with_general(config: &mut Config, fields: ConfigObject) {
-    drop(
-        config
-            .document
-            .values
-            .insert("general_settings".to_owned(), ConfigValue::Object(fields)),
-    );
+    config_with_section(config, "general_settings", fields);
 }
 
 pub(super) fn config_with_litellm(config: &mut Config, fields: ConfigObject) {
+    config_with_section(config, "litellm_settings", fields);
+}
+
+fn config_with_section(config: &mut Config, key: &str, fields: ConfigObject) {
     drop(
         config
             .document
             .values
-            .insert("litellm_settings".to_owned(), ConfigValue::Object(fields)),
+            .insert(key.to_owned(), ConfigValue::Object(fields)),
     );
 }
 

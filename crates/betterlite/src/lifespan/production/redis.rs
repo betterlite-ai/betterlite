@@ -1,5 +1,5 @@
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::lifespan::ports::{Db, Env, StepError, StepFuture};
+use crate::lifespan::ports::{Db, Env, StepError, StepFuture, StepResult};
 use crate::startup_checks::database_steps::{
     self, DatabaseStepError, RedisWiringInputs, build_redis_wiring,
 };
@@ -31,39 +31,48 @@ pub(super) fn select_usage_redis<'a>(
     env: &'a Env,
     lookup: &'a SecretLookup,
 ) -> StepFuture<'a, Option<Arc<RedisCache>>> {
-    Box::pin(async move {
-        let wiring =
-            redis_wiring(cfg).map_err(|error| StepError::new("select_usage_redis", error))?;
-        let owned = Arc::new(lookup.clone());
-        let secrets: &dyn CoordSecretLookup = &owned;
-        let context = ResolveContext { secrets, env };
-        let target = DetachedCaches;
-        let attach = UsageAttach {
-            caches: UsageCaches {
-                spend_counter: &target,
-                cli_sso: &target,
-                config: &target,
-                auth: &target,
-            },
-            default_redis_ttl: Number::from(cfg.sections.redis_cache.default_ttl).as_f64(),
-        };
-        let database = db.map(DatabaseHandle::client);
-        database_steps::select_usage_redis(database, cfg, &context, &wiring, &attach)
-            .await
-            .map_err(|error| StepError::new("select_usage_redis", error))
-    })
+    Box::pin(attach_usage_redis(db, cfg, env, lookup))
+}
+async fn attach_usage_redis<'a>(
+    db: Option<Db<'a>>,
+    cfg: &'a Config,
+    env: &'a Env,
+    lookup: &'a SecretLookup,
+) -> StepResult<Option<Arc<RedisCache>>> {
+    let wiring = redis_wiring(cfg).map_err(|error| StepError::new("select_usage_redis", error))?;
+    let owned = Arc::new(lookup.clone());
+    let secrets: &dyn CoordSecretLookup = &owned;
+    let context = ResolveContext { secrets, env };
+    let target = DetachedCaches;
+    let attach = UsageAttach {
+        caches: UsageCaches {
+            spend_counter: &target,
+            cli_sso: &target,
+            config: &target,
+            auth: &target,
+        },
+        default_redis_ttl: Number::from(cfg.sections.redis_cache.default_ttl).as_f64(),
+    };
+    let database = db.map(DatabaseHandle::client);
+    database_steps::select_usage_redis(database, cfg, &context, &wiring, &attach)
+        .await
+        .map_err(|error| StepError::new("select_usage_redis", error))
 }
 pub(super) fn build_buffer_redis<'a>(
     usage_redis: Option<&'a Arc<RedisCache>>,
     cfg: &'a Config,
     env: &'a Env,
 ) -> StepFuture<'a, Option<Arc<RedisCache>>> {
-    Box::pin(async move {
-        let wiring =
-            redis_wiring(cfg).map_err(|error| StepError::new("build_buffer_redis", error))?;
-        let built = database_steps::build_buffer_redis(cfg, usage_redis, env, &wiring).await;
-        built.map_err(|error| StepError::new("build_buffer_redis", error))
-    })
+    Box::pin(build_buffer(usage_redis, cfg, env))
+}
+async fn build_buffer<'a>(
+    usage_redis: Option<&'a Arc<RedisCache>>,
+    cfg: &'a Config,
+    env: &'a Env,
+) -> StepResult<Option<Arc<RedisCache>>> {
+    let wiring = redis_wiring(cfg).map_err(|error| StepError::new("build_buffer_redis", error))?;
+    let built = database_steps::build_buffer_redis(cfg, usage_redis, env, &wiring).await;
+    built.map_err(|error| StepError::new("build_buffer_redis", error))
 }
 fn redis_wiring(cfg: &Config) -> Result<RedisCacheWiring, DatabaseStepError> {
     let anchor = Instant::now();

@@ -11,7 +11,7 @@ use crate::lifespan::ports::{
     TracingSession,
 };
 use crate::lifespan::production::{
-    ConfigJsonObject, ProductionStartup, RNG_SEED_ERROR, VERBOSE_TARGETS,
+    ProductionStartup, RNG_SEED_ERROR, VERBOSE_TARGETS, config_json,
 };
 use crate::proxy_state::ProxyState;
 use crate::startup_checks::database_steps::{
@@ -67,9 +67,7 @@ impl StartupSteps for ProductionStartup {
         }
     }
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings> {
-        let document = serde_json::to_value(ConfigJsonObject(&config.document.values))
-            .map_err(|error| StepError::new("coordination_settings", error))?;
-        CoordinationRedisSettings::from_config(&document)
+        CoordinationRedisSettings::from_config(&config_json(&config.document.values))
             .map(|settings| settings.general_settings)
             .map_err(|error| StepError::new("coordination_settings", error))
     }
@@ -105,13 +103,7 @@ impl StartupSteps for ProductionStartup {
         })
     }
     fn migrations<'a>(&'a self, db: Db<'a>, cfg: &'a Config) -> StepUnit<'a> {
-        Box::pin(async move {
-            let key = self.cached_master_key(cfg);
-            run_migrations(db, cfg, key.as_ref())
-                .await
-                .map(|_| ())
-                .map_err(|error| StepError::new("migrations", error))
-        })
+        Box::pin(run_migrations_step(self, db, cfg))
     }
     fn password_migration<'a>(&'a self, db: Db<'a>) -> StepFuture<'a, String> {
         Box::pin(async move {
@@ -131,21 +123,12 @@ impl StartupSteps for ProductionStartup {
                 .map_err(|error| StepError::new("agent_grant_migration", error))
         })
     }
-    fn select_usage_redis<'a>(
-        &'a self,
-        db: Option<Db<'a>>,
-        cfg: &'a Config,
-        env: &'a Env,
-        lookup: &'a SecretLookup,
-    ) -> StepFuture<'a, Option<Arc<RedisCache>>> {
+    #[rustfmt::skip]
+    fn select_usage_redis<'a>(&'a self, db: Option<Db<'a>>, cfg: &'a Config, env: &'a Env, lookup: &'a SecretLookup) -> StepFuture<'a, Option<Arc<RedisCache>>> {
         super::redis::select_usage_redis(db, cfg, env, lookup)
     }
-    fn build_buffer_redis<'a>(
-        &'a self,
-        usage_redis: Option<&'a Arc<RedisCache>>,
-        cfg: &'a Config,
-        env: &'a Env,
-    ) -> StepFuture<'a, Option<Arc<RedisCache>>> {
+    #[rustfmt::skip]
+    fn build_buffer_redis<'a>(&'a self, usage_redis: Option<&'a Arc<RedisCache>>, cfg: &'a Config, env: &'a Env) -> StepFuture<'a, Option<Arc<RedisCache>>> {
         super::redis::build_buffer_redis(usage_redis, cfg, env)
     }
     fn jwt_auth<'a>(
@@ -154,11 +137,7 @@ impl StartupSteps for ProductionStartup {
         cfg: &'a Config,
         agents: Arc<AgentRegistry>,
     ) -> StepFuture<'a, JwtHandler> {
-        Box::pin(async move {
-            let lookup = Arc::new(RegistryAgents { registry: agents });
-            let handler = init_jwt_auth(&cfg.sections.jwt_settings, lookup, JwtHandler::default());
-            Ok::<JwtHandler, StepError>(handler)
-        })
+        Box::pin(build_jwt_auth(cfg, agents))
     }
     fn install_cli_model<'m>(&'m self, model: &'m CliModelConfig) -> StepFuture<'m, ()> {
         Box::pin(async move {
@@ -170,23 +149,7 @@ impl StartupSteps for ProductionStartup {
         })
     }
     fn prompt_injection<'a>(&'a self, cfg: &'a Config) -> StepUnit<'a> {
-        Box::pin(async move {
-            let pi = &cfg.sections.prompt_injection;
-            let pool = HeuristicsPool::new(pi.heuristics_max_threads, pi.heuristics_timeout);
-            let mut detectors = vec![PromptInjectionDetection::new(
-                pi.params.clone(),
-                pi.similarity_threshold,
-                pool,
-            )];
-            let names: Vec<String> = cfg
-                .model_list
-                .iter()
-                .map(|item| item.model_name.clone())
-                .collect();
-            let model_names = (!names.is_empty()).then_some(names.as_slice());
-            attach_router_to_detectors(&mut detectors, model_names)
-                .map_err(|error| StepError::new("prompt_injection", error))
-        })
+        Box::pin(attach_prompt_injection(cfg))
     }
     fn proxy_budget<'a>(&'a self, db: Db<'a>, cfg: &'a Config) -> StepUnit<'a> {
         Box::pin(async move { super::budget::seed_proxy_budget(self, db, cfg) })
@@ -206,28 +169,10 @@ impl StartupSteps for ProductionStartup {
         Box::pin(async move { super::budget::update_team_budgets(self, db, cfg).await })
     }
     fn ui_settings<'a>(&'a self, db: Db<'a>, cfg: &'a Config) -> StepUnit<'a> {
-        Box::pin(async move {
-            let repository = DatabaseUiSettingsRepository {
-                store: db.store.as_ref(),
-                availability: db.availability.as_ref(),
-            };
-            let repository_port: &dyn UiSettingsRepository = &repository;
-            let mut settings = SettingsStore::from(Section::GeneralSettings);
-            let general = serde_json::to_value(ConfigJsonObject(&cfg.document.general_settings))
-                .map_err(|error| StepError::new("ui_settings", error))?;
-            settings.load_yaml(settings_mapping(Some(&general)));
-            let target = GeneralSettingsTarget::Store(&mut settings);
-            sync_ui_settings(Some(repository_port), target).await;
-            Ok::<(), StepError>(())
-        })
+        Box::pin(sync_ui_settings_step(db, cfg))
     }
     fn background_health_checks<'a>(&'a self, db: Option<Db<'a>>, cfg: &'a Config) -> StepUnit<'a> {
-        Box::pin(async move {
-            if cfg.sections.health_check_settings.background_health_checks {
-                super::health::spawn(self, db, cfg)?;
-            }
-            Ok::<(), StepError>(())
-        })
+        Box::pin(spawn_background_health(self, db, cfg))
     }
     fn adaptive_router_flusher(&self) -> StepUnit<'_> {
         Box::pin(async { Ok::<(), StepError>(()) })
@@ -237,23 +182,7 @@ impl StartupSteps for ProductionStartup {
         cfg: &'a Config,
         env: &'a Env,
     ) -> StepFuture<'a, ModelInfoRefresh> {
-        Box::pin(async move {
-            let defaults = JobDefaults::from_env(env)
-                .map_err(|error| StepError::new("model_info_refresh", error))?;
-            let mut general_settings = SettingsStore::from(Section::GeneralSettings);
-            let general = serde_json::to_value(ConfigJsonObject(&cfg.document.general_settings))
-                .map_err(|error| StepError::new("model_info_refresh", error))?;
-            general_settings.load_yaml(settings_mapping(Some(&general)));
-            let refresh: JobFn = Arc::new(|| -> BoxFuture<'static, ()> { Box::pin(async {}) });
-            let inputs = ModelInfoRefreshInputs {
-                clock: Arc::new(JobSystemClock),
-                defaults,
-                general_settings,
-                refresh,
-            };
-            register_model_info_refresh(None, inputs)
-                .map_err(|error| StepError::new("model_info_refresh", error))
-        })
+        Box::pin(refresh_schedule(cfg, env))
     }
     fn roi_scheduled_sync<'a>(&'a self, _db: Db<'a>, _cfg: &'a Config) -> StepUnit<'a> {
         Box::pin(async { Ok::<(), StepError>(()) })
@@ -261,4 +190,78 @@ impl StartupSteps for ProductionStartup {
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
         Box::pin(async { Ok::<Option<Box<dyn TracingSession>>, StepError>(None) })
     }
+}
+async fn run_migrations_step(
+    startup: &ProductionStartup,
+    db: Db<'_>,
+    cfg: &Config,
+) -> StepResult<()> {
+    let key = startup.cached_master_key(cfg);
+    run_migrations(db, cfg, key.as_ref())
+        .await
+        .map(|_| ())
+        .map_err(|error| StepError::new("migrations", error))
+}
+async fn build_jwt_auth(cfg: &Config, agents: Arc<AgentRegistry>) -> StepResult<JwtHandler> {
+    let lookup = Arc::new(RegistryAgents { registry: agents });
+    let handler = init_jwt_auth(&cfg.sections.jwt_settings, lookup, JwtHandler::default());
+    Ok(handler)
+}
+async fn attach_prompt_injection(cfg: &Config) -> StepResult<()> {
+    let pi = &cfg.sections.prompt_injection;
+    let pool = HeuristicsPool::new(pi.heuristics_max_threads, pi.heuristics_timeout);
+    let mut detectors = vec![PromptInjectionDetection::new(
+        pi.params.clone(),
+        pi.similarity_threshold,
+        pool,
+    )];
+    let names: Vec<String> = cfg
+        .model_list
+        .iter()
+        .map(|item| item.model_name.clone())
+        .collect();
+    let model_names = (!names.is_empty()).then_some(names.as_slice());
+    attach_router_to_detectors(&mut detectors, model_names)
+        .map_err(|error| StepError::new("prompt_injection", error))
+}
+fn general_settings_store(cfg: &Config) -> SettingsStore {
+    let mut settings = SettingsStore::from(Section::GeneralSettings);
+    let general = config_json(&cfg.document.general_settings);
+    settings.load_yaml(settings_mapping(Some(&general)));
+    settings
+}
+async fn sync_ui_settings_step(db: Db<'_>, cfg: &Config) -> StepResult<()> {
+    let repository = DatabaseUiSettingsRepository {
+        store: db.store.as_ref(),
+        availability: db.availability.as_ref(),
+    };
+    let repository_port: &dyn UiSettingsRepository = &repository;
+    let mut settings = general_settings_store(cfg);
+    let target = GeneralSettingsTarget::Store(&mut settings);
+    sync_ui_settings(Some(repository_port), target).await;
+    Ok(())
+}
+async fn spawn_background_health(
+    startup: &ProductionStartup,
+    db: Option<Db<'_>>,
+    cfg: &Config,
+) -> StepResult<()> {
+    if cfg.sections.health_check_settings.background_health_checks {
+        super::health::spawn(startup, db, cfg)?;
+    }
+    Ok(())
+}
+async fn refresh_schedule(cfg: &Config, env: &Env) -> StepResult<ModelInfoRefresh> {
+    let defaults =
+        JobDefaults::from_env(env).map_err(|error| StepError::new("model_info_refresh", error))?;
+    let general_settings = general_settings_store(cfg);
+    let refresh: JobFn = Arc::new(|| -> BoxFuture<'static, ()> { Box::pin(async {}) });
+    let inputs = ModelInfoRefreshInputs {
+        clock: Arc::new(JobSystemClock),
+        defaults,
+        general_settings,
+        refresh,
+    };
+    register_model_info_refresh(None, inputs)
+        .map_err(|error| StepError::new("model_info_refresh", error))
 }

@@ -330,13 +330,8 @@ impl StartupSteps for RecordingStartup {
         Decimal::ZERO
     }
 
-    fn database_setup<'a>(
-        &'a self,
-        _config: &'a Config,
-        _environment: &'a BTreeMap<String, String>,
-        _lookup: &'a SecretLookup,
-        _reporter: Arc<dyn HealthFailureReporter>,
-    ) -> StepFuture<'a, Option<OpenDatabase>> {
+    #[rustfmt::skip]
+    fn database_setup<'a>(&'a self, _config: &'a Config, _environment: &'a BTreeMap<String, String>, _lookup: &'a SecretLookup, _reporter: Arc<dyn HealthFailureReporter>) -> StepFuture<'a, Option<OpenDatabase>> {
         self.recorder.push("database_setup".to_owned());
         Box::pin(async { Ok(None) })
     }
@@ -368,23 +363,14 @@ impl StartupSteps for RecordingStartup {
         })
     }
 
-    fn select_usage_redis<'a>(
-        &'a self,
-        _database: Option<&'a DatabaseHandle>,
-        _config: &'a Config,
-        _environment: &'a BTreeMap<String, String>,
-        _lookup: &'a SecretLookup,
-    ) -> StepFuture<'a, Option<Arc<RedisCache>>> {
+    #[rustfmt::skip]
+    fn select_usage_redis<'a>(&'a self, _database: Option<&'a DatabaseHandle>, _config: &'a Config, _environment: &'a BTreeMap<String, String>, _lookup: &'a SecretLookup) -> StepFuture<'a, Option<Arc<RedisCache>>> {
         self.recorder.push("select_usage_redis".to_owned());
         Box::pin(async { Ok(None) })
     }
 
-    fn build_buffer_redis<'a>(
-        &'a self,
-        _usage_redis: Option<&'a Arc<RedisCache>>,
-        _config: &'a Config,
-        _environment: &'a BTreeMap<String, String>,
-    ) -> StepFuture<'a, Option<Arc<RedisCache>>> {
+    #[rustfmt::skip]
+    fn build_buffer_redis<'a>(&'a self, _usage_redis: Option<&'a Arc<RedisCache>>, _config: &'a Config, _environment: &'a BTreeMap<String, String>) -> StepFuture<'a, Option<Arc<RedisCache>>> {
         self.recorder.push("build_buffer_redis".to_owned());
         Box::pin(async { Ok(None) })
     }
@@ -466,11 +452,8 @@ impl StartupSteps for RecordingStartup {
         self.record_step("AdaptiveRouterFlusher")
     }
 
-    fn model_info_refresh<'a>(
-        &'a self,
-        _config: &'a Config,
-        _environment: &'a BTreeMap<String, String>,
-    ) -> StepFuture<'a, ModelInfoRefresh> {
+    #[rustfmt::skip]
+    fn model_info_refresh<'a>(&'a self, _config: &'a Config, _environment: &'a BTreeMap<String, String>) -> StepFuture<'a, ModelInfoRefresh> {
         self.recorder.push("model_info_refresh".to_owned());
         Box::pin(async { Ok(ModelInfoRefresh::Disabled) })
     }

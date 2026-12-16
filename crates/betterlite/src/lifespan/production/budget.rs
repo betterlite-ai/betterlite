@@ -75,13 +75,28 @@ pub(super) fn warm_spend(
     db: &DatabaseHandle,
     cfg: &Config,
 ) -> StepResult<()> {
+    let spend = build_global_spend(steps, db, cfg)?;
+    warm_global_spend(
+        cfg.sections.auth_key_validation.max_budget,
+        DatabasePresence::Present,
+        Arc::new(spend),
+        &steps.tasks,
+    );
+    Ok(())
+}
+fn build_global_spend(
+    steps: &ProductionStartup,
+    db: &DatabaseHandle,
+    cfg: &Config,
+) -> StepResult<DatabaseGlobalSpend> {
     let built = GatewayAuthCache::build(&cfg.sections.auth_cache)
         .map_err(|error| StepError::new("warm_spend", error))?;
     let rows: Arc<dyn ProxyBudgetRows> = db.store.clone();
     let tasks = steps.tasks.clone();
     let prefix = GLOBAL_SPEND_LOG_PREFIX.to_owned();
-    let spend =
-        DatabaseGlobalSpend::new(Arc::new(built.cache), move |backend| GlobalSpendFetcher {
+    Ok(DatabaseGlobalSpend::new(
+        Arc::new(built.cache),
+        move |backend| GlobalSpendFetcher {
             rows,
             cache: backend,
             coordinator: EventDrivenCacheCoordinator::new(prefix, COORDINATOR_WAIT),
@@ -92,14 +107,8 @@ pub(super) fn warm_spend(
             tasks,
             default_deadline_seconds: GLOBAL_SPEND_DEADLINE_SECONDS,
             alerts: Arc::new(NoBudgetAlerts),
-        });
-    warm_global_spend(
-        cfg.sections.auth_key_validation.max_budget,
-        DatabasePresence::Present,
-        Arc::new(spend),
-        &steps.tasks,
-    );
-    Ok(())
+        },
+    ))
 }
 pub(super) async fn update_team_budgets(
     steps: &ProductionStartup,

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -32,7 +33,7 @@ use crate::verbose_levels::LevelPlan;
 
 use super::super::ports::{
     AgentGrantMigration, ShutdownStep, ShutdownSteps, StartupStep, StartupSteps, StepError,
-    TracingSession,
+    StepFuture, StepUnit, TracingSession,
 };
 use super::support::{self, FixtureGuard};
 use super::{Answer, GrantAnswer, Langfuse, Log};
@@ -52,6 +53,34 @@ fn password_result(failure: Option<&'static str>) -> Result<String, StepError> {
         "password_migration",
         io::Error::other(message),
     ))
+}
+
+async fn redis_answer(answer: Answer) -> Result<Option<Arc<RedisCache>>, StepError> {
+    if answer.is_yes() {
+        return Ok(Some(Arc::new(support::dead_redis().await)));
+    }
+    Ok(None)
+}
+
+async fn model_info_answer(answer: Answer) -> Result<ModelInfoRefresh, StepError> {
+    if answer.is_yes() {
+        return Ok(ModelInfoRefresh::Proxy);
+    }
+    Ok(ModelInfoRefresh::Disabled)
+}
+
+async fn grant_outcome(answer: Option<GrantAnswer>) -> Result<AgentGrantMigration, StepError> {
+    match answer {
+        Some(GrantAnswer::Rows(rows)) => Ok(rows),
+        Some(GrantAnswer::Failed) => Err(StepError::new(
+            "agent_grant_migration",
+            io::Error::other("registry unavailable"),
+        )),
+        None => Ok(AgentGrantMigration {
+            rewritten: 0,
+            missed: 0,
+        }),
+    }
 }
 
 struct FakeTracing {
@@ -110,6 +139,39 @@ impl RecordingStartup {
             .contains(&step);
         Box::pin(async move { recorded_step(fails, "startup step") })
     }
+
+    fn next_grant(&self) -> Option<GrantAnswer> {
+        self.grants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+    }
+
+    async fn open_recording_database(
+        &self,
+        config: &Config,
+        environment: &BTreeMap<String, String>,
+        reporter: Arc<dyn HealthFailureReporter>,
+    ) -> Result<Option<OpenDatabase>, StepError> {
+        if !self.database.is_yes() {
+            return Ok(None);
+        }
+        let opened = support::open_database(config, environment, reporter).await?;
+        self.guards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(opened.guard);
+        Ok(Some(opened.database))
+    }
+
+    fn redis_step(
+        &self,
+        label: &'static str,
+        answer: Answer,
+    ) -> StepFuture<'_, Option<Arc<RedisCache>>> {
+        self.log.push(label);
+        Box::pin(redis_answer(answer))
+    }
 }
 
 impl StartupSteps for RecordingStartup {
@@ -138,20 +200,9 @@ impl StartupSteps for RecordingStartup {
         environment: &'a BTreeMap<String, String>,
         _lookup: &'a SecretLookup,
         reporter: Arc<dyn HealthFailureReporter>,
-    ) -> BoxFuture<'a, Result<Option<OpenDatabase>, StepError>> {
+    ) -> StepFuture<'a, Option<OpenDatabase>> {
         self.log.push("database_setup");
-        let database = self.database;
-        Box::pin(async move {
-            if !database.is_yes() {
-                return Ok(None);
-            }
-            let opened = support::open_database(config, environment, reporter).await?;
-            self.guards
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(opened.guard);
-            Ok(Some(opened.database))
-        })
+        Box::pin(self.open_recording_database(config, environment, reporter))
     }
 
     fn migrations<'a>(
@@ -162,10 +213,7 @@ impl StartupSteps for RecordingStartup {
         self.log_step(StartupStep::Migrations)
     }
 
-    fn password_migration<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-    ) -> BoxFuture<'a, Result<String, StepError>> {
+    fn password_migration<'a>(&'a self, _database: &'a DatabaseHandle) -> StepFuture<'a, String> {
         self.log.push("password_migration");
         let failure = *self
             .password_error
@@ -178,59 +226,19 @@ impl StartupSteps for RecordingStartup {
         &'a self,
         _database: &'a DatabaseHandle,
         _agents: Arc<AgentRegistry>,
-    ) -> BoxFuture<'a, Result<AgentGrantMigration, StepError>> {
+    ) -> StepFuture<'a, AgentGrantMigration> {
         self.log.push("agent_grant_migration");
-        let answer = self
-            .grants
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front();
-        Box::pin(async move {
-            match answer {
-                Some(GrantAnswer::Rows(rows)) => Ok(rows),
-                Some(GrantAnswer::Failed) => Err(StepError::new(
-                    "agent_grant_migration",
-                    io::Error::other("registry unavailable"),
-                )),
-                None => Ok(AgentGrantMigration {
-                    rewritten: 0,
-                    missed: 0,
-                }),
-            }
-        })
+        Box::pin(grant_outcome(self.next_grant()))
     }
 
-    fn select_usage_redis<'a>(
-        &'a self,
-        _database: Option<&'a DatabaseHandle>,
-        _config: &'a Config,
-        _environment: &'a BTreeMap<String, String>,
-        _lookup: &'a SecretLookup,
-    ) -> BoxFuture<'a, Result<Option<Arc<RedisCache>>, StepError>> {
-        self.log.push("select_usage_redis");
-        let usage = self.usage_redis;
-        Box::pin(async move {
-            if usage.is_yes() {
-                return Ok(Some(Arc::new(support::dead_redis().await)));
-            }
-            Ok(None)
-        })
+    #[rustfmt::skip]
+    fn select_usage_redis<'a>(&'a self, _database: Option<&'a DatabaseHandle>, _config: &'a Config, _environment: &'a BTreeMap<String, String>, _lookup: &'a SecretLookup) -> StepFuture<'a, Option<Arc<RedisCache>>> {
+        self.redis_step("select_usage_redis", self.usage_redis)
     }
 
-    fn build_buffer_redis<'a>(
-        &'a self,
-        _usage_redis: Option<&'a Arc<RedisCache>>,
-        _config: &'a Config,
-        _environment: &'a BTreeMap<String, String>,
-    ) -> BoxFuture<'a, Result<Option<Arc<RedisCache>>, StepError>> {
-        self.log.push("build_buffer_redis");
-        let buffer = self.buffer_redis;
-        Box::pin(async move {
-            if buffer.is_yes() {
-                return Ok(Some(Arc::new(support::dead_redis().await)));
-            }
-            Ok(None)
-        })
+    #[rustfmt::skip]
+    fn build_buffer_redis<'a>(&'a self, _usage_redis: Option<&'a Arc<RedisCache>>, _config: &'a Config, _environment: &'a BTreeMap<String, String>) -> StepFuture<'a, Option<Arc<RedisCache>>> {
+        self.redis_step("build_buffer_redis", self.buffer_redis)
     }
 
     fn jwt_auth<'a>(
@@ -329,15 +337,9 @@ impl StartupSteps for RecordingStartup {
         &'a self,
         _config: &'a Config,
         _environment: &'a BTreeMap<String, String>,
-    ) -> BoxFuture<'a, Result<ModelInfoRefresh, StepError>> {
+    ) -> StepFuture<'a, ModelInfoRefresh> {
         self.log.push("model_info_refresh");
-        let model_info = self.model_info;
-        Box::pin(async move {
-            if model_info.is_yes() {
-                return Ok(ModelInfoRefresh::Proxy);
-            }
-            Ok(ModelInfoRefresh::Disabled)
-        })
+        Box::pin(model_info_answer(self.model_info))
     }
 
     fn roi_scheduled_sync<'a>(
@@ -368,10 +370,20 @@ pub(super) struct RecordingShutdown {
 }
 
 impl RecordingShutdown {
-    fn record<'a>(&'a self, step: ShutdownStep) -> BoxFuture<'a, Result<(), StepError>> {
+    fn trace_step<'a, F>(
+        &'a self,
+        step: ShutdownStep,
+        operation: F,
+    ) -> BoxFuture<'a, Result<(), StepError>>
+    where
+        F: Future<Output = ()> + Send + 'a,
+    {
         self.log.push(&format!("step {step:?}"));
         let failed = *self.failure.lock().unwrap_or_else(PoisonError::into_inner) == Some(step);
-        Box::pin(async move { recorded_step(failed, "shutdown step") })
+        Box::pin(async move {
+            operation.await;
+            recorded_step(failed, "shutdown step")
+        })
     }
 }
 
@@ -405,17 +417,8 @@ impl ShutdownSteps for RecordingShutdown {
         self.record(ShutdownStep::WaitForDrain)
     }
 
-    fn stop_token_refresh<'a>(
-        &'a self,
-        running: &'a mut Running,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.log.push("step StopTokenRefresh");
-        let failed = *self.failure.lock().unwrap_or_else(PoisonError::into_inner)
-            == Some(ShutdownStep::StopTokenRefresh);
-        Box::pin(async move {
-            running.stop_refresh().await;
-            recorded_step(failed, "shutdown step")
-        })
+    fn stop_token_refresh<'a>(&'a self, running: &'a mut Running) -> StepUnit<'a> {
+        self.trace_step(ShutdownStep::StopTokenRefresh, running.stop_refresh())
     }
 
     fn stop_health_watchdog<'a>(
@@ -478,17 +481,8 @@ impl ShutdownSteps for RecordingShutdown {
         self.record(ShutdownStep::StopAuthInvalidation)
     }
 
-    fn deregister_heartbeat<'a>(
-        &'a self,
-        running: &'a mut Running,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.log.push("step DeregisterHeartbeat");
-        let failed = *self.failure.lock().unwrap_or_else(PoisonError::into_inner)
-            == Some(ShutdownStep::DeregisterHeartbeat);
-        Box::pin(async move {
-            running.stop_heartbeat().await;
-            recorded_step(failed, "shutdown step")
-        })
+    fn deregister_heartbeat<'a>(&'a self, running: &'a mut Running) -> StepUnit<'a> {
+        self.trace_step(ShutdownStep::DeregisterHeartbeat, running.stop_heartbeat())
     }
 
     fn flush_gateway_requests<'a>(
@@ -499,17 +493,8 @@ impl ShutdownSteps for RecordingShutdown {
         self.record(ShutdownStep::FlushGatewayRequests)
     }
 
-    fn disconnect_database<'a>(
-        &'a self,
-        running: &'a mut Running,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.log.push("step DisconnectDatabase");
-        let failed = *self.failure.lock().unwrap_or_else(PoisonError::into_inner)
-            == Some(ShutdownStep::DisconnectDatabase);
-        Box::pin(async move {
-            running.close().await;
-            recorded_step(failed, "shutdown step")
-        })
+    fn disconnect_database<'a>(&'a self, running: &'a mut Running) -> StepUnit<'a> {
+        self.trace_step(ShutdownStep::DisconnectDatabase, running.close())
     }
 
     fn drain_post_call_redis_batches(&self) -> BoxFuture<'_, Result<(), StepError>> {
