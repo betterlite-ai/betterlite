@@ -64,8 +64,8 @@ pub(super) struct RetireLifecycle(Mutex<Option<JoinHandle<()>>>);
 
 impl Drop for RetireLifecycle {
     fn drop(&mut self) {
-        let worker_thread = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(worker_thread) = worker_thread
+        let worker = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(worker_thread) = worker
             && worker_thread.join().is_err()
         {
             tracing::error!("the secret manager retirement worker panicked");
