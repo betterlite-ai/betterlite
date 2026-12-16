@@ -107,7 +107,11 @@ fn has_form_content_type(headers: &HeaderMap) -> bool {
             .split(|byte| *byte == b';')
             .next()
             .unwrap_or_default();
-        classify_media_type(&latin1_text(latin1_trim(media_type))) == MediaTypeKind::Form
+        let text = latin1_trim(media_type)
+            .iter()
+            .map(|byte| char::from(*byte))
+            .collect::<String>();
+        classify_media_type(&text) == MediaTypeKind::Form
     })
 }
 
@@ -132,18 +136,32 @@ pub fn websocket_key_from_sources(
     protocols: Option<&[u8]>,
 ) -> Option<SecretString> {
     if let Some(value) = authorization.filter(|value| !value.is_empty()) {
-        let token = value.strip_prefix(b"Bearer ")?;
-        return Some(latin1_secret(latin1_trim(token)));
+        return Some(SecretString::from(
+            latin1_trim(value.strip_prefix(b"Bearer ")?)
+                .iter()
+                .map(|byte| char::from(*byte))
+                .collect::<String>(),
+        ));
     }
     if let Some(value) = api_key.filter(|value| !value.is_empty()) {
-        return Some(latin1_secret(value));
+        return Some(SecretString::from(
+            value
+                .iter()
+                .map(|byte| char::from(*byte))
+                .collect::<String>(),
+        ));
     }
-    protocols?
+    let selected = protocols?
         .split(|byte| *byte == b',')
         .map(latin1_trim)
         .find_map(|protocol| protocol.strip_prefix(KEY_PROTOCOL_PREFIX.as_bytes()))
-        .filter(|token| !token.is_empty())
-        .map(latin1_secret)
+        .filter(|token| !token.is_empty())?;
+    Some(SecretString::from(
+        selected
+            .iter()
+            .map(|byte| char::from(*byte))
+            .collect::<String>(),
+    ))
 }
 
 fn websocket_key(headers: &HeaderMap) -> Option<SecretString> {
@@ -167,14 +185,6 @@ fn latin1_trim(bytes: &[u8]) -> &[u8] {
         .rposition(|byte| !char::from(*byte).is_whitespace())
         .map_or(start, |last| last.saturating_add(1));
     bytes.get(start..end).unwrap_or_default()
-}
-
-fn latin1_text(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| char::from(*byte)).collect()
-}
-
-fn latin1_secret(bytes: &[u8]) -> SecretString {
-    SecretString::from(latin1_text(bytes))
 }
 
 fn authorization_header(key: &SecretString) -> Option<HeaderValue> {
