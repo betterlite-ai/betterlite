@@ -1,14 +1,16 @@
 use super::redis::{RedisSelection, select_redis};
 use super::{Runner, Started, boot};
 use crate::background_jobs::ModelInfoRefresh;
+use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::LifespanError;
-use crate::lifespan::ports::TracingSession;
+use crate::lifespan::ports::{StartupSteps, TracingSession};
 use crate::startup_checks::database_steps::OpenDatabase;
 use crate::startup_checks::{transaction_buffer, warnings};
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::types::Config;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
@@ -20,19 +22,19 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-pub(super) struct Upstream<'a, 'inputs> {
-    pub(super) runner: &'a Runner<'inputs>,
+pub(super) struct Upstream<'upstream, 'inputs> {
+    pub(super) runner: &'upstream Runner<'inputs>,
     pub(super) prometheus_directory: Option<PathBuf>,
     pub(super) auth_cache: Arc<GatewayAuthCache>,
     pub(super) failure_alerts: Arc<DbFailureAlerts>,
     pub(super) agents: Arc<AgentRegistry>,
-    pub(super) lookup: &'a SecretLookup,
+    pub(super) lookup: &'upstream SecretLookup,
     pub(super) opened: Option<OpenDatabase>,
 }
 struct ZeroInFlight;
 impl InFlightCounter for ZeroInFlight {
     fn in_flight_requests(&self) -> u64 {
-        u64::default()
+        0_u64
     }
 }
 struct Booted {
@@ -71,6 +73,26 @@ impl Upstream<'_, '_> {
         warnings::warn_budget_without_db(max_budget, boot::database_presence(database.is_some()));
         let rate = &config.sections.rate_limiter_settings;
         warnings::warn_fail_closed_without_redis(rate.fail_closed, redis.usage_presence());
+        let model_info = self.boot_runtime(startup, config, database).await?;
+        let tracing = self.runner.tracing().await?;
+        let cache_writes = CacheWriteTracker {
+            tasks: TaskTracker::new(),
+            cancellation: CancellationToken::new(),
+        };
+        Ok(Booted {
+            redis,
+            jwt_handler,
+            model_info,
+            tracing,
+            cache_writes,
+        })
+    }
+    async fn boot_runtime(
+        &self,
+        startup: &dyn StartupSteps,
+        config: &Config,
+        database: Option<&DatabaseHandle>,
+    ) -> Result<Option<ModelInfoRefresh>, LifespanError> {
         if let Some(handle) = database {
             startup.default_team_budgets(handle, config).await?;
             startup.ui_settings(handle, config).await?;
@@ -86,18 +108,7 @@ impl Upstream<'_, '_> {
         if let Some(handle) = database {
             startup.roi_scheduled_sync(handle, config).await?;
         }
-        let tracing = self.runner.tracing().await?;
-        let cache_writes = CacheWriteTracker {
-            tasks: TaskTracker::new(),
-            cancellation: CancellationToken::new(),
-        };
-        Ok(Booted {
-            redis,
-            jwt_handler,
-            model_info,
-            tracing,
-            cache_writes,
-        })
+        Ok(model_info)
     }
     fn started(self, timeout: Duration, booted: Booted) -> Started {
         let (database_handle, running, lifecycle, proxy_state) = match self.opened {

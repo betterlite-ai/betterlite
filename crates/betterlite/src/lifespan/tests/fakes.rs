@@ -62,14 +62,14 @@ async fn redis_answer(answer: Answer) -> Result<Option<Arc<RedisCache>>, StepErr
     Ok(None)
 }
 
-async fn model_info_answer(answer: Answer) -> Result<ModelInfoRefresh, StepError> {
+fn model_info_answer(answer: Answer) -> ModelInfoRefresh {
     if answer.is_yes() {
-        return Ok(ModelInfoRefresh::Proxy);
+        return ModelInfoRefresh::Proxy;
     }
-    Ok(ModelInfoRefresh::Disabled)
+    ModelInfoRefresh::Disabled
 }
 
-async fn grant_outcome(answer: Option<GrantAnswer>) -> Result<AgentGrantMigration, StepError> {
+fn grant_outcome(answer: Option<GrantAnswer>) -> Result<AgentGrantMigration, StepError> {
     match answer {
         Some(GrantAnswer::Rows(rows)) => Ok(rows),
         Some(GrantAnswer::Failed) => Err(StepError::new(
@@ -194,26 +194,29 @@ impl StartupSteps for RecordingStartup {
         self.budget
     }
 
-    fn database_setup<'a>(
-        &'a self,
-        config: &'a Config,
-        environment: &'a BTreeMap<String, String>,
-        _lookup: &'a SecretLookup,
+    fn database_setup<'run>(
+        &'run self,
+        config: &'run Config,
+        environment: &'run BTreeMap<String, String>,
+        _lookup: &'run SecretLookup,
         reporter: Arc<dyn HealthFailureReporter>,
-    ) -> StepFuture<'a, Option<OpenDatabase>> {
+    ) -> StepFuture<'run, Option<OpenDatabase>> {
         self.log.push("database_setup");
         Box::pin(self.open_recording_database(config, environment, reporter))
     }
 
-    fn migrations<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
+    fn migrations<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
         self.log_step(StartupStep::Migrations)
     }
 
-    fn password_migration<'a>(&'a self, _database: &'a DatabaseHandle) -> StepFuture<'a, String> {
+    fn password_migration<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+    ) -> StepFuture<'run, String> {
         self.log.push("password_migration");
         let failure = *self
             .password_error
@@ -222,31 +225,32 @@ impl StartupSteps for RecordingStartup {
         Box::pin(async move { password_result(failure) })
     }
 
-    fn agent_grant_migration<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
+    fn agent_grant_migration<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
         _agents: Arc<AgentRegistry>,
-    ) -> StepFuture<'a, AgentGrantMigration> {
+    ) -> StepFuture<'run, AgentGrantMigration> {
         self.log.push("agent_grant_migration");
-        Box::pin(grant_outcome(self.next_grant()))
+        let outcome = grant_outcome(self.next_grant());
+        Box::pin(async move { outcome })
     }
 
     #[rustfmt::skip]
-    fn select_usage_redis<'a>(&'a self, _database: Option<&'a DatabaseHandle>, _config: &'a Config, _environment: &'a BTreeMap<String, String>, _lookup: &'a SecretLookup) -> StepFuture<'a, Option<Arc<RedisCache>>> {
+    fn select_usage_redis<'run>(&'run self, _database: Option<&'run DatabaseHandle>, _config: &'run Config, _environment: &'run BTreeMap<String, String>, _lookup: &'run SecretLookup) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.redis_step("select_usage_redis", self.usage_redis)
     }
 
     #[rustfmt::skip]
-    fn build_buffer_redis<'a>(&'a self, _usage_redis: Option<&'a Arc<RedisCache>>, _config: &'a Config, _environment: &'a BTreeMap<String, String>) -> StepFuture<'a, Option<Arc<RedisCache>>> {
+    fn build_buffer_redis<'run>(&'run self, _usage_redis: Option<&'run Arc<RedisCache>>, _config: &'run Config, _environment: &'run BTreeMap<String, String>) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.redis_step("build_buffer_redis", self.buffer_redis)
     }
 
-    fn jwt_auth<'a>(
-        &'a self,
-        cache: &'a Arc<GatewayAuthCache>,
-        _config: &'a Config,
+    fn jwt_auth<'run>(
+        &'run self,
+        cache: &'run Arc<GatewayAuthCache>,
+        _config: &'run Config,
         _agents: Arc<AgentRegistry>,
-    ) -> BoxFuture<'a, Result<JwtHandler, StepError>> {
+    ) -> BoxFuture<'run, Result<JwtHandler, StepError>> {
         let memory = cache.memory_ttl;
         let redis = cache.redis_ttl;
         self.log
@@ -273,23 +277,26 @@ impl StartupSteps for RecordingStartup {
         Box::pin(async { Ok(()) })
     }
 
-    fn prompt_injection<'a>(&'a self, _config: &'a Config) -> BoxFuture<'a, Result<(), StepError>> {
+    fn prompt_injection<'run>(
+        &'run self,
+        _config: &'run Config,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
         self.log_step(StartupStep::PromptInjection)
     }
 
-    fn proxy_budget<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
+    fn proxy_budget<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
         self.log_step(StartupStep::ProxyBudget)
     }
 
-    fn warm_spend<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
+    fn warm_spend<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
         self.log_step(StartupStep::WarmSpend)
     }
 
@@ -305,27 +312,27 @@ impl StartupSteps for RecordingStartup {
         })
     }
 
-    fn default_team_budgets<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
+    fn default_team_budgets<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
         self.log_step(StartupStep::DefaultTeamBudgets)
     }
 
-    fn ui_settings<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
+    fn ui_settings<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
         self.log_step(StartupStep::UiSettings)
     }
 
-    fn background_health_checks<'a>(
-        &'a self,
-        _database: Option<&'a DatabaseHandle>,
-        _config: &'a Config,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
+    fn background_health_checks<'run>(
+        &'run self,
+        _database: Option<&'run DatabaseHandle>,
+        _config: &'run Config,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
         self.log_step(StartupStep::BackgroundHealthChecks)
     }
 
@@ -333,20 +340,21 @@ impl StartupSteps for RecordingStartup {
         self.log_step(StartupStep::AdaptiveRouterFlusher)
     }
 
-    fn model_info_refresh<'a>(
-        &'a self,
-        _config: &'a Config,
-        _environment: &'a BTreeMap<String, String>,
-    ) -> StepFuture<'a, ModelInfoRefresh> {
+    fn model_info_refresh<'run>(
+        &'run self,
+        _config: &'run Config,
+        _environment: &'run BTreeMap<String, String>,
+    ) -> StepFuture<'run, ModelInfoRefresh> {
         self.log.push("model_info_refresh");
-        Box::pin(model_info_answer(self.model_info))
+        let answer = self.model_info;
+        Box::pin(async move { Ok(model_info_answer(answer)) })
     }
 
-    fn roi_scheduled_sync<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
+    fn roi_scheduled_sync<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
         self.log_step(StartupStep::RoiScheduledSync)
     }
 
@@ -370,13 +378,13 @@ pub(super) struct RecordingShutdown {
 }
 
 impl RecordingShutdown {
-    fn trace_step<'a, F>(
-        &'a self,
+    fn trace_step<'run, F>(
+        &'run self,
         step: ShutdownStep,
         operation: F,
-    ) -> BoxFuture<'a, Result<(), StepError>>
+    ) -> BoxFuture<'run, Result<(), StepError>>
     where
-        F: Future<Output = ()> + Send + 'a,
+        F: Future<Output = ()> + Send + 'run,
     {
         self.log.push(&format!("step {step:?}"));
         let failed = *self.failure.lock().unwrap_or_else(PoisonError::into_inner) == Some(step);
@@ -388,43 +396,43 @@ impl RecordingShutdown {
 }
 
 impl ShutdownSteps for RecordingShutdown {
-    fn remove_model_info_job<'a>(
-        &'a self,
-        _job: &'a mut ModelInfoRefresh,
-        _scheduler: Option<&'a mut ProxyScheduler>,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::RemoveModelInfoJob)
+    fn remove_model_info_job<'run>(
+        &'run self,
+        _job: &'run mut ModelInfoRefresh,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::RemoveModelInfoJob, async {})
     }
 
-    fn pause_scheduled_jobs<'a>(
-        &'a self,
-        _scheduler: Option<&'a mut ProxyScheduler>,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::PauseScheduledJobs)
+    fn pause_scheduled_jobs<'run>(
+        &'run self,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::PauseScheduledJobs, async {})
     }
 
-    fn start_shutdown<'a>(
-        &'a self,
-        _state: &'a ShutdownState,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::StartShutdown)
+    fn start_shutdown<'run>(
+        &'run self,
+        _state: &'run ShutdownState,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::StartShutdown, async {})
     }
 
-    fn wait_for_drain<'a>(
-        &'a self,
-        _state: &'a ShutdownState,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::WaitForDrain)
+    fn wait_for_drain<'run>(
+        &'run self,
+        _state: &'run ShutdownState,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::WaitForDrain, async {})
     }
 
-    fn stop_token_refresh<'a>(&'a self, running: &'a mut Running) -> StepUnit<'a> {
+    fn stop_token_refresh<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
         self.trace_step(ShutdownStep::StopTokenRefresh, running.stop_refresh())
     }
 
-    fn stop_health_watchdog<'a>(
-        &'a self,
-        lifecycle: &'a DatabaseLifecycle,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
+    fn stop_health_watchdog<'run>(
+        &'run self,
+        lifecycle: &'run DatabaseLifecycle,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
         self.log.push("step StopHealthWatchdog");
         let failed = *self.failure.lock().unwrap_or_else(PoisonError::into_inner)
             == Some(ShutdownStep::StopHealthWatchdog);
@@ -435,93 +443,93 @@ impl ShutdownSteps for RecordingShutdown {
     }
 
     fn stop_view_setup(&self) -> BoxFuture<'_, Result<(), StepError>> {
-        self.record(ShutdownStep::StopViewSetup)
+        self.trace_step(ShutdownStep::StopViewSetup, async {})
     }
 
-    fn drain_spend_producer<'a>(
-        &'a self,
-        _producer: Option<&'a SpendProducerHandle>,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::DrainSpendProducer)
+    fn drain_spend_producer<'run>(
+        &'run self,
+        _producer: Option<&'run SpendProducerHandle>,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::DrainSpendProducer, async {})
     }
 
-    fn stop_in_flight_jobs<'a>(
-        &'a self,
-        _scheduler: Option<&'a mut ProxyScheduler>,
-        _environment: &'a BTreeMap<String, String>,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::StopInFlightJobs)
+    fn stop_in_flight_jobs<'run>(
+        &'run self,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+        _environment: &'run BTreeMap<String, String>,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::StopInFlightJobs, async {})
     }
 
-    fn flush_spend_counters<'a>(
-        &'a self,
-        _runtime: Option<&'a Arc<SpendRuntime>>,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::FlushSpendCounters)
+    fn flush_spend_counters<'run>(
+        &'run self,
+        _runtime: Option<&'run Arc<SpendRuntime>>,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::FlushSpendCounters, async {})
     }
 
-    fn drain_spend_logs<'a>(
-        &'a self,
-        _runtime: Option<&'a Arc<SpendRuntime>>,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::DrainSpendLogs)
+    fn drain_spend_logs<'run>(
+        &'run self,
+        _runtime: Option<&'run Arc<SpendRuntime>>,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::DrainSpendLogs, async {})
     }
 
-    fn stop_config_sync<'a>(
-        &'a self,
-        _deployment_sync: Option<&'a Arc<DeploymentSync>>,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::StopConfigSync)
+    fn stop_config_sync<'run>(
+        &'run self,
+        _deployment_sync: Option<&'run Arc<DeploymentSync>>,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::StopConfigSync, async {})
     }
 
-    fn stop_auth_invalidation<'a>(
-        &'a self,
-        _deployment_sync: Option<&'a Arc<DeploymentSync>>,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::StopAuthInvalidation)
+    fn stop_auth_invalidation<'run>(
+        &'run self,
+        _deployment_sync: Option<&'run Arc<DeploymentSync>>,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::StopAuthInvalidation, async {})
     }
 
-    fn deregister_heartbeat<'a>(&'a self, running: &'a mut Running) -> StepUnit<'a> {
+    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
         self.trace_step(ShutdownStep::DeregisterHeartbeat, running.stop_heartbeat())
     }
 
-    fn flush_gateway_requests<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _accumulator: &'a GatewayRequestAccumulator,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::FlushGatewayRequests)
+    fn flush_gateway_requests<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _accumulator: &'run GatewayRequestAccumulator,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::FlushGatewayRequests, async {})
     }
 
-    fn disconnect_database<'a>(&'a self, running: &'a mut Running) -> StepUnit<'a> {
+    fn disconnect_database<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
         self.trace_step(ShutdownStep::DisconnectDatabase, running.close())
     }
 
     fn drain_post_call_redis_batches(&self) -> BoxFuture<'_, Result<(), StepError>> {
-        self.record(ShutdownStep::DrainPostCallRedisBatches)
+        self.trace_step(ShutdownStep::DrainPostCallRedisBatches, async {})
     }
 
-    fn disconnect_response_cache<'a>(
-        &'a self,
-        _tracker: &'a CacheWriteTracker,
-        _runtime: Option<&'a Arc<CacheRuntime>>,
-    ) -> BoxFuture<'a, Result<(), StepError>> {
-        self.record(ShutdownStep::DisconnectResponseCache)
+    fn disconnect_response_cache<'run>(
+        &'run self,
+        _tracker: &'run CacheWriteTracker,
+        _runtime: Option<&'run Arc<CacheRuntime>>,
+    ) -> BoxFuture<'run, Result<(), StepError>> {
+        self.trace_step(ShutdownStep::DisconnectResponseCache, async {})
     }
 
     fn close_jwt_handler(&self, _handler: &JwtHandler) -> BoxFuture<'_, Result<(), StepError>> {
-        self.record(ShutdownStep::CloseJwtHandler)
+        self.trace_step(ShutdownStep::CloseJwtHandler, async {})
     }
 
     fn close_writer_client(&self) -> BoxFuture<'_, Result<(), StepError>> {
-        self.record(ShutdownStep::CloseWriterClient)
+        self.trace_step(ShutdownStep::CloseWriterClient, async {})
     }
 
     fn billing_metrics_shutdown(
         &self,
         _registry: Option<&Arc<ActiveRecorderRegistry>>,
     ) -> BoxFuture<'_, Result<(), StepError>> {
-        self.record(ShutdownStep::BillingMetricsShutdown)
+        self.trace_step(ShutdownStep::BillingMetricsShutdown, async {})
     }
 
     fn flush_langfuse(&self) -> BoxFuture<'_, Result<Option<bool>, StepError>> {

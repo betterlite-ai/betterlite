@@ -638,14 +638,11 @@ impl TuningGate for FailingTuning {
     }
 }
 
-pub(super) fn job_inputs(tuning: Arc<dyn TuningGate>) -> BackgroundJobInputs {
-    let empty = SettingsStore::from(Section::GeneralSettings);
-    let live = empty.clone();
-    let current_general_settings: CurrentGeneralSettings = Arc::new(move || live.clone());
+fn noop_job_handles() -> BackgroundJobHandles {
     let tick = noop_job();
     let factory: LockedJobFactory = Arc::new(|_lock| noop_job());
     let start: StartTask = Arc::new(|| {});
-    let handles = BackgroundJobHandles {
+    BackgroundJobHandles {
         budget_reset: Arc::clone(&factory),
         update_spend: Arc::clone(&tick),
         update_daily_tag_spend: Arc::clone(&tick),
@@ -655,48 +652,49 @@ pub(super) fn job_inputs(tuning: Arc<dyn TuningGate>) -> BackgroundJobInputs {
         key_rotation: Arc::clone(&factory),
         ui_session_cleanup: Arc::clone(&factory),
         cleanup: tick,
-    };
-    let gateway_flush: GatewayFlush = Arc::new(
+    }
+}
+
+fn noop_gateway_flush() -> GatewayFlush {
+    Arc::new(
         |_accumulator: Arc<GatewayRequestAccumulator>| -> BoxFuture<'static, ()> {
             Box::pin(async {})
         },
-    );
-    let heartbeat: Arc<dyn WorkerHeartbeat> = Arc::new(NoopHeartbeat);
-    let spend_lock: Arc<dyn SpendLockManager> = Arc::new(NoopLock);
-    let auth_invalidation: Arc<dyn AuthInvalidation> = Arc::new(NoopAuthInvalidation);
-    let config_params: Arc<dyn ConfigParams> = Arc::new(NoopConfigParams);
-    let db_object_sync: Arc<dyn DbObjectReloads> = Arc::new(NoopDbObjects);
-    let deployment_sync: Arc<dyn DeploymentSyncSteps> = Arc::new(NoopDeploymentSync);
-    let ptu_rollup: Arc<dyn PtuRollupJobs> = Arc::new(NoopPtu);
-    let spend_capture_rate: Arc<dyn CaptureRateJobs> = Arc::new(NoopCapture);
-    let spend_exports: Arc<dyn SpendExports> = Arc::new(NoopExports);
-    let clock: Arc<dyn Clock> = Arc::new(JobSystemClock);
+    )
+}
+
+pub(super) fn job_inputs(tuning: Arc<dyn TuningGate>) -> BackgroundJobInputs {
+    let empty = SettingsStore::from(Section::GeneralSettings);
+    let live = empty.clone();
+    let current_general_settings: CurrentGeneralSettings = Arc::new(move || live.clone());
+    let handles = noop_job_handles();
+    let gateway_flush = noop_gateway_flush();
     BackgroundJobInputs {
-        auth_invalidation,
+        auth_invalidation: Arc::new(NoopAuthInvalidation),
         cleanup_timezone: None,
-        clock,
-        config_params,
+        clock: Arc::new(JobSystemClock),
+        config_params: Arc::new(NoopConfigParams),
         current_general_settings,
         database: empty_handle(),
-        db_object_sync,
+        db_object_sync: Arc::new(NoopDbObjects),
         defaults: job_defaults(),
-        deployment_sync,
+        deployment_sync: Arc::new(NoopDeploymentSync),
         environment: BTreeMap::new(),
         gateway_flush,
         gateway_requests: Arc::new(GatewayRequestAccumulator::default()),
         general_settings: empty,
         handles,
-        heartbeat,
+        heartbeat: Arc::new(NoopHeartbeat),
         prometheus_budget: PrometheusBudget {
             settings: PrometheusBudgetSettings::default(),
             refresh: None,
         },
-        ptu_rollup,
+        ptu_rollup: Arc::new(NoopPtu),
         router: Arc::new(RouterHandle::default()),
         slack_alerting: None,
-        spend_capture_rate,
-        spend_exports,
-        spend_lock,
+        spend_capture_rate: Arc::new(NoopCapture),
+        spend_exports: Arc::new(NoopExports),
+        spend_lock: Arc::new(NoopLock),
         stagger: StaggerSettings::default(),
         stagger_identity: "test-identity".to_owned(),
         timezones: TimeZoneDatabase::from_env(),

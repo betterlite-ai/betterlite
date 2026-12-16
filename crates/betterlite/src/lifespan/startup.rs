@@ -46,11 +46,11 @@ const LITELLM_LOG: &str = "LITELLM_LOG";
 
 // What startup built that serving and shutdown need to know about
 pub struct Started {
-    pub database: bool,
-    pub model_info: Option<ModelInfoRefresh>,
-    pub tracing: Option<Box<dyn TracingSession>>,
-    pub prometheus_directory: Option<PathBuf>,
-    pub auth_cache: Arc<GatewayAuthCache>,
+    pub(crate) database: bool,
+    pub(crate) model_info: Option<ModelInfoRefresh>,
+    pub(crate) tracing: Option<Box<dyn TracingSession>>,
+    pub(crate) prometheus_directory: Option<PathBuf>,
+    pub(crate) auth_cache: Arc<GatewayAuthCache>,
     pub(crate) failure_alerts: Arc<DbFailureAlerts>,
     pub(crate) database_handle: Option<DatabaseHandle>,
     pub(crate) running: Option<Running>,
@@ -93,7 +93,7 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
         startup.migrations(&open.handle, config).await?;
         migrations::run(startup, &open.handle, Arc::clone(&agents)).await;
     }
-    runner::finish(runner::Upstream {
+    let upstream = runner::Upstream {
         runner: &runner,
         prometheus_directory,
         auth_cache,
@@ -101,8 +101,8 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
         agents,
         lookup: &lookup,
         opened,
-    })
-    .await
+    };
+    upstream.finish().await
 }
 
 struct Runner<'inputs> {

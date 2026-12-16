@@ -46,7 +46,7 @@ pub(super) async fn select_redis(
         .select_usage_redis(database, config, env, lookup)
         .await?;
     let buffer = if usage.is_some() {
-        usage.clone()
+        usage.as_ref().map(Arc::clone)
     } else if transaction_buffer::wants_buffer_redis(coordination) {
         startup
             .build_buffer_redis(usage.as_ref(), config, env)

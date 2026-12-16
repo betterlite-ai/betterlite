@@ -1,5 +1,5 @@
-use super::super::ProductionStartup;
-use crate::lifespan::ports::{Db, StepResult};
+use super::ProductionStartup;
+use crate::lifespan::ports::Db;
 use crate::lifespan::production::HEALTH_SAVE_DEADLINE_SECONDS;
 use crate::startup_checks::stores::health_probe::DatabaseHealthProbe;
 use async_trait::async_trait;
@@ -29,9 +29,9 @@ impl ProviderHealth for UnwiredProvider {
         Err(ProbeFailure::internal(String::from(UNWIRED_MESSAGE)))
     }
 }
-pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config) -> StepResult<()> {
+pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config) {
     let Some(handle) = db else {
-        return Ok(());
+        return;
     };
     let settings = &cfg.sections.health_check_settings;
     let probe: Arc<dyn SharedHealthProbe> = Arc::new(DatabaseHealthProbe {
@@ -66,5 +66,4 @@ pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config)
         tasks: steps.tasks.clone(),
     };
     let _handle = steps.tasks.spawn(background_loop(cycle, TokioSleeper));
-    Ok(())
 }

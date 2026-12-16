@@ -1,4 +1,4 @@
-use super::super::ProductionStartup;
+use super::ProductionStartup;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::ports::{StepError, StepResult};
@@ -91,7 +91,7 @@ fn build_global_spend(
 ) -> StepResult<DatabaseGlobalSpend> {
     let built = GatewayAuthCache::build(&cfg.sections.auth_cache)
         .map_err(|error| StepError::new("warm_spend", error))?;
-    let rows: Arc<dyn ProxyBudgetRows> = db.store.clone();
+    let rows: Arc<dyn ProxyBudgetRows> = Arc::clone(&db.store);
     let tasks = steps.tasks.clone();
     let prefix = GLOBAL_SPEND_LOG_PREFIX.to_owned();
     Ok(DatabaseGlobalSpend::new(
@@ -154,7 +154,7 @@ fn build_invalidation(cfg: &Config) -> StepResult<AuthInvalidation> {
         .map_err(|error| StepError::new("default_team_budgets", error))?;
     let clock: CacheClock = Arc::new(|| {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        now.map_or(0.0_f64, |error| error.as_secs_f64())
+        now.map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
     });
     let spend_memory = LocalMemoryOps::new(IN_MEMORY_CACHE_KIB, clock)
         .map_err(|error| StepError::new("default_team_budgets", error))?;

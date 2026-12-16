@@ -277,8 +277,8 @@ impl LifespanRunner for RecordingRunner {
         let shutdown = Arc::clone(&inputs.shutdown);
         let serve = Arc::clone(&inputs.serve);
         Box::pin(async move {
-            let _ = startup.max_budget(&inputs.config);
-            let _ = shutdown.flush_langfuse().await.unwrap();
+            startup.adaptive_router_flusher().await.unwrap();
+            shutdown.stop_view_setup().await.unwrap();
             serve
                 .run(
                     inputs.config,
@@ -331,29 +331,32 @@ impl StartupSteps for RecordingStartup {
     }
 
     #[rustfmt::skip]
-    fn database_setup<'a>(&'a self, _config: &'a Config, _environment: &'a BTreeMap<String, String>, _lookup: &'a SecretLookup, _reporter: Arc<dyn HealthFailureReporter>) -> StepFuture<'a, Option<OpenDatabase>> {
+    fn database_setup<'run>(&'run self, _config: &'run Config, _environment: &'run BTreeMap<String, String>, _lookup: &'run SecretLookup, _reporter: Arc<dyn HealthFailureReporter>) -> StepFuture<'run, Option<OpenDatabase>> {
         self.recorder.push("database_setup".to_owned());
         Box::pin(async { Ok(None) })
     }
 
-    fn migrations<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> StepFuture<'a, ()> {
+    fn migrations<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
         self.record_step("Migrations")
     }
 
-    fn password_migration<'a>(&'a self, _database: &'a DatabaseHandle) -> StepFuture<'a, String> {
+    fn password_migration<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+    ) -> StepFuture<'run, String> {
         self.recorder.push("password_migration".to_owned());
         Box::pin(async { Ok(String::new()) })
     }
 
-    fn agent_grant_migration<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
+    fn agent_grant_migration<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
         _agents: Arc<AgentRegistry>,
-    ) -> StepFuture<'a, AgentGrantMigration> {
+    ) -> StepFuture<'run, AgentGrantMigration> {
         self.recorder.push("agent_grant_migration".to_owned());
         Box::pin(async {
             Ok(AgentGrantMigration {
@@ -364,23 +367,23 @@ impl StartupSteps for RecordingStartup {
     }
 
     #[rustfmt::skip]
-    fn select_usage_redis<'a>(&'a self, _database: Option<&'a DatabaseHandle>, _config: &'a Config, _environment: &'a BTreeMap<String, String>, _lookup: &'a SecretLookup) -> StepFuture<'a, Option<Arc<RedisCache>>> {
+    fn select_usage_redis<'run>(&'run self, _database: Option<&'run DatabaseHandle>, _config: &'run Config, _environment: &'run BTreeMap<String, String>, _lookup: &'run SecretLookup) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.recorder.push("select_usage_redis".to_owned());
         Box::pin(async { Ok(None) })
     }
 
     #[rustfmt::skip]
-    fn build_buffer_redis<'a>(&'a self, _usage_redis: Option<&'a Arc<RedisCache>>, _config: &'a Config, _environment: &'a BTreeMap<String, String>) -> StepFuture<'a, Option<Arc<RedisCache>>> {
+    fn build_buffer_redis<'run>(&'run self, _usage_redis: Option<&'run Arc<RedisCache>>, _config: &'run Config, _environment: &'run BTreeMap<String, String>) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.recorder.push("build_buffer_redis".to_owned());
         Box::pin(async { Ok(None) })
     }
 
-    fn jwt_auth<'a>(
-        &'a self,
-        _cache: &'a Arc<GatewayAuthCache>,
-        _config: &'a Config,
+    fn jwt_auth<'run>(
+        &'run self,
+        _cache: &'run Arc<GatewayAuthCache>,
+        _config: &'run Config,
         _agents: Arc<AgentRegistry>,
-    ) -> StepFuture<'a, JwtHandler> {
+    ) -> StepFuture<'run, JwtHandler> {
         self.recorder.push("jwt_auth".to_owned());
         Box::pin(async { Ok(JwtHandler::default()) })
     }
@@ -394,23 +397,23 @@ impl StartupSteps for RecordingStartup {
         Box::pin(async { Ok(()) })
     }
 
-    fn prompt_injection<'a>(&'a self, _config: &'a Config) -> StepFuture<'a, ()> {
+    fn prompt_injection<'run>(&'run self, _config: &'run Config) -> StepFuture<'run, ()> {
         self.record_step("PromptInjection")
     }
 
-    fn proxy_budget<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> StepFuture<'a, ()> {
+    fn proxy_budget<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
         self.record_step("ProxyBudget")
     }
 
-    fn warm_spend<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> StepFuture<'a, ()> {
+    fn warm_spend<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
         self.record_step("WarmSpend")
     }
 
@@ -424,27 +427,27 @@ impl StartupSteps for RecordingStartup {
         })
     }
 
-    fn default_team_budgets<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> StepFuture<'a, ()> {
+    fn default_team_budgets<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
         self.record_step("DefaultTeamBudgets")
     }
 
-    fn ui_settings<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> StepFuture<'a, ()> {
+    fn ui_settings<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
         self.record_step("UiSettings")
     }
 
-    fn background_health_checks<'a>(
-        &'a self,
-        _database: Option<&'a DatabaseHandle>,
-        _config: &'a Config,
-    ) -> StepFuture<'a, ()> {
+    fn background_health_checks<'run>(
+        &'run self,
+        _database: Option<&'run DatabaseHandle>,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
         self.record_step("BackgroundHealthChecks")
     }
 
@@ -453,16 +456,16 @@ impl StartupSteps for RecordingStartup {
     }
 
     #[rustfmt::skip]
-    fn model_info_refresh<'a>(&'a self, _config: &'a Config, _environment: &'a BTreeMap<String, String>) -> StepFuture<'a, ModelInfoRefresh> {
+    fn model_info_refresh<'run>(&'run self, _config: &'run Config, _environment: &'run BTreeMap<String, String>) -> StepFuture<'run, ModelInfoRefresh> {
         self.recorder.push("model_info_refresh".to_owned());
         Box::pin(async { Ok(ModelInfoRefresh::Disabled) })
     }
 
-    fn roi_scheduled_sync<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _config: &'a Config,
-    ) -> StepFuture<'a, ()> {
+    fn roi_scheduled_sync<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _config: &'run Config,
+    ) -> StepFuture<'run, ()> {
         self.record_step("RoiScheduledSync")
     }
 
@@ -484,34 +487,37 @@ impl RecordingShutdown {
 }
 
 impl ShutdownSteps for RecordingShutdown {
-    fn remove_model_info_job<'a>(
-        &'a self,
-        _job: &'a mut ModelInfoRefresh,
-        _scheduler: Option<&'a mut ProxyScheduler>,
-    ) -> StepFuture<'a, ()> {
+    fn remove_model_info_job<'run>(
+        &'run self,
+        _job: &'run mut ModelInfoRefresh,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+    ) -> StepFuture<'run, ()> {
         self.record_step("RemoveModelInfoJob")
     }
 
-    fn pause_scheduled_jobs<'a>(
-        &'a self,
-        _scheduler: Option<&'a mut ProxyScheduler>,
-    ) -> StepFuture<'a, ()> {
+    fn pause_scheduled_jobs<'run>(
+        &'run self,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+    ) -> StepFuture<'run, ()> {
         self.record_step("PauseScheduledJobs")
     }
 
-    fn start_shutdown<'a>(&'a self, _state: &'a ShutdownState) -> StepFuture<'a, ()> {
+    fn start_shutdown<'run>(&'run self, _state: &'run ShutdownState) -> StepFuture<'run, ()> {
         self.record_step("StartShutdown")
     }
 
-    fn wait_for_drain<'a>(&'a self, _state: &'a ShutdownState) -> StepFuture<'a, ()> {
+    fn wait_for_drain<'run>(&'run self, _state: &'run ShutdownState) -> StepFuture<'run, ()> {
         self.record_step("WaitForDrain")
     }
 
-    fn stop_token_refresh<'a>(&'a self, _running: &'a mut Running) -> StepFuture<'a, ()> {
+    fn stop_token_refresh<'run>(&'run self, _running: &'run mut Running) -> StepFuture<'run, ()> {
         self.record_step("StopTokenRefresh")
     }
 
-    fn stop_health_watchdog<'a>(&'a self, _lifecycle: &'a DatabaseLifecycle) -> StepFuture<'a, ()> {
+    fn stop_health_watchdog<'run>(
+        &'run self,
+        _lifecycle: &'run DatabaseLifecycle,
+    ) -> StepFuture<'run, ()> {
         self.record_step("StopHealthWatchdog")
     }
 
@@ -519,62 +525,62 @@ impl ShutdownSteps for RecordingShutdown {
         self.record_step("StopViewSetup")
     }
 
-    fn drain_spend_producer<'a>(
-        &'a self,
-        _producer: Option<&'a SpendProducerHandle>,
-    ) -> StepFuture<'a, ()> {
+    fn drain_spend_producer<'run>(
+        &'run self,
+        _producer: Option<&'run SpendProducerHandle>,
+    ) -> StepFuture<'run, ()> {
         self.record_step("DrainSpendProducer")
     }
 
-    fn stop_in_flight_jobs<'a>(
-        &'a self,
-        _scheduler: Option<&'a mut ProxyScheduler>,
-        _environment: &'a BTreeMap<String, String>,
-    ) -> StepFuture<'a, ()> {
+    fn stop_in_flight_jobs<'run>(
+        &'run self,
+        _scheduler: Option<&'run mut ProxyScheduler>,
+        _environment: &'run BTreeMap<String, String>,
+    ) -> StepFuture<'run, ()> {
         self.record_step("StopInFlightJobs")
     }
 
-    fn flush_spend_counters<'a>(
-        &'a self,
-        _runtime: Option<&'a Arc<SpendRuntime>>,
-    ) -> StepFuture<'a, ()> {
+    fn flush_spend_counters<'run>(
+        &'run self,
+        _runtime: Option<&'run Arc<SpendRuntime>>,
+    ) -> StepFuture<'run, ()> {
         self.record_step("FlushSpendCounters")
     }
 
-    fn drain_spend_logs<'a>(
-        &'a self,
-        _runtime: Option<&'a Arc<SpendRuntime>>,
-    ) -> StepFuture<'a, ()> {
+    fn drain_spend_logs<'run>(
+        &'run self,
+        _runtime: Option<&'run Arc<SpendRuntime>>,
+    ) -> StepFuture<'run, ()> {
         self.record_step("DrainSpendLogs")
     }
 
-    fn stop_config_sync<'a>(
-        &'a self,
-        _deployment_sync: Option<&'a Arc<DeploymentSync>>,
-    ) -> StepFuture<'a, ()> {
+    fn stop_config_sync<'run>(
+        &'run self,
+        _deployment_sync: Option<&'run Arc<DeploymentSync>>,
+    ) -> StepFuture<'run, ()> {
         self.record_step("StopConfigSync")
     }
 
-    fn stop_auth_invalidation<'a>(
-        &'a self,
-        _deployment_sync: Option<&'a Arc<DeploymentSync>>,
-    ) -> StepFuture<'a, ()> {
+    fn stop_auth_invalidation<'run>(
+        &'run self,
+        _deployment_sync: Option<&'run Arc<DeploymentSync>>,
+    ) -> StepFuture<'run, ()> {
         self.record_step("StopAuthInvalidation")
     }
 
-    fn deregister_heartbeat<'a>(&'a self, _running: &'a mut Running) -> StepFuture<'a, ()> {
+    fn deregister_heartbeat<'run>(&'run self, _running: &'run mut Running) -> StepFuture<'run, ()> {
         self.record_step("DeregisterHeartbeat")
     }
 
-    fn flush_gateway_requests<'a>(
-        &'a self,
-        _database: &'a DatabaseHandle,
-        _accumulator: &'a GatewayRequestAccumulator,
-    ) -> StepFuture<'a, ()> {
+    fn flush_gateway_requests<'run>(
+        &'run self,
+        _database: &'run DatabaseHandle,
+        _accumulator: &'run GatewayRequestAccumulator,
+    ) -> StepFuture<'run, ()> {
         self.record_step("FlushGatewayRequests")
     }
 
-    fn disconnect_database<'a>(&'a self, _running: &'a mut Running) -> StepFuture<'a, ()> {
+    fn disconnect_database<'run>(&'run self, _running: &'run mut Running) -> StepFuture<'run, ()> {
         self.record_step("DisconnectDatabase")
     }
 
@@ -582,11 +588,11 @@ impl ShutdownSteps for RecordingShutdown {
         self.record_step("DrainPostCallRedisBatches")
     }
 
-    fn disconnect_response_cache<'a>(
-        &'a self,
-        _tracker: &'a CacheWriteTracker,
-        _runtime: Option<&'a Arc<CacheRuntime>>,
-    ) -> StepFuture<'a, ()> {
+    fn disconnect_response_cache<'run>(
+        &'run self,
+        _tracker: &'run CacheWriteTracker,
+        _runtime: Option<&'run Arc<CacheRuntime>>,
+    ) -> StepFuture<'run, ()> {
         self.record_step("DisconnectResponseCache")
     }
 

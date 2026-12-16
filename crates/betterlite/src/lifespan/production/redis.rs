@@ -25,11 +25,11 @@ impl UsageCacheTarget for DetachedCaches {
 impl ConfigCacheTarget for DetachedCaches {
     fn replace_redis(&self, _redis: Arc<RedisCache>) {}
 }
-pub(super) async fn attach_usage_redis<'a>(
-    db: Option<Db<'a>>,
-    cfg: &'a Config,
-    env: &'a Env,
-    lookup: &'a SecretLookup,
+pub(super) async fn attach_usage_redis(
+    db: Option<Db<'_>>,
+    cfg: &Config,
+    env: &Env,
+    lookup: &SecretLookup,
 ) -> StepResult<Option<Arc<RedisCache>>> {
     let wiring = redis_wiring(cfg).map_err(|error| StepError::new("select_usage_redis", error))?;
     let owned = Arc::new(lookup.clone());
@@ -50,10 +50,10 @@ pub(super) async fn attach_usage_redis<'a>(
         .await
         .map_err(|error| StepError::new("select_usage_redis", error))
 }
-pub(super) async fn build_buffer<'a>(
-    usage_redis: Option<&'a Arc<RedisCache>>,
-    cfg: &'a Config,
-    env: &'a Env,
+pub(super) async fn build_buffer(
+    usage_redis: Option<&Arc<RedisCache>>,
+    cfg: &Config,
+    env: &Env,
 ) -> StepResult<Option<Arc<RedisCache>>> {
     let wiring = redis_wiring(cfg).map_err(|error| StepError::new("build_buffer_redis", error))?;
     let built = database_steps::build_buffer_redis(cfg, usage_redis, env, &wiring).await;

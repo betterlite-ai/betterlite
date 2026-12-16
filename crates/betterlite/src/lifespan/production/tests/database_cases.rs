@@ -8,6 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::ExposeSecret as _;
 use tokio::task::yield_now;
 
@@ -16,8 +17,9 @@ use super::support::{
     environment_map, execute_sql, load_config, open_fixture, provision, query_value, refused_port,
     reporter, secret_lookup, set_general_settings,
 };
-use crate::lifespan::ports::{ShutdownSteps as _, StartupSteps as _};
-use crate::lifespan::production::ProductionShutdown;
+use crate::deployment_sync::ports::DatabaseHandle;
+use crate::lifespan::ports::{Env, ShutdownSteps as _, StartupSteps as _};
+use crate::lifespan::production::{ProductionShutdown, ProductionStartup};
 use crate::startup_checks::database_steps::OpenDatabase;
 
 const SQL_INSERT_USER: &str = r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "password", "updated_at") VALUES ($1, $2, TIMESTAMP '2000-01-01 00:00:00')"#;
@@ -157,23 +159,22 @@ async fn agent_grant_migration_rewrites_legacy_ids() {
     close_opened(opened, fixture).await;
 }
 
-#[tokio::test]
-async fn select_usage_redis_uses_a_persisted_target() {
-    let (fixture, opened) = open_fixture().await;
-    let startup = detached_startup();
-    let config = redis_config();
-    let env = environment_map(&[]);
-    let lookup = secret_lookup();
-    let handle = &opened.handle;
+async fn select_usage_redis_ignores_bad_documents(
+    startup: &ProductionStartup,
+    handle: &DatabaseHandle,
+    config: &Config,
+    env: &Env,
+    lookup: &SecretLookup,
+) {
     let empty = startup
-        .select_usage_redis(Some(handle), &config, &env, &lookup)
+        .select_usage_redis(Some(handle), config, env, lookup)
         .await
         .unwrap();
     assert!(empty.is_none());
     set_general_settings(&handle.store, r#"{"coordination_redis":{"port":6380}}"#).await;
     let (logs, guard) = capture_logs();
     let targetless = startup
-        .select_usage_redis(Some(handle), &config, &env, &lookup)
+        .select_usage_redis(Some(handle), config, env, lookup)
         .await
         .unwrap();
     drop(guard);
@@ -191,11 +192,43 @@ async fn select_usage_redis_uses_a_persisted_target() {
         )]),
     );
     let error = startup
-        .select_usage_redis(Some(handle), &malformed, &env, &lookup)
+        .select_usage_redis(Some(handle), &malformed, env, lookup)
         .await
         .err()
         .expect("the malformed document is rejected");
     assert_eq!(error.step, "select_usage_redis");
+}
+
+async fn select_usage_redis_ignores_unreadable_config(
+    startup: &ProductionStartup,
+    handle: &DatabaseHandle,
+    config: &Config,
+    env: &Env,
+    lookup: &SecretLookup,
+) {
+    batch_execute(&handle.store, SQL_DROP_CONFIG).await;
+    let (logs, guard) = capture_logs();
+    let unreadable = startup
+        .select_usage_redis(Some(handle), config, env, lookup)
+        .await
+        .unwrap();
+    drop(guard);
+    assert!(unreadable.is_none());
+    assert!(
+        logs.contents()
+            .contains("Could not read coordination_redis from the database:")
+    );
+}
+
+#[tokio::test]
+async fn select_usage_redis_uses_a_persisted_target() {
+    let (fixture, opened) = open_fixture().await;
+    let startup = detached_startup();
+    let config = redis_config();
+    let env = environment_map(&[]);
+    let lookup = secret_lookup();
+    let handle = &opened.handle;
+    select_usage_redis_ignores_bad_documents(&startup, handle, &config, &env, &lookup).await;
     let refused = refused_port();
     let port = refused.address.port();
     let row = format!(r#"{{"coordination_redis":{{"host":"127.0.0.1","port":{port}}}}}"#);
@@ -213,18 +246,7 @@ async fn select_usage_redis_uses_a_persisted_target() {
     assert_eq!(selected.transport.settings.port, Some(i64::from(port)));
     assert_eq!(selected.default_ttl, 120);
     assert_eq!(selected.redis_major_version, 6);
-    batch_execute(&handle.store, SQL_DROP_CONFIG).await;
-    let (logs, guard) = capture_logs();
-    let unreadable = startup
-        .select_usage_redis(Some(handle), &config, &env, &lookup)
-        .await
-        .unwrap();
-    drop(guard);
-    assert!(unreadable.is_none());
-    assert!(
-        logs.contents()
-            .contains("Could not read coordination_redis from the database:")
-    );
+    select_usage_redis_ignores_unreadable_config(&startup, handle, &config, &env, &lookup).await;
     close_opened(opened, fixture).await;
 }
 

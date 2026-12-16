@@ -80,7 +80,7 @@ impl Runner<'_> {
             }
             step!(StopViewSetup => steps.stop_view_setup());
         }
-        step!(DrainSpendProducer => steps.drain_spend_producer(self.started.spend_producer.as_ref()));
+        step!(DrainSpendProducer => steps.drain_spend_producer(self.started.spend_producer.as_deref()));
         if database {
             let scheduler = self.started.scheduler.as_mut();
             step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, &self.started.environment));

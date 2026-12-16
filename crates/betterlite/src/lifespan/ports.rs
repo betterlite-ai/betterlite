@@ -107,17 +107,17 @@ pub struct AgentGrantMigration {
 }
 
 pub type Env = BTreeMap<String, String>;
-pub type Db<'a> = &'a DatabaseHandle;
-pub type Job<'a> = &'a mut ModelInfoRefresh;
-pub type SchedRef<'a> = Option<&'a mut ProxyScheduler>;
-pub type RuntimeRef<'a> = Option<&'a Arc<SpendRuntime>>;
-pub type SyncRef<'a> = Option<&'a Arc<DeploymentSync>>;
-pub type ProducerRef<'a> = Option<&'a SpendProducerHandle>;
-pub type GatewayRef<'a> = &'a GatewayRequestAccumulator;
-pub type RegistryRef<'a> = Option<&'a Arc<ActiveRecorderRegistry>>;
+pub type Db<'run> = &'run DatabaseHandle;
+pub type Job<'run> = &'run mut ModelInfoRefresh;
+pub type SchedRef<'run> = Option<&'run mut ProxyScheduler>;
+pub type RuntimeRef<'run> = Option<&'run Arc<SpendRuntime>>;
+pub type SyncRef<'run> = Option<&'run Arc<DeploymentSync>>;
+pub type ProducerRef<'run> = Option<&'run SpendProducerHandle>;
+pub type GatewayRef<'run> = &'run GatewayRequestAccumulator;
+pub type RegistryRef<'run> = Option<&'run Arc<ActiveRecorderRegistry>>;
 pub type StepResult<T> = Result<T, StepError>;
-pub type StepFuture<'a, T> = BoxFuture<'a, StepResult<T>>;
-pub type StepUnit<'a> = StepFuture<'a, ()>;
+pub type StepFuture<'run, T> = BoxFuture<'run, StepResult<T>>;
+pub type StepUnit<'run> = StepFuture<'run, ()>;
 
 #[derive(Debug, Error)]
 #[error("{step} failed: {source}")]
@@ -158,83 +158,103 @@ pub trait StartupSteps: Send + Sync {
     fn apply_verbose_levels(&self, plan: LevelPlan);
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings>;
     fn max_budget(&self, config: &Config) -> Decimal;
-    fn database_setup<'a>(
-        &'a self,
-        config: &'a Config,
-        env: &'a Env,
-        lookup: &'a SecretLookup,
+    fn database_setup<'run>(
+        &'run self,
+        config: &'run Config,
+        env: &'run Env,
+        lookup: &'run SecretLookup,
         reporter: Arc<dyn HealthFailureReporter>,
-    ) -> StepFuture<'a, Option<OpenDatabase>>;
-    fn migrations<'a>(&'a self, db: Db<'a>, cfg: &'a Config) -> StepUnit<'a>;
-    fn password_migration<'a>(&'a self, db: Db<'a>) -> StepFuture<'a, String>;
-    fn agent_grant_migration<'a>(
-        &'a self,
-        db: Db<'a>,
+    ) -> StepFuture<'run, Option<OpenDatabase>>;
+    fn migrations<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
+    fn password_migration<'run>(&'run self, db: Db<'run>) -> StepFuture<'run, String>;
+    fn agent_grant_migration<'run>(
+        &'run self,
+        db: Db<'run>,
         agents: Arc<AgentRegistry>,
-    ) -> StepFuture<'a, AgentGrantMigration>;
-    fn select_usage_redis<'a>(
-        &'a self,
-        db: Option<Db<'a>>,
-        cfg: &'a Config,
-        env: &'a Env,
-        lookup: &'a SecretLookup,
-    ) -> StepFuture<'a, Option<Arc<RedisCache>>>;
-    fn build_buffer_redis<'a>(
-        &'a self,
-        usage_redis: Option<&'a Arc<RedisCache>>,
-        cfg: &'a Config,
-        env: &'a Env,
-    ) -> StepFuture<'a, Option<Arc<RedisCache>>>;
-    fn jwt_auth<'a>(
-        &'a self,
-        cache: &'a Arc<GatewayAuthCache>,
-        cfg: &'a Config,
+    ) -> StepFuture<'run, AgentGrantMigration>;
+    fn select_usage_redis<'run>(
+        &'run self,
+        db: Option<Db<'run>>,
+        cfg: &'run Config,
+        env: &'run Env,
+        lookup: &'run SecretLookup,
+    ) -> StepFuture<'run, Option<Arc<RedisCache>>>;
+    fn build_buffer_redis<'run>(
+        &'run self,
+        usage_redis: Option<&'run Arc<RedisCache>>,
+        cfg: &'run Config,
+        env: &'run Env,
+    ) -> StepFuture<'run, Option<Arc<RedisCache>>>;
+    fn jwt_auth<'run>(
+        &'run self,
+        cache: &'run Arc<GatewayAuthCache>,
+        cfg: &'run Config,
         agents: Arc<AgentRegistry>,
-    ) -> StepFuture<'a, JwtHandler>;
-    fn install_cli_model<'m>(&'m self, model: &'m CliModelConfig) -> StepFuture<'m, ()>;
-    fn prompt_injection<'a>(&'a self, cfg: &'a Config) -> StepUnit<'a>;
-    fn proxy_budget<'a>(&'a self, db: Db<'a>, cfg: &'a Config) -> StepUnit<'a>;
-    fn warm_spend<'a>(&'a self, db: Db<'a>, cfg: &'a Config) -> StepUnit<'a>;
+    ) -> StepFuture<'run, JwtHandler>;
+    fn install_cli_model<'model>(
+        &'model self,
+        model: &'model CliModelConfig,
+    ) -> StepFuture<'model, ()>;
+    fn prompt_injection<'run>(&'run self, cfg: &'run Config) -> StepUnit<'run>;
+    fn proxy_budget<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
+    fn warm_spend<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs>;
-    fn default_team_budgets<'a>(&'a self, db: Db<'a>, cfg: &'a Config) -> StepUnit<'a>;
-    fn ui_settings<'a>(&'a self, db: Db<'a>, cfg: &'a Config) -> StepUnit<'a>;
-    fn background_health_checks<'a>(&'a self, db: Option<Db<'a>>, cfg: &'a Config) -> StepUnit<'a>;
+    fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
+    fn ui_settings<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
+    fn background_health_checks<'run>(
+        &'run self,
+        db: Option<Db<'run>>,
+        cfg: &'run Config,
+    ) -> StepUnit<'run>;
     fn adaptive_router_flusher(&self) -> StepUnit<'_>;
-    fn model_info_refresh<'a>(
-        &'a self,
-        cfg: &'a Config,
-        env: &'a Env,
-    ) -> StepFuture<'a, ModelInfoRefresh>;
-    fn roi_scheduled_sync<'a>(&'a self, db: Db<'a>, cfg: &'a Config) -> StepUnit<'a>;
+    fn model_info_refresh<'run>(
+        &'run self,
+        cfg: &'run Config,
+        env: &'run Env,
+    ) -> StepFuture<'run, ModelInfoRefresh>;
+    fn roi_scheduled_sync<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>>;
 }
 
 pub trait ShutdownSteps: Send + Sync {
-    fn remove_model_info_job<'a>(&'a self, job: Job<'a>, scheduler: SchedRef<'a>) -> StepUnit<'a>;
-    fn pause_scheduled_jobs<'a>(&'a self, scheduler: SchedRef<'a>) -> StepUnit<'a>;
-    fn start_shutdown<'a>(&'a self, state: &'a ShutdownState) -> StepUnit<'a>;
-    fn wait_for_drain<'a>(&'a self, state: &'a ShutdownState) -> StepUnit<'a>;
-    fn stop_token_refresh<'a>(&'a self, running: &'a mut Running) -> StepUnit<'a>;
-    fn stop_health_watchdog<'a>(&'a self, lifecycle: &'a DatabaseLifecycle) -> StepUnit<'a>;
+    fn remove_model_info_job<'run>(
+        &'run self,
+        job: Job<'run>,
+        scheduler: SchedRef<'run>,
+    ) -> StepUnit<'run>;
+    fn pause_scheduled_jobs<'run>(&'run self, scheduler: SchedRef<'run>) -> StepUnit<'run>;
+    fn start_shutdown<'run>(&'run self, state: &'run ShutdownState) -> StepUnit<'run>;
+    fn wait_for_drain<'run>(&'run self, state: &'run ShutdownState) -> StepUnit<'run>;
+    fn stop_token_refresh<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run>;
+    fn stop_health_watchdog<'run>(&'run self, lifecycle: &'run DatabaseLifecycle)
+    -> StepUnit<'run>;
     fn stop_view_setup(&self) -> StepUnit<'_>;
-    fn drain_spend_producer<'a>(&'a self, producer: ProducerRef<'a>) -> StepUnit<'a>;
-    fn stop_in_flight_jobs<'a>(&'a self, scheduler: SchedRef<'a>, env: &'a Env) -> StepUnit<'a>;
-    fn flush_spend_counters<'a>(&'a self, runtime: RuntimeRef<'a>) -> StepUnit<'a>;
-    fn drain_spend_logs<'a>(&'a self, runtime: RuntimeRef<'a>) -> StepUnit<'a>;
-    fn stop_config_sync<'a>(&'a self, sync: SyncRef<'a>) -> StepUnit<'a>;
-    fn stop_auth_invalidation<'a>(&'a self, sync: SyncRef<'a>) -> StepUnit<'a>;
-    fn deregister_heartbeat<'a>(&'a self, running: &'a mut Running) -> StepUnit<'a>;
-    fn flush_gateway_requests<'a>(&'a self, db: Db<'a>, acc: GatewayRef<'a>) -> StepUnit<'a>;
-    fn disconnect_database<'a>(&'a self, running: &'a mut Running) -> StepUnit<'a>;
+    fn drain_spend_producer<'run>(&'run self, producer: ProducerRef<'run>) -> StepUnit<'run>;
+    fn stop_in_flight_jobs<'run>(
+        &'run self,
+        scheduler: SchedRef<'run>,
+        env: &'run Env,
+    ) -> StepUnit<'run>;
+    fn flush_spend_counters<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run>;
+    fn drain_spend_logs<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run>;
+    fn stop_config_sync<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run>;
+    fn stop_auth_invalidation<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run>;
+    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run>;
+    fn flush_gateway_requests<'run>(
+        &'run self,
+        db: Db<'run>,
+        acc: GatewayRef<'run>,
+    ) -> StepUnit<'run>;
+    fn disconnect_database<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run>;
     fn drain_post_call_redis_batches(&self) -> StepUnit<'_>;
-    fn disconnect_response_cache<'a>(
-        &'a self,
-        tracker: &'a CacheWriteTracker,
-        runtime: Option<&'a Arc<CacheRuntime>>,
-    ) -> StepUnit<'a>;
+    fn disconnect_response_cache<'run>(
+        &'run self,
+        tracker: &'run CacheWriteTracker,
+        runtime: Option<&'run Arc<CacheRuntime>>,
+    ) -> StepUnit<'run>;
     fn close_jwt_handler(&self, handler: &JwtHandler) -> StepUnit<'_>;
     fn close_writer_client(&self) -> StepUnit<'_>;
-    fn billing_metrics_shutdown<'a>(&'a self, registry: RegistryRef<'a>) -> StepUnit<'a>;
+    fn billing_metrics_shutdown<'run>(&'run self, registry: RegistryRef<'run>) -> StepUnit<'run>;
     fn flush_langfuse(&self) -> StepFuture<'_, Option<bool>>;
 }
 

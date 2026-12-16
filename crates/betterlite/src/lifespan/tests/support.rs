@@ -52,10 +52,10 @@ impl Drop for FixtureGuard {
         let spawned = std::thread::Builder::new()
             .name("fixture-close".to_owned())
             .spawn(move || {
-                let _ = fixture.close();
+                let _closed = fixture.close();
             });
         if let Ok(handle) = spawned {
-            let _ = handle.join();
+            let _joined = handle.join();
         }
     }
 }
@@ -65,16 +65,20 @@ pub(super) struct OpenedForTest {
     pub(super) guard: FixtureGuard,
 }
 
+async fn provision_test_fixture() -> Result<PostgresFixture, StepError> {
+    let statements = catalog_statements(&PACKAGED_CATALOGS).unwrap();
+    PostgresFixture::provision_with_statements(test_url().as_ref(), statements)
+        .resolve()
+        .await
+        .map_err(|error| StepError::new("database_setup", io::Error::other(error.to_string())))
+}
+
 pub(super) async fn open_database(
     config: &Config,
     environment: &BTreeMap<String, String>,
     reporter: Arc<dyn HealthFailureReporter>,
 ) -> Result<OpenedForTest, StepError> {
-    let statements = catalog_statements(&PACKAGED_CATALOGS).unwrap();
-    let fixture = PostgresFixture::provision_with_statements(test_url().as_ref(), statements)
-        .resolve()
-        .await
-        .map_err(|error| StepError::new("database_setup", io::Error::other(error.to_string())))?;
+    let fixture = provision_test_fixture().await?;
     let mut open_environment = environment.clone();
     open_environment.insert(
         "DATABASE_URL".to_owned(),

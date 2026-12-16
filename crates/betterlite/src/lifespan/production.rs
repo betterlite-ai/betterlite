@@ -60,11 +60,6 @@ fn config_json_value(value: &ConfigValue) -> JsonValue {
         ConfigValue::Number(number) => JsonValue::Number(number.clone()),
         ConfigValue::Text(text) => JsonValue::String(text.clone()),
         ConfigValue::List(items) => JsonValue::Array(items.iter().map(config_json_value).collect()),
-        ConfigValue::Object(fields) => JsonValue::Object(
-            fields
-                .iter()
-                .map(|(key, value)| (key.clone(), config_json_value(value)))
-                .collect(),
-        ),
+        ConfigValue::Object(fields) => config_json(fields),
     }
 }

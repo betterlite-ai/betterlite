@@ -10,6 +10,60 @@ use crate::background_jobs::{MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh};
 use crate::job_scheduler::SchedulerState;
 use crate::lifespan::ports::{ShutdownSteps as _, StartupSteps as _};
 use crate::lifespan::production::ProductionShutdown;
+use betterlite_server_ops::database_startup::native::Running;
+
+async fn remove_job_from_scheduler(
+    shutdown: &ProductionShutdown,
+    proxy: &mut ModelInfoRefresh,
+    pause: bool,
+) {
+    let mut proxy_scheduler = scheduler();
+    add_refresh_job(&mut proxy_scheduler);
+    proxy_scheduler.start();
+    if pause {
+        proxy_scheduler.pause();
+    }
+    shutdown
+        .remove_model_info_job(proxy, Some(&mut proxy_scheduler))
+        .await
+        .unwrap();
+    if pause {
+        assert!(proxy_scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_some());
+    } else {
+        assert!(proxy_scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_none());
+        assert_eq!(proxy_scheduler.state(), SchedulerState::Running);
+    }
+}
+
+async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
+    let startup = detached_startup();
+    let config = load_config("", &[]);
+    let env = environment_map(&[]);
+    let mut private = startup.model_info_refresh(&config, &env).await.unwrap();
+    shutdown
+        .remove_model_info_job(&mut private, None)
+        .await
+        .unwrap();
+    let ModelInfoRefresh::Private(scheduler) = private else {
+        panic!("the default refresh owns a private scheduler");
+    };
+    assert_eq!(scheduler.state(), SchedulerState::Stopped);
+    assert!(scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_none());
+    let stopped = startup.model_info_refresh(&config, &env).await.unwrap();
+    let ModelInfoRefresh::Private(mut stopped_scheduler) = stopped else {
+        panic!("the default refresh owns a private scheduler");
+    };
+    stopped_scheduler.shutdown();
+    let mut stopped = ModelInfoRefresh::Private(stopped_scheduler);
+    shutdown
+        .remove_model_info_job(&mut stopped, None)
+        .await
+        .unwrap();
+    let ModelInfoRefresh::Private(scheduler) = stopped else {
+        panic!("the refresh still owns its stopped scheduler");
+    };
+    assert_eq!(scheduler.state(), SchedulerState::Stopped);
+}
 
 #[tokio::test]
 async fn remove_model_info_job_handles_each_refresh_kind() {
@@ -24,59 +78,9 @@ async fn remove_model_info_job_handles_each_refresh_kind() {
         .remove_model_info_job(&mut proxy, None)
         .await
         .unwrap();
-    let mut proxy_scheduler = scheduler();
-    add_refresh_job(&mut proxy_scheduler);
-    proxy_scheduler.start();
-    shutdown
-        .remove_model_info_job(&mut proxy, Some(&mut proxy_scheduler))
-        .await
-        .unwrap();
-    assert!(proxy_scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_none());
-    assert_eq!(proxy_scheduler.state(), SchedulerState::Running);
-    let mut paused_scheduler = scheduler();
-    add_refresh_job(&mut paused_scheduler);
-    paused_scheduler.start();
-    paused_scheduler.pause();
-    shutdown
-        .remove_model_info_job(&mut proxy, Some(&mut paused_scheduler))
-        .await
-        .unwrap();
-    assert!(
-        paused_scheduler
-            .get_job(MODEL_INFO_REFRESH_JOB_ID)
-            .is_some()
-    );
-    let startup = detached_startup();
-    let mut private = startup
-        .model_info_refresh(&load_config("", &[]), &environment_map(&[]))
-        .await
-        .unwrap();
-    shutdown
-        .remove_model_info_job(&mut private, None)
-        .await
-        .unwrap();
-    let ModelInfoRefresh::Private(scheduler) = private else {
-        panic!("the default refresh owns a private scheduler");
-    };
-    assert_eq!(scheduler.state(), SchedulerState::Stopped);
-    assert!(scheduler.get_job(MODEL_INFO_REFRESH_JOB_ID).is_none());
-    let stopped = startup
-        .model_info_refresh(&load_config("", &[]), &environment_map(&[]))
-        .await
-        .unwrap();
-    let ModelInfoRefresh::Private(mut stopped_scheduler) = stopped else {
-        panic!("the default refresh owns a private scheduler");
-    };
-    stopped_scheduler.shutdown();
-    let mut stopped = ModelInfoRefresh::Private(stopped_scheduler);
-    shutdown
-        .remove_model_info_job(&mut stopped, None)
-        .await
-        .unwrap();
-    let ModelInfoRefresh::Private(scheduler) = stopped else {
-        panic!("the refresh still owns its stopped scheduler");
-    };
-    assert_eq!(scheduler.state(), SchedulerState::Stopped);
+    remove_job_from_scheduler(&shutdown, &mut proxy, false).await;
+    remove_job_from_scheduler(&shutdown, &mut proxy, true).await;
+    remove_job_from_private_schedulers(&shutdown).await;
 }
 
 #[tokio::test]
@@ -175,33 +179,28 @@ async fn disconnect_response_cache_cancels_the_tracker() {
     assert!(runtime.slot.get().is_none());
 }
 
-#[tokio::test]
-async fn shutdown_without_resources_is_noop() {
-    let shutdown = ProductionShutdown;
+async fn shutdown_without_scheduled_or_spend_resources(shutdown: &ProductionShutdown) {
     shutdown.pause_scheduled_jobs(None).await.unwrap();
     let state = shutdown_state();
     shutdown.start_shutdown(&state).await.unwrap();
     shutdown.wait_for_drain(&state).await.unwrap();
-    let mut running = empty_running();
-    shutdown.stop_token_refresh(&mut running).await.unwrap();
-    shutdown.stop_token_refresh(&mut running).await.unwrap();
     shutdown.stop_view_setup().await.unwrap();
     shutdown.drain_spend_producer(None).await.unwrap();
-    shutdown
-        .stop_in_flight_jobs(
-            None,
-            &environment_map(&[("SCHEDULED_JOB_SHUTDOWN_FINISH_TIMEOUT_SECONDS", "bad")]),
-        )
-        .await
-        .unwrap();
+    let bad_env = environment_map(&[("SCHEDULED_JOB_SHUTDOWN_FINISH_TIMEOUT_SECONDS", "bad")]);
+    shutdown.stop_in_flight_jobs(None, &bad_env).await.unwrap();
     shutdown.flush_spend_counters(None).await.unwrap();
     shutdown.drain_spend_logs(None).await.unwrap();
     shutdown.stop_config_sync(None).await.unwrap();
     shutdown.stop_auth_invalidation(None).await.unwrap();
-    shutdown.deregister_heartbeat(&mut running).await.unwrap();
-    shutdown.deregister_heartbeat(&mut running).await.unwrap();
-    shutdown.disconnect_database(&mut running).await.unwrap();
-    shutdown.disconnect_database(&mut running).await.unwrap();
+}
+
+async fn shutdown_without_running_resources(shutdown: &ProductionShutdown, running: &mut Running) {
+    shutdown.stop_token_refresh(running).await.unwrap();
+    shutdown.stop_token_refresh(running).await.unwrap();
+    shutdown.deregister_heartbeat(running).await.unwrap();
+    shutdown.deregister_heartbeat(running).await.unwrap();
+    shutdown.disconnect_database(running).await.unwrap();
+    shutdown.disconnect_database(running).await.unwrap();
     shutdown.drain_post_call_redis_batches().await.unwrap();
     let tracker = cache_tracker();
     shutdown
@@ -217,6 +216,14 @@ async fn shutdown_without_resources_is_noop() {
         .billing_metrics_shutdown(Some(&registry))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_without_resources_is_noop() {
+    let shutdown = ProductionShutdown;
+    shutdown_without_scheduled_or_spend_resources(&shutdown).await;
+    let mut running = empty_running();
+    shutdown_without_running_resources(&shutdown, &mut running).await;
     assert!(running.pool.is_none());
     assert!(running.heartbeat.is_none());
 }
