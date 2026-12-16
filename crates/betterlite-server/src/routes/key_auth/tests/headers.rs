@@ -344,24 +344,20 @@ fn assert_forwarded_stage_redaction(
 }
 
 fn assert_plain_stage_redaction(context: Option<&AuthContext>) {
-    let mut plain = Request::builder()
+    let plain = Request::builder()
         .method("POST")
         .uri("/v1/files")
         .header("content-type", "Bearer private-content-type")
         .header("content-length", "private-content-length")
         .body(Body::empty())
         .unwrap();
-    if let Some(identity) = context {
-        plain.extensions_mut().insert(identity.clone());
-    }
-    let plain_context = plain.extensions().get::<AuthContext>();
     let Ok(StageInput::AuthRequestPolicy(plain_policy)) =
-        auth_request_policy::stage_input(&plain, plain_context, None)
+        auth_request_policy::stage_input(&plain, context, None)
     else {
         panic!("expected plain request policy");
     };
     let Ok(StageInput::RequestBodySafety(plain_safety)) =
-        request_body_safety::stage_input(&plain, plain_context, None)
+        request_body_safety::stage_input(&plain, context, None)
     else {
         panic!("expected plain body safety");
     };

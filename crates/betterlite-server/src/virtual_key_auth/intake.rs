@@ -92,18 +92,14 @@ impl BodySource for Source<'_> {
             return Ok(body);
         }
         let uri = &self.parts.uri;
-        let mut populated = body;
+        let mut populated =
+            populate_request_parameters(&body, &JsonObject::new(), &IndexMap::new(), uri.path());
         for (name, value) in decode_query(uri.query().unwrap_or_default()) {
             populated
                 .entry(name)
                 .or_insert_with(|| Json::Text(value.expose_secret().to_owned()));
         }
-        Ok(populate_request_parameters(
-            &populated,
-            &JsonObject::new(),
-            &IndexMap::new(),
-            uri.path(),
-        ))
+        Ok(populated)
     }
 }
 
