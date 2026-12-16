@@ -93,6 +93,7 @@ pub(super) fn service_parameters(
         .provider_fields
         .retain(|name, _| match name.as_str() {
             "aws_batch_role_arn"
+            | "aws_region_name"
             | "s3_region_name"
             | "s3_encryption_key_id"
             | "s3_bucket_owner" => options
@@ -100,7 +101,7 @@ pub(super) fn service_parameters(
                 .passthrough
                 .get(name)
                 .is_some_and(|value| !value.is_null()),
-            "aws_sts_endpoint" | "aws_bedrock_runtime_endpoint" | "aws_region_name" => true,
+            "aws_sts_endpoint" | "aws_bedrock_runtime_endpoint" => true,
             "s3_access_key_id" | "s3_secret_access_key" => false,
             other => !AUTHENTICATION_PARAMS.contains(&other),
         });
@@ -114,7 +115,9 @@ fn upload_settings(parameters: &ParameterMapping) -> Result<Params, NativeError>
     }
     for (name, value) in &settings {
         let supported = match (name.as_str(), value) {
-            ("s3_region_name", RequestValue::Text(region)) => validate_region(Some(region)).is_ok(),
+            ("aws_region_name" | "s3_region_name", RequestValue::Text(region)) => {
+                validate_region(Some(region)).is_ok()
+            }
             ("s3_encryption_key_id" | "s3_bucket_owner", RequestValue::Text(_)) => true,
             _ => false,
         };
