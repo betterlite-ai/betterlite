@@ -73,7 +73,7 @@ async fn legacy_second_concurrent_call_is_refused_and_admitted_after_success() {
         IndexMap::new(),
         decision(r#"{"object":"chat.completion","usage":{"total_tokens":0}}"#),
     );
-    let event = delivered_event(payload(None, None), metadata, plain_delivery(), &fixture);
+    let event = delivered_event(payload(None, None), metadata, &plain_delivery(), &fixture);
     fixture
         .limiter
         .success
@@ -120,7 +120,7 @@ async fn legacy_failed_call_frees_the_slot() {
         .async_log_failure_event(Arc::new(delivered_event(
             payload_for_call("call-admitted", Some("upstream failed")),
             metadata,
-            plain_delivery(),
+            &plain_delivery(),
             &fixture,
         )))
         .await
@@ -148,7 +148,7 @@ async fn legacy_success_counts_response_tokens_in_minute_tpm() {
         IndexMap::new(),
         decision(r#"{"object":"chat.completion","usage":{"total_tokens":42}}"#),
     );
-    let event = delivered_event(payload(None, None), metadata, plain_delivery(), &fixture);
+    let event = delivered_event(payload(None, None), metadata, &plain_delivery(), &fixture);
     fixture
         .limiter
         .success
@@ -438,7 +438,7 @@ async fn legacy_success_logger_settles_key_user_team_end_user_and_model_counters
         call_details,
         decision(r#"{"object":"chat.completion","usage":{"total_tokens":7}}"#),
     );
-    let event = delivered_event(payload(None, None), metadata, plain_delivery(), &fixture);
+    let event = delivered_event(payload(None, None), metadata, &plain_delivery(), &fixture);
     fixture
         .limiter
         .success
@@ -472,7 +472,7 @@ async fn legacy_success_logger_ignores_payload_end_user_without_kwargs_user() {
             Arc::new(delivered_event(
                 payload(Some("end-1"), None),
                 metadata,
-                plain_delivery(),
+                &plain_delivery(),
                 &fixture,
             )),
             call,
@@ -504,7 +504,7 @@ async fn legacy_success_logger_ignores_an_event_without_user_api_key() {
             Arc::new(delivered_event(
                 payload(None, None),
                 IndexMap::new(),
-                plain_delivery(),
+                &plain_delivery(),
                 &fixture,
             )),
             call,
@@ -532,7 +532,7 @@ async fn legacy_failure_logger_skips_limiter_errors_and_missing_key() {
     let skipped = Arc::new(delivered_event(
         payload(None, Some(&skipped_message)),
         entries(&[("user_api_key", Json::Text(hash.clone()))]),
-        plain_delivery(),
+        &plain_delivery(),
         &fixture,
     ));
     fixture
@@ -546,7 +546,7 @@ async fn legacy_failure_logger_skips_limiter_errors_and_missing_key() {
     let missing = Arc::new(delivered_event(
         payload(None, Some("other")),
         IndexMap::new(),
-        plain_delivery(),
+        &plain_delivery(),
         &fixture,
     ));
     fixture
@@ -577,7 +577,7 @@ async fn legacy_failure_logger_releases_key_and_global_slots() {
                 Json::Number(Number::from(5_i64)),
             ),
         ]),
-        plain_delivery(),
+        &plain_delivery(),
         &fixture,
     ));
     fixture
