@@ -80,8 +80,7 @@ impl SdkSessions {
         let initializer = Arc::clone(&self.initializer);
         let deadline = self.deadline;
         let task: AuditCallbackFuture = Box::pin(async move {
-            let outcome = start_sdk_sessions(initializer, deadline).await;
-            drop(sender.send(Some(outcome)));
+            start_sdk_sessions(initializer, deadline, sender).await;
         });
         self.spawner.spawn(task);
         *slot = Some(receiver.clone());
@@ -106,23 +105,33 @@ async fn wait_for_attempt(mut receiver: watch::Receiver<Option<SessionResult>>) 
     }
 }
 
-async fn start_sdk_sessions(initializer: HostInitializer, deadline: Duration) -> SessionResult {
+async fn start_sdk_sessions(
+    initializer: HostInitializer,
+    deadline: Duration,
+    sender: watch::Sender<Option<SessionResult>>,
+) {
     let mut blocking = JoinSet::new();
-    blocking.spawn_blocking(move || initialize_host(&initializer));
-    match blocking.join_next().await {
-        Some(Ok(Ok((host, library)))) => Ok(Arc::new(CoreSdkSessions {
-            host,
-            tracker: Arc::new(WorkTracker::default()),
-            library,
-            deadline,
-        })),
-        Some(Ok(Err(error))) => Err(error),
-        Some(Err(error)) => Err(start_failure(format!(
-            "the Python host task failed: {error}"
-        ))),
-        None => Err(start_failure(String::from(
-            "the Python host task ended without a result",
-        ))),
+    let worker_sender = sender.clone();
+    let worker_deadline = deadline;
+    blocking.spawn_blocking(move || {
+        let result = initialize_host(&initializer).map(|(host, library)| {
+            Arc::new(CoreSdkSessions {
+                host,
+                tracker: Arc::new(WorkTracker::default()),
+                library,
+                deadline: worker_deadline,
+            })
+        });
+        drop(worker_sender.send(Some(result)));
+    });
+    match timeout(deadline, blocking.join_next()).await {
+        Ok(Some(Err(error))) => {
+            drop(sender.send(Some(Err(start_failure(format!(
+                "the Python host task failed: {error}"
+            ))))));
+        }
+        Ok(Some(Ok(()))) | Ok(None) => {}
+        Err(_elapsed) => blocking.detach_all(),
     }
 }
 

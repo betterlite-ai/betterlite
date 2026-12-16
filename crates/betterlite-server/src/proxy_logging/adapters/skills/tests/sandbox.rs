@@ -11,8 +11,8 @@ use betterlite_core::skills::sandbox::session::{
 use betterlite_pyhost::host::{HostConfig, PythonHost};
 use betterlite_pyhost::optional_library::LibraryError;
 use betterlite_server_base::audit_events::callbacks::{AuditTaskSpawner, TrackerSpawner};
-use pyo3::Python;
 use pyo3::types::{PyAnyMethods as _, PyModule};
+use pyo3::{Py, PyAny, Python};
 use tokio::sync::{Notify, OnceCell};
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
@@ -40,6 +40,133 @@ class SandboxSession:
     def __exit__(self, *args):
         return None
 ";
+
+const STALL_IMPORT_MODULE: &str = "_betterlite_skill_stall";
+const STALL_SDK: &str = r#"
+import importlib.abc
+import sys
+import threading
+entered = threading.Event()
+release = threading.Event()
+finished = threading.Event()
+class _Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != "llm_sandbox":
+            return None
+        entered.set()
+        release.wait()
+        finished.set()
+        raise ModuleNotFoundError("No module named 'llm_sandbox'", name="llm_sandbox")
+sys.meta_path.insert(0, _Finder())
+sys.modules.pop("llm_sandbox", None)
+"#;
+
+struct StalledImport {
+    host: PythonHost,
+    entered: Py<PyAny>,
+    release: Py<PyAny>,
+    finished: Py<PyAny>,
+}
+
+impl StalledImport {
+    fn entered(&self) -> bool {
+        self.host.attach(|py| {
+            self.entered
+                .bind(py)
+                .call_method0("is_set")
+                .unwrap()
+                .extract::<bool>()
+                .unwrap()
+        })
+    }
+
+    fn finished(&self) -> bool {
+        self.host.attach(|py| {
+            self.finished
+                .bind(py)
+                .call_method0("is_set")
+                .unwrap()
+                .extract::<bool>()
+                .unwrap()
+        })
+    }
+
+    fn release_import(&self) {
+        self.host.attach(|py| {
+            let _set = self.release.bind(py).call_method0("set").unwrap();
+        });
+    }
+}
+
+impl Drop for StalledImport {
+    fn drop(&mut self) {
+        self.release_import();
+    }
+}
+
+fn install_stalled_import(host: &PythonHost) -> StalledImport {
+    let (entered, release, finished) = host.attach(|py| {
+        let source = CString::new(STALL_SDK).expect("the stalled SDK source has no nul byte");
+        let module =
+            PyModule::from_code(py, &source, c"stalled_sdk.py", c"_betterlite_skill_stall")
+                .expect("the stalled SDK module compiles");
+        let events = (
+            module.getattr("entered").unwrap().unbind(),
+            module.getattr("release").unwrap().unbind(),
+            module.getattr("finished").unwrap().unbind(),
+        );
+        py.import("sys")
+            .unwrap()
+            .getattr("modules")
+            .unwrap()
+            .set_item(STALL_IMPORT_MODULE, module)
+            .unwrap();
+        events
+    });
+    StalledImport {
+        host: host.clone(),
+        entered,
+        release,
+        finished,
+    }
+}
+
+async fn wait_for_stalled_import_entered(stalled: &StalledImport) {
+    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+    loop {
+        if stalled.entered() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the stalled import event never fired"
+        );
+        sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn wait_for_sdk_missing(opener: &SdkSessions) {
+    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+    loop {
+        let settled = {
+            let slot = opener
+                .initialization
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            slot.as_ref().is_some_and(|receiver| {
+                matches!(&*receiver.borrow(), Some(Err(SessionError::SdkMissing)))
+            })
+        };
+        if settled {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the stalled SDK import did not settle after release"
+        );
+        sleep(Duration::from_millis(5)).await;
+    }
+}
 
 fn start_host(install_fake: bool) -> Result<PythonHost, SessionError> {
     let host = PythonHost::start(&HostConfig::default()).map_err(|error| SessionError::Start {
@@ -433,6 +560,36 @@ async fn skills_sandbox_initialization_is_drained_by_server_tracker() {
     release_start_gate(&gate.gate);
     timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
     assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
+}
+
+#[tokio::test]
+async fn skills_sandbox_bounds_a_stalled_sdk_import_at_the_deadline() {
+    let state = state_for(&empty_config());
+    let tasks = TaskTracker::new();
+    let _parts = Slot::parts_with_tracker(&state, &tasks);
+    let host = start_host(false).unwrap();
+    let stalled = install_stalled_import(&host);
+    let initializer_host = host.clone();
+    let initializer: HostInitializer = Arc::new(move || Ok(initializer_host.clone()));
+    let settings = HookSettings::from(HookKwargs {
+        max_iterations: None,
+        sandbox_timeout: Some(Duration::from_millis(50)),
+    });
+    let opener = sandbox_sessions(&state, &settings, initializer);
+    let Err(error) = opener.open(&session_options()).await else {
+        panic!("the sandbox opened while the SDK import was stalled");
+    };
+    assert!(matches!(
+        error,
+        SessionError::Start { source } if source.message.contains("did not start within")
+    ));
+    wait_for_stalled_import_entered(&stalled).await;
+    tasks.close();
+    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+    assert!(!stalled.finished());
+    stalled.release_import();
+    wait_for_sdk_missing(&opener).await;
+    assert!(stalled.finished());
 }
 
 #[test]
