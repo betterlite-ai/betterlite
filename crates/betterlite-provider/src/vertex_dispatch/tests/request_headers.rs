@@ -36,7 +36,7 @@ fn recorded(body: &str) -> (String, Serving) {
     (base, serving)
 }
 
-fn wire_parts(captured: Request) -> (String, Object) {
+fn wire_parts(captured: &Request) -> (String, Object) {
     let json = serde_json::from_str(&captured.body).expect("the body is JSON");
     (captured.head.to_ascii_lowercase(), json)
 }
@@ -78,7 +78,7 @@ async fn gemini_and_partner_send_the_extra_headers() {
     .await
     .expect("the gemini call answers");
     assert!(matches!(gemini_answer, VertexChatAnswer::Complete { .. }));
-    let (gemini_head, gemini_body) = wire_parts(gemini_server.finish().expect("the request"));
+    let (gemini_head, gemini_body) = wire_parts(&gemini_server.finish().expect("the request"));
     assert_supplied(&gemini_head);
     assert!(gemini_head.contains("content-type: application/json"));
     assert!(gemini_body.contains_key("contents"));
@@ -93,7 +93,7 @@ async fn gemini_and_partner_send_the_extra_headers() {
         .await
         .expect("the partner call answers");
     assert!(matches!(partner_answer, VertexChatAnswer::Complete { .. }));
-    let (partner_head, partner_body) = wire_parts(partner_server.finish().expect("the request"));
+    let (partner_head, partner_body) = wire_parts(&partner_server.finish().expect("the request"));
     assert_supplied(&partner_head);
     assert_no_header_keys(&partner_body);
 }

@@ -13,7 +13,9 @@ use secrecy::SecretString;
 use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
-use crate::prepared::body::{self as prepared_body, headers::supplied_error};
+use crate::prepared::body::headers::{
+    self_hosted_sdk_headers, self_hosted_validated_headers, supplied_error,
+};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::self_hosted_dispatch::SelfHosted;
@@ -84,14 +86,12 @@ pub(super) fn prepare(
             })),
         )));
     }
-    let (url, wire_headers) = prepare.wire(&resolved)?;
-    assemble(
-        prepare,
-        operation,
-        &resolved.optional_params,
-        &url,
-        wire_headers,
-    )
+    let (url, headers) = prepare.wire(
+        resolved.api_base.as_deref(),
+        resolved.api_key.as_ref(),
+        resolved.headers,
+    )?;
+    assemble(prepare, operation, &resolved.optional_params, &url, headers)
 }
 
 fn optional_params(
@@ -225,65 +225,52 @@ impl ChatPrepare<'_> {
         )
     }
 
-    #[rustfmt::skip]
-    fn wire(&self, resolved: &Resolved) -> Result<(String, HeaderMap), OperationError> {
-        let member = self.member;
-        if member == SelfHosted::Oobabooga {
-            let url =
-                oobabooga::completion_url(&self.deployment.model, resolved.api_base.as_deref())
-                    .map_err(|error| raised(Some(error.status_code), error.message))?;
-            let headers = oobabooga::validate_environment(resolved.api_key.as_ref());
-            return Ok((url, prepared_body::headers::self_hosted_validated_headers(
-                &headers,
-                self.stream,
-                self.deployment,
-            )?));
-        }
-        if member == SelfHosted::Lemonade {
-            let (url, headers) = validate_environment(
-                resolved.api_key.as_ref(),
-                resolved.api_base.as_deref(),
-                EndpointType::ChatCompletions,
-                resolved.headers.clone(),
-                false,
-            )
-            .map_err(|error| raised(Some(error.status_code), error.message))?;
-            return Ok((url, prepared_body::headers::self_hosted_validated_headers(
-                &headers,
-                self.stream,
-                self.deployment,
-            )?));
-        }
-        let base = resolved.api_base.as_deref();
+    fn compatible_url(&self, base: Option<&str>) -> Result<String, OperationError> {
         if base.is_none()
-            && (member == SelfHosted::HostedVllm
-                || member == SelfHosted::LmStudio
-                || member == SelfHosted::Xinference)
+            && matches!(
+                self.member,
+                SelfHosted::HostedVllm | SelfHosted::LmStudio | SelfHosted::Xinference
+            )
         {
-            return Err(missing_base(member));
+            return Err(missing_base(self.member));
         }
-        let url = if member == SelfHosted::DockerModelRunner {
+        Ok(if self.member == SelfHosted::DockerModelRunner {
             docker_model_runner::complete_url(base)
         } else {
             endpoint::complete_url(base)
+        })
+    }
+
+    fn wire(
+        &self,
+        base: Option<&str>,
+        key: Option<&SecretString>,
+        supplied: Option<OpenAiHeaders>,
+    ) -> Result<(String, HeaderMap), OperationError> {
+        let (url, validated) = if self.member == SelfHosted::Oobabooga {
+            let url = oobabooga::completion_url(&self.deployment.model, base)
+                .map_err(|error| raised(Some(error.status_code), error.message))?;
+            (url, oobabooga::validate_environment(key))
+        } else if self.member == SelfHosted::Lemonade {
+            validate_environment(key, base, EndpointType::ChatCompletions, supplied, false)
+                .map_err(|error| raised(Some(error.status_code), error.message))?
+        } else {
+            let url = self.compatible_url(base)?;
+            let caller = supplied.unwrap_or_default();
+            if matches!(
+                self.member,
+                SelfHosted::LmStudio
+                    | SelfHosted::Xinference
+                    | SelfHosted::Llamafile
+                    | SelfHosted::DockerModelRunner
+            ) {
+                let headers = self_hosted_sdk_headers(key, &caller, self.stream, self.deployment)?;
+                return Ok((url, headers));
+            }
+            (url, endpoint::validate_environment(key, &caller))
         };
-        if matches!(member, SelfHosted::LmStudio | SelfHosted::Xinference | SelfHosted::Llamafile | SelfHosted::DockerModelRunner) {
-            let supplied = resolved.headers.clone().unwrap_or_default();
-            let headers = prepared_body::headers::self_hosted_sdk_headers(
-                resolved.api_key.as_ref(),
-                &supplied,
-                self.stream,
-                self.deployment,
-            )?;
-            return Ok((url, headers));
-        }
-        let empty = OpenAiHeaders::new();
-        let headers = endpoint::validate_environment(resolved.api_key.as_ref(), resolved.headers.as_ref().unwrap_or(&empty));
-        Ok((url, prepared_body::headers::self_hosted_validated_headers(
-            &headers,
-            self.stream,
-            self.deployment,
-        )?))
+        let headers = self_hosted_validated_headers(&validated, self.stream, self.deployment)?;
+        Ok((url, headers))
     }
 }
 

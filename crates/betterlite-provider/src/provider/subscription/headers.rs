@@ -51,6 +51,7 @@ pub(super) async fn chat(
     let request = &operation.request;
     let supplied = request.supplied_headers().map_err(supplied_error)?;
     let caller = supplied.unwrap_or_default();
+    let experimental = runtime.experimental_handler;
     let (token, base, headers) = match member {
         Subscription::Chatgpt => {
             let mut config = chatgpt_config(runtime, chatgpt_login_parts(runtime)?);
@@ -58,7 +59,7 @@ pub(super) async fn chat(
                 .provider_info(&operation.model, None, None, member.slug())
                 .await
                 .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
-            let headers = if runtime.experimental_handler {
+            let headers = if experimental {
                 chatgpt_defaults(&mut config, provider.api_key.clone(), caller)
             } else {
                 caller
@@ -75,14 +76,8 @@ pub(super) async fn chat(
             let token = provider
                 .api_key
                 .unwrap_or_else(|| SecretString::from("None"));
-            let headers = copilot_headers(
-                &mut config,
-                operation,
-                caller,
-                &token,
-                runtime.experimental_handler,
-            )
-            .await?;
+            let headers =
+                copilot_headers(&mut config, operation, caller, &token, experimental).await?;
             (token, provider.api_base, headers)
         }
     };

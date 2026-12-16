@@ -19,6 +19,35 @@ use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::self_hosted_dispatch::native::NativeCall;
 use crate::self_hosted_dispatch::{SelfHosted, SelfHostedPrepared};
 
+#[rstest]
+#[case::lemonade(SelfHosted::Lemonade, Some("one"), Some("Bearer caller"))]
+#[case::oobabooga(SelfHosted::Oobabooga, None, None)]
+fn caller_headers_follow_the_self_hosted_provider(
+    #[case] member: SelfHosted,
+    #[case] trace: Option<&str>,
+    #[case] authorization: Option<&str>,
+) {
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let built = deployment("http://host:8000", Some("sk-own"), Some(&runtime));
+    let mut operation = chat_operation(Some("g"), false);
+    let OperationRequest::Chat(chat) = &mut operation else {
+        panic!("a chat operation");
+    };
+    chat.request = ChatRequest::parse(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"x-trace":"one"},"extra_headers":{"Authorization":"Bearer caller"}}"#,
+    )
+    .expect("the request");
+    let prepared = Provider::SelfHosted(member)
+        .prepare(&operation, &built, &catalog())
+        .expect("the prepared call");
+    let headers = &http_of(&prepared).headers;
+    assert_eq!(header(headers, "x-trace").as_deref(), trace);
+    assert_eq!(header(headers, "authorization").as_deref(), authorization);
+    let body = body_of(&prepared);
+    assert!(!body.contains_key("headers"));
+    assert!(!body.contains_key("extra_headers"));
+}
+
 #[test]
 fn hosted_vllm_chat_sends_the_extra_headers() {
     let runtime = server_runtime(NO_SETTINGS, &[]);
