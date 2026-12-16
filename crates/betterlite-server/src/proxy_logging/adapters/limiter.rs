@@ -29,7 +29,7 @@ use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
 use crate::proxy_logging::adapters::limiter::hook::V3Hook;
-use crate::proxy_logging::adapters::limiter::legacy::{self, LegacyLimiter};
+use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
 use crate::proxy_logging::adapters::limiter::loggers::{
     V3FailureLogger, V3SuccessLogger, logger_identity,
 };
@@ -76,9 +76,10 @@ impl LimiterCallbackFactory<RateLimitPreCallHook> for V3LimiterCallbacks {
     }
 }
 
-pub(crate) enum LimiterLoggers<'a> {
-    V3(&'a LimiterCallbacks),
-    Legacy(&'a LegacyLimiter),
+#[derive(Clone, Copy)]
+pub(crate) enum LimiterLoggers<'loggers> {
+    V3(&'loggers LimiterCallbacks),
+    Legacy(&'loggers LegacyLimiter),
 }
 
 pub(crate) fn register_phased_loggers(
@@ -99,15 +100,15 @@ pub(crate) fn register_phased_loggers(
             ),
         ],
         // Both phases share one handler, so two general callbacks would count each completion twice.
-        LimiterLoggers::Legacy(legacy) => [
+        LimiterLoggers::Legacy(legacy_limiter) => [
             (
                 legacy::logger_identity("success"),
-                &legacy.success,
+                &legacy_limiter.success,
                 CallbackList::Success,
             ),
             (
                 legacy::logger_identity("failure"),
-                &legacy.failure,
+                &legacy_limiter.failure,
                 CallbackList::Failure,
             ),
         ],
