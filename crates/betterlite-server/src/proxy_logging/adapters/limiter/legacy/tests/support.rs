@@ -387,6 +387,12 @@ pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
             .headers
             .contains_key("x-betterlite-legacy-limiter-rejected")
     );
+    assert!(
+        exception
+            .headers
+            .get("x-betterlite-legacy-limiter-rejection-token")
+            .is_some_and(|token| !token.is_empty())
+    );
 }
 
 pub(super) fn failure_metadata_for(data: &JsonMap, hash: &str) -> IndexMap<String, Json> {

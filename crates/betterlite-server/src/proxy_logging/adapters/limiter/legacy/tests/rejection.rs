@@ -122,6 +122,7 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payloa
         "messages",
         "response",
         "error_str",
+        "error_information",
         "litellm_call_id",
         "hidden_params",
     ]);
@@ -133,7 +134,7 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payloa
     )
     .await;
     assert!(event.payload.error_str.is_none());
-    assert!(event.payload.error_information.is_some());
+    assert!(event.payload.error_information.is_none());
     assert!(event.payload.litellm_call_id.is_none());
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
@@ -442,11 +443,41 @@ async fn legacy_failure_logger_ignores_metadata_rejection_marker() {
 }
 
 #[tokio::test]
-async fn legacy_failure_logger_classifies_its_429_message_from_error_information() {
+async fn legacy_failure_logger_releases_slot_when_provider_error_contains_rejection_message() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
-    let data = request(r#"{"model":"gpt-test"}"#);
+    let data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
+    let admitted = run_pre_call(&fixture.limiter, &auth, &data)
+        .await
+        .expect("the call admits");
+    flush_tasks(&fixture.tasks).await;
+    let error = upstream_error(RATE_LIMIT_REJECTION_MESSAGE);
+    let event = deliver_failure(
+        &fixture,
+        &error,
+        failure_metadata_for(&admitted, &hash),
+        &delivery_options("call-admitted", &[]),
+    )
+    .await;
+    assert!(
+        event
+            .payload
+            .error_str
+            .as_deref()
+            .expect("the provider error keeps its message")
+            .contains(RATE_LIMIT_REJECTION_MESSAGE)
+    );
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+}
+
+#[tokio::test]
+async fn legacy_failure_logger_releases_slot_for_error_information_rejection_message() {
+    let fixture = fixture();
+    let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&auth);
+    let data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
     let admitted = run_pre_call(&fixture.limiter, &auth, &data)
         .await
         .expect("the call admits");
@@ -461,7 +492,7 @@ async fn legacy_failure_logger_classifies_its_429_message_from_error_information
     ));
     deliver_event(&fixture, raw_event).await;
     let key = key_for(&fixture.limiter, &hash);
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
 
 #[tokio::test]
