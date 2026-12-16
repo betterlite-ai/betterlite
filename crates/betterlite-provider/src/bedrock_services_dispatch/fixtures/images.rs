@@ -20,6 +20,7 @@ use betterlite_prompts::{
 };
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde::de::DeserializeOwned;
 use std::{
     collections::BTreeMap,
     future::ready,
@@ -131,7 +132,10 @@ pub(super) async fn run(
     .await
 }
 
-fn decode<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, DispatchError> {
+fn decode<T>(input: &str) -> Result<T, DispatchError>
+where
+    T: DeserializeOwned,
+{
     serde_json::from_str(input).map_err(|source| {
         DispatchError::Prepare(Box::new(PrepareError::Parameters(ParameterError::Encode {
             source,

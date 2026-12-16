@@ -12,6 +12,7 @@ use betterlite_bedrock::{
     signing::target::RegionInputs,
 };
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use std::str::from_utf8;
 
 #[tokio::test]
 async fn upload_forwards_supported_kms_settings() {
@@ -75,8 +76,8 @@ async fn upload_rejects_unsupported_mapped_settings_by_name() {
     let error = native_result(native, &source, &fixture).await.unwrap_err();
     assert!(matches!(
         error,
-        DispatchError::Native(source)
-            if matches!(source.as_ref(), NativeError::UnsupportedParameter { name } if name == "s3_region_name")
+        DispatchError::Native(native_error)
+            if matches!(native_error.as_ref(), NativeError::UnsupportedParameter { name } if name == "s3_region_name")
     ));
     assert!(fixture.sent().is_empty());
 }
@@ -106,8 +107,8 @@ async fn upload_rejects_non_text_supported_settings() {
     let error = native_result(native, &source, &fixture).await.unwrap_err();
     assert!(matches!(
         error,
-        DispatchError::Native(source)
-            if matches!(source.as_ref(), NativeError::UnsupportedParameter { name } if name == "s3_encryption_key_id")
+        DispatchError::Native(native_error)
+            if matches!(native_error.as_ref(), NativeError::UnsupportedParameter { name } if name == "s3_encryption_key_id")
     ));
     assert!(fixture.sent().is_empty());
 }
@@ -172,7 +173,7 @@ async fn responses_uses_resolved_api_base_and_bearer_key() {
         header(&request.headers, "authorization"),
         Some("Bearer resolved-key")
     );
-    let body = std::str::from_utf8(&request.body).unwrap();
+    let body = from_utf8(&request.body).unwrap();
     assert!(body.contains(r#""model": "openai.gpt-oss-120b""#));
 }
 
