@@ -84,16 +84,14 @@ async fn query_skill(
         .transaction()
         .await
         .map_err(|source| TableError::Database(backend(source)))?;
-    let setting = statement_timeout_setting(lookup_timeout);
     transaction
         .query_one(
             "SELECT set_config('statement_timeout', $1, true)",
-            &[&setting],
+            &[&statement_timeout_setting(lookup_timeout)],
         )
         .await
         .map_err(|source| TableError::Database(backend(source)))?;
-    let outcome = transaction.query_opt(FIND_ONE_SQL, &[&skill_id]).await;
-    let decoded = match outcome {
+    let decoded = match transaction.query_opt(FIND_ONE_SQL, &[&skill_id]).await {
         Ok(Some(row)) => decode_skill_row(&row).map(Some),
         Ok(None) => Ok(None),
         Err(source) => Err(TableError::Database(backend(source))),
@@ -108,10 +106,7 @@ async fn query_skill(
         }
         Err(error) => {
             if let Err(rollback) = transaction.rollback().await {
-                tracing::debug!(
-                    %rollback,
-                    "the skills lookup transaction could not roll back"
-                );
+                tracing::debug!(%rollback, "the skills lookup transaction could not roll back");
             }
             Err(error)
         }
