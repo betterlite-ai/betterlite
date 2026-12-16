@@ -1,10 +1,13 @@
-use std::sync::Arc;
+use std::future::pending;
+use std::pin::pin;
+use std::sync::{Arc, TryLockError};
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::sensitive_data_routing::Settings as SensitiveRoutingSettings;
 use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_redis_fixture::server::RedisFixture;
+use futures_util::FutureExt as _;
 use tokio::sync::Barrier;
 use tokio::task::JoinSet;
 
@@ -69,4 +72,22 @@ async fn session_hooks_budget_serializes_concurrent_fallback_charges() {
     ));
     charge_eight_concurrently(&hooks).await;
     assert_charged_four_eighty(hooks.as_ref(), &cache).await;
+}
+
+#[test]
+fn session_hooks_pending_charge_releases_the_local_lock() {
+    let (_cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
+    let port = &hooks.session_budget.handler.cache;
+    let mut waiting = pin!(port.charge(async {
+        assert!(matches!(
+            port.local_lock.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        pending::<()>().await;
+    }));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    let _guard = port
+        .local_lock
+        .try_lock()
+        .expect("lock released between polls");
 }

@@ -22,6 +22,7 @@ use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_counters::RedisCountersError;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_router::sensitive_data_routing::ports::SensitiveRoutingCache as _;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use redis::Value;
 use rust_decimal::Decimal;
@@ -244,6 +245,7 @@ async fn session_hooks_budget_cache_memory_round_trip_numbers() {
         None
     );
     assert_eq!(port.memory_spend("missing").await, None);
+    assert_eq!(port.memory_spend("missing").now_or_never(), Some(None));
     let ttl = Duration::from_secs(3600);
     port.memory_set_spend("key", CachedSpend::Number(Decimal::new(75_i64, 2_u32)), ttl)
         .await;
@@ -311,34 +313,34 @@ async fn session_hooks_budget_cache_memory_round_trip_text() {
 
 #[test]
 fn session_hooks_budget_cache_maps_json_spends() {
-    assert_eq!(spend_from_json(&Json::Null), None);
+    assert_eq!(spend_from_json(Json::Null), None);
     assert_eq!(
-        spend_from_json(&Json::Bool(true)),
+        spend_from_json(Json::Bool(true)),
         Some(CachedSpend::Number(Decimal::ONE))
     );
     assert_eq!(
-        spend_from_json(&Json::Bool(false)),
+        spend_from_json(Json::Bool(false)),
         Some(CachedSpend::Number(Decimal::ZERO))
     );
     assert_eq!(
-        spend_from_json(&Json::Number(Number::from(3_i64))),
+        spend_from_json(Json::Number(Number::from(3_i64))),
         Some(CachedSpend::Number(Decimal::from(3_i64)))
     );
     let decimal = json("2.5");
     assert_eq!(
-        spend_from_json(&decimal),
+        spend_from_json(decimal),
         Some(CachedSpend::Number(Decimal::new(25_i64, 1_u32)))
     );
     assert_eq!(
-        spend_from_json(&Json::Text("2.5".to_owned())),
+        spend_from_json(Json::Text("2.5".to_owned())),
         Some(CachedSpend::Text("2.5".to_owned()))
     );
     assert_eq!(
-        spend_from_json(&Json::List(Vec::new())),
+        spend_from_json(Json::List(Vec::new())),
         Some(CachedSpend::Unreadable)
     );
     assert_eq!(
-        spend_from_json(&Json::Object(IndexMap::new())),
+        spend_from_json(Json::Object(IndexMap::new())),
         Some(CachedSpend::Unreadable)
     );
 }

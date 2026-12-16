@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::future::{Future, poll_fn};
+use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -29,47 +31,22 @@ pub(super) struct UsageSessionBudgetCache {
 }
 
 impl UsageSessionBudgetCache {
-    pub(super) async fn add_spend(
-        &self,
-        script: Option<&RegisteredScript>,
-        key: &str,
-        amount: Decimal,
-        ttl: Duration,
-    ) {
-        if let Some(active) = script {
-            match self.run_increment_script(active, key, amount, ttl).await {
-                Ok(_total) => return,
-                Err(failure) => {
-                    tracing::warn!(
-                        "MaxBudgetPerSessionHandler: Redis INCRBYFLOAT failed, falling back to in-memory: {failure}"
-                    );
-                }
-            }
-        }
-        self.add_memory_spend(key, amount, ttl);
-    }
-
-    // the synchronous read-add-write keeps the lock off async awaits while concurrent charges cannot overwrite each other
-    fn add_memory_spend(&self, key: &str, amount: Decimal, ttl: Duration) {
-        let _guard = self
-            .local_lock
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let local_key = super::local_cache_key(key);
-        let stored = self.cache.get_cache(local_key.as_ref(), true);
-        let current = stored.as_ref().and_then(spend_from_json);
-        let spent = current
-            .as_ref()
-            .and_then(spend_amount)
-            .unwrap_or(Decimal::ZERO);
-        let next = spent.checked_add(amount).unwrap_or(Decimal::MAX);
-        let value = spend_cache_json(CachedSpend::Number(next));
-        let options = CacheOptions {
-            ttl: Some(ttl.as_secs_f64()),
-            local_only: true,
-            refresh_ttl: false,
-        };
-        self.cache.set_cache(local_key.as_ref(), &value, options);
+    // Both local operations complete in one poll, so concurrent charges serialize without keeping a lock while Redis is pending.
+    pub(super) async fn charge<F>(&self, update: F)
+    where
+        F: Future<Output = ()> + Send,
+    {
+        let mut charge = pin!(update);
+        poll_fn(|context| {
+            let guard = self
+                .local_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let result = charge.as_mut().poll(context);
+            drop(guard);
+            result
+        })
+        .await;
     }
 }
 
@@ -115,8 +92,9 @@ impl SessionBudgetCache for UsageSessionBudgetCache {
 
     async fn memory_spend(&self, key: &str) -> Option<CachedSpend> {
         let local_key = super::local_cache_key(key);
-        let stored = self.cache.async_get_cache(local_key.as_ref(), true).await?;
-        spend_from_json(&stored)
+        self.cache
+            .get_cache(local_key.as_ref(), true)
+            .and_then(spend_from_json)
     }
 
     async fn memory_set_spend(&self, key: &str, value: CachedSpend, ttl: Duration) {
@@ -127,38 +105,28 @@ impl SessionBudgetCache for UsageSessionBudgetCache {
             refresh_ttl: false,
         };
         let local_key = super::local_cache_key(key);
-        self.cache
-            .async_set_cache(local_key.as_ref(), &stored, options)
-            .await;
+        self.cache.set_cache(local_key.as_ref(), &stored, options);
     }
 }
 
 // the in-memory tier keeps a spend as a number or as exact decimal text, and a list or object reads as the TypeError float() would raise
-pub(super) fn spend_from_json(value: &Json) -> Option<CachedSpend> {
+pub(super) fn spend_from_json(value: Json) -> Option<CachedSpend> {
     match value {
         Json::Null => None,
-        Json::Bool(flag) => Some(CachedSpend::Number(Decimal::from(u8::from(*flag)))),
+        Json::Bool(flag) => Some(CachedSpend::Number(Decimal::from(u8::from(flag)))),
         Json::Number(number) => Some(
             amount_from_text(&number.to_string())
                 .map_or(CachedSpend::Unreadable, CachedSpend::Number),
         ),
-        Json::Text(text) => Some(CachedSpend::Text(text.clone())),
+        Json::Text(text) => Some(CachedSpend::Text(text)),
         Json::List(_) | Json::Object(_) => Some(CachedSpend::Unreadable),
-    }
-}
-
-fn spend_amount(value: &CachedSpend) -> Option<Decimal> {
-    match value {
-        CachedSpend::Number(amount) => Some(*amount),
-        CachedSpend::Text(text) => amount_from_text(text.trim()),
-        CachedSpend::Unreadable => None,
     }
 }
 
 // redis_cache.async_get_cache: a JSON float arrives as the marker object and float() would still read it
 pub(super) fn spend_from_cached_value(value: CachedValue) -> Option<CachedSpend> {
     let CachedValue::Object(fields) = value else {
-        return spend_from_json(&json_from_cached(value));
+        return spend_from_json(json_from_cached(value));
     };
     Some(marker_spend(&fields))
 }

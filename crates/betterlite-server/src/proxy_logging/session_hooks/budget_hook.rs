@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::agent::{AgentRef, get_agent_by_id};
-use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::rejection_provider::DeploymentSnapshot;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::session_budget::SuccessEvent;
 use betterlite_auth::session_budget::error::SessionBudgetError;
 use betterlite_auth::source_auth::source_identity;
 use betterlite_config::sections::settings::JsonValue;
@@ -18,7 +17,6 @@ use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
-use rust_decimal::Decimal;
 
 use super::SessionBudgetHook;
 use crate::auth::auth_headers::lowercased_headers;
@@ -88,69 +86,16 @@ impl CallbackLogger for SessionBudgetHook {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        let Some(charge) = charge_for(self.agents.as_ref(), event.as_ref(), call.as_ref()) else {
-            return Ok(());
+        let success = SuccessEvent {
+            litellm_params: call.call_details.get("litellm_params"),
+            response_cost: Some(event.payload.response_cost),
         };
-        let key = format!("{{session_budget:{}}}:spend", charge.session_id);
-        self.handler
-            .cache
-            .add_spend(
-                self.handler.script.as_ref(),
-                &key,
-                charge.amount,
-                self.handler.ttl,
-            )
-            .await;
+        let update = self
+            .handler
+            .async_log_success_event(self.agents.as_ref(), &success);
+        self.handler.cache.charge(update).await;
         Ok(())
     }
-}
-
-struct SessionCharge<'call> {
-    session_id: &'call str,
-    amount: Decimal,
-}
-
-// async_log_success_event before the increment: ids come only from kwargs["litellm_params"]["metadata"]
-fn charge_for<'call>(
-    registry: &AgentRegistry,
-    event: &LoggerEvent,
-    call: &'call SuccessCall,
-) -> Option<SessionCharge<'call>> {
-    let Json::Object(params) = call.call_details.get("litellm_params")? else {
-        return None;
-    };
-    let Some(Json::Object(metadata)) = params.get("metadata") else {
-        return None;
-    };
-    let Some(Json::Text(session_id)) = metadata.get("session_id") else {
-        return None;
-    };
-    let Some(Json::Text(agent_id)) = metadata.get("agent_id") else {
-        return None;
-    };
-    let agent = get_agent_by_id(registry, agent_id.as_str())?;
-    if !has_session_budget(&agent) {
-        return None;
-    }
-    let amount = event.payload.response_cost;
-    if amount <= Decimal::ZERO {
-        return None;
-    }
-    Some(SessionCharge {
-        session_id: session_id.as_str(),
-        amount,
-    })
-}
-
-// agent_litellm_params.get("max_budget_per_session") is not None: the configured value is not read here
-fn has_session_budget(agent: &AgentRef) -> bool {
-    let Some(raw) = agent.litellm_params.get("max_budget_per_session") else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<Json>(raw.get()) else {
-        return false;
-    };
-    !matches!(value, Json::Null)
 }
 
 // admission reads only the model and the two session_id buckets, so unrelated request bodies are never copied
