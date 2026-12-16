@@ -139,7 +139,7 @@ where
     }))
 }
 
-async fn charge_target<Formulas, Client>(
+async fn charge_target<Formulas: Sync, Client: ModelInfoClient>(
     service: &CostService<Formulas, Client>,
     call: &Call<'_, '_>,
     kind: CallType,

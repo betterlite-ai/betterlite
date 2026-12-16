@@ -273,7 +273,11 @@ fn hf_service(capacity: i64) -> (HfService, Arc<FetchLog>) {
     let service = configured_service(&defaults, client, capacity, TogetherLimits::default());
     (service, log)
 }
-fn hf_response<'a>(usage: &'a Usage, hidden: Hidden<'a>, model: &'a str) -> ResponseView<'a> {
+fn hf_response<'view>(
+    usage: &'view Usage,
+    hidden: Hidden<'view>,
+    model: &'view str,
+) -> ResponseView<'view> {
     ResponseView::Typed(TypedResponse {
         kind: ResponseKind::Chat,
         model: Some(model),

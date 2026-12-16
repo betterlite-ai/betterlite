@@ -844,7 +844,7 @@ fn together_categories_use_the_first_matching_signed_limit() {
 #[test]
 fn together_rounds_the_first_size_above_exact_binary_precision() {
     let limits = TogetherLimits {
-        chat: [9_007_199_254_740_992, 8, 21, 41, 80, 110],
+        chat: [0x0020_0000_0000_0000, 8, 21, 41, 80, 110],
         embedding: [150, 350],
     };
     let model = "togethercomputer/example-9007199254740993b-7b";
