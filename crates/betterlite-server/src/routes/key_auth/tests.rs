@@ -25,6 +25,7 @@ use tower::ServiceExt as _;
 
 mod headers;
 mod models;
+mod redaction;
 mod replay;
 
 use super::with_key_auth;
