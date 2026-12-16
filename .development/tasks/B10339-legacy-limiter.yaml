@@ -47,6 +47,7 @@ description: >-
   register_builtin_hooks answers the legacy hook under parallel_request_limiter.
 scope:
   paths:
+    - "crates/betterlite-server/src/proxy_router/handle.rs"
     - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy.rs
     - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/**
     - crates/betterlite-server/src/proxy_logging/adapters/limiter.rs
