@@ -24,7 +24,7 @@ async fn admit_global(fixture: &LegacyFixture, caller_auth: &UserAPIKeyAuth, cal
 
 fn global_request(call_id: &str) -> JsonMap {
     let mut data = request(r#"{"model":"gpt-test","metadata":{"global_max_parallel_requests":2}}"#);
-    data.insert(
+    let _previous = data.insert(
         String::from("litellm_call_id"),
         JsonValue::String(String::from(call_id)),
     );
