@@ -75,7 +75,8 @@ pub(crate) async fn prepare(
     master_key: &SecretString,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<Request<Body>, Box<Response>> {
-    if request.extensions().get::<WebSocketBody>().is_some() {
+    let websocket = request.extensions().get::<WebSocketBody>().is_some();
+    if websocket {
         // Credential lookup is finished, so the handshake no longer describes the body the stages read.
         request.headers_mut().remove(header::CONTENT_TYPE);
         request.headers_mut().remove(header::CONTENT_ENCODING);
@@ -101,7 +102,12 @@ pub(crate) async fn prepare(
     else {
         return Ok(request);
     };
-    buffered(&mut request, &state, failure_response).await?;
+    let seeded = if websocket {
+        request.extensions_mut().remove::<RequestBodyInput>()
+    } else {
+        None
+    };
+    buffered(&mut request, &state, seeded, failure_response).await?;
     Ok(request)
 }
 
@@ -121,6 +127,7 @@ async fn early_identity(
 async fn buffered(
     request: &mut Request<Body>,
     state: &ServerState,
+    seeded: Option<RequestBodyInput>,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<(), Box<Response>> {
     let limit = max_body_bytes(request);
@@ -131,11 +138,6 @@ async fn buffered(
             BufferError::Unreadable(_reason) => unreadable_body_response(),
         })
     })?;
-    let seeded = if request.extensions().get::<WebSocketBody>().is_some() {
-        request.extensions_mut().remove::<RequestBodyInput>()
-    } else {
-        None
-    };
     let mut input = seeded.unwrap_or_else(|| RequestBodyInput {
         route_path: request.uri().path().to_owned(),
         method: request.method().to_string(),
