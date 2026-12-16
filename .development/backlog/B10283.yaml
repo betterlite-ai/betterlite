@@ -1,13 +1,13 @@
 id: B10283
 milestone: R2 bug fixes
 title: Chat calls send the request's headers and extra_headers upstream for every provider
-status: todo
+status: done
 depends_on: [B036]
 file: tasks/B10283-chat-request-headers.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4102
