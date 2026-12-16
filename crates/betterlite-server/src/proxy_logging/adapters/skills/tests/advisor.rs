@@ -14,13 +14,11 @@ use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::skills::wiring::messages::MessagesDispatchService as _;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router::cooldown_decisions::failure::FailureClass;
 use indexmap::IndexMap;
 
 use super::super::advisor::{AdvisorPorts, AdvisorTransport};
 use super::super::messages::MessagesDispatchAdapter;
 use super::super::routing::SkillsRouting;
-use super::super::routing::attempt::{class_for_status, named_class};
 use super::support::{dispatch_input, load, load_with_environment, object};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
@@ -299,57 +297,6 @@ fn assert_reserved(error: &MessagesCallError, model: &str) {
     assert_eq!(error_type, Some("BadRequestError"));
     assert!(message.contains("reserved for another team"), "{message}");
     assert!(message.contains(model), "{message}");
-}
-
-#[test]
-fn skills_routing_maps_provider_error_types_to_failure_classes() {
-    let named_cases = [
-        (
-            "ContextWindowExceededError",
-            FailureClass::ContextWindowExceeded,
-        ),
-        (
-            "ContentPolicyViolationError",
-            FailureClass::ContentPolicyViolation,
-        ),
-        ("Timeout", FailureClass::Timeout),
-        ("TimeoutError", FailureClass::Timeout),
-        ("RateLimitError", FailureClass::RateLimit),
-        ("rate_limit_error", FailureClass::RateLimit),
-        ("AuthenticationError", FailureClass::Authentication),
-        ("authentication_error", FailureClass::Authentication),
-        ("BadRequestError", FailureClass::BadRequest),
-        ("invalid_request_error", FailureClass::BadRequest),
-        ("NotFoundError", FailureClass::NotFound),
-        ("PermissionDeniedError", FailureClass::PermissionDenied),
-        ("permission_error", FailureClass::PermissionDenied),
-        ("ServiceUnavailableError", FailureClass::ServiceUnavailable),
-        ("InternalServerError", FailureClass::InternalServer),
-        ("internal_server_error", FailureClass::InternalServer),
-        ("UnsupportedParamsError", FailureClass::UnsupportedParams),
-        ("MidStreamFallbackError", FailureClass::MidStreamFallback),
-    ];
-    for (name, expected) in named_cases {
-        assert_eq!(named_class(name), Some(expected), "{name}");
-    }
-    assert_eq!(named_class("UnrecognizedError"), None);
-    let status_cases = [
-        (None, FailureClass::Unclassified),
-        (Some(500_u16), FailureClass::InternalServer),
-        (Some(408_u16), FailureClass::Timeout),
-        (Some(504_u16), FailureClass::Timeout),
-        (Some(401_u16), FailureClass::Authentication),
-        (Some(403_u16), FailureClass::PermissionDenied),
-        (Some(404_u16), FailureClass::NotFound),
-        (Some(422_u16), FailureClass::UnprocessableEntity),
-        (Some(429_u16), FailureClass::RateLimit),
-        (Some(502_u16), FailureClass::BadGateway),
-        (Some(503_u16), FailureClass::ServiceUnavailable),
-        (Some(400_u16), FailureClass::BadRequest),
-    ];
-    for (status, expected) in status_cases {
-        assert_eq!(class_for_status(status), expected, "{status:?}");
-    }
 }
 
 #[tokio::test]

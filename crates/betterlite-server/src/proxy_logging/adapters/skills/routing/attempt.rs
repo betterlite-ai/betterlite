@@ -254,44 +254,39 @@ fn apply_target(data: &mut JsonMap, target: &FallbackTarget) {
 }
 fn classify(error: &MessagesCallError) -> (FailureClass, Option<u16>) {
     if let MessagesCallError::Call(failure) = error {
-        let (name, status) = (failure.error_type.as_deref(), failure.status);
-        let class = name
-            .and_then(named_class)
-            .unwrap_or_else(|| class_for_status(status));
+        let status = failure.status;
+        let class = error_class(failure.error_type.as_deref(), status);
         return (class, status);
     }
     let status = Some(error.status());
-    (class_for_status(status), status)
+    (error_class(None, status), status)
 }
-pub(crate) fn named_class(name: &str) -> Option<FailureClass> {
+pub(crate) fn error_class(name: Option<&str>, status: Option<u16>) -> FailureClass {
     match name {
-        "ContextWindowExceededError" => Some(FailureClass::ContextWindowExceeded),
-        "ContentPolicyViolationError" => Some(FailureClass::ContentPolicyViolation),
-        "Timeout" | "TimeoutError" => Some(FailureClass::Timeout),
-        "RateLimitError" | "rate_limit_error" => Some(FailureClass::RateLimit),
-        "AuthenticationError" | "authentication_error" => Some(FailureClass::Authentication),
-        "BadRequestError" | "invalid_request_error" => Some(FailureClass::BadRequest),
-        "NotFoundError" => Some(FailureClass::NotFound),
-        "PermissionDeniedError" | "permission_error" => Some(FailureClass::PermissionDenied),
-        "ServiceUnavailableError" => Some(FailureClass::ServiceUnavailable),
-        "InternalServerError" | "internal_server_error" => Some(FailureClass::InternalServer),
-        "UnsupportedParamsError" => Some(FailureClass::UnsupportedParams),
-        "MidStreamFallbackError" => Some(FailureClass::MidStreamFallback),
-        _ => None,
-    }
-}
-pub(crate) fn class_for_status(status: Option<u16>) -> FailureClass {
-    match status {
-        Some(401_u16) => FailureClass::Authentication,
-        Some(403_u16) => FailureClass::PermissionDenied,
-        Some(404_u16) => FailureClass::NotFound,
-        Some(408_u16) | Some(504_u16) => FailureClass::Timeout,
-        Some(422_u16) => FailureClass::UnprocessableEntity,
-        Some(429_u16) => FailureClass::RateLimit,
-        Some(502_u16) => FailureClass::BadGateway,
-        Some(503_u16) => FailureClass::ServiceUnavailable,
-        Some(500_u16..=u16::MAX) => FailureClass::InternalServer,
-        Some(_) => FailureClass::BadRequest,
-        None => FailureClass::Unclassified,
+        Some("ContextWindowExceededError") => FailureClass::ContextWindowExceeded,
+        Some("ContentPolicyViolationError") => FailureClass::ContentPolicyViolation,
+        Some("Timeout") | Some("TimeoutError") => FailureClass::Timeout,
+        Some("RateLimitError") | Some("rate_limit_error") => FailureClass::RateLimit,
+        Some("AuthenticationError") | Some("authentication_error") => FailureClass::Authentication,
+        Some("BadRequestError") | Some("invalid_request_error") => FailureClass::BadRequest,
+        Some("NotFoundError") => FailureClass::NotFound,
+        Some("PermissionDeniedError") | Some("permission_error") => FailureClass::PermissionDenied,
+        Some("ServiceUnavailableError") => FailureClass::ServiceUnavailable,
+        Some("InternalServerError") | Some("internal_server_error") => FailureClass::InternalServer,
+        Some("UnsupportedParamsError") => FailureClass::UnsupportedParams,
+        Some("MidStreamFallbackError") => FailureClass::MidStreamFallback,
+        Some(_) | None => match status {
+            Some(401_u16) => FailureClass::Authentication,
+            Some(403_u16) => FailureClass::PermissionDenied,
+            Some(404_u16) => FailureClass::NotFound,
+            Some(408_u16) | Some(504_u16) => FailureClass::Timeout,
+            Some(422_u16) => FailureClass::UnprocessableEntity,
+            Some(429_u16) => FailureClass::RateLimit,
+            Some(502_u16) => FailureClass::BadGateway,
+            Some(503_u16) => FailureClass::ServiceUnavailable,
+            Some(500_u16..=u16::MAX) => FailureClass::InternalServer,
+            Some(_) => FailureClass::BadRequest,
+            None => FailureClass::Unclassified,
+        },
     }
 }

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod advisor;
+mod classification;
 mod continuation;
 mod database;
 mod sandbox;
