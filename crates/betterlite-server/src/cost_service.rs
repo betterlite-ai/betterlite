@@ -273,15 +273,20 @@ const fn prefetch_key(billing: &CompletionBillingInput<'_>) -> PrefetchKey {
         Some(ResponseView::Realtime { .. } | ResponseView::Dictionary(_) | ResponseView::Other)
         | None => ResponseKind::Other,
     };
-    let call_type = infer_call_type(billing.call_type, kind).unwrap_or(CallType::Completion);
+    let call_type = infer_call_type(billing.call_type, kind);
     if matches!(
         call_type,
-        CallType::SendMessage | CallType::AsendMessage | CallType::CallMcpTool
+        Some(CallType::SendMessage | CallType::AsendMessage | CallType::CallMcpTool)
     ) {
         PrefetchKey::Skip
     } else if matches!(
         call_type,
-        CallType::Speech | CallType::Aspeech | CallType::Transcription | CallType::Atranscription
+        Some(
+            CallType::Speech
+                | CallType::Aspeech
+                | CallType::Transcription
+                | CallType::Atranscription
+        )
     ) {
         PrefetchKey::WithoutPrefix
     } else {
