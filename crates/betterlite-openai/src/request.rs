@@ -77,17 +77,18 @@ impl ChatRequest {
             return Ok(Vec::new());
         };
         let mut entries: Vec<(String, String)> = Vec::with_capacity(merged.len());
-        for field in ["headers", "extra_headers"] {
-            let Some(Value::Object(map)) = self.passthrough.get(field) else {
+        let names = ["headers", "extra_headers"]
+            .into_iter()
+            .filter_map(|field| self.passthrough.get(field)?.as_object())
+            .flat_map(|map| map.keys());
+        for name in names {
+            let Some(value) = merged.get(name) else {
                 continue;
             };
-            for name in map.keys() {
-                if let Some(value) = merged.get(name)
-                    && !entries.iter().any(|(present, _)| present == name)
-                {
-                    entries.push((name.clone(), value.clone()));
-                }
+            if entries.iter().any(|(present, _)| present == name) {
+                continue;
             }
+            entries.push((name.clone(), value.clone()));
         }
         Ok(entries)
     }
