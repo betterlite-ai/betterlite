@@ -331,15 +331,15 @@ async fn blocked_heartbeat_times_out(
     .await
     .expect("the heartbeat times out at its deadline");
     assert!(matches!(outcome, Err(NativePoolError::Timeout)));
-    let ready = fresh_session_ready(pool).await;
-    assert_eq!(ready, 1_i32);
+    let fresh_pid = fresh_session_pid(pool).await;
+    assert!(fresh_pid > 0_i32);
     tx.rollback()
         .await
         .expect("the blocking transaction rolls back");
     drop(blocker);
 }
 
-async fn fresh_session_ready(pool: &NativePool) -> i32 {
+async fn fresh_session_pid(pool: &NativePool) -> i32 {
     timeout(Duration::from_secs(2), session_backend_pid(pool))
         .await
         .expect("the one-session pool answers after the blocked heartbeat times out")
