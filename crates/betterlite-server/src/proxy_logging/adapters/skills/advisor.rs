@@ -14,8 +14,10 @@ use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use secrecy::ExposeSecret as _;
+use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
@@ -27,7 +29,7 @@ use crate::state::ServerState;
 pub(super) struct AdvisorPorts {
     pub(super) dispatch: Arc<dyn MessagesDispatch>,
     pub(super) routing: Option<Arc<dyn MessagesRouting>>,
-    pub(super) deployments: Arc<[ChatDeployment]>,
+    pub(super) executor: Arc<ChatExecutor>,
 }
 
 #[derive(Clone, Copy)]
@@ -50,7 +52,11 @@ impl AdvisorPorts {
         model: &str,
         specific_deployment: bool,
     ) -> Vec<&'static str> {
-        let matching = matching_deployments(self.deployments.as_ref(), model, specific_deployment);
+        let matching = matching_deployments(
+            self.executor.deployments.as_slice(),
+            model,
+            specific_deployment,
+        );
         if matching.is_empty() {
             return Vec::new();
         }
@@ -93,12 +99,23 @@ fn matches_model(deployment: &ChatDeployment, model: &str, specific_deployment: 
 fn field_differs(field: TransportField, deployment: &ChatDeployment, value: &JsonValue) -> bool {
     match field {
         TransportField::ApiBase => value.as_str() != Some(deployment.api_base.as_str()),
-        TransportField::ApiKey => deployment
-            .api_key
-            .as_ref()
-            .is_some_and(|configured| value.as_str() != Some(configured.expose_secret())),
+        TransportField::ApiKey => api_key_differs(deployment, value),
         TransportField::Timeout => value.as_f64() != Some(deployment.timeout_seconds),
     }
+}
+
+fn api_key_differs(deployment: &ChatDeployment, value: &JsonValue) -> bool {
+    let Some(configured) = deployment.api_key.as_ref() else {
+        return false;
+    };
+    let Some(supplied) = value.as_str() else {
+        return true;
+    };
+    !bool::from(
+        supplied
+            .as_bytes()
+            .ct_eq(configured.expose_secret().as_bytes()),
+    )
 }
 
 pub(super) struct AdvisorTransport {
@@ -126,18 +143,18 @@ pub(super) fn build_ports(state: &ServerState) -> Arc<AdvisorPorts> {
         let clock = Arc::new(|| chrono::Utc::now().fixed_offset());
         let dispatch: Arc<dyn MessagesDispatch> =
             Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
+        let executor = Arc::clone(&state.executor);
         let routing = (!state.config.model_list.is_empty()).then(|| {
             standalone_routing(
                 "anthropic_messages",
-                Arc::clone(&state.executor),
+                Arc::clone(&executor),
                 Arc::clone(&dispatch),
             )
         });
-        let deployments = Arc::from(state.executor.deployments.clone());
         AdvisorPorts {
             dispatch,
             routing,
-            deployments,
+            executor,
         }
     })
 }

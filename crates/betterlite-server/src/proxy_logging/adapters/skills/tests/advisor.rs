@@ -10,8 +10,10 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 
 use super::super::advisor::{AdvisorPorts, AdvisorTransport};
+use super::support::empty_config;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
+use crate::routes::tests::state_for;
 
 struct BodyDispatch {
     body: JsonMap,
@@ -70,10 +72,11 @@ fn sample_call(kwargs: &IndexMap<String, Json>) -> AdvisorSubCall<'_> {
 async fn skills_advisor_transport_direct_returns_the_reply_body() {
     let body: JsonMap = serde_json::from_str(r#"{"id":"msg_direct"}"#).unwrap();
     let expected = serde_json::from_value::<Json>(JsonValue::Object(body.clone())).unwrap();
+    let state = state_for(&empty_config());
     let ports = Arc::new(AdvisorPorts {
         dispatch: Arc::new(BodyDispatch { body }),
         routing: None,
-        deployments: Arc::from(Vec::new()),
+        executor: Arc::clone(&state.executor),
     });
     let transport = AdvisorTransport {
         ports: Arc::downgrade(&ports),
@@ -85,10 +88,11 @@ async fn skills_advisor_transport_direct_returns_the_reply_body() {
 
 #[tokio::test]
 async fn skills_advisor_transport_translates_gateway_failure() {
+    let state = state_for(&empty_config());
     let ports = Arc::new(AdvisorPorts {
         dispatch: Arc::new(FailingDispatch),
         routing: None,
-        deployments: Arc::from(Vec::new()),
+        executor: Arc::clone(&state.executor),
     });
     let transport = AdvisorTransport {
         ports: Arc::downgrade(&ports),

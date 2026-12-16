@@ -426,6 +426,26 @@ fn skills_transport_conflicts_accept_matching_and_absent_fields() {
     assert_transport_conflicts(&ports, &conflicting, "unlisted", false, &[]);
 }
 
+#[test]
+fn skills_transport_conflicts_ignore_deployments_without_api_key() {
+    let state = state_for(&support::load(
+        "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n",
+    ));
+    let ports = build_ports(&state);
+    let data = object(r#"{"api_key":"sk-explicit"}"#);
+    assert_transport_conflicts(&ports, &data, "messages-test", false, &[]);
+}
+
+#[test]
+fn skills_transport_conflicts_reject_empty_and_non_string_api_key() {
+    let state = state_for(&anthropic_config("http://127.0.0.1:1"));
+    let ports = build_ports(&state);
+    let non_string = object(r#"{"api_key":7}"#);
+    assert_transport_conflicts(&ports, &non_string, "messages-test", false, &["api_key"]);
+    let empty = object(r#"{"api_key":""}"#);
+    assert_transport_conflicts(&ports, &empty, "messages-test", false, &["api_key"]);
+}
+
 #[tokio::test]
 async fn skills_dispatch_rejects_transport_conflicts_with_the_routed_deployment() {
     let state = state_for(&anthropic_config("http://127.0.0.1:1"));
