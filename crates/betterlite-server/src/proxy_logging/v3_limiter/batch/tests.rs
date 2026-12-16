@@ -48,12 +48,12 @@ use betterlite_tokenizer::count::request::TokenRequest;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
-use super::install::BatchPorts;
+use super::install::{BatchPorts, install_batch_with_ports};
 use super::ports::files::{
     FileSourceError, KeyModelAccess, ProviderFileSource, client_args, optional_text,
 };
 use crate::proxy_logging::v3_limiter::{
-    HookPorts, V3Limiter, V3LimiterInputs, v3_limiter, v3_limiter_with_batch_ports,
+    HookPorts, V3Limiter, V3LimiterInputs, build_limiter, v3_limiter,
 };
 
 mod files_tests;
@@ -231,6 +231,19 @@ fn limiter_inputs(cache: Arc<DualCache<LocalMemoryOps>>) -> V3LimiterInputs {
     }
 }
 
+fn limiter_with_ports<Files, Access>(
+    inputs: V3LimiterInputs,
+    ports: BatchPorts<Files, Access>,
+) -> V3Limiter
+where
+    Files: BatchFileSource + 'static,
+    Access: BatchModelAccess<Error = Infallible> + 'static,
+{
+    let (hook, batch_shared) = build_limiter(inputs);
+    let batch_store = install_batch_with_ports(&hook, batch_shared, ports);
+    V3Limiter { hook, batch_store }
+}
+
 struct Rig {
     limiter: V3Limiter,
     cache: Arc<DualCache<LocalMemoryOps>>,
@@ -248,7 +261,7 @@ fn rig_fetch(response: BatchFileFetch) -> Rig {
         response,
         fetches: Arc::clone(&fetches),
     };
-    let limiter = v3_limiter_with_batch_ports(
+    let limiter = limiter_with_ports(
         limiter_inputs(Arc::clone(&cache)),
         BatchPorts {
             files,
@@ -454,7 +467,7 @@ async fn batch_limiter_v3_limiter_installs_batch_limiter() {
         response: BatchFileFetch::Content(FILE.as_bytes().to_vec()),
         fetches: Arc::clone(&fetches),
     };
-    let limiter = v3_limiter_with_batch_ports(
+    let limiter = limiter_with_ports(
         limiter_inputs(Arc::clone(&cache)),
         BatchPorts {
             files,

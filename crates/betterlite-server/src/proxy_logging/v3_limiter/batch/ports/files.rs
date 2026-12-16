@@ -64,39 +64,20 @@ impl ProviderFileRuntime {
     }
 }
 pub struct ProviderFileSource<T = ProxiedClient> {
-    transport: Option<T>,
-    environment: BTreeMap<String, String>,
-    settings: ResourceSdkSettings,
-}
-impl<T> ProviderFileSource<T>
-where
-    T: FileTransport + Clone + Send + Sync,
-{
-    #[must_use]
-    pub fn with_transport(
-        transport: T,
-        environment: BTreeMap<String, String>,
-        settings: ResourceSdkSettings,
-    ) -> Self {
-        Self {
-            transport: Some(transport),
-            environment,
-            settings,
-        }
-    }
+    pub(crate) transport: Option<T>,
+    pub(crate) environment: BTreeMap<String, String>,
+    pub(crate) settings: ResourceSdkSettings,
 }
 impl ProviderFileSource<ProxiedClient> {
     #[must_use]
-    pub fn new(
-        client: ProxiedClient,
-        policy: Arc<ProxyPolicy>,
-        environment: BTreeMap<String, String>,
-        settings: ResourceSdkSettings,
-    ) -> Self {
+    pub fn new(runtime: ProviderFileRuntime) -> Self {
         Self {
-            transport: Some(ProxiedClient { policy, ..client }),
-            environment,
-            settings,
+            transport: Some(ProxiedClient {
+                policy: runtime.policy,
+                ..runtime.client
+            }),
+            environment: runtime.environment,
+            settings: runtime.settings,
         }
     }
 }
@@ -108,12 +89,6 @@ impl Default for ProviderFileSource<ProxiedClient> {
             settings: ResourceSdkSettings::from(ConfiguredSettings::default()),
         }
     }
-}
-const fn http_failure(status: u16, message: String) -> BatchFileFetch {
-    BatchFileFetch::Http(BatchHttpError {
-        status,
-        detail: Json::Text(message),
-    })
 }
 type FetchResult = Result<BatchFileFetch, FileSourceError>;
 #[async_trait]
@@ -134,7 +109,10 @@ where
         let provider =
             optional_text(params, "custom_llm_provider")?.unwrap_or_else(|| String::from("openai"));
         if provider != "openai" {
-            return Ok(http_failure(400, format!("unsupported `{provider}`")));
+            return Ok(BatchFileFetch::Http(BatchHttpError {
+                status: 400,
+                detail: Json::Text(format!("unsupported `{provider}`")),
+            }));
         }
         let args = client_args(params, &self.settings, &self.environment)?;
         let Some(transport) = self.transport.clone() else {
@@ -163,10 +141,13 @@ pub(crate) fn client_args(
     environment: &BTreeMap<String, String>,
 ) -> Result<ClientArgs, FileSourceError> {
     let options = ResourceSdkRequestOptions {
-        api_key: optional_text(params, "api_key")?.map(SecretString::from),
         api_base: optional_text(params, "api_base")?,
+        api_version: None,
+        api_key: optional_text(params, "api_key")?.map(SecretString::from),
         organization: optional_text(params, "organization")?,
-        ..ResourceSdkRequestOptions::default()
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
     };
     let resolved = settings_with_environment(settings, environment);
     let api_key = resolved.openai_api_key(&options).cloned();

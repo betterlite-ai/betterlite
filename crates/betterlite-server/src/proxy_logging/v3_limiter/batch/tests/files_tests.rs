@@ -21,14 +21,17 @@ use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::transport::{FileTransport, StreamReply};
 use betterlite_rate_limit::request_stash::RequestStashSlot;
 use http::HeaderMap;
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use super::super::install::BatchPorts;
 use super::super::ports::files::{FileSourceError, ProviderFileRuntime, ProviderFileSource};
 use super::super::ports::inputs::RouterCredentials;
-use super::{AllowAccess, auth, batch_data, dual, hook_request, limiter_inputs};
-use crate::proxy_logging::v3_limiter::{v3_limiter_with_batch_ports, v3_limiter_with_runtime};
+use super::{
+    AllowAccess, auth, batch_data, dual, hook_request, limiter_inputs, limiter_with_ports,
+};
+use crate::proxy_logging::v3_limiter::v3_limiter_with_runtime;
 
 const FILE: &str = r#"{"custom_id":"c1","body":{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":5}}
 "#;
@@ -107,8 +110,42 @@ fn stub_source(
         reply,
         requests: Arc::clone(&requests),
     };
-    let source = ProviderFileSource::with_transport(transport, environment, settings);
+    let source = ProviderFileSource {
+        transport: Some(transport),
+        environment,
+        settings,
+    };
     (source, requests)
+}
+
+fn configured_settings(
+    api_key: Option<&str>,
+    openai_key: Option<&str>,
+    api_base: Option<&str>,
+    organization: Option<&str>,
+) -> ConfiguredSettings {
+    ConfiguredSettings {
+        api_base: api_base.map(str::to_owned),
+        api_version: None,
+        api_key: api_key.map(SecretString::from),
+        openai_key: openai_key.map(SecretString::from),
+        azure_key: None,
+        azure_ad_token: None,
+        organization: organization.map(str::to_owned),
+        vertex_project: None,
+        vertex_location: None,
+        openai_base_url: None,
+        openai_api_base: None,
+        openai_api_key: None,
+        openai_organization: None,
+        azure_api_base: None,
+        azure_api_version: None,
+        azure_openai_api_key: None,
+        azure_api_key: None,
+        vertexai_project: None,
+        vertexai_location: None,
+        vertexai_credentials: None,
+    }
 }
 
 #[tokio::test]
@@ -209,13 +246,12 @@ async fn batch_limiter_provider_source_falls_back_to_openai_api_base() {
 
 #[tokio::test]
 async fn batch_limiter_provider_source_prefers_params_then_settings_then_env() {
-    let configured = ConfiguredSettings {
-        api_key: Some(SecretString::from("litellm-key")),
-        openai_key: Some(SecretString::from("openai-key")),
-        api_base: Some("https://litellm.example/v1".to_owned()),
-        organization: Some("litellm-org".to_owned()),
-        ..ConfiguredSettings::default()
-    };
+    let configured = configured_settings(
+        Some("litellm-key"),
+        Some("openai-key"),
+        Some("https://litellm.example/v1"),
+        Some("litellm-org"),
+    );
     let environment = BTreeMap::from([
         ("OPENAI_API_KEY".to_owned(), "env-key".to_owned()),
         (
@@ -281,10 +317,7 @@ async fn batch_limiter_provider_source_prefers_params_then_settings_then_env() {
 
 #[tokio::test]
 async fn batch_limiter_provider_source_prefers_openai_key_before_env() {
-    let configured = ConfiguredSettings {
-        openai_key: Some(SecretString::from("openai-key")),
-        ..ConfiguredSettings::default()
-    };
+    let configured = configured_settings(None, Some("openai-key"), None, None);
     let environment = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "env-key".to_owned())]);
     let (source, requests) = stub_source(
         StubReply::Content(b"data".to_vec()),
@@ -307,34 +340,35 @@ async fn batch_limiter_provider_source_prefers_openai_key_before_env() {
     );
 }
 
+#[rstest]
+#[case::custom_provider("custom_llm_provider", Json::Bool(true))]
+#[case::api_key("api_key", Json::Bool(true))]
+#[case::api_base("api_base", Json::Number(Number::from(1_i64)))]
+#[case::organization("organization", Json::List(Vec::new()))]
 #[tokio::test]
-async fn batch_limiter_provider_source_rejects_invalid_fetch_parameters() {
+async fn batch_limiter_provider_source_rejects_invalid_fetch_parameters(
+    #[case] field: &str,
+    #[case] value: Json,
+) {
     let environment = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "env-key".to_owned())]);
     let (source, requests) = stub_source(
         StubReply::Content(b"data".to_vec()),
         environment,
         ResourceSdkSettings::from(ConfiguredSettings::default()),
     );
-    for (field, value) in [
-        ("custom_llm_provider", Json::Bool(true)),
-        ("api_key", Json::Bool(true)),
-        ("api_base", Json::Number(Number::from(1_i64))),
-        ("organization", Json::List(Vec::new())),
-    ] {
-        let params = JsonObject::from([(field.to_owned(), value)]);
-        let failure = source
-            .fetch(BatchFileRequest::Provider {
-                file_id: "file-1",
-                params: &params,
-                caller: None,
-            })
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            failure,
-            FileSourceError::InvalidParameter { field: rejected } if rejected == field
-        ));
-    }
+    let params = JsonObject::from([(field.to_owned(), value)]);
+    let failure = source
+        .fetch(BatchFileRequest::Provider {
+            file_id: "file-1",
+            params: &params,
+            caller: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        failure,
+        FileSourceError::InvalidParameter { field: rejected } if rejected == field
+    ));
     assert!(
         requests
             .lock()
@@ -414,7 +448,7 @@ async fn batch_limiter_provider_status_failure_passes_pre_call() {
         environment,
         ResourceSdkSettings::from(ConfiguredSettings::default()),
     );
-    let limiter = v3_limiter_with_batch_ports(
+    let limiter = limiter_with_ports(
         limiter_inputs(Arc::clone(&cache)),
         BatchPorts {
             files: source,
@@ -449,7 +483,7 @@ async fn batch_limiter_provider_transport_failure_passes_pre_call() {
         environment,
         ResourceSdkSettings::from(ConfiguredSettings::default()),
     );
-    let limiter = v3_limiter_with_batch_ports(
+    let limiter = limiter_with_ports(
         limiter_inputs(Arc::clone(&cache)),
         BatchPorts {
             files: source,
