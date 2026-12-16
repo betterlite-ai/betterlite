@@ -1,8 +1,20 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::future::{Future, pending, ready};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
+use super::rig::{args, chat_usage, chat_view, dec, map};
+use crate::cost::call_price::model_names::{
+    PrefetchTarget, ends_before_breakdown, normalized_usage, select_prefetch_target,
+};
+use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
+use crate::cost::completion::resolver::{
+    MetadataCacheKind, prefetch_target, together_category, uses_full_cache,
+};
+use crate::cost::completion::tool_source::tool_metadata;
+use crate::cost::context::ProviderInference as _;
+use crate::cost::image_dispatch::policy::ImageResponseView;
+use crate::cost::prepare::{BillingTokenCounter, DictionaryResponse, ResponseView, TypedResponse};
+use crate::cost::realtime::RealtimeBilling;
+use crate::cost::special::policy::ModelResolver as _;
+use crate::cost::usage::{BillingUsage, ResponseKind};
+use crate::routes::CallType;
+use async_trait::async_trait;
 use betterlite_config::sections::full_model_metadata::TogetherLimits;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::cost_usage::transcription::{
@@ -27,24 +39,12 @@ use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_fees::model_info::Rate;
 use betterlite_models::tool_fees::ports::ToolPriceSource as _;
 use betterlite_models::usage_sum::Usage as SumUsage;
-
+use betterlite_tokenizer::count::error::CountError;
 use rstest::rstest;
-
-use super::rig::{args, chat_usage, chat_view, dec, map};
-use crate::cost::call_price::model_names::{
-    PrefetchTarget, ends_before_breakdown, normalized_usage, select_prefetch_target,
-};
-use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
-use crate::cost::completion::resolver::{MetadataCacheKind, together_category, uses_full_cache};
-use crate::cost::completion::tool_source::tool_metadata;
-use crate::cost::context::ProviderInference as _;
-use crate::cost::image_dispatch::policy::ImageResponseView;
-use crate::cost::prepare::{DictionaryResponse, ResponseView, TypedResponse};
-use crate::cost::realtime::RealtimeBilling;
-use crate::cost::special::policy::ModelResolver as _;
-use crate::cost::usage::{BillingUsage, ResponseKind};
-use crate::routes::CallType;
-
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, pending, ready};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 const CATALOG: &str = r#"{
     "gpt-4o": {
         "litellm_provider": "openai",
@@ -97,15 +97,12 @@ const CATALOG: &str = r#"{
         "output_cost_per_token": 0.002
     }
 }"#;
-
 fn whole(model: &str) -> String {
     model.to_owned()
 }
-
 fn unsplit(model: &str) -> (Option<&str>, &str) {
     (None, model)
 }
-
 fn lookup() -> CatalogLookup {
     CatalogLookup::new(
         CATALOG.as_bytes(),
@@ -117,7 +114,6 @@ fn lookup() -> CatalogLookup {
     )
     .expect("the fixture catalog parses")
 }
-
 fn settings() -> LookupSettings {
     LookupSettings {
         known_model_names: BTreeSet::new(),
@@ -133,7 +129,6 @@ fn settings() -> LookupSettings {
         },
     }
 }
-
 #[test]
 fn an_effective_lookup_resolves_the_provider_prefixed_name() {
     let found = lookup()
@@ -144,14 +139,12 @@ fn an_effective_lookup_resolves_the_provider_prefixed_name() {
         Some(Scalar::Number(_))
     ));
 }
-
 #[test]
 fn a_raw_lookup_reads_only_the_exact_key() {
     let lookup = lookup();
     assert!(lookup.raw_cost_map_entry("gpt-4o").is_some());
     assert!(lookup.raw_cost_map_entry("openai/gpt-4o").is_none());
 }
-
 #[test]
 fn an_unknown_model_comes_back_absent_from_every_lookup() {
     let lookup = lookup();
@@ -163,7 +156,6 @@ fn an_unknown_model_comes_back_absent_from_every_lookup() {
     );
     assert!(lookup.raw_cost_map_entry("no-such-model").is_none());
 }
-
 #[test]
 fn a_tiered_entry_decodes_its_tiers_and_a_plain_one_has_none() {
     let lookup = lookup();
@@ -178,7 +170,6 @@ fn a_tiered_entry_decodes_its_tiers_and_a_plain_one_has_none() {
     assert!(plain.off_peak_pricing.is_none());
     assert!(!plain.off_peak_cache_read_present);
 }
-
 // The projection LiteLLM's get_model_info returns keeps the search context and drops the other tool rates.
 #[test]
 fn the_tool_info_keeps_the_search_context_and_the_projection_drops_the_other_rates() {
@@ -197,7 +188,6 @@ fn the_tool_info_keeps_the_search_context_and_the_projection_drops_the_other_rat
     assert_eq!(info.code_interpreter_per_session, Rate::Absent);
     let _error = lookup().model_info("no-such-model", None).unwrap_err();
 }
-
 #[test]
 fn the_container_rate_comes_from_the_providers_container_entry() {
     let lookup = lookup();
@@ -209,7 +199,6 @@ fn the_container_rate_comes_from_the_providers_container_entry() {
     );
     let _error = lookup.container_session_rate("anthropic").unwrap_err();
 }
-
 #[test]
 fn a_prefixed_model_resolves_to_its_provider_and_a_blank_one_to_none() {
     let lookup = lookup();
@@ -223,19 +212,15 @@ fn a_prefixed_model_resolves_to_its_provider_and_a_blank_one_to_none() {
     ));
     let _error = lookup.inferred_provider("").unwrap_err();
 }
-
 const HF: Option<&str> = Some("huggingface");
 const MODEL: &str = "org/model";
 const CONFIG: &str = "https://huggingface.co/org/model/raw/main/config.json";
-
 struct MapHf {
     replies: BTreeMap<String, Vec<u8>>,
     urls: Arc<Mutex<Vec<String>>>,
 }
-
 impl ModelInfoClient for MapHf {
     type Error = NoHfConfig;
-
     fn get(
         &self,
         request: &ModelInfoRequest,
@@ -251,12 +236,9 @@ impl ModelInfoClient for MapHf {
         )
     }
 }
-
 struct PendingHf;
-
 impl ModelInfoClient for PendingHf {
     type Error = NoHfConfig;
-
     fn get(
         &self,
         _request: &ModelInfoRequest,
@@ -264,7 +246,6 @@ impl ModelInfoClient for PendingHf {
         pending()
     }
 }
-
 fn configured<Client>(client: Client) -> CatalogLookup<Client>
 where
     Client: ModelInfoClient,
@@ -280,7 +261,6 @@ where
     )
     .unwrap()
 }
-
 fn mapped() -> (CatalogLookup<MapHf>, Arc<Mutex<Vec<String>>>) {
     let urls = Arc::new(Mutex::new(Vec::new()));
     let client = MapHf {
@@ -292,7 +272,16 @@ fn mapped() -> (CatalogLookup<MapHf>, Arc<Mutex<Vec<String>>>) {
     };
     (configured(client), urls)
 }
-
+struct Counter;
+#[async_trait]
+impl BillingTokenCounter for Counter {
+    async fn count_messages(&self, _model: &str, _messages: &[Json]) -> Result<usize, CountError> {
+        Ok(3)
+    }
+    async fn count_text(&self, _model: &str, text: &str) -> Result<usize, CountError> {
+        Ok(text.chars().count())
+    }
+}
 fn assert_hf(lookup: &dyn PriceLookup, expected: Option<i64>) {
     let record = lookup.effective_model_info(MODEL, HF).unwrap();
     assert!(
@@ -308,15 +297,14 @@ fn assert_hf(lookup: &dyn PriceLookup, expected: Option<i64>) {
     };
     assert_eq!(tokens, expected);
 }
-
 fn target(model: &str, provider: Option<&str>) -> PrefetchTarget {
     PrefetchTarget {
         model: model.to_owned(),
         provider: provider.map(str::to_owned),
         region: None,
+        selected_model: None,
     }
 }
-
 fn selected_target(target: PrefetchTarget, call_type: CallType) -> Option<PrefetchTarget> {
     select_prefetch_target(
         &lookup(),
@@ -326,7 +314,6 @@ fn selected_target(target: PrefetchTarget, call_type: CallType) -> Option<Prefet
         &TogetherLimits::default(),
     )
 }
-
 #[tokio::test]
 async fn prefetch_fills_hf_metadata() {
     let (catalog, urls) = mapped();
@@ -344,14 +331,12 @@ async fn prefetch_fills_hf_metadata() {
     );
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
 }
-
 #[tokio::test]
 async fn refusing_transport_stays_soft() {
     let catalog = configured(NoHfConfig);
     catalog.prefetch_model_info(MODEL, HF, None).await;
     assert_hf(&catalog, None);
 }
-
 #[tokio::test]
 async fn pending_transport_answers_soft() {
     let catalog = configured(PendingHf);
@@ -379,7 +364,6 @@ async fn pending_transport_answers_soft() {
             .is_none()
     );
 }
-
 #[tokio::test]
 async fn second_prefetch_hits_cache() {
     let (catalog, urls) = mapped();
@@ -389,7 +373,6 @@ async fn second_prefetch_hits_cache() {
     assert_hf(&catalog, Some(4096));
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
 }
-
 #[tokio::test]
 async fn mapped_model_needs_no_fetch() {
     let (catalog, urls) = mapped();
@@ -402,7 +385,6 @@ async fn mapped_model_needs_no_fetch() {
     );
     assert!(urls.lock().unwrap().is_empty());
 }
-
 #[tokio::test]
 async fn prefetch_uses_the_price_key() {
     let (catalog, urls) = mapped();
@@ -437,7 +419,6 @@ async fn prefetch_uses_the_price_key() {
     );
     assert_eq!(inferred_urls.lock().unwrap().as_slice(), [inferred_url]);
 }
-
 #[test]
 fn resolved_record_keeps_nested_values() {
     let lookup = lookup();
@@ -457,7 +438,6 @@ fn resolved_record_keeps_nested_values() {
         Some(Json::Object(_))
     ));
 }
-
 #[rstest]
 #[case::parent_segment("../org/model")]
 #[case::inner_parent("org/../model")]
@@ -481,7 +461,6 @@ async fn unsafe_repository_path_skips_fetch(#[case] model: &str) {
     );
     assert!(urls.lock().unwrap().is_empty());
 }
-
 #[tokio::test]
 async fn oversized_repository_segment_skips_fetch() {
     let (catalog, urls) = mapped();
@@ -498,7 +477,6 @@ async fn oversized_repository_segment_skips_fetch() {
     );
     assert!(urls.lock().unwrap().is_empty());
 }
-
 #[tokio::test]
 async fn segment_at_limit_fetches() {
     let model = format!("org/{}", "a".repeat(128));
@@ -520,7 +498,6 @@ async fn segment_at_limit_fetches() {
         matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
     );
 }
-
 #[rstest]
 #[case::punctuated("org_1/model.v2-beta")]
 #[case::eight_segments("a/b/c/d/e/f/g/h")]
@@ -531,7 +508,6 @@ async fn punctuated_repository_name_fetches(#[case] model: &str) {
     catalog.prefetch_model_info(model, HF, None).await;
     assert_eq!(urls.lock().unwrap().as_slice(), [config]);
 }
-
 #[tokio::test]
 async fn sync_lookup_starts_fetch() {
     let urls = Arc::new(Mutex::new(Vec::new()));
@@ -545,7 +521,6 @@ async fn sync_lookup_starts_fetch() {
     assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
 }
-
 #[rstest]
 #[case::zero(br#"{"max_position_embeddings":0}"#, Some(0))]
 #[case::null(br#"{"max_position_embeddings":null}"#, None)]
@@ -561,7 +536,6 @@ async fn config_limit(#[case] body: &[u8], #[case] expected: Option<i64>) {
     assert_hf(&catalog, expected);
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
 }
-
 #[test]
 fn full_cache_mirrors_the_helper_cache_limit() {
     let cached = lookup().with_cache(ModelInfoCache::new(7));
@@ -571,7 +545,6 @@ fn full_cache_mirrors_the_helper_cache_limit() {
     assert_eq!(mapped_catalog.cache.cache_info().maxsize, 64);
     assert_eq!(mapped_catalog.full_cache.cache_info().maxsize, 64);
 }
-
 #[tokio::test]
 async fn prefetch_full_fills_only_the_full_cache() {
     let (catalog, urls) = mapped();
@@ -589,7 +562,6 @@ async fn prefetch_full_fills_only_the_full_cache() {
     assert_hf(&catalog, Some(4096));
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
 }
-
 #[test]
 fn search_prefetch_names_follow_the_model_shape() {
     let plain = selected_target(target("foo", Some("huggingface")), CallType::Search)
@@ -602,7 +574,6 @@ fn search_prefetch_names_follow_the_model_shape() {
         .expect("a repository path keeps its name");
     assert_eq!(path.model, "org/model");
 }
-
 #[test]
 fn together_targets_follow_the_cost_branches() {
     let computer = selected_target(
@@ -636,7 +607,6 @@ fn together_targets_follow_the_cost_branches() {
     .expect("a registry priced together model keeps its name");
     assert_eq!(registry.model, "together_ai/registry-7b");
 }
-
 #[test]
 fn replicate_targets_follow_the_cost_branches() {
     let catalogued = selected_target(
@@ -651,7 +621,6 @@ fn replicate_targets_follow_the_cost_branches() {
     );
     assert!(unmapped.is_none());
 }
-
 #[test]
 fn response_usage_present_reads_each_response_shape() {
     let usage = chat_usage(10, 5);
@@ -684,7 +653,6 @@ fn response_usage_present_reads_each_response_shape() {
     assert!(normalized_usage(&args(Some(&chat))).is_some());
     assert!(normalized_usage(&args(Some(&realtime))).is_some());
 }
-
 #[test]
 fn ends_before_breakdown_stops_protocol_and_video_calls() {
     let usage = chat_usage(10, 5);
@@ -705,7 +673,6 @@ fn ends_before_breakdown_stops_protocol_and_video_calls() {
     assert!(ends_before_breakdown(&normal, CallType::VectorStoreSearch));
     assert!(ends_before_breakdown(&normal, CallType::AvectorStoreSearch));
 }
-
 #[test]
 fn ends_before_breakdown_handles_realtime() {
     let usage = chat_usage(10, 5);
@@ -732,7 +699,6 @@ fn ends_before_breakdown_handles_realtime() {
         CallType::PrivateArealtime
     ));
 }
-
 #[test]
 fn ends_before_breakdown_handles_images() {
     let usage = chat_usage(10, 5);
@@ -758,7 +724,6 @@ fn ends_before_breakdown_handles_images() {
         CallType::ImageGeneration
     ));
 }
-
 fn typed_usage(kind: ResponseKind, usage: BillingUsage<'_>) -> ResponseView<'_> {
     ResponseView::Typed(TypedResponse {
         kind,
@@ -768,7 +733,6 @@ fn typed_usage(kind: ResponseKind, usage: BillingUsage<'_>) -> ResponseView<'_> 
         hidden_params: None,
     })
 }
-
 #[test]
 fn response_usage_present_normalizes_transcription_usage() {
     let duration = TranscriptionUsage::Duration { seconds: 12.5_f64 };
@@ -798,7 +762,6 @@ fn response_usage_present_normalizes_transcription_usage() {
     assert!(normalized_usage(&args(Some(&tokens_view))).is_some());
     assert!(normalized_usage(&args(Some(&dictionary))).is_none());
 }
-
 #[test]
 fn response_usage_present_normalizes_decisions_usage() {
     let ir: DecisionsUsage = serde_json::from_str(
@@ -820,7 +783,6 @@ fn response_usage_present_normalizes_decisions_usage() {
     assert!(normalized_usage(&args(Some(&absent))).is_none());
     assert!(normalized_usage(&args(Some(&mismatched))).is_none());
 }
-
 #[test]
 fn together_categories_use_the_first_matching_signed_limit() {
     let tiers = TogetherLimits {
@@ -840,7 +802,6 @@ fn together_categories_use_the_first_matching_signed_limit() {
         "embed-356m"
     );
 }
-
 #[test]
 fn together_rounds_the_first_size_above_exact_binary_precision() {
     let limits = TogetherLimits {
@@ -853,7 +814,6 @@ fn together_rounds_the_first_size_above_exact_binary_precision() {
     let larger = "togethercomputer/example-9007199254740994b-7b";
     assert_eq!(tier(larger), larger);
 }
-
 #[test]
 fn configured_tiers_change_the_prefetch_target() {
     let tiers = TogetherLimits {
@@ -885,7 +845,6 @@ fn configured_tiers_change_the_prefetch_target() {
     .expect("a togethercomputer model is selected");
     assert_eq!(platform.model, "together-ai-4.1b-8b");
 }
-
 #[rstest]
 #[case::four("4b", "together-ai-up-to-4b")]
 #[case::eight("8b", "together-ai-4.1b-8b")]
@@ -902,7 +861,6 @@ fn together_chat_thresholds_are_inclusive(#[case] model: &str, #[case] expected:
         expected
     );
 }
-
 #[rstest]
 #[case::speech(CallType::Speech)]
 #[case::async_speech(CallType::Aspeech)]
@@ -917,7 +875,6 @@ fn together_chat_thresholds_are_inclusive(#[case] model: &str, #[case] expected:
 fn full_model_pricing_uses_the_full_cache(#[case] call_type: CallType) {
     assert!(uses_full_cache(call_type));
 }
-
 #[rstest]
 #[case::completion(CallType::Completion)]
 #[case::search(CallType::Search)]
@@ -925,7 +882,6 @@ fn full_model_pricing_uses_the_full_cache(#[case] call_type: CallType) {
 fn other_calls_use_the_helper_cache(#[case] call_type: CallType) {
     assert!(!uses_full_cache(call_type));
 }
-
 #[test]
 fn tool_billing_reads_model_info_for_builtin_tools() {
     let web = r#"{"other":{"usage":{"server_tool_use":{"web_search_requests":1}}}}"#;
@@ -953,7 +909,6 @@ fn tool_billing_reads_model_info_for_builtin_tools() {
         Some(MetadataCacheKind::Full)
     ));
 }
-
 #[rstest]
 #[case::positive(1, true)]
 #[case::zero(0, false)]
@@ -971,7 +926,6 @@ fn server_search_counts_need_positive_calls(#[case] count: i64, #[case] expected
     usage.prompt_tokens_details = Some(map(r#"{"web_search_requests":0}"#));
     assert!(tool_metadata(&inputs, "openai", Some(&usage)).is_some());
 }
-
 #[tokio::test]
 async fn a_soft_sync_read_cannot_mask_a_later_download() {
     let (catalog, urls) = mapped();
@@ -985,7 +939,6 @@ async fn a_soft_sync_read_cannot_mask_a_later_download() {
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
     assert_hf(&lookup, Some(4096));
 }
-
 #[tokio::test]
 async fn priced_catalog_reads_populate_the_full_cache() {
     let catalog = lookup().with_cache(ModelInfoCache::new(1));
@@ -995,4 +948,29 @@ async fn priced_catalog_reads_populate_the_full_cache() {
     let entry = catalog.full_cache.find("gpt-4o", Some("openai"), None);
     assert!(entry.is_some());
     assert!(catalog.cache.find("gpt-4o", Some("openai"), None).is_some());
+}
+#[tokio::test]
+async fn unresolved_base_model_prefetches_the_hugging_face_fallback() {
+    let usage = chat_usage(10, 5);
+    let response = chat_view(&usage, None, None);
+    let mut call = args(Some(&response));
+    call.billing.model = Some("huggingface/org/model");
+    call.billing.custom_llm_provider = None;
+    call.billing.base_model = Some("openai");
+    let source = lookup();
+    let resolved = prefetch_target(&source, &call.billing, &Counter)
+        .await
+        .expect("the billing model fallback resolves");
+    assert_eq!(resolved.model, MODEL);
+    assert_eq!(resolved.provider.as_deref(), HF);
+    let (catalog, urls) = mapped();
+    catalog
+        .prefetch_with(
+            MetadataCacheKind::Full,
+            &catalog.hf,
+            &resolved.model,
+            "huggingface",
+        )
+        .await;
+    assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
 }

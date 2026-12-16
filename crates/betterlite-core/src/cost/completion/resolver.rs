@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_config::sections::full_model_metadata::TogetherLimits;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::off_peak::schema::OffPeakBlockEntry;
@@ -12,6 +10,7 @@ use betterlite_models::tiered_pricing::Tier;
 use num_traits::ToPrimitive as _;
 use serde::Deserialize;
 use serde_json::value::RawValue;
+use std::collections::BTreeMap;
 
 use super::lookup::CatalogLookup;
 use crate::cost::call_price::model_names::PrefetchTarget;
@@ -22,9 +21,7 @@ use crate::cost::prepare::{
 };
 use crate::cost::special::policy::ModelResolver;
 use crate::routes::CallType;
-
 const CACHE_READ_KEY: &str = "cache_read_input_token_cost";
-
 #[derive(Deserialize)]
 struct Tables<'raw> {
     #[serde(borrow, default)]
@@ -32,7 +29,6 @@ struct Tables<'raw> {
     #[serde(borrow, default)]
     off_peak_pricing: Option<&'raw RawValue>,
 }
-
 pub(super) fn priced_model(raw: &str) -> Option<PricedModel> {
     let record = serde_json::from_str(raw).ok()?;
     let tables: Tables<'_> = serde_json::from_str(raw).ok()?;
@@ -55,7 +51,6 @@ pub(super) fn priced_model(raw: &str) -> Option<PricedModel> {
         off_peak_cache_read_present,
     })
 }
-
 const CHAT: [&str; 6] = [
     "together-ai-up-to-4b",
     "together-ai-4.1b-8b",
@@ -68,7 +63,6 @@ const EMBEDDING: [&str; 2] = [
     "together-ai-embedding-up-to-150m",
     "together-ai-embedding-151m-to-350m",
 ];
-
 pub(crate) fn together_category(tiers: &TogetherLimits, model: &str, kind: CallType) -> String {
     let (suffix, limits, labels) = if matches!(kind, CallType::Embedding | CallType::Aembedding) {
         ('m', tiers.embedding.as_slice(), EMBEDDING.as_slice())
@@ -89,7 +83,6 @@ pub(crate) fn together_category(tiers: &TogetherLimits, model: &str, kind: CallT
         .and_then(|index| labels.get(index))
         .map_or(name, |label| (*label).to_owned())
 }
-
 #[must_use]
 pub const fn uses_full_cache(call_type: CallType) -> bool {
     matches!(
@@ -117,7 +110,6 @@ pub enum MetadataCacheKind {
     Full,
     Tool,
 }
-
 impl<Client: ModelInfoClient> ModelResolver for CatalogLookup<Client> {
     type Failure = ResolutionError;
 
@@ -139,7 +131,6 @@ impl<Client: ModelInfoClient> ProviderInference for CatalogLookup<Client> {
         inferred_provider(model, &self.resolution()).ok_or(NoProvider)
     }
 }
-
 fn request_target(
     lookup: &CatalogLookup,
     billing: &CompletionBillingInput<'_>,
@@ -153,13 +144,14 @@ fn request_target(
         router_model_id: billing.router_model_id,
         region_name: billing.region_name,
     };
+    let model = billing_model_name(&identity, lookup, lookup)?;
     Some(PrefetchTarget {
-        model: billing_model_name(&identity, lookup, lookup)?,
+        selected_model: Some(model.clone()),
+        model,
         provider: billing.custom_llm_provider.map(str::to_owned),
         region: billing.region_name.map(str::to_owned),
     })
 }
-
 // Preparing a bare prompt here would invoke the endpoint's token counter twice.
 pub async fn prefetch_target(
     lookup: &CatalogLookup,
@@ -168,24 +160,38 @@ pub async fn prefetch_target(
 ) -> Option<PrefetchTarget> {
     // A response can name a model even when the call has no billing target.
     billing.model?;
-    let mut target = if matches!(billing.response, None | Some(ResponseView::Other)) {
-        request_target(lookup, billing)?
-    } else {
-        match prepare(billing, lookup, lookup, counter).await.ok()? {
-            PreparedCompletion::WebsocketPartitions(_) => request_target(lookup, billing)?,
-            PreparedCompletion::Attempts(attempts) => {
-                let first = attempts.attempts.into_iter().next()?;
-                if !matches!(first.outcome, AttemptOutcome::Ready(_)) {
-                    return None;
-                }
-                PrefetchTarget {
-                    model: first.model?,
-                    provider: first.custom_llm_provider,
-                    region: first.region_name,
-                }
-            }
+    if matches!(billing.response, None | Some(ResponseView::Other)) {
+        return resolved_target(lookup, billing, request_target(lookup, billing)?);
+    }
+    match prepare(billing, lookup, lookup, counter).await.ok()? {
+        PreparedCompletion::WebsocketPartitions(_) => {
+            resolved_target(lookup, billing, request_target(lookup, billing)?)
         }
-    };
+        PreparedCompletion::Attempts(attempts) => {
+            let selected = attempts.selected_model.clone();
+            attempts
+                .attempts
+                .into_iter()
+                .filter_map(|attempt| {
+                    if !matches!(attempt.outcome, AttemptOutcome::Ready(_)) {
+                        return None;
+                    }
+                    Some(PrefetchTarget {
+                        model: attempt.model?,
+                        provider: attempt.custom_llm_provider,
+                        region: attempt.region_name,
+                        selected_model: selected.clone(),
+                    })
+                })
+                .find_map(|target| resolved_target(lookup, billing, target))
+        }
+    }
+}
+fn resolved_target(
+    lookup: &CatalogLookup,
+    billing: &CompletionBillingInput<'_>,
+    mut target: PrefetchTarget,
+) -> Option<PrefetchTarget> {
     if target.provider.is_none() {
         let resolved = lookup.resolve_model(&target.model).ok()?;
         target.model = resolved.model;

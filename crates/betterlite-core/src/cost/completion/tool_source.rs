@@ -15,12 +15,12 @@ use betterlite_models::tool_signals::response::{
     ToolBillingResponse, includes_file_search_call, includes_web_search_call,
 };
 use serde::Deserialize;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::args::CompletionArgs;
 use super::lookup::CatalogLookup;
 use crate::cost::prepare::ResponseView;
 use crate::cost::usage::ResponseKind;
-
 // Maps and web search share the same provider-prefix retry.
 #[must_use]
 pub fn tool_metadata(
@@ -47,7 +47,6 @@ pub fn tool_metadata(
         None
     }
 }
-
 fn reports_search(usage: &Usage) -> bool {
     let details = [
         usage.server_tool_use.as_ref(),
@@ -155,6 +154,46 @@ struct Entry {
     code_session: Cell,
 }
 
+// The last attempt that read tool metadata, saved for the deferred metadata prefetch.
+#[derive(Default)]
+pub struct ToolReads {
+    winner: Mutex<Option<(String, Option<String>)>>,
+}
+impl ToolReads {
+    pub fn record(&self, model: &str, provider: Option<&str>) {
+        let mut winner = self.winner.lock().unwrap_or_else(PoisonError::into_inner);
+        let replace = winner
+            .as_ref()
+            .is_none_or(|(old, _)| old.as_str() != model || provider.is_some());
+        if replace {
+            *winner = Some((model.to_owned(), provider.map(str::to_owned)));
+        }
+    }
+    #[must_use]
+    pub fn winner(&self) -> Option<(String, Option<String>)> {
+        self.winner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+pub struct RecordedSource<'source, Source: ?Sized> {
+    pub source: &'source Source,
+    pub reads: Arc<ToolReads>,
+}
+impl<Source: ToolPriceSource + Sync + ?Sized> ToolPriceSource for RecordedSource<'_, Source> {
+    fn model_info(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Result<ToolModelInfo, LookupFailed> {
+        self.reads.record(model, custom_llm_provider);
+        self.source.model_info(model, custom_llm_provider)
+    }
+    fn container_session_rate(&self, provider: &str) -> Result<Rate, LookupFailed> {
+        self.source.container_session_rate(provider)
+    }
+}
 impl<Client: ModelInfoClient> ToolPriceSource for CatalogLookup<Client> {
     fn model_info(
         &self,

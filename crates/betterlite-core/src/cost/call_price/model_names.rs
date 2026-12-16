@@ -27,7 +27,6 @@ pub struct ModelNames {
 
 const MAX_REPOSITORY_SEGMENTS: usize = 8;
 const MAX_REPOSITORY_SEGMENT_BYTES: usize = 128;
-
 pub(crate) fn bounded_repo_path(model: &str) -> bool {
     model.split('/').enumerate().all(|(index, segment)| {
         index < MAX_REPOSITORY_SEGMENTS
@@ -40,7 +39,6 @@ pub(crate) fn bounded_repo_path(model: &str) -> bool {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
     })
 }
-
 // The model after repeated leading `provider/` chains collapse to one.
 fn collapse<'name>(model: &'name str, prefix: &str) -> &'name str {
     let mut current = model;
@@ -65,7 +63,6 @@ pub fn select(
         env.resolution,
     )
 }
-
 pub fn names_for(
     model: &str,
     custom_llm_provider: Option<&str>,
@@ -112,14 +109,13 @@ pub fn names_for(
         without_prefix: without_prefix.to_owned(),
     })
 }
-
 // What a metadata prefetch resolves to before it picks the metadata key.
 pub struct PrefetchTarget {
     pub model: String,
     pub provider: Option<String>,
     pub region: Option<String>,
+    pub selected_model: Option<String>,
 }
-
 // Ports completion_cost's search, Together category and unmapped Replicate decisions before metadata is fetched.
 pub fn select_prefetch_target(
     lookup: &dyn PriceLookup,
@@ -141,7 +137,6 @@ pub fn select_prefetch_target(
     }
     Some(target)
 }
-
 fn search_model(target: &PrefetchTarget) -> String {
     let provider = target.provider.as_deref().unwrap_or_default();
     if provider.is_empty() || target.model.contains('/') {
@@ -149,14 +144,12 @@ fn search_model(target: &PrefetchTarget) -> String {
     }
     format!("{provider}/search")
 }
-
 fn selects_together_category(lookup: &dyn PriceLookup, target: &PrefetchTarget) -> bool {
     let named = target.model.contains("togethercomputer")
         || target.model.contains("together_ai")
         || target.provider.as_deref() == Some("together_ai");
     named && !model_has_registry_pricing(&target.model, &RegistryCostMap { lookup })
 }
-
 fn unmapped_replicate(
     lookup: &dyn PriceLookup,
     replicate_models: &ProviderModelSets,
@@ -168,11 +161,9 @@ fn unmapped_replicate(
         .is_some_and(|models| models.contains(model));
     (listed || model.contains("replicate")) && lookup.raw_cost_map_entry(model).is_none()
 }
-
 struct RegistryCostMap<'lookup> {
     lookup: &'lookup dyn PriceLookup,
 }
-
 impl CostMap for RegistryCostMap<'_> {
     fn has_price_entry(&self, key: &str) -> bool {
         self.lookup
@@ -180,7 +171,6 @@ impl CostMap for RegistryCostMap<'_> {
             .is_some_and(|entry| entry.contains_key("input_cost_per_token"))
     }
 }
-
 // The video call types whose metadata pricing needs are decided by duration and reported cost.
 #[must_use]
 pub const fn is_video_call(call_type: CallType) -> bool {
@@ -194,7 +184,6 @@ pub const fn is_video_call(call_type: CallType) -> bool {
             | CallType::AvideoRemix
     )
 }
-
 // Video pricing downloads metadata only when duration pricing needs it: no deployment table and no reported cost.
 #[must_use]
 pub fn video_fetches_metadata(lookup: &dyn PriceLookup, args: &CompletionArgs<'_>) -> bool {
@@ -211,7 +200,6 @@ pub fn video_fetches_metadata(lookup: &dyn PriceLookup, args: &CompletionArgs<'_
     };
     matches!(deployment_info(&query, lookup), Ok(None))
 }
-
 // Logged charges compute a token-type breakdown only when the normalized cost usage exists.
 #[must_use]
 pub fn normalized_usage(args: &CompletionArgs<'_>) -> Option<Usage> {
@@ -240,7 +228,6 @@ pub fn normalized_usage(args: &CompletionArgs<'_>) -> Option<Usage> {
     };
     get_usage_object(&billing).ok().flatten()
 }
-
 // Ports completion_cost branches that return before get_token_type_cost_breakdown runs.
 #[must_use]
 pub fn ends_before_breakdown(args: &CompletionArgs<'_>, call_type: CallType) -> bool {
@@ -264,7 +251,6 @@ pub fn ends_before_breakdown(args: &CompletionArgs<'_>, call_type: CallType) -> 
     call_type == CallType::PrivateArealtime
         && matches!(args.billing.response, Some(ResponseView::Realtime { .. }))
 }
-
 #[must_use]
 pub const fn is_image_response(args: &CompletionArgs<'_>, call_type: CallType) -> bool {
     let image_call = args.charge.passthrough_image
@@ -281,7 +267,6 @@ pub const fn is_image_response(args: &CompletionArgs<'_>, call_type: CallType) -
             ImageResponseView::Image(_)
         )
 }
-
 pub(crate) fn inferred_hf(
     model: &str,
     provider: Option<&str>,
