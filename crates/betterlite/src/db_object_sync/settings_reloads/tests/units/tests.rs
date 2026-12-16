@@ -15,7 +15,7 @@ use std::convert::Infallible;
 use std::error::Error as _;
 use std::future::{Future as _, poll_fn};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, PoisonError};
 use std::task::Poll;
 use std::thread;
@@ -222,7 +222,7 @@ fn selection_installs_and_drops_through_the_lookup_cell() {
 struct RetirementProbe {
     notify_drop: Option<oneshot::Sender<()>>,
     ran_on_runtime: Arc<AtomicBool>,
-    gate: Option<Receiver<()>>,
+    gate: Option<oneshot::Receiver<()>>,
     dropped: Arc<AtomicUsize>,
 }
 
@@ -235,8 +235,8 @@ impl Drop for RetirementProbe {
         if let Some(notify_drop) = self.notify_drop.take() {
             let _sent = notify_drop.send(());
         }
-        if let Some(gate) = &self.gate {
-            let _released = gate.recv();
+        if let Some(gate) = self.gate.take() {
+            let _released = gate.blocking_recv();
         }
     }
 }
@@ -270,7 +270,7 @@ struct ProbeHandle {
 }
 
 fn probe_state(
-    gate: Option<Receiver<()>>,
+    gate: Option<oneshot::Receiver<()>>,
     dropped: Arc<AtomicUsize>,
     ran_on_runtime: Arc<AtomicBool>,
 ) -> (ManagerState, oneshot::Receiver<()>) {
@@ -292,7 +292,7 @@ fn probe_state(
     (state, finished)
 }
 
-fn probe_manager(gate: Option<Receiver<()>>) -> (ManagerState, ProbeHandle) {
+fn probe_manager(gate: Option<oneshot::Receiver<()>>) -> (ManagerState, ProbeHandle) {
     let dropped = Arc::new(AtomicUsize::new(0));
     let ran_on_runtime = Arc::new(AtomicBool::new(false));
     let (state, finished) = probe_state(gate, dropped, Arc::clone(&ran_on_runtime));
@@ -370,7 +370,7 @@ async fn replacing_retires_the_previous_manager_off_the_runtime() {
 #[test]
 fn dropping_the_selection_drains_a_retiring_manager() {
     let lookup = SecretLookup::environment_only();
-    let (gate_sender, gate) = sync_channel(1);
+    let (gate_sender, gate) = oneshot::channel();
     let mut selection =
         SelectingSecretManager::new(Arc::clone(&lookup.manager), Settings::default(), None)
             .expect("the retirement worker starts");
@@ -397,7 +397,7 @@ fn dropping_the_selection_drains_a_retiring_manager() {
             .recv_timeout(Duration::from_millis(100))
             .is_err()
     );
-    let _released = gate_sender.try_send(());
+    let _released = gate_sender.send(());
     finished_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("the selection drop waits for the retiring worker");
@@ -432,7 +432,7 @@ fn fill_retirement_queue(
 #[tokio::test]
 async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
     let lookup = SecretLookup::environment_only();
-    let (gate_sender, gate) = sync_channel(1);
+    let (gate_sender, gate) = oneshot::channel();
     let dropped = Arc::new(AtomicUsize::new(0));
     let ran_on_runtime = Arc::new(AtomicBool::new(false));
     let mut selection =
@@ -483,7 +483,7 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
     let pending =
         poll_fn(|context| Poll::Ready(shutdown.as_mut().poll(context).is_pending())).await;
     assert!(pending, "shutdown waits for the retirement worker");
-    let _released = gate_sender.try_send(());
+    let _released = gate_sender.send(());
     timeout(Duration::from_secs(5), shutdown)
         .await
         .expect("shutdown finishes within the timeout")
