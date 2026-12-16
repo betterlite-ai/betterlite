@@ -13,9 +13,11 @@ use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error as _;
+use std::future::{Future as _, poll_fn};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, PoisonError};
+use std::task::Poll;
 use std::thread;
 use std::time::Duration;
 
@@ -48,12 +50,10 @@ use betterlite_server_ops::db_settings_reload::ports::{
     SettingsRows as _, WebsearchInterception as _,
 };
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
-use futures_util::future::join;
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
-use tokio::task::yield_now;
 use tokio::time::timeout;
 
 use super::support::{FakeRuntime, Harness, dual_cache};
@@ -465,17 +465,15 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
         Some(KeyManagementSystem::Custom)
     );
     assert_eq!(dropped.load(Ordering::SeqCst), 1_usize);
-    let release_gate = async move {
-        yield_now().await;
-        let _released = gate_sender.try_send(());
-    };
-    let joined = timeout(
-        Duration::from_secs(5),
-        join(selection.shutdown(), release_gate),
-    )
-    .await
-    .expect("shutdown finishes within the timeout");
-    joined.0.expect("the retirement worker joins");
+    let mut shutdown = Box::pin(selection.shutdown());
+    let pending =
+        poll_fn(|context| Poll::Ready(shutdown.as_mut().poll(context).is_pending())).await;
+    assert!(pending, "shutdown waits for the retirement worker");
+    let _released = gate_sender.try_send(());
+    timeout(Duration::from_secs(5), shutdown)
+        .await
+        .expect("shutdown finishes within the timeout")
+        .expect("the retirement worker joins");
     assert_eq!(
         dropped.load(Ordering::SeqCst),
         RETIRE_QUEUE_CAPACITY + 1_usize
