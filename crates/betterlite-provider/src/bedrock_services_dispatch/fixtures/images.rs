@@ -103,30 +103,10 @@ pub(super) async fn run(
 ) -> Result<Output, DispatchError> {
     let api_key = call.api_key.map(SecretString::from);
     let leaf_api_key = call.leaf_api_key.map(SecretString::from);
-    let image = Json::Object(IndexMap::from([
-        ("type".to_owned(), Json::Text("input_image".to_owned())),
-        ("image_url".to_owned(), Json::Text(call.url.to_owned())),
-        ("detail".to_owned(), Json::Text("auto".to_owned())),
-    ]));
-    let message = Json::Object(IndexMap::from([
-        ("type".to_owned(), Json::Text("message".to_owned())),
-        ("role".to_owned(), Json::Text("user".to_owned())),
-        ("content".to_owned(), Json::List(vec![image])),
-    ]));
-    let input = ResponsesInput::Items(vec![ResponsesItem(message)]);
-    let params = serde_json::from_str(r#"{"background":true}"#).map_err(|source| {
-        DispatchError::Prepare(Box::new(PrepareError::Parameters(ParameterError::Encode {
-            source,
-        })))
-    })?;
-    let model_cost = serde_json::from_str(
-        r#"{"openai.gpt-oss-120b":{"supported_endpoints":["/v1/responses"]}}"#,
-    )
-    .map_err(|source| {
-        DispatchError::Prepare(Box::new(PrepareError::Parameters(ParameterError::Encode {
-            source,
-        })))
-    })?;
+    let input = input(call.url);
+    let params = decode(r#"{"background":true}"#)?;
+    let model_cost =
+        decode(r#"{"openai.gpt-oss-120b":{"supported_endpoints":["/v1/responses"]}}"#)?;
     let (fetcher, mode) = Images::mapped(call.url, call.data, call.batch);
     let body = responses::BodyRequest {
         input: &input,
@@ -149,6 +129,28 @@ pub(super) async fn run(
         },
     )
     .await
+}
+
+fn decode<T: serde::de::DeserializeOwned>(input: &str) -> Result<T, DispatchError> {
+    serde_json::from_str(input).map_err(|source| {
+        DispatchError::Prepare(Box::new(PrepareError::Parameters(ParameterError::Encode {
+            source,
+        })))
+    })
+}
+
+fn input(url: &str) -> ResponsesInput {
+    let image = Json::Object(IndexMap::from([
+        ("type".to_owned(), Json::Text("input_image".to_owned())),
+        ("image_url".to_owned(), Json::Text(url.to_owned())),
+        ("detail".to_owned(), Json::Text("auto".to_owned())),
+    ]));
+    let message = Json::Object(IndexMap::from([
+        ("type".to_owned(), Json::Text("message".to_owned())),
+        ("role".to_owned(), Json::Text("user".to_owned())),
+        ("content".to_owned(), Json::List(vec![image])),
+    ]));
+    ResponsesInput::Items(vec![ResponsesItem(message)])
 }
 
 async fn respond<'call>(

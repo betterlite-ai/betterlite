@@ -38,7 +38,7 @@ use betterlite_openai::{
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use futures_util::FutureExt as _;
 use native::{Native, NativeError};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::{convert::Infallible, error::Error, fmt, time::Duration};
 use subtle::ConstantTimeEq as _;
 
@@ -203,32 +203,8 @@ where
     let pending = *call;
     let resolved = resolve_bedrock(&pending.request, pending.context)
         .map_err(|error| DispatchError::Prepare(Box::new(error)))?;
-    let api_base = resolved.api_base.as_deref();
-    if pending
-        .aws
-        .api_base
-        .is_some_and(|leaf_base| Some(leaf_base) != api_base)
-    {
-        return Err(DispatchError::Prepare(Box::new(
-            PrepareError::ApiBaseConflict,
-        )));
-    }
-    let api_key = resolved.api_key.as_ref();
-    if let Some(leaf_key) = pending.aws.api_key {
-        let matches_resolved = api_key.is_some_and(|resolved_key| {
-            bool::from(
-                leaf_key
-                    .expose_secret()
-                    .as_bytes()
-                    .ct_eq(resolved_key.expose_secret().as_bytes()),
-            )
-        });
-        if !matches_resolved {
-            return Err(DispatchError::Prepare(Box::new(
-                PrepareError::ApiKeyConflict,
-            )));
-        }
-    }
+    let (api_base, api_key) = resolved_auth(&pending.aws, &resolved)
+        .map_err(|error| DispatchError::Prepare(Box::new(error)))?;
     let model = strip_responses_routing_prefix(&resolved.model);
     let operation = responses::Operation {
         aws: responses::AwsRequest {
@@ -250,6 +226,34 @@ where
         .await
         .map_err(|error| DispatchError::Interactive(Box::new(error)))?;
     Ok(BedrockServicesResult::Interactive(Box::new(answer)))
+}
+
+fn resolved_auth<'model>(
+    aws: &responses::AwsRequest<'_>,
+    resolved: &'model ResolvedModel,
+) -> Result<(Option<&'model str>, Option<&'model SecretString>), PrepareError> {
+    let api_base = resolved.api_base.as_deref();
+    if aws
+        .api_base
+        .is_some_and(|leaf_base| Some(leaf_base) != api_base)
+    {
+        return Err(PrepareError::ApiBaseConflict);
+    }
+    let api_key = resolved.api_key.as_ref();
+    if let Some(leaf_key) = aws.api_key {
+        let matches_resolved = api_key.is_some_and(|resolved_key| {
+            bool::from(
+                leaf_key
+                    .expose_secret()
+                    .as_bytes()
+                    .ct_eq(resolved_key.expose_secret().as_bytes()),
+            )
+        });
+        if !matches_resolved {
+            return Err(PrepareError::ApiKeyConflict);
+        }
+    }
+    Ok((api_base, api_key))
 }
 
 pub async fn dispatch<'call, Lookup, Capabilities, SessionError, Source, Client, Fetcher>(
