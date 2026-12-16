@@ -123,15 +123,15 @@ async fn websocket_authorized(
     next: Next,
     content: HeaderMap,
 ) -> Response {
-    // The custom hook and configured credential header read the handshake, before the JSON stages run.
+    let headers = request.headers_mut();
     if state.virtual_key_auth.custom.is_some()
         || state.auth_headers.settings.custom_key_header_name.is_some()
     {
-        request.headers_mut().extend(content.clone());
-    } else if let Some(length) = content.get(header::CONTENT_LENGTH) {
-        request
-            .headers_mut()
-            .insert(header::CONTENT_LENGTH, length.clone());
+        headers.extend(content.clone());
+    } else {
+        for length in content.get_all(header::CONTENT_LENGTH) {
+            headers.append(header::CONTENT_LENGTH, length.clone());
+        }
     }
     match Box::pin(virtual_key_authorize(
         state,

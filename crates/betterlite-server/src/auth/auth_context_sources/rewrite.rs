@@ -76,12 +76,12 @@ pub(crate) async fn prepare(
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<Request<Body>, Box<Response>> {
     let websocket = request.extensions().get::<WebSocketBody>().is_some();
+    if !websocket && !is_llm_api_route(&RouteValue::Text(request.uri().path())) {
+        return Ok(request);
+    }
     if websocket {
-        // Credential lookup is finished, so the handshake no longer describes the body the stages read.
         request.headers_mut().remove(header::CONTENT_TYPE);
         request.headers_mut().remove(header::CONTENT_ENCODING);
-    } else if !is_llm_api_route(&RouteValue::Text(request.uri().path())) {
-        return Ok(request);
     }
     let jwt = jwt_keys::stage_input_for(request.headers(), request.extensions());
     let verification = jwt_verification::stage_input_for(request.headers(), request.extensions());
@@ -189,8 +189,6 @@ async fn rewrite(
         .map(Arc::clone)
         .unwrap_or_default();
     let mut markers = extensions.get::<Markers>().cloned().unwrap_or_default();
-    let headers = headers_json(request.headers());
-    let query = query_json(request.uri().query());
     let raw = extensions.get::<WebSocketBody>().map_or_else(
         || decoded.raw_json_body(input).is_some(),
         |socket| socket.raw_available,
@@ -205,8 +203,8 @@ async fn rewrite(
         Selection {
             route: &input.route_path,
             body: &body,
-            headers: &headers,
-            query: &query,
+            headers: &headers_json(request.headers()),
+            query: &query_json(request.uri().query()),
             raw_available: raw,
         },
     )
