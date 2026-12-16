@@ -148,22 +148,27 @@ fn start_advisor_servers() -> (ScriptedServer, ScriptedServer) {
     (executor, advisor)
 }
 
-fn assert_anthropic_request(request: &Request) {
+fn assert_request_envelope(
+    request: &Request,
+    api_key: &str,
+    max_tokens: u64,
+    model_fragment: &str,
+) -> JsonValue {
     assert!(request.line.starts_with("POST /v1/messages "));
-    assert!(
-        request
-            .head
-            .to_ascii_lowercase()
-            .contains("x-api-key: sk-upstream")
-    );
+    let head = request.head.to_ascii_lowercase();
+    let key_header = format!("x-api-key: {api_key}");
+    assert!(head.contains(&key_header));
     let body = body_json(request);
     assert_eq!(
         body.pointer("/max_tokens").and_then(JsonValue::as_u64),
-        Some(64_u64)
+        Some(max_tokens)
     );
-    assert!(
-        text_at(&body, "/model").is_some_and(|model| model.contains("claude-3-haiku-20240307"))
-    );
+    assert!(text_at(&body, "/model").is_some_and(|model| model.contains(model_fragment)));
+    body
+}
+
+fn assert_anthropic_request(request: &Request) {
+    let body = assert_request_envelope(request, "sk-upstream", 64_u64, "claude-3-haiku-20240307");
     assert_eq!(text_at(&body, "/tools/0/name"), Some("litellm_skill_demo"));
     assert_eq!(text_at(&body, "/messages/0/role"), Some("user"));
     assert_eq!(text_at(&body, "/messages/0/content"), Some("hello"));
@@ -228,22 +233,10 @@ fn assert_executor_first(request: &Request) {
 }
 
 fn assert_advisor_request(request: &Request) {
-    assert!(request.line.starts_with("POST /v1/messages "));
-    assert!(
-        request
-            .head
-            .to_ascii_lowercase()
-            .contains("x-api-key: sk-advisor")
-    );
     assert!(!request.body.contains("litellm_skill_demo"));
     assert!(!request.body.contains("advisor_20260301"));
-    let body = body_json(request);
+    let body = assert_request_envelope(request, "sk-advisor", 32_u64, "MiniMax-M2");
     assert!(body.get("tools").is_none());
-    assert_eq!(
-        body.pointer("/max_tokens").and_then(JsonValue::as_u64),
-        Some(32_u64)
-    );
-    assert!(text_at(&body, "/model").is_some_and(|model| model.contains("MiniMax-M2")));
     let messages = body.get("messages").and_then(JsonValue::as_array).unwrap();
     assert_eq!(messages.len(), 3_usize);
     assert_eq!(text_at(&body, "/messages/0/content"), Some("hello"));
