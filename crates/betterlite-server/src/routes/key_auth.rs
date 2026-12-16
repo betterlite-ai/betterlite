@@ -137,11 +137,11 @@ fn query_model(route: &str, query: Option<&str>) -> String {
     }
     form_urlencoded::parse(search.as_bytes())
         .filter(|(name, _value)| name == "model")
-        .map(|(_name, value)| value.into_owned())
         .last()
-        .unwrap_or_default()
+        .map_or_else(String::new, |(_name, value)| value.into_owned())
 }
 
+#[must_use]
 pub fn websocket_key_from_sources(
     authorization: Option<&[u8]>,
     api_key: Option<&[u8]>,

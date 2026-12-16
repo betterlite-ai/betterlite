@@ -592,12 +592,11 @@ async fn cached_body_handler(
     assert!(input.headers.is_empty());
     assert_eq!(headers.get("content-length").unwrap(), "0");
     let visible = input.cached_body.unwrap().visible();
-    assert_eq!(
-        body.as_ref(),
-        serde_json::to_vec(&visible).unwrap().as_slice()
-    );
+    let encoded = serde_json::to_vec(&visible).unwrap();
+    assert_eq!(body.as_ref(), encoded.as_slice());
     assert_eq!(visible.len(), 1);
-    assert_eq!(visible.get("model").unwrap(), "gpt-\"\\n");
+    let model = visible.get("model");
+    assert!(model.is_some_and(|value| value == "gpt-\"\\n"));
     assert_eq!(
         headers.get("sec-websocket-protocol").unwrap(),
         "chat,realtime"
