@@ -15,7 +15,6 @@ from litellm.integrations.vector_store_integrations.vector_store_pre_call_hook i
     ProxyRuntime,
     VectorStorePreCallHook,
 )
-from litellm.proxy._types import UserAPIKeyAuth
 from litellm.router import Router as LiteRouter
 from litellm.types.guardrails import GuardrailEventHooks
 from litellm.types.prompts.init_prompts import PromptSpec
@@ -126,7 +125,7 @@ class Mask(
     @override
     async def async_pre_call_hook(
         self,
-        user_api_key_dict: UserAPIKeyAuth,
+        user_api_key_dict: BaseModel,
         cache: DualCache,
         data: dict[str, JsonValue],
         call_type: str,
