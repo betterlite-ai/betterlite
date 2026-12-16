@@ -211,9 +211,9 @@ impl BatchCounterLimiter for PreCallBatchLimiter {
             .collect();
         async move {
             let settlement = hook.assembly.settlement();
-            let response = settlement
-                .atomic_check_and_increment_by_n(&raw_descriptors, &raw_increments)
-                .await?;
+            let check =
+                settlement.atomic_check_and_increment_by_n(&raw_descriptors, &raw_increments);
+            let response = Box::pin(check).await?;
             batch_response_from_v3(response)
         }
     }

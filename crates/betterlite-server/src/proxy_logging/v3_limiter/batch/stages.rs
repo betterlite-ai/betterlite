@@ -5,7 +5,10 @@ use crate::proxy_logging::v3_limiter::caches::UsageCachePorts;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_enqueued_reserve::BatchEnqueuedTokenScope;
 use betterlite_core::api::batch_enqueued_reserve::store::BatchEnqueuedReserveError;
-use betterlite_core::api::batch_input_accounting::error::BatchHttpError;
+use betterlite_core::api::batch_input_accounting::calls::BatchAccountingCallError;
+use betterlite_core::api::batch_input_accounting::error::{
+    BatchHttpError, BatchInputAccountingError,
+};
 use betterlite_core::api::batch_input_accounting::input::{
     BatchInputAccountingInput, BatchInputProvider,
 };
@@ -35,32 +38,48 @@ use betterlite_rate_limit::fail_closed::RateLimitUnverifiableError;
 use std::{collections::BTreeMap, convert::Infallible, error::Error, future::Future, sync::Arc};
 type CounterFailure =
     BatchLimitCountersError<LimiterPortError, BatchEnqueuedReserveError, Infallible>;
+type AccountingFailure<FilesError> = BatchInputAccountingError<
+    BatchAccountingCallError<LimiterPortError, Infallible>,
+    FilesError,
+    Infallible,
+>;
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum StageError {
+pub(crate) enum StageError<FilesError>
+where
+    FilesError: Error + Send + Sync + 'static,
+{
     #[error("{0}")]
-    Counter(#[source] CounterFailure),
+    Counter(#[source] Box<CounterFailure>),
     #[error("{0}")]
-    Descriptor(#[source] LimiterPortError),
-    #[error("{source}")]
-    Accounting {
-        #[source]
-        source: Box<dyn Error + Send + Sync>,
-        http: Option<BatchHttpError>,
-    },
+    Descriptor(#[source] Box<LimiterPortError>),
+    #[error("{0}")]
+    Accounting(#[source] Box<AccountingFailure<FilesError>>),
+    #[error("unsupported batch file provider `{0}`")]
+    UnsupportedProvider(Box<str>),
     #[error("unexpected batch stage answer")]
     Unexpected,
 }
-impl StageError {
+impl<FilesError> StageError<FilesError>
+where
+    FilesError: Error + Send + Sync + 'static,
+{
     fn http(&self) -> Option<BatchHttpError> {
         match self {
-            Self::Counter(BatchLimitCountersError::Limits(failure)) => {
-                failure.unverifiable().map(unverifiable_http)
-            }
-            Self::Counter(_) => None,
+            Self::Counter(failure) => counter_http(failure),
             Self::Descriptor(error) => error.unverifiable().map(unverifiable_http),
-            Self::Accounting { http, .. } => http.clone(),
-            Self::Unexpected => None,
+            Self::Accounting(error) => error.http().cloned(),
+            Self::UnsupportedProvider(_) | Self::Unexpected => None,
         }
+    }
+}
+fn counter_http(error: &CounterFailure) -> Option<BatchHttpError> {
+    match error {
+        BatchLimitCountersError::Limits(limiter) => limiter.unverifiable().map(unverifiable_http),
+        BatchLimitCountersError::Principal(_)
+        | BatchLimitCountersError::Boundary(_)
+        | BatchLimitCountersError::Rejection(_)
+        | BatchLimitCountersError::Store(_)
+        | BatchLimitCountersError::Window(_) => None,
     }
 }
 fn unverifiable_http(error: &RateLimitUnverifiableError) -> BatchHttpError {
@@ -81,13 +100,13 @@ pub(crate) struct BatchStages<'limiter, Files, Access>(
 impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
     for BatchStages<'_, Files, Access>
 {
-    type Error = StageError;
+    type Error = StageError<Files::Error>;
     fn should_skip(
         &self,
         principal: &BatchLimitPrincipal,
         data: &RequestData,
         has_enqueued_scopes: bool,
-    ) -> Result<BatchPrecallSkip, StageError> {
+    ) -> Result<BatchPrecallSkip, Self::Error> {
         let input = BatchLimitDescriptorsInput {
             principal: principal.clone(),
             calls: vec![BatchLimitCall::ShouldSkip {
@@ -97,7 +116,7 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         };
         let result = self.0.limiter.1.run(&input).map_err(|error| {
             let port = LimiterPortError::Descriptors(Box::new(error));
-            StageError::Descriptor(port)
+            StageError::Descriptor(Box::new(port))
         })?;
         let mut answers = result.answers.into_iter();
         let Some(BatchLimitAnswer::ShouldSkip { skip, descriptors }) = answers.next() else {
@@ -109,14 +128,18 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         &self,
         principal: &BatchLimitPrincipal,
         request: &BatchAccountRequest<'_>,
-    ) -> impl Future<Output = Result<BatchFileUsage, StageError>> {
+    ) -> impl Future<Output = Result<BatchFileUsage, Self::Error>> + Send {
         async move {
             let provider = request.custom_llm_provider;
             let provider_kind = match provider {
-                "openai" | "" => BatchInputProvider::Openai,
+                "openai" => BatchInputProvider::Openai,
                 "azure" => BatchInputProvider::Azure,
                 "vertex_ai" => BatchInputProvider::VertexAi,
-                _ => return Err(StageError(None, format!("unsupported `{provider}`"))),
+                _ => {
+                    return Err(StageError::UnsupportedProvider(
+                        provider.to_owned().into_boxed_str(),
+                    ));
+                }
             };
             let accounting = BatchInputAccounting {
                 calls: self.0.limiter.1.as_ref(),
@@ -132,13 +155,9 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
                 data: request.data.clone(),
                 descriptors: request.descriptors.map(Vec::from).unwrap_or_default(),
             };
-            let result = accounting
-                .run(&input)
+            let result = Box::pin(accounting.run(&input))
                 .await
-                .map_err(|error| StageError::Accounting {
-                    http: error.http().cloned(),
-                    source: Box::new(error),
-                })?;
+                .map_err(|error| StageError::Accounting(Box::new(error)))?;
             Ok(file_usage(result))
         }
     }
@@ -148,7 +167,7 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         data: &RequestData,
         usage: &BatchFileUsage,
         scopes: &[BatchEnqueuedTokenScope],
-    ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, StageError>> {
+    ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, Self::Error>> + Send {
         let call = BatchLimitCounterCall::ReserveBatchEnqueuedTokens {
             data: data.clone(),
             batch_usage: usage.clone(),
@@ -168,10 +187,10 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         data: &RequestData,
         usage: &BatchFileUsage,
         descriptors: Option<&[BatchLimitDescriptor]>,
-    ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, StageError>> {
+    ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, Self::Error>> + Send {
         run_charge(self, principal, data, usage, descriptors)
     }
-    fn http(&self, error: &StageError) -> Option<BatchHttpError> {
+    fn http(&self, error: &Self::Error) -> Option<BatchHttpError> {
         error.http()
     }
 }
@@ -181,7 +200,7 @@ async fn run_charge<Files, Access>(
     data: &RequestData,
     usage: &BatchFileUsage,
     descriptors: Option<&[BatchLimitDescriptor]>,
-) -> Result<Option<Box<ProxyRateLimitError>>, StageError>
+) -> Result<Option<Box<ProxyRateLimitError>>, StageError<Files::Error>>
 where
     Files: BatchFileSource,
     Access: BatchModelAccess,
@@ -222,7 +241,7 @@ async fn run_counters<Files, Access>(
     stash: &Arc<SlotBatchStash>,
     principal: &BatchLimitPrincipal,
     call: BatchLimitCounterCall,
-) -> Result<BatchLimitCounterAnswer, StageError>
+) -> Result<BatchLimitCounterAnswer, StageError<Files::Error>>
 where
     Files: BatchFileSource,
     Access: BatchModelAccess,
@@ -246,7 +265,9 @@ where
         principal: principal.clone(),
         calls: vec![call],
     };
-    let result = counters.run(&input).await.map_err(StageError::Counter)?;
+    let result = Box::pin(counters.run(&input))
+        .await
+        .map_err(|error| StageError::Counter(Box::new(error)))?;
     let first = result.answers.into_iter().next();
     first.ok_or(StageError::Unexpected)
 }
