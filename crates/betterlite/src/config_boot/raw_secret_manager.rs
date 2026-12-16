@@ -106,7 +106,6 @@ impl RawSecretManager {
         drop(current);
         Ok(())
     }
-
     // LiteLLM returns on secret_manager_client is not None; the NoneType placeholder stands for no client
     fn has_client(&self) -> bool {
         let current = self
