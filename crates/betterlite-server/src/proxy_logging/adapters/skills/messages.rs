@@ -125,11 +125,14 @@ pub(super) fn request_map(
     Ok(data)
 }
 
-fn insert_optional<T: Serialize>(
+fn insert_optional<T>(
     data: &mut JsonMap,
     key: &str,
     value: Option<&T>,
-) -> Result<(), serde_json::Error> {
+) -> Result<(), serde_json::Error>
+where
+    T: Serialize,
+{
     let Some(present) = value else {
         return Ok(());
     };
