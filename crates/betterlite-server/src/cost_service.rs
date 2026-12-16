@@ -252,22 +252,20 @@ fn provider_stated_cost(response: Option<&ResponseView<'_>>) -> bool {
 
 #[derive(Clone, Copy)]
 enum PrefetchKey {
-    Skip,
     Model,
     WithoutPrefix,
 }
 
 impl PrefetchKey {
-    const fn model_key(self, names: &ModelNames) -> Option<&str> {
+    const fn model_key(self, names: &ModelNames) -> &str {
         match self {
-            Self::Skip => None,
-            Self::Model => Some(names.model.as_str()),
-            Self::WithoutPrefix => Some(names.without_prefix.as_str()),
+            Self::Model => names.model.as_str(),
+            Self::WithoutPrefix => names.without_prefix.as_str(),
         }
     }
 }
 
-const fn prefetch_key(billing: &CompletionBillingInput<'_>) -> PrefetchKey {
+const fn prefetch_key(billing: &CompletionBillingInput<'_>) -> Option<PrefetchKey> {
     let kind = match billing.response {
         Some(ResponseView::Typed(typed)) => typed.kind,
         Some(ResponseView::Realtime { .. } | ResponseView::Dictionary(_) | ResponseView::Other)
@@ -278,7 +276,7 @@ const fn prefetch_key(billing: &CompletionBillingInput<'_>) -> PrefetchKey {
         call_type,
         Some(CallType::SendMessage | CallType::AsendMessage | CallType::CallMcpTool)
     ) {
-        PrefetchKey::Skip
+        None
     } else if matches!(
         call_type,
         Some(
@@ -288,8 +286,8 @@ const fn prefetch_key(billing: &CompletionBillingInput<'_>) -> PrefetchKey {
                 | CallType::Atranscription
         )
     ) {
-        PrefetchKey::WithoutPrefix
+        Some(PrefetchKey::WithoutPrefix)
     } else {
-        PrefetchKey::Model
+        Some(PrefetchKey::Model)
     }
 }

@@ -143,7 +143,9 @@ pub(super) async fn prefetch_model_info<Formulas, Client>(
     Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
     Client: ModelInfoClient + 'static,
 {
-    let key = prefetch_key(billing);
+    let Some(key) = prefetch_key(billing) else {
+        return;
+    };
     if billing.model.is_none() {
         return;
     }
@@ -163,9 +165,7 @@ pub(super) async fn prefetch_model_info<Formulas, Client>(
     ) else {
         return;
     };
-    let Some(model) = key.model_key(&names) else {
-        return;
-    };
+    let model = key.model_key(&names);
     service
         .lookup
         .prefetch_key_with(hf, model, &names.provider, &resolution)
