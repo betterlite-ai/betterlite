@@ -3,6 +3,7 @@ use std::sync::{Mutex, PoisonError};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::transcription_contract::{
     AudioTranscriptionData, AudioTranscriptionRequestData, TranscriptionResponse,
@@ -18,7 +19,6 @@ use betterlite_openai::watsonx_audio::request::{
 use betterlite_openai::watsonx_auth::WatsonxAuth;
 use betterlite_openai::watsonx_auth::transport::WatsonxTransport;
 use http::header::HeaderMap;
-use serde_json::Value;
 use uuid::Uuid;
 
 use super::error::WatsonxTranscriptionError;
@@ -141,14 +141,18 @@ fn request_data(
 ) -> Result<AudioTranscriptionRequestData, TranscriptionContractError> {
     let mut parts = Vec::new();
     for (name, value) in request.fields {
+        let value: Json = serde_json::from_value(value)
+            .map_err(|_| TranscriptionContractError::MissingRequestTransform)?;
         match value {
-            Value::Null => {}
-            Value::Array(values) => {
+            Json::Null => {}
+            Json::List(values) => {
                 for value in values {
                     parts.push(text_part(&name, value)?);
                 }
             }
-            value => parts.push(text_part(&name, value)?),
+            value @ (Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
+                parts.push(text_part(&name, value)?);
+            }
         }
     }
     parts.push(MultipartPart {
@@ -173,13 +177,13 @@ fn request_data(
     })
 }
 
-fn text_part(name: &str, value: Value) -> Result<MultipartPart, TranscriptionContractError> {
+fn text_part(name: &str, value: Json) -> Result<MultipartPart, TranscriptionContractError> {
     let text = match value {
-        Value::String(text) => text,
-        Value::Number(number) => number.to_string(),
-        Value::Bool(value) => value.to_string(),
-        Value::Null => String::new(),
-        Value::Array(_) | Value::Object(_) => {
+        Json::Text(text) => text,
+        Json::Number(number) => number.to_string(),
+        Json::Bool(value) => value.to_string(),
+        Json::Null => String::new(),
+        Json::List(_) | Json::Object(_) => {
             return Err(TranscriptionContractError::MissingRequestTransform);
         }
     };
