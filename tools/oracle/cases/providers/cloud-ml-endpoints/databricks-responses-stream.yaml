@@ -35,7 +35,7 @@ steps:
           content-type: text/event-stream
         events:
           - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_databricks\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"cloud-gpt\",\"output\":[{\"type\":\"message\",\"id\":\"msg_databricks\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
-          - "{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_databricks\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"cloud-gpt\",\"output\":[{\"type\":\"message\",\"id\":\"msg_databricks\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
+          - "{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_databricks\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"cloud-gpt\",\"output\":[{\"type\":\"message\",\"id\":\"msg_databricks\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5,\"cost\":1.2999000000000003e-6}}}"
           - "[DONE]"
     compare:
       body: whole
