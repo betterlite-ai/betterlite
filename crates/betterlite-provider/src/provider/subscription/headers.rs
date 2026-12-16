@@ -26,12 +26,8 @@ use uuid::Uuid;
 use crate::openai_dispatch::error::OpenAiProviderError;
 use crate::openai_dispatch::headers::{chat_headers_entries, present_text};
 use crate::operation::{ChatOperation, OperationError};
-use crate::prepared::body::{
-    convert,
-    headers::{
-        header_entries, insert_ordered_headers, mark_sensitive, supplied_error, validation_entries,
-    },
-};
+use crate::prepared::body::convert;
+use crate::prepared::body::headers::{insert_ordered_headers, mark_sensitive, supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 
@@ -176,11 +172,10 @@ async fn copilot_headers(
     experimental: bool,
 ) -> Result<Headers, OperationError> {
     if !experimental {
-        return Ok(if supplied.is_empty() {
-            copilot_default_headers(token, None)
-        } else {
-            supplied
-        });
+        let defaults = supplied
+            .is_empty()
+            .then(|| copilot_default_headers(token, None));
+        return Ok(defaults.unwrap_or(supplied));
     }
     let messages: Vec<CopilotMessage> = convert(&operation.request.messages)?;
     config.base.api_key = Some(token.clone());
@@ -189,29 +184,6 @@ async fn copilot_headers(
         .validate_environment(&messages, Uuid::new_v4())
         .await
         .map_err(|source| copilot_failure(&source))
-}
-
-pub(super) fn token_directory<D>(member: &str, source: D) -> OperationError
-where
-    D: fmt::Display,
-{
-    failure(format!(
-        "the {member} token directory cannot be opened: {source}"
-    ))
-}
-
-pub(super) fn copilot_failure(error: &CopilotChatError) -> OperationError {
-    if let Some(status) = error.status() {
-        return provider_error(status, error);
-    }
-    failure(error.to_string())
-}
-
-pub(super) fn copilot_embedding_failure(error: &CopilotEmbeddingError) -> OperationError {
-    if let Some(status) = error.status() {
-        return provider_error(status, error);
-    }
-    failure(error.to_string())
 }
 
 // main.py's Copilot embedding branch: the stored key replaces the forwarded one, and the URL comes from the authenticator.
@@ -246,6 +218,16 @@ pub(super) async fn copilot_embedding(
     Ok(Authenticated { url, headers })
 }
 
+// Both token stores create their directory when opened, so the message names the store that failed
+fn token_directory<D>(member: &str, source: D) -> OperationError
+where
+    D: fmt::Display,
+{
+    failure(format!(
+        "the {member} token directory cannot be opened: {source}"
+    ))
+}
+
 fn authenticated(
     deployment: &Deployment,
     runtime: &SubscriptionRuntime,
@@ -255,13 +237,22 @@ fn authenticated(
     resolved.api_key = Some(call.token);
     resolved.authorization = None;
     let mut headers = if runtime.experimental_handler {
-        let ordered = validation_entries(&call.entries, &call.headers);
+        let ordered: Vec<(String, String)> = call
+            .headers
+            .iter()
+            .filter(|(name, _value)| !call.entries.iter().any(|(present, _)| present == *name))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .chain(call.entries.iter().map(|(name, fallback)| {
+                let value = call.headers.get(name).unwrap_or(fallback);
+                (name.clone(), value.clone())
+            }))
+            .collect();
         let mut validated = HeaderMap::new();
         insert_ordered_headers(&mut validated, &ordered)?;
         validated
     } else {
-        let entries = if call.entries.is_empty() {
-            header_entries(&call.headers)
+        let entries: Vec<(String, String)> = if call.entries.is_empty() {
+            call.headers.clone().into_iter().collect()
         } else {
             call.entries
         };
@@ -280,6 +271,20 @@ fn complete_url(runtime: &SubscriptionRuntime, base: &str) -> String {
         return base.to_owned();
     }
     gpt_complete_url(Some(base))
+}
+
+pub(super) fn copilot_failure(error: &CopilotChatError) -> OperationError {
+    if let Some(status) = error.status() {
+        return provider_error(status, error);
+    }
+    failure(error.to_string())
+}
+
+pub(super) fn copilot_embedding_failure(error: &CopilotEmbeddingError) -> OperationError {
+    if let Some(status) = error.status() {
+        return provider_error(status, error);
+    }
+    failure(error.to_string())
 }
 
 fn openai_failure(error: OpenAiProviderError) -> OperationError {

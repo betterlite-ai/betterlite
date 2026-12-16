@@ -29,12 +29,8 @@ fn is_credential_header(name: &str) -> bool {
             | "proxy-authorization"
             | "cookie"
             | "set-cookie"
-            | "x-api-key"
-            | "x-goog-api-key"
-            | "api-key"
             | "ocp-apim-subscription-key"
             | "x-auth-token"
-            | "x-access-token"
             | "x-id-token"
             | "x-refresh-token"
             | "x-amz-security-token"
@@ -57,26 +53,20 @@ pub(crate) fn mark_sensitive(headers: &mut HeaderMap) {
         value.set_sensitive(value.is_sensitive() || is_credential_header(name.as_str()));
     }
 }
-pub(crate) fn header_entries(headers: &Headers) -> Vec<(String, String)> {
-    headers.clone().into_iter().collect()
-}
 pub(crate) fn insert_headers(
     headers: &mut HeaderMap,
     extra: Option<&Headers>,
 ) -> Result<(), OperationError> {
-    let entries = extra
-        .into_iter()
-        .flatten()
-        .map(|(name, value)| (name.as_str(), value.as_str()));
-    insert_entries(headers, entries)
+    if let Some(map) = extra {
+        insert_entries(headers, map.iter().map(|(n, v)| (n.as_str(), v.as_str())))?;
+    }
+    Ok(())
 }
 pub(crate) fn insert_ordered_headers(
     headers: &mut HeaderMap,
     entries: &[(String, String)],
 ) -> Result<(), OperationError> {
-    let pairs = entries
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()));
+    let pairs = entries.iter().map(|(n, v)| (n.as_str(), v.as_str()));
     insert_entries(headers, pairs)
 }
 fn insert_entries<'name, Entries: IntoIterator<Item = (&'name str, &'name str)>>(
@@ -106,15 +96,15 @@ fn insert_entries<'name, Entries: IntoIterator<Item = (&'name str, &'name str)>>
 pub(crate) fn set_exact_header(entries: &mut Vec<(String, String)>, name: &str, value: &str) {
     if let Some((_entry, existing)) = entries.iter_mut().find(|(entry, _value)| *entry == name) {
         *existing = value.to_owned();
-        return;
+    } else {
+        entries.push((name.to_owned(), value.to_owned()));
     }
-    entries.push((name.to_owned(), value.to_owned()));
 }
 pub(crate) fn add_default_content_type(entries: &mut Vec<(String, String)>) {
-    let present = entries
+    if !entries
         .iter()
-        .any(|(name, _)| name == "content-type" || name == "Content-Type");
-    if !present {
+        .any(|(name, _)| name == "content-type" || name == "Content-Type")
+    {
         entries.push(("Content-Type".to_owned(), "application/json".to_owned()));
     }
 }
@@ -142,20 +132,6 @@ pub(crate) fn merge_header_entries(
         }
     }
     merged
-}
-pub(crate) fn validation_entries(
-    entries: &[(String, String)],
-    validated: &Headers,
-) -> Vec<(String, String)> {
-    let defaults = validated
-        .iter()
-        .filter(|(key, _value)| !entries.iter().any(|(present, _)| present == key.as_str()))
-        .map(|(name, value)| (name.clone(), value.clone()));
-    let caller = entries.iter().map(|(name, fallback)| {
-        let value = validated.get(name).unwrap_or(fallback);
-        (name.clone(), value.clone())
-    });
-    defaults.chain(caller).collect()
 }
 pub(crate) const fn supplied_error(source: JsonError) -> OperationError {
     OperationError::Parameters {

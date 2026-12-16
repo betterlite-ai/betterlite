@@ -1,6 +1,5 @@
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterMapping;
-use betterlite_openai::chat_content::ChatContentError;
 use betterlite_openai::gigachat_chat::options::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::gigachat_chat::options::map_openai_params;
 use betterlite_openai::minimax_chat;
@@ -146,14 +145,6 @@ pub(crate) fn dispatched(
         ))
     })?;
     reply.map_err(dispatch_error)
-}
-
-pub(crate) fn content_error(error: &ChatContentError) -> OperationError {
-    super::provider_error(
-        error.status_code(),
-        HeaderMap::new(),
-        error.to_string().into_bytes(),
-    )
 }
 
 // The runtime every built arm sends through, and the uploader key a GigaChat call needs.

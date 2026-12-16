@@ -5,8 +5,8 @@ use secrecy::ExposeSecret as _;
 
 use crate::operation::OperationError;
 use crate::prepared::body::headers::{
-    authorization_value, experimental_headers, header_entries, insert_headers,
-    insert_ordered_headers, openai_defaults,
+    authorization_value, experimental_headers, insert_headers, insert_ordered_headers,
+    openai_defaults,
 };
 use crate::prepared::deployment::Deployment;
 
@@ -47,7 +47,11 @@ pub fn chat_headers(
     supplied: Option<&Headers>,
     experimental: bool,
 ) -> Result<HeaderMap, OpenAiProviderError> {
-    let entries = supplied.map_or_else(Vec::new, header_entries);
+    let entries: Vec<(String, String)> = supplied
+        .into_iter()
+        .flat_map(|map| map.iter())
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
     chat_headers_entries(deployment, &entries, experimental)
 }
 

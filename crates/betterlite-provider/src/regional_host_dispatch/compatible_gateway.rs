@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::chat::{ChatMessage, ChatRequest};
-use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
+use betterlite_openai::chat_content::{ChatContent, ChatContentError, Mode, RefuseDownloads};
 use betterlite_openai::dashscope_chat::TransformInput;
 use betterlite_openai::dashscope_family::{self, DashscopeFamily};
 use betterlite_openai::modelscope_chat;
@@ -24,18 +24,18 @@ use crate::prepared::body::{
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
-use crate::regional_host_dispatch::gateway::prepare::content_error;
 use crate::regional_host_dispatch::logging as regional_logging;
 use crate::transform_retry::TransformRetry;
 
 use self::params::{mapped, merge_extra, supported_names};
 use super::gateway::{
     Call, CompatibleCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error,
-    empty_family_env, failure, unavailable,
+    empty_family_env, failure, provider_error, unavailable,
 };
 
 mod params;
 mod tests;
+
 // _complete_custom_openai: get_llm_provider's base and key, then the provider's own OpenAI chat body.
 pub(super) fn prepare(
     regional: Regional,
@@ -52,10 +52,8 @@ pub(super) fn prepare(
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let body = compatible_body(regional, &operation.request, deployment, catalog, stream)?;
     let url = complete_url(regional, deployment)?;
-    let chat_request = &operation.request;
-    let entries = chat_request
-        .supplied_header_entries()
-        .map_err(supplied_error)?;
+    let request = &operation.request;
+    let entries = request.supplied_header_entries().map_err(supplied_error)?;
     let headers = authorization(deployment, &entries)?;
     let parsed = Url::parse(&url).map_err(|source| {
         failure(format!(
@@ -273,8 +271,7 @@ fn authorization(
         .and_then(|runtime| runtime.keys.api_key.as_ref());
     let key = deployment.api_key.as_ref().or(litellm_key);
     let mut headers = if is_experimental(deployment) {
-        let validated = validated_entries(key, entries);
-        sdk_headers_from_entries(None, &validated, false)?
+        sdk_headers_from_entries(None, &validated_entries(key, entries), false)?
     } else {
         sdk_headers_from_entries(key, entries, false)?
     };
@@ -292,4 +289,12 @@ pub(super) fn decode(
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
         client,
     ))))
+}
+
+fn content_error(error: &ChatContentError) -> OperationError {
+    provider_error(
+        error.status_code(),
+        HeaderMap::new(),
+        error.to_string().into_bytes(),
+    )
 }

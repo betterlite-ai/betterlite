@@ -14,8 +14,8 @@ use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::headers::{
-    header_entries, merge_header_entries, self_hosted_sdk_headers, self_hosted_validated_headers,
-    supplied_error, validated_entries,
+    merge_header_entries, self_hosted_sdk_headers, self_hosted_validated_headers, supplied_error,
+    validated_entries,
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -59,7 +59,17 @@ pub(super) fn prepare(
     operation: &ChatOperation,
 ) -> Result<PreparedRequest, OperationError> {
     let member = prepare.member;
-    let optional = optional_params(prepare, operation)?;
+    let usage = params::StreamUsage {
+        stream: prepare.stream,
+        always_include: prepare.runtime.always_include_stream_usage,
+    };
+    let optional = params::chat_options(
+        member,
+        operation,
+        prepare.deployment,
+        prepare.catalog,
+        usage,
+    )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let request = &operation.request;
@@ -93,23 +103,6 @@ pub(super) fn prepare(
         &ordered,
     )?;
     assemble(prepare, operation, &resolved.optional_params, &url, headers)
-}
-
-fn optional_params(
-    prepare: &ChatPrepare<'_>,
-    operation: &ChatOperation,
-) -> Result<Object, OperationError> {
-    let usage = params::StreamUsage {
-        stream: prepare.stream,
-        always_include: prepare.runtime.always_include_stream_usage,
-    };
-    params::chat_options(
-        prepare.member,
-        operation,
-        prepare.deployment,
-        prepare.catalog,
-        usage,
-    )
 }
 
 // The call's body, URL and headers assembled into the request the executor sends or streams.
@@ -252,7 +245,8 @@ impl ChatPrepare<'_> {
         if self.member == SelfHosted::Oobabooga {
             let url = oobabooga::completion_url(&self.deployment.model, base)
                 .map_err(|error| raised(Some(error.status_code), error.message))?;
-            let entries = header_entries(&oobabooga::validate_environment(key));
+            let entries: Vec<(String, String)> =
+                oobabooga::validate_environment(key).into_iter().collect();
             let headers = self_hosted_validated_headers(&entries, self.stream, self.deployment)?;
             return Ok((url, headers));
         }

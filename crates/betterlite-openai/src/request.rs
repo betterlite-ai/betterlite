@@ -77,33 +77,19 @@ impl ChatRequest {
             return Ok(Vec::new());
         };
         let mut entries: Vec<(String, String)> = Vec::with_capacity(merged.len());
-        for name in self.supplied_names("headers") {
-            if let Some(value) = merged.get(&name) {
-                entries.push((name, value.clone()));
-            }
-        }
-        for name in self.supplied_names("extra_headers") {
-            if !entries.iter().any(|(present, _value)| present == &name)
-                && let Some(value) = merged.get(&name)
-            {
-                entries.push((name, value.clone()));
+        for field in ["headers", "extra_headers"] {
+            let Some(Value::Object(map)) = self.passthrough.get(field) else {
+                continue;
+            };
+            for name in map.keys() {
+                if let Some(value) = merged.get(name)
+                    && !entries.iter().any(|(present, _)| present == name)
+                {
+                    entries.push((name.clone(), value.clone()));
+                }
             }
         }
         Ok(entries)
-    }
-
-    fn supplied_names(&self, field: &str) -> Vec<String> {
-        match self.passthrough.get(field) {
-            Some(Value::Object(map)) => map.keys().cloned().collect(),
-            None
-            | Some(
-                Value::Null
-                | Value::Bool(_)
-                | Value::Number(_)
-                | Value::String(_)
-                | Value::Array(_),
-            ) => Vec::new(),
-        }
     }
 
     // the key leaves the request here, so no body, log or Debug print of the request can carry it
