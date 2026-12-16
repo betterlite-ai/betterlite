@@ -22,6 +22,10 @@ use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
+use crate::proxy_logging::adapters::LimiterHookSet;
+use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
+use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
 use crate::proxy_logging::ports::{
     DuringCall, HeadersCall, PreCall, ProxyHooks, RequestStatusWriter, SuccessCall,
 };
@@ -247,6 +251,19 @@ pub fn proxy_logging() -> Result<TestProxyLogging, TestingError> {
         hooks,
         statuses,
     })
+}
+
+pub fn proxy_logging_with_limiter() -> Result<TestProxyLogging, TestingError> {
+    let harness = proxy_logging()?;
+    let fake = fake_limiter();
+    let factory = V3LimiterCallbacks {
+        batch_store: fake.batch_store,
+        window_size: 60,
+    };
+    let stashes = Arc::new(RequestStashes::default());
+    let set = LimiterHookSet::assemble(&factory, fake.hook, stashes);
+    harness.logging.install_limiter(set)?;
+    Ok(harness)
 }
 
 fn memory_auth_cache(clock: Clock) -> Result<AuthCache<DualCache<LocalMemoryOps>>, BackendError> {
