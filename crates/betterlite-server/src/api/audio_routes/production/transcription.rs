@@ -2,6 +2,7 @@ mod error;
 mod http;
 mod riva;
 mod soniox;
+mod watsonx;
 
 #[path = "transcription/speech_providers/tests.rs"]
 mod speech_providers;
@@ -17,8 +18,11 @@ use betterlite_core::api::transcription_call::call::TranscriptionCall;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionDispatch,
 };
+use betterlite_core::api::transcription_call::error::TranscriptionError;
 use betterlite_core::api::transcription_call::service::{DurationDecoder, Transcriptions};
-use betterlite_core::api::transcription_call::target::TranscriptionTarget;
+use betterlite_core::api::transcription_call::target::{
+    InjectedTranscription, TranscriptionTarget,
+};
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
@@ -146,6 +150,9 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
         provider: &str,
         config: Option<AudioTranscriptionConfigTag>,
     ) -> Option<&dyn OptionalParamsMapper> {
+        if config == Some(AudioTranscriptionConfigTag::IBMWatsonX) {
+            return Some(&watsonx::WATSONX_MAPPER);
+        }
         self.mappers.select(provider, config)
     }
 
@@ -158,10 +165,20 @@ impl TranscriptionDispatch for ServerTranscription<'_> {
             TranscriptionTarget::Native(operation) => http::native(self, operation).await,
             TranscriptionTarget::NvidiaRiva(operation) => riva::riva(self, operation).await,
             TranscriptionTarget::Soniox(operation) => soniox::soniox(self, operation).await,
-            TranscriptionTarget::Azure(_)
-            | TranscriptionTarget::Bedrock(_)
-            | TranscriptionTarget::Watsonx(_) => Err(DispatchFailure::Unsupported),
+            TranscriptionTarget::Watsonx(operation) => watsonx::watsonx(self, operation).await,
+            TranscriptionTarget::Azure(_) | TranscriptionTarget::Bedrock(_) => {
+                Err(DispatchFailure::Unsupported)
+            }
         }
+    }
+
+    async fn watsonx(
+        &self,
+        operation: InjectedTranscription<'_>,
+    ) -> Result<TranscriptionAnswer, TranscriptionError<Self::Error>> {
+        watsonx::watsonx(self, operation)
+            .await
+            .map_err(TranscriptionError::Dispatch)
     }
 }
 

@@ -125,7 +125,7 @@ where
         .map(reply_answer)
 }
 
-fn params(input: &TranscriptionInput<'_>) -> Result<(Object, Object), DispatchFailure> {
+pub(super) fn params(input: &TranscriptionInput<'_>) -> Result<(Object, Object), DispatchFailure> {
     let encoded_optional =
         serde_json::to_value(&input.optional_params).map_err(|source| dispatch_encode(&source))?;
     let optional: Object =
@@ -147,7 +147,7 @@ pub(super) fn http_failure(error: TranscriptionHttpError) -> DispatchFailure {
     }
 }
 
-fn reply_answer(reply: HttpReply) -> TranscriptionAnswer {
+pub(super) fn reply_answer(reply: HttpReply) -> TranscriptionAnswer {
     let projected = TranscriptionProviderReply {
         response: reply.response,
         provider_headers: reply.provider_headers,
