@@ -407,10 +407,7 @@ fn resolved_record_keeps_nested_values() {
 #[case::parent_segment("../org/model")]
 #[case::inner_parent("org/../model")]
 #[case::dot_segment("org/./model")]
-#[case::query("org/model?revision=main")]
 #[case::fragment("org/model#section")]
-#[case::empty_segment("org//model")]
-#[case::too_many_segments("a/b/c/d/e/f/g/h/i")]
 #[tokio::test]
 async fn unsafe_repository_path_skips_fetch(#[case] model: &str) {
     let (catalog, urls) = mapped();
@@ -428,6 +425,42 @@ async fn unsafe_repository_path_skips_fetch(#[case] model: &str) {
 }
 
 #[tokio::test]
+async fn url_delimiter_skips_fetch() {
+    let model = "org/model?revision=main";
+    let (catalog, urls) = mapped();
+    catalog.prefetch_model_info(model, HF, None).await;
+    let soft = catalog
+        .effective_model_info(model, HF)
+        .expect("the refused path answers the soft record");
+    assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
+    assert!(urls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn empty_repository_segment_skips_fetch() {
+    let model = "org//model";
+    let (catalog, urls) = mapped();
+    catalog.prefetch_model_info(model, HF, None).await;
+    let soft = catalog
+        .effective_model_info(model, HF)
+        .expect("the refused path answers the soft record");
+    assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
+    assert!(urls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn too_many_repository_segments_skip_fetch() {
+    let model = "a/b/c/d/e/f/g/h/i";
+    let (catalog, urls) = mapped();
+    catalog.prefetch_model_info(model, HF, None).await;
+    let soft = catalog
+        .effective_model_info(model, HF)
+        .expect("the refused path answers the soft record");
+    assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
+    assert!(urls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn oversized_repository_segment_skips_fetch() {
     let (catalog, urls) = mapped();
     let model = format!("org/{}", "a".repeat(129));
@@ -436,6 +469,11 @@ async fn oversized_repository_segment_skips_fetch() {
         .effective_model_info(&model, HF)
         .expect("the refused path answers the soft record");
     assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
+    assert!(
+        catalog
+            .effective_model_info(&model, Some("openai"))
+            .is_none()
+    );
     assert!(urls.lock().unwrap().is_empty());
 }
 
