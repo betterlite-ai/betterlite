@@ -334,16 +334,13 @@ async fn ui_settings_syncs_a_stored_row() {
     let (fixture, opened) = open_fixture().await;
     let startup = detached_startup();
     let handle = &opened.handle;
+    let setting = "forward_client_headers_to_llm_api";
     let empty = load_config("", &[]);
     let (empty_logs, empty_guard) = capture_logs();
     let plain_settings = startup.ui_settings(handle, &empty).await.unwrap();
     drop(empty_guard);
     assert!(!empty_logs.contents().contains("Synced UI settings"));
-    assert!(
-        plain_settings
-            .get("forward_client_headers_to_llm_api")
-            .is_none()
-    );
+    assert!(plain_settings.get(setting).is_none());
     let payload = r#"{"forward_client_headers_to_llm_api": true}"#;
     execute_sql(&handle.store, SQL_INSERT_UI_SETTINGS, &[&payload]).await;
     let (synced_logs, synced_guard) = capture_logs();
@@ -352,10 +349,7 @@ async fn ui_settings_syncs_a_stored_row() {
     assert!(synced_logs.contents().contains(
         "Synced UI settings to general_settings on startup: ['forward_client_headers_to_llm_api']"
     ));
-    assert_eq!(
-        synced_settings.get("forward_client_headers_to_llm_api"),
-        Some(&JsonValue::Bool(true))
-    );
+    assert_eq!(synced_settings.get(setting), Some(&JsonValue::Bool(true)));
     execute_sql(&handle.store, SQL_INVALIDATE_UI_SETTINGS, &[]).await;
     let (refresh_logs, refresh_guard) = capture_logs();
     let refresh_settings = startup.ui_settings(handle, &empty).await.unwrap();
@@ -365,11 +359,7 @@ async fn ui_settings_syncs_a_stored_row() {
             .contents()
             .contains("Could not refresh UI settings from the database")
     );
-    assert!(
-        refresh_settings
-            .get("forward_client_headers_to_llm_api")
-            .is_none()
-    );
+    assert!(refresh_settings.get(setting).is_none());
     close_opened(opened, fixture).await;
 }
 

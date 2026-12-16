@@ -152,20 +152,11 @@ impl SpendFlushPassPort for RecordingPass {
     }
 }
 
+#[derive(Default)]
 pub(super) struct RecordingLogs {
     queued: AtomicI64,
     run_calls: AtomicUsize,
     failing: AtomicBool,
-}
-
-impl Default for RecordingLogs {
-    fn default() -> Self {
-        Self {
-            queued: AtomicI64::new(0),
-            run_calls: AtomicUsize::new(0),
-            failing: AtomicBool::new(false),
-        }
-    }
 }
 
 impl RecordingLogs {

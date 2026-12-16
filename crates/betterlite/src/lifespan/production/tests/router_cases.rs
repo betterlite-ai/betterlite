@@ -48,6 +48,7 @@ async fn answer(stream: &mut TcpStream, status: u16, body: &[u8], close: bool) -
     request
 }
 
+#[derive(Clone, Copy)]
 enum ServeMode {
     Separate,
     Reused,
@@ -86,7 +87,8 @@ async fn run_against_server<F>(
     work: F,
 ) -> (F::Output, Vec<String>)
 where
-    F: Future,
+    F: Future + Send,
+    F::Output: Send,
 {
     timeout(EXCHANGE_TIMEOUT, async {
         tokio::join!(
@@ -141,7 +143,8 @@ fn model_list(id: &str) -> ModelList {
 
 fn fill_model_list_cache(cache: &SharedModelListCache, count: usize) {
     for index in 0..count {
-        let ttl = Duration::from_secs(60 + u64::try_from(index).unwrap());
+        let offset = Duration::from_secs(u64::try_from(index).unwrap());
+        let ttl = Duration::from_secs(60).saturating_add(offset);
         cache.set(&format!("k{index}"), model_list("m"), ttl);
     }
 }

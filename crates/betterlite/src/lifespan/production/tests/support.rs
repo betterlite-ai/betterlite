@@ -219,8 +219,12 @@ pub(super) struct LogBuffer(Arc<Mutex<Vec<u8>>>);
 
 impl LogBuffer {
     pub(super) fn contents(&self) -> String {
-        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        String::from_utf8(bytes.clone()).unwrap()
+        let bytes = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        String::from_utf8(bytes).unwrap()
     }
 }
 

@@ -675,11 +675,11 @@ async fn prompt_injection_validates_the_judge_model() {
     let valid = judge_model_config("judge", params);
     startup.prompt_injection(&valid).await.unwrap();
     assert_eq!(startup.detectors.lock().unwrap().len(), 1);
-    let error = startup
+    let judge_error = startup
         .prompt_injection(&missing)
         .await
         .expect_err("the judge model must be listed");
-    assert_eq!(error.step, "prompt_injection");
+    assert_eq!(judge_error.step, "prompt_injection");
     let wrong = judge_model_config("other", params);
     let wrong_error = startup
         .prompt_injection(&wrong)
