@@ -10,7 +10,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
 use betterlite_server_ops::db_settings_reload::ports::SecretManagerSelection as _;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use crate::config_boot::error::ConfigBootError;
@@ -58,7 +58,7 @@ fn direct_initialize_selects_the_vault_manager_without_preflight() {
 
 #[test]
 fn direct_initialize_reports_a_closed_worker_as_a_typed_source() {
-    let (sender, receiver) = tokio::sync::mpsc::channel(1);
+    let (sender, receiver) = mpsc::channel(1);
     drop(receiver);
     let lookup = SecretLookup::environment_only();
     let mirror = lookup.clone();
@@ -89,8 +89,30 @@ fn direct_initialize_reports_a_closed_worker_as_a_typed_source() {
     );
 }
 
-#[tokio::test]
-async fn direct_initialize_reports_a_saturated_queue_as_a_typed_source() {
+struct SaturatedSelection {
+    lookup: SecretLookup,
+    selection: SelectingSecretManager,
+    gate_sender: oneshot::Sender<()>,
+    dropped: Arc<AtomicUsize>,
+    ran_on_runtime: Arc<AtomicBool>,
+}
+
+fn install_probe(
+    lookup: &SecretLookup,
+    gate: Option<oneshot::Receiver<()>>,
+    dropped: &Arc<AtomicUsize>,
+    ran_on_runtime: &Arc<AtomicBool>,
+) -> oneshot::Receiver<()> {
+    let (manager, finished) =
+        super::probe_state(gate, Arc::clone(dropped), Arc::clone(ran_on_runtime));
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
+    finished
+}
+
+async fn saturated_selection() -> SaturatedSelection {
     let lookup = SecretLookup::environment_only();
     let mut selection =
         SelectingSecretManager::new(Arc::clone(&lookup.manager), Settings::default(), None)
@@ -98,15 +120,7 @@ async fn direct_initialize_reports_a_saturated_queue_as_a_typed_source() {
     let (gate_sender, gate) = oneshot::channel();
     let dropped = Arc::new(AtomicUsize::new(0));
     let ran_on_runtime = Arc::new(AtomicBool::new(false));
-    let (first, first_finished) = super::probe_state(
-        Some(gate),
-        Arc::clone(&dropped),
-        Arc::clone(&ran_on_runtime),
-    );
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(first));
+    let first_finished = install_probe(&lookup, Some(gate), &dropped, &ran_on_runtime);
     selection.worker.preflight().unwrap();
     selection.drop_active_manager();
     timeout(Duration::from_secs(5), first_finished)
@@ -126,22 +140,30 @@ async fn direct_initialize_reports_a_saturated_queue_as_a_typed_source() {
         Err(RetireWorkerError::Saturated)
     ));
     drop(retirement);
+    SaturatedSelection {
+        lookup,
+        selection,
+        gate_sender,
+        dropped,
+        ran_on_runtime,
+    }
+}
+
+#[tokio::test]
+async fn direct_initialize_reports_a_saturated_queue_as_a_typed_source() {
+    let SaturatedSelection {
+        lookup,
+        mut selection,
+        gate_sender,
+        dropped,
+        ran_on_runtime,
+    } = saturated_selection().await;
     let vault = vault_environment();
-    let (pending, _pending_handle) =
-        super::probe_state(None, Arc::clone(&dropped), Arc::clone(&ran_on_runtime));
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(pending));
+    let _pending_handle = install_probe(&lookup, None, &dropped, &ran_on_runtime);
     selection
         .initialize_direct(KeyManagementSystem::HashicorpVault, &vault)
         .expect("the last retirement slot accepts one replacement");
-    let (refused, _refused_handle) =
-        super::probe_state(None, Arc::clone(&dropped), Arc::clone(&ran_on_runtime));
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(refused));
+    let _refused_handle = install_probe(&lookup, None, &dropped, &ran_on_runtime);
     let refusal = selection
         .initialize_direct(KeyManagementSystem::HashicorpVault, &vault)
         .expect_err("a full retirement queue refuses a direct initialization");

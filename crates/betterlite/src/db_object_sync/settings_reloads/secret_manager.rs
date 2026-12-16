@@ -205,7 +205,7 @@ impl SelectingSecretManager {
         Ok(())
     }
 
-    fn install(&mut self, manager: ManagerState, permit: RetirePermit) {
+    fn install(&self, manager: ManagerState, permit: RetirePermit) {
         let mut current = self.manager.write().unwrap_or_else(PoisonError::into_inner);
         let previous = current.replace(Arc::new(manager));
         drop(current);
