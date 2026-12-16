@@ -1,5 +1,4 @@
 use betterlite_openai::openai_base_config::Headers;
-use betterlite_openai::request::HeaderEntries;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue};
 use secrecy::ExposeSecret as _;
@@ -46,8 +45,9 @@ pub fn chat_headers(
     supplied: Option<&Headers>,
     experimental: bool,
 ) -> Result<HeaderMap, OpenAiProviderError> {
-    let entries: HeaderEntries = supplied.cloned().unwrap_or_default().into_iter().collect();
-    deployment_headers(deployment, &entries, experimental, None).map_err(OpenAiProviderError::from)
+    let entries = supplied.cloned().unwrap_or_default().into_iter().collect();
+    let headers = deployment_headers(deployment, &entries, experimental, None);
+    headers.map_err(OpenAiProviderError::from)
 }
 
 pub fn embedding_headers(
