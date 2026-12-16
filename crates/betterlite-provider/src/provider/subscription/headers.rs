@@ -179,8 +179,8 @@ async fn copilot_validated(
         .await
         .map_err(|source| copilot_failure(&source))?;
     // Copilot computes role and vision after the caller overrides its defaults.
-    let initiator = defaults.shift_remove("X-Initiator");
-    let vision = defaults.shift_remove("Copilot-Vision-Request");
+    let initiator = defaults.remove("X-Initiator");
+    let vision = defaults.remove("Copilot-Vision-Request");
     let mut ordered = HeaderEntries::from_iter(defaults);
     ordered.extend(extra);
     if let Some(value) = initiator {
