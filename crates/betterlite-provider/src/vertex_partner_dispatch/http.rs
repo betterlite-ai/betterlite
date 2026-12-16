@@ -1,11 +1,12 @@
 use super::logging::PartnerLogging;
+use crate::prepared::body::headers::validated_wire_headers;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::compatible_wire::system_clock;
+use betterlite_openai::request::HeaderEntries;
 use betterlite_vertex::partner_response_config::PartnerResponseInput;
 use betterlite_vertex::partner_response_config::error::PartnerResponseError;
 use betterlite_vertex::partner_response_config::llama::llama3_transform_response;
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
 use std::convert::Infallible;
 use std::fmt;
 use url::Url;
@@ -17,7 +18,7 @@ use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::containers::container_file_http::proxied::reply_headers;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::model_policy::error::VertexAiError;
-use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use http::Method;
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
@@ -30,18 +31,22 @@ pub(super) async fn send_raw(
 ) -> Result<UpstreamResponse, VertexAiError> {
     let url = Url::parse(&call.url).map_err(internal_error)?;
     let encoded = serde_json::to_vec(body).map_err(internal_error)?;
-    let mut header_map = HeaderMap::new();
-    header_map.insert(
-        HeaderName::from_static("authorization"),
-        HeaderValue::try_from(format!("Bearer {}", call.access_token.expose_secret()))
-            .map_err(internal_error)?,
-    );
-    for (name, value) in &call.headers {
-        header_map.append(
-            HeaderName::try_from(name.as_str()).map_err(internal_error)?,
-            HeaderValue::try_from(value.as_str()).map_err(internal_error)?,
-        );
+    let names: Vec<String> = call
+        .litellm_params
+        .get("header_order")
+        .map(convert)
+        .transpose()?
+        .unwrap_or_default();
+    let mut ordered = HeaderEntries::new();
+    let mut remaining = call.headers.clone();
+    for name in names {
+        if let Some(value) = remaining.remove(&name) {
+            ordered.insert(name, value);
+        }
     }
+    ordered.extend(remaining);
+    let header_map =
+        validated_wire_headers(&call.access_token, &ordered).map_err(internal_error)?;
     let response = client
         .send_following(OutboundRequest {
             method: Method::POST,

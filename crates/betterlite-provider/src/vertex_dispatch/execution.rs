@@ -10,7 +10,7 @@
 #[rustfmt::skip] use betterlite_prompts::{arguments::json::Object, message_content::Message};
 #[rustfmt::skip] use betterlite_tokenizer::count::{Counter, error::CountError, request::{Message as CountMessage, TextInput, TokenRequest}};
 #[rustfmt::skip] use betterlite_tokenizer::engine::{Engine, assets::bundled, error::EngineError, tiktoken::{Encoding, TiktokenEngine}};
-#[rustfmt::skip] use betterlite_vertex::{credential_sources::getters::VertexParams, gemini_options::defaults::GenerationDefaults, google_count_tokens::transport::header_map};
+#[rustfmt::skip] use betterlite_vertex::{credential_sources::getters::VertexParams, gemini_options::defaults::GenerationDefaults};
 #[rustfmt::skip] use betterlite_vertex::legacy_prediction::{client::PredictionClient, projection::{LegacyMessage, LegacyResult, LegacyUsage, ProjectionServices}, records::LegacyChunk};
 #[rustfmt::skip] use betterlite_vertex::legacy_vertex::{LegacyCompletion, LegacyDeps, LegacyRequest, cache::NoClientCache, complete, error::LegacyVertexError, fake_response};
 #[rustfmt::skip] use betterlite_vertex::token_cache::{error::CredentialCacheError, probe::AccessToken};
@@ -19,6 +19,7 @@
 #[rustfmt::skip] use futures_util::{Stream, StreamExt as _, stream};
 #[rustfmt::skip] use http::{HeaderMap, Method};
 #[rustfmt::skip] use jiff::Timestamp;
+#[rustfmt::skip] use secrecy::ExposeSecret as _;
 #[rustfmt::skip] use thiserror::Error;
 #[rustfmt::skip] use url::Url;
 #[rustfmt::skip] use uuid::Uuid;
@@ -61,12 +62,10 @@
     let vertex = VertexSettings::default();
     let params = VertexParams { project: resolution.project.as_deref(), ai_project: None, location: resolution.location.as_deref(), ai_location: None, credentials: resolution.credentials.as_ref(), ai_credentials: None };
     let auth = AgentAuth { params, vertex: &vertex };
-    let caller: Vec<(String, String)> = request.request.supplied_header_entries()?
-        .into_iter()
-        .filter(|(name, _value)| !name.eq_ignore_ascii_case("authorization") && !name.eq_ignore_ascii_case("content-type"))
-        .collect();
+    let mut caller = request.request.supplied_header_entries()?;
     let defaults = Box::pin(auth_headers(&auth, &Headers::new(), |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|source| rejected(500, VertexRejection::Credentials, &source))?;
-    let mut mapped = header_map(&defaults).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
+    caller.extend(defaults.into_iter().map(|(name, value)| (name, value.expose_secret().to_owned())));
+    let mut mapped = HeaderMap::new();
     insert_ordered_headers(&mut mapped, &caller).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
     let target = AgentEngineTarget { model: &request.model, project: resolution.project.as_deref(), location: resolution.location.as_deref() };
     let url = complete_url(&target).map_err(|source| agent_failure(&source))?;

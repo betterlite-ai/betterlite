@@ -694,17 +694,19 @@ fn assert_agent_headers(sent: &Sent) {
     assert_eq!(headers.get("x-body").unwrap(), "one");
     assert_eq!(headers.get("x-shared").unwrap(), "extra");
     assert_eq!(headers.get("x-extra").unwrap(), "two");
+    let values = |name: &str| {
+        headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        headers.get("authorization").unwrap(),
-        "Bearer oracle-access-token"
+        values("authorization"),
+        ["Bearer caller", "Bearer oracle-access-token"]
     );
-    assert_eq!(headers.get("content-type").unwrap(), "application/json");
-    let trace: Vec<&str> = headers
-        .get_all("x-trace")
-        .iter()
-        .map(|value| value.to_str().unwrap())
-        .collect();
-    assert_eq!(trace, vec!["body", "extra"]);
+    assert_eq!(values("content-type"), ["text/plain", "application/json"]);
+    assert_eq!(values("x-trace"), ["body", "extra"]);
 }
 
 #[tokio::test]

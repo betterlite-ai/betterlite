@@ -16,7 +16,7 @@ use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_call::{CallDeps, GeminiCall, GeminiReply, completion};
 use betterlite_vertex::gemini_http::call::{Clients, SuppliedClient};
 use betterlite_vertex::gemini_http::error::{GeminiHttpError, GeminiStreamError};
-use betterlite_vertex::gemini_http::post::{GeminiPost, OpenFuture, PostFuture, PostRequest};
+use betterlite_vertex::gemini_http::post::{self, GeminiPost, OpenFuture, PostFuture, PostRequest};
 use betterlite_vertex::gemini_request::error::RequestError;
 use betterlite_vertex::gemini_response_parts::projection::CallMode;
 use betterlite_vertex::model_policy::capabilities::VertexCapabilityProvider;
@@ -24,6 +24,7 @@ use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::vertex_embedding_call::post::{ClientTimeout, PostError, Timeout};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use jiff::Timestamp;
+use secrecy::SecretString;
 use uuid::Uuid;
 
 use crate::studio_dispatch::MODEL_PREFIX;
@@ -55,7 +56,6 @@ where
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     litellm_params.insert(String::from("model"), Json::Text(model.to_owned()));
-    let extra_headers = request.request.supplied_headers()?.unwrap_or_default();
     let call = GeminiCall {
         provider: capability_provider,
         model,
@@ -67,28 +67,34 @@ where
         project: resolution.project.as_deref(),
         location: resolution.location.as_deref(),
         credentials: resolution.credentials.as_ref(),
-        extra_headers: &extra_headers,
+        extra_headers: &BTreeMap::new(),
         timeout: Some(request.timeout),
         acompletion: true,
         modify_params: false,
         now: Timestamp::now(),
         call_mode: call_mode(&non_default),
     };
-    run_call(runtime, client, request.timeout, &call).await
+    run_call(runtime, client, request, &call).await
 }
 
 // the deployment's own client answers the call, as LiteLLM hands its handler the client the deployment built
 async fn run_call<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
     client: &ProxiedClient,
-    timeout: Duration,
+    request: &VertexChatRequest,
     call: &GeminiCall<'_>,
 ) -> Result<VertexChatAnswer, VertexChatFailure>
 where
     Fetch: RemoteMediaFetcher + Sync,
 {
+    let supplied = request
+        .request
+        .supplied_header_entries()?
+        .into_iter()
+        .map(|(name, value)| (name, SecretString::from(value)))
+        .collect();
     let clients = Clients {
-        supplied: Some(supplied_client(client, timeout)),
+        supplied: Some(supplied_client(client, request.timeout, supplied)),
         pooled: Arc::clone(&runtime.clients.pooled),
     };
     let deps = CallDeps {
@@ -122,16 +128,18 @@ where
 pub(super) struct DeploymentTransport {
     client: ProxiedClient,
     timeout: Duration,
+    supplied: Vec<(String, SecretString)>,
 }
 
 impl GeminiPost for DeploymentTransport {
     fn post<'request>(&'request self, request: PostRequest<'request>) -> PostFuture<'request> {
-        self.client.post(with_deadline(request, self.timeout))
+        let timed = with_deadline(request, self.timeout);
+        Box::pin(post::buffered(&self.client, timed, &self.supplied))
     }
 
     // LiteLLM hands a streamed call no timeout at all, so the transport keeps its handler default there
     fn open<'request>(&'request self, request: PostRequest<'request>) -> OpenFuture<'request> {
-        self.client.open(request)
+        Box::pin(post::streaming(&self.client, request, &self.supplied))
     }
 }
 
@@ -140,24 +148,27 @@ impl GeminiPost for DeploymentTransport {
 pub(super) const fn with_deadline(request: PostRequest<'_>, timeout: Duration) -> PostRequest<'_> {
     match request.timeout {
         ClientTimeout::HandlerDefault if !timeout.is_zero() => PostRequest {
-            url: request.url,
-            headers: request.headers,
-            body: request.body,
             timeout: ClientTimeout::Explicit(Timeout {
                 total: timeout,
                 connect: timeout,
             }),
+            ..request
         },
         ClientTimeout::HandlerDefault | ClientTimeout::Explicit(_) => request,
     }
 }
 
-pub(super) fn supplied_client(client: &ProxiedClient, timeout: Duration) -> SuppliedClient {
+pub(super) fn supplied_client(
+    client: &ProxiedClient,
+    timeout: Duration,
+    supplied: Vec<(String, SecretString)>,
+) -> SuppliedClient {
     SuppliedClient {
         kind: ClientKind::Asynchronous,
         transport: Arc::new(DeploymentTransport {
             client: client.clone(),
             timeout,
+            supplied,
         }),
     }
 }
@@ -167,16 +178,12 @@ pub(crate) fn studio_capability(
     model: &str,
     entry: VertexEntry,
 ) -> (&str, VertexCapabilityProvider) {
-    model.strip_prefix(MODEL_PREFIX).map_or_else(
-        || (model, provider(entry)),
-        |stripped| (stripped, VertexCapabilityProvider::Gemini),
-    )
-}
-
-const fn provider(entry: VertexEntry) -> VertexCapabilityProvider {
-    match entry {
-        VertexEntry::Normal => VertexCapabilityProvider::VertexAi,
-        VertexEntry::Beta => VertexCapabilityProvider::VertexAiBeta,
+    match (model.strip_prefix(MODEL_PREFIX), entry) {
+        (Some(name), VertexEntry::Normal | VertexEntry::Beta) => {
+            (name, VertexCapabilityProvider::Gemini)
+        }
+        (None, VertexEntry::Normal) => (model, VertexCapabilityProvider::VertexAi),
+        (None, VertexEntry::Beta) => (model, VertexCapabilityProvider::VertexAiBeta),
     }
 }
 

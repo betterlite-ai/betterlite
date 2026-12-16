@@ -8,9 +8,11 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_openai::request::is_credential_header;
 use futures_util::stream::BoxStream;
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
@@ -53,32 +55,49 @@ pub trait GeminiPost: Send + Sync {
 
 impl GeminiPost for ProxiedClient {
     fn post<'request>(&'request self, request: PostRequest<'request>) -> PostFuture<'request> {
-        Box::pin(async move { buffered(self, &request).await })
+        Box::pin(buffered(self, request, &[]))
     }
 
     fn open<'request>(&'request self, request: PostRequest<'request>) -> OpenFuture<'request> {
-        Box::pin(async move {
-            let mut response = self
-                .send_following(build_outbound(&request, self.limits.read_timeout)?)
-                .await
-                .map_err(send_error)?;
-            let headers = mem::take(response.response.headers_mut());
-            let status = response.response.status().as_u16();
-            Ok(OpenedReply {
-                status,
-                headers,
-                body: response.body_stream(),
-            })
-        })
+        Box::pin(streaming(self, request, &[]))
     }
 }
 
-async fn buffered(
+pub type CallerHeaders = [(String, SecretString)];
+
+pub async fn streaming(
     client: &ProxiedClient,
-    request: &PostRequest<'_>,
+    request: PostRequest<'_>,
+    supplied: &CallerHeaders,
+) -> Result<OpenedReply, PostError> {
+    let mut response = client
+        .send_following(build_outbound(
+            &request,
+            client.limits.read_timeout,
+            supplied,
+        )?)
+        .await
+        .map_err(send_error)?;
+    let headers = mem::take(response.response.headers_mut());
+    let status = response.response.status().as_u16();
+    Ok(OpenedReply {
+        status,
+        headers,
+        body: response.body_stream(),
+    })
+}
+
+pub async fn buffered(
+    client: &ProxiedClient,
+    request: PostRequest<'_>,
+    supplied: &CallerHeaders,
 ) -> Result<PostReply, PostError> {
     let response = client
-        .send_following(build_outbound(request, client.limits.read_timeout)?)
+        .send_following(build_outbound(
+            &request,
+            client.limits.read_timeout,
+            supplied,
+        )?)
         .await
         .map_err(send_error)?
         .buffered(client.limits.body_bytes)
@@ -94,9 +113,10 @@ async fn buffered(
 fn build_outbound(
     request: &PostRequest<'_>,
     handler_timeout: Duration,
+    supplied: &CallerHeaders,
 ) -> Result<OutboundRequest, PostError> {
     let url = Url::parse(request.url).map_err(PostError::Url)?;
-    let headers = wire_headers(request.headers)?;
+    let headers = wire_headers(request.headers, supplied)?;
     let deadline = match request.timeout {
         ClientTimeout::Explicit(timeout) => timeout.total,
         ClientTimeout::HandlerDefault => handler_timeout,
@@ -111,9 +131,14 @@ fn build_outbound(
     })
 }
 
-fn wire_headers(headers: &BTreeMap<String, SecretString>) -> Result<HeaderMap, PostError> {
+pub fn wire_headers(
+    headers: &BTreeMap<String, SecretString>,
+    supplied: &CallerHeaders,
+) -> Result<HeaderMap, PostError> {
     let mut map = HeaderMap::new();
-    for (name, secret) in headers {
+    let mut ordered: IndexMap<_, _> = headers.iter().collect();
+    ordered.extend(supplied.iter().map(|(name, value)| (name, value)));
+    for (name, secret) in ordered {
         let header =
             HeaderName::from_bytes(name.as_bytes()).map_err(|source| PostError::HeaderName {
                 name: name.clone(),
@@ -125,15 +150,14 @@ fn wire_headers(headers: &BTreeMap<String, SecretString>) -> Result<HeaderMap, P
                 source,
             }
         })?;
-        // a Gemini key rides x-goog-api-key, which the pool's own credential list does not cover
-        let credential = matches!(
-            header.as_str(),
-            "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "x-goog-api-key"
-        );
-        if credential {
-            value.set_sensitive(true);
-        }
-        map.append(header, value);
+        value.set_sensitive(is_credential_header(header.as_str()));
+        let _appended = map
+            .try_append(header, value)
+            .map_err(|_error| PostError::Send {
+                source: TransportError::HeadersTooLarge {
+                    limit: map.capacity(),
+                },
+            })?;
     }
     Ok(map)
 }

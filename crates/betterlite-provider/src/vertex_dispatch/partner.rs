@@ -3,6 +3,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexRejection,
 };
+use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use http::HeaderMap;
 
@@ -29,19 +30,23 @@ pub(crate) async fn dispatch<Fetch>(
 where
     Fetch: Send + Sync,
 {
+    let entries = request.request.supplied_header_entries()?;
+    let mut litellm_params: Object =
+        serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
+    // The partner handler takes a sorted map, so keep the caller's key order alongside it without copying credentials.
+    let names = entries.keys().collect::<Vec<_>>();
+    litellm_params.insert(String::from("header_order"), serde_json::to_value(names)?);
     let input = VertexPartnerInput {
         route: route(resolution.route)?,
         model: request.model.clone(),
         messages: request.request.messages.clone(),
-        optional_params: serde_json::from_value(serde_json::to_value(
-            &resolution.optional_params,
-        )?)?,
-        litellm_params: serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?,
+        optional_params: serde_json::from_value(serde_json::to_value(resolution.optional_params)?)?,
+        litellm_params,
         vertex_credentials: resolution.credentials.as_ref().map(credential_json),
         vertex_project: resolution.project.clone(),
         vertex_location: resolution.location.clone(),
         api_base: resolution.api_base.clone(),
-        extra_headers: request.request.supplied_headers()?.unwrap_or_default(),
+        extra_headers: entries.into_iter().collect(),
         timeout: Some(request.timeout),
     };
     let pending = completion(input, &runtime.catalog, &runtime.partner, client);
