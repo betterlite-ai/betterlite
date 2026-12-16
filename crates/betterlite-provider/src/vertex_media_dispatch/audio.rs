@@ -14,7 +14,7 @@ use betterlite_error::envelope::WireField;
 use betterlite_error::facts::ProviderErrorFacts;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_error::vertex_errors::map_vertex_exception;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -60,8 +60,9 @@ impl Target {
         settings: &VertexSettings,
         api_base: Option<&str>,
     ) -> Self {
+        let credentials = params.safe_get_vertex_ai_credentials(settings);
         Self {
-            credentials: params.safe_get_vertex_ai_credentials(settings).cloned(),
+            credentials: credentials.cloned(),
             project: params
                 .safe_get_vertex_ai_project(settings)
                 .map(str::to_owned),
@@ -81,12 +82,12 @@ pub struct Audio<'call, Transport> {
     pub drop: DropParams,
 }
 
-impl<'call> Audio<'call, ProxiedClient> {
+impl<'call, Transport> Audio<'call, Transport> {
     #[must_use]
     pub fn bind(
         deployment: &ChatDeployment,
         settings: &VertexSettings,
-        transport: &'call ProxiedClient,
+        transport: &'call Transport,
         catalog: &'call ModelCatalog,
         mint: &'call dyn MintAccessToken,
     ) -> Self {

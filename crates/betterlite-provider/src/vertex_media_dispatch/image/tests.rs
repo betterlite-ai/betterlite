@@ -1,24 +1,89 @@
 #![cfg(test)]
 use super::{Action, Image};
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_schema_shaping::Settings;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_openai::image_edits::file::ImageEditFile;
+use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_vertex::credential_sources::getters::VertexParams;
+use betterlite_vertex::credential_sources::sdk::SystemClock;
+use betterlite_vertex::token_cache::CredentialCache;
+use betterlite_vertex::token_cache::error::CredentialCacheError;
+use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
+use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use betterlite_vertex::vertex_image_identity::settings::ImageIdentitySettings;
 use betterlite_vertex::vertex_image_identity::target::ImageTarget;
 use http::HeaderMap;
 use rstest::rstest;
+use std::pin::Pin;
+use std::str;
+use std::sync::Arc;
 use std::time::Duration;
 
 const IMAGEN: &str = r#"{"predictions":[{"bytesBase64Encoded":"YWJj"}]}"#;
 const GEMINI: &str = r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":"YWJj"}}]}}]}"#;
+
+struct NoAuth;
+
+impl CredentialExecutor for NoAuth {
+    fn load<'borrow>(
+        &'borrow self,
+        _credentials: Option<&'borrow ConfiguredCredentials>,
+        _project: Option<&'borrow str>,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
+    > {
+        panic!("a custom image endpoint needs no credential lookup");
+    }
+
+    fn refresh<'borrow>(
+        &'borrow self,
+        _credential: &'borrow CredentialSnapshot,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<CredentialSnapshot, CredentialCacheError>> + Send + 'borrow>,
+    > {
+        panic!("a custom image endpoint needs no credential refresh");
+    }
+}
+
+struct Endpoint<'case> {
+    field: &'case str,
+    response: &'case str,
+}
+
+impl TranscriptionTransport for Endpoint<'_> {
+    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        let path = if self.field == "REFERENCE_TYPE_MASK" {
+            "/v1/projects/demo-project/locations/us-east1/publishers/google/models/imagen-3.0-capability-001:predict"
+        } else {
+            "/"
+        };
+        assert_eq!(request.url.host_str(), Some("vertex.test"));
+        assert_eq!(request.url.path(), path);
+        assert_eq!(request.deadline, Duration::from_secs(8));
+        assert!(!request.headers.contains_key("authorization"));
+        let RequestBody::Json(body) = request.body else {
+            panic!("expected image JSON");
+        };
+        assert!(str::from_utf8(&body).unwrap().contains(self.field));
+        Ok(UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: self.response.as_bytes().to_vec(),
+        })
+    }
+}
+
 #[rstest]
 #[case::imagen_generation("imagen-3.0-generate-002", false, "sampleCount", IMAGEN)]
 #[case::gemini_generation("gemini-2.5-flash-image", false, "candidateCount", GEMINI)]
 #[case::imagen_edit("imagen-3.0-capability-001", true, "REFERENCE_TYPE_MASK", IMAGEN)]
 #[case::gemini_edit("gemini-2.5-flash-image", true, "image/gif", GEMINI)]
-fn image_dialects(
+#[tokio::test]
+async fn image_dialects(
     #[case] model: &str,
     #[case] edit: bool,
     #[case] field: &str,
@@ -62,22 +127,12 @@ fn image_dialects(
         }
     };
     let options: ImageParams = serde_json::from_str(r#"{"n":2}"#).unwrap();
-    let prepared = image.prepare(action, &options).unwrap();
-    if field == "REFERENCE_TYPE_MASK" {
-        assert_eq!(
-            prepared.url,
-            "https://vertex.test/v1/projects/demo-project/locations/us-east1/publishers/google/models/imagen-3.0-capability-001:predict"
-        );
-    } else {
-        assert_eq!(prepared.url, "https://vertex.test");
-    }
-    assert!(std::str::from_utf8(&prepared.body).unwrap().contains(field));
-    let reply = UpstreamResponse {
-        status: 200,
-        headers: HeaderMap::new(),
-        body: response.as_bytes().to_vec(),
-    };
-    let (decoded, _body) = prepared.dialect.decode(&reply, 41).unwrap();
+    let cache = CredentialCache::new(Arc::new(SystemClock), Arc::new(NoAuth));
+    let endpoint = Endpoint { field, response };
+    let (decoded, _body) = image
+        .execute(&endpoint, &cache, action, &options)
+        .await
+        .unwrap();
     assert_eq!(decoded.created, 41);
     assert_eq!(
         decoded.data.first().unwrap().b64_json.as_deref(),

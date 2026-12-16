@@ -38,7 +38,7 @@ impl TranscriptionTransport for Discovery {
         );
         assert_eq!(request.deadline, Duration::from_secs(2));
         let RequestBody::Json(body) = request.body else {
-            panic!("expected rank request")
+            panic!("expected rank request");
         };
         let text = String::from_utf8(body).unwrap();
         assert!(text.contains(r#""topN":1"#));

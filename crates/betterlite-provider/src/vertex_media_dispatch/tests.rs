@@ -53,7 +53,7 @@ fn create_uses_image_reader() {
         .decode(REPLY, &VertexSettings::default(), 10, &UTC)
         .unwrap();
     let VertexMediaResult::Video(created) = result else {
-        panic!("expected video")
+        panic!("expected video");
     };
     assert_eq!(created.model.as_deref(), Some("chosen"));
     assert_eq!(created.status, "processing");
@@ -90,7 +90,7 @@ fn edit_uses_prefetched_video() {
         .decode(REPLY, &VertexSettings::default(), 10, &UTC)
         .unwrap();
     let VertexMediaResult::Video(edited) = result else {
-        panic!("expected video")
+        panic!("expected video");
     };
     assert_eq!(edited.model.as_deref(), Some("veo"));
     assert_eq!(edited.status, "processing");

@@ -1,6 +1,7 @@
 #![cfg(test)]
 use super::{Audio, AudioError, Target};
 use crate::operation::OperationError;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
@@ -12,6 +13,7 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
+use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::reasoning_models::DropParams;
 use betterlite_openai::speech::request::SpeechOptions;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
@@ -21,6 +23,7 @@ use betterlite_vertex::vertex_interactions::mint::{MintAccessToken, MintFuture};
 use http::HeaderMap;
 use rstest::rstest;
 use secrecy::SecretString;
+use std::collections::BTreeMap;
 use std::future::ready;
 use std::time::Duration;
 
@@ -52,6 +55,7 @@ impl TranscriptionTransport for Fixture {
         assert_eq!(request.url.host_str(), Some("vertex.test"));
         assert_eq!(request.url.path(), self.path);
         assert_eq!(request.deadline, Duration::from_secs(8));
+        assert!(request.headers.get("authorization").unwrap().is_sensitive());
         assert_eq!(
             request.headers.get("authorization").unwrap(),
             "Bearer access"
@@ -61,7 +65,7 @@ impl TranscriptionTransport for Fixture {
             "demo-project"
         );
         let RequestBody::Json(body) = request.body else {
-            panic!("expected json")
+            panic!("expected json");
         };
         assert!(String::from_utf8(body).unwrap().contains(self.fragment));
         Ok(UpstreamResponse {
@@ -187,7 +191,7 @@ async fn transcribes_with_language(
         .await
         .unwrap();
     let TranscriptionAnswer::Reply(output) = answer else {
-        panic!("expected transcription")
+        panic!("expected transcription");
     };
     assert_eq!(output.response.text.as_deref(), Some("hello"));
 }
@@ -205,4 +209,56 @@ fn refusal_keeps_status() {
     assert_eq!(failure.code, "429");
     assert_eq!(failure.error_type, "throttling_error");
     assert_eq!(failure.param, None);
+}
+
+#[test]
+fn deployment_overrides_settings() {
+    let source = "
+model_list:
+  - model_name: speaker
+    litellm_params: {model: vertex_ai/test, api_base: https://vertex.test}
+";
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .unwrap();
+    let mut deployment = ChatDeployment::resolve(
+        config.model_list.first().unwrap(),
+        &OpenAiDefaults::default(),
+    )
+    .unwrap();
+    deployment.vertex_location = Some(String::from("us-east1"));
+    deployment.vertex_project = Some(String::from("deployment"));
+    deployment.vertex_credentials = Some(SecretString::from("trusted"));
+    let fixture = Fixture {
+        path: "/",
+        fragment: "",
+        reply: "",
+    };
+    let catalog = BundledCatalog::default().get();
+    let settings = VertexSettings {
+        project: Some(String::from("fallback")),
+        ..VertexSettings::default()
+    };
+    let audio = Audio::bind(&deployment, &settings, &fixture, &catalog, &fixture);
+    assert_eq!(
+        audio.target.api_base.as_deref(),
+        Some("https://vertex.test")
+    );
+    assert_eq!(audio.target.location.as_deref(), Some("us-east1"));
+    assert_eq!(audio.target.project.as_deref(), Some("deployment"));
+    assert_eq!(
+        audio
+            .target
+            .credentials
+            .as_ref()
+            .and_then(ConfiguredCredentials::as_text),
+        Some("trusted")
+    );
+    deployment.api_base.clear();
+    deployment.vertex_project = None;
+    let fallback = Audio::bind(&deployment, &settings, &fixture, &catalog, &fixture);
+    assert!(fallback.target.api_base.is_none());
+    assert_eq!(fallback.target.project.as_deref(), Some("fallback"));
 }
