@@ -41,6 +41,8 @@ scope:
   paths:
     - crates/betterlite-server/src/routes/audio.rs
     - crates/betterlite-server/src/api/audio_routes/production.rs
+    - crates/betterlite-server/src/api/audio_routes/production/transcription/speech_providers/tests/dispatch.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/tests/studio_media.rs
     - crates/betterlite-server/src/api/image_routes.rs
     - crates/betterlite-server/src/api/image_routes/generation.rs
     - crates/betterlite-server/src/api/image_routes/edit_outbound.rs

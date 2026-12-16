@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -16,6 +17,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::image_generation::reply::ImageGenerationReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_vertex::credential_sources::getters::VertexParams;
+use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::vertex_image_identity::settings::{
     ImageEnvironment, ImageIdentitySettings, ImageInstance, ImageModule, ImageSecrets,
@@ -32,6 +34,7 @@ pub struct VertexImages<Transport> {
     pub shaping: Settings,
     pub cache: CredentialCache,
     pub transport: Transport,
+    pub clock: Arc<dyn CredentialClock>,
 }
 
 #[must_use]
@@ -96,7 +99,7 @@ impl<Transport: TranscriptionTransport + Send + Sync + 'static> VertexImages<Tra
             identity,
             shaping: &self.shaping,
             timeout: deployment.timeout,
-            created: now_seconds(),
+            created: now_seconds(self.clock.now()),
         })
     }
 
@@ -112,6 +115,12 @@ impl<Transport: TranscriptionTransport + Send + Sync + 'static> VertexImages<Tra
             .await
             .map_err(|error| error.failure())
     }
+}
+
+fn now_seconds(now: SystemTime) -> i64 {
+    now.duration_since(UNIX_EPOCH).map_or(0_i64, |elapsed| {
+        i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+    })
 }
 
 #[async_trait]
@@ -181,12 +190,4 @@ impl<Transport: TranscriptionTransport + Send + Sync + 'static> ImageMediaPort
         deployment.litellm_model.starts_with("vertex_ai/")
             || deployment.litellm_model.starts_with("vertex_ai_beta/")
     }
-}
-
-fn now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0_i64, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        })
 }

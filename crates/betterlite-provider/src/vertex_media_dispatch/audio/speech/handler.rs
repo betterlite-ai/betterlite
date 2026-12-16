@@ -29,7 +29,6 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use std::time::Duration;
 
-// Async mint and decode bracket the infallible config callbacks that pass the mapped request and reply.
 impl TextToSpeechConfig for Outgoing {
     fn class_attributes(&self) -> IndexMap<String, ClassAttribute> {
         let mut attributes = IndexMap::new();
@@ -129,7 +128,6 @@ where
     }
 
     async fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
-        // Keep the minted bearer token out of the pre-call record.
         let mut headers = request.headers;
         headers.extend(self.headers.clone());
         self.transport

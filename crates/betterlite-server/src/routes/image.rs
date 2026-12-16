@@ -8,13 +8,13 @@ use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_provider::vertex_media_dispatch::image_media::{VertexImages, identity_settings};
-use betterlite_vertex::token_cache::CredentialCache;
+use betterlite_vertex::credential_sources::sdk::SystemClock;
 use secrecy::ExposeSecret as _;
 
 use crate::api::image_routes;
 use crate::api::image_routes::success::PassthroughHooks;
 use crate::api::image_routes::{ImageCalls, ImageState};
-use crate::server::chat_setup::vertex_embedding::credential_parts;
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
 struct ImageEnvironment<'state> {
@@ -75,15 +75,11 @@ fn vertex_images(state: &ServerState) -> VertexImages<ProxiedClient> {
         .sections
         .vertex_image_identity_settings(&ImageEnvironment { state })
         .map(|settings| identity_settings(&settings));
-    let (clock, executor) = credential_parts(
-        config,
-        state.executor.as_ref(),
-        &state.shared.aws_credentials,
-    );
     VertexImages {
         identity,
         shaping: config.sections.vertex_schema_shaping.clone(),
-        cache: CredentialCache::new(clock, executor),
+        cache: vertex_credential_cache(state),
         transport: state.executor.client.clone(),
+        clock: Arc::new(SystemClock),
     }
 }

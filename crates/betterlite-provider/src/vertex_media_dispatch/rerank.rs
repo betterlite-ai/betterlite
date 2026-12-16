@@ -30,6 +30,7 @@ pub struct Ranking<'call, Transport> {
     pub mint: &'call dyn MintAccessToken,
     pub transport: &'call Transport,
     pub timeout: Duration,
+    pub new_id: fn() -> Uuid,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -79,7 +80,7 @@ impl<Transport: TranscriptionTransport> Ranking<'_, Transport> {
         )
         .await?;
         let records = decode_vertex_rerank(&reply.body)?;
-        Ok(transform_response(records, &body, Uuid::new_v4()))
+        Ok(transform_response(records, &body, (self.new_id)()))
     }
 }
 

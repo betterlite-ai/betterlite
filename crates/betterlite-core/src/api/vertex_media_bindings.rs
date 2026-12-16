@@ -37,7 +37,6 @@ pub struct SpeechCall<'call, Params> {
 }
 
 impl<'call> SpeechInput<'call> {
-    // Vertex authenticates with its own credentials, even when the caller supplied an OpenAI client.
     #[must_use]
     pub fn dispatch<Params>(&self, litellm_params: Params) -> SpeechCall<'call, Params> {
         let mode = if self.aspeech {

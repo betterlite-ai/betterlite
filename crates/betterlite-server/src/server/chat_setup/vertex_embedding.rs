@@ -38,6 +38,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
+use crate::state::ServerState;
+
 use super::provider_call::vertex_entry;
 use counter::RuntimeTextCounter;
 use executor::VertexCredentialExecutor;
@@ -248,6 +250,15 @@ pub(crate) fn credential_parts(
         aws: Arc::new(aws.clone()),
     });
     (clock, executor)
+}
+
+pub(crate) fn vertex_credential_cache(state: &ServerState) -> CredentialCache {
+    let (clock, executor) = credential_parts(
+        &state.config,
+        state.executor.as_ref(),
+        &state.shared.aws_credentials,
+    );
+    CredentialCache::new(clock, executor)
 }
 
 // the media cache's 600-second entries need a clock that advances, so the fetcher reads the wall clock

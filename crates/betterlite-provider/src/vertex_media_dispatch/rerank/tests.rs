@@ -21,6 +21,7 @@ use betterlite_vertex::vertex_interactions::mint::ProjectOnlyMint;
 use http::HeaderMap;
 use std::collections::BTreeMap;
 use std::time::Duration;
+use uuid::Uuid;
 
 struct Discovery;
 impl TranscriptionTransport for Discovery {
@@ -77,8 +78,13 @@ impl RankFixture {
             mint: &self.mint,
             transport: &self.transport,
             timeout: Duration::from_secs(4),
+            new_id: fixed_rank_id,
         }
     }
+}
+
+fn fixed_rank_id() -> Uuid {
+    Uuid::from_u128(42)
 }
 
 fn mapped_options(rank: &Ranking<'_, Discovery>, documents: &[RerankDocument]) -> Params {
@@ -144,5 +150,8 @@ async fn rerank_uses_global_target() {
     };
     let reply = rank.send(request, &mut log).await.unwrap();
     assert_eq!(reply.results.unwrap().first().unwrap().index, 0);
-    assert!(reply.id.unwrap().starts_with("vertex_ai_rerank_"));
+    assert_eq!(
+        reply.id.as_deref(),
+        Some("vertex_ai_rerank_00000000-0000-0000-0000-00000000002a")
+    );
 }

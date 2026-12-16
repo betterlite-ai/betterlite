@@ -39,6 +39,8 @@ use betterlite_provider::compatible_providers_m_z::audio;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::xai_mistral::audio::Audio;
+use betterlite_vertex::token_cache::CredentialCache;
+use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
 use indexmap::IndexMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -54,6 +56,7 @@ const TRANSCRIPTION_PROVIDERS: &[&str] = &[
 ];
 pub(crate) struct ProductionCalls<Context> {
     pub(crate) executor: Arc<Context>,
+    pub(crate) vertex_mint: Option<CredentialCache>,
 }
 #[async_trait]
 impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
@@ -74,7 +77,11 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             };
             let response = if vertex.is_some() {
                 let server = state.ok_or_else(|| unsupported(deployment))?;
-                vertex_speech(server, deployment, request).await?
+                let mint = self
+                    .vertex_mint
+                    .as_ref()
+                    .ok_or_else(|| unsupported(deployment))?;
+                vertex_speech(server, deployment, request, mint).await?
             } else if voxtral.is_some() {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
                 let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
@@ -104,8 +111,12 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
+            let mint = self
+                .vertex_mint
+                .as_ref()
+                .ok_or_else(|| unsupported(deployment))?;
             let reply = server
-                .vertex_transcribe(deployment, model, call.data, call.upload)
+                .vertex_transcribe(deployment, model, call.data, call.upload, mint)
                 .await
                 .map_err(AudioFailure::Other)?;
             return transcription::served(reply, deployment);
@@ -137,6 +148,7 @@ async fn vertex_speech(
     server: &ServerState,
     deployment: &ChatDeployment,
     request: SpeechRequest<'_>,
+    mint: &dyn MintAccessToken,
 ) -> Result<SpeechResponse, AudioFailure> {
     let mut logging = support::call_logging(server, "speech", request.model).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
@@ -146,7 +158,7 @@ async fn vertex_speech(
         env: &support::pre_post_env(server),
     };
     server
-        .vertex_speech(deployment, request, &mut log)
+        .vertex_speech(deployment, request, &mut log, mint)
         .await
         .map_err(AudioFailure::Other)
 }

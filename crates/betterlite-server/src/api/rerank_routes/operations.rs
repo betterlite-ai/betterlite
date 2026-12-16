@@ -23,7 +23,9 @@ use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_re
 use betterlite_provider::vertex_media_dispatch::rerank::Ranking;
 use betterlite_redact::secret::Redactor;
 use betterlite_vertex::credential_sources::getters::VertexParams;
+use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::SecretString;
+use uuid::Uuid;
 
 use crate::state::ServerState;
 
@@ -39,6 +41,7 @@ pub(crate) struct ProxyOperations<'call> {
     server: &'call ServerState,
     client: ProxiedClient,
     redactor: &'call Redactor,
+    vertex_mint: &'call CredentialCache,
 }
 
 impl<'call> ProxyOperations<'call> {
@@ -48,6 +51,7 @@ impl<'call> ProxyOperations<'call> {
         host: &'call jina_infinity_rerank::Settings,
         server: &'call ServerState,
         redactor: &'call Redactor,
+        vertex_mint: &'call CredentialCache,
     ) -> Self {
         Self {
             environment,
@@ -56,6 +60,7 @@ impl<'call> ProxyOperations<'call> {
             server,
             client: server.shared.client.clone(),
             redactor,
+            vertex_mint,
         }
     }
 
@@ -82,10 +87,11 @@ impl<'call> ProxyOperations<'call> {
         Ranking {
             settings: &sections.vertex_credential_sources,
             params,
-            mint: self.server,
+            mint: self.vertex_mint,
             transport: &self.client,
             timeout: Duration::try_from_secs_f64(sections.routing_timeouts.global.seconds)
                 .unwrap_or(Duration::from_secs(6000)),
+            new_id: Uuid::new_v4,
         }
     }
 

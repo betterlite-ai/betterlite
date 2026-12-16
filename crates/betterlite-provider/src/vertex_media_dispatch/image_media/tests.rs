@@ -23,7 +23,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::image_edits::file::ImageEditFile;
 use betterlite_openai::image_generation::reply::ImageReplyError;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
-use betterlite_vertex::credential_sources::sdk::SystemClock;
+use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock};
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -36,7 +36,7 @@ use serde_json::Number;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 use crate::operation::OperationError;
@@ -124,6 +124,15 @@ fn fixture_port(wire: Wire) -> VertexImages<Wire> {
         shaping: Settings::default(),
         cache: CredentialCache::new(Arc::new(SystemClock), Arc::new(NoAuth)),
         transport: wire,
+        clock: Arc::new(FixedClock),
+    }
+}
+
+struct FixedClock;
+
+impl CredentialClock for FixedClock {
+    fn now(&self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_700_000_000)
     }
 }
 
@@ -304,7 +313,7 @@ async fn generation_writes_vertex_request(
         result.reply.data.first().unwrap().b64_json.as_deref(),
         Some("YWJj")
     );
-    assert!(result.reply.created > 1_000_000_000_i64);
+    assert_eq!(result.reply.created, 1_700_000_000_i64);
 }
 
 #[tokio::test]
