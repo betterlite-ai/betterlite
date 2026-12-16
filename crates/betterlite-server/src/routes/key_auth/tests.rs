@@ -74,7 +74,7 @@ async fn sensitivity_handler(
 
 async fn content_type_handler(headers: HeaderMap) -> Result<String, StatusCode> {
     let mut values = Vec::new();
-    for value in headers.get_all("content-type").iter() {
+    for value in &headers.get_all("content-type") {
         let text = value.to_str().map_err(|_error| StatusCode::BAD_REQUEST)?;
         values.push(text.to_owned());
     }
@@ -745,9 +745,9 @@ async fn websocket_form_before_json_content_type_keeps_handlers_and_model(
     allowed
         .headers_mut()
         .append("content-type", HeaderValue::from_static("application/json"));
-    let response = router.oneshot(allowed).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = body_bytes(response).await;
+    let allowed_response = router.oneshot(allowed).await.unwrap();
+    assert_eq!(allowed_response.status(), StatusCode::OK);
+    let body = body_bytes(allowed_response).await;
     let expected = format!("{content_type}\napplication/json");
     assert_eq!(String::from_utf8(body).unwrap(), expected);
 }
