@@ -4,7 +4,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+use betterlite_models::cost_usage::transcription::{
+    TranscriptionTokenDetails, TranscriptionTokens, TranscriptionUsage,
+};
 use betterlite_models::decisions::Json;
+use betterlite_models::decisions::openai::DecisionUsage;
+use betterlite_models::decisions::systemone::DecisionsUsage;
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::image_cost::ImageBilling;
@@ -20,7 +25,9 @@ use betterlite_models::resolution::ProviderIdentity;
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_fees::model_info::Rate;
 use betterlite_models::tool_fees::ports::ToolPriceSource as _;
+use betterlite_models::tool_signals::response::ToolBillingResponse;
 use betterlite_models::usage_sum::Usage as SumUsage;
+use betterlite_openai::together_ai_cost::TogetherPricingTiers;
 
 use rstest::rstest;
 
@@ -29,7 +36,8 @@ use crate::cost::call_price::model_names::{
     PrefetchTarget, ends_before_breakdown, response_usage_present, select_prefetch_target,
 };
 use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
-use crate::cost::completion::resolver::MetadataCacheKind;
+use crate::cost::completion::resolver::{MetadataCacheKind, together_tiers, uses_full_cache};
+use crate::cost::completion::tool_source::tool_billing_reads_model_info;
 use crate::cost::context::ProviderInference as _;
 use crate::cost::image_dispatch::policy::ImageResponseView;
 use crate::cost::prepare::{DictionaryResponse, ResponseView, TypedResponse};
@@ -311,7 +319,13 @@ fn target(model: &str, provider: Option<&str>) -> PrefetchTarget {
 }
 
 fn selected_target(target: PrefetchTarget, call_type: CallType) -> Option<PrefetchTarget> {
-    select_prefetch_target(&lookup(), &ProviderModelSets::default(), target, call_type)
+    select_prefetch_target(
+        &lookup(),
+        &ProviderModelSets::default(),
+        target,
+        call_type,
+        &TogetherPricingTiers::default(),
+    )
 }
 
 #[tokio::test]
@@ -410,6 +424,7 @@ async fn prefetch_uses_the_price_key() {
     inferred
         .prefetch_model_info("huggingface/org/model", None, None)
         .await;
+    assert_eq!(inferred_urls.lock().unwrap().as_slice(), [inferred_url]);
     let record = inferred
         .effective_model_info("huggingface/org/model", HF)
         .expect("the inferred prefetch cached under the resolved provider key");
@@ -604,6 +619,9 @@ async fn prefetch_full_fills_only_the_full_cache() {
     assert!(
         matches!(priced.record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
     );
+    assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
+    assert_hf(&catalog, Some(4096));
+    assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
 }
 
 #[test]
@@ -776,4 +794,176 @@ fn ends_before_breakdown_handles_images() {
         &image_args,
         CallType::ImageGeneration
     ));
+}
+
+fn typed_usage<'view>(kind: ResponseKind, usage: BillingUsage<'view>) -> ResponseView<'view> {
+    ResponseView::Typed(TypedResponse {
+        kind,
+        model: None,
+        usage,
+        service_tier: None,
+        hidden_params: None,
+    })
+}
+
+#[test]
+fn response_usage_present_normalizes_transcription_usage() {
+    let duration = TranscriptionUsage::Duration { seconds: 12.5_f64 };
+    let tokens = TranscriptionUsage::Tokens(Box::new(TranscriptionTokens {
+        input_tokens: 10,
+        output_tokens: 5,
+        total_tokens: 15,
+        input_token_details: TranscriptionTokenDetails {
+            audio_tokens: 10,
+            text_tokens: 0,
+        },
+    }));
+    let duration_view = typed_usage(
+        ResponseKind::Transcription,
+        BillingUsage::Transcription(&duration),
+    );
+    let tokens_view = typed_usage(
+        ResponseKind::Transcription,
+        BillingUsage::Transcription(&tokens),
+    );
+    let dictionary = ResponseView::Dictionary(DictionaryResponse {
+        model: None,
+        usage: BillingUsage::Transcription(&duration),
+        service_tier: None,
+    });
+    assert!(!response_usage_present(&args(Some(&duration_view))));
+    assert!(response_usage_present(&args(Some(&tokens_view))));
+    assert!(!response_usage_present(&args(Some(&dictionary))));
+}
+
+#[test]
+fn response_usage_present_normalizes_decisions_usage() {
+    let ir: DecisionsUsage = serde_json::from_str(
+        r#"{"input_tokens":9,"output_tokens":4,"cached_tokens":2,"cache_write_tokens":1}"#,
+    )
+    .expect("parses");
+    let openai: DecisionUsage =
+        serde_json::from_str(r#"{"input_tokens":9,"output_tokens":4,"total_tokens":13}"#)
+            .expect("parses");
+    let ir_view = typed_usage(ResponseKind::DecisionsIr, BillingUsage::DecisionsIr(&ir));
+    let openai_view = typed_usage(
+        ResponseKind::DecisionsOpenAi,
+        BillingUsage::DecisionsOpenAi(&openai),
+    );
+    let absent = typed_usage(ResponseKind::DecisionsIr, BillingUsage::Absent);
+    let mismatched = typed_usage(ResponseKind::Chat, BillingUsage::DecisionsIr(&ir));
+    assert!(response_usage_present(&args(Some(&ir_view))));
+    assert!(response_usage_present(&args(Some(&openai_view))));
+    assert!(!response_usage_present(&args(Some(&absent))));
+    assert!(!response_usage_present(&args(Some(&mismatched))));
+}
+
+#[test]
+fn together_tiers_read_the_environment_thresholds() {
+    let empty = together_tiers(&BTreeMap::new());
+    assert_eq!(empty, TogetherPricingTiers::default());
+    let environment = BTreeMap::from([
+        ("TOGETHER_AI_4_B".to_owned(), " 7 ".to_owned()),
+        ("TOGETHER_AI_8_B".to_owned(), "11".to_owned()),
+        ("TOGETHER_AI_21_B".to_owned(), "22".to_owned()),
+        ("TOGETHER_AI_41_B".to_owned(), "43".to_owned()),
+        ("TOGETHER_AI_80_B".to_owned(), "84".to_owned()),
+        ("TOGETHER_AI_110_B".to_owned(), "111".to_owned()),
+        ("TOGETHER_AI_EMBEDDING_150_M".to_owned(), "155".to_owned()),
+        ("TOGETHER_AI_EMBEDDING_350_M".to_owned(), "355".to_owned()),
+    ]);
+    let tiers = together_tiers(&environment);
+    assert_eq!(tiers.up_to_4b, 7);
+    assert_eq!(tiers.up_to_8b, 11);
+    assert_eq!(tiers.up_to_21b, 22);
+    assert_eq!(tiers.up_to_41b, 43);
+    assert_eq!(tiers.up_to_80b, 84);
+    assert_eq!(tiers.up_to_110b, 111);
+    assert_eq!(tiers.embedding_150m, 155);
+    assert_eq!(tiers.embedding_350m, 355);
+    let invalid = BTreeMap::from([
+        ("TOGETHER_AI_4_B".to_owned(), "seven".to_owned()),
+        ("TOGETHER_AI_8_B".to_owned(), "-1".to_owned()),
+    ]);
+    let fallback = together_tiers(&invalid);
+    assert_eq!(fallback.up_to_4b, 4);
+    assert_eq!(fallback.up_to_8b, 8);
+}
+
+#[test]
+fn configured_tiers_change_the_prefetch_target() {
+    let tiers = together_tiers(&BTreeMap::from([
+        ("TOGETHER_AI_4_B".to_owned(), "7".to_owned()),
+        ("TOGETHER_AI_EMBEDDING_150_M".to_owned(), "50".to_owned()),
+    ]));
+    let chat = select_prefetch_target(
+        &lookup(),
+        &ProviderModelSets::default(),
+        target("togethercomputer/example-7b", None),
+        CallType::Completion,
+        &tiers,
+    )
+    .expect("a togethercomputer model is selected");
+    assert_eq!(chat.model, "together-ai-up-to-4b");
+    let embedding = select_prefetch_target(
+        &lookup(),
+        &ProviderModelSets::default(),
+        target("togethercomputer/embed-100m", None),
+        CallType::Embedding,
+        &tiers,
+    )
+    .expect("an embedding model is selected");
+    assert_eq!(embedding.model, "together-ai-embedding-151m-to-350m");
+    let platform = selected_target(
+        target("togethercomputer/example-7b", None),
+        CallType::Completion,
+    )
+    .expect("a togethercomputer model is selected");
+    assert_eq!(platform.model, "together-ai-4.1b-8b");
+}
+
+#[rstest]
+#[case::speech(CallType::Speech)]
+#[case::async_speech(CallType::Aspeech)]
+#[case::rerank(CallType::Rerank)]
+#[case::async_rerank(CallType::Arerank)]
+#[case::ocr(CallType::Ocr)]
+#[case::async_ocr(CallType::Aocr)]
+#[case::batch(CallType::RetrieveBatch)]
+#[case::async_batch(CallType::AretrieveBatch)]
+#[case::transcription(CallType::Transcription)]
+#[case::async_transcription(CallType::Atranscription)]
+fn full_model_pricing_uses_the_full_cache(#[case] call_type: CallType) {
+    assert!(uses_full_cache(call_type));
+}
+
+#[rstest]
+#[case::completion(CallType::Completion)]
+#[case::search(CallType::Search)]
+#[case::image(CallType::ImageGeneration)]
+fn other_calls_use_the_helper_cache(#[case] call_type: CallType) {
+    assert!(!uses_full_cache(call_type));
+}
+
+#[test]
+fn tool_billing_reads_model_info_for_builtin_tools() {
+    let web: ToolBillingResponse = serde_json::from_str(
+        r#"{"other":{"usage":{"server_tool_use":{"web_search_requests":1}}}}"#,
+    )
+    .expect("parses");
+    let file: ToolBillingResponse = serde_json::from_str(
+        r#"{"responses":{"output":[{"attribute":{"type":"file_search_call"}}]}}"#,
+    )
+    .expect("parses");
+    let args = args(None);
+    let mut inputs = args.charge.tools;
+    assert!(!tool_billing_reads_model_info(&inputs, "huggingface"));
+    assert!(tool_billing_reads_model_info(&inputs, "azure"));
+    inputs.google_maps_requests = Some(1);
+    assert!(tool_billing_reads_model_info(&inputs, "huggingface"));
+    inputs.google_maps_requests = None;
+    inputs.response = web;
+    assert!(tool_billing_reads_model_info(&inputs, "huggingface"));
+    inputs.response = file;
+    assert!(tool_billing_reads_model_info(&inputs, "openai"));
 }

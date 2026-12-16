@@ -5,9 +5,22 @@ use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::tool_fees::error::LookupFailed;
 use betterlite_models::tool_fees::model_info::{Rate, SearchContextRates, ToolModelInfo};
 use betterlite_models::tool_fees::ports::ToolPriceSource;
+use betterlite_models::tool_signals::response::{
+    includes_file_search_call, includes_web_search_call,
+};
 use serde::Deserialize;
 
+use super::args::ToolInputs;
 use super::lookup::CatalogLookup;
+
+// Built-in tool billing resolves model info for Google Maps, web search, file search and Azure assistants.
+#[must_use]
+pub fn tool_billing_reads_model_info(tools: &ToolInputs, provider: &str) -> bool {
+    tools.google_maps_requests.is_some()
+        || includes_web_search_call(&tools.response)
+        || includes_file_search_call(&tools.response)
+        || provider == "azure"
+}
 
 const CODE_SESSION_KEY: &str = "code_interpreter_cost_per_session";
 

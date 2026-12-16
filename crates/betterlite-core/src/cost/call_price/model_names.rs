@@ -11,7 +11,7 @@ use crate::cost::completion::args::CompletionArgs;
 use crate::cost::context::pricing::{PricingQuery, deployment_info};
 use crate::cost::image_dispatch::policy::ImageResponseView;
 use crate::cost::prepare::ResponseView;
-use crate::cost::usage::BillingUsage;
+use crate::cost::usage::{BillingResponse, BillingUsage, ResponseKind, get_usage_object};
 use crate::routes::CallType;
 
 // The names a call is priced under; this is not the response-model selection of B1682.
@@ -124,14 +124,14 @@ pub fn select_prefetch_target(
     replicate_models: &ProviderModelSets,
     mut target: PrefetchTarget,
     call_type: CallType,
+    tiers: &TogetherPricingTiers,
 ) -> Option<PrefetchTarget> {
     if matches!(call_type, CallType::Search | CallType::Asearch) {
         target.model = search_model(&target);
         return Some(target);
     }
     if selects_together_category(lookup, &target) {
-        let tiers = TogetherPricingTiers::default();
-        target.model = pricing_category(&target.model, pricing_type(call_type), &tiers);
+        target.model = pricing_category(&target.model, pricing_type(call_type), tiers);
         return Some(target);
     }
     if unmapped_replicate(lookup, replicate_models, &target.model) {
@@ -189,13 +189,10 @@ impl CostMap for RegistryCostMap<'_> {
     }
 }
 
-// A video call that returns the provider's own cost without a deployment override charges that cost before any metadata lookup.
-pub fn has_reported_video_cost(
-    lookup: &dyn PriceLookup,
-    args: &CompletionArgs<'_>,
-    call_type: CallType,
-) -> bool {
-    let video = matches!(
+// The video call types whose metadata pricing needs are decided by duration and reported cost.
+#[must_use]
+pub const fn is_video_call(call_type: CallType) -> bool {
+    matches!(
         call_type,
         CallType::CreateVideo
             | CallType::AcreateVideo
@@ -203,17 +200,22 @@ pub fn has_reported_video_cost(
             | CallType::AvideoEdit
             | CallType::VideoRemix
             | CallType::AvideoRemix
-    );
-    if !video {
+    )
+}
+
+// Video pricing downloads metadata only when duration pricing needs it: no deployment table and no reported cost.
+pub fn video_fetches_metadata(
+    lookup: &dyn PriceLookup,
+    args: &CompletionArgs<'_>,
+    call_type: CallType,
+) -> bool {
+    if !is_video_call(call_type) {
         return false;
     }
-    let reported = args
-        .charge
-        .response
-        .video_usage
-        .as_ref()
-        .and_then(|usage| usage.provider_reported_cost_usd);
-    if reported.is_none() {
+    let Some(usage) = args.charge.response.video_usage.as_ref() else {
+        return false;
+    };
+    if usage.duration_seconds.is_none() || usage.provider_reported_cost_usd.is_some() {
         return false;
     }
     let query = PricingQuery {
@@ -221,43 +223,62 @@ pub fn has_reported_video_cost(
         router_model_id: args.billing.router_model_id,
         logging_params: args.charge.logging.params,
     };
-    deployment_info(&query, lookup).ok().flatten().is_none()
+    matches!(deployment_info(&query, lookup), Ok(None))
 }
 
-// Logged charges compute a token-type breakdown only when the response carries usage.
-#[must_use]
-pub const fn response_usage_present(args: &CompletionArgs<'_>) -> bool {
-    match args.billing.response {
-        Some(ResponseView::Typed(typed)) => {
-            !matches!(&typed.usage, BillingUsage::Absent | BillingUsage::Null)
-        }
-        Some(ResponseView::Dictionary(dictionary)) => {
-            !matches!(&dictionary.usage, BillingUsage::Absent | BillingUsage::Null)
-        }
-        Some(ResponseView::Realtime { .. }) => true,
-        Some(ResponseView::Other) | None => false,
+fn copied_usage<'usage>(usage: &'usage BillingUsage<'_>) -> BillingUsage<'usage> {
+    match usage {
+        BillingUsage::Absent => BillingUsage::Absent,
+        BillingUsage::Null => BillingUsage::Null,
+        BillingUsage::Chat(found) => BillingUsage::Chat(found),
+        BillingUsage::Response(found) => BillingUsage::Response(found),
+        BillingUsage::Transcription(found) => BillingUsage::Transcription(found),
+        BillingUsage::DecisionsIr(found) => BillingUsage::DecisionsIr(found),
+        BillingUsage::DecisionsOpenAi(found) => BillingUsage::DecisionsOpenAi(found),
+        BillingUsage::Interactions(found) => BillingUsage::Interactions(found),
+        BillingUsage::Mapping(found) => BillingUsage::Mapping(found),
+        BillingUsage::TypedRecord(found) => BillingUsage::TypedRecord(found),
     }
+}
+
+// Logged charges compute a token-type breakdown only when the normalized cost usage exists.
+#[must_use]
+pub fn response_usage_present(args: &CompletionArgs<'_>) -> bool {
+    let Some(view) = args.billing.response else {
+        return false;
+    };
+    let (kind, usage) = match view {
+        ResponseView::Typed(typed) => (typed.kind, copied_usage(&typed.usage)),
+        ResponseView::Dictionary(dictionary) => {
+            (ResponseKind::Other, copied_usage(&dictionary.usage))
+        }
+        ResponseView::Realtime { usage, .. } => (ResponseKind::Other, BillingUsage::Chat(usage)),
+        ResponseView::Other => return false,
+    };
+    let billing = BillingResponse {
+        kind,
+        usage,
+        service_tier: None,
+        hidden_params: None,
+    };
+    matches!(get_usage_object(&billing), Ok(Some(_)))
 }
 
 // Ports completion_cost branches that return before get_token_type_cost_breakdown runs.
 #[must_use]
 pub fn ends_before_breakdown(args: &CompletionArgs<'_>, call_type: CallType) -> bool {
-    if matches!(
-        call_type,
-        CallType::SendMessage
-            | CallType::AsendMessage
-            | CallType::CallMcpTool
-            | CallType::CreateVideo
-            | CallType::AcreateVideo
-            | CallType::VideoEdit
-            | CallType::AvideoEdit
-            | CallType::VideoRemix
-            | CallType::AvideoRemix
-            | CallType::Search
-            | CallType::Asearch
-            | CallType::VectorStoreSearch
-            | CallType::AvectorStoreSearch
-    ) {
+    if is_video_call(call_type)
+        || matches!(
+            call_type,
+            CallType::SendMessage
+                | CallType::AsendMessage
+                | CallType::CallMcpTool
+                | CallType::Search
+                | CallType::Asearch
+                | CallType::VectorStoreSearch
+                | CallType::AvectorStoreSearch
+        )
+    {
         return true;
     }
     let image_call = args.charge.passthrough_image

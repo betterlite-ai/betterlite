@@ -212,9 +212,11 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
     }
 
     pub fn resolved(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
-        if let Some(handle) = self.cache.find(model, provider, None) {
-            let info = handle.lock().unwrap_or_else(PoisonError::into_inner);
-            return to_raw_value(&*info).ok();
+        if let Some(cached) = cached(&self.cache, model, provider) {
+            return Some(cached);
+        }
+        if let Some(cached) = cached(&self.full_cache, model, provider) {
+            return Some(cached);
         }
         let resolution = self.resolution();
         if !bounded_repo_path(model) && inferred_hf(model, provider, &resolution) {
@@ -247,15 +249,19 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
     }
 
     fn full_raw(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
-        let cached = self
-            .full_cache
-            .find(model, provider, None)
-            .and_then(|handle| {
-                let info = handle.lock().unwrap_or_else(PoisonError::into_inner);
-                to_raw_value(&*info).ok()
-            });
-        cached.or_else(|| self.resolved(model, provider))
+        if let Some(cached) = cached(&self.full_cache, model, provider) {
+            return Some(cached);
+        }
+        let raw = self.resolved(model, provider)?;
+        self.full_cache.remember(model, provider, &raw);
+        Some(raw)
     }
+}
+
+fn cached(cache: &ModelInfoCache, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
+    let handle = cache.find(model, provider, None)?;
+    let info = handle.lock().unwrap_or_else(PoisonError::into_inner);
+    to_raw_value(&*info).ok()
 }
 
 fn inferred_hf(model: &str, provider: Option<&str>, resolution: &ResolutionContext<'_>) -> bool {

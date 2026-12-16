@@ -9,6 +9,7 @@ use betterlite_models::resolution::{
     ProviderIdentity, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
 use betterlite_models::tiered_pricing::Tier;
+use betterlite_openai::together_ai_cost::TogetherPricingTiers;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -18,6 +19,7 @@ use crate::cost::call_price::model_names::PrefetchTarget;
 use crate::cost::context::{CostResponse, IdentityRequest, ProviderInference, billing_model_name};
 use crate::cost::prepare::{CompletionBillingInput, ResponseView};
 use crate::cost::special::policy::ModelResolver;
+use crate::routes::CallType;
 
 const CACHE_READ_KEY: &str = "cache_read_input_token_cost";
 
@@ -50,6 +52,69 @@ pub(super) fn priced_model(raw: &str) -> Option<PricedModel> {
         off_peak_pricing,
         off_peak_cache_read_present,
     })
+}
+
+// constants.py reads these limits from the environment with these defaults; the caller resolves them once.
+#[must_use]
+pub fn together_tiers(environment: &BTreeMap<String, String>) -> TogetherPricingTiers {
+    let defaults = TogetherPricingTiers::default();
+    TogetherPricingTiers {
+        up_to_4b: tier_limit(environment, "TOGETHER_AI_4_B", defaults.up_to_4b),
+        up_to_8b: tier_limit(environment, "TOGETHER_AI_8_B", defaults.up_to_8b),
+        up_to_21b: tier_limit(environment, "TOGETHER_AI_21_B", defaults.up_to_21b),
+        up_to_41b: tier_limit(environment, "TOGETHER_AI_41_B", defaults.up_to_41b),
+        up_to_80b: tier_limit(environment, "TOGETHER_AI_80_B", defaults.up_to_80b),
+        up_to_110b: tier_limit(environment, "TOGETHER_AI_110_B", defaults.up_to_110b),
+        embedding_150m: tier_limit(
+            environment,
+            "TOGETHER_AI_EMBEDDING_150_M",
+            defaults.embedding_150m,
+        ),
+        embedding_350m: tier_limit(
+            environment,
+            "TOGETHER_AI_EMBEDDING_350_M",
+            defaults.embedding_350m,
+        ),
+    }
+}
+
+fn tier_limit(environment: &BTreeMap<String, String>, name: &str, fallback: u32) -> u32 {
+    environment
+        .get(name)
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .unwrap_or(fallback)
+}
+
+#[derive(Default)]
+pub struct PrefetchPlan {
+    pub helper: Option<(String, String)>,
+    pub full: Vec<(String, String)>,
+}
+
+impl PrefetchPlan {
+    pub fn add_full(&mut self, model: &str, provider: &str) {
+        let entry = (model.to_owned(), provider.to_owned());
+        if !self.full.contains(&entry) {
+            self.full.push(entry);
+        }
+    }
+}
+
+#[must_use]
+pub const fn uses_full_cache(call_type: CallType) -> bool {
+    matches!(
+        call_type,
+        CallType::Speech
+            | CallType::Aspeech
+            | CallType::Rerank
+            | CallType::Arerank
+            | CallType::Ocr
+            | CallType::Aocr
+            | CallType::RetrieveBatch
+            | CallType::AretrieveBatch
+            | CallType::Transcription
+            | CallType::Atranscription
+    )
 }
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
