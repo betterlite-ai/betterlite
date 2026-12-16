@@ -1,0 +1,8 @@
+task: B10319
+deviations:
+  - {what: "The installed batch limiter uses default batch descriptor settings, so disable and skip settings from the config section are not applied.", why: "V3LimiterInputs carries no batch descriptor settings and wiring the section belongs to the v3 limiter inputs owner.", link: ""}
+  - {what: "Provider file reads use only the OpenAI-compatible client; managed file reads answer HookMissing and azure or vertex_ai file reads answer HTTP 400 unsupported.", why: "The server has no managed-file hook or multi-provider batch file reader wired for this port.", link: ""}
+  - {what: "Router credentials read deployment model_list rows and ignore team_id, exposing model, custom_llm_provider, api_base, api_key and organization only.", why: "DeploymentSnapshot exposes deployment JSON only and team-scoped or provider cloud credentials are not resolved here.", link: ""}
+  - {what: "Batch model access enforces key grants only; team access reports unavailable without a database, team member checks allow, and model aliases are empty with a fixed recurse depth.", why: "No database or model alias view port is available in the batch accounting path.", link: ""}
+  - {what: "Batch retrieve has no default remote cache key, so cached batch responses are read only when the caller supplies cache_key.", why: "The proxy cache key derivation for batch requests is not wired to the usage cache port.", link: ""}
+kept_bugs: []

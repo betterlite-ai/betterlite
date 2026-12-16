@@ -18,11 +18,11 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
-fn local_options(ttl: Option<f64>) -> CacheOptions {
+pub(crate) const fn local_options(ttl: Option<f64>) -> CacheOptions {
     CacheOptions {
         ttl,
         local_only: true,
-        ..CacheOptions::default()
+        refresh_ttl: false,
     }
 }
 fn locked_redis(cache: &UsageCachePorts) -> Option<Arc<RedisCache>> {
@@ -31,7 +31,7 @@ fn locked_redis(cache: &UsageCachePorts) -> Option<Arc<RedisCache>> {
 }
 impl BatchPrecallMemory for UsageCachePorts {
     fn keys(&self) -> Vec<String> {
-        let Some(entries) = self.cache.in_memory_cache.ttl_entries() else {
+        let Ok(entries) = self.cache.in_memory_cache.ttl_entries() else {
             return Vec::new();
         };
         entries.into_iter().map(|(key, _)| key).collect()
@@ -134,7 +134,7 @@ impl BatchWindowCache for UsageCachePorts {
         }
     }
 }
-fn window_start_from_json(value: &Json) -> Option<WindowStartValue> {
+pub(crate) fn window_start_from_json(value: &Json) -> Option<WindowStartValue> {
     match value {
         Json::Number(number) => number
             .as_i64()

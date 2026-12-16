@@ -157,7 +157,7 @@ fn provider_from_model(model: &str) -> String {
         Some(_) | None => "openai".to_owned(),
     }
 }
-fn json_object(value: &Json) -> Option<&JsonObject> {
+const fn json_object(value: &Json) -> Option<&JsonObject> {
     match value {
         Json::Object(fields) => Some(fields),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,

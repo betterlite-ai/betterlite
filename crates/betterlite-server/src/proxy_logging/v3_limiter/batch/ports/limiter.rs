@@ -242,7 +242,8 @@ fn batch_response_from_v3(
     let mapped = raw_statuses.into_iter().map(batch_status_from_v3);
     let statuses = mapped.collect::<Result<Vec<_>, LimiterPortError>>()?;
     let windows = response.reservation_windows.unwrap_or_default();
-    let reservation_windows = windows.into_iter().map(batch_window_from_v3).collect();
+    let reservation_windows: BTreeSet<BatchReservationWindow> =
+        windows.into_iter().map(batch_window_from_v3).collect();
     Ok(BatchCounterResponse {
         overall_code,
         statuses,
@@ -259,7 +260,7 @@ fn batch_status_from_v3(status: RateLimitStatus) -> Result<BatchCounterStatus, L
         descriptor_value: status.descriptor_value,
     })
 }
-fn batch_window_from_v3(window: ReservationWindowIdentity) -> BatchReservationWindow {
+const fn batch_window_from_v3(window: ReservationWindowIdentity) -> BatchReservationWindow {
     BatchReservationWindow {
         counter_key: window.counter_key,
         window_start: window.window_start,

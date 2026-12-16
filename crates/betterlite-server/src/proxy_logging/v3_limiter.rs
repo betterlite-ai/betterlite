@@ -107,14 +107,13 @@ pub fn v3_limiter(inputs: V3LimiterInputs) -> V3Limiter {
         model_groups: Box::new(SharedModelGroups(Arc::clone(&ports.model_groups))),
         batch_limiter: StdMutex::new(None),
     });
-    let batch_store = build_batch_store(&mut batch_shared);
     let hook = build_hook(
         assembly,
         ports,
         tasks,
         health_settings.error_threshold_per_minute,
     );
-    batch::install_batch_limiter(&hook, batch_shared);
+    let batch_store = batch::install_batch_limiter(&hook, batch_shared);
     V3Limiter { hook, batch_store }
 }
 

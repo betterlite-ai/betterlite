@@ -32,6 +32,7 @@ use betterlite_rate_limit::fail_closed::RateLimitUnverifiableError;
 use betterlite_rate_limit::limiter_assembly::{
     CallTypeRateLimitError, CallTypeRateLimiter, RateLimitCallData,
 };
+use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore as BatchEnqueuedStore;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_rate_limit::request_stash::RequestStashSlot;
 use std::collections::BTreeMap;
@@ -125,7 +126,11 @@ impl<Files, Access> BatchRateLimiter<Files, Access> {
         }
     }
 }
-pub(super) fn install_batch_limiter(hook: &Arc<RateLimitPreCallHook>, shared: BatchShared) {
+pub(super) fn install_batch_limiter(
+    hook: &Arc<RateLimitPreCallHook>,
+    mut shared: BatchShared,
+) -> Arc<dyn BatchEnqueuedStore> {
+    let store = super::build_batch_store(&mut shared);
     let limiter = BatchRateLimiter::new(
         Arc::clone(hook),
         shared,
@@ -136,6 +141,7 @@ pub(super) fn install_batch_limiter(hook: &Arc<RateLimitPreCallHook>, shared: Ba
         }),
     );
     hook.assembly.set_batch_limiter(Arc::new(limiter));
+    store
 }
 #[async_trait::async_trait]
 impl<Files, Access> CallTypeRateLimiter for BatchRateLimiter<Files, Access>

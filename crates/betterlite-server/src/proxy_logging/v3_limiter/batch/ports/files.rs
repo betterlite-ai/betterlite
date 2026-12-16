@@ -7,6 +7,7 @@ use betterlite_auth::entity_model_access::{
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::database_reencryption::DEFAULT_RECURSE_DEPTH;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::batch_input_accounting::error::{BatchHttpError, BatchManagedFileError};
 use betterlite_core::api::batch_input_accounting::ports::{
@@ -47,19 +48,17 @@ impl ProviderFileSource {
         Self { client }
     }
 }
-fn http_failure(status: u16, message: String) -> BatchFileFetch {
+const fn http_failure(status: u16, message: String) -> BatchFileFetch {
     BatchFileFetch::Http(BatchHttpError {
         status,
         detail: Json::Text(message),
     })
 }
+type FetchResult = Result<BatchFileFetch, FileSourceError>;
 #[async_trait]
 impl BatchFileSource for ProviderFileSource {
     type Error = FileSourceError;
-    async fn fetch(
-        &self,
-        request: BatchFileRequest<'_>,
-    ) -> Result<BatchFileFetch, FileSourceError> {
+    async fn fetch(&self, request: BatchFileRequest<'_>) -> FetchResult {
         let BatchFileRequest::Provider {
             file_id, params, ..
         } = request
@@ -84,7 +83,7 @@ impl BatchFileSource for ProviderFileSource {
         let files_client = select_client(get_openai_client(args, None, true)?, true)?;
         let api = FilesApi {
             transport: client,
-            boundaries: Uuid::new_v4(),
+            boundaries: Uuid::new_v4,
         };
         let content_request = FileContentRequest {
             file_id: file_id.to_owned(),
@@ -99,7 +98,7 @@ impl BatchFileSource for ProviderFileSource {
         }
     }
 }
-fn client_args(params: &JsonObject) -> Result<ClientArgs, FileSourceError> {
+pub(crate) fn client_args(params: &JsonObject) -> Result<ClientArgs, FileSourceError> {
     Ok(ClientArgs {
         api_key: optional_text(params, "api_key")?.map(SecretString::from),
         api_base: optional_text(params, "api_base")?,
@@ -107,8 +106,8 @@ fn client_args(params: &JsonObject) -> Result<ClientArgs, FileSourceError> {
         ..ClientArgs::default()
     })
 }
-type TextResult = Result<Option<String>, FileSourceError>;
-fn optional_text(params: &JsonObject, field: &'static str) -> TextResult {
+pub(crate) type TextResult = Result<Option<String>, FileSourceError>;
+pub(crate) fn optional_text(params: &JsonObject, field: &'static str) -> TextResult {
     match params.get(field) {
         None | Some(Json::Null) => Ok(None),
         Some(Json::Text(text)) if text.is_empty() => Ok(None),
@@ -152,7 +151,7 @@ impl BatchModelAccess for KeyModelAccess {
             global_model_aliases: &aliases,
             compaction: None,
             provider: &UnresolvedProviderInference,
-            max_recurse_depth: 0,
+            max_recurse_depth: DEFAULT_RECURSE_DEPTH,
         };
         let check = can_key_call_model(&requested, caller, &context, None).await;
         Ok(match check {
