@@ -33,6 +33,8 @@ mod bindings;
 mod calls;
 #[path = "images.rs"]
 mod images;
+#[path = "settings.rs"]
+mod settings;
 
 #[derive(Deserialize)]
 #[serde(
