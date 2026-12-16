@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_auth::admitted_key::key_identity;
+use betterlite_auth::key_context::view::token_view;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::source_auth::source_identity;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -10,24 +11,25 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 // typed accessors skip opaque spans and naive reset timestamps that serializing the whole auth rejects
 #[derive(Debug, Default)]
-pub(super) struct SessionPrincipal {
-    pub(super) hashed_api_key: Option<String>,
-    pub(super) user_id: Option<String>,
-    pub(super) team_id: Option<String>,
-    pub(super) org_id: Option<String>,
-    pub(super) agent_id: Option<String>,
+pub(super) struct SessionPrincipal<'auth> {
+    pub(super) hashed_api_key: Option<&'auth str>,
+    pub(super) user_id: Option<&'auth str>,
+    pub(super) team_id: Option<&'auth str>,
+    pub(super) org_id: Option<&'auth str>,
 }
 
-impl From<&UserAPIKeyAuth> for SessionPrincipal {
-    fn from(auth: &UserAPIKeyAuth) -> Self {
+impl<'auth> From<&'auth UserAPIKeyAuth> for SessionPrincipal<'auth> {
+    fn from(auth: &'auth UserAPIKeyAuth) -> Self {
         let key = key_identity(auth);
         let source = source_identity(auth);
+        // token-only auth has no api_key, so LiteLLM scopes its routes by the user, team and org claims instead
+        let carries_api_key = token_view(auth).api_key_present;
+        let hashed_api_key = key.token_hash.filter(|_| carries_api_key);
         Self {
-            hashed_api_key: key.token_hash.map(str::to_owned),
-            user_id: source.user_id.map(str::to_owned),
-            team_id: source.team_id.map(str::to_owned),
-            org_id: source.org_id.map(str::to_owned),
-            agent_id: source.agent_id.map(str::to_owned),
+            hashed_api_key,
+            user_id: source.user_id,
+            team_id: source.team_id,
+            org_id: source.org_id,
         }
     }
 }

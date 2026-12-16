@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -13,7 +14,6 @@ use betterlite_config::sections::sensitive_data_routing::Settings as SensitiveRo
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::sensitive_data_routing::SensitiveDataRoutingHandler;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::Mutex as AsyncMutex;
 
 mod budget_cache;
 mod budget_hook;
@@ -39,7 +39,6 @@ pub struct SessionBudgetHook {
     handler: SessionBudgetHandler<UsageSessionBudgetCache>,
     agents: Arc<AgentRegistry>,
     deployments: HandleDeploymentSnapshot,
-    charge_lock: AsyncMutex<()>,
 }
 
 // _PROXY_SensitiveDataRoutingHandler: pre-call reads the override that set_session_routing writes.
@@ -98,7 +97,10 @@ fn budget_hook(
         router: Arc::clone(&router),
     };
     let handler = SessionBudgetHandler::new(
-        UsageSessionBudgetCache { cache: usage_cache },
+        UsageSessionBudgetCache {
+            cache: usage_cache,
+            local_lock: Mutex::new(()),
+        },
         ttl,
         Box::new(resolver),
     );
@@ -106,7 +108,6 @@ fn budget_hook(
         handler,
         agents,
         deployments: HandleDeploymentSnapshot { router },
-        charge_lock: AsyncMutex::new(()),
     }
 }
 
@@ -153,13 +154,13 @@ fn redis_tier(cache: &DualCache<LocalMemoryOps>) -> Option<Arc<RedisCache>> {
 }
 
 // LocalTtlCache silently drops keys longer than 1024 bytes, so the local tier hashes oversized keys while Redis keeps the original.
-pub(super) fn local_cache_key(key: &str) -> String {
+pub(super) fn local_cache_key(key: &str) -> Cow<'_, str> {
     if key.len() <= LOCAL_CACHE_KEY_LIMIT {
-        return key.to_owned();
+        return Cow::Borrowed(key);
     }
     let digest = Sha256::digest(key.as_bytes());
     let encoded = hex::encode(digest);
-    format!("{LOCAL_CACHE_KEY_PREFIX}{encoded}")
+    Cow::Owned(format!("{LOCAL_CACHE_KEY_PREFIX}{encoded}"))
 }
 
 // the in-memory tier decodes stored text through JSON, so a bare string is written as a JSON string and reads back verbatim

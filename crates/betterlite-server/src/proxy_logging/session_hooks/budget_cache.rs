@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_auth::model_budget_values::amount_text::amount_from_text;
@@ -25,6 +25,52 @@ const INCREMENT_OPERATION: &str = "session budget increment";
 
 pub(super) struct UsageSessionBudgetCache {
     pub(super) cache: Arc<DualCache<LocalMemoryOps>>,
+    pub(super) local_lock: Mutex<()>,
+}
+
+impl UsageSessionBudgetCache {
+    pub(super) async fn add_spend(
+        &self,
+        script: Option<&RegisteredScript>,
+        key: &str,
+        amount: Decimal,
+        ttl: Duration,
+    ) {
+        if let Some(script) = script {
+            match self.run_increment_script(script, key, amount, ttl).await {
+                Ok(_total) => return,
+                Err(failure) => {
+                    tracing::warn!(
+                        "MaxBudgetPerSessionHandler: Redis INCRBYFLOAT failed, falling back to in-memory: {failure}"
+                    );
+                }
+            }
+        }
+        self.add_memory_spend(key, amount, ttl);
+    }
+
+    // the synchronous read-add-write keeps the lock off async awaits while concurrent charges cannot overwrite each other
+    fn add_memory_spend(&self, key: &str, amount: Decimal, ttl: Duration) {
+        let _guard = self
+            .local_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let local_key = super::local_cache_key(key);
+        let stored = self.cache.get_cache(local_key.as_ref(), true);
+        let current = stored.as_ref().and_then(spend_from_json);
+        let spent = current
+            .as_ref()
+            .and_then(spend_amount)
+            .unwrap_or(Decimal::ZERO);
+        let next = spent.checked_add(amount).unwrap_or(Decimal::MAX);
+        let value = spend_cache_json(CachedSpend::Number(next));
+        let options = CacheOptions {
+            ttl: Some(ttl.as_secs_f64()),
+            local_only: true,
+            refresh_ttl: false,
+        };
+        self.cache.set_cache(local_key.as_ref(), &value, options);
+    }
 }
 
 impl SessionBudgetCache for UsageSessionBudgetCache {
@@ -69,7 +115,7 @@ impl SessionBudgetCache for UsageSessionBudgetCache {
 
     async fn memory_spend(&self, key: &str) -> Option<CachedSpend> {
         let local_key = super::local_cache_key(key);
-        let stored = self.cache.async_get_cache(local_key.as_str(), true).await?;
+        let stored = self.cache.async_get_cache(local_key.as_ref(), true).await?;
         spend_from_json(&stored)
     }
 
@@ -82,7 +128,7 @@ impl SessionBudgetCache for UsageSessionBudgetCache {
         };
         let local_key = super::local_cache_key(key);
         self.cache
-            .async_set_cache(local_key.as_str(), &stored, options)
+            .async_set_cache(local_key.as_ref(), &stored, options)
             .await;
     }
 }
@@ -98,6 +144,14 @@ pub(super) fn spend_from_json(value: &Json) -> Option<CachedSpend> {
         ),
         Json::Text(text) => Some(CachedSpend::Text(text.clone())),
         Json::List(_) | Json::Object(_) => Some(CachedSpend::Unreadable),
+    }
+}
+
+fn spend_amount(value: &CachedSpend) -> Option<Decimal> {
+    match value {
+        CachedSpend::Number(amount) => Some(*amount),
+        CachedSpend::Text(text) => amount_from_text(text.trim()),
+        CachedSpend::Unreadable => None,
     }
 }
 

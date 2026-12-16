@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_auth::model_budget_values::spend_reads::CachedSpend;
@@ -25,13 +26,17 @@ use super::{
 #[test]
 fn session_hooks_local_cache_key_bounds_only_oversized_keys() {
     let exact = "k".repeat(1_024_usize);
-    assert_eq!(local_cache_key(&exact), exact);
+    let ordinary = local_cache_key(&exact);
+    assert!(matches!(&ordinary, Cow::Borrowed(_)));
+    assert_eq!(ordinary.as_ref(), exact.as_str());
     let oversized = "k".repeat(1_025_usize);
     let mapped = local_cache_key(&oversized);
+    assert!(matches!(&mapped, Cow::Owned(_)));
     assert!(mapped.len() < 1_024_usize);
     assert!(mapped.starts_with("session-hook-local:"));
     assert_eq!(mapped, local_cache_key(&oversized));
-    assert_ne!(mapped, local_cache_key(&"k".repeat(1_026_usize)));
+    let longer = "k".repeat(1_026_usize);
+    assert_ne!(mapped, local_cache_key(&longer));
     assert!(!mapped.contains("kkkk"));
 }
 
@@ -40,12 +45,13 @@ async fn session_hooks_budget_cache_maps_oversized_local_keys() {
     let cache = memory_usage();
     let port = UsageSessionBudgetCache {
         cache: Arc::clone(&cache),
+        local_lock: Mutex::new(()),
     };
     let session_id = "s".repeat(1_100_usize);
     let key = spend_key(&session_id);
     assert!(key.len() > 1_024_usize);
     let local = local_cache_key(&key);
-    assert_ne!(local, key);
+    assert_ne!(local.as_ref(), key.as_str());
     port.memory_set_spend(
         &key,
         CachedSpend::Number(Decimal::new(75_i64, 2_u32)),
@@ -56,8 +62,8 @@ async fn session_hooks_budget_cache_maps_oversized_local_keys() {
         port.memory_spend(&key).await,
         Some(CachedSpend::Text("0.75".to_owned()))
     );
-    assert_memory_text(&cache, &local, "0.75").await;
-    assert_memory_ttl(&cache, &local, Ttl::Expiry(30.0_f64)).await;
+    assert_memory_text(&cache, local.as_ref(), "0.75").await;
+    assert_memory_ttl(&cache, local.as_ref(), Ttl::Expiry(30.0_f64)).await;
 }
 
 #[tokio::test]
@@ -70,12 +76,12 @@ async fn session_hooks_routing_cache_maps_oversized_local_keys() {
     let key = routing_key("default", &session_id);
     assert!(key.len() > 1_024_usize);
     let local = local_cache_key(&key);
-    assert_ne!(local, key);
+    assert_ne!(local.as_ref(), key.as_str());
     port.memory_set(&key, "routed-model", Duration::from_secs(30))
         .await;
     assert_eq!(port.memory_get(&key).await, Some("routed-model".to_owned()));
-    assert_memory_text(&cache, &local, "routed-model").await;
-    assert_memory_ttl(&cache, &local, Ttl::Expiry(30.0_f64)).await;
+    assert_memory_text(&cache, local.as_ref(), "routed-model").await;
+    assert_memory_ttl(&cache, local.as_ref(), Ttl::Expiry(30.0_f64)).await;
 }
 
 #[tokio::test]
@@ -85,9 +91,9 @@ async fn session_hooks_budget_charges_long_session_ids_in_memory() {
     let key = spend_key(&session_id);
     assert!(key.len() > 1_024_usize);
     let local = local_cache_key(&key);
-    assert_ne!(local, key);
+    assert_ne!(local.as_ref(), key.as_str());
     charge(&hooks, "1.25", &session_id, "agent-1").await;
-    assert_memory_text(&cache, &local, "1.25").await;
+    assert_memory_text(&cache, local.as_ref(), "1.25").await;
     let message = format!(
         "Session budget exceeded for session {session_id}. Current spend: $1.2500, max_budget_per_session: $1.00."
     );
@@ -118,7 +124,7 @@ async fn session_hooks_oversized_keys_keep_redis_keys_unchanged() {
         Some(CachedValue::Text("redis-long-model".to_owned()))
     );
     let local = local_cache_key(&routing);
-    assert_memory_text(&cache, &local, "redis-long-model").await;
+    assert_memory_text(&cache, local.as_ref(), "redis-long-model").await;
 }
 
 #[tokio::test]
@@ -130,8 +136,8 @@ async fn session_hooks_routing_routes_long_session_ids_in_memory() {
     let key = keyed_routing_key("sk-long-session", &session_id);
     assert!(key.len() > 1_024_usize);
     let local = local_cache_key(&key);
-    assert_ne!(local, key);
-    assert_memory_text(&cache, &local, "routed-model").await;
+    assert_ne!(local.as_ref(), key.as_str());
+    assert_memory_text(&cache, local.as_ref(), "routed-model").await;
     let mut routed = session_request(&session_id);
     pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut routed).await;
     assert_eq!(model_of(&routed), Some("routed-model"));

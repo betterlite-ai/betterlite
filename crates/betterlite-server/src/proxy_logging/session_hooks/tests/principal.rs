@@ -9,7 +9,7 @@ use super::super::fields::SessionPrincipal;
 use super::support::{BUDGET_AGENT, auth_fields, environment};
 use super::{
     agent_hooks, assert_budget_rejected, assert_memory_text, charge, keyed_routing_key, model_of,
-    pre_call_passes, route_session, session_request,
+    pre_call_passes, route_session, routing_key, session_request,
 };
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 
@@ -59,7 +59,7 @@ async fn session_hooks_presented_credential_stays_out_of_debug_and_cache_keys() 
     let auth = constructed_identity(Some(&secret), None, None).expect("the constructed auth");
     let principal = SessionPrincipal::from(&auth);
     let digest = safe_hash_api_key(presented);
-    assert_eq!(principal.hashed_api_key.as_deref(), Some(digest.as_str()));
+    assert_eq!(principal.hashed_api_key, Some(digest.as_str()));
     let debug = format!("{principal:?}");
     assert!(!debug.contains(presented));
     assert!(!debug.contains("sk-"));
@@ -72,4 +72,41 @@ async fn session_hooks_presented_credential_stays_out_of_debug_and_cache_keys() 
     let keys = cache.in_memory_cache.ttl_entries().expect("the local keys");
     assert!(keys.iter().any(|(stored, _)| stored == &key));
     assert!(keys.iter().all(|(stored, _)| !stored.contains(presented)));
+}
+
+#[tokio::test]
+async fn session_hooks_keyless_users_with_same_token_keep_separate_routes() {
+    let (cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
+    let token = "shared-token";
+    let first = auth_fields(&[("token", token), ("user_id", "user-1")]);
+    let second = auth_fields(&[("token", token), ("user_id", "user-2")]);
+    route_session(&hooks, "session-1", "first-model", Some(&first)).await;
+    let mut second_before = session_request("session-1");
+    pre_call_passes(
+        hooks.sensitive_routing.as_ref(),
+        &second,
+        &mut second_before,
+    )
+    .await;
+    assert_eq!(model_of(&second_before), Some("gpt-4o"));
+    route_session(&hooks, "session-1", "second-model", Some(&second)).await;
+    let mut first_routed = session_request("session-1");
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &first, &mut first_routed).await;
+    assert_eq!(model_of(&first_routed), Some("first-model"));
+    let mut second_routed = session_request("session-1");
+    pre_call_passes(
+        hooks.sensitive_routing.as_ref(),
+        &second,
+        &mut second_routed,
+    )
+    .await;
+    assert_eq!(model_of(&second_routed), Some("second-model"));
+    let first_key = routing_key("user:user-1", "session-1");
+    let second_key = routing_key("user:user-2", "session-1");
+    assert_memory_text(&cache, first_key.as_str(), "first-model").await;
+    assert_memory_text(&cache, second_key.as_str(), "second-model").await;
+    let keys = cache.in_memory_cache.ttl_entries().expect("the local keys");
+    assert!(keys.iter().any(|(stored, _)| stored == &first_key));
+    assert!(keys.iter().any(|(stored, _)| stored == &second_key));
+    assert!(keys.iter().all(|(stored, _)| !stored.contains(token)));
 }

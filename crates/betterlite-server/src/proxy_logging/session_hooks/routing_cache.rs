@@ -60,7 +60,7 @@ impl SensitiveRoutingCache for UsageSensitiveRoutingCache {
 
     async fn memory_get(&self, key: &str) -> Option<String> {
         let local_key = super::local_cache_key(key);
-        match self.cache.async_get_cache(local_key.as_str(), true).await {
+        match self.cache.async_get_cache(local_key.as_ref(), true).await {
             Some(Json::Text(text)) => Some(text),
             Some(
                 Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
@@ -78,7 +78,7 @@ impl SensitiveRoutingCache for UsageSensitiveRoutingCache {
         };
         let local_key = super::local_cache_key(key);
         self.cache
-            .async_set_cache(local_key.as_str(), &stored, options)
+            .async_set_cache(local_key.as_ref(), &stored, options)
             .await;
     }
 }

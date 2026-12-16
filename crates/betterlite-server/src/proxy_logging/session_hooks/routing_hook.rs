@@ -49,10 +49,10 @@ impl ProxyCallback for SensitiveRoutingHook {
         let principal = SessionPrincipal::from(auth);
         let session_id = routing_session_id(data);
         let identity = PrincipalIdentity {
-            hashed_api_key: principal.hashed_api_key.as_deref(),
-            user_id: principal.user_id.as_deref(),
-            team_id: principal.team_id.as_deref(),
-            org_id: principal.org_id.as_deref(),
+            hashed_api_key: principal.hashed_api_key,
+            user_id: principal.user_id,
+            team_id: principal.team_id,
+            org_id: principal.org_id,
         };
         self.handler
             .async_pre_call_hook(data, session_id.as_deref(), identity)
@@ -77,10 +77,10 @@ impl SensitiveRouting for SensitiveRoutingHook {
         let principal =
             user_api_key_dict.map_or_else(SessionPrincipal::default, SessionPrincipal::from);
         let identity = PrincipalIdentity {
-            hashed_api_key: principal.hashed_api_key.as_deref(),
-            user_id: principal.user_id.as_deref(),
-            team_id: principal.team_id.as_deref(),
-            org_id: principal.org_id.as_deref(),
+            hashed_api_key: principal.hashed_api_key,
+            user_id: principal.user_id,
+            team_id: principal.team_id,
+            org_id: principal.org_id,
         };
         self.handler
             .set_session_routing(session_id, model, identity, guardrail_name)

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_auth::model_budget_values::spend_reads::CachedSpend;
@@ -51,17 +51,28 @@ fn session_hooks_principal_reads_auth_fields() {
         ("agent_id", "agent-1"),
     ]);
     let principal = SessionPrincipal::from(&auth);
-    assert_eq!(principal.hashed_api_key, Some(safe_hash_api_key("sk-test")));
-    assert_eq!(principal.user_id.as_deref(), Some("user-1"));
-    assert_eq!(principal.team_id.as_deref(), Some("team-1"));
-    assert_eq!(principal.org_id.as_deref(), Some("org-1"));
-    assert_eq!(principal.agent_id.as_deref(), Some("agent-1"));
+    let digest = safe_hash_api_key("sk-test");
+    assert_eq!(principal.hashed_api_key, Some(digest.as_str()));
+    assert_eq!(principal.user_id, Some("user-1"));
+    assert_eq!(principal.team_id, Some("team-1"));
+    assert_eq!(principal.org_id, Some("org-1"));
+    let token_only = auth_fields(&[
+        ("token", "shared-token"),
+        ("user_id", "user-1"),
+        ("team_id", "team-1"),
+        ("org_id", "org-1"),
+        ("agent_id", "agent-1"),
+    ]);
+    let unkeyed = SessionPrincipal::from(&token_only);
+    assert_eq!(unkeyed.hashed_api_key, None);
+    assert_eq!(unkeyed.user_id, Some("user-1"));
+    assert_eq!(unkeyed.team_id, Some("team-1"));
+    assert_eq!(unkeyed.org_id, Some("org-1"));
     let anonymous = SessionPrincipal::from(&auth_fields(&[]));
     assert_eq!(anonymous.hashed_api_key, None);
     assert_eq!(anonymous.user_id, None);
     assert_eq!(anonymous.team_id, None);
     assert_eq!(anonymous.org_id, None);
-    assert_eq!(anonymous.agent_id, None);
 }
 
 fn session_of(text: &str) -> Option<String> {
@@ -222,6 +233,7 @@ async fn session_hooks_budget_cache_memory_round_trip_numbers() {
     let cache = memory_usage();
     let port = UsageSessionBudgetCache {
         cache: Arc::clone(&cache),
+        local_lock: Mutex::new(()),
     };
     assert!(!port.redis_configured());
     assert!(port.register_increment_script("return 1").is_none());
@@ -262,6 +274,7 @@ async fn session_hooks_budget_cache_memory_round_trip_text() {
     let cache = memory_usage();
     let port = UsageSessionBudgetCache {
         cache: Arc::clone(&cache),
+        local_lock: Mutex::new(()),
     };
     let ttl = Duration::from_secs(3600);
     let exact = "1.2345678901234567890123".to_owned();
@@ -450,7 +463,13 @@ async fn redis_budget_port(fixture: &RedisFixture) -> (Arc<RedisCache>, UsageSes
     let redis = redis_cache(fixture).await;
     let cache = memory_usage();
     cache.attach_redis_cache(Some(Arc::clone(&redis)), None);
-    (redis, UsageSessionBudgetCache { cache })
+    (
+        redis,
+        UsageSessionBudgetCache {
+            cache,
+            local_lock: Mutex::new(()),
+        },
+    )
 }
 
 #[tokio::test]
@@ -521,6 +540,7 @@ async fn session_hooks_budget_cache_reports_bad_increment_replies() {
         .expect("the increment script");
     let memory_port = UsageSessionBudgetCache {
         cache: memory_usage(),
+        local_lock: Mutex::new(()),
     };
     let missing_tier = memory_port
         .run_increment_script(&explicit, "key", Decimal::ONE, Duration::from_secs(9))

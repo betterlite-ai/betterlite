@@ -31,7 +31,8 @@ deviations:
     why: >-
       LiteLLM's _in_memory_increment_spend reads the local cache and writes the new total in separate awaits, so
       overlapping charges can both read the same spend and one overwrites the other. A session counter that drops
-      charges lets requests past max_budget_per_session, so betterlite serializes the whole charge update on the hook.
+      charges lets requests past max_budget_per_session, so betterlite runs the in-memory read-add-write as one
+      synchronous cache operation guarded by a short local lock, while any Redis increment await stays outside it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_budget_per_session_limiter.py#L255-L268
 kept_bugs:
   - what: >-
