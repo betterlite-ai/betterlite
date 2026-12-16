@@ -96,14 +96,15 @@ impl TogetherTiers {
             ('b', self.chat.as_slice())
         };
         let name = model.to_lowercase();
-        let count = name.match_indices(suffix).find_map(|(end, _)| {
+        let digits = name.match_indices(suffix).find_map(|(end, _)| {
             let prefix = name.get(..end)?;
             let start = prefix
                 .trim_end_matches(|digit: char| digit.is_ascii_digit())
                 .len();
-            prefix.get(start..)?.parse::<i64>().ok()
+            prefix.get(start..).filter(|run| !run.is_empty())
         });
-        count
+        digits
+            .and_then(|run| run.parse::<i64>().ok())
             .and_then(|size| tiers.iter().find(|(limit, _)| size <= *limit))
             .map_or(name, |(_, category)| (*category).to_owned())
     }

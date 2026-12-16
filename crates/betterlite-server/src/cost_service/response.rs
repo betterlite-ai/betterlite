@@ -188,7 +188,7 @@ impl PriceLookup for FullPrices<'_> {
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
         self.0
-            .effective_priced_model(model, custom_llm_provider)
+            .priced(Cache::Full, model, custom_llm_provider)
             .map(|priced| priced.record)
     }
 
@@ -201,6 +201,6 @@ impl PriceLookup for FullPrices<'_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PricedModel> {
-        self.0.effective_priced_model(model, custom_llm_provider)
+        self.0.priced(Cache::Full, model, custom_llm_provider)
     }
 }

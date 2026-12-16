@@ -25,11 +25,10 @@ use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_models::resolution::inferred::inferred_provider;
 use futures_util::FutureExt as _;
 use serde_json::value::{RawValue, to_raw_value};
 
-use crate::cost::call_price::model_names::{bounded_repo_path, names_for};
+use crate::cost::call_price::model_names::{bounded_repo_path, inferred_hf, names_for};
 use crate::cost::completion::resolver::{MetadataCacheKind as Cache, priced_model};
 
 #[derive(Debug, thiserror::Error)]
@@ -262,19 +261,20 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         }
         Some(raw)
     }
+
+    pub fn priced(&self, kind: Cache, model: &str, provider: Option<&str>) -> Option<PricedModel> {
+        let prefetched = match kind {
+            Cache::Helper => cached(&self.cache, model, provider),
+            Cache::Full | Cache::Tool => None,
+        };
+        priced_model(prefetched.or_else(|| self.full_raw(model, provider))?.get())
+    }
 }
 
 fn cached(cache: &ModelInfoCache, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
     let handle = cache.find(model, provider, None)?;
     let info = handle.lock().unwrap_or_else(PoisonError::into_inner);
     to_raw_value(&*info).ok()
-}
-
-fn inferred_hf(model: &str, provider: Option<&str>, resolution: &ResolutionContext<'_>) -> bool {
-    provider == Some("huggingface")
-        || (provider.is_none()
-            && inferred_provider(model, resolution)
-                .is_some_and(|identity| identity.slug() == "huggingface"))
 }
 
 impl<Client: ModelInfoClient> PriceLookup for CatalogLookup<Client> {
@@ -295,6 +295,6 @@ impl<Client: ModelInfoClient> PriceLookup for CatalogLookup<Client> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PricedModel> {
-        priced_model(self.full_raw(model, custom_llm_provider)?.get())
+        self.priced(Cache::Helper, model, custom_llm_provider)
     }
 }

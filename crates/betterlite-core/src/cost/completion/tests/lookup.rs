@@ -334,6 +334,11 @@ async fn prefetch_fills_hf_metadata() {
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
     assert_hf(&catalog, Some(4096));
     let priced = catalog.effective_priced_model(MODEL, HF).unwrap();
+    let mut pending_lookup = configured(PendingHf);
+    pending_lookup.cache = catalog.cache;
+    let retained = pending_lookup.effective_priced_model(MODEL, HF).unwrap();
+    let limit = retained.record.get("max_tokens");
+    assert!(matches!(limit, Some(Scalar::Number(value)) if value.as_i64() == Some(4096)));
     assert!(
         matches!(priced.record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
     );
@@ -606,6 +611,9 @@ fn together_targets_follow_the_cost_branches() {
     )
     .expect("a togethercomputer model is selected");
     assert_eq!(computer.model, "together-ai-4.1b-8b");
+    let oversized = "togethercomputer/example-9223372036854775808b-7b";
+    let original = selected_target(target(oversized, HF), CallType::Completion).unwrap();
+    assert_eq!(original.model, oversized);
     let named = selected_target(target("together_ai/example-7b", None), CallType::Completion)
         .expect("a together_ai model is selected");
     assert_eq!(named.model, "together-ai-4.1b-8b");
@@ -985,11 +993,7 @@ fn priced_catalog_reads_populate_the_full_cache() {
     catalog
         .effective_priced_model("gpt-4o", Some("openai"))
         .unwrap();
-    assert!(
-        catalog
-            .full_cache
-            .find("gpt-4o", Some("openai"), None)
-            .is_some()
-    );
+    let entry = catalog.full_cache.find("gpt-4o", Some("openai"), None);
+    assert!(entry.is_some());
     assert!(catalog.cache.find("gpt-4o", Some("openai"), None).is_none());
 }

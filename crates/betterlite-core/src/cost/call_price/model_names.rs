@@ -2,6 +2,7 @@ use crate::cost::completion::resolver::TogetherTiers;
 use betterlite_logging::fields::usage::Usage;
 use betterlite_models::price_lookup::PriceLookup;
 use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
+use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::together_ai_cost::{CostMap, model_has_registry_pricing};
 
@@ -278,4 +279,15 @@ pub const fn is_image_response(args: &CompletionArgs<'_>, call_type: CallType) -
             args.charge.response.image.response,
             ImageResponseView::Image(_)
         )
+}
+
+pub(crate) fn inferred_hf(
+    model: &str,
+    provider: Option<&str>,
+    resolution: &ResolutionContext<'_>,
+) -> bool {
+    provider == Some("huggingface")
+        || (provider.is_none()
+            && inferred_provider(model, resolution)
+                .is_some_and(|identity| identity.slug() == "huggingface"))
 }
