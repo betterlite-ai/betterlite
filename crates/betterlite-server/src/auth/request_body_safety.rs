@@ -34,7 +34,7 @@ impl fmt::Debug for RequestBodySafetyStageInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RequestBodySafetyStageInput")
             .field("context", &self.context)
-            .field("content_type", &self.content_type)
+            .field("has_content_type", &self.content_type.is_some())
             .field("body_len", &self.body.len())
             .field("slot", &self.slot)
             .finish()

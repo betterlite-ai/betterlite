@@ -185,3 +185,31 @@ fn allowed_client_reaches_the_next_stage() {
     };
     assert_eq!(context.principal.subject, "master_key");
 }
+
+#[test]
+fn stage_input_debug_omits_header_values() {
+    let mut input = stage_input(&config());
+    input.content_length = Some("private-content-length".to_owned());
+    input.forwarded_for = Some("private-forwarded-for".to_owned());
+    input.client_host = Some("private-client-host".to_owned());
+    input.content_type = Some("private-content-type".to_owned());
+    let debug = format!("{input:?}");
+    assert!(debug.contains("AuthRequestPolicyStageInput"));
+    assert!(debug.contains("has_content_length: true"));
+    assert!(debug.contains("has_forwarded_for: true"));
+    assert!(debug.contains("has_client_host: true"));
+    assert!(debug.contains("has_content_type: true"));
+    assert!(!debug.contains("private-content-length"));
+    assert!(!debug.contains("private-forwarded-for"));
+    assert!(!debug.contains("private-client-host"));
+    assert!(!debug.contains("private-content-type"));
+    input.content_length = None;
+    input.forwarded_for = None;
+    input.client_host = None;
+    input.content_type = None;
+    let absent = format!("{input:?}");
+    assert!(absent.contains("has_content_length: false"));
+    assert!(absent.contains("has_forwarded_for: false"));
+    assert!(absent.contains("has_client_host: false"));
+    assert!(absent.contains("has_content_type: false"));
+}

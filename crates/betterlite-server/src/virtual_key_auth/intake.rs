@@ -92,12 +92,16 @@ impl BodySource for Source<'_> {
             return Ok(body);
         }
         let uri = &self.parts.uri;
-        let query = decode_query(uri.query().unwrap_or_default());
-        let exposed = expose_query(&query);
+        let mut populated = body;
+        for (name, value) in decode_query(uri.query().unwrap_or_default()) {
+            populated
+                .entry(name)
+                .or_insert_with(|| Json::Text(value.expose_secret().to_owned()));
+        }
         Ok(populate_request_parameters(
-            &body,
+            &populated,
             &JsonObject::new(),
-            &exposed,
+            &IndexMap::new(),
             uri.path(),
         ))
     }
@@ -106,13 +110,6 @@ impl BodySource for Source<'_> {
 fn decode_query(raw: &str) -> IndexMap<String, SecretString> {
     form_urlencoded::parse(raw.as_bytes())
         .map(|(name, value)| (name.into_owned(), SecretString::from(value.into_owned())))
-        .collect()
-}
-
-fn expose_query(query: &IndexMap<String, SecretString>) -> IndexMap<String, String> {
-    query
-        .iter()
-        .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
         .collect()
 }
 

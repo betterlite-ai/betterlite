@@ -302,3 +302,52 @@ async fn websocket_content_type_credential_is_private() {
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+async fn forwarded_policy(request: Request<Body>) -> StatusCode {
+    let header = request.headers().get("x-forwarded-for").unwrap();
+    assert!(header.is_sensitive());
+    assert_eq!(header, "Bearer sk-master");
+    let context = request.extensions().get::<AuthContext>();
+    let body = Bytes::from_static(br#"{"model":"blue","access_token":"private-forwarded-token"}"#);
+    let Ok(StageInput::AuthRequestPolicy(policy_input)) =
+        auth_request_policy::stage_input(&request, context, Some(&body))
+    else {
+        panic!("expected request policy");
+    };
+    let Ok(StageInput::RequestBodySafety(safety_input)) =
+        request_body_safety::stage_input(&request, context, Some(&body))
+    else {
+        panic!("expected body safety");
+    };
+    let debug = format!("{policy_input:?} {safety_input:?}");
+    assert!(debug.contains("AuthRequestPolicyStageInput"));
+    assert!(debug.contains("RequestBodySafetyStageInput"));
+    assert!(debug.contains("has_forwarded_for: true"));
+    assert!(!debug.contains("sk-master"));
+    assert!(!debug.contains("private-forwarded-token"));
+    assert_eq!(
+        policy_input.forwarded_for.as_deref(),
+        Some("Bearer sk-master")
+    );
+    StatusCode::OK
+}
+
+#[tokio::test]
+async fn websocket_forwarded_for_credential_is_private() {
+    let state = state_from_yaml(
+        "general_settings:\n  master_key: sk-master\n  litellm_key_header_name: x-forwarded-for\n",
+    );
+    let router = with_key_auth(
+        Router::new().route("/v1/realtime", get(forwarded_policy)),
+        &state,
+    );
+    let request = upgrade_request(
+        "/v1/realtime?model=blue",
+        &[
+            ("api-key", "sk-other"),
+            ("x-forwarded-for", "Bearer sk-master"),
+        ],
+    );
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
