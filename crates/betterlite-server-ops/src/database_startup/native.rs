@@ -15,7 +15,7 @@ use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_db::worker_heartbeat::{ProxyWorkerHeartbeat, SystemWorkerIdentity};
 use secrecy::SecretString;
 
-use super::heartbeat::{HeartbeatTask, PooledHeartbeat};
+use super::heartbeat::HeartbeatTask;
 use super::refresh::CredentialRefresh;
 use super::serving::{ServingStartup, Startup, StartupDatabase, StartupError, StartupFuture};
 use super::state::DatabaseState;
@@ -179,13 +179,7 @@ async fn open_pool(
             return Err(StartupError::Heartbeat { source });
         }
     };
-    let task = HeartbeatTask::start(
-        Arc::new(heartbeat),
-        Arc::new(PooledHeartbeat {
-            pool: Arc::clone(&pool),
-        }),
-    )
-    .await;
+    let task = HeartbeatTask::start(Arc::new(heartbeat), Arc::clone(&pool)).await;
     Ok((pool, task))
 }
 

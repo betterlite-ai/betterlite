@@ -241,16 +241,14 @@ async fn session_backend_pid(pool: &NativePool) -> i32 {
     pid
 }
 
-fn heartbeat_pool(database: &SchemaDatabase) -> (Arc<NativePool>, PooledHeartbeat) {
+fn heartbeat_pool(database: &SchemaDatabase) -> (Arc<NativePool>, Arc<PooledHeartbeat>) {
     let url = native_url(database.url.expose_secret());
     let pool = Arc::new(
         NativePoolProvider
             .build(&url, Some(&PoolTransport { max_size: Some(1) }))
             .expect("the native pool builds"),
     );
-    let heartbeat = PooledHeartbeat {
-        pool: Arc::clone(&pool),
-    };
+    let heartbeat = Arc::clone(&pool);
     (pool, heartbeat)
 }
 

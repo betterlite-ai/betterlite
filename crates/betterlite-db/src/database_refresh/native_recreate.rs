@@ -33,18 +33,16 @@ pub(super) fn retirement_hook() -> (RetirementMark, Hook) {
     (mark, hook)
 }
 
-pub struct NativePoolState {
+pub struct NativePoolState<'pool> {
     pub generation: u64,
     pub connected: bool,
+    pub pool: &'pool Pool,
 }
 
 // The workspace denies multiple_inherent_impl, so the serving pool's recreate operations live on this trait.
 pub trait NativePoolRecreate: Send + Sync {
     #[must_use]
-    fn observe(&self) -> NativePoolState;
-
-    #[must_use]
-    fn pool(&self) -> &Pool;
+    fn observe(&self) -> NativePoolState<'_>;
 
     fn acquire_recreate_gate(&self, wait: Option<Duration>) -> RecreateGateFuture<'_>;
 
@@ -55,17 +53,14 @@ pub trait NativePoolRecreate: Send + Sync {
 }
 
 impl NativePoolRecreate for NativePool {
-    fn observe(&self) -> NativePoolState {
+    fn observe(&self) -> NativePoolState<'_> {
         let generation = self.generation.load(Ordering::SeqCst);
         let connected = self.connected.load(Ordering::SeqCst);
         NativePoolState {
             generation,
             connected,
+            pool: &self.pool,
         }
-    }
-
-    fn pool(&self) -> &Pool {
-        &self.pool
     }
 
     fn acquire_recreate_gate(&self, wait: Option<Duration>) -> RecreateGateFuture<'_> {

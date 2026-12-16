@@ -260,7 +260,8 @@ impl PostgresLifecycle {
         if !recreated {
             return Ok(false);
         }
-        let read_only = database_operation(read_only_probe(self.serving_pool.pool())).await?;
+        let read_only =
+            database_operation(read_only_probe(self.serving_pool.observe().pool)).await?;
         if read_only {
             return Err(LifecycleDatabaseError::ReadOnly);
         }

@@ -84,13 +84,13 @@ impl ReconnectEngine for PostgresLifecycle {
     }
     fn writer_read_only(&self) -> PoolFuture<'_, bool, Self::Error> {
         Box::pin(async move {
-            read_only_probe(self.serving_pool.pool())
+            read_only_probe(self.serving_pool.observe().pool)
                 .await
                 .map_err(LifecycleDatabaseError::from)
         })
     }
     fn writer_select_one(&self) -> PoolFuture<'_, (), Self::Error> {
-        Box::pin(async move { self.writer_select(self.serving_pool.pool()).await })
+        Box::pin(async move { self.writer_select(self.serving_pool.observe().pool).await })
     }
     fn mark_writer_recovered(&self) {
         self.availability
