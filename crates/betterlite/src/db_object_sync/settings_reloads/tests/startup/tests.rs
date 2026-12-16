@@ -119,7 +119,7 @@ async fn unchanged_reload_uses_request_time_index_readiness() {
         assert!(runtime.ready.load(Ordering::SeqCst));
         transaction.rollback().await.unwrap();
         drop(session);
-        reload.await
+        reload.await;
     };
     assert!(harness.semantic_filter.is_ready().await);
     assert_eq!(runtime.builds(), 2);
