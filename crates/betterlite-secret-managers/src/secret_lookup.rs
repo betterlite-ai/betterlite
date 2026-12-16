@@ -29,6 +29,19 @@ pub enum SecretValue {
     Bool(bool),
 }
 
+pub enum ManagerSource<'snapshot> {
+    Live,
+    Snapshot(Option<&'snapshot ManagerState>),
+}
+
+pub struct SecretRequest<'request> {
+    pub source: ManagerSource<'request>,
+    pub env: &'request BTreeMap<String, String>,
+    pub name: &'request str,
+}
+
+pub type SecretResult = Result<Option<SecretValue>, SecretLookupError>;
+
 pub struct SecretLookup {
     pub manager: SharedManager,
     pub oidc_http: Arc<dyn OidcHttp>,
@@ -72,50 +85,32 @@ impl SecretLookup {
         env: &BTreeMap<String, String>,
         secret_name: &str,
         _default_value: Option<SecretValue>,
-    ) -> Result<Option<SecretValue>, SecretLookupError> {
-        self.resolve_secret(env, secret_name, |name| {
-            let current = self
-                .manager
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            Self::read_resolved(current.as_deref(), env, name)
+    ) -> SecretResult {
+        self.resolve(SecretRequest {
+            source: ManagerSource::Live,
+            env,
+            name: secret_name,
         })
     }
 
-    fn resolve_secret<Read>(
-        &self,
-        env: &BTreeMap<String, String>,
-        secret_name: &str,
-        read: Read,
-    ) -> Result<Option<SecretValue>, SecretLookupError>
-    where
-        Read: FnOnce(&str) -> Option<SecretValue>,
-    {
-        let resolved_name = os_environ::resolve(secret_name);
+    pub fn resolve(&self, request: SecretRequest<'_>) -> SecretResult {
+        let SecretRequest { source, env, name } = request;
+        let resolved_name = os_environ::resolve(name);
         if let Some(oidc_name) = resolved_name.strip_prefix(OIDC_PREFIX) {
             return oidc::read(self, env, &resolved_name, oidc_name);
         }
-        Ok(read(&resolved_name))
-    }
-
-    pub fn get_secret_with_manager(
-        &self,
-        snapshot: Option<&ManagerState>,
-        env: &BTreeMap<String, String>,
-        secret_name: &str,
-        _default_value: Option<SecretValue>,
-    ) -> Result<Option<SecretValue>, SecretLookupError> {
-        self.resolve_secret(env, secret_name, |name| {
-            Self::read_resolved(snapshot, env, name)
-        })
-    }
-
-    fn read_resolved(
-        snapshot: Option<&ManagerState>,
-        env: &BTreeMap<String, String>,
-        resolved_name: &str,
-    ) -> Option<SecretValue> {
+        let current;
+        let snapshot = match source {
+            ManagerSource::Live => {
+                current = self
+                    .manager
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                current.as_deref()
+            }
+            ManagerSource::Snapshot(state) => state,
+        };
         let managed = snapshot.filter(|state| {
             manager_read_is_enabled(SecretManagerReadState {
                 client_exists: true,
@@ -125,10 +120,11 @@ impl SecretLookup {
             })
         });
         if let Some(manager) = managed {
-            return manager::read(manager, env, resolved_name);
+            return Ok(manager::read(manager, env, &resolved_name));
         }
-        env.get(resolved_name)
-            .map(|text| values::environment_value(text))
+        Ok(env
+            .get(&resolved_name)
+            .map(|text| values::environment_value(text)))
     }
 
     pub fn get_secret_str(

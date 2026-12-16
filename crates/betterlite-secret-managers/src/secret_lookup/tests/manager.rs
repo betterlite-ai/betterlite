@@ -253,12 +253,11 @@ fn snapshot_lookup_resolves_prefixed_oidc_before_manager_dispatch() {
     );
     let variables = environment(&[("TOKEN", "oidc-token")]);
     let value = base_lookup()
-        .get_secret_with_manager(
-            Some(&snapshot),
-            &variables,
-            "os.environ/oidc/env/TOKEN",
-            None,
-        )
+        .resolve(SecretRequest {
+            source: ManagerSource::Snapshot(Some(&snapshot)),
+            env: &variables,
+            name: "os.environ/oidc/env/TOKEN",
+        })
         .unwrap();
     assert_eq!(text_value(value.as_ref()).as_deref(), Some("oidc-token"));
     assert!(manager.reads().is_empty());
@@ -277,7 +276,11 @@ fn manager_snapshot_resolution_does_not_consult_the_live_cell() {
     )));
     let variables = environment(&[("KMS", "env-value")]);
     let host = lookup
-        .get_secret_with_manager(None, &variables, "os.environ/KMS", None)
+        .resolve(SecretRequest {
+            source: ManagerSource::Snapshot(None),
+            env: &variables,
+            name: "os.environ/KMS",
+        })
         .expect("the environment branch should succeed");
     assert_eq!(text_value(host.as_ref()).as_deref(), Some("env-value"));
     assert_eq!(live.reads(), Vec::<String>::new());
@@ -287,7 +290,11 @@ fn manager_snapshot_resolution_does_not_consult_the_live_cell() {
         Some(SecretManagerSettings::default()),
     );
     let managed = lookup
-        .get_secret_with_manager(Some(&snapshot), &BTreeMap::new(), "db-password", None)
+        .resolve(SecretRequest {
+            source: ManagerSource::Snapshot(Some(&snapshot)),
+            env: &BTreeMap::new(),
+            name: "db-password",
+        })
         .expect("the snapshot manager read should succeed");
     assert_eq!(
         text_value(managed.as_ref()).as_deref(),

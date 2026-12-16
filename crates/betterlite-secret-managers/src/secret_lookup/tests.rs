@@ -15,10 +15,10 @@ use crate::custom_interface::{
     CustomSecretManager, CustomSecretOperation,
 };
 use crate::oidc::http_timeouts::OidcHttpTimeouts;
-use crate::secret_lookup::SecretLookup;
 use crate::secret_lookup::SecretValue;
 use crate::secret_lookup::manager::{ManagerState, SharedManager};
 use crate::secret_lookup::ports::{OidcHttp, OidcHttpError, OidcRequest, OidcResponse};
+use crate::secret_lookup::{ManagerSource, SecretLookup, SecretRequest};
 use crate::secret_read_dispatch::SecretManagerClient;
 use crate::secret_read_dispatch::settings::SecretManagerSettings;
 use crate::secret_types::{KeyManagementSystem, SecretAccessMode};

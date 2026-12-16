@@ -39,7 +39,11 @@ fn prefix_formed_by_replacement_is_part_of_the_secret_name() {
     assert_eq!(text_value(managed.as_ref()).as_deref(), Some("managed"));
     assert_eq!(manager.reads(), vec!["os.environ/KEY".to_owned()]);
     let snapshot = lookup
-        .get_secret_with_manager(None, &variables, name, None)
+        .resolve(SecretRequest {
+            source: ManagerSource::Snapshot(None),
+            env: &variables,
+            name,
+        })
         .unwrap();
     assert_eq!(text_value(snapshot.as_ref()).as_deref(), Some("literal"));
 }

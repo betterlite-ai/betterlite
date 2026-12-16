@@ -10,10 +10,10 @@ use betterlite_config::sections::key_management_settings::{self, Settings as Key
 use betterlite_config::sections::secret_manager_bootstrap::Settings as BootstrapSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::VerifySetting;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::SecretValue;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_secret_managers::secret_lookup::manager::{ManagerState, SharedManager};
+use betterlite_secret_managers::secret_lookup::{ManagerSource, SecretLookup, SecretRequest};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use secrecy::ExposeSecret as _;
@@ -130,9 +130,11 @@ impl RawSecretManager {
         // LiteLLM has no client for the NoneType placeholder, so bootstrap resolution stays on the environment
         let installed =
             snapshot.filter(|state| !matches!(state.client, SecretManagerClient::Uninitialized));
-        let resolved = self
-            .lookup
-            .get_secret_with_manager(installed, env, raw_system, None)?;
+        let resolved = self.lookup.resolve(SecretRequest {
+            source: ManagerSource::Snapshot(installed),
+            env,
+            name: raw_system,
+        })?;
         Ok(match resolved {
             Some(SecretValue::Text(secret)) => Some(secret.expose_secret().to_owned()),
             Some(SecretValue::Bool(_)) | None => None,
