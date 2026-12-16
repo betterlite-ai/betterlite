@@ -310,8 +310,12 @@ async fn skills_dispatch_routes_wildcard_pattern_and_slash_edge() {
             .and_then(JsonValue::as_str),
         Some("first-wildcard")
     );
-    let matching_transport = object(r#"{"api_base":"http://127.0.0.1:2","api_key":"sk-first"}"#);
-    let no_conflicts = ports.transport_conflicts(&matching_transport, "advisor-special", false);
+    let mut timeout_match = JsonMap::new();
+    timeout_match.insert(
+        String::from("timeout"),
+        JsonValue::from(state.executor.deployments[0].timeout_seconds),
+    );
+    let no_conflicts = ports.transport_conflicts(&timeout_match, "advisor-special", false);
     assert!(no_conflicts.is_empty());
     let conflicting =
         object(r#"{"api_base":"http://127.0.0.1:9","api_key":"sk-other","timeout":1}"#);
