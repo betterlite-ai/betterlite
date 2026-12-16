@@ -37,7 +37,7 @@ pub(super) async fn send_raw(
             .map_err(internal_error)?,
     );
     for (name, value) in &call.headers {
-        header_map.insert(
+        header_map.append(
             HeaderName::try_from(name.as_str()).map_err(internal_error)?,
             HeaderValue::try_from(value.as_str()).map_err(internal_error)?,
         );

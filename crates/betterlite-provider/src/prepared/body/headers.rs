@@ -66,8 +66,10 @@ pub(crate) fn insert_ordered_headers(
     headers: &mut HeaderMap,
     entries: &[(String, String)],
 ) -> Result<(), OperationError> {
-    let pairs = entries.iter().map(|(n, v)| (n.as_str(), v.as_str()));
-    insert_entries(headers, pairs)
+    insert_entries(
+        headers,
+        entries.iter().map(|(n, v)| (n.as_str(), v.as_str())),
+    )
 }
 fn insert_entries<'name, Entries: IntoIterator<Item = (&'name str, &'name str)>>(
     headers: &mut HeaderMap,

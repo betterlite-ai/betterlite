@@ -133,7 +133,7 @@ fn wire_headers(headers: &BTreeMap<String, SecretString>) -> Result<HeaderMap, P
         if credential {
             value.set_sensitive(true);
         }
-        map.insert(header, value);
+        map.append(header, value);
     }
     Ok(map)
 }
