@@ -120,9 +120,9 @@ fn text_routing(stored: Option<CachedValue>) -> Option<String> {
     }
 }
 
-// Only transformed principals use the reserved tenant marker, so session IDs cannot select a namespace.
+// Even plain claims can match an ambiguous LiteLLM key, so all hook routes use a separate namespace.
 fn storage_key(key: &str) -> Cow<'_, str> {
-    key.strip_prefix("{sensitive_route:~")
+    key.strip_prefix("{sensitive_route:")
         .map_or(Cow::Borrowed(key), |suffix| {
             Cow::Owned(format!("{{sensitive_route_v2:{suffix}"))
         })

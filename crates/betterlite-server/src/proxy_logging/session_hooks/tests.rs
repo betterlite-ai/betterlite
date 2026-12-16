@@ -69,7 +69,7 @@ fn spend_key(session_id: &str) -> String {
 }
 
 fn routing_key(tenant: &str, session_id: &str) -> String {
-    format!("{{sensitive_route:{tenant}:{session_id}}}:model")
+    format!("{{sensitive_route_v2:{tenant}:{session_id}}}:model")
 }
 
 fn keyed_routing_key(api_key: &str, session_id: &str) -> String {

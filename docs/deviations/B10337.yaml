@@ -37,20 +37,29 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_budget_per_session_limiter.py#L255-L268
   - what: >-
       Routing keeps verified virtual-key digests and recognized system aliases. Other credentials, including
-      literal digest text, receive a domain-separated SHA-256 fingerprint in the sensitive_route_v2 namespace.
+      literal digest text, receive a domain-separated SHA-256 fingerprint after removing one case-insensitive
+      Bearer prefix.
     why: >-
       LiteLLM can pass an opaque provider key through credential normalization unchanged. Using that value directly
       as a tenant exposes the credential in cache keys and diagnostics. Inferring trust from the spelling of a
       credential also lets a literal digest share another caller's route.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/sensitive_data_routing.py#L69-L70
   - what: >-
-      When a claim contains a colon, pipe or percent sign, routing percent-encodes the user, team and org
-      in fixed positions under sensitive_route_v2. Ordinary claims and session IDs keep their original spelling.
+      betterlite percent-encodes each user, team and organization claim before joining them. A literal colon,
+      pipe or percent sign stays inside the claim. Session IDs keep their original spelling.
     why: >-
       LiteLLM joins tenant and session components without escaping separators. Distinct keyless principals can
       otherwise read or overwrite each other's routes by moving a delimiter between a claim and the session ID.
-      A separate namespace avoids collisions with literal percent sequences in existing LiteLLM entries.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/sensitive_data_routing.py#L54-L80
+  - what: >-
+      betterlite keeps per-session routes apart for distinct principals by using sensitive_route_v2 for all
+      routing reads and writes. A session does not stick across LiteLLM and betterlite instances in a mixed
+      deployment sharing one Redis.
+    why: >-
+      LiteLLM joins claims with pipes, so user alice|team:blue and user alice on team blue share a legacy key.
+      Even an ordinary claim or a literal percent escape in a legacy entry can belong to another principal.
+      betterlite never reads or overwrites these entries.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/sensitive_data_routing.py#L71-L80
 kept_bugs:
   - what: >-
       With a Redis cache configured, a missing spend key reads as zero and the local fallback counter is not

@@ -21,24 +21,35 @@ const CLAIM_DELIMITERS: &AsciiSet = &CONTROLS.add(b':').add(b'|').add(b'%');
 #[derive(Debug, Default)]
 pub(super) struct SessionPrincipal<'auth> {
     pub(super) tenant: Option<Cow<'auth, str>>,
-    pub(super) user_id: Option<&'auth str>,
-    pub(super) team_id: Option<&'auth str>,
-    pub(super) org_id: Option<&'auth str>,
+    pub(super) user_id: Option<Cow<'auth, str>>,
+    pub(super) team_id: Option<Cow<'auth, str>>,
+    pub(super) org_id: Option<Cow<'auth, str>>,
 }
 
 impl<'auth> From<&'auth UserAPIKeyAuth> for SessionPrincipal<'auth> {
     fn from(auth: &'auth UserAPIKeyAuth) -> Self {
         let source = source_identity(auth);
-        // A token alone does not establish API-key provenance for a keyless caller.
-        let tenant = match account_limits(auth).hashed_api_key {
-            Some(value) if !value.is_empty() => Some(routing_key_id(auth, &source, value)),
-            Some(_) | None => escaped_tenant(&source).map(Cow::Owned),
-        };
+        // constructed_identity restores the presented key, including any Bearer scheme.
+        let credential =
+            account_limits(auth)
+                .hashed_api_key
+                .map(|value| match value.split_once(' ') {
+                    Some((scheme, key)) if scheme.eq_ignore_ascii_case("bearer") => key,
+                    Some(_) | None => value,
+                });
+        let tenant = credential
+            .filter(|value| !value.is_empty())
+            .map(|value| routing_key_id(auth, &source, value));
+        // Escape each claim before the router joins labels with colons and pipes.
+        let [user_id, team_id, org_id] =
+            [source.user_id, source.team_id, source.org_id].map(|claim| {
+                claim.map(|value| Cow::from(utf8_percent_encode(value, CLAIM_DELIMITERS)))
+            });
         Self {
             tenant,
-            user_id: source.user_id,
-            team_id: source.team_id,
-            org_id: source.org_id,
+            user_id,
+            team_id,
+            org_id,
         }
     }
 }
@@ -47,9 +58,9 @@ impl<'principal> From<&'principal SessionPrincipal<'_>> for PrincipalIdentity<'p
     fn from(principal: &'principal SessionPrincipal<'_>) -> Self {
         Self {
             hashed_api_key: principal.tenant.as_deref(),
-            user_id: principal.user_id,
-            team_id: principal.team_id,
-            org_id: principal.org_id,
+            user_id: principal.user_id.as_deref(),
+            team_id: principal.team_id.as_deref(),
+            org_id: principal.org_id.as_deref(),
         }
     }
 }
@@ -81,22 +92,7 @@ pub(super) fn routing_key_id<'auth>(
         .chain_update(b"sensitive-routing-key:")
         .chain_update(value.as_bytes())
         .finalize();
-    Cow::Owned(format!("~key:{}", hex::encode(fingerprint)))
-}
-
-// A distinct namespace keeps escaped claims separate from literal percent sequences already stored by LiteLLM.
-fn escaped_tenant(source: &SourceIdentity<'_>) -> Option<String> {
-    let claims = [source.user_id, source.team_id, source.org_id];
-    if !claims
-        .iter()
-        .flatten()
-        .any(|value| value.contains([':', '|', '%']))
-    {
-        return None;
-    }
-    let [user, team, org] =
-        claims.map(|claim| utf8_percent_encode(claim.unwrap_or_default(), CLAIM_DELIMITERS));
-    Some(format!("~claims:{user}:{team}:{org}"))
+    Cow::Owned(format!("key:{}", hex::encode(fingerprint)))
 }
 
 pub(super) fn routing_session_id(data: &JsonMap) -> Option<String> {
