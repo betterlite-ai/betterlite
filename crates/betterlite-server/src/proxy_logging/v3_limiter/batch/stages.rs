@@ -32,10 +32,7 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_error::rate_limit::ProxyRateLimitError;
 use betterlite_models::decisions::Json;
 use betterlite_rate_limit::fail_closed::RateLimitUnverifiableError;
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::future::Future;
-use std::sync::Arc;
+use std::{collections::BTreeMap, convert::Infallible, future::Future, sync::Arc};
 type CounterFailure =
     BatchLimitCountersError<LimiterPortError, BatchEnqueuedReserveError, Infallible>;
 const UNEXPECTED: &str = "unexpected batch stage answer";

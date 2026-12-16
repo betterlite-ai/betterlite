@@ -18,9 +18,11 @@ use betterlite_rate_limit::token_adjustments::store::{
 };
 use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
 use num_traits::ToPrimitive as _;
-use std::future::Future;
-use std::mem::take;
-use std::sync::{Arc, PoisonError};
+use std::{
+    future::Future,
+    mem::take,
+    sync::{Arc, PoisonError},
+};
 #[derive(Clone)]
 pub struct SlotBatchStash(pub RequestStashSlot);
 impl BatchCounterStash for SlotBatchStash {

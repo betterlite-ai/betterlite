@@ -38,10 +38,8 @@ use betterlite_rate_limit::token_estimation::output_cap::{
     no_max_tokens_output_floor, output_candidate_count,
 };
 use indexmap::IndexMap;
-use std::collections::BTreeSet;
-use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::{collections::BTreeSet, future::Future, sync::Arc};
 #[derive(Clone)]
 pub struct HookDescriptorSource(pub Arc<RateLimitPreCallHook>);
 impl HookDescriptorSource {

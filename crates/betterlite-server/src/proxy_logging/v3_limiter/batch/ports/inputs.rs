@@ -8,8 +8,7 @@ use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::{
     Message, MessageContent, Part, TextInput, TokenRequest, ToolCall,
 };
-use std::convert::Infallible;
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc};
 pub struct InputTokenCounterPort {
     pub counter: Arc<dyn InputTokenCounter>,
 }

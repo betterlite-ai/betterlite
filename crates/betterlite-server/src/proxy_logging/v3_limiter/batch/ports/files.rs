@@ -22,9 +22,7 @@ use betterlite_openai::files::records::FileContentRequest;
 use betterlite_openai::files::{ClientArgs, FilesApi, get_openai_client, select_client};
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::sync::Arc;
+use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
 use uuid::Uuid;
 #[derive(Debug, thiserror::Error)]
 pub enum FileSourceError {
