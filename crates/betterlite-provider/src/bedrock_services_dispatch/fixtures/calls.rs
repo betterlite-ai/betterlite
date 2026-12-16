@@ -40,11 +40,12 @@ where
 {
     let mut settings = Settings::new(identity)?;
     let headers = fixture.headers();
+    let environment = resolution.environment;
     let request = S3FilesRequest {
         optional_params: &settings.optional,
         litellm_params: &mut settings.fields,
         access: &settings.access,
-        environment: resolution.environment,
+        environment,
         region_inputs: RegionInputs::default(),
         now: settings.now,
     };
@@ -68,9 +69,7 @@ where
             };
             settings.upload(Settings::prepared(resolution)?, &file, resolution)
         }
-        Action::Create(id) => {
-            settings.create(Settings::prepared(resolution)?, id, resolution.environment)
-        }
+        Action::Create(id) => settings.create(Settings::prepared(resolution)?, id, environment),
         Action::Job(job) => settings.job(job),
         Action::ListBatches => Native::ListBatches,
         Action::Images { .. } => return run_images_action(fixture, action, resolution).await,
