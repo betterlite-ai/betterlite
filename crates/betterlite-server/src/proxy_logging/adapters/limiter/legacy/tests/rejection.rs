@@ -458,7 +458,7 @@ async fn legacy_failure_logger_ignores_metadata_rejection_marker() {
     let raw_event = Arc::new(delivered_event(
         payload(None, None),
         metadata,
-        delivery_options("call-admitted", &[]),
+        &delivery_options("call-admitted", &[]),
         &fixture,
     ));
     deliver_event(&fixture, raw_event).await;
@@ -482,7 +482,7 @@ async fn legacy_failure_logger_reads_marker_from_error_information() {
     let raw_event = Arc::new(delivered_event(
         failed_payload,
         failure_metadata_for(&admitted, &hash),
-        delivery_options("call-admitted", &[]),
+        &delivery_options("call-admitted", &[]),
         &fixture,
     ));
     deliver_event(&fixture, raw_event).await;
