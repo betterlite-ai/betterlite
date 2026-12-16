@@ -74,18 +74,7 @@ impl BatchLimiterSource for HookDescriptorSource {
         auth: &UserAPIKeyAuth,
         data: &RequestData,
     ) -> Result<Vec<BatchLimitDescriptor>, LimiterPortError> {
-        let builder = self.scope_builder();
-        let inputs = ScopeInputs {
-            auth,
-            data,
-            rpm_limit_type: None,
-            tpm_limit_type: None,
-            model_has_failures: false,
-            call_type: None,
-        };
-        let descriptors = create_rate_limit_descriptors(&builder, &inputs)?;
-        let converted = descriptors.into_iter().map(rate_limit_to_batch_descriptor);
-        Ok(converted.collect())
+        hook_descriptors(self, auth, data)
     }
     fn project_io_for(
         &self,
@@ -107,16 +96,37 @@ impl BatchLimiterSource for HookDescriptorSource {
         no_max_tokens_output_floor(min_configured_otpm_limit)
     }
 }
+fn hook_descriptors(
+    source: &HookDescriptorSource,
+    auth: &UserAPIKeyAuth,
+    data: &RequestData,
+) -> Result<Vec<BatchLimitDescriptor>, LimiterPortError> {
+    let inputs = ScopeInputs {
+        auth,
+        data,
+        rpm_limit_type: None,
+        tpm_limit_type: None,
+        model_has_failures: false,
+        call_type: None,
+    };
+    let converted = create_rate_limit_descriptors(&source.scope_builder(), &inputs)?
+        .into_iter()
+        .map(rate_limit_to_batch_descriptor);
+    Ok(converted.collect())
+}
 fn rate_limit_to_batch_descriptor(descriptor: RateLimitDescriptor) -> BatchLimitDescriptor {
     BatchLimitDescriptor {
         key: descriptor.key,
         value: descriptor.value,
-        rate_limit: descriptor.rate_limit.map(|limit| BatchDescriptorRateLimit {
-            requests_per_unit: limit.requests_per_unit,
-            tokens_per_unit: limit.tokens_per_unit,
-            max_parallel_requests: limit.max_parallel_requests,
-            window_size: limit.window_size,
-        }),
+        rate_limit: descriptor.rate_limit.map(batch_descriptor_limit),
+    }
+}
+fn batch_descriptor_limit(limit: RateLimitDescriptorRateLimit) -> BatchDescriptorRateLimit {
+    BatchDescriptorRateLimit {
+        requests_per_unit: limit.requests_per_unit,
+        tokens_per_unit: limit.tokens_per_unit,
+        max_parallel_requests: limit.max_parallel_requests,
+        window_size: limit.window_size,
     }
 }
 #[derive(Clone)]

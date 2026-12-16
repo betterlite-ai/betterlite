@@ -134,7 +134,7 @@ pub(super) fn install_batch_limiter(
     let limiter = BatchRateLimiter::new(
         Arc::clone(hook),
         shared,
-        ProviderFileSource::outbound(),
+        ProviderFileSource::default(),
         KeyModelAccess,
         Arc::new(InputTokenCounterPort {
             counter: Arc::clone(&hook.input_tokens),

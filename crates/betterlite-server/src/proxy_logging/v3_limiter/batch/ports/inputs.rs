@@ -6,7 +6,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_rate_limit::token_estimation::services::{InputTokenCounter, TokenCounterRequest};
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::{
-    FunctionCall, Message, MessageContent, Part, TextInput, TokenRequest, ToolCall,
+    Message, MessageContent, Part, TextInput, TokenRequest, ToolCall,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -54,7 +54,9 @@ fn message_to_json(message: &Message) -> Json {
         fields.insert("tool_calls".to_owned(), Json::List(json_calls));
     }
     if let Some(call) = &message.function_call {
-        fields.insert("function_call".to_owned(), function_call_to_json(call));
+        let arguments = Json::Text(call.arguments.clone());
+        let wrapped = JsonObject::from([("arguments".to_owned(), arguments)]);
+        fields.insert("function_call".to_owned(), Json::Object(wrapped));
     }
     if let Some(results) = &message.search_results {
         fields.insert("search_results".to_owned(), results.clone());
@@ -82,10 +84,6 @@ fn tool_call_to_json(call: &ToolCall) -> Json {
     let function = JsonObject::from([("arguments".to_owned(), arguments)]);
     let wrapped = JsonObject::from([("function".to_owned(), Json::Object(function))]);
     Json::Object(wrapped)
-}
-fn function_call_to_json(call: &FunctionCall) -> Json {
-    let arguments = Json::Text(call.arguments.clone());
-    Json::Object(JsonObject::from([("arguments".to_owned(), arguments)]))
 }
 fn text_input_to_json(text: &TextInput) -> Json {
     match text {

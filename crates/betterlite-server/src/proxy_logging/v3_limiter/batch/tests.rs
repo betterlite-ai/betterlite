@@ -160,6 +160,8 @@ impl BatchFileSource for FakeFiles {
 
 struct AllowAccess;
 
+type AccessResult = Result<BatchAccessCheck, Infallible>;
+
 #[async_trait::async_trait]
 impl BatchModelAccess for AllowAccess {
     type Team = ();
@@ -173,12 +175,7 @@ impl BatchModelAccess for AllowAccess {
         Ok(BatchTeamLookup::Failed)
     }
 
-    async fn team_can_access(
-        &self,
-        _model: &str,
-        _caller: &UserAPIKeyAuth,
-        _team: &(),
-    ) -> Result<BatchAccessCheck, Infallible> {
+    async fn team_can_access(&self, _: &str, _: &UserAPIKeyAuth, _: &()) -> AccessResult {
         Ok(BatchAccessCheck::Allowed)
     }
 
@@ -191,20 +188,11 @@ impl BatchModelAccess for AllowAccess {
         Ok(BatchKeyGrant::Denied)
     }
 
-    async fn member_can_access(
-        &self,
-        _model: &str,
-        _caller: &UserAPIKeyAuth,
-        _team: &(),
-    ) -> Result<BatchAccessCheck, Infallible> {
+    async fn member_can_access(&self, _: &str, _: &UserAPIKeyAuth, _: &()) -> AccessResult {
         Ok(BatchAccessCheck::Allowed)
     }
 
-    async fn key_can_call(
-        &self,
-        _model: &str,
-        _caller: &UserAPIKeyAuth,
-    ) -> Result<BatchAccessCheck, Infallible> {
+    async fn key_can_call(&self, _: &str, _: &UserAPIKeyAuth) -> AccessResult {
         Ok(BatchAccessCheck::Allowed)
     }
 }

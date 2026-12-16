@@ -12,7 +12,6 @@ use betterlite_core::api::batch_precall::ports::{
 };
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_models::decisions::Json;
-use betterlite_redis::redis_cache::RedisCache;
 use serde_json::Number;
 use std::convert::Infallible;
 use std::future::Future;
@@ -24,10 +23,6 @@ pub(crate) const fn local_options(ttl: Option<f64>) -> CacheOptions {
         local_only: true,
         refresh_ttl: false,
     }
-}
-fn locked_redis(cache: &UsageCachePorts) -> Option<Arc<RedisCache>> {
-    let read = cache.cache.redis_cache.read();
-    read.unwrap_or_else(PoisonError::into_inner).clone()
 }
 impl BatchPrecallMemory for UsageCachePorts {
     fn keys(&self) -> Vec<String> {
@@ -58,16 +53,19 @@ impl BatchPrecallMemory for UsageCachePorts {
         ttl_seconds: f64,
     ) -> impl Future<Output = Result<(), BatchCacheError>> + Send {
         let cache = Arc::clone(&self.cache);
+        let options = local_options(Some(ttl_seconds));
         async move {
-            let options = local_options(Some(ttl_seconds));
-            cache.async_set_cache_pipeline(&entries, options).await;
+            for (key, value) in &entries {
+                cache.async_set_cache(key, value, options).await;
+            }
             Ok(())
         }
     }
 }
 impl BatchPrecallRemote for UsageCachePorts {
     fn is_redis(&self) -> bool {
-        locked_redis(self).is_some()
+        let read = self.cache.redis_cache.read();
+        read.unwrap_or_else(PoisonError::into_inner).is_some()
     }
     fn cache_key(&self, _data: &RequestData) -> Option<String> {
         None
@@ -77,7 +75,8 @@ impl BatchPrecallRemote for UsageCachePorts {
         pattern: &str,
         count: usize,
     ) -> impl Future<Output = Result<Vec<String>, BatchCacheError>> + Send {
-        let redis = locked_redis(self);
+        let read = self.cache.redis_cache.read();
+        let redis = read.unwrap_or_else(PoisonError::into_inner).clone();
         async move {
             let Some(redis) = redis else {
                 return Ok(Vec::new());

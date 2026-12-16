@@ -14,7 +14,8 @@ use betterlite_core::api::batch_input_accounting::ports::{
     BatchAccessCheck, BatchFileFetch, BatchFileRequest, BatchFileSource, BatchKeyGrant,
     BatchModelAccess, BatchTeamLookup,
 };
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_env::EnvError;
+use betterlite_http::{error::HttpError, proxy::ProxiedClient};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::FileContentRequest;
@@ -29,26 +30,16 @@ use uuid::Uuid;
 pub enum FileSourceError {
     #[error(transparent)]
     Files(#[from] FilesError),
-    #[error("the outbound HTTP client for batch input file reads is unavailable: {0}")]
-    ClientUnavailable(String),
+    #[error(transparent)]
+    Policy(#[from] EnvError),
+    #[error("the outbound HTTP client for batch input file reads is unavailable")]
+    Client(#[from] HttpError),
     #[error("the batch file fetch parameter `{field}` has the wrong type or value")]
     InvalidParameter { field: &'static str },
 }
-#[derive(Clone)]
+#[derive(Default)]
 pub struct ProviderFileSource {
-    client: Result<ProxiedClient, String>,
-}
-impl ProviderFileSource {
-    #[must_use]
-    pub fn outbound() -> Self {
-        let resolved = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new());
-        let client = resolved
-            .map_err(|error| error.to_string())
-            .and_then(|policy| {
-                ProxiedClient::outbound(&Arc::new(policy)).map_err(|error| error.to_string())
-            });
-        Self { client }
-    }
+    trust: ProxyTrust,
 }
 const fn http_failure(status: u16, message: String) -> BatchFileFetch {
     BatchFileFetch::Http(BatchHttpError {
@@ -80,8 +71,8 @@ impl BatchFileSource for ProviderFileSource {
         let Ok(args) = client_args(params) else {
             return Ok(http_failure(400, String::from("invalid batch file args")));
         };
-        let source = self.client.clone();
-        let client = source.map_err(FileSourceError::ClientUnavailable)?;
+        let policy = ProxyPolicy::resolve(&self.trust, &BTreeMap::new())?;
+        let client = ProxiedClient::outbound(&Arc::new(policy))?;
         let files_client = select_client(get_openai_client(args, None, true)?, true)?;
         let api = FilesApi {
             transport: client,
@@ -104,8 +95,9 @@ pub(crate) fn client_args(params: &JsonObject) -> Result<ClientArgs, FileSourceE
     Ok(ClientArgs {
         api_key: optional_text(params, "api_key")?.map(SecretString::from),
         api_base: optional_text(params, "api_base")?,
+        timeout: None,
+        max_retries: None,
         organization: optional_text(params, "organization")?,
-        ..ClientArgs::default()
     })
 }
 pub(crate) type TextResult = Result<Option<String>, FileSourceError>;

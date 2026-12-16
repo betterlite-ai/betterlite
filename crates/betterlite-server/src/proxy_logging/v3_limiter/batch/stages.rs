@@ -156,12 +156,12 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         usage: &BatchFileUsage,
         descriptors: Option<&[BatchLimitDescriptor]>,
     ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, StageError>> + Send {
-        let call = BatchLimitCounterCall::CheckAndIncrementBatchCounters {
-            data: data.clone(),
-            batch_usage: usage.clone(),
-            descriptors: descriptors.map(<[BatchLimitDescriptor]>::to_vec),
-        };
         async move {
+            let call = BatchLimitCounterCall::CheckAndIncrementBatchCounters {
+                data: data.clone(),
+                batch_usage: usage.clone(),
+                descriptors: descriptors.map(<[BatchLimitDescriptor]>::to_vec),
+            };
             let answer = run_counters(self.0, &self.1, principal, call).await?;
             let BatchLimitCounterAnswer::CheckAndIncrementBatchCounters { rejection } = answer
             else {
