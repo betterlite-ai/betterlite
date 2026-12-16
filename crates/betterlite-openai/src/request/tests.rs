@@ -152,6 +152,12 @@ fn extra_headers_stay_in_the_passthrough() {
     assert!(null.extra_headers().unwrap().is_none());
     assert!(null.supplied_headers().unwrap().is_none());
     let empty = ChatRequest::parse(br#"{"messages":[],"headers":{},"extra_headers":{}}"#).unwrap();
+    assert!(
+        empty
+            .passthrough
+            .get("headers")
+            .is_some_and(Value::is_object)
+    );
     assert!(empty.extra_headers().unwrap().unwrap().is_empty());
     assert!(empty.supplied_headers().unwrap().unwrap().is_empty());
     assert_non_object_headers_are_refused();
