@@ -488,9 +488,12 @@ struct ProductionSnapshot;
 
 impl DeploymentSnapshot for ProductionSnapshot {
     fn model_list(&self) -> Result<Option<Arc<[Json]>>, SnapshotError> {
-        let row: Json =
-            serde_json::from_str(r#"{"model_name":"gpt-4o","litellm_params":{"model":"gpt-4o"}}"#)
-                .expect("the fixture row is valid JSON");
+        let model = Json::Text("gpt-4o".to_owned());
+        let params = JsonObject::from([("model".to_owned(), model.clone())]);
+        let row = Json::Object(JsonObject::from([
+            ("model_name".to_owned(), model),
+            ("litellm_params".to_owned(), Json::Object(params)),
+        ]));
         Ok(Some(Arc::from(vec![row])))
     }
 }
