@@ -207,10 +207,7 @@ impl StartupSteps for ProductionStartup {
         db: Db<'run>,
         cfg: &'run Config,
     ) -> StepFuture<'run, SettingsStore> {
-        Box::pin(async move {
-            let settings = super::startup_helpers::sync_ui_settings_step(db, cfg).await?;
-            Ok::<SettingsStore, StepError>(self.retain_live_settings(settings))
-        })
+        Box::pin(super::startup_helpers::ui_settings_step(self, db, cfg))
     }
 
     fn general_settings_store(&self, config: &Config) -> SettingsStore {
@@ -223,10 +220,7 @@ impl StartupSteps for ProductionStartup {
         db: Option<Db<'run>>,
         cfg: &'run Config,
     ) -> StepUnit<'run> {
-        Box::pin(async move {
-            super::health::background_health_checks(self, db, cfg);
-            Ok(())
-        })
+        super::health::background_health_checks(self, db, cfg)
     }
 
     fn adaptive_router_flusher(&self) -> StepUnit<'_> {

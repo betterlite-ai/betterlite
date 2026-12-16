@@ -27,6 +27,21 @@ use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 
 const GATEWAY_FLUSH_DEADLINE: Duration = Duration::from_secs(5);
 
+enum DeploymentSyncStop {
+    Config,
+    AuthInvalidation,
+}
+
+async fn stop_deployment_sync(sync: SyncRef<'_>, stop: DeploymentSyncStop) {
+    let Some(active) = sync else {
+        return;
+    };
+    match stop {
+        DeploymentSyncStop::Config => active.stop_config_sync().await,
+        DeploymentSyncStop::AuthInvalidation => active.stop_auth_invalidation().await,
+    }
+}
+
 pub struct ProductionShutdown {
     redis_pass: Arc<dyn SpendFlushPassPort>,
     memory_pass: Arc<dyn SpendFlushPassPort>,
@@ -146,18 +161,14 @@ impl ShutdownSteps for ProductionShutdown {
 
     fn stop_config_sync<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(active) = sync {
-                active.stop_config_sync().await;
-            }
+            stop_deployment_sync(sync, DeploymentSyncStop::Config).await;
             Ok(())
         })
     }
 
     fn stop_auth_invalidation<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(active) = sync {
-                active.stop_auth_invalidation().await;
-            }
+            stop_deployment_sync(sync, DeploymentSyncStop::AuthInvalidation).await;
             Ok(())
         })
     }

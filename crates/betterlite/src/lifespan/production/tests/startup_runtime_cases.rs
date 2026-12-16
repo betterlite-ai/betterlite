@@ -1,6 +1,6 @@
 use std::env::current_dir;
 use std::fs::{create_dir_all, write};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::types::Config;
@@ -56,9 +56,15 @@ fn live_router_startup(model_id: &str) -> (ProductionStartup, Arc<HealthResultsC
     let parts = RouterParts::from_config(&config, false);
     let router = ProxyRouter::build(parts).expect("the health router builds");
     let startup = detached_startup();
-    startup.install_router(Arc::new(RouterHandle::new(Some(router))));
+    *startup
+        .router
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(RouterHandle::new(Some(router)));
     let results = Arc::new(HealthResultsCache::default());
-    startup.install_health_results(Arc::clone(&results));
+    *startup
+        .health
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::clone(&results);
     (startup, results)
 }
 
@@ -105,12 +111,19 @@ async fn background_health_checks_probe_live_deployments_without_a_database() {
 async fn background_health_checks_use_an_installed_deployment_source() {
     let startup = detached_startup();
     let results = Arc::new(HealthResultsCache::default());
-    startup.install_health_results(Arc::clone(&results));
-    startup.install_deployment_source(Arc::new(StaticDeployments::new(vec![deployment_spec(
-        "gpt-4o",
-        "openai/gpt-4o",
-        "dep-static",
-    )])));
+    *startup
+        .health
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::clone(&results);
+    *startup
+        .sources
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) =
+        Some(Arc::new(StaticDeployments::new(vec![deployment_spec(
+            "gpt-4o",
+            "openai/gpt-4o",
+            "dep-static",
+        )])));
     startup
         .background_health_checks(None, &background_health_check_config())
         .await
@@ -348,7 +361,8 @@ async fn configure_timezones_loads_the_configured_directory() {
 #[tokio::test]
 async fn background_jobs_registers_supplied_inputs_once() {
     let startup = detached_startup();
-    startup.supply_background_job_inputs(job_inputs(Arc::new(OkTuning)));
+    *startup.jobs.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(job_inputs(Arc::new(OkTuning)));
     let mut jobs = startup
         .background_jobs()
         .await

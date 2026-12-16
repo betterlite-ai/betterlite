@@ -16,7 +16,7 @@ use rust_decimal::Decimal;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
 
-use super::doubles::{InspectingPass, RecordingLogs, RecordingPass, test_shutdown};
+use super::doubles::{RecordingLogs, RecordingPass, test_shutdown};
 use super::support::{
     active_registry, add_refresh_job, cache_runtime, cache_tracker, capture_logs, detached_startup,
     empty_handle, empty_running, environment_map, load_config, scheduler, shutdown_state,
@@ -245,7 +245,7 @@ fn admitted_work() -> SpendAccounting {
     }
 }
 
-fn assert_flushed_counters(runtime: &SpendRuntime, pass: &InspectingPass) {
+fn assert_flushed_counters(runtime: &SpendRuntime, pass: &RecordingPass) {
     assert!(runtime.shutdown_signal.is_cancelled());
     assert!(runtime.tasks.is_closed());
     assert!(runtime.sender.lock().unwrap().is_none());
@@ -259,7 +259,7 @@ fn assert_flushed_counters(runtime: &SpendRuntime, pass: &InspectingPass) {
 #[tokio::test]
 async fn flush_spend_counters_waits_for_admitted_accounting_before_commit() {
     let runtime = spend_runtime(false, None);
-    let pass = Arc::new(InspectingPass::new(Arc::clone(&runtime)));
+    let pass = Arc::new(RecordingPass::inspecting(Arc::clone(&runtime)));
     let pass_owned = Arc::clone(&pass);
     let pass_port: Arc<dyn SpendFlushPassPort> = pass_owned;
     let logs = Arc::new(RecordingLogs::with_queued(1));

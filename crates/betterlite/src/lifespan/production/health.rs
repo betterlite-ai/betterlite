@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use super::ProductionStartup;
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::lifespan::ports::Db;
+use crate::lifespan::ports::{Db, StepUnit};
 use crate::lifespan::production::HEALTH_SAVE_DEADLINE_SECONDS;
 use crate::startup_checks::stores::health_probe::DatabaseHealthProbe;
 
@@ -133,13 +133,16 @@ pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config)
     let _handle = tasks.spawn(background_loop(cycle, CancellableSleeper { cancel }));
 }
 
-pub(super) fn background_health_checks(
-    steps: &ProductionStartup,
-    db: Option<Db<'_>>,
-    cfg: &Config,
-) {
+pub(super) fn background_health_checks<'run>(
+    steps: &'run ProductionStartup,
+    db: Option<Db<'run>>,
+    cfg: &'run Config,
+) -> StepUnit<'run> {
     if !cfg.sections.health_check_settings.background_health_checks {
-        return;
+        return Box::pin(async { Ok(()) });
     }
-    spawn(steps, db, cfg);
+    Box::pin(async move {
+        spawn(steps, db, cfg);
+        Ok(())
+    })
 }

@@ -20,19 +20,18 @@ pub(super) struct SharedModelListCache {
     entries: Mutex<Vec<(String, Instant, ModelList)>>,
 }
 
-impl ModelListCache for SharedModelListCache {
-    fn get(&self, key: &str) -> Option<ModelList> {
+impl SharedModelListCache {
+    pub(super) fn get_at(&self, key: &str, now: Instant) -> Option<ModelList> {
         let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         let (_stored, expires, list) = entries
             .iter()
             .find(|(stored, _expires, _list)| stored.as_str() == key)?;
-        is_live(*expires, Instant::now()).then(|| list.clone())
+        (*expires > now).then(|| list.clone())
     }
 
-    fn set(&self, key: &str, list: ModelList, ttl: Duration) {
+    pub(super) fn set_at(&self, key: &str, list: ModelList, ttl: Duration, now: Instant) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        entries.retain(|(stored, expires, _list)| is_live(*expires, now) && stored.as_str() != key);
+        entries.retain(|(stored, expires, _list)| *expires > now && stored.as_str() != key);
         let oldest = entries
             .iter()
             .enumerate()
@@ -45,6 +44,16 @@ impl ModelListCache for SharedModelListCache {
         }
         let expires = now.checked_add(ttl).unwrap_or(now);
         entries.push((key.to_owned(), expires, list));
+    }
+}
+
+impl ModelListCache for SharedModelListCache {
+    fn get(&self, key: &str) -> Option<ModelList> {
+        self.get_at(key, Instant::now())
+    }
+
+    fn set(&self, key: &str, list: ModelList, ttl: Duration) {
+        self.set_at(key, list, ttl, Instant::now());
     }
 }
 
@@ -87,8 +96,4 @@ pub(super) fn router_refresh(
         })
     });
     Ok(Some(refresh))
-}
-
-pub(super) fn is_live(expires: Instant, now: Instant) -> bool {
-    expires > now
 }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -79,7 +79,10 @@ fn configured_redis(port: u16) -> ConfigValue {
 
 fn install_targets(startup: &ProductionStartup) -> AttachLog {
     let (targets, log) = recording_targets();
-    startup.install_cache_targets(targets);
+    *startup
+        .targets
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(targets);
     log
 }
 
@@ -236,7 +239,7 @@ async fn lifespan_borrows_the_previous_usage_redis_for_transaction_buffer() {
         .await
         .unwrap()
         .expect("the buffer client builds");
-    startup.install_cache_usage(Arc::clone(&previous));
+    *startup.usage.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&previous));
     let log = install_targets(&startup);
     let mut config = base_config();
     set_general_values(

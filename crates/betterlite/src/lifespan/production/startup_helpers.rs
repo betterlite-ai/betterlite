@@ -18,7 +18,7 @@ use super::ProductionStartup;
 use super::{TimezoneFailure, VERBOSE_TARGETS, config_json};
 use crate::db_config_overlay::state::settings_mapping;
 use crate::lifespan::error::StepError;
-use crate::lifespan::ports::{Db, Env, StepFuture, StepResult};
+use crate::lifespan::ports::{Db, Env, StepResult};
 use crate::proxy_state::ProxyState;
 use crate::startup_checks::database_steps::{
     OpenDatabase, lifecycle::LifecycleInputs, open_database, run_migrations, settings,
@@ -137,19 +137,18 @@ pub(super) fn general_settings_store(cfg: &Config) -> SettingsStore {
     settings
 }
 
-pub(super) fn sync_ui_settings_step<'run>(
+pub(super) async fn ui_settings_step<'run>(
+    startup: &'run ProductionStartup,
     db: Db<'run>,
     cfg: &'run Config,
-) -> StepFuture<'run, SettingsStore> {
-    Box::pin(async move {
-        let repository = DatabaseUiSettingsRepository {
-            store: db.store.as_ref(),
-            availability: db.availability.as_ref(),
-        };
-        let repository_port: &dyn UiSettingsRepository = &repository;
-        let mut settings = general_settings_store(cfg);
-        let target = GeneralSettingsTarget::Store(&mut settings);
-        sync_ui_settings(Some(repository_port), target).await;
-        Ok::<SettingsStore, StepError>(settings)
-    })
+) -> StepResult<SettingsStore> {
+    let repository = DatabaseUiSettingsRepository {
+        store: db.store.as_ref(),
+        availability: db.availability.as_ref(),
+    };
+    let repository_port: &dyn UiSettingsRepository = &repository;
+    let mut settings = general_settings_store(cfg);
+    let target = GeneralSettingsTarget::Store(&mut settings);
+    sync_ui_settings(Some(repository_port), target).await;
+    Ok(startup.retain_live_settings(settings))
 }

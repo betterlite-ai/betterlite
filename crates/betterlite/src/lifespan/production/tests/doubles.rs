@@ -92,6 +92,8 @@ pub(super) fn recording_targets() -> (Arc<CacheAttachTargets>, AttachLog) {
 pub(super) struct RecordingPass {
     calls: Mutex<Vec<u32>>,
     failing: AtomicBool,
+    runtime: Option<Arc<SpendRuntime>>,
+    inspected: Mutex<Vec<SpendUpdateTransactions>>,
 }
 
 impl RecordingPass {
@@ -101,8 +103,24 @@ impl RecordingPass {
         pass
     }
 
+    pub(super) fn inspecting(runtime: Arc<SpendRuntime>) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            failing: AtomicBool::new(false),
+            runtime: Some(runtime),
+            inspected: Mutex::new(Vec::new()),
+        }
+    }
+
     pub(super) fn calls(&self) -> Vec<u32> {
         self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn seen(&self) -> Vec<SpendUpdateTransactions> {
+        self.inspected
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -115,6 +133,13 @@ impl SpendFlushPassPort for RecordingPass {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(retries);
+        if let Some(runtime) = &self.runtime {
+            let transactions = runtime.entity.flush_aggregated_transactions().unwrap();
+            self.inspected
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(transactions);
+        }
         let failing = self.failing.load(Ordering::SeqCst);
         Box::pin(async move {
             if failing {
@@ -195,38 +220,6 @@ pub(super) fn test_shutdown() -> ProductionShutdown {
         Arc::new(RecordingPass::default()),
         Arc::new(RecordingLogs::default()),
     )
-}
-
-pub(super) struct InspectingPass {
-    runtime: Arc<SpendRuntime>,
-    seen: Mutex<Vec<SpendUpdateTransactions>>,
-}
-
-impl InspectingPass {
-    pub(super) fn new(runtime: Arc<SpendRuntime>) -> Self {
-        Self {
-            runtime,
-            seen: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub(super) fn seen(&self) -> Vec<SpendUpdateTransactions> {
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-impl SpendFlushPassPort for InspectingPass {
-    fn commit_spend_updates(&self, _retries: u32) -> BoxFuture<'_, Result<(), JobBodyError>> {
-        let transactions = self.runtime.entity.flush_aggregated_transactions().unwrap();
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(transactions);
-        Box::pin(async { Ok(()) })
-    }
 }
 
 pub(super) struct StaticDeployments(Vec<DeploymentSpec>);

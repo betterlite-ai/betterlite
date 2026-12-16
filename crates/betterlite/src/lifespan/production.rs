@@ -103,46 +103,6 @@ impl ProductionStartup {
         }
     }
 
-    pub fn supply_background_job_inputs(&self, inputs: BackgroundJobInputs) {
-        let mut held = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = Some(inputs);
-    }
-
-    pub fn install_deployment_source(&self, source: Arc<dyn DeploymentSource>) {
-        let mut held = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = Some(source);
-    }
-
-    pub fn install_cache_targets(&self, targets: Arc<CacheAttachTargets>) {
-        let mut held = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = Some(targets);
-    }
-
-    pub fn install_cache_usage(&self, redis: Arc<RedisCache>) {
-        let mut held = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = Some(redis);
-    }
-
-    pub fn install_router(&self, router: Arc<RouterHandle>) {
-        let mut held = self.router.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = router;
-    }
-
-    pub fn install_credential_source(&self, source: CredentialSource) {
-        let mut held = self.creds.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = source;
-    }
-
-    pub fn install_model_list_cache(&self, cache: Arc<dyn ModelListCache>) {
-        let mut held = self.models.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = cache;
-    }
-
-    pub fn install_health_results(&self, results: Arc<HealthResultsCache>) {
-        let mut held = self.health.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = results;
-    }
-
     pub(super) fn retain_live_settings(&self, settings: SettingsStore) -> SettingsStore {
         let mut held = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         *held = settings.clone();

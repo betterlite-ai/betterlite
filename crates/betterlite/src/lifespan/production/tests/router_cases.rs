@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
@@ -15,7 +15,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
 use super::super::ProductionStartup;
-use super::super::router::{SharedModelListCache, is_live};
+use super::super::router::SharedModelListCache;
 use super::support::{detached_startup, environment_map, load_config};
 use crate::lifespan::ports::StartupSteps as _;
 
@@ -48,30 +48,32 @@ async fn answer(stream: &mut TcpStream, status: u16, body: &[u8], close: bool) -
     request
 }
 
-async fn serve_n(
-    listener: &TcpListener,
-    count: usize,
-    status: u16,
-    body: &'static [u8],
-) -> Vec<String> {
-    let mut requests = Vec::with_capacity(count);
-    for _ in 0..count {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        requests.push(answer(&mut stream, status, body, true).await);
-    }
-    requests
+enum ServeMode {
+    Separate,
+    Reused,
 }
 
-async fn serve_same_connection(
+async fn serve(
     listener: &TcpListener,
     count: usize,
     status: u16,
     body: &'static [u8],
+    mode: ServeMode,
 ) -> Vec<String> {
-    let (mut stream, _) = listener.accept().await.unwrap();
     let mut requests = Vec::with_capacity(count);
-    for _ in 0..count {
-        requests.push(answer(&mut stream, status, body, false).await);
+    match mode {
+        ServeMode::Separate => {
+            for _ in 0..count {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                requests.push(answer(&mut stream, status, body, true).await);
+            }
+        }
+        ServeMode::Reused => {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            for _ in 0..count {
+                requests.push(answer(&mut stream, status, body, false).await);
+            }
+        }
     }
     requests
 }
@@ -87,7 +89,10 @@ where
     F: Future,
 {
     timeout(EXCHANGE_TIMEOUT, async {
-        tokio::join!(work, serve_n(listener, count, status, body))
+        tokio::join!(
+            work,
+            serve(listener, count, status, body, ServeMode::Separate)
+        )
     })
     .await
     .expect("the refresh and its server finish together")
@@ -114,7 +119,10 @@ fn installed_router(
     }
     let router = ProxyRouter::build(parts).expect("the refresh router builds");
     let handle = Arc::new(RouterHandle::new(Some(router)));
-    startup.install_router(Arc::clone(&handle));
+    *startup
+        .router
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::clone(&handle);
     handle
 }
 
@@ -207,7 +215,8 @@ async fn router_refresh_reads_named_credentials_from_the_current_snapshot() {
         "sk-first",
     )])));
     let source = Arc::clone(&snapshot);
-    startup.install_credential_source(Arc::new(move || source.lock().unwrap().clone()));
+    *startup.creds.lock().unwrap_or_else(PoisonError::into_inner) =
+        Arc::new(move || source.lock().unwrap().clone());
     let env = environment_map(&[]);
     let job = startup
         .router_refresh(&config, &env)
@@ -239,7 +248,10 @@ async fn router_refresh_caches_successful_lists_with_the_refresh_ttl() {
     let startup = detached_startup();
     let cache = Arc::new(RecordingCache::default());
     let injected: Arc<dyn ModelListCache> = Arc::clone(&cache);
-    startup.install_model_list_cache(injected);
+    *startup
+        .models
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = injected;
     let handle = installed_router(&startup, &config, false);
     let env = environment_map(&[]);
     let job = startup
@@ -274,7 +286,10 @@ async fn router_refresh_caches_failed_lists_with_the_failure_ttl() {
     let startup = detached_startup();
     let cache = Arc::new(RecordingCache::default());
     let injected: Arc<dyn ModelListCache> = Arc::clone(&cache);
-    startup.install_model_list_cache(injected);
+    *startup
+        .models
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = injected;
     let handle = installed_router(&startup, &config, false);
     let env = environment_map(&[]);
     let job = startup
@@ -309,7 +324,10 @@ async fn router_refresh_reuses_the_configured_http_client() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let config = refresh_config(&base);
     let startup = detached_startup();
-    startup.install_model_list_cache(Arc::new(NoCache));
+    *startup
+        .models
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(NoCache);
     let handle = installed_router(&startup, &config, false);
     let mut env = environment_map(&[]);
     let job = startup
@@ -323,7 +341,7 @@ async fn router_refresh_reuses_the_configured_http_client() {
         job().await;
     };
     let ((), requests) = timeout(EXCHANGE_TIMEOUT, async {
-        tokio::join!(work, serve_same_connection(&listener, 2, 200, ONE_MODEL))
+        tokio::join!(work, serve(&listener, 2, 200, ONE_MODEL, ServeMode::Reused))
     })
     .await
     .expect("the reused client sends both requests on one connection");
@@ -339,9 +357,15 @@ async fn router_refresh_reuses_the_configured_http_client() {
 fn shared_model_list_cache_treats_the_expiry_instant_as_expired() {
     let now = Instant::now();
     let later = now + Duration::from_secs(1);
-    assert!(!is_live(now, now));
-    assert!(is_live(later, now));
-    assert!(!is_live(now, later));
+    let cache = SharedModelListCache::default();
+    cache.set_at("live", model_list("m"), Duration::from_secs(1), now);
+    assert_eq!(cache.get_at("live", now), Some(model_list("m")));
+    assert_eq!(cache.get_at("live", later), None);
+    let exact = SharedModelListCache::default();
+    exact.set_at("exact", model_list("old"), Duration::ZERO, now);
+    assert_eq!(exact.get_at("exact", now), None);
+    exact.set_at("exact", model_list("new"), Duration::from_secs(1), now);
+    assert_eq!(exact.get_at("exact", now), Some(model_list("new")));
 }
 
 #[test]
