@@ -88,7 +88,7 @@ pub struct DeferredBody {
     pub parse_failure: Option<ProxyException>,
 }
 
-pub(crate) struct JsonKeys<'body>(pub(crate) &'body JsonObject);
+pub struct JsonKeys<'body>(pub &'body JsonObject);
 
 impl fmt::Debug for JsonKeys<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
