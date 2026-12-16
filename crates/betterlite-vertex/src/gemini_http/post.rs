@@ -93,8 +93,8 @@ pub async fn buffered(
     request: PostRequest<'_>,
     supplied: &CallerHeaders,
 ) -> Result<PostReply, PostError> {
-    let stream = send(client, &request, supplied).await?;
-    let response = stream
+    let response = send(client, &request, supplied)
+        .await?
         .buffered(client.limits.body_bytes)
         .await
         .map_err(send_error)?;
