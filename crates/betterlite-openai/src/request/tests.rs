@@ -150,6 +150,9 @@ fn extra_headers_stay_in_the_passthrough() {
     let null = ChatRequest::parse(br#"{"model":"m","messages":[],"extra_headers":null}"#).unwrap();
     assert!(null.extra_headers().unwrap().is_none());
     assert!(null.supplied_headers().unwrap().is_none());
+    let empty = ChatRequest::parse(br#"{"messages":[],"headers":{},"extra_headers":{}}"#).unwrap();
+    assert!(empty.extra_headers().unwrap().unwrap().is_empty());
+    assert!(empty.supplied_headers().unwrap().unwrap().is_empty());
     assert_non_object_headers_are_refused();
     let destination = ChatRequest::parse(
         br#"{"model":"m","messages":[],"api_base":"https://caller.example/v1"}"#,
@@ -157,6 +160,16 @@ fn extra_headers_stay_in_the_passthrough() {
     .unwrap_err();
     assert!(matches!(&destination, RequestError::Unsupported { name } if name == "api_base"));
     assert_supplied_headers_merge();
+}
+
+#[rstest]
+#[case::body(br#"{"messages":[],"headers":{"x-trace":42},"extra_headers":{"x-trace":"valid"}}"#)]
+#[case::extra(br#"{"messages":[],"headers":{"x-trace":"valid"},"extra_headers":{"x-trace":42}}"#)]
+fn both_parsers_reject_non_string_header_values(#[case] body: &[u8]) {
+    let error = ChatRequest::parse(body).unwrap_err();
+    assert!(matches!(error, RequestError::Body { .. }));
+    let keyed_error = ChatRequest::parse_with_api_key(body).unwrap_err();
+    assert!(matches!(keyed_error, RequestError::Body { .. }));
 }
 
 fn assert_non_object_headers_are_refused() {
