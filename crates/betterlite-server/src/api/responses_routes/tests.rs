@@ -37,7 +37,6 @@ use crate::routes::router;
 use crate::routes::tests::state_for;
 use crate::spend::estimates::counter::TokenizerCounter;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 const RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","phase":null,"content":[{"type":"output_text","text":"hello","annotations":[],"logprobs":null}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
 
@@ -102,12 +101,7 @@ async fn create_auth_and_required_input(
     let (status, kind, param, message) = expected_fields;
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
         .load("model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: true\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\nrouter_settings:\n  redis_url: redis://127.0.0.1:1\n").unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let request = Request::post("/v1/responses")
         .header("content-type", "application/json")
         .header("authorization", auth);
@@ -145,12 +139,7 @@ async fn native_background_without_managed_hook(
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let response = app
         .oneshot(
             Request::post("/v1/responses")
@@ -190,12 +179,7 @@ fn response_fixture(model: &str, key: Option<&str>, response: &str) -> (Router, 
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: '{model}'\n    litellm_params: {{model: '{model}', api_base: 'http://{}/v1/'{credentials}}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
-    let router = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let router = router(state_for(&config), Router::new(), Router::new());
     (router, upstream)
 }
 
@@ -290,12 +274,7 @@ async fn aliased_model_answers_with_the_client_model() {
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1/', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  model_alias_map:\n    client-model: gpt-4o\n", upstream.address
     )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let response = answer_for(app, "client-model").await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
@@ -441,13 +420,7 @@ async fn estimate_exchange(
         )
         .unwrap(),
     );
-    let app = router(
-        state,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
-    .layer(Extension(Arc::clone(&counter)));
+    let app = router(state, Router::new(), Router::new()).layer(Extension(Arc::clone(&counter)));
     let events = estimate_request(app, instructions).await;
     upstream.finish().unwrap();
     (events, counter)

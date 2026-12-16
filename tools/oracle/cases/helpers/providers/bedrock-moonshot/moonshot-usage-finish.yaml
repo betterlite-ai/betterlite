@@ -1,0 +1,33 @@
+kind: helper
+name: moonshot-usage-finish
+call:
+  bedrock_moonshot:
+    function: reply
+    body: |
+      {"model":"moonshot.kimi","id":"chatcmpl-fixed","created":42,"system_fingerprint":"fp-a","choices":[
+        {"index":0,"flags":["a"],"message":{"role":"user","content":"<reasoning>why</reasoning> done","annotations":[],"custom":"v","provider_specific_fields":{"stored":true,"custom":"old"}},"finish_reason":"length"},
+        {"index":3,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"one","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"length"},
+        {"message":{"role":null,"content":"plain","reasoning":"thought"},"finish_details":"max_tokens"},
+        {"index":7,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"two","type":"function","function":{"name":"g","arguments":"{}"}}]},"finish_reason":"stop"}
+      ],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}
+calls:
+  - bedrock_moonshot:
+      function: reply
+      body: |
+        {"model":"moonshot.kimi","id":"fields","created":42,"system_fingerprint":"fp-fields","choices":[
+          {"enhancements":null,"logprobs":{},"message":{"role":"assistant","content":null,"function_call":null,"audio":null,"annotations":null,"images":null,"thinking_blocks":null}},
+          {"logprobs":{"content":[{"token":"x","logprob":-0.5,"top_logprobs":null},{"token":"y","bytes":[121],"logprob":-1.5,"top_logprobs":[{"token":"y","logprob":-1.5}]}]},"message":{"role":"assistant","content":"xy","function_call":{"arguments":"{}"}}},
+          {"message":{"role":"assistant","content":"answer","images":[{"type":"image_url","index":7,"image_url":{"url":"a","detail":"low"}},{"type":"image_url","image_url":{"url":"b"}}]}}
+        ],"usage":{"prompt_tokens":3,"completion_tokens":8,"total_tokens":11}}
+  - bedrock_moonshot:
+      function: reply
+      body: |
+        {"model":"moonshot.kimi","id":"r","created":42,"system_fingerprint":"fp-b","choices":[
+          {"index":-1,"finish_reason":"stop","message":{"role":"assistant","content":null,"reasoning_items":[],"tool_calls":[
+            {"id":"one","custom":null,"function":{"name":"f","arguments":"{}"}},
+            {"id":"bundle","type":"function","function":{"name":"multi_tool_use.parallel","arguments":"{\"tool_uses\":[{\"recipient_name\":\"functions.weather\",\"parameters\":{\"city\":\"Roma\"}},{\"recipient_name\":\"time\",\"parameters\":{\"zone\":\"UTC\",\"offset\":0}}]}"}}
+          ]}}
+        ],"usage":{"prompt_tokens":3,"completion_tokens":8,"total_tokens":11}}
+  - bedrock_moonshot: {function: error, status: 429, message: busy, headers: {retry-after: '7', x-request-id: fixture}}
+env: {LITELLM_RUST: 'false'}
+compare: {ignore: []}
