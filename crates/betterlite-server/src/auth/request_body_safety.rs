@@ -13,6 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
+use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::error_body::AuthenticationFailure;
 use crate::request_form::decode_request_form;
 use crate::state::ServerState;
@@ -36,11 +37,15 @@ pub(crate) fn stage_input(
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let content_type = if request.extensions().get::<WebSocketBody>().is_some() {
+        Some("application/json".to_owned())
+    } else {
+        request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
     let slot = request
         .extensions()
         .get::<Arc<ServerState>>()

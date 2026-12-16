@@ -8,8 +8,10 @@ use betterlite_auth::auth_route_patterns::canonical::{
     RequestRouteSource, ScopeFields, get_request_route,
 };
 use betterlite_auth::request_body_safety::RequestBodySafety;
+use betterlite_core::api::request_body::RequestBodyInput;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
+use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::auth::request_body_safety::{CoreMetadata, request_model, request_object};
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
@@ -46,7 +48,11 @@ pub(crate) fn stage_input(
             // The connection layer keeps the peer address to itself, so the forwarded header is the only client source.
             client_host: None,
             route: request_route(request),
-            content_type: header_value(request, header::CONTENT_TYPE.as_str()),
+            content_type: if request.extensions().get::<WebSocketBody>().is_some() {
+                Some("application/json".to_owned())
+            } else {
+                header_value(request, header::CONTENT_TYPE.as_str())
+            },
             body: body.cloned().unwrap_or_default(),
             slot: request
                 .extensions()
@@ -65,6 +71,11 @@ fn header_value(request: &Request<Body>, name: &str) -> Option<String> {
 }
 
 fn request_route(request: &Request<Body>) -> String {
+    if request.extensions().get::<WebSocketBody>().is_some()
+        && let Some(input) = request.extensions().get::<RequestBodyInput>()
+    {
+        return input.route_path.clone();
+    }
     let decoded = decoded_route_path(request.uri().path());
     let raw_path = request.uri().path();
     let path = decoded.as_deref().unwrap_or(raw_path);

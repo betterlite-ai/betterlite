@@ -19,25 +19,16 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
-static QUERY_CREDENTIALS: LazyLock<SensitiveDataMasker> = LazyLock::new(|| {
-    let mut masker = SensitiveDataMasker::default();
-    masker.non_sensitive_overrides.clear();
-    masker.sensitive_patterns.extend(
-        [
-            "apikey",
-            "accesstoken",
-            "refreshtoken",
-            "idtoken",
-            "clientsecret",
-            "passwd",
-            "sig",
-        ]
-        .map(str::to_owned),
-    );
-    masker
-});
+const QUERY_CREDENTIAL_PATTERNS: [&str; 7] = [
+    "apikey",
+    "accesstoken",
+    "refreshtoken",
+    "idtoken",
+    "clientsecret",
+    "passwd",
+    "sig",
+];
 
 pub(crate) type Headers = BTreeMap<String, String>;
 #[derive(Clone, Default)]
@@ -110,10 +101,15 @@ impl BodySource for Source<'_> {
             return Ok(body);
         }
         let uri = &self.parts.uri;
+        let mut masker = SensitiveDataMasker::default();
+        masker.non_sensitive_overrides.clear();
+        masker
+            .sensitive_patterns
+            .extend(QUERY_CREDENTIAL_PATTERNS.map(str::to_owned));
         // Safety checks need the field names, but deferred bodies and failures can be printed.
         let query = form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
             .map(|(name, value)| {
-                let field = if QUERY_CREDENTIALS.is_sensitive_key(&name, &[]) {
+                let field = if masker.is_sensitive_key(&name, &[]) {
                     REDACTED.to_owned()
                 } else {
                     value.into_owned()
