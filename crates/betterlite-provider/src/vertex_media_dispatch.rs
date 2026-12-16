@@ -27,7 +27,6 @@ pub mod image_media;
 pub mod rerank;
 mod tests;
 
-// The operation registry constructs the adapter by name. Borrowed media stay with the caller.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VertexMediaRequest;
 

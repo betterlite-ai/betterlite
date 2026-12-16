@@ -13,7 +13,6 @@ use crate::operation::image_generation::{
 
 mod tests;
 
-// A provider media port shares the two call seams, so one binding serves both image routes.
 pub trait ImageMediaPort: ImageGenerationCall + ImageEditCall {
     fn handles(&self, deployment: &ChatDeployment) -> bool;
 }
