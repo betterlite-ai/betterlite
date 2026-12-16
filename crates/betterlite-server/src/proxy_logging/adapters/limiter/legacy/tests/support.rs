@@ -18,7 +18,6 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::exporter_options::redaction::ResponseStamp;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
-use betterlite_logging::fields::payload::records::ErrorInformation;
 use betterlite_logging::logging_failure::events::FailureDelivery;
 use betterlite_logging::logging_failure::request_redaction::RequestRedaction;
 use betterlite_logging::logging_failure::{FailurePayloadInput, FailurePayloadSource};
@@ -264,26 +263,9 @@ pub(super) fn payload(end_user: Option<&str>, error: Option<&str>) -> StandardLo
 
 pub(super) fn payload_for_call(call_id: &str, error: Option<&str>) -> StandardLoggingPayload {
     let mut parsed = payload(None, error);
+    parsed.id = call_id.to_owned();
     parsed.litellm_call_id = Some(call_id.to_owned());
     parsed
-}
-
-pub(super) fn error_information(message: Option<&str>) -> ErrorInformation {
-    ErrorInformation {
-        error_code: None,
-        error_class: None,
-        llm_provider: None,
-        traceback: None,
-        error_message: message.map(|text| Some(text.to_owned())),
-        error_provider_request_id: None,
-        error_rate_limit_category: None,
-        error_rate_limit_type: None,
-        error_budget_entity_type: None,
-        error_budget_entity_id: None,
-        normalized_error: None,
-        error_budget_limit: None,
-        error_budget_spend: None,
-    }
 }
 
 pub(super) fn success_call(
@@ -632,12 +614,4 @@ pub(super) async fn deliver_event(fixture: &LegacyFixture, event: Arc<LoggerEven
 
 pub(super) fn upstream_error(message: &str) -> ProxyHookError {
     proxy_error(500, String::from(message), BTreeMap::new())
-}
-
-pub(super) fn upstream_error_with_headers(headers: &[(&str, &str)]) -> ProxyHookError {
-    let map = headers
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect::<BTreeMap<String, String>>();
-    proxy_error(500, String::from("upstream failed"), map)
 }

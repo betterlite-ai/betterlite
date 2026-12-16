@@ -7,7 +7,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::callback_logger::event::SuccessCall;
-use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_rate_limit::legacy_completion_accounting::response_tokens::{
@@ -111,18 +110,6 @@ pub(super) fn failure_metadata(metadata: &IndexMap<String, Json>) -> (Option<&st
         user_api_key,
         optional_count(metadata.get("global_max_parallel_requests")),
     )
-}
-
-#[must_use]
-pub(super) fn failure_message(payload: &StandardLoggingPayload) -> Option<&str> {
-    if let Some(error) = payload.error_str.as_deref() {
-        return Some(error);
-    }
-    let information = payload.error_information.as_ref()?;
-    match information.error_message.as_ref() {
-        Some(Some(message)) => Some(message.as_str()),
-        Some(None) | None => None,
-    }
 }
 
 #[must_use]

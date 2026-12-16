@@ -15,7 +15,6 @@ use betterlite_auth::rejection_provider::{DeploymentSnapshot as _, ProviderResol
 use betterlite_cache::dual_cache::Ttl;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_models::decisions::Json;
@@ -414,6 +413,48 @@ async fn legacy_post_call_success_reports_a_broken_counter() {
 }
 
 #[tokio::test]
+async fn legacy_success_settles_stash_after_hook_and_logger() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-success"}"#);
+    admit(&mut data, &caller_auth, &fixture.limiter)
+        .await
+        .expect("the call admits");
+    flush_tasks(&fixture.tasks).await;
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-success")).get().is_some());
+    let _updated = fixture
+        .limiter
+        .proxy_hook
+        .post_call_success(
+            &mut data,
+            Some(&caller_auth),
+            response(r#"{"_hidden_params":{}}"#),
+        )
+        .await
+        .expect("the post-call runs");
+    assert!(stashes.slot(Some("call-success")).get().is_some());
+    let call = success_call(
+        IndexMap::new(),
+        decision(r#"{"object":"chat.completion","usage":{"total_tokens":0}}"#),
+    );
+    let event = delivered_event(
+        payload_for_call("call-success", None),
+        entries(&[("user_api_key", Json::Text(hash))]),
+        &plain_delivery(),
+        &fixture,
+    );
+    fixture
+        .limiter
+        .success
+        .async_log_success_call(Arc::new(event), call)
+        .await
+        .expect("the success logs");
+    assert!(stashes.slot(Some("call-success")).get().is_none());
+}
+
+#[tokio::test]
 async fn legacy_success_logger_settles_key_user_team_end_user_and_model_counters() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
@@ -519,33 +560,17 @@ async fn legacy_success_logger_ignores_an_event_without_user_api_key() {
 }
 
 #[tokio::test]
-async fn legacy_failure_logger_skips_limiter_errors_and_missing_key() {
+async fn legacy_failure_logger_skips_missing_key_even_with_stashed_call() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
-    let hash = hashed_key(&auth);
-    let mut data = request(r#"{"model":"gpt-test"}"#);
+    let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
     admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
-    let limit_text = CommonProxyErrors::MaxParallelRequestLimitReached.as_str();
-    let skipped_message = format!("{limit_text} from the limiter");
-    let skipped = Arc::new(delivered_event(
-        payload(None, Some(&skipped_message)),
-        entries(&[("user_api_key", Json::Text(hash.clone()))]),
-        &plain_delivery(),
-        &fixture,
-    ));
-    fixture
-        .limiter
-        .failure
-        .async_log_failure_event(skipped)
-        .await
-        .expect("the failure logs");
-    let key = key_for(&fixture.limiter, &hash);
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    let key = key_for(&fixture.limiter, &hashed_key(&auth));
     let missing = Arc::new(delivered_event(
-        payload(None, Some("other")),
+        payload_for_call("call-admitted", Some("other")),
         IndexMap::new(),
         &plain_delivery(),
         &fixture,
@@ -564,13 +589,13 @@ async fn legacy_failure_logger_releases_key_and_global_slots() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
-    let mut data = request(r#"{"model":"gpt-test"}"#);
+    let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
     admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
     let global = Arc::new(delivered_event(
-        payload(None, Some("other")),
+        payload_for_call("call-admitted", Some("other")),
         entries(&[
             ("user_api_key", Json::Text(hash.clone())),
             (

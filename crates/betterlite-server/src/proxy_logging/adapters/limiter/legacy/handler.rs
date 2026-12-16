@@ -8,7 +8,6 @@ use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
-use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
@@ -31,12 +30,12 @@ use super::super::convert::write_hidden_headers;
 use super::super::error::proxy_error;
 use super::catalog::HandleDeploymentLimitCatalog;
 use super::events;
-use super::rejections::RejectionLedger;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
 };
 use crate::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 
 pub(super) const RATE_LIMIT_REJECTION_MESSAGE: &str =
     "too many concurrent requests are in flight; retry when an active request finishes";
@@ -45,7 +44,42 @@ pub struct LegacyHandler {
     pub(super) admission: LegacyAdmission,
     pub(super) counters: Arc<dyn CounterCache>,
     pub(super) catalog: Arc<HandleDeploymentLimitCatalog>,
-    pub(super) rejections: RejectionLedger,
+    pub(super) stashes: Arc<RequestStashes>,
+}
+
+impl LegacyHandler {
+    async fn settle_post_call(
+        &self,
+        user_api_key_dict: Option<&UserAPIKeyAuth>,
+        mut response: JsonValue,
+    ) -> Result<Option<JsonValue>, ProxyHookError> {
+        let Some(auth) = user_api_key_dict else {
+            return Err(proxy_error(
+                500,
+                String::from("the post-call limiter needs an authenticated key"),
+                BTreeMap::new(),
+            ));
+        };
+        let principal = events::principal_facts(auth);
+        let view = auth.request_quota_view();
+        let mut editable = events::hidden_headers(&response);
+        let hook = PostCallHook {
+            principal: &principal,
+            rpm_limit: view.rpm_limit,
+            tpm_limit: view.tpm_limit,
+            parent_otel_span: None,
+            additional_headers: editable.as_mut(),
+        };
+        post_call_success_hook(&self.admission.handler, self.counters.as_ref(), hook)
+            .await
+            .map_err(|error| proxy_error(500, error.to_string(), BTreeMap::new()))?;
+        let Some(updated) = editable else {
+            return Ok(None);
+        };
+        write_hidden_headers(&mut response, &updated)
+            .map_err(|error| proxy_error(500, error.to_string(), BTreeMap::new()))?;
+        Ok(Some(response))
+    }
 }
 
 #[async_trait]
@@ -101,47 +135,23 @@ impl ProxyCallback for LegacyHandler {
             );
         }
         let Err(error) = outcome else {
+            let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
+            let _slot = self.stashes.claim(call_id);
             return Ok(PreCallReturn::Unchanged);
         };
-        let (failure, rejected_headers) = admission_error(error);
-        if let Some(headers) = rejected_headers {
-            self.rejections.record(headers);
-        }
-        Err(failure)
+        Err(admission_error(error))
     }
 
     async fn post_call_success(
         &self,
-        _data: &mut JsonMap,
+        data: &mut JsonMap,
         user_api_key_dict: Option<&UserAPIKeyAuth>,
-        mut response: JsonValue,
+        response: JsonValue,
     ) -> Result<Option<JsonValue>, ProxyHookError> {
-        let Some(auth) = user_api_key_dict else {
-            return Err(proxy_error(
-                500,
-                String::from("the post-call limiter needs an authenticated key"),
-                BTreeMap::new(),
-            ));
-        };
-        let principal = events::principal_facts(auth);
-        let view = auth.request_quota_view();
-        let mut editable = events::hidden_headers(&response);
-        let hook = PostCallHook {
-            principal: &principal,
-            rpm_limit: view.rpm_limit,
-            tpm_limit: view.tpm_limit,
-            parent_otel_span: None,
-            additional_headers: editable.as_mut(),
-        };
-        post_call_success_hook(&self.admission.handler, self.counters.as_ref(), hook)
-            .await
-            .map_err(|error| proxy_error(500, error.to_string(), BTreeMap::new()))?;
-        let Some(updated) = editable else {
-            return Ok(None);
-        };
-        write_hidden_headers(&mut response, &updated)
-            .map_err(|error| proxy_error(500, error.to_string(), BTreeMap::new()))?;
-        Ok(Some(response))
+        let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
+        let outcome = self.settle_post_call(user_api_key_dict, response).await;
+        self.stashes.finish_success(call_id, true);
+        outcome
     }
 }
 
@@ -160,6 +170,7 @@ impl CallbackLogger for LegacyHandler {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
+        let call_id = event.payload.litellm_call_id.as_deref();
         let metadata = events::success_metadata(&event.litellm_metadata);
         let model_group = events::model_group(&call);
         let response = events::completion_response(&call.response);
@@ -173,22 +184,26 @@ impl CallbackLogger for LegacyHandler {
             parent_otel_span: None,
         };
         log_success_event(&self.admission.handler, self.counters.as_ref(), &success).await;
+        self.stashes.finish_success(call_id, false);
         Ok(())
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        let admitted = self
+            .stashes
+            .remove(Some(event.payload.id.as_str()))
+            .get()
+            .is_some();
+        if !admitted {
+            return Ok(());
+        }
         let (user_api_key, global_max_parallel_requests) =
             events::failure_metadata(&event.litellm_metadata);
-        let message = events::failure_message(&event.payload).unwrap_or_default();
-        let exception = if self.rejections.consume(event.payload.as_ref()) {
-            CommonProxyErrors::MaxParallelRequestLimitReached.as_str()
-        } else {
-            message
-        };
         let failure = FailureEvent {
             user_api_key,
             global_max_parallel_requests,
-            exception,
+            // the stash entry already proves admission, so the failure message must not skip the release
+            exception: "",
             parent_otel_span: None,
         };
         log_failure_event(&self.admission.handler, self.counters.as_ref(), &failure).await;
@@ -210,22 +225,16 @@ fn metadata_from(data: &JsonMap) -> JsonMap {
     }
 }
 
-fn admission_error(
-    error: LegacyAdmissionError,
-) -> (ProxyHookError, Option<BTreeMap<String, String>>) {
+fn admission_error(error: LegacyAdmissionError) -> ProxyHookError {
     match error {
         LegacyAdmissionError::RateLimit(LegacyRateLimitError::Rejected(rejected)) => {
             let headers = rate_limit_headers(rejected.headers.as_ref());
-            let recorded = headers.clone();
-            (
-                proxy_error(429, String::from(RATE_LIMIT_REJECTION_MESSAGE), headers),
-                Some(recorded),
-            )
+            proxy_error(429, String::from(RATE_LIMIT_REJECTION_MESSAGE), headers)
         }
         failure @ (LegacyAdmissionError::RateLimit(LegacyRateLimitError::Header(_))
         | LegacyAdmissionError::Cache(_)
         | LegacyAdmissionError::LimitInputs(_)) => {
-            (proxy_error(500, failure.to_string(), BTreeMap::new()), None)
+            proxy_error(500, failure.to_string(), BTreeMap::new())
         }
     }
 }

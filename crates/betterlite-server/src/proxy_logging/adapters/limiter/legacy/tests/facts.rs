@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
 use super::super::events;
-use super::support::{auth, details, error_information, hashed_key, payload, success_call};
+use super::support::{auth, details, hashed_key, success_call};
 
 fn assert_identity_facts(facts: &PrincipalFacts, hash: &str) {
     assert_eq!(facts.api_key_hash.as_deref(), Some(hash));
@@ -84,22 +84,4 @@ fn legacy_events_read_end_user_from_kwargs_user() {
     assert_eq!(events::text_field(null.call_details.get("user")), None);
     let absent = success_call(IndexMap::new(), Json::Null);
     assert_eq!(events::text_field(absent.call_details.get("user")), None);
-}
-
-#[test]
-fn legacy_events_read_failure_message_from_error_str_or_information() {
-    assert_eq!(
-        events::failure_message(&payload(None, Some("boom"))),
-        Some("boom")
-    );
-    let mut from_information = payload(None, None);
-    from_information.error_information = Some(error_information(Some("from information")));
-    assert_eq!(
-        events::failure_message(&from_information),
-        Some("from information")
-    );
-    let mut empty_information = payload(None, None);
-    empty_information.error_information = Some(error_information(None));
-    assert_eq!(events::failure_message(&empty_information), None);
-    assert_eq!(events::failure_message(&payload(None, None)), None);
 }

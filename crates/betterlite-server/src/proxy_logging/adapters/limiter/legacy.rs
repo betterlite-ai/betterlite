@@ -4,7 +4,6 @@ mod console;
 pub mod events;
 pub mod handler;
 pub mod ports;
-mod rejections;
 pub(crate) mod slot;
 
 mod tests;
@@ -39,8 +38,8 @@ use self::catalog::HandleDeploymentLimitCatalog;
 use self::console::{BoundedVerboseConsole, MAX_PENDING_VERBOSE_LINES};
 use self::handler::LegacyHandler;
 use self::ports::{HandleDeploymentSnapshot, HandleProviderResolution};
-use self::rejections::RejectionLedger;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_router::handle::RouterHandle;
 
 pub const CLASS_NAME: &str = "_PROXY_MaxParallelRequestsHandler";
@@ -111,7 +110,7 @@ fn legacy_limiter_with_ports(
         admission,
         counters,
         catalog: Arc::clone(&catalog),
-        rejections: RejectionLedger::default(),
+        stashes: Arc::new(RequestStashes::default()),
     });
     let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);
