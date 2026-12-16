@@ -48,10 +48,7 @@ async fn legacy_fixed_clock_keys_counters_and_retry_after() {
         .expect_err("the second call is refused");
     let exception = exception(refused);
     assert_eq!(
-        exception
-            .headers
-            .get("retry-after")
-            .and_then(|value| value.to_str().ok()),
+        exception.headers.get("retry-after").map(String::as_str),
         Some("54.5")
     );
 }

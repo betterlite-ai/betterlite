@@ -1,5 +1,5 @@
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, SetError};
 
 use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::LimiterLoggers;
@@ -28,7 +28,7 @@ impl LimiterSlot {
     pub(crate) fn install(&self, limiter: InstalledLimiter) -> Result<(), ProxyLoggingError> {
         match self.inner.set(limiter) {
             Ok(()) => Ok(()),
-            Err(InstalledLimiter::V3(_) | InstalledLimiter::Legacy(_)) => {
+            Err(SetError::AlreadyInitializedError(_) | SetError::InitializingError(_)) => {
                 Err(ProxyLoggingError::LimiterAlreadyInstalled)
             }
         }

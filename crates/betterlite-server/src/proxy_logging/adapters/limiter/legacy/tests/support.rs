@@ -135,7 +135,7 @@ fn fixture_with_ports(
 ) -> LegacyFixture {
     let cache = memory_cache();
     let tasks = Arc::new(TaskTracker::new());
-    let verbose: Arc<dyn VerboseConsole> = Arc::clone(&console);
+    let verbose_port = Arc::clone(&console);
     let limiter = legacy_limiter_with_ports(
         LegacyLimiterInputs {
             usage_cache: cache,
@@ -144,7 +144,7 @@ fn fixture_with_ports(
             set_verbose,
         },
         clock,
-        verbose,
+        verbose_port,
     );
     LegacyFixture {
         tasks,
