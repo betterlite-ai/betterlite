@@ -1,0 +1,19 @@
+task: B10310
+deviations:
+  - what: WebSocket authentication serializes the query model as a JSON string with escaping.
+    why: Direct interpolation lets quotes or backslashes in a model name change the value or structure checked during authorization.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/realtime_utils.py#L12
+  - what: WebSocket handlers receive only noncredential protocol offers, in their original order.
+    why: Selecting the first offer can echo a browser API key in the switching-protocols response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3096-L3102
+  - what: WebSocket handshakes with a form Content-Type always receive an empty 403, including mixed-case parameterized forms that LiteLLM accepts with an empty form.
+    why: >-
+      The synthetic request keeps the handshake headers but has no receive channel
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L648-L672).
+      LiteLLM recognizes both form types regardless of case or parameters
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L73-L81).
+      python-multipart preserves case when parameters are present
+      (https://github.com/Kludex/python-multipart/blob/238ead62a0bb6f6cdfe122708faa13812f59f9a6/python_multipart/multipart.py#L188-L221).
+      Starlette can then return an empty form without reading the stream. Rejecting both media types consistently prevents model and pricing checks from losing the requested model.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L175-L215
+kept_bugs: []

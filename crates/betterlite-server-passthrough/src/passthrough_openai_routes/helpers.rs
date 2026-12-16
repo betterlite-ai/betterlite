@@ -88,15 +88,25 @@ pub(crate) fn header_map(pairs: &IndexMap<String, String>) -> Result<HeaderMap, 
     Ok(headers)
 }
 
-pub(crate) fn is_websocket_upgrade(request: &Request) -> bool {
-    header_matches(request, "connection", "upgrade")
+pub fn is_websocket_upgrade(request: &Request) -> bool {
+    header_has_token(request, "connection", "upgrade")
         && header_matches(request, "upgrade", "websocket")
 }
 
-fn header_matches(request: &Request, name: &'static str, expected: &str) -> bool {
-    request
-        .headers()
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
+fn header_has_token(request: &Request, name: &str, expected: &str) -> bool {
+    request.headers().get_all(name).iter().any(|value| {
+        value.to_str().is_ok_and(|tokens| {
+            tokens
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case(expected))
+        })
+    })
+}
+
+fn header_matches(request: &Request, name: &str, expected: &str) -> bool {
+    request.headers().get(name).is_some_and(|value| {
+        value
+            .to_str()
+            .is_ok_and(|text| text.trim().eq_ignore_ascii_case(expected))
+    })
 }
