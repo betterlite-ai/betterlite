@@ -9,9 +9,9 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cach
 use serde_json::Number;
 
 use super::support::{
-    LegacyFixture, admit, assert_rate_limit_rejection, auth, entries, error_information, event,
-    exception, fixture, flush_tasks, hashed_key, key_for, log_failure, payload, payload_for_call,
-    read_entry, request, requests_for,
+    LegacyFixture, admit, assert_rate_limit_rejection, auth, entries, error_information, exception,
+    fixture, flush_tasks, hashed_key, key_for, log_failure, payload, payload_for_call, read_entry,
+    request, requests_for,
 };
 
 async fn admit_global(fixture: &LegacyFixture, caller_auth: &UserAPIKeyAuth, call_id: &str) {
