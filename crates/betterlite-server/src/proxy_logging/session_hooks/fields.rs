@@ -34,7 +34,7 @@ impl TryFrom<&UserAPIKeyAuth> for SessionPrincipal {
     }
 }
 
-pub(super) fn key_read_error(error: serde_json::Error) -> ProxyHookError {
+pub(super) fn key_read_error(error: &serde_json::Error) -> ProxyHookError {
     ProxyHookError::Http {
         status: 500_u16,
         detail: format!("the authenticated key could not be read: {error}"),

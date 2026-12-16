@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_auth::model_budget_values::spend_reads::CachedSpend;
+use betterlite_auth::rejection_provider::{DeploymentSnapshot as _, ProviderResolution as _};
 use betterlite_auth::resolved_key::credential::safe_hash_api_key;
 use betterlite_auth::session_budget::INCREMENT_SPEND_SCRIPT;
 use betterlite_auth::session_budget::cache::SessionBudgetCache as _;
@@ -66,7 +67,7 @@ fn session_hooks_principal_reads_auth_fields() {
 #[test]
 fn session_hooks_principal_read_error_names_the_key() {
     let source = serde_json::from_str::<Json>("{").expect_err("the invalid JSON");
-    let error = key_read_error(source);
+    let error = key_read_error(&source);
     assert!(!is_client_error(&error));
     let ProxyHookError::Http { status, detail } = error else {
         panic!("a 500 error");
@@ -510,7 +511,7 @@ async fn session_hooks_budget_cache_accumulates_redis_script_spend() {
 #[tokio::test]
 async fn session_hooks_budget_cache_reports_bad_increment_replies() {
     let fixture = RedisFixture::start().await.expect("the redis fixture");
-    let (redis, port) = redis_budget_port(&fixture).await;
+    let (_, port) = redis_budget_port(&fixture).await;
     let explicit = port
         .register_increment_script(INCREMENT_SPEND_SCRIPT)
         .expect("the increment script");
@@ -780,11 +781,11 @@ fn session_hooks_router_ports_snapshot_mirrors_deployments() {
 fn session_hooks_router_ports_resolution_mirrors_router() {
     let handle = router_handle();
     let (resolver, _snapshot) = ports_for(&handle);
-    let resolved = resolver
+    let native = resolver
         .resolve("openai/gpt-4o-mini")
         .expect("the native resolution");
-    assert_eq!(resolved.model, "gpt-4o-mini");
-    assert_eq!(resolved.provider.slug(), "openai");
+    assert_eq!(native.model, "gpt-4o-mini");
+    assert_eq!(native.provider.slug(), "openai");
     let missing = resolver
         .resolve("unknown-model")
         .expect_err("the missing provider");

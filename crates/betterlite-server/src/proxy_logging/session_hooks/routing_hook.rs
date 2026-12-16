@@ -42,11 +42,11 @@ impl ProxyCallback for SensitiveRoutingHook {
 
     async fn pre_call(
         &self,
-        user_api_key_dict: &UserAPIKeyAuth,
+        auth: &UserAPIKeyAuth,
         data: &mut JsonMap,
         _call_type: CallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
-        let principal = SessionPrincipal::try_from(user_api_key_dict).map_err(key_read_error)?;
+        let principal = SessionPrincipal::try_from(auth).map_err(|error| key_read_error(&error))?;
         let session_id = routing_session_id(data);
         let identity = PrincipalIdentity {
             hashed_api_key: principal.hashed_api_key.as_deref(),

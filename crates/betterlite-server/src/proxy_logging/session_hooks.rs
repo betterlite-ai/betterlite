@@ -101,7 +101,7 @@ fn budget_hook(
     }
 }
 
-fn routing_hook(
+const fn routing_hook(
     usage_cache: Arc<DualCache<LocalMemoryOps>>,
     ttl_seconds: u64,
 ) -> SensitiveRoutingHook {
