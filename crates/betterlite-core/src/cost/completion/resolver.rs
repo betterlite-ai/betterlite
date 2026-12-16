@@ -11,7 +11,6 @@ use betterlite_models::resolution::{
 use betterlite_models::tiered_pricing::Tier;
 use indexmap::IndexMap;
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
 
 use super::lookup::CatalogLookup;
@@ -43,7 +42,7 @@ pub(super) fn priced_model(raw: &str) -> Option<PricedModel> {
         .and_then(|entry| entry.as_block().cloned());
     let off_peak_cache_read_present = tables
         .off_peak_pricing
-        .and_then(|block| serde_json::from_str::<BTreeMap<String, IgnoredAny>>(block.get()).ok())
+        .and_then(|block| serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(block.get()).ok())
         .is_some_and(|block| block.contains_key(CACHE_READ_KEY));
     Some(PricedModel {
         record,

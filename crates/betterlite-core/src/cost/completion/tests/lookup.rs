@@ -28,9 +28,8 @@ use super::rig::{args, chat_usage, chat_view, dec};
 use crate::cost::call_price::model_names::{
     PrefetchTarget, ends_before_breakdown, response_usage_present, select_prefetch_target,
 };
-use crate::cost::completion::lookup::{
-    CatalogLookup, LookupSettings, MetadataCacheKind, NoHfConfig,
-};
+use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
+use crate::cost::completion::resolver::MetadataCacheKind;
 use crate::cost::context::ProviderInference as _;
 use crate::cost::image_dispatch::policy::ImageResponseView;
 use crate::cost::prepare::{DictionaryResponse, ResponseView, TypedResponse};
