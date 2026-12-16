@@ -32,7 +32,6 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::{
 use indexmap::IndexMap;
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
-use uuid::Uuid;
 
 use self::cache::LegacyDualCache;
 use self::catalog::HandleDeploymentLimitCatalog;
@@ -110,7 +109,6 @@ fn legacy_limiter_with_ports(
         admission,
         counters,
         catalog: Arc::clone(&catalog),
-        rejection_marker: Uuid::new_v4().to_string(),
     });
     let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);

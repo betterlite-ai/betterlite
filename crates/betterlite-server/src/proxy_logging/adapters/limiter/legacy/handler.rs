@@ -12,6 +12,7 @@ use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
+use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::legacy_admission::error::LegacyAdmissionError;
@@ -38,7 +39,8 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
 
-pub(super) const REJECTION_METADATA_KEY: &str = "litellm_legacy_limiter_rejected";
+pub(super) const REJECTION_HEADER: &str = "x-betterlite-legacy-limiter-rejected";
+pub(super) const REJECTION_HEADER_VALUE: &str = "1";
 pub(super) const RATE_LIMIT_REJECTION_MESSAGE: &str =
     "too many concurrent requests are in flight; retry when an active request finishes";
 
@@ -46,7 +48,6 @@ pub struct LegacyHandler {
     pub(super) admission: LegacyAdmission,
     pub(super) counters: Arc<dyn CounterCache>,
     pub(super) catalog: Arc<HandleDeploymentLimitCatalog>,
-    pub(super) rejection_marker: String,
 }
 
 #[async_trait]
@@ -84,7 +85,6 @@ impl ProxyCallback for LegacyHandler {
         data: &mut JsonMap,
         _call_type: CallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
-        strip_rejection_marker(data);
         let mut request = AdmissionRequest {
             model: data
                 .get("model")
@@ -96,28 +96,10 @@ impl ProxyCallback for LegacyHandler {
             .admission
             .pre_call(user_api_key_dict, &mut request)
             .await;
-        let rejected = matches!(
-            &outcome,
-            Err(LegacyAdmissionError::RateLimit(
-                LegacyRateLimitError::Rejected(_)
-            ))
-        );
-        if rejected {
-            let _previous = request.metadata.insert(
-                String::from(REJECTION_METADATA_KEY),
-                JsonValue::String(self.rejection_marker.clone()),
-            );
-        }
         if !request.metadata.is_empty() {
             let _replaced = data.insert(
                 String::from("metadata"),
                 JsonValue::Object(request.metadata),
-            );
-        }
-        if rejected && let Some(JsonValue::Object(bucket)) = data.get_mut("litellm_metadata") {
-            let _previous = bucket.insert(
-                String::from(REJECTION_METADATA_KEY),
-                JsonValue::String(self.rejection_marker.clone()),
             );
         }
         outcome.map_err(admission_error)?;
@@ -193,11 +175,7 @@ impl CallbackLogger for LegacyHandler {
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         let (user_api_key, global_max_parallel_requests) =
             events::failure_metadata(&event.litellm_metadata);
-        let rejected = matches!(
-            event.litellm_metadata.get(REJECTION_METADATA_KEY),
-            Some(Json::Text(marker)) if marker == &self.rejection_marker
-        );
-        let exception = if rejected {
+        let exception = if rejection_marked(event.payload.as_ref()) {
             CommonProxyErrors::MaxParallelRequestLimitReached.as_str()
         } else {
             events::failure_message(&event.payload).unwrap_or_default()
@@ -213,12 +191,14 @@ impl CallbackLogger for LegacyHandler {
     }
 }
 
-fn strip_rejection_marker(data: &mut JsonMap) {
-    for bucket_name in ["metadata", "litellm_metadata"] {
-        if let Some(JsonValue::Object(fields)) = data.get_mut(bucket_name) {
-            let _removed = fields.remove(REJECTION_METADATA_KEY);
-        }
-    }
+fn rejection_marked(payload: &StandardLoggingPayload) -> bool {
+    let Some(headers) = payload.hidden_params.additional_headers.as_ref() else {
+        return false;
+    };
+    headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case(REJECTION_HEADER)
+            && matches!(value, Json::Text(text) if text.as_str() == REJECTION_HEADER_VALUE)
+    })
 }
 
 fn metadata_from(data: &JsonMap) -> JsonMap {
@@ -238,7 +218,11 @@ fn metadata_from(data: &JsonMap) -> JsonMap {
 fn admission_error(error: LegacyAdmissionError) -> ProxyHookError {
     match error {
         LegacyAdmissionError::RateLimit(LegacyRateLimitError::Rejected(rejected)) => {
-            let headers = rate_limit_headers(rejected.headers.as_ref());
+            let mut headers = rate_limit_headers(rejected.headers.as_ref());
+            let _previous = headers.insert(
+                String::from(REJECTION_HEADER),
+                String::from(REJECTION_HEADER_VALUE),
+            );
             proxy_error(429, String::from(RATE_LIMIT_REJECTION_MESSAGE), headers)
         }
         failure @ (LegacyAdmissionError::RateLimit(LegacyRateLimitError::Header(_))
