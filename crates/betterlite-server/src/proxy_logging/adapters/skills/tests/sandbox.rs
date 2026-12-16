@@ -1,3 +1,8 @@
+#![allow(
+    clippy::too_many_lines,
+    reason = "the sandbox scenarios build a stalled host, open sessions and assert the tracked host lifecycle step by step"
+)]
+
 use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -13,6 +18,7 @@ use betterlite_pyhost::optional_library::LibraryError;
 use betterlite_server_base::audit_events::callbacks::{AuditTaskSpawner, TrackerSpawner};
 use pyo3::types::{PyAnyMethods as _, PyModule};
 use pyo3::{Py, PyAny, Python};
+use tokio::runtime::Builder;
 use tokio::sync::{Notify, OnceCell};
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
@@ -573,6 +579,48 @@ async fn skills_sandbox_bounds_a_stalled_sdk_import_at_the_deadline() {
         "the stalled SDK import did not settle after release",
     )
     .await;
+    assert!(stalled.event_set(&stalled.finished));
+}
+
+#[test]
+fn skills_sandbox_shuts_down_owned_runtime_while_the_sdk_import_is_blocked() {
+    let host = start_host(false).unwrap();
+    let stalled = install_stalled_import(&host);
+    let initializer_host = host.clone();
+    let initializer: HostInitializer = Arc::new(move || Ok(initializer_host.clone()));
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let tasks = TaskTracker::new();
+    let opener = sessions_on(&tasks, Duration::from_millis(50), initializer);
+    let options = session_options();
+    let result = runtime.block_on(opener.open(&options));
+    let Err(error) = result else {
+        panic!("the sandbox opened while the SDK import was stalled");
+    };
+    assert!(matches!(
+        error,
+        SessionError::Start { source } if source.message.contains("did not start within")
+    ));
+    runtime.block_on(wait_for_stalled_import_entered(&stalled));
+    assert!(!stalled.event_set(&stalled.finished));
+    let started = Instant::now();
+    drop(runtime);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "dropping the owned runtime waited for the stalled SDK import"
+    );
+    assert!(!stalled.event_set(&stalled.finished));
+    finish_stalled_runtime(&opener, &stalled, &tasks);
+}
+
+fn finish_stalled_runtime(opener: &SdkSessions, stalled: &StalledImport, tasks: &TaskTracker) {
+    tasks.close();
+    stalled.release_import();
+    let checker = Builder::new_current_thread().enable_all().build().unwrap();
+    checker.block_on(wait_for_initialization(
+        opener,
+        StartOutcome::SdkMissing,
+        "the stalled SDK import did not settle after release",
+    ));
     assert!(stalled.event_set(&stalled.finished));
 }
 
