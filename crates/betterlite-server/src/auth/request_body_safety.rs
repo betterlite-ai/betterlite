@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -13,6 +14,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
+use crate::auth::auth_route_patterns::key_auth::WebSocketBody;
 use crate::error_body::AuthenticationFailure;
 use crate::request_form::decode_request_form;
 use crate::state::ServerState;
@@ -20,12 +22,23 @@ use crate::state::request_body_safety::Slot;
 
 mod tests;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RequestBodySafetyStageInput {
     pub context: AuthContext,
     pub content_type: Option<String>,
     pub body: Bytes,
     pub slot: Option<Slot>,
+}
+
+impl fmt::Debug for RequestBodySafetyStageInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestBodySafetyStageInput")
+            .field("context", &self.context)
+            .field("has_content_type", &self.content_type.is_some())
+            .field("body_len", &self.body.len())
+            .field("slot", &self.slot)
+            .finish()
+    }
 }
 
 pub(crate) fn stage_input(
@@ -36,11 +49,15 @@ pub(crate) fn stage_input(
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+    let content_type = if request.extensions().get::<WebSocketBody>().is_some() {
+        Some("application/json".to_owned())
+    } else {
+        request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
     let slot = request
         .extensions()
         .get::<Arc<ServerState>>()

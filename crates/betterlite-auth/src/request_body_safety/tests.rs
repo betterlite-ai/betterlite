@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
 use betterlite_config::sections::request_body_safety::ClientsideParamGrant;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::{FormMetadataExtractor, ModelGrantLookup, ModelGrants, RequestBodySafety, SafetyError};
@@ -128,4 +129,55 @@ pub(super) fn denied_param(fixture: &Fixture, text: &str) -> String {
         Err(SafetyError::Banned { param }) => param,
         other => panic!("{text} should be refused for a banned field, got {other:?}"),
     }
+}
+
+fn rendered_safety(body: &JsonObject) -> String {
+    let grants = Grants::default();
+    let extract = Extract;
+    let scan = RequestBodySafety {
+        body,
+        model: "blue",
+        allow_client_side_credentials: false,
+        allowed_hosts: &[],
+        grants: &grants,
+        metadata: &extract,
+        max_fallbacks: 5,
+    };
+    format!("{scan:?}")
+}
+
+#[test]
+fn request_body_safety_debug_lists_only_top_level_keys() {
+    let body = JsonObject::from([(
+        "api_key".to_owned(),
+        Json::Text("private-top-level-key".to_owned()),
+    )]);
+    let rendered = rendered_safety(&body);
+    assert!(rendered.contains("RequestBodySafety"));
+    assert!(rendered.contains("model"));
+    assert!(rendered.contains("blue"));
+    assert!(rendered.contains("max_fallbacks"));
+    assert!(rendered.contains("api_key"));
+    assert!(!rendered.contains("private-top-level-key"));
+}
+
+#[test]
+fn request_body_safety_debug_hides_nested_metadata_credentials() {
+    let nested = JsonObject::from([(
+        "metadata[langsmith_api_key]".to_owned(),
+        Json::Text("private-nested-key".to_owned()),
+    )]);
+    let body = JsonObject::from([("extra_body".to_owned(), Json::Object(nested))]);
+    let rendered = rendered_safety(&body);
+    assert!(rendered.contains("extra_body"));
+    assert!(!rendered.contains("private-nested-key"));
+}
+
+#[test]
+fn request_body_safety_debug_hides_duplicate_metadata_credentials() {
+    let duplicate = r#"{"metadata":{"langsmith_api_key":"private-duplicate-key"},"metadata":{}}"#;
+    let body = JsonObject::from([("extra_body".to_owned(), Json::Text(duplicate.to_owned()))]);
+    let rendered = rendered_safety(&body);
+    assert!(rendered.contains("extra_body"));
+    assert!(!rendered.contains("private-duplicate-key"));
 }
