@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 
 use super::super::support::{Harness, dual_cache};
 use super::probe_manager;
+use crate::db_object_sync::settings_reloads::secret_manager::RetireWorkerError;
 
 #[test]
 fn cancelling_an_owner_with_a_pending_retirement_keeps_the_current_thread_runtime_moving() {
@@ -51,4 +52,22 @@ async fn cancelled_owner_shutdown() {
     assert!(future.as_mut().now_or_never().is_none());
     drop(future);
     super::check_shutdown_waits(lifecycle.shutdown(), gate_sender).await;
+}
+
+#[tokio::test]
+async fn a_second_lifecycle_owner_reports_the_worker_already_joined() {
+    let harness = Harness::unconnected(None);
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let first = reloads.lifecycle_owner();
+    let second = reloads.lifecycle_owner();
+    drop(reloads);
+    first
+        .shutdown()
+        .await
+        .expect("the first owner joins the worker");
+    assert!(matches!(
+        second.shutdown().await,
+        Err(RetireWorkerError::Closed)
+    ));
 }
