@@ -490,7 +490,7 @@ impl DeploymentSnapshot for ProductionSnapshot {
     fn model_list(&self) -> Result<Option<Arc<[Json]>>, SnapshotError> {
         let row: Json =
             serde_json::from_str(r#"{"model_name":"gpt-4o","litellm_params":{"model":"gpt-4o"}}"#)
-                .map_err(|_| SnapshotError::Unreadable)?;
+                .expect("the fixture row is valid JSON");
         Ok(Some(Arc::from(vec![row])))
     }
 }
