@@ -9,9 +9,11 @@ use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_K
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 use secrecy::ExposeSecret as _;
+use std::fmt;
 use std::mem;
 
 use crate::auth_errors::conversion::AuthFailure;
+use crate::auth_errors::request_state::JsonKeys;
 use crate::auth_key_validation::errors as validation_errors;
 use crate::auth_key_validation::{ValidationFailure, ValidationRequest, validate_with_state};
 use crate::auth_model_budgets::end_user::EndUserParams;
@@ -33,10 +35,18 @@ pub struct MasterDatabaseRequest {
     pub end_user_object: Option<LiteLLMEndUserTable>,
 }
 
-#[derive(Debug)]
 pub struct MasterOutcome {
     pub token: UserAPIKeyAuth,
     pub request_data: JsonObject,
+}
+
+impl fmt::Debug for MasterOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MasterOutcome")
+            .field("token", &self.token)
+            .field("request_data", &JsonKeys(&self.request_data))
+            .finish()
+    }
 }
 
 // The master record the master branch assembles carries the stable alias as its api_key, never the raw key.
