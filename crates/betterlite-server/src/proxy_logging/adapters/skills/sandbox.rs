@@ -79,12 +79,11 @@ impl SdkSessions {
         let (sender, receiver) = watch::channel(None);
         let initializer = Arc::clone(&self.initializer);
         let deadline = self.deadline;
-        let spawner = Arc::clone(&self.spawner);
         let task: AuditCallbackFuture = Box::pin(async move {
             let outcome = start_sdk_sessions(initializer, deadline).await;
             drop(sender.send(Some(outcome)));
         });
-        spawner.spawn(task);
+        self.spawner.spawn(task);
         *slot = Some(receiver.clone());
         drop(slot);
         receiver
