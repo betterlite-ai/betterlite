@@ -13,13 +13,14 @@ use thiserror::Error;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::oneshot;
+use tokio::task::{JoinError, JoinSet};
 
 use crate::config_boot::secret_manager::select_secret_manager;
 
 pub(super) const RETIRE_QUEUE_CAPACITY: usize = 16;
 const RETIRE_THREAD_NAME: &str = "secret-manager-retire";
-const RETIRE_JOIN_THREAD_NAME: &str = "secret-manager-join";
+// CyberArk rollback can clear its client and immediately install Vault.
+const ROLLBACK_SLOTS: usize = 2;
 
 #[derive(Debug, Error)]
 pub enum RetireWorkerError {
@@ -31,17 +32,17 @@ pub enum RetireWorkerError {
     #[error("could not join the secret manager retirement worker")]
     Join {
         #[source]
-        source: io::Error,
+        source: JoinError,
     },
+    #[error("the secret manager retirement worker panicked")]
+    WorkerPanicked,
     #[error("the secret manager retirement queue is full")]
     Saturated,
     #[error("the secret manager retirement worker is closed")]
     Closed,
-    #[error("the secret manager retirement join notification was dropped")]
-    JoinNotificationDropped,
 }
 
-struct RetireWorker {
+pub(super) struct RetireWorker {
     sender: Option<mpsc::Sender<Arc<ManagerState>>>,
     worker_thread: Option<JoinHandle<()>>,
 }
@@ -63,6 +64,35 @@ impl RetireWorker {
         })
     }
 
+    pub(super) fn ready(&self) -> bool {
+        // The reloader mutex excludes other producers until the override finishes.
+        if self
+            .sender
+            .as_ref()
+            .is_some_and(|sender| sender.try_reserve_many(ROLLBACK_SLOTS).is_ok())
+        {
+            return true;
+        }
+        tracing::error!("deferring secret manager reload until retirement capacity is available");
+        false
+    }
+
+    pub(super) async fn shutdown(mut self) -> Result<(), RetireWorkerError> {
+        drop(self.sender.take());
+        let worker = self.worker_thread.take().ok_or(RetireWorkerError::Closed)?;
+        let mut joins = JoinSet::new();
+        joins.spawn_blocking(move || {
+            worker
+                .join()
+                .map_err(|_panic| RetireWorkerError::WorkerPanicked)
+        });
+        joins
+            .join_next()
+            .await
+            .ok_or(RetireWorkerError::Closed)?
+            .map_err(|source| RetireWorkerError::Join { source })?
+    }
+
     fn reserve(&self) -> Result<mpsc::Permit<'_, Arc<ManagerState>>, RetireWorkerError> {
         let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
         sender.try_reserve().map_err(|error| match error {
@@ -82,7 +112,7 @@ impl Drop for RetireWorker {
         if let Some(worker_thread) = self.worker_thread.take()
             && let Err(_panic) = worker_thread.join()
         {
-            // A failed retirement worker must not unwind a service destructor.
+            tracing::error!("the secret manager retirement worker panicked");
         }
     }
 }
@@ -108,34 +138,19 @@ impl SelectingSecretManager {
         })
     }
 
-    pub async fn shutdown(mut self) -> Result<(), RetireWorkerError> {
-        drop(self.worker.sender.take());
-        let Some(worker_thread) = self.worker.worker_thread.take() else {
-            return Ok(());
+    pub(super) fn into_control(mut self) -> (Box<dyn SecretManagerSelection>, RetireWorker) {
+        // The trait object can enqueue retirements, but its owner must be able to await shutdown.
+        let retirement = RetireWorker {
+            sender: self.worker.sender.clone(),
+            worker_thread: self.worker.worker_thread.take(),
         };
-        let (finished, drained) = oneshot::channel();
-        let _joiner = thread::Builder::new()
-            .name(RETIRE_JOIN_THREAD_NAME.to_owned())
-            .spawn(move || {
-                if let Err(_panic) = worker_thread.join() {
-                    // The retirement worker panicked; its receiver already drained the queue.
-                }
-                let _sent = finished.send(());
-            })
-            .map_err(|source| RetireWorkerError::Join { source })?;
-        drained
-            .await
-            .map_err(|_closed| RetireWorkerError::JoinNotificationDropped)
+        (Box::new(self), retirement)
     }
 }
 
 impl SecretManagerSelection for SelectingSecretManager {
     fn active_manager(&self) -> Option<KeyManagementSystem> {
-        let current = self
-            .manager
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let current = self.manager.read().unwrap_or_else(PoisonError::into_inner);
         current.as_ref()?.system
     }
 

@@ -26,7 +26,7 @@ use tokio::time::timeout;
 use self::beta_headers::ReloadPorts;
 use self::reconnect::PoolReconnect;
 use self::rows::{availability_snapshot, sso_settings};
-use self::secret_manager::SelectingSecretManager;
+use self::secret_manager::{RetireWorker, RetireWorkerError, SelectingSecretManager};
 use self::semantic_filter::SemanticFilterSlotReload;
 use self::websearch::WebsearchCallbacks;
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -73,15 +73,17 @@ pub struct DatabaseSettingsReloads<'cache, Memory: MemoryCacheOps> {
     websearch: Arc<WebsearchCallbacks>,
     semantic_filter: Arc<SemanticFilterSlotReload>,
     reloader: AsyncMutex<SettingsReloader<PoolReconnect>>,
+    retirement: RetireWorker,
 }
 
 impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
     #[must_use]
     pub fn new(parts: DatabaseSettingsReloadsParts<'cache, Memory>) -> Self {
+        let (control, retirement) = parts.selection.into_control();
         let reloader: SettingsReloader<PoolReconnect> = SettingsReloader {
             cipher: parts.cipher,
             environment: RuntimeEnvironment::default(),
-            control: Box::new(parts.selection),
+            control,
             warnings: parts.warnings,
             state: OverrideRuntimeState::default(),
             reconnect: Some(PoolReconnect {
@@ -112,7 +114,13 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             websearch: parts.websearch,
             semantic_filter: parts.semantic_filter,
             reloader: AsyncMutex::new(reloader),
+            retirement,
         }
+    }
+
+    pub async fn shutdown(self) -> Result<(), RetireWorkerError> {
+        drop(self.reloader);
+        self.retirement.shutdown().await
     }
 
     pub async fn reload_sso_settings(&self) {
@@ -165,6 +173,9 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
 
     pub async fn reload_vault_config(&self) {
         let reloader = &mut *self.reloader.lock().await;
+        if !self.retirement.ready() {
+            return;
+        }
         self.prepare_environment(&mut reloader.environment).await;
         reloader.reload_vault(self).await;
         self.publish_environment(&reloader.environment).await;
@@ -172,6 +183,9 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
 
     pub async fn reload_cyberark_config(&self) {
         let reloader = &mut *self.reloader.lock().await;
+        if !self.retirement.ready() {
+            return;
+        }
         self.prepare_environment(&mut reloader.environment).await;
         reloader.reload_cyberark(self).await;
         self.publish_environment(&reloader.environment).await;

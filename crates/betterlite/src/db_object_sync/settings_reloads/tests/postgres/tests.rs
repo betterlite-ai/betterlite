@@ -154,6 +154,7 @@ async fn stored_vault_row_reaches_the_secret_manager() {
 #[tokio::test]
 async fn stored_cyberark_row_reaches_the_secret_manager() {
     let harness = Harness::start(None).await;
+    let lookup = harness.lookup.clone();
     let cipher = cipher();
     let config = format!(
         r#"{{"cyberark_api_base":"https://cyberark.test","cyberark_api_key":"{}"}}"#,
@@ -178,13 +179,19 @@ async fn stored_cyberark_row_reaches_the_secret_manager() {
         Some(KeyManagementSystem::Cyberark)
     );
     assert!(guard.state.cyberark_last_config.is_some());
+    assert_eq!(
+        lookup.manager.read().unwrap().as_ref().unwrap().system,
+        Some(KeyManagementSystem::Cyberark)
+    );
     drop(guard);
     harness.database().seed_override("cyberark", "null").await;
     reloads.reload_cyberark_config().await;
     let cleared = reloads.reloader.lock().await;
     assert_eq!(cleared.control.active_manager(), None);
     assert!(cleared.state.cyberark_last_config.is_none());
+    assert!(lookup.manager.read().unwrap().is_none());
     drop(cleared);
+    reloads.shutdown().await.unwrap();
     harness.close().await;
 }
 

@@ -333,7 +333,10 @@ async fn clearing_retires_the_previous_manager_off_the_runtime() {
             .is_none()
     );
     assert!(retired_off_runtime(probe).await);
-    timeout(Duration::from_secs(5), selection.shutdown())
+    let (control, worker) = selection.into_control();
+    assert!(worker.ready());
+    drop(control);
+    timeout(Duration::from_secs(5), worker.shutdown())
         .await
         .expect("shutdown finishes within the timeout")
         .expect("the retirement worker joins");
@@ -361,7 +364,10 @@ async fn replacing_retires_the_previous_manager_off_the_runtime() {
         Some(KeyManagementSystem::HashicorpVault)
     );
     assert!(retired_off_runtime(probe).await);
-    timeout(Duration::from_secs(5), selection.shutdown())
+    let (control, worker) = selection.into_control();
+    assert!(worker.ready());
+    drop(control);
+    timeout(Duration::from_secs(5), worker.shutdown())
         .await
         .expect("shutdown finishes within the timeout")
         .expect("the retirement worker joins");
@@ -479,7 +485,10 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
         selection.active_manager(),
         Some(KeyManagementSystem::Custom)
     );
-    let mut shutdown = Box::pin(selection.shutdown());
+    let (control, worker) = selection.into_control();
+    assert!(!worker.ready());
+    drop(control);
+    let mut shutdown = Box::pin(worker.shutdown());
     let pending =
         poll_fn(|context| Poll::Ready(shutdown.as_mut().poll(context).is_pending())).await;
     assert!(pending, "shutdown waits for the retirement worker");
@@ -503,6 +512,52 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
             .as_ref()
             .is_some_and(|state| state.system == Some(KeyManagementSystem::Custom))
     );
+}
+
+#[tokio::test]
+async fn busy_worker_preserves_the_override_until_the_next_reload() {
+    let harness = Harness::unconnected(None);
+    let dual = dual_cache();
+    let reloads = harness.reloads(&dual);
+    let (gate_sender, gate) = oneshot::channel();
+    let (manager, probe) = probe_manager(Some(gate));
+    let mut guard = reloads.reloader.lock().await;
+    *harness.lookup.manager.write().unwrap() = Some(Arc::new(manager));
+    guard.control.drop_active_manager();
+    assert!(retired_off_runtime(probe).await);
+    for remaining in (1..=RETIRE_QUEUE_CAPACITY).rev() {
+        assert_eq!(reloads.retirement.ready(), remaining >= 2_usize);
+        let (queued, _handle) = probe_manager(None);
+        *harness.lookup.manager.write().unwrap() = Some(Arc::new(queued));
+        guard.control.drop_active_manager();
+    }
+    assert!(!reloads.retirement.ready());
+    let marker = JsonValue::Bool(true);
+    guard.state.vault_last_config = Some(marker.clone());
+    guard.state.cyberark_last_config = Some(marker.clone());
+    drop(guard);
+    let (logs, _guard) = capture_logs();
+    reloads.reload_vault_config().await;
+    reloads.reload_cyberark_config().await;
+    assert_eq!(
+        logs.contents()
+            .matches("deferring secret manager reload")
+            .count(),
+        2
+    );
+    let retained = reloads.reloader.lock().await;
+    assert_eq!(retained.state.vault_last_config.as_ref(), Some(&marker));
+    assert_eq!(retained.state.cyberark_last_config.as_ref(), Some(&marker));
+    drop(retained);
+    let mut shutdown = Box::pin(reloads.shutdown());
+    let pending =
+        poll_fn(|context| Poll::Ready(shutdown.as_mut().poll(context).is_pending())).await;
+    assert!(pending, "the reloader waits for pending retirements");
+    gate_sender.send(()).unwrap();
+    timeout(Duration::from_secs(5), shutdown)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 fn check_rejected_selection(selection: &mut SelectingSecretManager, vault: &EnvironmentSnapshot) {
