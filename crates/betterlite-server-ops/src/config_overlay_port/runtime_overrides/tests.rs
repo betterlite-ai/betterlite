@@ -1,15 +1,36 @@
 #![cfg(test)]
 
 use std::error::Error as _;
+use std::fs::read_to_string;
+use std::sync::Arc;
 
 use betterlite_config::sections::provider_url_destination::pattern::{AllowedDestination, Scheme};
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
+use tempfile::NamedTempFile;
+use tracing::subscriber::{DefaultGuard, set_default};
+use tracing_subscriber::fmt;
 
 use super::RuntimeOverrides;
 
 fn parse(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
+}
+
+fn parse_flag(value: &JsonValue) -> Result<bool, String> {
+    value.as_bool().ok_or_else(|| "not a boolean".to_owned())
+}
+
+fn capture_logs() -> (NamedTempFile, DefaultGuard) {
+    let file = NamedTempFile::new().unwrap();
+    let subscriber = fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(Arc::new(file.reopen().unwrap()))
+        .finish();
+    (file, set_default(subscriber))
 }
 
 #[rstest]
@@ -310,4 +331,70 @@ fn provider_entries_that_do_not_parse_are_dropped() {
     );
     let policy = overrides.provider_url_policy().unwrap();
     assert_eq!(policy.allowed_hosts, expected);
+}
+
+#[test]
+fn current_stored_value_wins() {
+    let overrides = RuntimeOverrides::default();
+    overrides.set("budget_rollover", JsonValue::Bool(true));
+    assert!(overrides.current("budget_rollover", &false, parse_flag));
+    overrides.set("budget_rollover", JsonValue::Bool(false));
+    assert!(!overrides.current("budget_rollover", &true, parse_flag));
+}
+
+#[test]
+fn current_without_stored_value_uses_startup() {
+    let overrides = RuntimeOverrides::default();
+    assert!(overrides.current("budget_rollover", &true, parse_flag));
+    assert!(!overrides.current("budget_rollover", &false, parse_flag));
+}
+
+#[test]
+fn current_refused_value_uses_startup_and_warns_once() {
+    let (log, guard) = capture_logs();
+    let overrides = RuntimeOverrides::default();
+    overrides.set("budget_rollover", parse(r#""not-a-flag""#));
+    assert!(overrides.current("budget_rollover", &true, parse_flag));
+    assert!(overrides.current("budget_rollover", &true, parse_flag));
+    drop(guard);
+    let text = read_to_string(log.path()).unwrap();
+    assert_eq!(text.matches("budget_rollover").count(), 1);
+    assert!(text.contains("WARN"));
+}
+
+#[test]
+fn current_another_refused_value_warns_again() {
+    let (log, guard) = capture_logs();
+    let overrides = RuntimeOverrides::default();
+    overrides.set("budget_rollover", parse(r#""not-a-flag""#));
+    assert!(overrides.current("budget_rollover", &true, parse_flag));
+    overrides.set("budget_rollover", parse("7"));
+    assert!(overrides.current("budget_rollover", &true, parse_flag));
+    drop(guard);
+    let text = read_to_string(log.path()).unwrap();
+    assert_eq!(text.matches("budget_rollover").count(), 2);
+}
+
+#[test]
+fn current_other_keys_warn_separately() {
+    let (log, guard) = capture_logs();
+    let overrides = RuntimeOverrides::default();
+    let refused = parse(r#""not-a-flag""#);
+    overrides.set("budget_rollover", refused.clone());
+    overrides.set("mcp_tool_search", refused);
+    assert!(overrides.current("budget_rollover", &true, parse_flag));
+    assert!(overrides.current("mcp_tool_search", &true, parse_flag));
+    drop(guard);
+    let text = read_to_string(log.path()).unwrap();
+    assert_eq!(text.matches("budget_rollover").count(), 1);
+    assert_eq!(text.matches("mcp_tool_search").count(), 1);
+}
+
+#[test]
+fn current_successful_read_after_refusal_returns_stored() {
+    let overrides = RuntimeOverrides::default();
+    overrides.set("budget_rollover", parse(r#""not-a-flag""#));
+    assert!(overrides.current("budget_rollover", &true, parse_flag));
+    overrides.set("budget_rollover", JsonValue::Bool(false));
+    assert!(!overrides.current("budget_rollover", &true, parse_flag));
 }
