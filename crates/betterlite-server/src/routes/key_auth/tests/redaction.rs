@@ -31,10 +31,9 @@ async fn websocket_malformed_json_query_containers_are_private() {
 async fn websocket_nested_json_text_at_depth_limit_is_private() {
     let inner = r#"{"azure_ad_token":"private-deep-secret","api_base":"https://api.example"}"#;
     let quoted = serde_json::to_string(inner).unwrap();
-    let mut nested = format!("{{\"inner\":{quoted}}}");
-    for _level in 0..14_u8 {
-        nested = format!("{{\"layer\":{nested}}}");
-    }
+    let layers = "{\"layer\":".repeat(14);
+    let closers = "}".repeat(14);
+    let nested = format!("{layers}{{\"inner\":{quoted}}}{closers}");
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("extra_body", &nested)
         .finish();
