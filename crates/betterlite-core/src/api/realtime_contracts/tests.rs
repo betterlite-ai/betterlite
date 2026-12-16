@@ -611,12 +611,9 @@ async fn refusal_propagates_a_failed_close() {
 #[case::absent(None, "{\"model\": \"\"}")]
 #[case::empty(Some(""), "{\"model\": \"\"}")]
 #[case::plain(Some("m"), "{\"model\": \"m\"}")]
-#[case::quote(Some("a\"b"), "{\"model\": \"a\"b\"}")]
-#[case::newline(Some("a\nb"), "{\"model\": \"a\nb\"}")]
-fn cached_body_interpolates_the_model_without_escaping(
-    #[case] model: Option<&str>,
-    #[case] expected: &str,
-) {
+#[case::quote(Some("a\"b"), "{\"model\": \"a\\\"b\"}")]
+#[case::newline(Some("a\nb"), "{\"model\": \"a\\nb\"}")]
+fn cached_body_escapes_the_model(#[case] model: Option<&str>, #[case] expected: &str) {
     let cache = RealtimeRequestBodyCache::new();
     assert_eq!(cache.body(model), expected.as_bytes());
     assert_eq!(cache.occupancy().len, 1);

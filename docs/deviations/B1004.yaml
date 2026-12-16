@@ -15,3 +15,6 @@ deviations:
   - what: A realtime frame holding a lone UTF-16 surrogate escape such as "\ud800" is refused as invalid JSON, where Python's json.loads accepts it.
     why: A lone surrogate cannot be written as UTF-8, so a decoded frame would carry text betterlite cannot relay or store; Rust strings hold only valid Unicode.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/realtime_streaming.py#L106-L108
+  - what: RealtimeRequestBodyCache writes the model as an escaped JSON string, where LiteLLM pastes the model text between quotes.
+    why: A quote or backslash in a model name would otherwise change the JSON that authentication and model checks read.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/realtime_utils.py#L12
