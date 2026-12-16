@@ -18,7 +18,7 @@ use super::support::{
     FailureOptions, LegacyFixture, admit, assert_rate_limit_rejection, auth, deliver_event,
     deliver_failure, delivery_options, error_information, event, failure_event,
     failure_metadata_for, fixture, flush_tasks, hashed_key, key_for, log_failure, payload,
-    read_entry, request, requests_for, run_pre_call, upstream_error,
+    read_entry, request, requests_for, run_pre_call, upstream_error, upstream_error_with_headers,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
@@ -273,6 +273,43 @@ async fn legacy_failure_logger_frees_slot_when_admitted_payload_fields_are_exclu
     assert!(event.payload.error_str.is_none());
     assert!(event.payload.error_information.is_none());
     assert!(event.payload.litellm_call_id.is_none());
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+}
+
+#[tokio::test]
+async fn legacy_failure_logger_frees_slot_when_error_headers_resemble_rejection_marker() {
+    let fixture = fixture();
+    let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&auth);
+    let data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
+    let admitted = run_pre_call(&fixture.limiter, &auth, &data)
+        .await
+        .expect("the call admits");
+    flush_tasks(&fixture.tasks).await;
+    let error =
+        upstream_error_with_headers(&[(REJECTION_HEADER, "not-1"), ("x-upstream-trace", "1")]);
+    let event = deliver_failure(
+        &fixture,
+        &error,
+        failure_metadata_for(&admitted, &hash),
+        delivery_options("call-admitted", &[]),
+    )
+    .await;
+    let headers = event
+        .payload
+        .hidden_params
+        .additional_headers
+        .as_ref()
+        .expect("the failure payload keeps its additional headers");
+    assert!(matches!(
+        headers.get(REJECTION_HEADER),
+        Some(Json::Text(text)) if text.as_str() == "not-1"
+    ));
+    assert!(matches!(
+        headers.get("x-upstream-trace"),
+        Some(Json::Text(text)) if text.as_str() == "1"
+    ));
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }

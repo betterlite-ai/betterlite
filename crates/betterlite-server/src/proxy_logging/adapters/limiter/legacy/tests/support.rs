@@ -816,3 +816,11 @@ pub(super) async fn deliver_event(fixture: &LegacyFixture, event: Arc<LoggerEven
 pub(super) fn upstream_error(message: &str) -> ProxyHookError {
     proxy_error(500, String::from(message), BTreeMap::new())
 }
+
+pub(super) fn upstream_error_with_headers(headers: &[(&str, &str)]) -> ProxyHookError {
+    let map = headers
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect::<BTreeMap<String, String>>();
+    proxy_error(500, String::from("upstream failed"), map)
+}
