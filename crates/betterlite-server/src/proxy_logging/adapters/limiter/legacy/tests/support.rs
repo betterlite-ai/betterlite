@@ -744,7 +744,7 @@ pub(super) fn failure_payload(error: &ProxyHookError, call_id: &str) -> Standard
 pub(super) fn delivered_event(
     payload: StandardLoggingPayload,
     metadata: IndexMap<String, Json>,
-    options: FailureOptions<'_>,
+    options: &FailureOptions<'_>,
     fixture: &LegacyFixture,
 ) -> LoggerEvent {
     FailureDelivery {
@@ -772,7 +772,7 @@ pub(super) async fn deliver_failure(
     let event = Arc::new(delivered_event(
         failure_payload(error, options.call_id),
         metadata,
-        options,
+        &options,
         fixture,
     ));
     deliver_event(fixture, Arc::clone(&event)).await;

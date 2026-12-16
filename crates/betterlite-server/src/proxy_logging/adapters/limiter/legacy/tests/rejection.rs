@@ -187,7 +187,7 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_populated_error
     let excluded_fields = excluded(&["error_information", "litellm_call_id"]);
     let options = delivery_options("call-refused", &excluded_fields);
     let payload = failure_payload(&refused, options.call_id);
-    let event = Arc::new(delivered_event(payload, metadata, options, &fixture));
+    let event = Arc::new(delivered_event(payload, metadata, &options, &fixture));
     let error_str = event
         .payload
         .error_str
@@ -211,7 +211,7 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_upstream_error_
     let rejection_event = Arc::new(delivered_event(
         rejection_payload,
         metadata.clone(),
-        rejection_options,
+        &rejection_options,
         &fixture,
     ));
     let mut failed_payload = payload(None, Some("upstream failed"));
@@ -224,7 +224,7 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_upstream_error_
     let failed_event = Arc::new(delivered_event(
         failed_payload,
         metadata,
-        delivery_options("call-refused", &[]),
+        &delivery_options("call-refused", &[]),
         &fixture,
     ));
     deliver_event(&fixture, failed_event).await;
