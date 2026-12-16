@@ -98,16 +98,18 @@ impl BodySource for Source<'_> {
             &IndexMap::new(),
             uri.path(),
         );
-        let mut populated =
-            populate_request_parameters(&body, &path_params, &IndexMap::new(), uri.path());
+        let mut populated = body;
         for (name, value) in decode_query(uri.query().unwrap_or_default()) {
             // LiteLLM lets the path-derived vector_store_ids list replace a scalar query value.
-            if body.contains_key(&name)
-                || (name == "vector_store_ids" && path_params.contains_key(&name))
-            {
+            if name == "vector_store_ids" && path_params.contains_key(&name) {
                 continue;
             }
-            populated.insert(name, Json::Text(value.expose_secret().to_owned()));
+            populated
+                .entry(name)
+                .or_insert_with(|| Json::Text(value.expose_secret().to_owned()));
+        }
+        for (name, value) in path_params {
+            populated.entry(name).or_insert(value);
         }
         Ok(populated)
     }
