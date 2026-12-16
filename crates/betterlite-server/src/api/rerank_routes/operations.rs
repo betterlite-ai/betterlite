@@ -5,13 +5,14 @@ use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::api::rerank_provider_plan::dispatch::{
     OptionsRequest, Params, RerankOperations, SendRequest,
 };
+use betterlite_core::api::rerank_provider_plan::selection::SelectedConfig;
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_operations::choice::{
-    FamilyChoice, family_choice, map_with, optional_params, refusal,
+    FamilyChoice, family_choice, map_with, optional_params, refusal, watsonx,
 };
 use betterlite_provider::api::rerank_operations::send::send_via;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
@@ -68,6 +69,16 @@ impl<'call> ProxyOperations<'call> {
         request: SendRequest<'_>,
         logging: &mut LoggingState,
     ) -> Result<RerankResponse, Box<RawException>> {
+        if request.config == SelectedConfig::Watsonx {
+            return watsonx::send(
+                self.environment,
+                &self.client,
+                self.redactor,
+                request,
+                logging,
+            )
+            .await;
+        }
         match family_choice(request.config, request.provider) {
             FamilyChoice::Family(kind) => {
                 let config = self.family(kind);
@@ -95,6 +106,15 @@ impl<'call> ProxyOperations<'call> {
 impl RerankOperations for ProxyOperations<'_> {
     fn map_options(&self, request: OptionsRequest<'_>) -> Result<Params, Box<RawException>> {
         let (params, config, model, provider) = optional_params(request);
+        if config == SelectedConfig::Watsonx {
+            return watsonx::map_options(
+                self.environment,
+                self.client.clone(),
+                params,
+                model,
+                provider,
+            );
+        }
         match family_choice(config, provider) {
             FamilyChoice::Family(kind) => map_with(&self.family(kind), params, model, provider),
             FamilyChoice::HostedVllm => map_hosted(&self.hosted(), params, model, provider),
@@ -118,3 +138,5 @@ impl RerankOperations for ProxyOperations<'_> {
         self.send_config(request, logging)
     }
 }
+
+mod tests;
