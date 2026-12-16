@@ -10,6 +10,7 @@ use betterlite_tokenizer::image::header::image_type;
 use secrecy::SecretString;
 use std::time::Duration;
 
+pub mod image_media;
 mod tests;
 
 pub struct SpeechInput<'call> {

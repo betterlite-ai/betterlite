@@ -32,6 +32,9 @@ use std::sync::Arc;
 use betterlite_context::call_context::CallContext;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 
+use crate::api::vertex_media_bindings::image_media::{
+    ImageMediaPort, RoutedEdit, RoutedGeneration,
+};
 use crate::operation::call_types;
 use crate::operation::{CallResult, Entry, Operation};
 use crate::xai_mistral::dispatch as native_dispatch;
@@ -57,6 +60,7 @@ pub struct Dispatch {
     deployments: Vec<ChatDeployment>,
     rules: SharedRules,
     log: Arc<dyn CallLog>,
+    image_media: Option<Arc<dyn ImageMediaPort>>,
 }
 
 // the rule evaluator a caller injects, sized so the rules module's generic call accepts it
@@ -83,7 +87,14 @@ impl Dispatch {
             deployments,
             rules: SharedRules(rules),
             log,
+            image_media: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_image_media(mut self, media: Arc<dyn ImageMediaPort>) -> Self {
+        self.image_media = Some(media);
+        self
     }
 
     // one arm per entry; the futures are boxed so every entry keeps its own type
@@ -105,8 +116,8 @@ impl Dispatch {
             Operation::TextStream(request) => Box::pin(async move { text_stream::execute(request, context).await.map(CallResult::TextStream) }),
             Operation::Moderation(request) => Box::pin(async move { moderation::execute(request, context).await.map(CallResult::Moderation) }),
             Operation::Responses(request) => Box::pin(async move { responses::execute(request, context).await.map(CallResult::Responses) }),
-            Operation::ImageGeneration(request) => Box::pin(async move { image_generation::execute(request, context).await.map(CallResult::ImageGeneration) }),
-            Operation::ImageEdit(request) => Box::pin(async move { image_edit::execute(request, context).await.map(CallResult::ImageEdit) }),
+            Operation::ImageGeneration(mut request) => Box::pin(async move { if let Some(media) = self.image_media.clone() { request.calls = Arc::new(RoutedGeneration { media, inner: request.calls.clone() }); } image_generation::execute(request, context).await.map(CallResult::ImageGeneration) }),
+            Operation::ImageEdit(mut request) => Box::pin(async move { if let Some(media) = self.image_media.clone() { request.calls = Arc::new(RoutedEdit { media, inner: request.calls.clone() }); } image_edit::execute(request, context).await.map(CallResult::ImageEdit) }),
             Operation::VideoGeneration(request) => Box::pin(async move { video_generation::execute(request, context).await.map(CallResult::VideoGeneration) }),
             Operation::VideoList(request) => Box::pin(async move { video_list::execute(request, context).await.map(CallResult::VideoList) }),
             Operation::VideoStatus(request) => Box::pin(async move { video_status::execute(request, context).await.map(CallResult::VideoStatus) }),
