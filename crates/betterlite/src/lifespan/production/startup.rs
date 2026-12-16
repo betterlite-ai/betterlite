@@ -1,3 +1,4 @@
+use std::future;
 use std::io;
 use std::sync::{Arc, PoisonError};
 
@@ -181,10 +182,10 @@ impl StartupSteps for ProductionStartup {
         cfg: &'run Config,
         cache: &'run Arc<GatewayAuthCache>,
     ) -> StepUnit<'run> {
-        Box::pin(async move {
+        Box::pin(future::ready({
             super::budget::warm_spend(self, db, cfg, cache);
             Ok(())
-        })
+        }))
     }
 
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
@@ -196,7 +197,7 @@ impl StartupSteps for ProductionStartup {
     }
 
     fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run> {
-        Box::pin(async move { super::budget::update_team_budgets(self, db, cfg).await })
+        super::budget::update_team_budgets(self, db, cfg)
     }
 
     fn ui_settings<'run>(

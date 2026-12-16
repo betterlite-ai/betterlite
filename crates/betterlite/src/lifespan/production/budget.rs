@@ -38,7 +38,7 @@ use super::ProductionStartup;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::StepError;
-use crate::lifespan::ports::StepResult;
+use crate::lifespan::ports::{Db, StepFuture, StepResult};
 use crate::lifespan::production::{
     GLOBAL_SPEND_DEADLINE_SECONDS, IN_MEMORY_CACHE_KIB, TEAM_BUDGET_DEADLINE_SECONDS,
 };
@@ -169,19 +169,27 @@ fn teams_list(cfg: &Config) -> StepResult<Option<&DefaultUserParams>> {
     }
 }
 
-pub(super) async fn update_team_budgets(
+fn team_budget_inputs<'cfg>(
     steps: &ProductionStartup,
-    db: &DatabaseHandle,
-    cfg: &Config,
-) -> StepResult<()> {
+    cfg: &'cfg Config,
+) -> StepResult<Option<(&'cfg DefaultUserParams, SecretString)>> {
     let Some(params) = teams_list(cfg)? else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(master_key) = steps.cached_master_key(cfg) else {
         let error = io::Error::other("master_key is required to update default team budgets");
         return Err(StepError::new("default_team_budgets", error));
     };
-    let budgets = DatabaseTeamBudgets {
+    Ok(Some((params, master_key)))
+}
+
+fn team_budget_store(
+    steps: &ProductionStartup,
+    db: &DatabaseHandle,
+    cfg: &Config,
+    master_key: &SecretString,
+) -> StepResult<DatabaseTeamBudgets> {
+    Ok(DatabaseTeamBudgets {
         database: db.clone(),
         reset: cfg.sections.budget_reset.clone(),
         zones: steps.zone_database(),
@@ -198,10 +206,23 @@ pub(super) async fn update_team_budgets(
         invalidation: Arc::new(build_invalidation(cfg)?),
         inflight: Arc::new(MembershipInflight::<MembershipLoad>::default()),
         deadline_seconds: TEAM_BUDGET_DEADLINE_SECONDS,
-    };
-    update_default_team_budgets(Some(params), &master_key, &budgets)
-        .await
-        .map_err(|error| StepError::new("default_team_budgets", error))
+    })
+}
+
+pub(super) fn update_team_budgets<'run>(
+    steps: &'run ProductionStartup,
+    db: Db<'run>,
+    cfg: &'run Config,
+) -> StepFuture<'run, ()> {
+    Box::pin(async move {
+        let Some((params, master_key)) = team_budget_inputs(steps, cfg)? else {
+            return Ok(());
+        };
+        let budgets = team_budget_store(steps, db, cfg, &master_key)?;
+        update_default_team_budgets(Some(params), &master_key, &budgets)
+            .await
+            .map_err(|error| StepError::new("default_team_budgets", error))
+    })
 }
 
 fn build_invalidation(cfg: &Config) -> StepResult<AuthInvalidation> {
