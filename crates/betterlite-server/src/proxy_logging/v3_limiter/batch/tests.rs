@@ -36,6 +36,7 @@ use betterlite_rate_limit::token_estimation::services::{
     GenAiTranslation, GenAiTranslationRequest, InputTokenCounter, ResponsesInput,
     ResponsesInputRequest, TokenCounterRequest, TranslatedChat,
 };
+use betterlite_rate_limit::windowed_admission::WindowedAdmissionError;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
@@ -407,6 +408,25 @@ async fn batch_limiter_skips_file_without_configured_limits() {
         created.state.lock().unwrap().batch_enqueued_reservation,
         None
     );
+}
+
+#[tokio::test]
+async fn batch_limiter_malformed_file_id_answers_unverifiable() {
+    let rig = rig(FILE);
+    let auth = auth(r#"{"api_key":"key-1","tpm_limit":20}"#);
+    let stash = RequestStashSlot::default();
+    let mut data = RequestData::new();
+    data.insert("input_file_id".to_owned(), number(1_i64));
+    let result = rig
+        .limiter
+        .hook
+        .pre_call_hook(hook_request(&auth, &mut data, &stash))
+        .await;
+    let failed = result.unwrap_err();
+    let PreCallHookError::Admission(WindowedAdmissionError::Unverifiable(error)) = failed else {
+        panic!("expected unverifiable, got {failed:?}");
+    };
+    assert_eq!(error.status_code, 400_u16);
 }
 
 #[test]
