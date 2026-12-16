@@ -15,7 +15,7 @@ use std::convert::Infallible;
 use std::error::Error as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Barrier, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -216,7 +216,7 @@ fn selection_installs_and_drops_through_the_lookup_cell() {
 struct RetirementProbe {
     notify_drop: SyncSender<()>,
     ran_on_runtime: Arc<AtomicBool>,
-    gate: Option<Arc<(Mutex<bool>, Condvar)>>,
+    gate: Option<Arc<Barrier>>,
 }
 
 impl Drop for RetirementProbe {
@@ -225,17 +225,13 @@ impl Drop for RetirementProbe {
             .store(Handle::try_current().is_ok(), Ordering::SeqCst);
         let _sent = self.notify_drop.try_send(());
         if let Some(gate) = &self.gate {
-            let (locked, ready) = &**gate;
-            let mut released = locked.lock().unwrap_or_else(PoisonError::into_inner);
-            while !*released {
-                released = ready.wait(released).unwrap_or_else(PoisonError::into_inner);
-            }
+            let _arrived = gate.wait();
         }
     }
 }
 
 impl CustomSecretManager for RetirementProbe {
-    fn secret_manager_name(&self) -> &str {
+    fn secret_manager_name(&self) -> &'static str {
         "retirement-probe"
     }
 
@@ -262,7 +258,7 @@ struct ProbeHandle {
     ran_on_runtime: Arc<AtomicBool>,
 }
 
-fn probe_manager(gate: Option<Arc<(Mutex<bool>, Condvar)>>) -> (ManagerState, ProbeHandle) {
+fn probe_manager(gate: Option<Arc<Barrier>>) -> (ManagerState, ProbeHandle) {
     let (notify_drop, finished) = sync_channel(1);
     let ran_on_runtime = Arc::new(AtomicBool::new(true));
     let probe = RetirementProbe {
@@ -342,7 +338,7 @@ async fn replacing_retires_the_previous_manager_off_the_runtime() {
 #[test]
 fn dropping_the_selection_drains_a_retiring_manager() {
     let lookup = SecretLookup::environment_only();
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let gate = Arc::new(Barrier::new(2));
     let mut selection =
         SelectingSecretManager::new(Arc::clone(&lookup.manager), Settings::default(), None);
     let (manager, probe) = probe_manager(Some(Arc::clone(&gate)));
@@ -368,9 +364,7 @@ fn dropping_the_selection_drains_a_retiring_manager() {
             .recv_timeout(Duration::from_millis(100))
             .is_err()
     );
-    let (locked, ready) = &*gate;
-    *locked.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    ready.notify_all();
+    let _arrived = gate.wait();
     finished_rx
         .recv_timeout(Duration::from_secs(5))
         .expect("the selection drop waits for the retiring worker");

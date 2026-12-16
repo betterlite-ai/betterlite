@@ -68,9 +68,9 @@ impl Drop for RetireWorker {
 }
 
 pub struct SelectingSecretManager {
-    pub manager: SharedManager,
-    pub settings: Settings,
-    pub ssl_verify: Option<VerifySetting>,
+    manager: SharedManager,
+    settings: Settings,
+    ssl_verify: Option<VerifySetting>,
     worker: RetireWorker,
 }
 

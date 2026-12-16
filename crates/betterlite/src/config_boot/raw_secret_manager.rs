@@ -69,12 +69,8 @@ impl RawSecretManager {
         env: &BTreeMap<String, String>,
         litellm_ssl_verify: Option<&VerifySetting>,
     ) -> Result<(), RawSecretManagerError> {
-        let initial = self
-            .lookup
-            .manager
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let cell = &self.lookup.manager;
+        let initial = cell.read().unwrap_or_else(PoisonError::into_inner).clone();
         if Self::has_client(initial.as_deref()) {
             return Ok(());
         }
