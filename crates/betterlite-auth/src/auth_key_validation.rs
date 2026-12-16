@@ -16,8 +16,10 @@ use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
+use std::fmt;
 
 use crate::auth_errors::conversion::AuthFailure;
+use crate::auth_errors::request_state::JsonKeys;
 use crate::auth_model_budgets::end_user::EndUserParams;
 use crate::resolved_key::auth::{AuthError, AuthInput, ParentOtelSpan, UserAPIKeyAuth};
 use crate::user_roles::UserRole;
@@ -36,19 +38,37 @@ pub struct ValidationRequest {
     pub end_user_object: Option<LiteLLMEndUserTable>,
 }
 
-#[derive(Debug)]
 pub struct ValidationOutcome {
     pub token: UserAPIKeyAuth,
     pub request_data: JsonObject,
 }
 
-#[derive(Debug, thiserror::Error)]
+impl fmt::Debug for ValidationOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValidationOutcome")
+            .field("token", &self.token)
+            .field("request_data", &JsonKeys(&self.request_data))
+            .finish()
+    }
+}
+
+#[derive(thiserror::Error)]
 #[error("{source}")]
 pub struct ValidationFailure {
     #[source]
     pub source: Box<AuthFailure>,
     pub identity: Option<UserAPIKeyAuth>,
     pub request_data: JsonObject,
+}
+
+impl fmt::Debug for ValidationFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValidationFailure")
+            .field("source", &self.source)
+            .field("identity", &self.identity)
+            .field("request_data", &JsonKeys(&self.request_data))
+            .finish()
+    }
 }
 pub fn constructed_identity(
     api_key: Option<&SecretString>,

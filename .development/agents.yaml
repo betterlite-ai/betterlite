@@ -72,6 +72,12 @@ roles:
   worker:
     instructions: roles/worker.md
     ladder:
+      - runner: claude-worker
+        model: claude-opus-5-5
+        effort: high
+        attempts: 2
+        timeout_minutes: 180
+        tasks: [B10358, B10365, B10294, B10299, B10295, B10297, B10359, B10361, B10298, B8610, B9320, B8656, B8613, B8891, B10300, B10309, B8742, B10345, B10342, B10334, B8632, B10343, B10341, B8633, B8803, B3815, B10331, B8668, B105, B8626, B8625, B8728, B9950, B077, B136, B10325, B10360, B9761, B10362, B10366, B8673, B10363, B091, B9764, B149]
       - runner: codex-worker
         model: gpt-6.3-astra
         effort: high
