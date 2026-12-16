@@ -144,11 +144,8 @@ fn masked_json_text(masker: &SensitiveDataMasker, text: &str, depth: usize) -> S
         return REDACTED.to_owned();
     }
     let Ok(parsed) = serde_json::from_str::<Json>(text) else {
-        return text.to_owned();
+        return REDACTED.to_owned();
     };
-    if !matches!(&parsed, Json::Object(_) | Json::List(_)) {
-        return text.to_owned();
-    }
     let masked = masked_json(masker, &parsed, depth.saturating_add(1));
     if masked == parsed {
         return text.to_owned();
@@ -157,9 +154,6 @@ fn masked_json_text(masker: &SensitiveDataMasker, text: &str, depth: usize) -> S
 }
 
 fn masked_json(masker: &SensitiveDataMasker, value: &Json, depth: usize) -> Json {
-    if depth > MAX_QUERY_JSON_DEPTH {
-        return Json::Text(REDACTED.to_owned());
-    }
     match value {
         Json::Null => Json::Null,
         Json::Bool(flag) => Json::Bool(*flag),
