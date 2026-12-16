@@ -78,6 +78,8 @@ description: >-
 scope:
   paths:
     - "crates/betterlite-provider/src/watsonx_transcription/config.rs"
+    - crates/betterlite-provider/src/watsonx_transcription/tests.rs
+    - docs/deviations/B9220.yaml
     - crates/betterlite-server/src/api/audio_routes/production.rs
     - crates/betterlite-server/src/api/audio_routes/production/**
     - crates/betterlite-provider/src/api/rerank_operations/choice.rs
