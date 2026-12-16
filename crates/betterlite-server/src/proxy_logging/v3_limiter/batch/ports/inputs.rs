@@ -6,7 +6,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_rate_limit::token_estimation::services::{InputTokenCounter, TokenCounterRequest};
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::{
-    Message, MessageContent, Part, TextInput, TokenRequest, ToolCall,
+    Message, MessageContent, Part, TextInput, TokenRequest, ToolCall, ToolChoice,
 };
 use std::{convert::Infallible, sync::Arc};
 pub struct InputTokenCounterPort {
@@ -19,12 +19,13 @@ impl BatchTokenCounter for InputTokenCounterPort {
             .messages
             .map(|items| items.iter().map(message_to_json).collect());
         let text = request.text.map(text_input_to_json);
+        let tool_choice = request.tool_choice.map(tool_choice_to_json);
         let query = TokenCounterRequest {
             model: request.model,
             messages: messages.as_deref(),
             text: text.as_ref(),
             tools: request.tools,
-            tool_choice: None,
+            tool_choice: tool_choice.as_ref(),
         };
         let counted = self.counter.count_tokens(&query).await;
         match counted {
@@ -88,6 +89,19 @@ fn text_input_to_json(text: &TextInput) -> Json {
     match text {
         TextInput::One(text) => Json::Text(text.clone()),
         TextInput::Many(parts) => Json::List(parts.iter().cloned().map(Json::Text).collect()),
+    }
+}
+fn tool_choice_to_json(choice: &ToolChoice) -> Json {
+    match choice {
+        ToolChoice::Mode(mode) => Json::Text(mode.clone()),
+        ToolChoice::Named(named) => {
+            let name = Json::Text(named.function.name.clone());
+            let function = JsonObject::from([("name".to_owned(), name)]);
+            Json::Object(JsonObject::from([
+                ("type".to_owned(), Json::Text("function".to_owned())),
+                ("function".to_owned(), Json::Object(function)),
+            ]))
+        }
     }
 }
 #[derive(Clone)]
