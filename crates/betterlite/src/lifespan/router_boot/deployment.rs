@@ -119,7 +119,7 @@ impl Resolver<'_> {
         })
     }
 
-    fn convert_numeric_params(
+    pub(super) fn convert_numeric_params(
         source: &ConfigObject,
         resolved: &mut ResolvedValue,
     ) -> Result<(), RouterBootError> {
@@ -133,9 +133,9 @@ impl Resolver<'_> {
         else {
             return Ok(());
         };
-        for (key, source_value) in source_params {
-            if let Some((_, value)) = params.iter_mut().find(|(name, _)| name == key) {
-                *value = numeric_param(key, source_value, value.clone())?;
+        for (key, value) in params {
+            if let Some(source_value) = source_params.get(key) {
+                numeric_param(key, source_value, value)?;
             }
         }
         Ok(())
@@ -213,41 +213,23 @@ impl Resolver<'_> {
 fn numeric_param(
     key: &str,
     source: &ConfigValue,
-    resolved: ResolvedValue,
-) -> Result<ResolvedValue, RouterBootError> {
-    let numeric = INTEGER_PARAMS.contains(&key)
-        || IO_LIMIT_PARAMS.contains(&key)
-        || FLOAT_PARAMS.contains(&key);
-    if !numeric {
-        return Ok(resolved);
-    }
-    let text = match resolved {
-        ResolvedValue::Text(text) => text,
-        other @ (ResolvedValue::Null
-        | ResolvedValue::Bool(_)
-        | ResolvedValue::Number(_)
-        | ResolvedValue::Secret(_)
-        | ResolvedValue::List(_)
-        | ResolvedValue::Object(_)) => return Ok(other),
+    resolved: &mut ResolvedValue,
+) -> Result<(), RouterBootError> {
+    let ResolvedValue::Text(text) = resolved else {
+        return Ok(());
     };
     let name = raw::source_name(key, source);
-    if IO_LIMIT_PARAMS.contains(&key) {
-        let Some(integer) = number::<i64>(name, &text)? else {
-            return Ok(ResolvedValue::Null);
-        };
-        return Ok(ResolvedValue::Number(Number::from(integer)));
-    }
-    if INTEGER_PARAMS.contains(&key) {
-        let Some(integer) = number::<u32>(name, &text)? else {
-            return Ok(ResolvedValue::Null);
-        };
-        return Ok(ResolvedValue::Number(Number::from(integer)));
-    }
-    let Some(seconds) = number::<f64>(name, &text)? else {
-        return Ok(ResolvedValue::Null);
+    let converted = if IO_LIMIT_PARAMS.contains(&key) {
+        number::<i64>(name, text)?.map(Number::from)
+    } else if INTEGER_PARAMS.contains(&key) {
+        number::<u32>(name, text)?.map(Number::from)
+    } else if FLOAT_PARAMS.contains(&key) {
+        number::<f64>(name, text)?
+            .map(|seconds| Number::from_f64(seconds).ok_or_else(|| number_error(name)))
+            .transpose()?
+    } else {
+        return Ok(());
     };
-    Number::from_f64(seconds).map_or_else(
-        || Err(number_error(name)),
-        |converted| Ok(ResolvedValue::Number(converted)),
-    )
+    *resolved = converted.map_or(ResolvedValue::Null, ResolvedValue::Number);
+    Ok(())
 }

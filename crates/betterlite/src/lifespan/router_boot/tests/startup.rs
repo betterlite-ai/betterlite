@@ -25,6 +25,7 @@ use serde_json::Number;
 use super::super::RouterBootError;
 use super::super::cache;
 use super::super::deployment::{Context, Deployment, Resolver};
+use super::super::value::ResolvedValue;
 use super::HEURISTIC_LIMIT_MESSAGE;
 use super::support::{
     AttachCall, BootEnv, config_from, config_object, config_with_lookup, environment, list, object,
@@ -385,6 +386,38 @@ fn assert_numeric_params(params: &JsonObject) {
         params["stream_timeout"],
         Json::Number(Number::from_f64(12.5_f64).expect("finite"))
     );
+}
+
+#[test]
+fn numeric_conversion_reuses_non_numeric_parameter_storage() {
+    let source = config_object(vec![(
+        "litellm_params",
+        object(vec![("headers", object(vec![])), ("rpm", text("60"))]),
+    )]);
+    let headers = vec![(
+        "Authorization".to_owned(),
+        ResolvedValue::Secret(SecretString::from("credential")),
+    )];
+    let original = headers.as_ptr();
+    let mut resolved = ResolvedValue::Object(vec![(
+        "litellm_params".to_owned(),
+        ResolvedValue::Object(vec![
+            ("headers".to_owned(), ResolvedValue::Object(headers)),
+            ("rpm".to_owned(), ResolvedValue::Text("60".to_owned())),
+        ]),
+    )]);
+    Resolver::convert_numeric_params(&source, &mut resolved).expect("the rate limit converts");
+    let ResolvedValue::Object(fields) = resolved else {
+        panic!("the deployment stays an object");
+    };
+    let ResolvedValue::Object(params) = &fields[0].1 else {
+        panic!("the parameters stay an object");
+    };
+    let ResolvedValue::Object(retained) = &params[0].1 else {
+        panic!("the headers stay an object");
+    };
+    assert_eq!(retained.as_ptr(), original);
+    assert!(matches!(&params[1].1, ResolvedValue::Number(rate) if rate.as_u64() == Some(60)));
 }
 
 #[test]
