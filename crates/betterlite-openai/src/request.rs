@@ -18,7 +18,7 @@ pub type HeaderEntries = IndexMap<String, String>;
 const LITELLM_REQUEST_KEYS: &str = "api_base api_key api_version base_url caching context_window_fallback_dict max_retries mock_delay mock_timeout num_retries stream_timeout timeout";
 const MAX_SUPPLIED_HEADERS: usize = 1024;
 const MAX_SUPPLIED_HEADER_BYTES: usize = 0x0000_F000;
-const CREDENTIAL_HEADERS: &str = "authorization proxy-authorization cookie set-cookie ocp-apim-subscription-key x-auth-token x-id-token x-refresh-token x-amz-security-token";
+const CREDENTIAL_HEADERS: &str = "authorization proxy-authorization cookie set-cookie ocp-apim-subscription-key x-auth-token x-id-token x-refresh-token x-amz-security-token x-databricks-token x-mcp-auth";
 
 #[derive(serde::Deserialize)]
 struct HeaderFields {
@@ -51,10 +51,13 @@ fn validate_supplied(headers: &HeaderEntries) -> Result<(), serde_json::Error> {
 }
 
 // A multi-entry header map keeps its JSON text in the passthrough value so the order read from the source survives without serde_json's preserve_order feature; serializing writes it back as a map.
-pub(crate) fn serialize_passthrough<S: Serializer>(
+pub(crate) fn serialize_passthrough<S>(
     passthrough: &IndexMap<String, Value>,
     serializer: S,
-) -> Result<S::Ok, S::Error> {
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
     let mut map = serializer.serialize_map(Some(passthrough.len()))?;
     for (name, value) in passthrough {
         if matches!(name.as_str(), "headers" | "extra_headers")
@@ -110,7 +113,7 @@ impl ChatRequest {
 
     pub fn supplied_header_entries(&self) -> Result<HeaderEntries, serde_json::Error> {
         let mut merged = self.header_entries("headers")?.unwrap_or_default();
-        merged.extend(self.header_entries("extra_headers")?);
+        merged.extend(self.header_entries("extra_headers")?.unwrap_or_default());
         validate_supplied(&merged)?;
         Ok(merged)
     }

@@ -396,5 +396,7 @@ fn credential_headers_include_subscription_keys_and_tokens_but_exclude_traces() 
     assert!(super::is_credential_header("ocp-apim-subscription-key"));
     assert!(super::is_credential_header("x-api-key"));
     assert!(super::is_credential_header("x-access-token"));
+    assert!(super::is_credential_header("x-databricks-token"));
+    assert!(super::is_credential_header("x-mcp-auth"));
     assert!(!super::is_credential_header("x-trace"));
 }
