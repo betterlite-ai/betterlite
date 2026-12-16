@@ -1,0 +1,9 @@
+kind: helper
+name: bedrock-services-batch-create
+call:
+  bedrock_services_services: {"action": {"kind": "create", "value": "s3://store/base/litellm-bedrock-files-amazon.titan-embed-text-v2-0-11111111-2222-4333-8444-555555555555.jsonl"}, "replies": [{"status": 200, "body": "{\"jobArn\": \"arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/job123\", \"status\": \"InProgress\"}"}]}
+calls:
+  - bedrock_services_services: {"action": {"kind": "create", "value": "s3://store/base/litellm-bedrock-files-amazon.titan-embed-text-v2-0-11111111-2222-4333-8444-555555555555.jsonl"}, "replies": [{"status": 403, "body": "{\"message\": \"Access denied\"}"}]}
+  - bedrock_services_services: {"action": {"kind": "upload", "value": "{\"custom_id\":\"row\",\"url\":\"/v1/embeddings\",\"body\":{\"model\":\"amazon.titan-embed-text-v2:0\",\"input\":\"hello\"}}"}, "replies": [{"status": 200, "body": ""}]}
+env: {LITELLM_RUST: "false", LITELLM_LOCAL_MODEL_COST_MAP: "True"}
+compare: {ignore: []}

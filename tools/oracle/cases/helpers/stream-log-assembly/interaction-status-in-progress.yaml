@@ -1,0 +1,12 @@
+kind: helper
+name: stream-log-assembly-interaction-status-in-progress
+call:
+  b9840:
+    step: assemble
+    stream: true
+    call_type: acreate
+    result:
+      status: in_progress
+env: {}
+compare:
+  ignore: []
