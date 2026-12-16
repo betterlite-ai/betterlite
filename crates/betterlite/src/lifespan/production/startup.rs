@@ -181,16 +181,15 @@ impl StartupSteps for ProductionStartup {
 
     fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
         Box::pin(async move {
-            let inputs = self
+            let pending = self
                 .background_inputs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
-            let Some(inputs) = inputs else {
-                return Ok(None);
-            };
-            let jobs = self.register_jobs(inputs).await?;
-            Ok(Some(jobs))
+            match pending {
+                Some(inputs) => self.register_jobs(inputs).await.map(Some),
+                None => Ok(None),
+            }
         })
     }
 
@@ -219,8 +218,11 @@ impl StartupSteps for ProductionStartup {
         cfg: &'run Config,
     ) -> StepUnit<'run> {
         Box::pin(async move {
-            super::startup_helpers::spawn_background_health(self, db, cfg);
-            Ok::<(), StepError>(())
+            if !cfg.sections.health_check_settings.background_health_checks {
+                return Ok(());
+            }
+            super::health::spawn(self, db, cfg);
+            Ok(())
         })
     }
 

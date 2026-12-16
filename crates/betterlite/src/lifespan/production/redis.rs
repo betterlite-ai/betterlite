@@ -35,25 +35,15 @@ struct MissingTargetsProbe {
     attached: AtomicBool,
 }
 
-impl MissingTargetsProbe {
-    fn record(&self) {
-        self.attached.store(true, Ordering::SeqCst);
-    }
-
-    fn attached(&self) -> bool {
-        self.attached.load(Ordering::SeqCst)
-    }
-}
-
 impl UsageCacheTarget for MissingTargetsProbe {
     fn attach_redis(&self, _redis: Arc<RedisCache>, _default_ttl: Option<f64>) {
-        self.record();
+        self.attached.store(true, Ordering::SeqCst);
     }
 }
 
 impl ConfigCacheTarget for MissingTargetsProbe {
     fn replace_redis(&self, _redis: Arc<RedisCache>) {
-        self.record();
+        self.attached.store(true, Ordering::SeqCst);
     }
 }
 
@@ -134,7 +124,7 @@ pub(super) async fn attach_usage_redis(
             selected = persisted;
         }
     }
-    if targets.is_none() && probe.attached() {
+    if targets.is_none() && probe.attached.load(Ordering::SeqCst) {
         return Err(StepError::new("select_usage_redis", MissingCacheTargets));
     }
     Ok(selected)

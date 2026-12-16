@@ -41,7 +41,7 @@ async fn remove_job_from_scheduler(
         proxy_scheduler.pause();
     }
     shutdown
-        .remove_model_info_job(proxy, Some(&mut proxy_scheduler))
+        .remove_info_job(proxy, Some(&mut proxy_scheduler))
         .await
         .unwrap();
     if pause {
@@ -61,10 +61,7 @@ async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
         .model_info_refresh(&config, &env, None, None, settings)
         .await
         .unwrap();
-    shutdown
-        .remove_model_info_job(&mut private, None)
-        .await
-        .unwrap();
+    shutdown.remove_info_job(&mut private, None).await.unwrap();
     let ModelInfoRefresh::Private(scheduler) = private else {
         panic!("the default refresh owns a private scheduler");
     };
@@ -81,7 +78,7 @@ async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
     stopped_scheduler.shutdown();
     let mut stopped_refresh = ModelInfoRefresh::Private(stopped_scheduler);
     shutdown
-        .remove_model_info_job(&mut stopped_refresh, None)
+        .remove_info_job(&mut stopped_refresh, None)
         .await
         .unwrap();
     let ModelInfoRefresh::Private(final_scheduler) = stopped_refresh else {
@@ -94,15 +91,9 @@ async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
 async fn remove_model_info_job_handles_each_refresh_kind() {
     let shutdown = test_shutdown();
     let mut disabled = ModelInfoRefresh::Disabled;
-    shutdown
-        .remove_model_info_job(&mut disabled, None)
-        .await
-        .unwrap();
+    shutdown.remove_info_job(&mut disabled, None).await.unwrap();
     let mut proxy = ModelInfoRefresh::Proxy;
-    shutdown
-        .remove_model_info_job(&mut proxy, None)
-        .await
-        .unwrap();
+    shutdown.remove_info_job(&mut proxy, None).await.unwrap();
     remove_job_from_scheduler(&shutdown, &mut proxy, false).await;
     remove_job_from_scheduler(&shutdown, &mut proxy, true).await;
     remove_job_from_private_schedulers(&shutdown).await;

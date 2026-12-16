@@ -66,7 +66,7 @@ impl Runner<'_> {
         let steps = self.inputs.steps;
         let database = self.started.database;
         if let Some(job) = self.started.model_info.as_mut() {
-            step!(RemoveModelInfoJob => steps.remove_model_info_job(job, self.started.scheduler.as_mut()));
+            step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.scheduler.as_mut()));
         }
         step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.scheduler.as_mut()));
         step!(StartShutdown => steps.start_shutdown(&self.started.shutdown_state));

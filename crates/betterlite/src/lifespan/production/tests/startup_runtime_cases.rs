@@ -32,7 +32,7 @@ async fn stop_health(startup: &ProductionStartup) {
 async fn wait_for_unhealthy(startup: &ProductionStartup) {
     timeout(Duration::from_secs(10), async {
         loop {
-            if startup.health_results().snapshot().unhealthy_count == 1 {
+            if startup.health_results.snapshot().unhealthy_count == 1 {
                 return;
             }
             yield_now().await;
@@ -80,7 +80,7 @@ async fn background_health_checks_probe_live_deployments_without_a_database() {
         .await
         .unwrap();
     wait_for_unhealthy(&startup).await;
-    let snapshot = startup.health_results().snapshot();
+    let snapshot = startup.health_results.snapshot();
     assert_eq!(snapshot.unhealthy_count, 1);
     assert_eq!(snapshot.healthy_count, 0);
     stop_health(&startup).await;

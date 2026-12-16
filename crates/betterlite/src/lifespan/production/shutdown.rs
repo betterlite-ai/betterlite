@@ -5,17 +5,13 @@ use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_billing::lifecycle::shutdown_recorder;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_db::gateway_request_tracking::flush_gateway_requests::flush_gateway_requests as flush_requests;
-use betterlite_db::spend_flush::redis::jobs::SPEND_JOB_RETRIES;
-use betterlite_db::spend_flush::redis::leader::dispatch::{
-    SpendFlushPass, SpendUpdateTransactionHandler as Handler,
-};
 use betterlite_logging::langfuse_channels::flush_langfuse_tracing as flush_langfuse;
 use betterlite_redis::request_batch::registry::drain_post_call_redis_batches as drain_redis_batches;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server_ops::database_startup::native::Running;
 
-use super::shutdown_ports::{BoundedGatewayRequests, LogsAdapter, PassAdapter};
+use super::shutdown_ports::{BoundedGatewayRequests, drain_logs, flush_spend};
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
 use crate::job_scheduler::env::ShutdownTimeouts;
 use crate::job_scheduler::shutdown::{
@@ -60,23 +56,17 @@ impl ProductionShutdown {
 }
 
 impl ShutdownSteps for ProductionShutdown {
-    fn remove_model_info_job<'run>(
-        &'run self,
-        job: Job<'run>,
-        scheduler: SchedRef<'run>,
-    ) -> StepUnit<'run> {
+    fn remove_info_job<'run>(&'run self, job: Job<'run>, sched: SchedRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            job.shutdown(scheduler)
+            job.shutdown(sched)
                 .map_err(|error| StepError::new("remove_model_info_job", error))
         })
     }
 
     fn pause_scheduled_jobs<'run>(&'run self, scheduler: SchedRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(active) = scheduler {
-                pause_jobs(active);
-            }
-            Ok::<(), StepError>(())
+            pause_step(scheduler);
+            Ok(())
         })
     }
 
@@ -114,10 +104,8 @@ impl ShutdownSteps for ProductionShutdown {
 
     fn drain_spend_producer<'run>(&'run self, producer: ProducerRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(active) = producer {
-                active.drain().await;
-            }
-            Ok::<(), StepError>(())
+            drain_step(producer).await;
+            Ok(())
         })
     }
 
@@ -139,45 +127,29 @@ impl ShutdownSteps for ProductionShutdown {
 
     fn flush_spend_counters<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            let Some(rt) = runtime else {
-                return Ok::<(), StepError>(());
-            };
-            let redis = PassAdapter(Arc::clone(&self.redis_pass));
-            let memory = PassAdapter(Arc::clone(&self.memory_pass));
-            Handler::select(rt.settings.use_redis_transaction_buffer, &redis, &memory)
-                .commit_spend_updates(SPEND_JOB_RETRIES)
-                .await
-                .map_err(|error| StepError::new("flush_spend_counters", error))
+            flush_spend(runtime, &self.redis_pass, &self.memory_pass).await?;
+            Ok(())
         })
     }
 
     fn drain_spend_logs<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            let Some(rt) = runtime else {
-                return Ok::<(), StepError>(());
-            };
-            let logs = LogsAdapter(Arc::clone(&self.spend_logs));
-            rt.shutdown(&logs)
-                .await
-                .map_err(|error| StepError::new("drain_spend_logs", error))
+            drain_logs(runtime, &self.spend_logs).await?;
+            Ok(())
         })
     }
 
     fn stop_config_sync<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(active) = sync {
-                active.stop_config_sync().await;
-            }
-            Ok::<(), StepError>(())
+            stop_config_step(sync).await;
+            Ok(())
         })
     }
 
     fn stop_auth_invalidation<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(active) = sync {
-                active.stop_auth_invalidation().await;
-            }
-            Ok::<(), StepError>(())
+            stop_auth_step(sync).await;
+            Ok(())
         })
     }
 
@@ -194,8 +166,10 @@ impl ShutdownSteps for ProductionShutdown {
         acc: GatewayRef<'run>,
     ) -> StepUnit<'run> {
         Box::pin(async move {
-            let database =
-                BoundedGatewayRequests::from_store(Arc::clone(&db.store), self.gateway_deadline);
+            let database = BoundedGatewayRequests {
+                store: Arc::clone(&db.store),
+                deadline: self.gateway_deadline,
+            };
             flush_requests(&database, acc, None).await;
             Ok::<(), StepError>(())
         })
@@ -243,14 +217,42 @@ impl ShutdownSteps for ProductionShutdown {
 
     fn billing_metrics_shutdown<'run>(&'run self, registry: RegistryRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(active) = registry {
-                shutdown_recorder(active);
-            }
-            Ok::<(), StepError>(())
+            shutdown_metrics(registry);
+            Ok(())
         })
     }
 
     fn flush_langfuse(&self) -> StepFuture<'_, Option<bool>> {
         Box::pin(async move { Ok::<_, StepError>(Some(flush_langfuse(LANGFUSE_FLUSH_MS).await)) })
+    }
+}
+
+fn pause_step(scheduler: SchedRef<'_>) {
+    if let Some(active) = scheduler {
+        pause_jobs(active);
+    }
+}
+
+async fn drain_step(producer: ProducerRef<'_>) {
+    if let Some(active) = producer {
+        active.drain().await;
+    }
+}
+
+async fn stop_config_step(sync: SyncRef<'_>) {
+    if let Some(active) = sync {
+        active.stop_config_sync().await;
+    }
+}
+
+async fn stop_auth_step(sync: SyncRef<'_>) {
+    if let Some(active) = sync {
+        active.stop_auth_invalidation().await;
+    }
+}
+
+fn shutdown_metrics(registry: RegistryRef<'_>) {
+    if let Some(active) = registry {
+        shutdown_recorder(active);
     }
 }

@@ -150,11 +150,3 @@ pub(super) async fn sync_ui_settings_step(db: Db<'_>, cfg: &Config) -> SettingsS
     sync_ui_settings(Some(repository_port), target).await;
     settings
 }
-
-pub(super) fn spawn_background_health(
-    startup: &ProductionStartup,
-    db: Option<Db<'_>>,
-    cfg: &Config,
-) {
-    super::health::spawn(startup, db, cfg);
-}

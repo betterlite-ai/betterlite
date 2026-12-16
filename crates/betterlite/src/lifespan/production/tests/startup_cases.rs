@@ -536,7 +536,7 @@ fn judge_detector() -> PromptInjectionDetection {
 
 fn startup_with_judge_detector() -> ProductionStartup {
     let startup = detached_startup();
-    startup.register_prompt_injection_detector(judge_detector());
+    startup.register_prompt_detector(judge_detector());
     startup
 }
 
@@ -560,10 +560,7 @@ async fn prompt_injection_validates_the_judge_model() {
         &[],
     );
     startup.prompt_injection(&valid).await.unwrap();
-    assert_eq!(
-        startup.prompt_injection_detectors().lock().unwrap().len(),
-        1
-    );
+    assert_eq!(startup.detectors.lock().unwrap().len(), 1);
     let error = startup
         .prompt_injection(&missing)
         .await

@@ -6,7 +6,10 @@ use betterlite_db::gateway_request_tracking::commit_gateway_requests::{
 };
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::spend_flush::redis::leader::dispatch::SpendFlushPass;
+use betterlite_db::spend_flush::redis::jobs::SPEND_JOB_RETRIES;
+use betterlite_db::spend_flush::redis::leader::dispatch::{
+    SpendFlushPass, SpendUpdateTransactionHandler as Handler,
+};
 use betterlite_db::spend_flush::service::{ServiceFuture, SpendLogsService};
 use thiserror::Error;
 use tokio::time::timeout;
@@ -14,6 +17,7 @@ use tokio_postgres::types::ToSql;
 
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
+use crate::lifespan::ports::{RuntimeRef, StepError, StepResult};
 
 pub(super) struct PassAdapter(pub(super) Arc<dyn SpendFlushPassPort>);
 
@@ -58,14 +62,8 @@ pub(super) enum GatewayFlushFailure {
 }
 
 pub(super) struct BoundedGatewayRequests {
-    store: Arc<PostgresStore>,
-    deadline: Duration,
-}
-
-impl BoundedGatewayRequests {
-    pub(super) fn from_store(store: Arc<PostgresStore>, deadline: Duration) -> Self {
-        Self { store, deadline }
-    }
+    pub(super) store: Arc<PostgresStore>,
+    pub(super) deadline: Duration,
 }
 
 impl GatewayRequestsDatabase for BoundedGatewayRequests {
@@ -92,5 +90,36 @@ impl GatewayRequestsDatabase for BoundedGatewayRequests {
                 .await
                 .map_err(|_| GatewayFlushFailure::Timeout(self.deadline))?
         })
+    }
+}
+
+pub(super) async fn flush_spend(
+    runtime: RuntimeRef<'_>,
+    redis_pass: &Arc<dyn SpendFlushPassPort>,
+    memory_pass: &Arc<dyn SpendFlushPassPort>,
+) -> StepResult<()> {
+    let Some(rt) = runtime else {
+        return Ok(());
+    };
+    let redis = PassAdapter(Arc::clone(redis_pass));
+    let memory = PassAdapter(Arc::clone(memory_pass));
+    Handler::select(rt.settings.use_redis_transaction_buffer, &redis, &memory)
+        .commit_spend_updates(SPEND_JOB_RETRIES)
+        .await
+        .map_err(|error| StepError::new("flush_spend_counters", error))
+}
+
+pub(super) async fn drain_logs(
+    runtime: RuntimeRef<'_>,
+    spend_logs: &Arc<dyn SpendLogsPort>,
+) -> StepResult<()> {
+    match runtime {
+        Some(rt) => {
+            let logs = LogsAdapter(Arc::clone(spend_logs));
+            rt.shutdown(&logs)
+                .await
+                .map_err(|error| StepError::new("drain_spend_logs", error))
+        }
+        None => Ok(()),
     }
 }

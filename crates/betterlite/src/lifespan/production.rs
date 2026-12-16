@@ -106,10 +106,6 @@ impl ProductionStartup {
             .unwrap_or_else(PoisonError::into_inner) = Some(inputs);
     }
 
-    pub fn install_cache_targets(&self, targets: Arc<CacheAttachTargets>) {
-        *self.targets.lock().unwrap_or_else(PoisonError::into_inner) = Some(targets);
-    }
-
     pub fn install_deployment_source(&self, source: Arc<dyn DeploymentSource>) {
         *self
             .deployments
@@ -117,7 +113,7 @@ impl ProductionStartup {
             .unwrap_or_else(PoisonError::into_inner) = Some(source);
     }
 
-    pub fn register_prompt_injection_detector(&self, detector: PromptInjectionDetection) {
+    pub fn register_prompt_detector(&self, detector: PromptInjectionDetection) {
         self.detectors
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -148,21 +144,6 @@ impl ProductionStartup {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    #[must_use]
-    pub fn router_handle(&self) -> Arc<RouterHandle> {
-        Arc::clone(&self.router.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    #[must_use]
-    pub fn prompt_injection_detectors(&self) -> Arc<Mutex<Vec<PromptInjectionDetection>>> {
-        Arc::clone(&self.detectors)
-    }
-
-    #[must_use]
-    pub fn health_results(&self) -> Arc<HealthResultsCache> {
-        Arc::clone(&self.health_results)
     }
 
     pub(crate) fn cached_master_key(&self, config: &Config) -> Option<SecretString> {

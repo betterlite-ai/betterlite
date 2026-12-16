@@ -120,7 +120,7 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
             if let Some(open) = opened {
                 runner::close_opened(open).await;
             }
-            return Err(error.into());
+            return Err(LifespanError::from(error));
         }
         migrations::run(startup.as_ref(), &open.handle, Arc::clone(&agents)).await;
     }

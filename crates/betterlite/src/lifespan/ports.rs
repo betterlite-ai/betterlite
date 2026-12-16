@@ -219,11 +219,7 @@ pub trait StartupSteps: Send + Sync {
 }
 
 pub trait ShutdownSteps: Send + Sync {
-    fn remove_model_info_job<'run>(
-        &'run self,
-        job: Job<'run>,
-        scheduler: SchedRef<'run>,
-    ) -> StepUnit<'run>;
+    fn remove_info_job<'run>(&'run self, job: Job<'run>, sched: SchedRef<'run>) -> StepUnit<'run>;
     fn pause_scheduled_jobs<'run>(&'run self, scheduler: SchedRef<'run>) -> StepUnit<'run>;
     fn start_shutdown<'run>(&'run self, state: &'run ShutdownState) -> StepUnit<'run>;
     fn wait_for_drain<'run>(&'run self, state: &'run ShutdownState) -> StepUnit<'run>;

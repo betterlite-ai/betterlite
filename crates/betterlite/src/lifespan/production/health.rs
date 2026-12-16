@@ -87,16 +87,13 @@ fn deployment_source(steps: &ProductionStartup) -> Arc<dyn DeploymentSource> {
         .clone();
     installed.unwrap_or_else(|| {
         Arc::new(RouterDeployments {
-            router: steps.router_handle(),
+            router: Arc::clone(&steps.router.lock().unwrap_or_else(PoisonError::into_inner)),
         })
     })
 }
 
 pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config) {
     let settings = &cfg.sections.health_check_settings;
-    if !settings.background_health_checks {
-        return;
-    }
     let tasks = steps.tasks();
     let cancel = steps.health_cancel();
     let deployments = Some(deployment_source(steps));
@@ -125,7 +122,7 @@ pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config)
         manager: None,
         probe,
         deployments,
-        results: steps.health_results(),
+        results: Arc::clone(&steps.health_results),
         store,
         lock: None,
         health_state: None,

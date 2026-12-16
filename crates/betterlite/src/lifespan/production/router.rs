@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
@@ -32,7 +32,7 @@ pub(super) fn router_refresh(
         ProxyPolicy::resolve(&cfg.litellm_settings.proxy_trust, env)
             .map_err(|error| StepError::new("router_refresh", error))?,
     );
-    let router = steps.router_handle();
+    let router = Arc::clone(&steps.router.lock().unwrap_or_else(PoisonError::into_inner));
     let refresh: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
         let router = Arc::clone(&router);
         let policy = Arc::clone(&policy);

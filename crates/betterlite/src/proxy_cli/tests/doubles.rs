@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -382,7 +383,7 @@ impl StartupSteps for RecordingStartup {
         _targets: Option<&'run CacheAttachTargets>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.recorder.push("select_usage_redis".to_owned());
-        Box::pin(async { Ok(None) })
+        Box::pin(ready(Ok::<Option<Arc<RedisCache>>, StepError>(None)))
     }
 
     fn build_buffer_redis<'run>(
@@ -512,7 +513,7 @@ impl RecordingShutdown {
 }
 
 impl ShutdownSteps for RecordingShutdown {
-    fn remove_model_info_job<'run>(
+    fn remove_info_job<'run>(
         &'run self,
         _job: &'run mut ModelInfoRefresh,
         _scheduler: Option<&'run mut ProxyScheduler>,

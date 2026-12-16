@@ -261,7 +261,9 @@ impl StartupSteps for RecordingStartup {
         _previous: Option<&'run Arc<RedisCache>>,
         _targets: Option<&'run CacheAttachTargets>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
-        self.redis_step("select_usage_redis", self.usage_redis)
+        let usage = self.usage_redis;
+        self.log.push("select_usage_redis");
+        Box::pin(redis_answer(usage))
     }
 
     fn build_buffer_redis<'run>(
@@ -440,7 +442,7 @@ impl RecordingShutdown {
 }
 
 impl ShutdownSteps for RecordingShutdown {
-    fn remove_model_info_job<'run>(
+    fn remove_info_job<'run>(
         &'run self,
         _job: &'run mut ModelInfoRefresh,
         _scheduler: Option<&'run mut ProxyScheduler>,
