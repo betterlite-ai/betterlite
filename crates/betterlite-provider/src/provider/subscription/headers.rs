@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -20,7 +21,6 @@ use betterlite_openai::openai_base_config::{
 };
 use betterlite_openai::request::HeaderEntries;
 use http::HeaderMap;
-use http::header::AUTHORIZATION;
 use secrecy::SecretString;
 use uuid::Uuid;
 
@@ -28,7 +28,10 @@ use crate::openai_dispatch::headers::present_text;
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::{
     convert,
-    headers::{deployment_headers, insert_ordered_headers, supplied_error},
+    headers::{
+        HeaderSource, OrderedHeaders, deployment_source_headers, entry_sources, insert_sources,
+        merged_sources, supplied_error,
+    },
 };
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
@@ -61,12 +64,12 @@ pub(super) async fn chat(
                 .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
             // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
             let supplied = if experimental {
-                chatgpt_defaults(&mut config, provider.api_key.clone(), extra)
+                chatgpt_defaults(&mut config, provider.api_key.clone(), &extra)
             } else {
-                extra
+                entry_sources(&extra)
             };
             let token = provider.api_key;
-            authenticated(deployment, runtime, token, &supplied, &provider.api_base)
+            authenticated(deployment, runtime, token, supplied, &provider.api_base)
         }
         Subscription::GithubCopilot => {
             let authenticator = copilot_authenticator_parts(runtime)?;
@@ -81,8 +84,8 @@ pub(super) async fn chat(
                 .api_key
                 .unwrap_or_else(|| SecretString::from("None"));
             let supplied =
-                copilot_validated(&mut config, operation, &token, extra, experimental).await?;
-            authenticated(deployment, runtime, token, &supplied, &provider.api_base)
+                copilot_validated(&mut config, operation, &token, &extra, experimental).await?;
+            authenticated(deployment, runtime, token, supplied, &provider.api_base)
         }
     }
 }
@@ -119,11 +122,11 @@ fn chatgpt_config(
 }
 
 // ChatGPTConfig.validate_environment: the defaults with the account id and session id, under the caller's headers.
-fn chatgpt_defaults<A>(
+fn chatgpt_defaults<'extra, A>(
     config: &mut ChatGptConfig<A>,
     token: SecretString,
-    extra: HeaderEntries,
-) -> HeaderEntries
+    extra: &'extra HeaderEntries,
+) -> OrderedHeaders<'extra>
 where
     A: Authenticator,
 {
@@ -133,9 +136,7 @@ where
         &SystemPlatformEnvironment,
         &UuidSessionIdentity,
     );
-    let mut ordered = HeaderEntries::from_iter(defaults);
-    ordered.extend(extra);
-    ordered
+    merged_sources(defaults, extra)
 }
 
 // provider_info reads neither the catalog nor the predicates; prepare mapped the body with the request's catalog.
@@ -159,18 +160,18 @@ fn copilot_config(
 }
 
 // the experimental handler calls validate_environment, which adds the initiator and vision headers
-async fn copilot_validated(
+async fn copilot_validated<'extra>(
     config: &mut GithubCopilotConfig<CopilotAuthenticatorParts, NoCapabilities>,
     operation: &ChatOperation,
     token: &SecretString,
-    mut extra: HeaderEntries,
+    extra: &'extra HeaderEntries,
     experimental: bool,
-) -> Result<HeaderEntries, OperationError> {
+) -> Result<OrderedHeaders<'extra>, OperationError> {
     if !experimental {
         if extra.is_empty() {
-            extra.extend(copilot_default_headers(token, None));
+            return Ok(merged_sources(copilot_default_headers(token, None), extra));
         }
-        return Ok(extra);
+        return Ok(entry_sources(extra));
     }
     let messages: Vec<CopilotMessage> = convert(&operation.request.messages)?;
     config.base.api_key = Some(token.clone());
@@ -181,13 +182,18 @@ async fn copilot_validated(
     // Copilot computes role and vision after the caller overrides its defaults.
     let initiator = defaults.remove("X-Initiator");
     let vision = defaults.remove("Copilot-Vision-Request");
-    let mut ordered = HeaderEntries::from_iter(defaults);
-    ordered.extend(extra);
+    let mut ordered = merged_sources(defaults, extra);
     if let Some(value) = initiator {
-        ordered.insert(String::from("X-Initiator"), value);
+        ordered.insert(
+            String::from("X-Initiator"),
+            HeaderSource::Text(Cow::Owned(value)),
+        );
     }
     if let Some(value) = vision {
-        ordered.insert(String::from("Copilot-Vision-Request"), value);
+        ordered.insert(
+            String::from("Copilot-Vision-Request"),
+            HeaderSource::Text(Cow::Owned(value)),
+        );
     }
     Ok(ordered)
 }
@@ -212,15 +218,11 @@ pub(super) async fn copilot_embedding(
     let url = config
         .get_complete_url(present_text(Some(deployment.api_base.as_str())))
         .await;
-    let mut headers = header_map(&supplied).map_err(|source| {
+    let headers = header_map(&supplied).map_err(|source| {
         failure(format!(
             "a GitHub Copilot embedding header cannot be used: {source}"
         ))
     })?;
-    // validate_environment builds a plain Authorization value, so mark it before a Debug can print it
-    if let Some(value) = headers.get_mut(AUTHORIZATION) {
-        value.set_sensitive(true);
-    }
     Ok(Authenticated { url, headers })
 }
 
@@ -238,7 +240,7 @@ fn authenticated(
     deployment: &Deployment,
     runtime: &SubscriptionRuntime,
     token: SecretString,
-    supplied: &HeaderEntries,
+    supplied: OrderedHeaders<'_>,
     base: &str,
 ) -> Result<Authenticated, OperationError> {
     let mut resolved = deployment.clone();
@@ -246,10 +248,10 @@ fn authenticated(
     resolved.authorization = None;
     let headers = if runtime.experimental_handler {
         let mut validated = HeaderMap::new();
-        insert_ordered_headers(&mut validated, supplied)?;
+        insert_sources(&mut validated, supplied)?;
         validated
     } else {
-        deployment_headers(&resolved, supplied, false, None)?
+        deployment_source_headers(&resolved, supplied, false, None)?
     };
     Ok(Authenticated {
         url: complete_url(runtime, base),

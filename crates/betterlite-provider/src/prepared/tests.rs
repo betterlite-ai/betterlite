@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use betterlite_models::controls::call_params::DropParams;
@@ -320,7 +321,7 @@ fn validated_text(entries: &IndexMap<String, String>) -> Vec<(String, String)> {
     body::headers::validated_entries(None, entries)
         .into_iter()
         .map(|(name, source)| match source {
-            body::headers::HeaderSource::Text(value) => (name, value),
+            body::headers::HeaderSource::Text(value) => (name, value.into_owned()),
             body::headers::HeaderSource::Secret(_) => panic!("unexpected secret for {name}"),
         })
         .collect()
@@ -387,6 +388,35 @@ fn sdk_defaults_keep_content_type_before_lowercase_caller_spellings() {
     assert_eq!(content_type_values(&base_lower), ["text/plain"]);
     let base_canonical = body::headers::validated_wire_headers(&key, &canonical).unwrap();
     assert_eq!(content_type_values(&base_canonical), ["text/plain"]);
+}
+
+#[test]
+fn generated_sources_keep_credentials_secret_and_borrow_callers() {
+    let generated = body::headers::generated_sources(supplied(&[
+        ("Authorization", "Bearer copilot-key"),
+        ("X-MCP-Auth", "mcp-key"),
+        ("x-shared", "value"),
+    ]));
+    for name in ["Authorization", "X-MCP-Auth"] {
+        assert!(
+            matches!(
+                generated.get(name),
+                Some(body::headers::HeaderSource::Secret(_))
+            ),
+            "{name} stays a secret"
+        );
+    }
+    let Some(body::headers::HeaderSource::Text(plain)) = generated.get("x-shared") else {
+        panic!("the plain header stays readable text");
+    };
+    assert!(matches!(plain, Cow::Owned(_)));
+    let entries = IndexMap::from([(String::from("x-shared"), String::from("caller"))]);
+    let borrowed = body::headers::entry_sources(&entries);
+    let Some(body::headers::HeaderSource::Text(value)) = borrowed.get("x-shared") else {
+        panic!("the caller header stays readable text");
+    };
+    assert!(matches!(value, Cow::Borrowed(_)));
+    assert_eq!(value.as_ref(), "caller");
 }
 
 #[test]

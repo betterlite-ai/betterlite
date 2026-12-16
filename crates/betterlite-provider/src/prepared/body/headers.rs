@@ -5,7 +5,7 @@
 #[rustfmt::skip] use indexmap::IndexMap;
 #[rustfmt::skip] use secrecy::{ExposeSecret as _, SecretString};
 #[rustfmt::skip] use serde_json::Error as JsonError;
-#[rustfmt::skip] use std::{collections::{BTreeMap, HashSet}, io::Error as IoError};
+#[rustfmt::skip] use std::{borrow::Cow, collections::{BTreeMap, HashSet}, io::Error as IoError};
 #[rustfmt::skip] use thiserror::Error;
 #[rustfmt::skip] use super::{authorization_value, header_value};
 
@@ -28,19 +28,39 @@ pub(crate) fn insert_headers(headers: &mut HeaderMap, extra: Option<&Headers>) -
 }
 
 #[derive(Clone)]
-#[rustfmt::skip] pub(crate) enum HeaderSource { Text(String), Secret(SecretString) }
+#[rustfmt::skip] pub(crate) enum HeaderSource<'text> { Text(Cow<'text, str>), Secret(SecretString) }
 
-impl HeaderSource {
+impl HeaderSource<'_> {
     #[rustfmt::skip]    fn parse(&self, name: &str) -> Result<HeaderValue, OperationError> {
-        match self { Self::Text(text) => header_value(text, name), Self::Secret(secret) => header_value(secret.expose_secret(), name) }
+        match self { Self::Text(text) => header_value(text.as_ref(), name), Self::Secret(secret) => header_value(secret.expose_secret(), name) }
     }
 }
 
-pub(crate) type OrderedHeaders = IndexMap<String, HeaderSource>;
+pub(crate) type OrderedHeaders<'text> = IndexMap<String, HeaderSource<'text>>;
 
 #[rustfmt::skip]
-fn insert_sources<Sources>(headers: &mut HeaderMap, sources: Sources) -> Result<(), OperationError>
-where Sources: IntoIterator<Item = (String, HeaderSource)> {
+pub(crate) fn entry_sources(entries: &HeaderEntries) -> OrderedHeaders<'_> {
+    entries.iter().map(|(name, value)| (name.clone(), HeaderSource::Text(Cow::Borrowed(value.as_str())))).collect()
+}
+
+#[rustfmt::skip]
+pub(crate) fn generated_sources(headers: Headers) -> OrderedHeaders<'static> {
+    headers.into_iter().map(|(name, value)| {
+        let source = if is_credential_header(&name.to_ascii_lowercase()) { HeaderSource::Secret(SecretString::from(value)) } else { HeaderSource::Text(Cow::Owned(value)) };
+        (name, source)
+    }).collect()
+}
+
+#[rustfmt::skip]
+pub(crate) fn merged_sources<'text>(defaults: Headers, extra: &'text HeaderEntries) -> OrderedHeaders<'text> {
+    let mut ordered: OrderedHeaders<'text> = OrderedHeaders::new();
+    for (name, source) in generated_sources(defaults) { ordered.insert(name, source); }
+    ordered.extend(entry_sources(extra));
+    ordered
+}
+
+#[rustfmt::skip]
+pub(crate) fn insert_sources(headers: &mut HeaderMap, sources: OrderedHeaders<'_>) -> Result<(), OperationError> {
     let mut replaced = HashSet::new();
     for (name, source) in sources {
         let field = HeaderName::try_from(name.as_str()).map_err(|error| OperationError::Encode { source: JsonError::io(IoError::other(HeaderNameError { name: name.clone(), source: error })) })?;
@@ -56,23 +76,28 @@ where Sources: IntoIterator<Item = (String, HeaderSource)> {
 #[rustfmt::skip]
 pub(crate) fn insert_ordered_headers<'name, Entries>(headers: &mut HeaderMap, entries: Entries) -> Result<(), OperationError>
 where Entries: IntoIterator<Item = (&'name String, &'name String)> {
-    insert_sources(
-        headers, entries.into_iter().map(|(name, value)| (name.clone(), HeaderSource::Text(value.clone()))))
-}
-
-#[rustfmt::skip]
-pub(crate) fn insert_ordered_secret_defaults(headers: &mut HeaderMap, entries: &HeaderEntries, defaults: BTreeMap<String, SecretString>) -> Result<(), OperationError> {
-    let mut ordered: OrderedHeaders = entries.iter().map(|(name, value)| (name.clone(), HeaderSource::Text(value.clone()))).collect();
-    ordered.extend(defaults.into_iter().map(|(name, value)| (name, HeaderSource::Secret(value))));
+    let ordered: OrderedHeaders<'_> = entries.into_iter().map(|(name, value)| (name.clone(), HeaderSource::Text(Cow::Borrowed(value.as_str())))).collect();
     insert_sources(headers, ordered)
 }
 
 #[rustfmt::skip]
-pub(crate) fn validated_entries(api_key: Option<&SecretString>, entries: &HeaderEntries) -> OrderedHeaders {
-    let mut validated: OrderedHeaders = entries.iter().map(|(name, value)| (name.clone(), HeaderSource::Text(value.clone()))).collect();
+pub(crate) fn insert_ordered_secret_defaults(headers: &mut HeaderMap, entries: &HeaderEntries, defaults: BTreeMap<String, SecretString>) -> Result<(), OperationError> {
+    let mut ordered: OrderedHeaders<'_> = entry_sources(entries);
+    for (name, value) in defaults { ordered.insert(name, HeaderSource::Secret(value)); }
+    insert_sources(headers, ordered)
+}
+
+#[rustfmt::skip]
+fn validated_sources<'text>(api_key: Option<&SecretString>, supplied: OrderedHeaders<'text>) -> OrderedHeaders<'text> {
+    let mut validated = supplied;
     if let Some(key) = api_key { let bearer = SecretString::from(format!("Bearer {}", key.expose_secret())); validated.insert(String::from("Authorization"), HeaderSource::Secret(bearer)); }
-    if !validated.contains_key("content-type") && !validated.contains_key("Content-Type") { validated.insert(String::from("Content-Type"), HeaderSource::Text(String::from("application/json"))); }
+    if !validated.contains_key("content-type") && !validated.contains_key("Content-Type") { validated.insert(String::from("Content-Type"), HeaderSource::Text(Cow::Borrowed("application/json"))); }
     validated
+}
+
+#[rustfmt::skip]
+pub(crate) fn validated_entries<'entries>(api_key: Option<&SecretString>, entries: &'entries HeaderEntries) -> OrderedHeaders<'entries> {
+    validated_sources(api_key, entry_sources(entries))
 }
 
 #[rustfmt::skip]
@@ -113,23 +138,28 @@ pub(crate) fn openai_headers(deployment: &Deployment, stream: bool, request: Opt
 }
 
 #[rustfmt::skip]
-fn sdk_defaults(deployment: &Deployment, entries: &HeaderEntries, accept: &str) -> Result<OrderedHeaders, OperationError> {
-    let credential = deployment.credential().ok_or(OperationError::MissingApiKey)?; let mut defaults: OrderedHeaders = OrderedHeaders::new();
+fn sdk_defaults<'text>(deployment: &Deployment, supplied: OrderedHeaders<'text>, accept: &'static str) -> Result<OrderedHeaders<'text>, OperationError> {
+    let credential = deployment.credential().ok_or(OperationError::MissingApiKey)?; let mut defaults: OrderedHeaders<'text> = OrderedHeaders::new();
     defaults.insert(String::from("Authorization"), HeaderSource::Secret(credential));
-    defaults.insert(String::from("Accept"), HeaderSource::Text(accept.to_owned())); defaults.insert(String::from("Content-Type"), HeaderSource::Text(String::from("application/json")));
-    if let Some(org) = &deployment.organization { defaults.insert(String::from("OpenAI-Organization"), HeaderSource::Text(org.clone())); }
-    defaults.extend(entries.iter().map(|(name, value)| (name.clone(), HeaderSource::Text(value.clone()))));
+    defaults.insert(String::from("Accept"), HeaderSource::Text(Cow::Borrowed(accept))); defaults.insert(String::from("Content-Type"), HeaderSource::Text(Cow::Borrowed("application/json")));
+    if let Some(org) = &deployment.organization { defaults.insert(String::from("OpenAI-Organization"), HeaderSource::Text(Cow::Owned(org.clone()))); }
+    defaults.extend(supplied);
     Ok(defaults)
 }
 
 // The adapter sets Accept for each call. The SDK composition uses JSON even on a stream.
 #[rustfmt::skip]
 pub(crate) fn deployment_headers(deployment: &Deployment, entries: &HeaderEntries, experimental: bool, accept: Option<&'static str>) -> Result<HeaderMap, OperationError> {
+    deployment_source_headers(deployment, entry_sources(entries), experimental, accept)
+}
+
+#[rustfmt::skip]
+pub(crate) fn deployment_source_headers(deployment: &Deployment, supplied: OrderedHeaders<'_>, experimental: bool, accept: Option<&'static str>) -> Result<HeaderMap, OperationError> {
     let mut headers = HeaderMap::new();
     let ordered = if experimental {
         if let Some(value) = accept { headers.insert(ACCEPT, HeaderValue::from_static(value)); }
-        validated_entries(deployment.api_key.as_ref(), entries)
-    } else { sdk_defaults(deployment, entries, accept.unwrap_or("application/json"))? };
+        validated_sources(deployment.api_key.as_ref(), supplied)
+    } else { sdk_defaults(deployment, supplied, accept.unwrap_or("application/json"))? };
     insert_sources(&mut headers, ordered)?;
     url_authorization(&mut headers, deployment)?;
     Ok(headers)
@@ -137,19 +167,19 @@ pub(crate) fn deployment_headers(deployment: &Deployment, entries: &HeaderEntrie
 
 #[rustfmt::skip]
 pub(crate) fn sdk_headers_from_entries(api_key: Option<&SecretString>, entries: &HeaderEntries, stream: bool) -> Result<HeaderMap, OperationError> {
-    let mut ordered: OrderedHeaders = OrderedHeaders::new();
+    let mut ordered: OrderedHeaders<'_> = OrderedHeaders::new();
     if let Some(key) = api_key { let bearer = SecretString::from(format!("Bearer {}", key.expose_secret())); ordered.insert(String::from("Authorization"), HeaderSource::Secret(bearer)); }
-    if stream { ordered.insert(String::from("Accept"), HeaderSource::Text(String::from("text/event-stream"))); }
-    ordered.insert(String::from("Content-Type"), HeaderSource::Text(String::from("application/json")));
-    ordered.extend(entries.iter().map(|(name, value)| (name.clone(), HeaderSource::Text(value.clone()))));
+    if stream { ordered.insert(String::from("Accept"), HeaderSource::Text(Cow::Borrowed("text/event-stream"))); }
+    ordered.insert(String::from("Content-Type"), HeaderSource::Text(Cow::Borrowed("application/json")));
+    ordered.extend(entry_sources(entries));
     let mut headers = HeaderMap::new(); insert_sources(&mut headers, ordered)?; Ok(headers)
 }
 
 #[rustfmt::skip]
 fn experimental_headers(api_key: Option<&SecretString>, entries: &HeaderEntries, stream: bool) -> Result<HeaderMap, OperationError> {
     let validated = validated_entries(api_key, entries);
-    let mut ordered: OrderedHeaders = OrderedHeaders::new();
-    if stream { ordered.insert(String::from("Accept"), HeaderSource::Text(String::from("text/event-stream"))); }
+    let mut ordered: OrderedHeaders<'_> = OrderedHeaders::new();
+    if stream { ordered.insert(String::from("Accept"), HeaderSource::Text(Cow::Borrowed("text/event-stream"))); }
     ordered.extend(validated);
     let mut mapped = HeaderMap::new(); insert_sources(&mut mapped, ordered)?; Ok(mapped)
 }
