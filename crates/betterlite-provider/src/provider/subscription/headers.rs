@@ -21,6 +21,7 @@ use betterlite_openai::openai_base_config::{
 };
 use betterlite_openai::request::HeaderEntries;
 use http::HeaderMap;
+use http::header::AUTHORIZATION;
 use secrecy::SecretString;
 use uuid::Uuid;
 
@@ -29,8 +30,8 @@ use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::{
     convert,
     headers::{
-        HeaderSource, OrderedHeaders, deployment_source_headers, entry_sources, insert_sources,
-        merged_sources, supplied_error,
+        HeaderSource, OrderedHeaders, deployment_source_headers, insert_sources, merged_sources,
+        supplied_error,
     },
 };
 use crate::prepared::deployment::Deployment;
@@ -45,14 +46,13 @@ pub(super) struct Authenticated {
 }
 
 // ChatGPTConfig.provider_info or main.py's Copilot stanza: the member's key, base and default headers
-pub(super) async fn chat(
+#[rustfmt::skip] pub(super) async fn chat(
     member: Subscription,
     runtime: &SubscriptionRuntime,
     deployment: &Deployment,
     operation: &ChatOperation,
 ) -> Result<Authenticated, OperationError> {
-    let request = &operation.request;
-    let extra = request.supplied_header_entries().map_err(supplied_error)?;
+    let extra = operation.request.supplied_header_entries().map_err(supplied_error)?;
     let experimental = runtime.experimental_handler;
     match member {
         Subscription::Chatgpt => {
@@ -66,7 +66,7 @@ pub(super) async fn chat(
             let supplied = if experimental {
                 chatgpt_defaults(&mut config, provider.api_key.clone(), &extra)
             } else {
-                entry_sources(&extra)
+                merged_sources(Headers::new(), &extra)
             };
             let token = provider.api_key;
             authenticated(deployment, runtime, token, supplied, &provider.api_base)
@@ -160,19 +160,14 @@ fn copilot_config(
 }
 
 // the experimental handler calls validate_environment, which adds the initiator and vision headers
-async fn copilot_validated<'extra>(
+#[rustfmt::skip] async fn copilot_validated<'extra>(
     config: &mut GithubCopilotConfig<CopilotAuthenticatorParts, NoCapabilities>,
     operation: &ChatOperation,
     token: &SecretString,
     extra: &'extra HeaderEntries,
     experimental: bool,
 ) -> Result<OrderedHeaders<'extra>, OperationError> {
-    if !experimental {
-        if extra.is_empty() {
-            return Ok(merged_sources(copilot_default_headers(token, None), extra));
-        }
-        return Ok(entry_sources(extra));
-    }
+    if !experimental { if extra.is_empty() { return Ok(merged_sources(copilot_default_headers(token, None), extra)); } return Ok(merged_sources(Headers::new(), extra)); }
     let messages: Vec<CopilotMessage> = convert(&operation.request.messages)?;
     config.base.api_key = Some(token.clone());
     let mut defaults = config
@@ -180,21 +175,10 @@ async fn copilot_validated<'extra>(
         .await
         .map_err(|source| copilot_failure(&source))?;
     // Copilot computes role and vision after the caller overrides its defaults.
-    let initiator = defaults.remove("X-Initiator");
-    let vision = defaults.remove("Copilot-Vision-Request");
+    let initiator = defaults.remove("X-Initiator"); let vision = defaults.remove("Copilot-Vision-Request");
     let mut ordered = merged_sources(defaults, extra);
-    if let Some(value) = initiator {
-        ordered.insert(
-            String::from("X-Initiator"),
-            HeaderSource::Text(Cow::Owned(value)),
-        );
-    }
-    if let Some(value) = vision {
-        ordered.insert(
-            String::from("Copilot-Vision-Request"),
-            HeaderSource::Text(Cow::Owned(value)),
-        );
-    }
+    if let Some(value) = initiator { ordered.insert(String::from("X-Initiator"), HeaderSource::Text(Cow::Owned(value))); }
+    if let Some(value) = vision { ordered.insert(String::from("Copilot-Vision-Request"), HeaderSource::Text(Cow::Owned(value))); }
     Ok(ordered)
 }
 
@@ -204,25 +188,26 @@ pub(super) async fn copilot_embedding(
     deployment: &Deployment,
     model: &str,
 ) -> Result<Authenticated, OperationError> {
-    let authenticator = runtime
-        .copilot_authenticator()
-        .map_err(|source| token_directory("GitHub Copilot", source))?;
     let mut config = EmbeddingConfig {
-        credentials: authenticator,
+        credentials: copilot_authenticator_parts(runtime)?,
         settings: runtime.copilot_chat.clone(),
     };
-    let supplied = config
-        .validate_environment(Headers::new(), model)
-        .await
-        .map_err(|source| copilot_embedding_failure(&source))?;
+    let supplied = match config.validate_environment(Headers::new(), model).await {
+        Ok(supplied) => supplied,
+        Err(source) => return Err(copilot_embedding_failure(&source)),
+    };
     let url = config
         .get_complete_url(present_text(Some(deployment.api_base.as_str())))
         .await;
-    let headers = header_map(&supplied).map_err(|source| {
+    let mut headers = header_map(&supplied).map_err(|source| {
         failure(format!(
             "a GitHub Copilot embedding header cannot be used: {source}"
         ))
     })?;
+    // validate_environment builds a plain Authorization value, so mark it before a Debug can print it
+    if let Some(value) = headers.get_mut(AUTHORIZATION) {
+        value.set_sensitive(true);
+    }
     Ok(Authenticated { url, headers })
 }
 

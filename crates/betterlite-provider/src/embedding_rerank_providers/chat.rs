@@ -13,6 +13,7 @@ use betterlite_openai::cohere_chat_v2::reply::{
     AssistantReply, ReplyInput as V2ReplyInput, decode_cohere_chat_v2,
 };
 use betterlite_openai::cohere_streams;
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
 use http::HeaderMap;
@@ -24,7 +25,7 @@ use super::request::url;
 use super::{Call, CohereChatDecode, Decode, EmbeddingRerankPrepared, EmbeddingRerankResult};
 use crate::prepared::body::{
     self,
-    headers::{insert_ordered_headers, supplied_error},
+    headers::{insert_sources, merged_sources, supplied_error},
 };
 use crate::prepared::deployment::Deployment;
 
@@ -82,7 +83,7 @@ fn chat_headers(common: &Common<'_>, request: &ChatRequest) -> Result<HeaderMap,
     let mut wire_headers = HeaderMap::new();
     let mut ordered = request.supplied_header_entries().map_err(supplied_error)?;
     ordered.extend(headers);
-    insert_ordered_headers(&mut wire_headers, &ordered)?;
+    insert_sources(&mut wire_headers, merged_sources(Headers::new(), &ordered))?;
     Ok(wire_headers)
 }
 

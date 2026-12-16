@@ -5,6 +5,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::chat::{ChatMessage, MessageContent};
+use betterlite_openai::openai_base_config::Headers;
 use http::header::{CONTENT_TYPE, HeaderValue};
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
@@ -19,7 +20,7 @@ use crate::operation::{
 use crate::prepared::Upstream;
 use crate::prepared::body::{
     self,
-    headers::{insert_ordered_headers, supplied_error},
+    headers::{insert_sources, merged_sources, supplied_error},
 };
 use crate::prepared::deployment::Deployment;
 
@@ -128,7 +129,7 @@ fn chat_call(chat: &ChatOperation, deployment: &Deployment) -> Result<Call, Oper
     let url = Url::parse(&deployment.api_base)
         .map_err(|source| OperationError::from(error::LegacyError::Endpoint { source }))?;
     let mut headers = HeaderMap::new();
-    insert_ordered_headers(&mut headers, &entries)?;
+    insert_sources(&mut headers, merged_sources(Headers::new(), &entries))?;
     if !headers.contains_key(CONTENT_TYPE) {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     }

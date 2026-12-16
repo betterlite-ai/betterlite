@@ -5,7 +5,7 @@ use secrecy::ExposeSecret as _;
 
 use crate::operation::OperationError;
 use crate::prepared::body::authorization_value;
-use crate::prepared::body::headers::{deployment_headers, insert_headers};
+use crate::prepared::body::headers::{deployment_source_headers, insert_headers, merged_sources};
 use crate::prepared::deployment::Deployment;
 
 use super::call::Composition;
@@ -46,7 +46,8 @@ pub fn chat_headers(
     experimental: bool,
 ) -> Result<HeaderMap, OpenAiProviderError> {
     let entries = supplied.cloned().unwrap_or_default().into_iter().collect();
-    let headers = deployment_headers(deployment, &entries, experimental, None);
+    let sources = merged_sources(Headers::new(), &entries);
+    let headers = deployment_source_headers(deployment, sources, experimental, None);
     headers.map_err(OpenAiProviderError::from)
 }
 

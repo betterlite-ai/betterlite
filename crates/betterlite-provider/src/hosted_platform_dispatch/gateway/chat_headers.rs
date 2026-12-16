@@ -2,6 +2,7 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::cloudflare_chat;
 use betterlite_openai::fireworks_ai_chat::auth::{FireworksChatEnv, validate_environment};
 use betterlite_openai::fireworks_ai_common::SessionParams;
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::request::HeaderEntries;
 use http::HeaderMap;
 use secrecy::SecretString;
@@ -10,7 +11,7 @@ use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::context::first_secret;
 use crate::operation::OperationError;
 use crate::prepared::body::headers::{
-    insert_ordered_headers, merge_header_entries, sdk_headers_from_entries, supplied_error,
+    insert_sources, merge_header_entries, merged_sources, sdk_headers_from_entries, supplied_error,
     validated_wire_headers,
 };
 
@@ -68,6 +69,6 @@ fn wire_headers(
         TogetherAi | Groq | Perplexity | NvidiaNim => return validated_wire_headers(key, entries),
     };
     let mut headers = HeaderMap::new();
-    insert_ordered_headers(&mut headers, &wire)?;
+    insert_sources(&mut headers, merged_sources(Headers::new(), &wire))?;
     Ok(headers)
 }

@@ -318,7 +318,7 @@ fn a_full_header_map_answers_a_parameter_error() {
 }
 
 fn validated_text(entries: &IndexMap<String, String>) -> Vec<(String, String)> {
-    body::headers::validated_entries(None, entries)
+    body::headers::validated_sources(None, body::headers::merged_sources(Headers::new(), entries))
         .into_iter()
         .map(|(name, source)| match source {
             body::headers::HeaderSource::Text(value) => (name, value.into_owned()),
@@ -397,21 +397,26 @@ fn generated_sources_keep_credentials_secret_and_borrow_callers() {
         ("X-MCP-Auth", "mcp-key"),
         ("x-shared", "value"),
     ]));
-    for name in ["Authorization", "X-MCP-Auth"] {
-        assert!(
-            matches!(
-                generated.get(name),
-                Some(body::headers::HeaderSource::Secret(_))
-            ),
-            "{name} stays a secret"
-        );
-    }
+    assert!(
+        matches!(
+            generated.get("Authorization"),
+            Some(body::headers::HeaderSource::Secret(_))
+        ),
+        "Authorization stays a secret"
+    );
+    assert!(
+        matches!(
+            generated.get("X-MCP-Auth"),
+            Some(body::headers::HeaderSource::Secret(_))
+        ),
+        "X-MCP-Auth stays a secret"
+    );
     let Some(body::headers::HeaderSource::Text(plain)) = generated.get("x-shared") else {
         panic!("the plain header stays readable text");
     };
     assert!(matches!(plain, Cow::Owned(_)));
     let entries = IndexMap::from([(String::from("x-shared"), String::from("caller"))]);
-    let borrowed = body::headers::entry_sources(&entries);
+    let borrowed = body::headers::merged_sources(Headers::new(), &entries);
     let Some(body::headers::HeaderSource::Text(value)) = borrowed.get("x-shared") else {
         panic!("the caller header stays readable text");
     };
