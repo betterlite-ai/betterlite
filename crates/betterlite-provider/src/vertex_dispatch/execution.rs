@@ -10,21 +10,21 @@
 #[rustfmt::skip] use betterlite_prompts::{arguments::json::Object, message_content::Message};
 #[rustfmt::skip] use betterlite_tokenizer::count::{Counter, error::CountError, request::{Message as CountMessage, TextInput, TokenRequest}};
 #[rustfmt::skip] use betterlite_tokenizer::engine::{Engine, assets::bundled, error::EngineError, tiktoken::{Encoding, TiktokenEngine}};
-#[rustfmt::skip] use betterlite_vertex::{credential_sources::getters::VertexParams, gemini_options::defaults::GenerationDefaults};
+#[rustfmt::skip] use betterlite_vertex::{credential_sources::getters::VertexParams, gemini_options::defaults::GenerationDefaults, google_count_tokens::transport::header_map};
 #[rustfmt::skip] use betterlite_vertex::legacy_prediction::{client::PredictionClient, projection::{LegacyMessage, LegacyResult, LegacyUsage, ProjectionServices}, records::LegacyChunk};
 #[rustfmt::skip] use betterlite_vertex::legacy_vertex::{LegacyCompletion, LegacyDeps, LegacyRequest, cache::NoClientCache, complete, error::LegacyVertexError, fake_response};
 #[rustfmt::skip] use betterlite_vertex::token_cache::{error::CredentialCacheError, probe::AccessToken};
 #[rustfmt::skip] use betterlite_vertex::token_refresh::CredentialRefresh;
 #[rustfmt::skip] use betterlite_vertex::vertex_agent_engine::{auth::{AgentAuth, auth_headers}, error::{AgentEngineError, get_error_class}, records::{AgentEngineTarget, TokenCounter, complete_url, transform_request, transform_response}};
 #[rustfmt::skip] use futures_util::{Stream, StreamExt as _, stream};
-#[rustfmt::skip] use http::{HeaderMap, HeaderName, HeaderValue, Method};
+#[rustfmt::skip] use http::{HeaderMap, Method};
 #[rustfmt::skip] use jiff::Timestamp;
 #[rustfmt::skip] use thiserror::Error;
 #[rustfmt::skip] use url::Url;
 #[rustfmt::skip] use uuid::Uuid;
 #[rustfmt::skip] use crate::adapters::vertex_agent_stream::{StreamDeps, StreamLogger, StreamPostCall, StreamRequest, UuidV4, VertexAgentStreamError, open, transport::{StreamHead, StreamTransport}};
 #[rustfmt::skip] use super::{error::{envelope, warn_rejection}, frames, options::mapped_options, runtime::VertexChatRuntime};
-#[rustfmt::skip] use crate::prepared::body::headers::is_credential_header;
+#[rustfmt::skip] use crate::prepared::body::headers::insert_headers;
 
 // B1320's legacy binder counts with the cl100k encoding, which the retired SDK's tokenizer always used.
 #[rustfmt::skip] pub struct LegacyState { pub sets: ProviderModelSets, pub encoding: Engine }
@@ -64,7 +64,8 @@
     let mut caller = request.request.supplied_headers()?.unwrap_or_default();
     caller.retain(|name, _| !name.eq_ignore_ascii_case("authorization") && !name.eq_ignore_ascii_case("content-type"));
     let defaults = Box::pin(auth_headers(&auth, &Headers::new(), |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|source| rejected(500, VertexRejection::Credentials, &source))?;
-    let mapped = append_agent_headers(&defaults, &caller)?;
+    let mut mapped = header_map(&defaults).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
+    insert_headers(&mut mapped, Some(&caller)).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
     let target = AgentEngineTarget { model: &request.model, project: resolution.project.as_deref(), location: resolution.location.as_deref() };
     let url = complete_url(&target).map_err(|source| agent_failure(&source))?;
     let payload = transform_request(&messages, &resolution.optional_params, Uuid::new_v4()).map_err(|source| agent_failure(&source))?;
@@ -88,20 +89,6 @@
     let result = LegacyResult { message: LegacyMessage::Content(answer.content), created: u64::try_from(Timestamp::now().as_second()).unwrap_or(0), model: answer.model, usage: legacy_usage(answer.usage.as_ref()), finish_reason: None };
     let body = serde_json::to_vec(&fake_response::model_response(&result, content_of(&result.message), Uuid::new_v4))?;
     Ok(VertexChatAnswer::Complete { body, headers: HeaderMap::new() })
-}
-
-#[rustfmt::skip]
-fn append_agent_headers(defaults: &Headers, caller: &Headers) -> Result<HeaderMap, VertexChatFailure> {
-    let mut mapped = HeaderMap::new();
-    for (name, text) in defaults.iter().chain(caller) {
-        let name = HeaderName::try_from(name.as_str()).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
-        let mut value = HeaderValue::try_from(text.as_str()).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
-        if is_credential_header(name.as_str()) {
-            value.set_sensitive(true);
-        }
-        mapped.try_append(name, value).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
-    }
-    Ok(mapped)
 }
 // LiteLLM hands the Agent Engine handler the completion's timeout, so the deployment deadline replaces the adapter's default read one.
 #[rustfmt::skip] pub(super) struct DeadlineTransport { pub(super) inner: Arc<dyn StreamTransport>, pub(super) deadline: Duration }

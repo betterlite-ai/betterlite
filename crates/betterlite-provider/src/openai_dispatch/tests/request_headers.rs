@@ -162,17 +162,17 @@ fn differently_cased_caller_names_both_reach_the_wire() {
     let opposite = format!(
         r#"{{"model":"{MODEL}","messages":{MESSAGES},"headers":{{"X-Trace":"body"}},"extra_headers":{{"x-trace":"extra"}}}}"#
     );
-    let PreparedRequest::Chat(chat) = build(&opposite) else {
+    let PreparedRequest::Chat(reversed) = build(&opposite) else {
         panic!("a buffered chat request");
     };
-    let values: Vec<&str> = chat
+    let reversed_values: Vec<&str> = reversed
         .http
         .headers
         .get_all("x-trace")
         .iter()
         .map(|value| value.to_str().unwrap())
         .collect();
-    assert_eq!(values, vec!["body", "extra"]);
+    assert_eq!(reversed_values, vec!["body", "extra"]);
 }
 
 #[test]

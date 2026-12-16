@@ -11,15 +11,15 @@ use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object
 use betterlite_openai::tencent_chat;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
-use http::header::{AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderMap, HeaderValue, Method};
+use http::header::AUTHORIZATION;
+use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::operation::{ChatCompletion, ChatOperation, OperationError, OperationResult};
 use crate::prepared::body::{
     self, authorization_value,
-    headers::{compatible_headers, supplied_error},
+    headers::{is_experimental, sdk_headers, supplied_error, url_authorization},
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -269,15 +269,16 @@ fn authorization(
         .as_deref()
         .and_then(|runtime| runtime.keys.api_key.as_ref());
     let key = deployment.api_key.as_ref().or(litellm_key);
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if let Some(secret) = key {
+    let mut headers = sdk_headers(key, supplied, false)?;
+    if is_experimental(deployment)
+        && let Some(secret) = key
+    {
         headers.insert(
             AUTHORIZATION,
             authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
         );
     }
-    compatible_headers(&mut headers, supplied, deployment, key)?;
+    url_authorization(&mut headers, deployment)?;
     Ok(headers)
 }
 

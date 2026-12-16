@@ -938,10 +938,10 @@ async fn experimental_copilot_headers_override_caller_role_and_vision(
         Some(runtime(root.path(), "https://chatgpt.example", true)),
         "",
     );
-    let request = format!(
+    let body = format!(
         r#"{{"messages":{messages},"headers":{{"X-Initiator":"agent","Copilot-Vision-Request":"caller-value"}}}}"#
     );
-    let operation = chat_operation("gpt-4o", &request, false);
+    let operation = chat_operation("gpt-4o", &body, false);
     let prepared = Subscription::GithubCopilot
         .prepare(&operation, &built, &catalog())
         .expect("a prepared Copilot call");
@@ -960,7 +960,14 @@ async fn experimental_copilot_headers_override_caller_role_and_vision(
         "{}",
         request.head
     );
-    assert!(!request.head.contains("caller-value"), "{}", request.head);
+    assert_eq!(
+        request
+            .head
+            .contains("copilot-vision-request: caller-value"),
+        !has_image,
+        "{}",
+        request.head
+    );
     let _answer = decoded_chat(Subscription::GithubCopilot, &prepared, upstream);
 }
 

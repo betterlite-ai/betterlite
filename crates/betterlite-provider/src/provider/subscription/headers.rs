@@ -42,74 +42,51 @@ pub(super) struct Authenticated {
 }
 
 // ChatGPTConfig.provider_info or main.py's Copilot stanza: the member's key, base and default headers
-#[rustfmt::skip]
 pub(super) async fn chat(
     member: Subscription,
     runtime: &SubscriptionRuntime,
     deployment: &Deployment,
     operation: &ChatOperation,
 ) -> Result<Authenticated, OperationError> {
-    let supplied = operation.request.supplied_headers().map_err(supplied_error)?;
-    match member {
-        Subscription::Chatgpt => chatgpt_chat(runtime, deployment, operation, supplied).await,
-        Subscription::GithubCopilot => copilot_chat(runtime, deployment, operation, supplied).await,
-    }
-}
-
-async fn chatgpt_chat(
-    runtime: &SubscriptionRuntime,
-    deployment: &Deployment,
-    operation: &ChatOperation,
-    supplied: Option<Headers>,
-) -> Result<Authenticated, OperationError> {
-    let mut config = chatgpt_config(runtime, chatgpt_login_parts(runtime)?);
-    let provider = config
-        .provider_info(&operation.model, None, None, "chatgpt")
-        .await
-        .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
-    let headers = if runtime.experimental_handler {
-        chatgpt_defaults(
-            &mut config,
-            provider.api_key.clone(),
-            supplied.unwrap_or_default(),
-        )
-    } else {
-        supplied.unwrap_or_default()
+    let request = &operation.request;
+    let supplied = request.supplied_headers().map_err(supplied_error)?;
+    let caller = supplied.unwrap_or_default();
+    let (token, base, headers) = match member {
+        Subscription::Chatgpt => {
+            let mut config = chatgpt_config(runtime, chatgpt_login_parts(runtime)?);
+            let provider = config
+                .provider_info(&operation.model, None, None, member.slug())
+                .await
+                .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
+            let headers = if runtime.experimental_handler {
+                chatgpt_defaults(&mut config, provider.api_key.clone(), caller)
+            } else {
+                caller
+            };
+            (provider.api_key, provider.api_base, headers)
+        }
+        Subscription::GithubCopilot => {
+            let mut config = copilot_config(runtime, copilot_authenticator_parts(runtime)?);
+            let supplied_base = present_text(Some(deployment.api_base.as_str()));
+            let provider = config
+                .provider_info(&operation.model, supplied_base, None, member.slug())
+                .await
+                .map_err(|source| copilot_failure(&source))?;
+            let token = provider
+                .api_key
+                .unwrap_or_else(|| SecretString::from("None"));
+            let headers = copilot_headers(
+                &mut config,
+                operation,
+                caller,
+                &token,
+                runtime.experimental_handler,
+            )
+            .await?;
+            (token, provider.api_base, headers)
+        }
     };
-    authenticated(
-        deployment,
-        runtime,
-        provider.api_key,
-        &headers,
-        &provider.api_base,
-    )
-}
-
-async fn copilot_chat(
-    runtime: &SubscriptionRuntime,
-    deployment: &Deployment,
-    operation: &ChatOperation,
-    supplied: Option<Headers>,
-) -> Result<Authenticated, OperationError> {
-    let mut config = copilot_config(runtime, copilot_authenticator_parts(runtime)?);
-    let supplied_base = present_text(Some(deployment.api_base.as_str()));
-    let provider = config
-        .provider_info(&operation.model, supplied_base, None, "github_copilot")
-        .await
-        .map_err(|source| copilot_failure(&source))?;
-    let token = provider
-        .api_key
-        .clone()
-        .unwrap_or_else(|| SecretString::from(String::from("None")));
-    let headers = if runtime.experimental_handler {
-        let messages: Vec<CopilotMessage> = convert(operation.request.messages.clone())?;
-        copilot_validated(&mut config, &messages, supplied.unwrap_or_default()).await?
-    } else if supplied.as_ref().is_some_and(|headers| !headers.is_empty()) {
-        supplied.unwrap_or_default()
-    } else {
-        copilot_default_headers(&token, None)
-    };
-    authenticated(deployment, runtime, token, &headers, &provider.api_base)
+    authenticated(deployment, runtime, token, &headers, &base)
 }
 
 fn chatgpt_login_parts(runtime: &SubscriptionRuntime) -> Result<ChatGptLoginParts, OperationError> {
@@ -151,12 +128,11 @@ where
     A: Authenticator,
 {
     config.base.api_key = Some(token);
-    let defaults = config.validate_environment(
+    let mut defaults = config.validate_environment(
         &LitellmParamsInput::Absent,
         &SystemPlatformEnvironment,
         &UuidSessionIdentity,
     );
-    let mut defaults = defaults;
     if extra
         .keys()
         .any(|name| name.eq_ignore_ascii_case("authorization"))
@@ -186,14 +162,25 @@ fn copilot_config(
     )
 }
 
-async fn copilot_validated(
+async fn copilot_headers(
     config: &mut GithubCopilotConfig<CopilotAuthenticatorParts, NoCapabilities>,
-    messages: &[CopilotMessage],
-    extra: Headers,
+    operation: &ChatOperation,
+    supplied: Headers,
+    token: &SecretString,
+    experimental: bool,
 ) -> Result<Headers, OperationError> {
-    config.base.headers = extra;
+    if !experimental {
+        return Ok(if supplied.is_empty() {
+            copilot_default_headers(token, None)
+        } else {
+            supplied
+        });
+    }
+    let messages: Vec<CopilotMessage> = convert(&operation.request.messages)?;
+    config.base.api_key = Some(token.clone());
+    config.base.headers = supplied;
     config
-        .validate_environment(messages, Uuid::new_v4())
+        .validate_environment(&messages, Uuid::new_v4())
         .await
         .map_err(|source| copilot_failure(&source))
 }

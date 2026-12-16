@@ -7,7 +7,6 @@ use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::Deserialize as _;
 use serde_json::Error as JsonError;
 use std::{collections::HashSet, error::Error as StdError, io::Error as IoError};
 use thiserror::Error;
@@ -24,10 +23,9 @@ pub(crate) fn authorization_value(text: &str) -> Result<HeaderValue, OperationEr
     value.set_sensitive(true);
     Ok(value)
 }
-pub(crate) fn is_credential_header(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
+fn is_credential_header(name: &str) -> bool {
     matches!(
-        name.as_str(),
+        name,
         "authorization"
             | "proxy-authorization"
             | "cookie"
@@ -78,38 +76,32 @@ pub(crate) fn insert_request_headers(
     headers: &mut HeaderMap,
     request: &ChatRequest,
 ) -> Result<(), OperationError> {
-    let _validated = request.supplied_headers().map_err(supplied_error)?;
-    let mut entries = Vec::new();
-    for key in ["headers", "extra_headers"] {
-        let Some(value) = request.passthrough.get(key) else {
-            continue;
-        };
-        if value.is_null() {
-            continue;
-        }
-        let supplied: Headers = Headers::deserialize(value).map_err(supplied_error)?;
-        for (name, value) in supplied {
-            entries.retain(|(existing, _): &(String, String)| existing != &name);
-            entries.push((name, value));
-        }
+    let supplied = request.supplied_headers().map_err(supplied_error)?;
+    let mut entries: Vec<_> = supplied.iter().flatten().collect();
+    // Different spellings of one HTTP name retain the body map's values before the extra ones.
+    if let Some(extra) = request.passthrough.get("extra_headers") {
+        entries.sort_by_key(|(name, _)| extra.get(name.as_str()).is_some());
     }
     insert_entries(
         headers,
         entries
-            .iter()
+            .into_iter()
             .map(|(name, value)| (name.as_str(), value.as_str())),
     )
 }
 
-fn insert_entries<'name>(
+fn insert_entries<'name, Entries>(
     headers: &mut HeaderMap,
-    entries: impl IntoIterator<Item = (&'name str, &'name str)>,
-) -> Result<(), OperationError> {
+    entries: Entries,
+) -> Result<(), OperationError>
+where
+    Entries: IntoIterator<Item = (&'name str, &'name str)>,
+{
     let mut replaced = HashSet::new();
     for (name, value) in entries {
-        let field = HeaderName::try_from(name.as_str()).map_err(|source| {
+        let field = HeaderName::try_from(name).map_err(|source| {
             encode_error(HeaderNameError {
-                name: name.clone(),
+                name: name.to_owned(),
                 source,
             })
         })?;
@@ -201,12 +193,12 @@ pub(crate) fn self_hosted_sdk_headers(
     stream: bool,
     deployment: &Deployment,
 ) -> Result<HeaderMap, OperationError> {
-    let (key, supplied) = if is_experimental(deployment) {
-        (None, endpoint::validate_environment(api_key, supplied))
+    let mut headers = if is_experimental(deployment) {
+        let validated = endpoint::validate_environment(api_key, supplied);
+        sdk_headers(None, Some(&validated), stream)?
     } else {
-        (api_key, supplied.clone())
+        sdk_headers(api_key, Some(supplied), stream)?
     };
-    let mut headers = sdk_headers(key, Some(&supplied), stream)?;
     url_authorization(&mut headers, deployment)?;
     Ok(headers)
 }
@@ -226,22 +218,4 @@ pub(crate) fn self_hosted_validated_headers(
             .or_insert_with(|| HeaderValue::from_static("text/event-stream"));
     }
     Ok(headers)
-}
-pub(crate) fn compatible_headers(
-    headers: &mut HeaderMap,
-    supplied: Option<&Headers>,
-    deployment: &Deployment,
-    key: Option<&SecretString>,
-) -> Result<(), OperationError> {
-    insert_headers(headers, supplied)?;
-    if is_experimental(deployment)
-        && let Some(secret) = key
-    {
-        headers.insert(
-            AUTHORIZATION,
-            authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
-        );
-    }
-    url_authorization(headers, deployment)?;
-    Ok(())
 }

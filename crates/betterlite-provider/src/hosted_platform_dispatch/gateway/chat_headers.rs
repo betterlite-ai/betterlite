@@ -10,8 +10,8 @@ use crate::hosted_platform_dispatch::context::first_secret;
 use crate::operation::OperationError;
 use crate::prepared::body::headers::insert_headers;
 
-use super::HostedPlatform::*;
-use super::HostedSettings;
+use super::HostedPlatform::{Cloudflare, FireworksAi, Groq, NvidiaNim, Perplexity, TogetherAi};
+use super::{HostedPlatform, HostedSettings};
 
 mod tests;
 
