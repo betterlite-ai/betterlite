@@ -519,4 +519,13 @@ async fn batch_limiter_model_access_reports_fallback_decisions() {
         access.key_can_call("model", &auth).await.unwrap(),
         BatchAccessCheck::Allowed
     ));
+    let restricted = auth(r#"{"api_key":"scoped","models":["gpt-4o"]}"#);
+    assert!(matches!(
+        access.key_can_call("gpt-4o", &restricted).await.unwrap(),
+        BatchAccessCheck::Allowed
+    ));
+    assert!(matches!(
+        access.key_can_call("claude-3", &restricted).await.unwrap(),
+        BatchAccessCheck::Denied { .. }
+    ));
 }

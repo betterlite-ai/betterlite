@@ -32,21 +32,35 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_error::rate_limit::ProxyRateLimitError;
 use betterlite_models::decisions::Json;
 use betterlite_rate_limit::fail_closed::RateLimitUnverifiableError;
-use std::{collections::BTreeMap, convert::Infallible, future::Future, sync::Arc};
+use std::{collections::BTreeMap, convert::Infallible, error::Error, future::Future, sync::Arc};
 type CounterFailure =
     BatchLimitCountersError<LimiterPortError, BatchEnqueuedReserveError, Infallible>;
-const UNEXPECTED: &str = "unexpected batch stage answer";
 #[derive(Debug, thiserror::Error)]
-#[error("{1}")]
-pub(crate) struct StageError(Option<BatchHttpError>, String);
+pub(crate) enum StageError {
+    #[error("{0}")]
+    Counter(#[source] CounterFailure),
+    #[error("{0}")]
+    Descriptor(#[source] LimiterPortError),
+    #[error("{source}")]
+    Accounting {
+        #[source]
+        source: Box<dyn Error + Send + Sync>,
+        http: Option<BatchHttpError>,
+    },
+    #[error("unexpected batch stage answer")]
+    Unexpected,
+}
 impl StageError {
-    fn counter(error: CounterFailure) -> Self {
-        let http = if let BatchLimitCountersError::Limits(failure) = &error {
-            failure.unverifiable().map(unverifiable_http)
-        } else {
-            None
-        };
-        Self(http, error.to_string())
+    fn http(&self) -> Option<BatchHttpError> {
+        match self {
+            Self::Counter(BatchLimitCountersError::Limits(failure)) => {
+                failure.unverifiable().map(unverifiable_http)
+            }
+            Self::Counter(_) => None,
+            Self::Descriptor(error) => error.unverifiable().map(unverifiable_http),
+            Self::Accounting { http, .. } => http.clone(),
+            Self::Unexpected => None,
+        }
     }
 }
 fn unverifiable_http(error: &RateLimitUnverifiableError) -> BatchHttpError {
@@ -83,12 +97,11 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         };
         let result = self.0.limiter.1.run(&input).map_err(|error| {
             let port = LimiterPortError::Descriptors(Box::new(error));
-            let http = port.unverifiable().map(unverifiable_http);
-            StageError(http, port.to_string())
+            StageError::Descriptor(port)
         })?;
         let mut answers = result.answers.into_iter();
         let Some(BatchLimitAnswer::ShouldSkip { skip, descriptors }) = answers.next() else {
-            return Err(StageError(None, UNEXPECTED.to_owned()));
+            return Err(StageError::Unexpected);
         };
         Ok(BatchPrecallSkip { skip, descriptors })
     }
@@ -122,7 +135,10 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
             let result = accounting
                 .run(&input)
                 .await
-                .map_err(|error| StageError(error.http().cloned(), error.to_string()))?;
+                .map_err(|error| StageError::Accounting {
+                    http: error.http().cloned(),
+                    source: Box::new(error),
+                })?;
             Ok(file_usage(result))
         }
     }
@@ -141,7 +157,7 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         async move {
             let answer = run_counters(self.0, &self.1, principal, call).await?;
             let BatchLimitCounterAnswer::ReserveBatchEnqueuedTokens { rejection } = answer else {
-                return Err(StageError(None, UNEXPECTED.to_owned()));
+                return Err(StageError::Unexpected);
             };
             Ok(rejection)
         }
@@ -156,7 +172,7 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         run_charge(self, principal, data, usage, descriptors)
     }
     fn http(&self, error: &StageError) -> Option<BatchHttpError> {
-        error.0.clone()
+        error.http()
     }
 }
 async fn run_charge<Files, Access>(
@@ -177,7 +193,7 @@ where
     };
     let answer = run_counters(stages.0, &stages.1, principal, call).await?;
     let BatchLimitCounterAnswer::CheckAndIncrementBatchCounters { rejection } = answer else {
-        return Err(StageError(None, UNEXPECTED.to_owned()));
+        return Err(StageError::Unexpected);
     };
     Ok(rejection)
 }
@@ -230,7 +246,7 @@ where
         principal: principal.clone(),
         calls: vec![call],
     };
-    let result = counters.run(&input).await.map_err(StageError::counter)?;
+    let result = counters.run(&input).await.map_err(StageError::Counter)?;
     let first = result.answers.into_iter().next();
-    first.ok_or_else(|| StageError(None, UNEXPECTED.to_owned()))
+    first.ok_or(StageError::Unexpected)
 }

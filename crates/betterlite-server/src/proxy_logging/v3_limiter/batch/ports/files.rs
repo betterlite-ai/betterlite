@@ -84,8 +84,7 @@ impl BatchFileSource for ProviderFileSource {
         };
         match api.file_content(&files_client, &content_request).await {
             Ok(content) => Ok(BatchFileFetch::Content(content.body)),
-            Err(FilesError::Status(error)) => Ok(http_failure(error.status, error.message)),
-            Err(error) => Ok(http_failure(400, error.to_string())),
+            Err(error) => Err(FileSourceError::Files(error)),
         }
     }
 }
