@@ -306,7 +306,7 @@ async fn generation_writes_vertex_request(
         result.reply.data.first().unwrap().b64_json.as_deref(),
         Some("YWJj")
     );
-    assert!(result.reply.created > 0);
+    assert!(result.reply.created > 1_000_000_000_i64);
 }
 
 #[tokio::test]
