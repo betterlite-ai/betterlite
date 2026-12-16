@@ -37,7 +37,7 @@ use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_rate_limit::request_stash::RequestStashSlot;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, UNIX_EPOCH};
 use uuid::Uuid;
 pub mod ports;
 mod stages;

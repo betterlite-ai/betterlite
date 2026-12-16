@@ -268,7 +268,7 @@ fn batch_status_from_v3(status: RateLimitStatus) -> Result<BatchCounterStatus, L
         descriptor_value: status.descriptor_value,
     })
 }
-const fn batch_window_from_v3(window: ReservationWindowIdentity) -> BatchReservationWindow {
+fn batch_window_from_v3(window: ReservationWindowIdentity) -> BatchReservationWindow {
     BatchReservationWindow {
         counter_key: window.counter_key,
         window_start: window.window_start,

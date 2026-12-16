@@ -40,8 +40,8 @@ use tokio_util::task::TaskTracker;
 
 use crate::proxy_logging::v3_limiter::caches::{UsageBatchTokenStore, UsageCachePorts};
 use crate::proxy_logging::v3_limiter::scripts::{
-    POP_RESERVATION_SCRIPT, REFUND_ENQUEUED_TOKENS_SCRIPT, RESERVE_ENQUEUED_TOKENS_SCRIPT,
-    SAVE_RESERVATION_SCRIPT, SystemLimiterClock, script_registrar,
+    BatchScripts, POP_RESERVATION_SCRIPT, REFUND_ENQUEUED_TOKENS_SCRIPT,
+    RESERVE_ENQUEUED_TOKENS_SCRIPT, SAVE_RESERVATION_SCRIPT, SystemLimiterClock, script_registrar,
 };
 
 pub mod batch;

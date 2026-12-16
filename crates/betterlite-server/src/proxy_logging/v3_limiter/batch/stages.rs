@@ -15,6 +15,7 @@ use betterlite_core::api::batch_input_accounting::service::BatchInputAccounting;
 use betterlite_core::api::batch_limit_counters::input::{
     BatchLimitCounterCall, BatchLimitCountersInput,
 };
+use betterlite_core::api::batch_limit_counters::ports::BatchCounterStash;
 use betterlite_core::api::batch_limit_counters::records::{
     BatchFileUsage, BatchLimitCounterAnswer,
 };
@@ -98,7 +99,7 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         &self,
         principal: &BatchLimitPrincipal,
         request: &BatchAccountRequest<'_>,
-    ) -> impl Future<Output = Result<BatchFileUsage, StageError>> + Send {
+    ) -> impl Future<Output = Result<BatchFileUsage, StageError>> {
         async move {
             let provider = request.custom_llm_provider;
             let provider_kind = match provider {
@@ -134,7 +135,7 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         data: &RequestData,
         usage: &BatchFileUsage,
         scopes: &[BatchEnqueuedTokenScope],
-    ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, StageError>> + Send {
+    ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, StageError>> {
         let call = BatchLimitCounterCall::ReserveBatchEnqueuedTokens {
             data: data.clone(),
             batch_usage: usage.clone(),
@@ -154,7 +155,7 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
         data: &RequestData,
         usage: &BatchFileUsage,
         descriptors: Option<&[BatchLimitDescriptor]>,
-    ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, StageError>> + Send {
+    ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, StageError>> {
         run_charge(self, principal, data, usage, descriptors)
     }
     fn http(&self, error: &StageError) -> Option<BatchHttpError> {
@@ -173,7 +174,7 @@ async fn run_charge<Files: BatchFileSource, Access: BatchModelAccess>(
         batch_usage: usage.clone(),
         descriptors: descriptors.map(<[BatchLimitDescriptor]>::to_vec),
     };
-    let answer = run_counters(stages.0, &stages.1, principal, call).await?;
+    let answer = run_counters(stages.0, stages.1.as_ref(), principal, call).await?;
     let BatchLimitCounterAnswer::CheckAndIncrementBatchCounters { rejection } = answer else {
         return Err(StageError(None, UNEXPECTED.to_owned()));
     };
@@ -205,6 +206,7 @@ async fn run_counters<Files: BatchFileSource, Access: BatchModelAccess>(
     principal: &BatchLimitPrincipal,
     call: BatchLimitCounterCall,
 ) -> Result<BatchLimitCounterAnswer, StageError> {
+    let counter_stash: Arc<dyn BatchCounterStash> = Arc::clone(stash);
     let counters = BatchLimitCounters {
         clock: Arc::clone(&limiter.clock),
         limiter: limiter.limiter.clone(),
@@ -212,7 +214,7 @@ async fn run_counters<Files: BatchFileSource, Access: BatchModelAccess>(
         cache: UsageCachePorts {
             cache: Arc::clone(&limiter.cache),
         },
-        stash: Arc::clone(stash),
+        stash: counter_stash,
         resolver: Arc::clone(&limiter.limiter.0.native),
         router: limiter.limiter.0.router.clone(),
         window_size: limiter.limiter.0.assembly.settings.window_size,
