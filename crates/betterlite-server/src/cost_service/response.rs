@@ -108,7 +108,8 @@ where
     let hf = service.hf.as_ref()?;
     let args = call.args;
     let kind = effective_call_type(&args.billing);
-    let target = charge_target(service, call, kind).await?;
+    let candidate = prefetch_target(&service.lookup, &args.billing, call.counter).await?;
+    let target = charge_target(service, args, kind, candidate)?;
     let provider = target.provider.as_deref()?;
     let lookup = &service.lookup;
     let model = &target.model;
@@ -139,14 +140,13 @@ where
     }))
 }
 
-async fn charge_target<Formulas: Sync, Client: ModelInfoClient>(
+fn charge_target<Formulas, Client>(
     service: &CostService<Formulas, Client>,
-    call: &Call<'_, '_>,
+    args: &CompletionArgs<'_>,
     kind: CallType,
+    candidate: PrefetchTarget,
 ) -> Option<PrefetchTarget> {
-    let args = call.args;
     let lookup = &service.lookup;
-    let candidate = prefetch_target(lookup, &args.billing, call.counter).await?;
     if ends_before_breakdown(args, kind) {
         if is_video_call(kind) {
             return video_fetches_metadata(lookup, args).then_some(candidate);
