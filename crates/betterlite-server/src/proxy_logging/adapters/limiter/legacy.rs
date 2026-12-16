@@ -4,7 +4,6 @@ pub mod events;
 pub mod handler;
 pub mod ports;
 
-#[cfg(test)]
 mod tests;
 
 use std::io;

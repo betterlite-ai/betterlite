@@ -68,11 +68,7 @@ impl LegacyUsageCache for LegacyDualCache {
             .iter()
             .map(|(key, value)| (key.clone(), value_to_json(value)))
             .collect();
-        let options = CacheOptions {
-            ttl: ttl.to_f64(),
-            local_only,
-            refresh_ttl: false,
-        };
+        let options = write_options(ttl.to_f64(), local_only);
         self.cache.async_set_cache_pipeline(&encoded, options).await;
         Ok(())
     }
@@ -86,12 +82,11 @@ impl CounterCache for LegacyDualCache {
         _parent_otel_span: Option<&ParentOtelSpan>,
         local_only: bool,
     ) -> Result<Option<LegacyCacheValue>, UsageCacheError> {
-        Ok(self
-            .cache
-            .async_get_cache(key, local_only)
-            .await
-            .as_ref()
-            .and_then(value_from_json))
+        let fetched = self.cache.async_get_cache(key, local_only).await;
+        let Some(stored) = fetched else {
+            return Ok(None);
+        };
+        Ok(value_from_json(&stored))
     }
 
     async fn set(
@@ -101,14 +96,14 @@ impl CounterCache for LegacyDualCache {
         ttl: u64,
         _parent_otel_span: Option<&ParentOtelSpan>,
     ) -> Result<(), UsageCacheError> {
-        let encoded = value_to_json(&value);
-        let options = CacheOptions {
-            ttl: ttl.to_f64(),
-            local_only: false,
-            refresh_ttl: false,
-        };
-        self.cache.async_set_cache(key, &encoded, options).await;
-        Ok(())
+        LegacyUsageCache::batch_set(
+            self,
+            &[(key.to_owned(), value)],
+            ttl,
+            _parent_otel_span,
+            false,
+        )
+        .await
     }
 
     async fn increment(
@@ -118,16 +113,22 @@ impl CounterCache for LegacyDualCache {
         _parent_otel_span: Option<&ParentOtelSpan>,
         local_only: bool,
     ) -> Result<(), UsageCacheError> {
-        let options = CacheOptions {
-            ttl: None,
-            local_only,
-            refresh_ttl: false,
-        };
-        let _counted = self
-            .cache
-            .async_increment_cache(key, delta.to_f64().unwrap_or_default(), options)
-            .await;
+        count_delta(self.cache.as_ref(), key, delta, local_only).await;
         Ok(())
+    }
+}
+
+async fn count_delta(cache: &DualCache<LocalMemoryOps>, key: &str, delta: i64, local_only: bool) {
+    let amount = delta.to_f64().unwrap_or_default();
+    let options = write_options(None, local_only);
+    let _counted = cache.async_increment_cache(key, amount, options).await;
+}
+
+const fn write_options(ttl: Option<f64>, local_only: bool) -> CacheOptions {
+    CacheOptions {
+        ttl,
+        local_only,
+        refresh_ttl: false,
     }
 }
 

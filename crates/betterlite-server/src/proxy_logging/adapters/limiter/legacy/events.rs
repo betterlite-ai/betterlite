@@ -50,15 +50,21 @@ pub(super) fn principal_facts(auth: &UserAPIKeyAuth) -> PrincipalFacts {
 
 #[must_use]
 pub(super) fn success_metadata(metadata: &IndexMap<String, Json>) -> SuccessMetadata {
+    let global_cap = optional_count(metadata.get("global_max_parallel_requests"));
+    let key_field = user_api_key_field(metadata.get("user_api_key"));
+    let user_id = text_field(metadata.get("user_api_key_user_id"));
+    let team_id = text_field(metadata.get("user_api_key_team_id"));
+    let model_budget = metadata_map(metadata.get("user_api_key_model_max_budget"));
+    let key_metadata = metadata_map(metadata.get("user_api_key_metadata")).unwrap_or_default();
+    let team_metadata = metadata_map(metadata.get("user_api_key_team_metadata"));
     SuccessMetadata {
-        global_max_parallel_requests: optional_count(metadata.get("global_max_parallel_requests")),
-        user_api_key: user_api_key_field(metadata.get("user_api_key")),
-        user_api_key_user_id: text_field(metadata.get("user_api_key_user_id")),
-        user_api_key_team_id: text_field(metadata.get("user_api_key_team_id")),
-        user_api_key_model_max_budget: metadata_map(metadata.get("user_api_key_model_max_budget")),
-        user_api_key_metadata: metadata_map(metadata.get("user_api_key_metadata"))
-            .unwrap_or_default(),
-        user_api_key_team_metadata: metadata_map(metadata.get("user_api_key_team_metadata")),
+        global_max_parallel_requests: global_cap,
+        user_api_key: key_field,
+        user_api_key_user_id: user_id,
+        user_api_key_team_id: team_id,
+        user_api_key_model_max_budget: model_budget,
+        user_api_key_metadata: key_metadata,
+        user_api_key_team_metadata: team_metadata,
     }
 }
 
