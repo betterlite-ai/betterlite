@@ -116,9 +116,10 @@ impl Runner<'_> {
             step!(FlushGatewayRequests => steps.flush_gateway_requests(handle, &self.started.gateway_requests));
         }
         tracing::debug!("Disconnecting from Prisma");
-        if let Some(running) = self.started.running.as_mut() {
-            step!(DisconnectDatabase => steps.disconnect_database(running));
-        }
+        let Some(running) = self.started.running.as_mut() else {
+            return Ok(());
+        };
+        step!(DisconnectDatabase => steps.disconnect_database(running));
         Ok(())
     }
 
