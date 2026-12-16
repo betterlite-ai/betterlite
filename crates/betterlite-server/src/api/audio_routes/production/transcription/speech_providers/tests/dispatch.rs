@@ -395,8 +395,26 @@ async fn watsonx_transcription_route_forwards_form_fields_and_project() {
     assert!(body.contains("name=\"response_format\"\r\n\r\nverbose_json"));
     assert!(body.contains("name=\"temperature\"\r\n\r\n1"));
     assert!(body.contains("name=\"timestamp_granularities\"\r\n\r\nword"));
-    assert!(body.contains("name=\"file\""));
+    assert!(body.contains("name=\"file\"; filename=\"sample.wav\""));
+    assert!(body.contains("Content-Type: audio/wav"));
     assert!(body.contains("audio-bytes"));
+    let model = body.find("name=\"model\"").unwrap();
+    let project = body.find("name=\"project_id\"").unwrap();
+    let language = body.find("name=\"language\"").unwrap();
+    let prompt = body.find("name=\"prompt\"").unwrap();
+    let response_format = body.find("name=\"response_format\"").unwrap();
+    let temperature = body.find("name=\"temperature\"").unwrap();
+    let timestamps = body.find("name=\"timestamp_granularities\"").unwrap();
+    let file = body.find("name=\"file\"").unwrap();
+    assert!(
+        model < project
+            && project < language
+            && language < prompt
+            && prompt < response_format
+            && response_format < temperature
+            && temperature < timestamps
+            && timestamps < file
+    );
     server.shutdown().await;
 }
 

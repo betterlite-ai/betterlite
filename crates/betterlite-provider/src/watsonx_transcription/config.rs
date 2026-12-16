@@ -173,52 +173,6 @@ fn request_data(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::request_data;
-    use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
-    use betterlite_openai::watsonx_audio::request::WatsonxTranscriptionRequest;
-
-    #[test]
-    fn request_data_preserves_provider_multipart_order_and_file_metadata() {
-        let request = WatsonxTranscriptionRequest {
-            fields: vec![
-                (String::from("model"), json!("granite")),
-                (String::from("project_id"), json!("project")),
-                (String::from("language"), json!("en")),
-            ],
-            file: ProcessedAudioFile {
-                file_content: b"audio".to_vec(),
-                filename: String::from("audio.wav"),
-                content_type: String::from("audio/wav"),
-            },
-        };
-        let data = request_data(request).expect("the request fields are scalar values");
-        let crate::api::transcription_contract::AudioTranscriptionData::Bytes(body) = data.data
-        else {
-            panic!("Watsonx sends the ordered multipart body as raw bytes");
-        };
-        let body = String::from_utf8(body).expect("multipart is text around the audio bytes");
-        let model = body.find("name=\"model\"").expect("model field");
-        let project = body.find("name=\"project_id\"").expect("project field");
-        let language = body.find("name=\"language\"").expect("language field");
-        let file = body
-            .find("name=\"file\"; filename=\"audio.wav\"")
-            .expect("file field");
-        assert!(model < project && project < language && language < file);
-        assert!(body.contains("Content-Type: audio/wav"));
-        assert!(body.contains("\r\n\r\naudio\r\n"));
-        assert!(data.files.is_none());
-        assert!(
-            data.content_type
-                .as_deref()
-                .is_some_and(|value| value.starts_with("multipart/form-data; boundary="))
-        );
-    }
-}
-
 fn text_part(name: &str, value: Value) -> Result<MultipartPart, TranscriptionContractError> {
     let text = match value {
         Value::String(text) => text,
