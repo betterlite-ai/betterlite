@@ -31,12 +31,8 @@ pub(super) async fn send_raw(
 ) -> Result<UpstreamResponse, VertexAiError> {
     let url = Url::parse(&call.url).map_err(internal_error)?;
     let encoded = serde_json::to_vec(body).map_err(internal_error)?;
-    let names: Vec<String> = call
-        .litellm_params
-        .get("header_order")
-        .map(convert)
-        .transpose()?
-        .unwrap_or_default();
+    let order = call.litellm_params.get("header_order");
+    let names: Vec<String> = order.map(convert).transpose()?.unwrap_or_default();
     let mut ordered = HeaderEntries::new();
     let mut remaining = call.headers.clone();
     for name in names {

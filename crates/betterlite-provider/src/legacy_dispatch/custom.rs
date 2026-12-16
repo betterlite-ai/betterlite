@@ -123,10 +123,8 @@ fn chat_call(chat: &ChatOperation, deployment: &Deployment) -> Result<Call, Oper
     } = body::chat_request_fields(&chat.request)?;
     let inner = custom_params(chat, &params)?;
     let request_body = custom_body(&deployment.model, &params, inner)?;
-    let entries = chat
-        .request
-        .supplied_header_entries()
-        .map_err(supplied_error)?;
+    let request = &chat.request;
+    let entries = request.supplied_header_entries().map_err(supplied_error)?;
     let url = Url::parse(&deployment.api_base)
         .map_err(|source| OperationError::from(error::LegacyError::Endpoint { source }))?;
     let mut headers = HeaderMap::new();

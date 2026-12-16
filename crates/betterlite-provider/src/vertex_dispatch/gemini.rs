@@ -87,9 +87,8 @@ async fn run_call<Fetch>(
 where
     Fetch: RemoteMediaFetcher + Sync,
 {
-    let supplied = request
-        .request
-        .supplied_header_entries()?
+    let entries = request.request.supplied_header_entries()?;
+    let supplied = entries
         .into_iter()
         .map(|(name, value)| (name, SecretString::from(value)))
         .collect();

@@ -104,10 +104,9 @@ use std::borrow::Cow;
 
 // LiteLLM merges the supplied headers into the call's, before its own credential takes the authorization slot
 pub(super) fn supplied_headers(chat: &ChatOperation) -> Result<Headers, OperationError> {
-    chat.request
-        .supplied_headers()
-        .map(Option::unwrap_or_default)
-        .map_err(body_headers::supplied_error)
+    let response = chat.request.supplied_headers();
+    let headers = response.map_err(body_headers::supplied_error)?;
+    Ok(headers.unwrap_or_default())
 }
 
 pub(super) fn headers(

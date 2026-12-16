@@ -19,10 +19,7 @@ struct HeaderNameError {
     name: String,
     source: InvalidHeaderName,
 }
-fn encode_error<E>(error: E) -> OperationError
-where
-    E: StdError + Send + Sync + 'static,
-{
+fn encode_error<E: StdError + Send + Sync + 'static>(error: E) -> OperationError {
     OperationError::Encode {
         source: JsonError::io(IoError::other(error)),
     }
@@ -74,16 +71,11 @@ pub(crate) fn validated_entries(
 ) -> HeaderEntries {
     let mut validated = entries.clone();
     if let Some(key) = api_key {
-        validated.insert(
-            String::from("Authorization"),
-            format!("Bearer {}", key.expose_secret()),
-        );
+        let authorization = format!("Bearer {}", key.expose_secret());
+        validated.insert("Authorization".to_owned(), authorization);
     }
     if !validated.contains_key("content-type") && !validated.contains_key("Content-Type") {
-        validated.insert(
-            String::from("Content-Type"),
-            String::from("application/json"),
-        );
+        validated.insert("Content-Type".to_owned(), "application/json".to_owned());
     }
     validated
 }
@@ -186,10 +178,8 @@ pub(crate) fn sdk_headers_from_entries(
 ) -> Result<HeaderMap, OperationError> {
     let mut ordered = HeaderEntries::new();
     if let Some(key) = api_key {
-        ordered.insert(
-            String::from("Authorization"),
-            format!("Bearer {}", key.expose_secret()),
-        );
+        let authorization = format!("Bearer {}", key.expose_secret());
+        ordered.insert("Authorization".to_owned(), authorization);
     }
     if stream {
         ordered.insert(String::from("Accept"), String::from("text/event-stream"));

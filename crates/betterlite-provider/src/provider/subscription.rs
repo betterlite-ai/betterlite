@@ -55,8 +55,7 @@ pub struct SubscriptionPrepared {
 
 impl fmt::Debug for SubscriptionPrepared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SubscriptionPrepared")
-            .finish_non_exhaustive()
+        f.write_str("SubscriptionPrepared { .. }")
     }
 }
 impl Adapter for Subscription {
