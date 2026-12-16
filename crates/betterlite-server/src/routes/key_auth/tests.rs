@@ -20,7 +20,7 @@ use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALL
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::Json as DecisionJson;
 use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
@@ -102,9 +102,13 @@ impl CustomAuth for HeaderEchoAuth {
             .unwrap_or_default()
             .to_owned();
         let model = match request.body.get("model") {
-            Some(Json::Text(text)) => text.clone(),
+            Some(DecisionJson::Text(text)) => text.clone(),
             Some(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
+                DecisionJson::Null
+                | DecisionJson::Bool(_)
+                | DecisionJson::Number(_)
+                | DecisionJson::List(_)
+                | DecisionJson::Object(_),
             )
             | None => String::new(),
         };
