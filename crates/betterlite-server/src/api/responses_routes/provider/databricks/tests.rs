@@ -63,16 +63,11 @@ fn test_client() -> ProxiedClient {
         .client
 }
 
-fn provider<'env>(
-    environment: &'env BTreeMap<String, String>,
+fn provider(
+    environment: &BTreeMap<String, String>,
     client: ProxiedClient,
-) -> DatabricksProvider<'env> {
-    DatabricksProvider::new(
-        environment,
-        client,
-        SecretLookup::environment_only(),
-        |data| Ok(data),
-    )
+) -> DatabricksProvider<'_> {
+    DatabricksProvider::new(environment, client, SecretLookup::environment_only(), Ok)
 }
 
 fn params(api_base: Option<&str>, api_key: Option<&str>) -> CreateParams {

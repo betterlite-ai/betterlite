@@ -365,9 +365,9 @@ async fn watsonx_transcription_route_forwards_form_fields_and_project() {
     let extra = &reply.response.extra;
     assert_eq!(extra.len(), 3);
     assert!(!extra.contains_key("model"));
-    assert!(extra.get("usage").is_some_and(|usage| usage.is_object()));
+    assert!(extra.get("usage").is_some_and(serde_json::Value::is_object));
     assert_eq!(
-        extra.get("duration").and_then(|value| value.as_i64()),
+        extra.get("duration").and_then(serde_json::Value::as_i64),
         Some(1)
     );
     assert!(
@@ -376,36 +376,37 @@ async fn watsonx_transcription_route_forwards_form_fields_and_project() {
             .and_then(|value| value.as_array())
             .is_some_and(Vec::is_empty)
     );
-    let captured = upstream.calls.lock().unwrap();
-    assert_eq!(captured.len(), 1);
-    let first = captured.first().unwrap();
-    assert_eq!(first.path, "/ml/v1/audio/transcriptions");
-    assert_eq!(first.query.as_deref(), Some("version=2024-03-13"));
-    assert_eq!(
-        first.headers.get("authorization").unwrap(),
-        "Bearer envtoken"
-    );
-    assert!(
-        first
-            .headers
-            .get("content-type")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("multipart/form-data; boundary=")
-    );
-    let body = str::from_utf8(&first.body).unwrap();
-    assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
-    assert!(body.contains("name=\"project_id\"\r\n\r\nproject-fixture"));
-    assert!(!body.contains("name=\"space_id\""));
-    assert!(body.contains("name=\"language\"\r\n\r\nen"));
-    assert!(body.contains("name=\"prompt\"\r\n\r\nhello"));
-    assert!(body.contains("name=\"response_format\"\r\n\r\nverbose_json"));
-    assert!(body.contains("name=\"temperature\"\r\n\r\n1"));
-    assert!(body.contains("name=\"timestamp_granularities\"\r\n\r\nword"));
-    assert!(body.contains("name=\"file\""));
-    assert!(body.contains("audio-bytes"));
-    drop(captured);
+    {
+        let captured = upstream.calls.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        let first = captured.first().unwrap();
+        assert_eq!(first.path, "/ml/v1/audio/transcriptions");
+        assert_eq!(first.query.as_deref(), Some("version=2024-03-13"));
+        assert_eq!(
+            first.headers.get("authorization").unwrap(),
+            "Bearer envtoken"
+        );
+        assert!(
+            first
+                .headers
+                .get("content-type")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("multipart/form-data; boundary=")
+        );
+        let body = str::from_utf8(&first.body).unwrap();
+        assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
+        assert!(body.contains("name=\"project_id\"\r\n\r\nproject-fixture"));
+        assert!(!body.contains("name=\"space_id\""));
+        assert!(body.contains("name=\"language\"\r\n\r\nen"));
+        assert!(body.contains("name=\"prompt\"\r\n\r\nhello"));
+        assert!(body.contains("name=\"response_format\"\r\n\r\nverbose_json"));
+        assert!(body.contains("name=\"temperature\"\r\n\r\n1"));
+        assert!(body.contains("name=\"timestamp_granularities\"\r\n\r\nword"));
+        assert!(body.contains("name=\"file\""));
+        assert!(body.contains("audio-bytes"));
+    }
     server.shutdown().await;
 }
 
@@ -437,17 +438,18 @@ async fn watsonx_transcription_route_forwards_only_space() {
         .await
         .unwrap();
     assert_eq!(reply.response.text.as_deref(), Some("hello"));
-    let captured = upstream.calls.lock().unwrap();
-    assert_eq!(captured.len(), 1);
-    let first = captured.first().unwrap();
-    assert_eq!(first.path, "/ml/v1/audio/transcriptions");
-    assert_eq!(first.query.as_deref(), Some("version=2024-03-13"));
-    let body = str::from_utf8(&first.body).unwrap();
-    assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
-    assert!(body.contains("name=\"space_id\"\r\n\r\nspace-fixture"));
-    assert!(!body.contains("name=\"project_id\""));
-    assert!(!body.contains("name=\"language\""));
-    drop(captured);
+    {
+        let captured = upstream.calls.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        let first = captured.first().unwrap();
+        assert_eq!(first.path, "/ml/v1/audio/transcriptions");
+        assert_eq!(first.query.as_deref(), Some("version=2024-03-13"));
+        let body = str::from_utf8(&first.body).unwrap();
+        assert!(body.contains("name=\"model\"\r\n\r\nwhisper-large-v3-turbo"));
+        assert!(body.contains("name=\"space_id\"\r\n\r\nspace-fixture"));
+        assert!(!body.contains("name=\"project_id\""));
+        assert!(!body.contains("name=\"language\""));
+    }
     server.shutdown().await;
 }
 
