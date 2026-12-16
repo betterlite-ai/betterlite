@@ -24,7 +24,6 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cach
     LegacyCacheValue, MinuteCounter,
 };
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::verbose::VerboseConsole;
-use betterlite_router_ports::proxy_router::parts::RouterParts;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
@@ -39,7 +38,6 @@ use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
 use crate::proxy_logging::startup::PROXY_HOOKS;
 use crate::proxy_router::handle::RouterHandle;
-use crate::proxy_router::router::ProxyRouter;
 
 const PAYLOAD: &str = r#"{
     "id": "payload", "trace_id": "trace-1", "session_id": "session-1", "litellm_call_id": null,
@@ -419,14 +417,15 @@ pub(super) fn text(value: &str) -> JsonValue {
     JsonValue::from(value)
 }
 
-pub(super) fn router_with_default_limits() -> ProxyRouter {
+pub(super) fn install_default_router(handle: &RouterHandle) -> bool {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(MODEL_CONFIG)
     .expect("the router config loads");
-    let parts = RouterParts::from_config(&config, false);
-    ProxyRouter::build(parts).expect("the router builds")
+    handle
+        .install_from_config(&config, false)
+        .expect("the router builds")
 }
 
 pub(super) fn v3_set() -> LimiterHookSet<RateLimitPreCallHook> {

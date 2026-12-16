@@ -44,8 +44,8 @@ use crate::proxy_router::handle::RouterHandle;
 use support::{
     admit, assert_header, assert_rate_limit_rejection, auth, count, decision, details, entries,
     event, exception, expect_success_counters, fixture, fixture_with, flush_tasks, hashed_key,
-    key_for, memory_cache, minute_counter, payload, payload_for_call, read_counter, read_entry,
-    request, requests_for, response, router_with_default_limits, stub_builtins, success_call, text,
+    install_default_router, key_for, memory_cache, minute_counter, payload, payload_for_call,
+    read_counter, read_entry, request, requests_for, response, stub_builtins, success_call, text,
     v3_set,
 };
 
@@ -171,7 +171,7 @@ async fn legacy_catalog_reads_deployment_defaults_and_none_without_router() {
     let handle = Arc::new(RouterHandle::new(None));
     let fixture = fixture_with(Arc::clone(&handle));
     assert!(fixture.limiter.catalog.model_list("gpt-test").is_none());
-    assert!(handle.install(router_with_default_limits()));
+    assert!(install_default_router(&handle));
     assert_eq!(
         fixture.limiter.catalog.model_list("gpt-test"),
         Some(vec![DeploymentLimits {
@@ -698,7 +698,7 @@ fn legacy_ports_need_the_router_and_read_its_catalog() {
         Err(ResolutionError::MissingProvider { .. })
     ));
     assert_eq!(snapshot.model_list().expect("the snapshot reads"), None);
-    assert!(handle.install(router_with_default_limits()));
+    assert!(install_default_router(&handle));
     let rows = snapshot
         .model_list()
         .expect("the snapshot reads")
