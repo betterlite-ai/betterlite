@@ -193,6 +193,10 @@ scope:
     - crates/betterlite-provider/src/vertex_partner_dispatch/http.rs
     - crates/betterlite-openai/src/count_tokens/request.rs
     - crates/betterlite-provider/src/vertex_partner_dispatch/compatible.rs
+    - crates/betterlite-vertex/src/cache_lookup/transport.rs
+    - crates/betterlite-vertex/src/cache_lookup/tests.rs
+    - crates/betterlite-openai/src/compatible_wire.rs
+    - crates/betterlite-openai/src/compatible_wire/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5342-L5349
