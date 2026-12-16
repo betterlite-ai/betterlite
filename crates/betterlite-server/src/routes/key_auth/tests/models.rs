@@ -25,6 +25,7 @@ use crate::router_views::RouterViews;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
+const JSON: &str = "application/json";
 const FORM: &str = "Application/x-www-form-urlencoded; charset=UTF-8";
 const MULTIPART: &str = "Multipart/Form-Data; boundary=test";
 
@@ -85,12 +86,14 @@ fn install_pricing(state: &ServerState) {
 }
 
 #[rstest]
-#[case::block("/v1/realtime?model=unpriced", true)]
-#[case::allow("/v1/realtime?model=unpriced", false)]
-#[case::encoded_block("/v1/%72ealtime?model=unpriced", true)]
-#[case::encoded_allow("/v1/%72ealtime?model=unpriced", false)]
+#[case::multipart_block("/v1/realtime?model=unpriced", MULTIPART, true)]
+#[case::multipart_allow("/v1/realtime?model=unpriced", MULTIPART, false)]
+#[case::block("/v1/realtime?model=unpriced", JSON, true)]
+#[case::allow("/v1/realtime?model=unpriced", JSON, false)]
+#[case::encoded_block("/v1/%72ealtime?model=unpriced", JSON, true)]
+#[case::encoded_allow("/v1/%72ealtime?model=unpriced", JSON, false)]
 #[tokio::test]
-async fn websocket_multipart_pricing(#[case] path: &str, #[case] block: bool) {
+async fn websocket_multipart_pricing(#[case] path: &str, #[case] media: &str, #[case] block: bool) {
     let config = format!(
         "general_settings:\n  master_key: sk-master\nlitellm_settings:\n  block_requests_for_models_without_pricing: {block}\n{UNPRICED}"
     );
@@ -100,10 +103,10 @@ async fn websocket_multipart_pricing(#[case] path: &str, #[case] block: bool) {
     let response = upgrade_response(
         &state,
         path,
-        &[("api-key", "sk-test"), ("content-type", MULTIPART)],
+        &[("api-key", "sk-test"), ("content-type", media)],
     )
     .await;
-    if block {
+    if block || media == MULTIPART {
         assert_empty_forbidden(response).await;
     } else {
         assert_virtual_key_reached(response).await;
@@ -115,7 +118,12 @@ async fn websocket_encoded_path_grants() {
     let token = virtual_key_token(&["blue"], &["/v1"]);
     let mut state = state_with_master_key();
     install_key(&mut state, token);
-    let headers = [("api-key", "sk-test"), ("content-type", FORM)];
+    let form = [("api-key", "sk-test"), ("content-type", FORM)];
+    let blue = upgrade_response(&state, "/v1/%72ealtime?model=blue", &form).await;
+    assert_empty_forbidden(blue).await;
+    let red = upgrade_response(&state, "/v1/%72ealtime?model=red", &form).await;
+    assert_empty_forbidden(red).await;
+    let headers = [("api-key", "sk-test"), ("content-type", JSON)];
     let denied = upgrade_response(&state, "/v1/%72ealtime?model=red", &headers).await;
     assert_empty_forbidden(denied).await;
     let allowed = upgrade_response(&state, "/v1/%72ealtime?model=blue", &headers).await;
@@ -126,9 +134,9 @@ async fn websocket_encoded_path_grants() {
 #[case::json_target("application/json", "group-one", true)]
 #[case::json_source("application/json", "alias-one", false)]
 #[case::form_target(FORM, "group-one", false)]
-#[case::form_source(FORM, "alias-one", true)]
+#[case::form_source(FORM, "alias-one", false)]
 #[case::multipart_target(MULTIPART, "group-one", false)]
-#[case::multipart_source(MULTIPART, "alias-one", true)]
+#[case::multipart_source(MULTIPART, "alias-one", false)]
 #[tokio::test]
 async fn websocket_alias_needs_json(
     #[case] media: &str,
@@ -157,12 +165,11 @@ async fn websocket_alias_needs_json(
 #[tokio::test]
 async fn websocket_model_delimiters() {
     let state = state_with_virtual_key(&["blue&model_list=one"]);
-    let response = upgrade_response(
-        &state,
-        "/v1/realtime?model=blue%26model_list%3Done",
-        &[("api-key", "sk-test"), ("content-type", FORM)],
-    )
-    .await;
+    let path = "/v1/realtime?model=blue%26model_list%3Done";
+    let key = ("api-key", "sk-test");
+    let denied = upgrade_response(&state, path, &[key, ("content-type", FORM)]).await;
+    assert_empty_forbidden(denied).await;
+    let response = upgrade_response(&state, path, &[key, ("content-type", JSON)]).await;
     assert_virtual_key_reached(response).await;
 }
 
@@ -186,7 +193,7 @@ async fn websocket_rejects_query_field() {
     let denied = upgrade_response(
         &state,
         "/v1/realtime?model=blue%26model_list%3Done&model_list=two",
-        &[("api-key", "sk-test"), ("content-type", FORM)],
+        &[("api-key", "sk-test"), ("content-type", JSON)],
     )
     .await;
     assert_empty_forbidden(denied).await;
@@ -223,10 +230,12 @@ fn oauth_state() -> Arc<ServerState> {
 
 #[rstest]
 #[case::multipart_unpriced(MULTIPART, "unpriced", false)]
-#[case::multipart_unknown(MULTIPART, "unknown", true)]
+#[case::multipart_unknown(MULTIPART, "unknown", false)]
+#[case::json_unknown(JSON, "unknown", true)]
+#[case::json_unpriced(JSON, "unpriced", false)]
 #[case::json_alias("application/json", "alias-one", false)]
-#[case::form_alias(FORM, "alias-one", true)]
-#[case::multipart_alias(MULTIPART, "alias-one", true)]
+#[case::form_alias(FORM, "alias-one", false)]
+#[case::multipart_alias(MULTIPART, "alias-one", false)]
 #[tokio::test]
 async fn websocket_oauth_pricing(#[case] media: &str, #[case] model: &str, #[case] allowed: bool) {
     let state = oauth_state();

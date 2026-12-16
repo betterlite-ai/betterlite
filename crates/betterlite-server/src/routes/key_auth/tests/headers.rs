@@ -7,17 +7,20 @@ use axum::routing::get;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::{body_bytes, state_from_yaml, state_with_master_key, upgrade_request, with_key_auth};
+use super::{
+    assert_empty_forbidden, body_bytes, state_from_yaml, state_with_master_key, upgrade_request,
+    with_key_auth,
+};
 use crate::auth::auth_context_sources::rewrite::RawBodyAvailable;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_route_patterns::{AuthSettings, key_auth::http_auth_stage};
 
 #[rstest]
-#[case::media("content-type", "application/json")]
-#[case::encoding("content-encoding", "gzip")]
-#[case::form("content-type", "Multipart/Form-Data; boundary=test")]
+#[case::media("content-type", "application/json", true)]
+#[case::encoding("content-encoding", "gzip", true)]
+#[case::form("content-type", "Multipart/Form-Data; boundary=test", false)]
 #[tokio::test]
-async fn websocket_end_user_header(#[case] name: &str, #[case] value: &str) {
+async fn websocket_end_user_header(#[case] name: &str, #[case] value: &str, #[case] allowed: bool) {
     let state = state_from_yaml(&format!(
         "general_settings:\n  master_key: sk-master\n  user_header_name: {name}\n"
     ));
@@ -27,8 +30,12 @@ async fn websocket_end_user_header(#[case] name: &str, #[case] value: &str) {
     let router = with_key_auth(Router::new().route("/v1/realtime", route), &state);
     let request = upgrade_request("/v1/realtime", &[("api-key", "sk-master"), (name, value)]);
     let response = router.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(body_bytes(response).await, value.as_bytes());
+    if allowed {
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_bytes(response).await, value.as_bytes());
+    } else {
+        assert_empty_forbidden(response).await;
+    }
 }
 
 #[tokio::test]
@@ -44,7 +51,7 @@ async fn websocket_fallback_headers() {
             .iter()
             .map(|value| value.to_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(types, ["Multipart/Form-Data; boundary=test", "text/plain"]);
+        assert_eq!(types, ["application/json; charset=utf-8", "text/plain"]);
         assert_eq!(headers.get("content-length").unwrap(), "0");
         assert_eq!(headers.get("content-encoding").unwrap(), "gzip");
         StatusCode::OK
@@ -56,7 +63,7 @@ async fn websocket_fallback_headers() {
         "/v1/realtime",
         &[
             ("api-key", "sk-master"),
-            ("content-type", "Multipart/Form-Data; boundary=test"),
+            ("content-type", "application/json; charset=utf-8"),
             ("content-type", "text/plain"),
             ("content-length", "0"),
             ("content-encoding", "gzip"),

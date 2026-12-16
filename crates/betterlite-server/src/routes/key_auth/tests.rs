@@ -565,11 +565,6 @@ async fn websocket_json_content_type_reaches_handler() {
     assert_master_key_reached(response).await;
 }
 
-#[tokio::test]
-async fn websocket_json_content_type_before_form_reaches_handler() {
-    assert_content_types("application/json", "application/x-www-form-urlencoded").await;
-}
-
 async fn cached_body_handler(
     Extension(input): Extension<RequestBodyInput>,
     headers: HeaderMap,
@@ -609,7 +604,7 @@ async fn websocket_cached_body_excludes_credentials() {
                 "sec-websocket-protocol",
                 "realtime, openai-insecure-api-key.sk-master",
             ),
-            ("content-type", "Multipart/Form-Data; charset=UTF-8"),
+            ("content-type", "application/json"),
             ("content-encoding", "gzip"),
             ("content-length", "0"),
         ],
@@ -620,12 +615,15 @@ async fn websocket_cached_body_excludes_credentials() {
     );
 }
 
+#[rstest]
+#[case::lowercase(b"application/x-www-form-urlencoded; charset=\"\xff\"")]
+#[case::mixed(b"Application/x-www-form-urlencoded; charset=\"\xff\"")]
+#[case::whitespace(b"\xa0Multipart/Form-Data\x85; boundary=test")]
 #[tokio::test]
-async fn websocket_form_content_type_with_latin1_parameter_is_rejected() {
+async fn websocket_form_content_type_with_latin1_parameter_is_rejected(#[case] bytes: &[u8]) {
     let state = state_with_master_key();
     let content_type =
-        HeaderValue::from_bytes(b"application/x-www-form-urlencoded; charset=\"\xff\"")
-            .expect("opaque bytes are a valid header value");
+        HeaderValue::from_bytes(bytes).expect("opaque bytes are a valid header value");
     let mut request = subprotocol_upgrade("/v1/realtime");
     request.headers_mut().insert("content-type", content_type);
     let response = keyed_router(&state, "/v1/realtime")
@@ -635,29 +633,12 @@ async fn websocket_form_content_type_with_latin1_parameter_is_rejected() {
     assert_empty_forbidden(response).await;
 }
 
-#[tokio::test]
-async fn websocket_mixed_case_form_content_type_with_latin1_parameter_reaches_handler() {
-    let state = state_with_master_key();
-    let content_type =
-        HeaderValue::from_bytes(b"Application/x-www-form-urlencoded; charset=\"\xff\"")
-            .expect("opaque bytes are a valid header value");
-    let mut request = subprotocol_upgrade("/v1/realtime");
-    request.headers_mut().insert("content-type", content_type);
-    let response = keyed_router(&state, "/v1/realtime")
-        .oneshot(request)
-        .await
-        .unwrap();
-    assert_master_key_reached(response).await;
-}
-
 #[rstest]
 #[case::urlencoded("Application/x-www-form-urlencoded; charset=UTF-8")]
 #[case::multipart("Multipart/Form-Data; boundary=test")]
 #[case::multipart_missing_boundary("Multipart/Form-Data; charset=UTF-8")]
 #[tokio::test]
-async fn websocket_mixed_case_form_content_type_enforces_virtual_key_model(
-    #[case] content_type: &str,
-) {
+async fn websocket_mixed_case_form_is_rejected_even_for_granted_model(#[case] content_type: &str) {
     let state = state_with_virtual_key(&["gpt-allowed"]);
     let headers = [
         ("sec-websocket-protocol", "openai-insecure-api-key.sk-test"),
@@ -665,40 +646,43 @@ async fn websocket_mixed_case_form_content_type_enforces_virtual_key_model(
     ];
     let denied = upgrade_response(&state, "/v1/realtime?model=gpt-denied", &headers).await;
     assert_empty_forbidden(denied).await;
-    let allowed = upgrade_response(&state, "/v1/realtime?model=gpt-allowed", &headers).await;
-    assert_virtual_key_reached(allowed).await;
+    let granted = upgrade_response(&state, "/v1/realtime?model=gpt-allowed", &headers).await;
+    assert_empty_forbidden(granted).await;
 }
 
 #[rstest]
-#[case::urlencoded("Application/x-www-form-urlencoded; charset=UTF-8")]
-#[case::multipart("Multipart/Form-Data; boundary=test")]
-#[case::multipart_missing_boundary("Multipart/Form-Data; charset=UTF-8")]
+#[case::json(
+    "application/json; charset=UTF-8",
+    "/v1/realtime?model=gpt-allowed",
+    "gpt-allowed"
+)]
+#[case::text("Text/Plain", "/v1/realtime?model=gpt-allowed", "gpt-allowed")]
+#[case::deepgram("application/json", "/deepgram/listen", "nova-3")]
 #[tokio::test]
-async fn websocket_custom_auth_receives_original_handshake_headers(#[case] content_type: &str) {
+async fn websocket_custom_auth_receives_original_handshake_headers(
+    #[case] content_type: &str,
+    #[case] path: &str,
+    #[case] model: &str,
+) {
     let mut state = state_with_master_key();
     let port: Arc<dyn CustomAuth> = Arc::new(HeaderEchoAuth);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
         .custom = Some(port);
-    let router = with_key_auth(
-        Router::new().route("/v1/realtime", get(realtime_handler)),
+    let response = upgrade_response(
         &state,
-    );
-    let response = router
-        .oneshot(upgrade_request(
-            "/v1/realtime?model=gpt-allowed",
-            &[
-                ("sec-websocket-protocol", "openai-insecure-api-key.sk-other"),
-                ("content-type", content_type),
-            ],
-        ))
-        .await
-        .unwrap();
+        path,
+        &[
+            ("sec-websocket-protocol", "openai-insecure-api-key.sk-other"),
+            ("content-type", content_type),
+        ],
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = body_bytes(response).await;
     let echoed: EchoedAuth = serde_json::from_slice(&body).unwrap();
-    let expected = format!("{content_type}|gpt-allowed");
+    let expected = format!("{content_type}|{model}");
     assert_eq!(echoed.user_id.as_deref(), Some(expected.as_str()));
 }
 
@@ -706,13 +690,24 @@ async fn websocket_custom_auth_receives_original_handshake_headers(#[case] conte
 #[case::urlencoded("Application/x-www-form-urlencoded; charset=UTF-8")]
 #[case::multipart("Multipart/Form-Data; boundary=test")]
 #[tokio::test]
-async fn websocket_form_before_json_content_type_keeps_handlers_and_model(
-    #[case] content_type: &str,
-) {
-    assert_content_types(content_type, "application/json").await;
+async fn websocket_form_before_json_content_type_is_rejected(#[case] content_type: &str) {
+    let response = upgrade_response(
+        &state_with_master_key(),
+        "/v1/realtime",
+        &[
+            ("api-key", "sk-master"),
+            ("content-type", content_type),
+            ("content-type", "application/json"),
+        ],
+    )
+    .await;
+    assert_empty_forbidden(response).await;
 }
 
-async fn assert_content_types(first: &str, second: &str) {
+#[tokio::test]
+async fn websocket_json_content_type_before_form_reaches_handler() {
+    let first = "application/json";
+    let second = "application/x-www-form-urlencoded";
     let state = state_with_virtual_key(&["gpt-allowed"]);
     let router = with_key_auth(
         Router::new().route("/v1/realtime", get(content_type_handler)),
@@ -738,7 +733,7 @@ async fn assert_content_types(first: &str, second: &str) {
 #[tokio::test]
 async fn websocket_handshake_preserves_content_type_header_for_handler() {
     let state = state_with_master_key();
-    let content_type = "Application/x-www-form-urlencoded; charset=UTF-8";
+    let content_type = "Application/Json; charset=UTF-8";
     let router = with_key_auth(
         Router::new().route("/v1/realtime", get(content_type_handler)),
         &state,
