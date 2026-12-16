@@ -99,13 +99,6 @@ pub(crate) async fn prepare(
         return Ok(request);
     };
     let seeded = if websocket {
-        if request
-            .extensions()
-            .get::<RawBodyAvailable>()
-            .is_some_and(|raw| !raw.0)
-        {
-            request.headers_mut().remove(header::CONTENT_TYPE);
-        }
         request.extensions_mut().remove::<RequestBodyInput>()
     } else {
         None
@@ -192,10 +185,7 @@ async fn rewrite(
         .map(Arc::clone)
         .unwrap_or_default();
     let mut markers = extensions.get::<Markers>().cloned().unwrap_or_default();
-    let raw = extensions.get::<WebSocketBody>().map_or_else(
-        || decoded.raw_json_body(input).is_some(),
-        |socket| socket.raw_available,
-    );
+    let raw = decoded.raw_json_body(input).is_some();
     let body: JsonObject = serde_json::to_vec(&decoded.body)
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .unwrap_or_default();

@@ -56,7 +56,7 @@ pub(crate) async fn http_auth_stage(
     let Some(route) = websocket_route(&request) else {
         return auth_route_patterns::stage(State(settings), request, next).await;
     };
-    let Some((socket, content)) = handshake(request, route) else {
+    let Some(socket) = handshake(request, route) else {
         return empty_forbidden();
     };
     auth_route_patterns::run_auth_stage(
@@ -64,12 +64,19 @@ pub(crate) async fn http_auth_stage(
         socket,
         next,
         |_failure| empty_forbidden(),
-        AuthDenial::WebSocket(content),
+        AuthDenial::WebSocket,
     )
     .await
 }
 
-fn handshake(request: Request, route: String) -> Option<(Request, HeaderMap)> {
+fn handshake(request: Request, route: String) -> Option<Request> {
+    if request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| is_form_content_type(value.as_bytes()))
+    {
+        return None;
+    }
     let key = websocket_key(request.headers())?;
     let authorization = authorization_header(&key)?;
     let (mut parts, _body) = request.into_parts();
@@ -81,24 +88,13 @@ fn handshake(request: Request, route: String) -> Option<(Request, HeaderMap)> {
     }
     parts.headers.insert(header::AUTHORIZATION, authorization);
     mark_sensitive_headers(&mut parts.headers, custom_header);
-    let (socket, input) = WebSocketBody::from_query(route, parts.uri.query(), &parts.headers)?;
-    let mut content = HeaderMap::new();
-    if !socket.raw_available
-        && let header::Entry::Occupied(entry) = parts.headers.entry(header::CONTENT_TYPE)
-    {
-        let (field, values) = entry.remove_entry_mult();
-        for value in values {
-            content.append(field.clone(), value);
-        }
-    }
+    let (socket, input) = WebSocketBody::from_query(route, parts.uri.query())?;
     // Dispatched credentials can reach admission without the rewrite stage.
     let bytes = input.body.clone();
     parts.extensions.insert(input);
-    parts
-        .extensions
-        .insert(RawBodyAvailable(socket.raw_available));
+    parts.extensions.insert(RawBodyAvailable(true));
     parts.extensions.insert(socket);
-    Some((Request::from_parts(parts, Body::from(bytes)), content))
+    Some(Request::from_parts(parts, Body::from(bytes)))
 }
 
 // Keep decoded delimiters inside the path and prevent a second percent decode in auth stages.
@@ -146,15 +142,14 @@ fn configured_key_header(extensions: &Extensions) -> Option<&str> {
 
 #[must_use]
 pub fn is_form_content_type(content_type: &[u8]) -> bool {
-    let mut pieces = content_type.split(|byte| *byte == b';');
-    let name = latin1_trim(pieces.next().unwrap_or_default());
-    if pieces.next().is_some() {
-        FORM_MEDIA_TYPES.contains(&name)
-    } else {
-        FORM_MEDIA_TYPES
-            .iter()
-            .any(|expected| name.eq_ignore_ascii_case(expected))
-    }
+    let media = content_type
+        .split(|byte| *byte == b';')
+        .next()
+        .unwrap_or_default();
+    let name = latin1_trim(media);
+    FORM_MEDIA_TYPES
+        .iter()
+        .any(|expected| name.eq_ignore_ascii_case(expected))
 }
 
 #[must_use]

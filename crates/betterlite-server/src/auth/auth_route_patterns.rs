@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_route_patterns::canonical::{
@@ -45,9 +45,10 @@ pub(crate) struct AuthSettings {
     pub routes: Settings,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum AuthDenial {
     Http,
-    WebSocket(HeaderMap),
+    WebSocket,
 }
 
 pub(crate) async fn stage(
@@ -88,8 +89,7 @@ pub(crate) async fn run_auth_stage(
     mode: AuthDenial,
 ) -> Response {
     let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() else {
-        if let AuthDenial::WebSocket(content) = mode {
-            request.headers_mut().extend(content);
+        if matches!(mode, AuthDenial::WebSocket) {
             key_auth::remove_key_protocols(request.headers_mut());
         }
         return Box::pin(super::authenticate(
@@ -111,8 +111,8 @@ pub(crate) async fn run_auth_stage(
             ))
             .await
         }
-        AuthDenial::WebSocket(content) => {
-            websocket_authorized(state, settings.master_key, request, next, content).await
+        AuthDenial::WebSocket => {
+            websocket_authorized(state, settings.master_key, request, next, failure_response).await
         }
     }
 }
@@ -122,25 +122,21 @@ async fn websocket_authorized(
     master_key: Option<SecretString>,
     mut request: Request,
     next: Next,
-    content: HeaderMap,
+    failure_response: fn(&StageFailure) -> Response,
 ) -> Response {
     let Some(original) = key_auth::use_decoded_route(&mut request) else {
         return empty_forbidden();
     };
-    if state.virtual_key_auth.custom.is_some() {
-        request.headers_mut().extend(content.clone());
-    }
     match Box::pin(virtual_key_authorize(
         state,
         master_key,
         request,
-        |_failure| empty_forbidden(),
+        failure_response,
     ))
     .await
     {
         Ok(mut authenticated) => {
             *authenticated.uri_mut() = original;
-            authenticated.headers_mut().extend(content);
             key_auth::remove_key_protocols(authenticated.headers_mut());
             next.run(authenticated).await
         }
