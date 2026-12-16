@@ -19,12 +19,38 @@ use betterlite_prompts::{
     arguments::json::Json, media::inline::RemoteMediaFetcher, media_fetch::error::ImageFetchError,
 };
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use std::{
     collections::BTreeMap,
     future::ready,
     time::{Duration, UNIX_EPOCH},
 };
-const REQUEST_MODEL: &str = "bedrock/openai.gpt-oss-120b";
+
+const REQUEST_MODEL: &str = "bedrock/responses/openai.gpt-oss-120b";
+
+pub(super) struct Call<'call> {
+    pub url: &'call str,
+    pub data: Option<&'call str>,
+    pub batch: bool,
+    pub api_base: Option<&'call str>,
+    pub api_key: Option<&'call str>,
+    pub leaf_api_base: Option<&'call str>,
+    pub leaf_api_key: Option<&'call str>,
+}
+
+struct Auth<'call> {
+    api_base: Option<&'call str>,
+    api_key: Option<&'call SecretString>,
+    leaf_api_base: Option<&'call str>,
+    leaf_api_key: Option<&'call SecretString>,
+}
+
+struct Request<'call> {
+    body: responses::BodyRequest<'call>,
+    model_cost: &'call ParamMap,
+    images: (Images, FetchMode),
+    auth: Auth<'call>,
+}
 
 impl Images {
     fn lookup(&self, url: &str, batch: bool) -> Result<String, ImageFetchError> {
@@ -72,14 +98,14 @@ impl RemoteMediaFetcher for Images {
 
 pub(super) async fn run(
     fixture: &Fixture,
-    url: &str,
-    data: Option<&str>,
-    batch: bool,
+    call: Call<'_>,
     resolution: &ResolutionContext<'_>,
 ) -> Result<Output, DispatchError> {
+    let api_key = call.api_key.map(SecretString::from);
+    let leaf_api_key = call.leaf_api_key.map(SecretString::from);
     let image = Json::Object(IndexMap::from([
         ("type".to_owned(), Json::Text("input_image".to_owned())),
-        ("image_url".to_owned(), Json::Text(url.to_owned())),
+        ("image_url".to_owned(), Json::Text(call.url.to_owned())),
         ("detail".to_owned(), Json::Text("auto".to_owned())),
     ]));
     let message = Json::Object(IndexMap::from([
@@ -101,31 +127,44 @@ pub(super) async fn run(
             source,
         })))
     })?;
-    let (fetcher, mode) = Images::mapped(url, data, batch);
+    let (fetcher, mode) = Images::mapped(call.url, call.data, call.batch);
     let body = responses::BodyRequest {
         input: &input,
         params: &params,
         model_info: None,
     };
-    respond(fixture, resolution, body, &model_cost, (fetcher, mode)).await
+    respond(
+        fixture,
+        resolution,
+        Request {
+            body,
+            model_cost: &model_cost,
+            images: (fetcher, mode),
+            auth: Auth {
+                api_base: call.api_base,
+                api_key: api_key.as_ref(),
+                leaf_api_base: call.leaf_api_base,
+                leaf_api_key: leaf_api_key.as_ref(),
+            },
+        },
+    )
+    .await
 }
 
 async fn respond<'call>(
     fixture: &'call Fixture,
     resolution: &'call ResolutionContext<'call>,
-    body: responses::BodyRequest<'call>,
-    model_cost: &'call ParamMap,
-    images: (Images, FetchMode),
+    request: Request<'call>,
 ) -> Result<Output, DispatchError> {
-    let (fetcher, mode) = images;
+    let (fetcher, mode) = request.images;
     let aws = responses::AwsRequest {
         credentials: Probe::identity(),
-        api_base: None,
+        api_base: request.auth.leaf_api_base,
         aws_region_name: Some("us-east-1"),
         aws_bedrock_runtime_endpoint: None,
         environment_endpoint: None,
         region_inputs: RegionInputs::default(),
-        api_key: None,
+        api_key: request.auth.leaf_api_key,
         environment_token: None,
         headers: IndexMap::new(),
         signing_params: BTreeMap::new(),
@@ -136,13 +175,13 @@ async fn respond<'call>(
         request: ResolutionRequest {
             model: REQUEST_MODEL,
             custom_llm_provider: None,
-            api_base: None,
-            api_key: None,
+            api_base: request.auth.api_base,
+            api_key: request.auth.api_key,
         },
         context: resolution,
         aws,
-        body,
-        model_cost,
+        body: request.body,
+        model_cost: request.model_cost,
         capabilities: &mut capabilities,
         drop_params: DropParams {
             global: false,

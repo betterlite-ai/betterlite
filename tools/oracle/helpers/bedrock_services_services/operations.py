@@ -2,9 +2,9 @@ import xml.etree.ElementTree as ET
 from collections.abc import Awaitable
 from typing import Final, Literal
 
+import fastuuid
 import httpx
 import litellm
-from litellm._uuid import uuid as litellm_uuid
 from litellm.llms.bedrock.common_utils import BedrockError
 from litellm.llms.custom_httpx.http_handler import HTTPHandler
 from litellm.types.llms.openai import CreateBatchRequest
@@ -130,7 +130,7 @@ def batch_status(job: models.Job) -> JsonValue:
 
 def creation(file_id: str, reply: models.Reply) -> JsonValue:
     reset_environment(None)
-    litellm_uuid.uuid4 = create.FixedUuid(models.IDENTIFIER)
+    fastuuid.uuid4 = create.FixedUuid(models.IDENTIFIER)
     config = ProviderConfigManager.get_provider_batches_config(models.MODEL, LlmProviders.BEDROCK)
     if config is None:
         raise ValueError("missing Bedrock batches configuration")
@@ -156,13 +156,14 @@ def creation(file_id: str, reply: models.Reply) -> JsonValue:
     match created:
         case Awaitable():
             raise TypeError("the batch handler returned an awaitable")
-        case object():
+        case models.LiteLLMBatch() as batch:
             body = recorder.body
             if body is None:
                 raise ValueError("the batch handler sent no request")
-            job = TypeAdapter(models.Job).validate_json(created.model_dump_json())
+            job = TypeAdapter(models.Job).validate_json(batch.model_dump_json())
+            request = models.BATCH_REQUEST.validate_json(body)
             return {
-                "request": models.JSON.validate_json(body),
+                "request": models.JSON.validate_python(request),
                 "id": job["id"],
                 "status": job["status"],
                 "input": job["input_file_id"],

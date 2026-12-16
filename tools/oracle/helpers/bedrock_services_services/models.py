@@ -8,6 +8,7 @@ from litellm.llms.base_llm.batches.transformation import BaseBatchesConfig
 from litellm.llms.base_llm.files.transformation import BaseFilesConfig
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler, HTTPHandler
 from litellm.llms.custom_httpx.llm_http_handler import BaseLLMHTTPHandler
+from litellm.types.llms.bedrock import BedrockCreateBatchRequest
 from litellm.types.llms.openai import CreateBatchRequest, OpenAIFileObject
 from litellm.types.utils import LiteLLMBatch
 from pydantic import JsonValue, TypeAdapter
@@ -78,12 +79,22 @@ class ContentOutcome(TypedDict):
     error: NotRequired[ContentError]
 
 
+class JobFailure(TypedDict, total=False):
+    code: str | None
+    message: str | None
+
+
+class JobErrors(TypedDict, total=False):
+    object: str
+    data: list[JobFailure]
+
+
 class Job(TypedDict):
     id: str
     status: str
     input_file_id: str
     output_file_id: NotRequired[str | None]
-    errors: NotRequired[JsonValue]
+    errors: NotRequired[JobErrors | None]
 
 
 class JobError(TypedDict):
@@ -113,6 +124,7 @@ DECODED: Final = TypeAdapter(dict[Literal["values"], list[DecodedValue]])
 OUTCOMES: Final = TypeAdapter(dict[Literal["results"], list[dict[str, Fetch]]])
 TEXT: Final = TypeAdapter(str)
 JSON: Final = TypeAdapter(JsonValue)
+BATCH_REQUEST: Final = TypeAdapter(BedrockCreateBatchRequest)
 Present = TypeVar("Present")
 
 

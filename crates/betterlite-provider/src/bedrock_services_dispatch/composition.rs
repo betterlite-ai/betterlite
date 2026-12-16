@@ -73,6 +73,39 @@ fn reject_sts(params: &Params) -> Result<(), NativeError> {
     Ok(())
 }
 
+fn request_credentials(params: &mut Params) {
+    let names = params
+        .keys()
+        .filter(|name| {
+            name.starts_with("aws_")
+                || matches!(name.as_str(), "s3_access_key_id" | "s3_secret_access_key")
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    for name in names {
+        params.shift_remove(&name);
+    }
+}
+
+fn upload_settings(parameters: &ParameterMapping) -> Result<Params, NativeError> {
+    let mut settings = mapped(parameters);
+    if settings.contains_key("s3_endpoint_url") {
+        return Err(NativeError::EndpointOverride);
+    }
+    reject_sts(&settings)?;
+    request_credentials(&mut settings);
+    let mut supported = Params::new();
+    for (name, value) in settings {
+        if !matches!(name.as_str(), "s3_encryption_key_id" | "s3_bucket_owner")
+            || !matches!(&value, RequestValue::Text(_))
+        {
+            return Err(NativeError::UnsupportedParameter { name });
+        }
+        supported.insert(name, value);
+    }
+    Ok(supported)
+}
+
 async fn send_control<Client>(
     client: &Client,
     request: ControlPlaneRequest,
@@ -99,16 +132,10 @@ where
     Source: CredentialSource,
     Client: ControlPlaneTransport,
 {
-    let request_params = mapped(&prepared.parameters);
-    if request_params.contains_key("s3_endpoint_url") {
-        return Err(NativeError::EndpointOverride);
-    }
-    reject_sts(&request_params)?;
-    inputs.litellm_params.insert(
-        "model".to_owned(),
-        RequestValue::Text(prepared.model.model.clone()),
-    );
-    let optional = Params::new();
+    let optional = upload_settings(&prepared.parameters)?;
+    inputs
+        .litellm_params
+        .insert("model".to_owned(), RequestValue::Text(prepared.model.model));
     let mut request = CreateFileRequest {
         model: "",
         file: inputs.file,
@@ -148,8 +175,9 @@ where
     Source: CredentialSource,
     Client: ControlPlaneTransport,
 {
-    let mapped_params = mapped(&resolved.parameters);
+    let mut mapped_params = mapped(&resolved.parameters);
     reject_sts(&mapped_params)?;
+    request_credentials(&mut mapped_params);
     let encoded_params =
         raw_params(&mapped_params).map_err(|error| ParameterError::Encode { source: error })?;
     let batch_input = CreateBatchInput {

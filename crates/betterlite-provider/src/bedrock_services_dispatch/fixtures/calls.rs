@@ -246,7 +246,7 @@ where
     };
     let listing = FileAction::List {
         purpose: Some("batch"),
-        max_pages: NonZeroUsize::new(4).unwrap_or(NonZeroUsize::MIN),
+        max_pages: NonZeroUsize::new(fixture.reply_count()).unwrap_or(NonZeroUsize::MIN),
     };
     let file;
     let call = match action {
@@ -266,8 +266,29 @@ where
         Action::Create(id) => settings.create(Settings::prepared(resolution)?, id, environment),
         Action::Job(job) => settings.job(job),
         Action::ListBatches => Native::ListBatches,
-        Action::Images { url, data, batch } => {
-            return images::run(fixture, url, data.as_deref(), *batch, resolution).await;
+        Action::Images {
+            url,
+            data,
+            batch,
+            api_base,
+            api_key,
+            leaf_api_base,
+            leaf_api_key,
+        } => {
+            return images::run(
+                fixture,
+                images::Call {
+                    url,
+                    data: data.as_deref(),
+                    batch: *batch,
+                    api_base: api_base.as_deref(),
+                    api_key: api_key.as_deref(),
+                    leaf_api_base: leaf_api_base.as_deref(),
+                    leaf_api_key: leaf_api_key.as_deref(),
+                },
+                resolution,
+            )
+            .await;
         }
     };
     let operation = Operation::<Probe, Probe>::Native(Box::new(call));

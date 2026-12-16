@@ -17,6 +17,7 @@ use betterlite_bedrock::{
     model_routes::ParamMap,
     responses::request::FetchMode,
 };
+use betterlite_core::api::responses_provider_selection::prefixes::strip_responses_routing_prefix;
 use betterlite_models::{
     identity::provider_id::ProviderId,
     params::{
@@ -37,7 +38,9 @@ use betterlite_openai::{
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use futures_util::FutureExt as _;
 use native::{Native, NativeError};
+use secrecy::ExposeSecret as _;
 use std::{convert::Infallible, error::Error, fmt, time::Duration};
+use subtle::ConstantTimeEq as _;
 
 pub mod composition;
 mod files;
@@ -77,6 +80,10 @@ pub enum PrepareError {
     Model(#[from] ResolutionError),
     #[error("the service requires a Bedrock deployment")]
     Provider,
+    #[error("Responses API base conflicts with its resolved value")]
+    ApiBaseConflict,
+    #[error("Responses API key conflicts with its resolved value")]
+    ApiKeyConflict,
     #[error("invalid Bedrock parameters")]
     Parameters(#[from] ParameterError),
 }
@@ -196,10 +203,41 @@ where
     let pending = *call;
     let resolved = resolve_bedrock(&pending.request, pending.context)
         .map_err(|error| DispatchError::Prepare(Box::new(error)))?;
+    let api_base = resolved.api_base.as_deref();
+    if pending
+        .aws
+        .api_base
+        .is_some_and(|leaf_base| Some(leaf_base) != api_base)
+    {
+        return Err(DispatchError::Prepare(Box::new(
+            PrepareError::ApiBaseConflict,
+        )));
+    }
+    let api_key = resolved.api_key.as_ref();
+    if let Some(leaf_key) = pending.aws.api_key {
+        let matches_resolved = api_key.is_some_and(|resolved_key| {
+            bool::from(
+                leaf_key
+                    .expose_secret()
+                    .as_bytes()
+                    .ct_eq(resolved_key.expose_secret().as_bytes()),
+            )
+        });
+        if !matches_resolved {
+            return Err(DispatchError::Prepare(Box::new(
+                PrepareError::ApiKeyConflict,
+            )));
+        }
+    }
+    let model = strip_responses_routing_prefix(&resolved.model);
     let operation = responses::Operation {
-        aws: pending.aws,
+        aws: responses::AwsRequest {
+            api_base,
+            api_key,
+            ..pending.aws
+        },
         body: pending.body,
-        model: Some(&resolved.model),
+        model: Some(&model),
         model_cost: pending.model_cost,
         fetcher: (),
         capabilities: pending.capabilities,
@@ -207,15 +245,11 @@ where
         bundled: pending.bundled,
         deadline: pending.deadline,
     };
-    let result = media::bind(operation, pending.mode, fetcher)
-        .run(pending.transport)
+    let run = media::bind(operation, pending.mode, fetcher).run(pending.transport);
+    let answer = interactive::dispatch(Leaf::Responses(Box::pin(run)))
         .await
-        .map_err(|error| {
-            DispatchError::Interactive(Box::new(BedrockInteractiveError::Responses(error)))
-        })?;
-    Ok(BedrockServicesResult::Interactive(Box::new(
-        BedrockInteractiveResult::Responses(result),
-    )))
+        .map_err(|error| DispatchError::Interactive(Box::new(error)))?;
+    Ok(BedrockServicesResult::Interactive(Box::new(answer)))
 }
 
 pub async fn dispatch<'call, Lookup, Capabilities, SessionError, Source, Client, Fetcher>(

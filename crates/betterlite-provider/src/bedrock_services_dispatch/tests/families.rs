@@ -61,6 +61,10 @@ async fn images(mode: FetchMode) {
         url: remote.to_owned(),
         data: Some(inline.to_owned()),
         batch: matches!(mode, FetchMode::Batch),
+        api_base: None,
+        api_key: None,
+        leaf_api_base: None,
+        leaf_api_key: None,
     };
     let Output::Interactive(out) = run.execute(&action).await.unwrap() else {
         panic!("expected interactive result")
@@ -80,6 +84,10 @@ async fn images(mode: FetchMode) {
         url: remote.to_owned(),
         data: None,
         batch: matches!(mode, FetchMode::Batch),
+        api_base: None,
+        api_key: None,
+        leaf_api_base: None,
+        leaf_api_key: None,
     };
     assert!(matches!(
         refuse.execute(&denied).await,

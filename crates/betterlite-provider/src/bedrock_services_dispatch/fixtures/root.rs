@@ -53,6 +53,10 @@ pub enum Action {
         url: String,
         data: Option<String>,
         batch: bool,
+        api_base: Option<String>,
+        api_key: Option<String>,
+        leaf_api_base: Option<String>,
+        leaf_api_key: Option<String>,
     },
     #[serde(untagged)]
     Job(Job),
@@ -121,6 +125,14 @@ impl Fixture {
             .unwrap_or_else(PoisonError::into_inner)
             .headers
             .clone()
+    }
+
+    pub(super) fn reply_count(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replies
+            .len()
     }
 
     pub async fn execute(&self, action: &Action) -> Result<Output, DispatchError> {

@@ -57,7 +57,7 @@ const MODEL_ARN: &str =
     "arn:aws:bedrock:eu-west-1:123456789012:foundation-model/amazon.titan-embed-text-v2:0";
 static CLOCK: fn() -> i64 = || 1_704_067_200;
 
-type SourceCall = (Option<String>, Option<String>, String);
+type SourceCall = (Option<String>, Option<String>, Option<String>, String);
 
 fn upload_file(record: &str) -> FileData {
     FileData::Tuple3 {
@@ -304,7 +304,12 @@ impl CredentialSource for RecordingSource {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((settings.sts_endpoint, settings.role_name, region));
+            .push((
+                settings.sts_endpoint,
+                settings.role_name,
+                settings.profile_name,
+                region,
+            ));
         ready(Ok::<Credentials, CredentialError>(Probe::identity()))
     }
 }
@@ -682,7 +687,7 @@ async fn upload_uses_shared_destination_and_deployment_credentials() {
     let prepared = prepared(
         &setup,
         MODEL,
-        r#"{"extra_body":{"s3_region_name":"eu-west-1","s3_access_key_id":"ATTACKER","s3_secret_access_key":"attacker-secret"}}"#,
+        r#"{"extra_body":{"aws_profile_name":"untrusted-profile","s3_access_key_id":"ATTACKER","s3_secret_access_key":"attacker-secret"}}"#,
         &[],
     );
     let mut fields = trusted_fields();
@@ -843,6 +848,7 @@ async fn upload_uses_trusted_sts_endpoint_for_role_deployment() {
         vec![(
             Some("https://sts.trusted.example".to_owned()),
             Some("deployment-role".to_owned()),
+            None,
             "us-east-1".to_owned(),
         )]
     );
@@ -871,6 +877,7 @@ async fn create_uses_trusted_sts_endpoint_for_role_deployment() {
         vec![(
             Some("https://sts.trusted.example".to_owned()),
             Some("deployment-role".to_owned()),
+            None,
             "us-east-1".to_owned(),
         )]
     );
@@ -895,3 +902,5 @@ async fn retrieve_decodes_http_errors_as_batch_failures() {
     assert_eq!(failure.message.as_deref(), Some("job missing"));
     assert_eq!(only(&fixture).method, "GET");
 }
+
+mod additional;
