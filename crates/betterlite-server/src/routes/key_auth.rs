@@ -106,6 +106,7 @@ fn has_form_content_type(headers: &HeaderMap) -> bool {
         .is_some_and(|value| is_form_content_type(value.as_bytes()))
 }
 
+#[must_use]
 pub fn is_form_content_type(content_type: &[u8]) -> bool {
     let parameterized = content_type.contains(&b';');
     let media_type = content_type
