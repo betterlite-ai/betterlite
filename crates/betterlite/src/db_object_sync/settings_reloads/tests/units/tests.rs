@@ -508,10 +508,10 @@ fn check_refused_changes(
     let vault = EnvironmentSnapshot {
         values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
     };
-    let refused = control
+    let refusal = control
         .initialize(KeyManagementSystem::HashicorpVault, &vault)
         .expect_err("a full retirement queue refuses a direct initialization");
-    assert_eq!(refused.message, RetireWorkerError::Saturated.to_string());
+    assert_eq!(refusal.message, RetireWorkerError::Saturated.to_string());
     assert_eq!(control.active_manager(), Some(KeyManagementSystem::Custom));
 }
 
