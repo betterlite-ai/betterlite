@@ -1,5 +1,9 @@
-use super::{BedrockServicesPrepared, BedrockServicesResult as Output, native::NativeError};
+use super::{
+    BedrockServicesPrepared, BedrockServicesResult as Output, Options, native::NativeError,
+};
 use betterlite_bedrock::{
+    aws_endpoints::region::validate_region,
+    aws_settings::AUTHENTICATION_PARAMS,
     batch_call::transport::{ControlPlaneReply, ControlPlaneRequest, ControlPlaneTransport},
     batch_create::{
         reply::{OriginalBatchRequest, create_batch_reply},
@@ -16,7 +20,7 @@ use betterlite_bedrock::{
     s3_signing::file_object::transform_create_file_response,
     signing::target::RegionInputs,
 };
-use betterlite_models::params::{ParameterError, ParameterMapping};
+use betterlite_models::params::{ParameterError, ParameterMapping, map_listed_parameters};
 use betterlite_openai::files::records::CreatePurpose;
 use betterlite_prompts::media_metadata::FileData;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -73,37 +77,52 @@ fn reject_sts(params: &Params) -> Result<(), NativeError> {
     Ok(())
 }
 
-fn request_credentials(params: &mut Params) {
-    let names = params
-        .keys()
-        .filter(|name| {
-            name.starts_with("aws_")
-                || matches!(name.as_str(), "s3_access_key_id" | "s3_secret_access_key")
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    for name in names {
-        params.shift_remove(&name);
-    }
+pub(super) fn service_parameters(
+    options: &Options<'_>,
+    model: &str,
+) -> Result<ParameterMapping, ParameterError> {
+    let mut mapping = map_listed_parameters(
+        options.supported,
+        model,
+        options.call_type,
+        options.params,
+        options.policy,
+    )?;
+    // The shared mapper flattens extra_body, but only top-level fields can select job and S3 settings.
+    mapping
+        .provider_fields
+        .retain(|name, _| match name.as_str() {
+            "aws_batch_role_arn"
+            | "s3_region_name"
+            | "s3_encryption_key_id"
+            | "s3_bucket_owner" => options
+                .params
+                .passthrough
+                .get(name)
+                .is_some_and(|value| !value.is_null()),
+            "aws_sts_endpoint" | "aws_bedrock_runtime_endpoint" | "aws_region_name" => true,
+            "s3_access_key_id" | "s3_secret_access_key" => false,
+            other => !AUTHENTICATION_PARAMS.contains(&other),
+        });
+    Ok(mapping)
 }
 
 fn upload_settings(parameters: &ParameterMapping) -> Result<Params, NativeError> {
-    let mut settings = mapped(parameters);
+    let settings = mapped(parameters);
     if settings.contains_key("s3_endpoint_url") {
         return Err(NativeError::EndpointOverride);
     }
-    reject_sts(&settings)?;
-    request_credentials(&mut settings);
-    let mut supported = Params::new();
-    for (name, value) in settings {
-        if !matches!(name.as_str(), "s3_encryption_key_id" | "s3_bucket_owner")
-            || !matches!(&value, RequestValue::Text(_))
-        {
-            return Err(NativeError::UnsupportedParameter { name });
+    for (name, value) in &settings {
+        let supported = match (name.as_str(), value) {
+            ("s3_region_name", RequestValue::Text(region)) => validate_region(Some(region)).is_ok(),
+            ("s3_encryption_key_id" | "s3_bucket_owner", RequestValue::Text(_)) => true,
+            _ => false,
+        };
+        if !supported {
+            return Err(NativeError::UnsupportedParameter { name: name.clone() });
         }
-        supported.insert(name, value);
     }
-    Ok(supported)
+    Ok(settings)
 }
 
 async fn send_control<Client>(
@@ -175,9 +194,8 @@ where
     Source: CredentialSource,
     Client: ControlPlaneTransport,
 {
-    let mut mapped_params = mapped(&resolved.parameters);
+    let mapped_params = mapped(&resolved.parameters);
     reject_sts(&mapped_params)?;
-    request_credentials(&mut mapped_params);
     let encoded_params =
         raw_params(&mapped_params).map_err(|error| ParameterError::Encode { source: error })?;
     let batch_input = CreateBatchInput {

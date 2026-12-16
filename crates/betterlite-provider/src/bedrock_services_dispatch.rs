@@ -20,10 +20,7 @@ use betterlite_bedrock::{
 use betterlite_core::api::responses_provider_selection::prefixes::strip_responses_routing_prefix;
 use betterlite_models::{
     identity::provider_id::ProviderId,
-    params::{
-        CallType, ChatParameters, ParameterError, ParameterMapping, ParameterPolicy,
-        map_listed_parameters,
-    },
+    params::{CallType, ChatParameters, ParameterError, ParameterMapping, ParameterPolicy},
     resolution::{
         ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel,
         resolve,
@@ -111,13 +108,7 @@ impl BedrockServicesRequest {
         options: &Options<'_>,
     ) -> Result<BedrockServicesPrepared, PrepareError> {
         let model = resolve_bedrock(request, context)?;
-        let parameters = map_listed_parameters(
-            options.supported,
-            &model.model,
-            options.call_type,
-            options.params,
-            options.policy,
-        )?;
+        let parameters = composition::service_parameters(options, &model.model)?;
         Ok(BedrockServicesPrepared { model, parameters })
     }
 }
@@ -203,7 +194,7 @@ where
     let pending = *call;
     let resolved = resolve_bedrock(&pending.request, pending.context)
         .map_err(|error| DispatchError::Prepare(Box::new(error)))?;
-    let (api_base, api_key) = resolved_auth(&pending.aws, &resolved)
+    let (api_base, api_key) = resolved_auth(&pending.aws, &resolved, pending.request.api_key)
         .map_err(|error| DispatchError::Prepare(Box::new(error)))?;
     let model = strip_responses_routing_prefix(&resolved.model);
     let operation = responses::Operation {
@@ -231,6 +222,7 @@ where
 fn resolved_auth<'model>(
     aws: &responses::AwsRequest<'_>,
     resolved: &'model ResolvedModel,
+    request_key: Option<&'model SecretString>,
 ) -> Result<(Option<&'model str>, Option<&'model SecretString>), PrepareError> {
     let api_base = resolved.api_base.as_deref();
     if aws
@@ -239,7 +231,7 @@ fn resolved_auth<'model>(
     {
         return Err(PrepareError::ApiBaseConflict);
     }
-    let api_key = resolved.api_key.as_ref();
+    let api_key = resolved.api_key.as_ref().or(request_key);
     if let Some(leaf_key) = aws.api_key {
         let matches_resolved = api_key.is_some_and(|resolved_key| {
             bool::from(

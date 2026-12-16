@@ -18,6 +18,7 @@ use betterlite_models::{
     provider_defaults_a::policies::ProviderPolicies,
     provider_defaults_b::globals::GlobalCredentials, resolution::ResolutionContext,
 };
+use secrecy::SecretString;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -56,9 +57,9 @@ pub enum Action {
         data: Option<String>,
         batch: bool,
         api_base: Option<String>,
-        api_key: Option<String>,
+        api_key: Option<SecretString>,
         leaf_api_base: Option<String>,
-        leaf_api_key: Option<String>,
+        leaf_api_key: Option<SecretString>,
     },
     #[serde(untagged)]
     Job(Job),

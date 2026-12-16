@@ -5,12 +5,12 @@ use super::super::{
 use super::settings::Settings;
 use super::{Action, DispatchError, Fixture, Images, Operation, Output, Probe, dispatch, images};
 use betterlite_bedrock::{
-    credentials::CredentialSource, request_policy::Params, s3_access::S3AccessParams,
-    s3_listing::requests::S3FilesRequest, signing::target::RegionInputs,
+    credentials::CredentialSource, s3_listing::requests::S3FilesRequest,
+    signing::target::RegionInputs,
 };
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
-use std::{collections::BTreeMap, num::NonZeroUsize, time::SystemTime};
+use std::num::NonZeroUsize;
 
 pub(super) async fn run<Resolver>(
     fixture: &Fixture,
@@ -40,22 +40,32 @@ where
 {
     let mut settings = Settings::new(identity)?;
     let headers = fixture.headers();
-    let request = file_request(
-        &settings.optional,
-        &mut settings.fields,
-        &settings.access,
-        resolution.environment,
-        settings.now,
-    );
-    let listing = listing(fixture);
+    let request = S3FilesRequest {
+        optional_params: &settings.optional,
+        litellm_params: &mut settings.fields,
+        access: &settings.access,
+        environment: resolution.environment,
+        region_inputs: RegionInputs::default(),
+        now: settings.now,
+    };
     let file;
     let call = match action {
         Action::Content(id) => Native::Files(request, FileAction::Content(id), &headers),
         Action::Delete(id) => Native::Files(request, FileAction::Delete(id), &headers),
-        Action::List => Native::Files(request, listing, &headers),
+        Action::List => {
+            let listing = FileAction::List {
+                purpose: Some("batch"),
+                max_pages: NonZeroUsize::new(fixture.reply_count()).unwrap_or(NonZeroUsize::MIN),
+            };
+            Native::Files(request, listing, &headers)
+        }
         Action::Metadata => Native::Metadata,
         Action::Upload(data) => {
-            file = jsonl_file(data);
+            file = FileData::Tuple3 {
+                filename: Some("input.jsonl".to_owned()),
+                content: FileBody::Bytes(data.as_bytes().to_vec()),
+                content_type: Some("application/jsonl".to_owned()),
+            };
             settings.upload(Settings::prepared(resolution)?, &file, resolution)
         }
         Action::Create(id) => {
@@ -67,38 +77,6 @@ where
     };
     let operation = Operation::<Probe, Probe>::Native(Box::new(call));
     dispatch(operation, source, fixture, Images::default()).await
-}
-
-fn file_request<'call>(
-    optional: &'call Params,
-    fields: &'call mut Params,
-    access: &'call S3AccessParams,
-    environment: &'call BTreeMap<String, String>,
-    now: SystemTime,
-) -> S3FilesRequest<'call> {
-    S3FilesRequest {
-        optional_params: optional,
-        litellm_params: fields,
-        access,
-        environment,
-        region_inputs: RegionInputs::default(),
-        now,
-    }
-}
-
-fn listing(fixture: &Fixture) -> FileAction<'static> {
-    FileAction::List {
-        purpose: Some("batch"),
-        max_pages: NonZeroUsize::new(fixture.reply_count()).unwrap_or(NonZeroUsize::MIN),
-    }
-}
-
-fn jsonl_file(data: &str) -> FileData {
-    FileData::Tuple3 {
-        filename: Some("input.jsonl".to_owned()),
-        content: FileBody::Bytes(data.as_bytes().to_vec()),
-        content_type: Some("application/jsonl".to_owned()),
-    }
 }
 
 async fn run_images_action(
@@ -123,9 +101,9 @@ async fn run_images_action(
         data: data.as_deref(),
         batch: *batch,
         api_base: api_base.as_deref(),
-        api_key: api_key.as_deref(),
+        api_key: api_key.as_ref(),
         leaf_api_base: leaf_api_base.as_deref(),
-        leaf_api_key: leaf_api_key.as_deref(),
+        leaf_api_key: leaf_api_key.as_ref(),
     };
     images::run(fixture, call, resolution).await
 }

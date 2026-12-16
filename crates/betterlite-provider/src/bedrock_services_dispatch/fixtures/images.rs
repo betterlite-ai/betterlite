@@ -34,23 +34,9 @@ pub(super) struct Call<'call> {
     pub data: Option<&'call str>,
     pub batch: bool,
     pub api_base: Option<&'call str>,
-    pub api_key: Option<&'call str>,
+    pub api_key: Option<&'call SecretString>,
     pub leaf_api_base: Option<&'call str>,
-    pub leaf_api_key: Option<&'call str>,
-}
-
-struct Auth<'call> {
-    api_base: Option<&'call str>,
-    api_key: Option<&'call SecretString>,
-    leaf_api_base: Option<&'call str>,
-    leaf_api_key: Option<&'call SecretString>,
-}
-
-struct Request<'call> {
-    body: responses::BodyRequest<'call>,
-    model_cost: &'call ParamMap,
-    images: (Images, FetchMode),
-    auth: Auth<'call>,
+    pub leaf_api_key: Option<&'call SecretString>,
 }
 
 impl Images {
@@ -102,34 +88,16 @@ pub(super) async fn run(
     call: Call<'_>,
     resolution: &ResolutionContext<'_>,
 ) -> Result<Output, DispatchError> {
-    let api_key = call.api_key.map(SecretString::from);
-    let leaf_api_key = call.leaf_api_key.map(SecretString::from);
     let input = input(call.url);
     let params = decode(r#"{"background":true}"#)?;
     let model_cost =
         decode(r#"{"openai.gpt-oss-120b":{"supported_endpoints":["/v1/responses"]}}"#)?;
-    let (fetcher, mode) = Images::mapped(call.url, call.data, call.batch);
     let body = responses::BodyRequest {
         input: &input,
         params: &params,
         model_info: None,
     };
-    respond(
-        fixture,
-        resolution,
-        Request {
-            body,
-            model_cost: &model_cost,
-            images: (fetcher, mode),
-            auth: Auth {
-                api_base: call.api_base,
-                api_key: api_key.as_ref(),
-                leaf_api_base: call.leaf_api_base,
-                leaf_api_key: leaf_api_key.as_ref(),
-            },
-        },
-    )
-    .await
+    respond(fixture, resolution, call, body, &model_cost).await
 }
 
 fn decode<T>(input: &str) -> Result<T, DispatchError>
@@ -160,17 +128,19 @@ fn input(url: &str) -> ResponsesInput {
 async fn respond<'call>(
     fixture: &'call Fixture,
     resolution: &'call ResolutionContext<'call>,
-    request: Request<'call>,
+    image: Call<'call>,
+    body: responses::BodyRequest<'call>,
+    model_cost: &'call ParamMap,
 ) -> Result<Output, DispatchError> {
-    let (fetcher, mode) = request.images;
+    let (fetcher, mode) = Images::mapped(image.url, image.data, image.batch);
     let aws = responses::AwsRequest {
         credentials: Probe::identity(),
-        api_base: request.auth.leaf_api_base,
+        api_base: image.leaf_api_base,
         aws_region_name: Some("us-east-1"),
         aws_bedrock_runtime_endpoint: None,
         environment_endpoint: None,
         region_inputs: RegionInputs::default(),
-        api_key: request.auth.leaf_api_key,
+        api_key: image.leaf_api_key,
         environment_token: None,
         headers: IndexMap::new(),
         signing_params: BTreeMap::new(),
@@ -181,13 +151,13 @@ async fn respond<'call>(
         request: ResolutionRequest {
             model: REQUEST_MODEL,
             custom_llm_provider: None,
-            api_base: request.auth.api_base,
-            api_key: request.auth.api_key,
+            api_base: image.api_base,
+            api_key: image.api_key,
         },
         context: resolution,
         aws,
-        body: request.body,
-        model_cost: request.model_cost,
+        body,
+        model_cost,
         capabilities: &mut capabilities,
         drop_params: DropParams {
             global: false,

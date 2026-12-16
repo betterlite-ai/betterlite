@@ -903,4 +903,5 @@ async fn retrieve_decodes_http_errors_as_batch_failures() {
     assert_eq!(only(&fixture).method, "GET");
 }
 
-mod additional;
+mod response_auth;
+mod signing;
