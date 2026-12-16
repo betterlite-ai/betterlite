@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::mem;
 use std::pin::Pin;
@@ -52,17 +52,19 @@ pub trait GeminiPost: Send + Sync {
     fn open<'request>(&'request self, request: PostRequest<'request>) -> OpenFuture<'request>;
 }
 
+pub type CallerHeaders = [(String, SecretString)];
+
+const NO_CALLER_HEADERS: &CallerHeaders = &[];
+
 impl GeminiPost for ProxiedClient {
     fn post<'request>(&'request self, request: PostRequest<'request>) -> PostFuture<'request> {
-        Box::pin(buffered(self, request, &[]))
+        Box::pin(buffered(self, request, NO_CALLER_HEADERS))
     }
 
     fn open<'request>(&'request self, request: PostRequest<'request>) -> OpenFuture<'request> {
-        request.open_stream(self, &[])
+        request.open_stream(self, NO_CALLER_HEADERS)
     }
 }
-
-pub type CallerHeaders = [(String, SecretString)];
 
 impl<'request> PostRequest<'request> {
     #[must_use]
@@ -72,13 +74,17 @@ impl<'request> PostRequest<'request> {
         supplied: &'request CallerHeaders,
     ) -> OpenFuture<'request> {
         Box::pin(async move {
-            let mut stream = send(client, &self, supplied).await?;
-            Ok(OpenedReply {
-                status: stream.response.status().as_u16(),
-                headers: mem::take(stream.response.headers_mut()),
-                body: stream.body_stream(),
-            })
+            let stream = send(client, &self, supplied).await?;
+            Ok(opened(stream))
         })
+    }
+}
+
+fn opened(mut stream: StreamResponse) -> OpenedReply {
+    OpenedReply {
+        status: stream.response.status().as_u16(),
+        headers: mem::take(stream.response.headers_mut()),
+        body: stream.body_stream(),
     }
 }
 
@@ -87,8 +93,8 @@ pub async fn buffered(
     request: PostRequest<'_>,
     supplied: &CallerHeaders,
 ) -> Result<PostReply, PostError> {
-    let response = send(client, &request, supplied)
-        .await?
+    let stream = send(client, &request, supplied).await?;
+    let response = stream
         .buffered(client.limits.body_bytes)
         .await
         .map_err(send_error)?;
@@ -126,23 +132,30 @@ pub fn wire_headers(
     supplied: &CallerHeaders,
 ) -> Result<HeaderMap, PostError> {
     let mut map = HeaderMap::new();
-    let mut ordered: IndexMap<_, _> = headers.iter().collect();
-    ordered.extend(supplied.iter().map(|(name, value)| (name, value)));
+    let names: HashSet<&str> = supplied
+        .iter()
+        .map(|(name, _value)| name.as_str())
+        .collect();
+    let mut ordered: IndexMap<&str, &SecretString> = headers
+        .iter()
+        .filter(|(name, _value)| !names.contains(name.as_str()))
+        .map(|(name, value)| (name.as_str(), value))
+        .collect();
+    ordered.extend(supplied.iter().map(|(name, value)| (name.as_str(), value)));
     for (name, secret) in ordered {
         let header =
             HeaderName::from_bytes(name.as_bytes()).map_err(|source| PostError::HeaderName {
-                name: name.clone(),
+                name: name.to_owned(),
                 source,
             })?;
         let mut value = HeaderValue::from_str(secret.expose_secret()).map_err(|source| {
             PostError::HeaderValue {
-                name: name.clone(),
+                name: name.to_owned(),
                 source,
             }
         })?;
         value.set_sensitive(is_credential_header(header.as_str()));
-        let _appended = map
-            .try_append(header, value)
+        map.try_append(header, value)
             .map_err(|_error| PostError::Send {
                 source: TransportError::HeadersTooLarge {
                     limit: map.capacity(),

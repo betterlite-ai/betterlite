@@ -19,13 +19,12 @@
 #[rustfmt::skip] use futures_util::{Stream, StreamExt as _, stream};
 #[rustfmt::skip] use http::{HeaderMap, Method};
 #[rustfmt::skip] use jiff::Timestamp;
-#[rustfmt::skip] use secrecy::ExposeSecret as _;
 #[rustfmt::skip] use thiserror::Error;
 #[rustfmt::skip] use url::Url;
 #[rustfmt::skip] use uuid::Uuid;
 #[rustfmt::skip] use crate::adapters::vertex_agent_stream::{StreamDeps, StreamLogger, StreamPostCall, StreamRequest, UuidV4, VertexAgentStreamError, open, transport::{StreamHead, StreamTransport}};
 #[rustfmt::skip] use super::{error::{envelope, warn_rejection}, frames, options::mapped_options, runtime::VertexChatRuntime};
-#[rustfmt::skip] use crate::prepared::body::headers::insert_ordered_headers;
+#[rustfmt::skip] use crate::prepared::body::headers::insert_ordered_secret_defaults;
 
 // B1320's legacy binder counts with the cl100k encoding, which the retired SDK's tokenizer always used.
 #[rustfmt::skip] pub struct LegacyState { pub sets: ProviderModelSets, pub encoding: Engine }
@@ -62,11 +61,10 @@
     let vertex = VertexSettings::default();
     let params = VertexParams { project: resolution.project.as_deref(), ai_project: None, location: resolution.location.as_deref(), ai_location: None, credentials: resolution.credentials.as_ref(), ai_credentials: None };
     let auth = AgentAuth { params, vertex: &vertex };
-    let mut caller = request.request.supplied_header_entries()?;
+    let caller = request.request.supplied_header_entries()?;
     let defaults = Box::pin(auth_headers(&auth, &Headers::new(), |credentials, project| access_lookup(runtime.llm.refresh.as_ref(), credentials.cloned(), project.map(str::to_owned)))).await.map_err(|source| rejected(500, VertexRejection::Credentials, &source))?;
-    caller.extend(defaults.into_iter().map(|(name, value)| (name, value.expose_secret().to_owned())));
     let mut mapped = HeaderMap::new();
-    insert_ordered_headers(&mut mapped, &caller).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
+    insert_ordered_secret_defaults(&mut mapped, &caller, defaults).map_err(|source| rejected(400, VertexRejection::Refused, &source))?;
     let target = AgentEngineTarget { model: &request.model, project: resolution.project.as_deref(), location: resolution.location.as_deref() };
     let url = complete_url(&target).map_err(|source| agent_failure(&source))?;
     let payload = transform_request(&messages, &resolution.optional_params, Uuid::new_v4()).map_err(|source| agent_failure(&source))?;

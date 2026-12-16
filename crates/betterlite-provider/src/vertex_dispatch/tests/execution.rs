@@ -40,8 +40,8 @@ use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 use betterlite_vertex::token_refresh::CredentialRefresh;
 use futures_util::{StreamExt as _, stream};
-use http::HeaderMap;
 use http::header::AUTHORIZATION;
+use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::Number;
@@ -707,6 +707,14 @@ fn assert_agent_headers(sent: &Sent) {
     );
     assert_eq!(values("content-type"), ["text/plain", "application/json"]);
     assert_eq!(values("x-trace"), ["body", "extra"]);
+    let authorization = headers.get_all(AUTHORIZATION);
+    assert!(
+        authorization.iter().all(HeaderValue::is_sensitive),
+        "the resolved token stays sensitive"
+    );
+    let printed = format!("{headers:?}");
+    assert!(!printed.contains("oracle-access-token"), "{printed}");
+    assert!(!printed.contains("Bearer caller"), "{printed}");
 }
 
 #[tokio::test]

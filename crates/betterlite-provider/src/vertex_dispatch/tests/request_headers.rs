@@ -8,6 +8,11 @@ use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
 use betterlite_core::vertex_completion_dispatch::Route;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
@@ -47,21 +52,25 @@ fn wire_parts(captured: &Request) -> (String, Object) {
     (captured.head.clone(), json)
 }
 
+fn header_values<'head>(head: &'head str, name: &str) -> Vec<&'head str> {
+    head.lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
+        .collect()
+}
+
 fn assert_supplied(head: &str, auth: &[&str]) {
     assert!(head.contains("x-body: one"), "{head}");
     assert!(head.contains("x-shared: extra"), "{head}");
     assert!(head.contains("x-extra: two"), "{head}");
-    let values = |name: &str| {
-        head.lines()
-            .filter_map(|line| {
-                let (key, value) = line.split_once(':')?;
-                key.eq_ignore_ascii_case(name).then(|| value.trim())
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(values("x-trace"), ["body", "extra"]);
-    assert_eq!(values("authorization"), auth);
-    assert_eq!(values("ocp-apim-subscription-key"), ["key-sentinel"]);
+    assert_eq!(header_values(head, "x-trace"), ["body", "extra"]);
+    assert_eq!(header_values(head, "authorization"), auth);
+    assert_eq!(
+        header_values(head, "ocp-apim-subscription-key"),
+        ["key-sentinel"]
+    );
 }
 
 fn assert_no_header_keys(body: &Object) {
@@ -72,17 +81,34 @@ fn assert_no_header_keys(body: &Object) {
 
 #[test]
 fn gemini_hides_subscription_credentials_on_the_wire() {
-    let headers = [(
-        String::from("ocp-apim-subscription-key"),
-        SecretString::from("key-sentinel"),
-    )];
+    let headers = [
+        (
+            String::from("ocp-apim-subscription-key"),
+            SecretString::from("key-sentinel"),
+        ),
+        (
+            String::from("x-databricks-token"),
+            SecretString::from("databricks-sentinel"),
+        ),
+        (
+            String::from("x-mcp-auth"),
+            SecretString::from("mcp-sentinel"),
+        ),
+    ];
     let defaults = BTreeMap::from([(String::from("x-trace"), SecretString::from("visible"))]);
     let wire = wire_headers(&defaults, &headers).unwrap();
     assert!(!wire.get("x-trace").unwrap().is_sensitive());
-    let value = wire.get("ocp-apim-subscription-key").unwrap();
-    assert!(value.is_sensitive());
-    assert_eq!(value, "key-sentinel");
-    assert!(!format!("{wire:?}").contains("key-sentinel"));
+    let subscription = wire.get("ocp-apim-subscription-key").unwrap();
+    assert!(subscription.is_sensitive());
+    assert_eq!(subscription.to_str().unwrap(), "key-sentinel");
+    let databricks = wire.get("x-databricks-token").unwrap();
+    assert!(databricks.is_sensitive());
+    assert_eq!(databricks.to_str().unwrap(), "databricks-sentinel");
+    let mcp = wire.get("x-mcp-auth").unwrap();
+    assert!(mcp.is_sensitive());
+    assert_eq!(mcp.to_str().unwrap(), "mcp-sentinel");
+    let printed = format!("{wire:?}");
+    assert!(!printed.contains("sentinel"), "{printed}");
 }
 
 #[rstest]
@@ -151,6 +177,127 @@ fn partner_redacts_the_access_token_and_subscription_key() {
     assert_eq!(subscription, "key-sentinel");
     assert!(auth.is_sensitive() && subscription.is_sensitive());
     assert!(!format!("{headers:?}").contains("sentinel"));
+}
+
+fn cacheable_body() -> String {
+    let text = "word ".repeat(1500);
+    let headers = r#""headers":{"x-cache-body":"one"},"extra_headers":{"x-cache-extra":"two"}"#;
+    format!(
+        r#"{{"messages":[{{"role":"user","content":[{{"type":"text","text":"{text}","cache_control":{{"type":"ephemeral"}}}}]}}],{headers}}}"#
+    )
+}
+
+async fn buffered_request(stream: &mut TcpStream) -> Request {
+    let mut raw_head = Vec::new();
+    let mut byte = [0_u8; 1];
+    while !raw_head.ends_with(b"\r\n\r\n") {
+        stream
+            .read_exact(&mut byte)
+            .await
+            .expect("the request head");
+        raw_head.extend_from_slice(&byte);
+    }
+    let head = String::from_utf8(raw_head).expect("a UTF-8 request head");
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().expect("a content length"))
+        })
+        .unwrap_or(0);
+    let mut raw_body = vec![0_u8; length];
+    stream
+        .read_exact(&mut raw_body)
+        .await
+        .expect("the request body");
+    let line = head.lines().next().unwrap_or_default().to_owned();
+    Request {
+        line,
+        head,
+        body: String::from_utf8(raw_body).expect("a UTF-8 request body"),
+    }
+}
+
+async fn serving_batch<const N: usize>(answers: [Vec<u8>; N]) -> (String, JoinSet<Vec<Request>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let address = listener.local_addr().expect("an address");
+    let mut server = JoinSet::new();
+    server.spawn(async move {
+        let mut seen = Vec::with_capacity(N);
+        for answer in answers {
+            let (mut stream, _peer) = listener.accept().await.expect("a connection");
+            let request = buffered_request(&mut stream).await;
+            stream.write_all(&answer).await.expect("the answer");
+            seen.push(request);
+        }
+        seen
+    });
+    (format!("http://{address}/"), server)
+}
+
+fn assert_cached_chat_requests(seen: &[Request]) {
+    assert_eq!(seen.len(), 3);
+    assert!(
+        seen[0]
+            .line
+            .starts_with("GET /v1/projects/oracle-project/locations/us-central1/cachedContents "),
+        "{}",
+        seen[0].line
+    );
+    assert!(
+        seen[1]
+            .line
+            .starts_with("POST /v1/projects/oracle-project/locations/us-central1/cachedContents "),
+        "{}",
+        seen[1].line
+    );
+    assert!(seen[2].line.starts_with("POST "), "{}", seen[2].line);
+    assert!(
+        seen[2].line.contains("gemini-2.5-flash:generateContent"),
+        "{}",
+        seen[2].line
+    );
+    for request in seen {
+        assert_eq!(header_values(&request.head, "x-cache-body"), ["one"]);
+        assert_eq!(header_values(&request.head, "x-cache-extra"), ["two"]);
+        assert_eq!(
+            header_values(&request.head, "authorization"),
+            ["Bearer oracle-access-token"]
+        );
+    }
+    let completion: Object = serde_json::from_str(&seen[2].body).expect("the completion body");
+    assert!(completion.contains_key("cachedContent"));
+    assert_no_header_keys(&completion);
+}
+
+#[tokio::test]
+async fn gemini_cacheable_chat_forwards_caller_headers_to_cache_and_completion() {
+    let runtime = composed();
+    let transport = client();
+    let json = &[("content-type", "application/json")];
+    let (base, mut server) = serving_batch([
+        reply("200 OK", json, r#"{"cachedContents":[]}"#),
+        reply("200 OK", json, r#"{"name":"cachedContents/1"}"#),
+        reply("200 OK", json, ANSWER),
+    ])
+    .await;
+    let mut call = request("gemini-2.5-flash", false);
+    let body = cacheable_body();
+    call.request = ChatRequest::parse(body.as_bytes()).expect("the request parses");
+    let mut given = resolution(Route::Gemini, false);
+    given.api_base = Some(base);
+    given.optional_params = convert::options(&call.request).expect("the options encode");
+    let answer = gemini::dispatch(&runtime, &call, &given, &transport, &dispatch_settings())
+        .await
+        .expect("the cached call answers");
+    assert!(matches!(answer, VertexChatAnswer::Complete { .. }));
+    let seen = timeout(Duration::from_secs(10), server.join_next())
+        .await
+        .expect("the server finishes")
+        .expect("the server task")
+        .expect("the requests");
+    assert_cached_chat_requests(&seen);
 }
 
 #[tokio::test]
