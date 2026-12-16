@@ -23,6 +23,12 @@ use crate::cost::special::policy::ModelResolver;
 #[error("no provider can be inferred from the model name")]
 pub struct NoProvider;
 
+#[derive(Clone, Copy, Debug)]
+pub enum MetadataCacheKind {
+    Helper,
+    Full,
+}
+
 impl<Client: ModelInfoClient> CatalogLookup<Client> {
     pub async fn prefetch_model_info(
         &self,
@@ -35,12 +41,19 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         else {
             return;
         };
-        self.prefetch_key_with(&self.hf, &names.model, &names.provider, &resolution)
-            .await;
+        self.prefetch_with(
+            MetadataCacheKind::Helper,
+            &self.hf,
+            &names.model,
+            &names.provider,
+            &resolution,
+        )
+        .await;
     }
 
-    pub async fn prefetch_key_with<Transport>(
+    pub async fn prefetch_with<Transport>(
         &self,
+        kind: MetadataCacheKind,
         hf: &HfConfigClient<Transport>,
         model: &str,
         provider: &str,
@@ -48,20 +61,11 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
     ) where
         Transport: ModelInfoClient,
     {
-        self.prefetch_into(&self.cache, hf, model, provider, resolution)
-            .await;
-    }
-
-    pub async fn prefetch_full_with<Transport>(
-        &self,
-        hf: &HfConfigClient<Transport>,
-        model: &str,
-        provider: &str,
-        resolution: &ResolutionContext<'_>,
-    ) where
-        Transport: ModelInfoClient,
-    {
-        self.prefetch_into(&self.full_cache, hf, model, provider, resolution)
+        let cache = match kind {
+            MetadataCacheKind::Helper => &self.cache,
+            MetadataCacheKind::Full => &self.full_cache,
+        };
+        self.prefetch_into(cache, hf, model, provider, resolution)
             .await;
     }
 

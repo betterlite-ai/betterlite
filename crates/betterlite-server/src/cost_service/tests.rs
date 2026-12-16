@@ -347,9 +347,12 @@ impl FetchLog {
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
-
     fn urls(&self) -> Vec<String> {
         self.urls.lock().unwrap().clone()
+    }
+    fn record(&self, url: &str) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.urls.lock().unwrap().push(url.to_owned());
     }
 }
 struct ConfigClient(Arc<FetchLog>);
@@ -360,8 +363,7 @@ impl ModelInfoClient for ConfigClient {
         &self,
         request: &ModelInfoRequest,
     ) -> impl Future<Output = Result<FetchResponse, Self::Error>> + Send {
-        self.0.calls.fetch_add(1, Ordering::SeqCst);
-        self.0.urls.lock().unwrap().push(request.url.clone());
+        self.0.record(&request.url);
         ready(Ok(FetchResponse::new(
             200,
             Vec::new(),
@@ -391,18 +393,17 @@ impl ModelInfoClient for GatedClient {
         &self,
         request: &ModelInfoRequest,
     ) -> impl Future<Output = Result<FetchResponse, Self::Error>> + Send {
-        self.log.calls.fetch_add(1, Ordering::SeqCst);
-        self.log.urls.lock().unwrap().push(request.url.clone());
-        let release = Arc::clone(&self.release);
-        async move {
-            release.notified().await;
-            Ok(FetchResponse::new(
-                200,
-                Vec::new(),
-                br#"{"max_position_embeddings":4096}"#.to_vec(),
-            ))
-        }
+        self.log.record(&request.url);
+        released_response(Arc::clone(&self.release))
     }
+}
+async fn released_response(release: Arc<Notify>) -> Result<FetchResponse, Infallible> {
+    release.notified().await;
+    Ok(FetchResponse::new(
+        200,
+        Vec::new(),
+        br#"{"max_position_embeddings":4096}"#.to_vec(),
+    ))
 }
 fn hf_service(capacity: i64) -> (CostService<ProviderFormulas, ConfigClient>, Arc<FetchLog>) {
     let log = Arc::new(FetchLog {
@@ -481,7 +482,6 @@ fn assert_max_tokens(service: &CostService<ProviderFormulas, ConfigClient>, key:
         matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
     );
 }
-
 #[tokio::test]
 async fn charge_prefetches_hf_metadata() {
     let (service, log) = hf_service(64);
@@ -494,7 +494,6 @@ async fn charge_prefetches_hf_metadata() {
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
     assert_max_tokens(&service, "huggingface/org/model");
 }
-
 #[tokio::test]
 async fn charge_caches_the_config() {
     let (service, log) = hf_service(64);
@@ -513,7 +512,6 @@ async fn charge_caches_the_config() {
     soft_charge(&service, &args).await;
     assert_eq!(log.calls(), 1);
 }
-
 #[tokio::test]
 async fn disabled_cache_keeps_the_soft_record() {
     let (service, log) = hf_service(0);
@@ -941,8 +939,10 @@ async fn reported_video_cost_skips_hf_prefetch() {
     let mut args = hf_args(&response);
     args.billing.call_type = Some(CallType::CreateVideo);
     args.charge.response.video_usage = Some(VideoUsage {
+        duration_seconds: None,
+        video_resolution: None,
         provider_reported_cost_usd: Some(dec("1.5")),
-        ..VideoUsage::default()
+        video_count: None,
     });
     let charge = soft_charge(&service, &args).await;
     assert_eq!(charge, dec("1.5"));

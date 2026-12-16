@@ -116,7 +116,8 @@ impl CatalogLookup<NoHfConfig> {
     // The server shares this synchronous lookup with savings, media and model management.
     #[must_use]
     pub fn with_cache(mut self, cache: ModelInfoCache) -> Self {
-        self.full_cache = ModelInfoCache::new(cache_capacity(&cache));
+        self.full_cache =
+            ModelInfoCache::new(i64::try_from(cache.cache_info().maxsize).unwrap_or(i64::MAX));
         self.cache = cache;
         self
     }
@@ -129,7 +130,8 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         hf: HfConfigClient<Client>,
         cache: ModelInfoCache,
     ) -> Result<Self, LookupError> {
-        let full_cache = ModelInfoCache::new(cache_capacity(&cache));
+        let full_cache =
+            ModelInfoCache::new(i64::try_from(cache.cache_info().maxsize).unwrap_or(i64::MAX));
         Ok(Self {
             map: ModelCostMap::parse(model_cost)?,
             catalog: Arc::new(ModelCatalog::parse(model_cost, UnknownFields::Warn)?),
@@ -212,10 +214,6 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             });
         cached.or_else(|| self.resolved(model, provider))
     }
-}
-
-fn cache_capacity(cache: &ModelInfoCache) -> i64 {
-    i64::try_from(cache.cache_info().maxsize).unwrap_or(i64::MAX)
 }
 
 fn inferred_hf(model: &str, provider: Option<&str>, resolution: &ResolutionContext<'_>) -> bool {

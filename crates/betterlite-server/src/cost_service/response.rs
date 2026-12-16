@@ -5,13 +5,13 @@ use std::task::{Context, Poll};
 use std::time::SystemTime;
 
 use betterlite_core::cost::call_price::model_names::{
-    PrefetchTarget, ends_before_breakdown, names_for, response_usage_present,
-    select_prefetch_target, starts_with_reported_video_cost,
+    PrefetchTarget, ends_before_breakdown, has_reported_video_cost, names_for,
+    response_usage_present, select_prefetch_target,
 };
 use betterlite_core::cost::completion::args::CompletionArgs;
 use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::completion::reading;
-use betterlite_core::cost::completion::resolver::prefetch_target;
+use betterlite_core::cost::completion::resolver::{MetadataCacheKind, prefetch_target};
 use betterlite_core::cost::prepare::CompletionBillingInput;
 use betterlite_core::cost::response::response_cost_calculator;
 use betterlite_core::routes::CallType;
@@ -141,7 +141,11 @@ pub(super) async fn prefetch_model_info<Formulas, Client>(
     if billing.model.is_none() {
         return;
     }
-    let Some(target) = select_target(service, billing, call_type) else {
+    let Some(target) = prefetch_target(&service.lookup, billing) else {
+        return;
+    };
+    let Some(target) = select_prefetch_target(&service.lookup, &service.models, target, call_type)
+    else {
         return;
     };
     let Some(hf) = &service.hf else {
@@ -160,7 +164,13 @@ pub(super) async fn prefetch_model_info<Formulas, Client>(
     let model = key.model_key(&names);
     service
         .lookup
-        .prefetch_key_with(hf, model, &names.provider, &resolution)
+        .prefetch_with(
+            MetadataCacheKind::Helper,
+            hf,
+            model,
+            &names.provider,
+            &resolution,
+        )
         .await;
 }
 
@@ -179,7 +189,7 @@ pub(super) async fn prefetch_for_charge<Formulas, Client>(
     if args.billing.model.is_none() || args.charge.custom_cost_per_token.is_some() {
         return;
     }
-    if starts_with_reported_video_cost(&service.lookup, args, call_type) {
+    if has_reported_video_cost(&service.lookup, args, call_type) {
         return;
     }
     let helper = args.charge.custom_cost_per_second.is_none();
@@ -187,19 +197,14 @@ pub(super) async fn prefetch_for_charge<Formulas, Client>(
     if !helper && !full {
         return;
     }
-    let Some(target) = select_target(service, &args.billing, call_type) else {
+    let Some(target) = prefetch_target(&service.lookup, &args.billing) else {
+        return;
+    };
+    let Some(target) = select_prefetch_target(&service.lookup, &service.models, target, call_type)
+    else {
         return;
     };
     prefetch_selected(service, &target, key, helper, full).await;
-}
-
-fn select_target<Formulas, Client>(
-    service: &CostService<Formulas, Client>,
-    billing: &CompletionBillingInput<'_>,
-    call_type: CallType,
-) -> Option<PrefetchTarget> {
-    let target = prefetch_target(&service.lookup, billing)?;
-    select_prefetch_target(&service.lookup, &service.models, target, call_type)
 }
 
 async fn prefetch_selected<Formulas, Client>(
@@ -228,13 +233,25 @@ async fn prefetch_selected<Formulas, Client>(
         let model = key.model_key(&names);
         service
             .lookup
-            .prefetch_key_with(hf, model, &names.provider, &resolution)
+            .prefetch_with(
+                MetadataCacheKind::Helper,
+                hf,
+                model,
+                &names.provider,
+                &resolution,
+            )
             .await;
     }
     if full && let Some(provider) = target.provider.as_deref() {
         service
             .lookup
-            .prefetch_full_with(hf, &target.model, provider, &resolution)
+            .prefetch_with(
+                MetadataCacheKind::Full,
+                hf,
+                &target.model,
+                provider,
+                &resolution,
+            )
             .await;
     }
 }

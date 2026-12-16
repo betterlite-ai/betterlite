@@ -29,6 +29,7 @@ use crate::cost::call_price::model_names::{
     PrefetchTarget, ends_before_breakdown, response_usage_present, select_prefetch_target,
 };
 use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
+use crate::cost::completion::resolver::MetadataCacheKind;
 use crate::cost::context::ProviderInference as _;
 use crate::cost::image_dispatch::policy::ImageResponseView;
 use crate::cost::prepare::{DictionaryResponse, ResponseView, TypedResponse};
@@ -595,7 +596,13 @@ async fn prefetch_full_fills_only_the_full_cache() {
     let (catalog, urls) = mapped();
     let resolution = catalog.resolution();
     catalog
-        .prefetch_full_with(&catalog.hf, MODEL, "huggingface", &resolution)
+        .prefetch_with(
+            MetadataCacheKind::Full,
+            &catalog.hf,
+            MODEL,
+            "huggingface",
+            &resolution,
+        )
         .await;
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
     assert!(catalog.cache.find(MODEL, HF, None).is_none());
@@ -710,24 +717,19 @@ fn ends_before_breakdown_stops_protocol_and_video_calls() {
     let chat = chat_view(&usage, None, None);
     let normal = args(Some(&chat));
     assert!(!ends_before_breakdown(&normal, CallType::Completion));
-    let early = [
-        CallType::SendMessage,
-        CallType::AsendMessage,
-        CallType::CallMcpTool,
-        CallType::CreateVideo,
-        CallType::AcreateVideo,
-        CallType::VideoEdit,
-        CallType::AvideoEdit,
-        CallType::VideoRemix,
-        CallType::AvideoRemix,
-        CallType::Search,
-        CallType::Asearch,
-        CallType::VectorStoreSearch,
-        CallType::AvectorStoreSearch,
-    ];
-    for call_type in early {
-        assert!(ends_before_breakdown(&normal, call_type));
-    }
+    assert!(ends_before_breakdown(&normal, CallType::SendMessage));
+    assert!(ends_before_breakdown(&normal, CallType::AsendMessage));
+    assert!(ends_before_breakdown(&normal, CallType::CallMcpTool));
+    assert!(ends_before_breakdown(&normal, CallType::CreateVideo));
+    assert!(ends_before_breakdown(&normal, CallType::AcreateVideo));
+    assert!(ends_before_breakdown(&normal, CallType::VideoEdit));
+    assert!(ends_before_breakdown(&normal, CallType::AvideoEdit));
+    assert!(ends_before_breakdown(&normal, CallType::VideoRemix));
+    assert!(ends_before_breakdown(&normal, CallType::AvideoRemix));
+    assert!(ends_before_breakdown(&normal, CallType::Search));
+    assert!(ends_before_breakdown(&normal, CallType::Asearch));
+    assert!(ends_before_breakdown(&normal, CallType::VectorStoreSearch));
+    assert!(ends_before_breakdown(&normal, CallType::AvectorStoreSearch));
 }
 
 #[test]

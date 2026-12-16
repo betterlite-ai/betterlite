@@ -190,7 +190,7 @@ impl CostMap for RegistryCostMap<'_> {
 }
 
 // A video call that returns the provider's own cost without a deployment override charges that cost before any metadata lookup.
-pub fn starts_with_reported_video_cost(
+pub fn has_reported_video_cost(
     lookup: &dyn PriceLookup,
     args: &CompletionArgs<'_>,
     call_type: CallType,
@@ -227,15 +227,15 @@ pub fn starts_with_reported_video_cost(
 // Logged charges compute a token-type breakdown only when the response carries usage.
 pub fn response_usage_present(args: &CompletionArgs<'_>) -> bool {
     match args.billing.response {
-        Some(ResponseView::Typed(typed)) => usage_present(&typed.usage),
-        Some(ResponseView::Dictionary(dictionary)) => usage_present(&dictionary.usage),
+        Some(ResponseView::Typed(typed)) => {
+            !matches!(&typed.usage, BillingUsage::Absent | BillingUsage::Null)
+        }
+        Some(ResponseView::Dictionary(dictionary)) => {
+            !matches!(&dictionary.usage, BillingUsage::Absent | BillingUsage::Null)
+        }
         Some(ResponseView::Realtime { .. }) => true,
         Some(ResponseView::Other) | None => false,
     }
-}
-
-fn usage_present(usage: &BillingUsage<'_>) -> bool {
-    !matches!(usage, BillingUsage::Absent | BillingUsage::Null)
 }
 
 // Ports completion_cost branches that return before get_token_type_cost_breakdown runs.
