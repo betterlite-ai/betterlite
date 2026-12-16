@@ -125,7 +125,7 @@ fn begin(
     if !assembled && !should_run_logging(state, logging_event(mode)) {
         return None;
     }
-    let prepared = prepare(handler, state, request);
+    let prepared = prepare(handler, state, request)?;
     if state.model_call_details.contains_key(stream_key(mode)) {
         return None;
     }

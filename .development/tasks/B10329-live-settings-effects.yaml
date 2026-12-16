@@ -80,6 +80,9 @@ description: >-
   routes reach a client through B8675, which mounts them with its cases.
 scope:
   paths:
+    - "crates/betterlite-server-ops/src/collector/tests.rs"
+    - "crates/betterlite-server-ops/src/settings_api/tests/overlay.rs"
+    - "crates/betterlite-server-ops/src/settings_api/tests/**"
     - crates/betterlite-server-ops/src/settings_api.rs
     - crates/betterlite-server-ops/src/settings_api/live_effects.rs
     - crates/betterlite-server-ops/src/settings_api/live_effects/**

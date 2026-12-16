@@ -1,0 +1,15 @@
+task: B10329
+deviations:
+  - what: A cost settings PATCH fails with a save error if database storage is disabled between the route guard and the save.
+    why: Falling back to a file write could expose resolved secrets in the YAML file and report success without updating the database.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5542-L5588
+  - what: Concurrent cost PATCH requests sharing a runtime wait up to 10 seconds for the previous request to reload, save and publish before reading their own baseline. A timeout returns a save error without changing the setting.
+    why: >-
+      LiteLLM rebuilds the snapshot from each request's baseline
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5581-L5584)
+      and awaits cache invalidation after applying a database row
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5624-L5627).
+      Without serialization a stale baseline can suppress a switch write, or an earlier request can publish its value after a later commit.
+      The acquisition deadline prevents a stalled reload from blocking subsequent PATCH requests indefinitely.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/cost_tracking_settings.py#L548-L551
+kept_bugs: []

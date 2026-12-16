@@ -32,6 +32,7 @@ use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 use uuid::Uuid;
@@ -385,6 +386,7 @@ fn build_keeps_untyped_litellm_params() {
         search_tools: Vec::new(),
         cache_responses: false,
         construction: ConstructionSettings::default(),
+        timezones: TimeZoneDatabase::from_env(),
     })
     .expect("the router builds");
     let snapshot = router.catalog_snapshot();

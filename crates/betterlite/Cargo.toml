@@ -88,6 +88,7 @@ betterlite-server = { path = "../betterlite-server", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 deadpool-postgres.workspace = true
+jiff-tzdb = "0.1.9"
 mutants = "0.0.4"
 rstest = "=0.27.0"
 serde.workspace = true
