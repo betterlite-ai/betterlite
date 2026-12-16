@@ -1,102 +1,67 @@
 #![cfg(test)]
 
+mod continuation;
+mod database;
+mod sandbox;
+mod support;
+
 use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_config::loader::ConfigLoader;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::Config;
+use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
-use betterlite_core::api::messages_native_call::records::{
-    CallSettings, MessagesNativeCallResult, MessagesNativeRequest,
-};
+use betterlite_core::api::messages_native_call::records::{CallSettings, MessagesNativeCallResult};
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_core::api::skills::wiring::lookup::SkillLookup as _;
+use betterlite_core::api::skills::wiring::lookup::{SkillLookup, SkillRow};
 use betterlite_core::api::skills::wiring::messages::MessagesDispatchService as _;
 use betterlite_core::routes::CallType;
 use betterlite_core::skills::store::SkillPage;
 use betterlite_core::skills::store::repository::{SkillRepository as _, SkillWrite};
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 use pyo3::Python;
-use secrecy::SecretString;
 
 use crate::app::spend::cli_writer_store;
 use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback as _};
-use crate::routes::tests::{empty_config, state_for};
+use crate::routes::tests::state_for;
 
+use self::support::{
+    MESSAGE, STREAM, anthropic_config, caller, capture, dispatch_input, no_database_config, object,
+    principal,
+};
 use super::lookup::SkillsLookup;
 use super::messages::{MessagesDispatchAdapter, MessagesDispatchAdapterError, request_map};
-use super::repository::OwnedSkillRepository;
+use super::repository::{OwnedSkillRepository, SKILL_LOOKUP_TIMEOUT};
 use super::skills_hook;
 
-const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
-
-const STREAM: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-3-haiku-20240307\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
-
-fn load(yaml: &str) -> Config {
-    ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(yaml)
-    .unwrap()
+struct CountingLookup {
+    inner: SkillsLookup,
+    calls: Arc<AtomicUsize>,
 }
 
-fn object(value: &str) -> JsonMap {
-    serde_json::from_str(value).unwrap()
-}
+impl SkillLookup for CountingLookup {
+    type Error = Infallible;
 
-fn principal() -> UserAPIKeyAuth {
-    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
-}
-
-fn no_database_config() -> Config {
-    let mut config = empty_config();
-    config.sections.database_urls.config_url = Some(SecretString::from("not a database url"));
-    config
-}
-
-fn anthropic_config(api_base: &str) -> Config {
-    load(&format!(
-        "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {api_base}\n      api_key: sk-upstream\n"
-    ))
-}
-
-fn dispatch_input(api_base: &str, stream: bool) -> MessagesDispatchInput {
-    let messages = vec![Json::Object(IndexMap::from([
-        (String::from("role"), Json::Text(String::from("user"))),
-        (String::from("content"), Json::Text(String::from("hello"))),
-    ]))];
-    MessagesDispatchInput {
-        request: Some(MessagesNativeRequest {
-            model: String::from("anthropic/claude-3-haiku-20240307"),
-            messages,
-            max_tokens: Some(16_i64),
-            metadata: None,
-            stop_sequences: None,
-            stream,
-            system: None,
-            temperature: None,
-            thinking: None,
-            tool_choice: None,
-            tools: None,
-            top_k: None,
-            top_p: None,
-            container: None,
-            api_base: Some(api_base.to_owned()),
-            custom_llm_provider: None,
-            presanitized: false,
-            api_key: Some(SecretString::from("sk-upstream")),
-            client: None,
-        }),
-        settings: CallSettings::default(),
-        forwarded: IndexMap::new(),
+    fn fetch_skill(
+        &self,
+        skill_id: &str,
+        principal: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<Option<SkillRow>, Infallible>> + Send {
+        let _previous = self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.fetch_skill(skill_id, principal)
     }
 }
 
@@ -111,7 +76,11 @@ fn skills_building_the_hook_starts_no_python() {
 
 #[tokio::test]
 async fn skills_owned_repository_without_database_answers_no_db_connected() {
-    let repository = OwnedSkillRepository::new(None);
+    let repository = OwnedSkillRepository {
+        database: None,
+        replica_availability: Availability::default(),
+        lookup_timeout: SKILL_LOOKUP_TIMEOUT,
+    };
     assert!(matches!(
         repository.availability().unwrap_err(),
         TableError::Database(DbError::NoDbConnected)
@@ -134,7 +103,11 @@ async fn skills_owned_repository_without_database_answers_no_db_connected() {
 
 #[tokio::test]
 async fn skills_owned_repository_without_database_refuses_writes() {
-    let repository = OwnedSkillRepository::new(None);
+    let repository = OwnedSkillRepository {
+        database: None,
+        replica_availability: Availability::default(),
+        lookup_timeout: SKILL_LOOKUP_TIMEOUT,
+    };
     let write = SkillWrite {
         skill_id: String::from("litellm_skill_missing"),
         display_title: None,
@@ -176,6 +149,7 @@ async fn skills_chat_request_without_database_answers_missing_store() {
     let state = state_for(&no_database_config());
     assert!(cli_writer_store(&state).is_none());
     let hook = skills_hook(&state);
+    let (logs, _guard) = capture();
     let mut data = object(
         r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}],"container":{"skills":[{"skill_id":"litellm_skill_missing"}]}}"#,
     );
@@ -186,12 +160,21 @@ async fn skills_chat_request_without_database_answers_missing_store() {
         .unwrap();
     assert_eq!(outcome, PreCallReturn::Unchanged);
     assert_eq!(data, before);
+    let warnings = logs.warnings();
+    assert!(warnings.iter().any(|warning| warning
+        == "SkillsInjectionHook: Skill 'litellm_skill_missing' not found in LiteLLM DB"));
+    assert!(
+        !warnings
+            .iter()
+            .any(|warning| warning.contains("Error fetching skill"))
+    );
 }
 
 #[tokio::test]
 async fn skills_chat_request_without_skills_passes_unchanged() {
     let state = state_for(&no_database_config());
     let hook = skills_hook(&state);
+    let (logs, _guard) = capture();
     let mut data = object(r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}"#);
     let before = data.clone();
     let outcome = hook
@@ -200,6 +183,40 @@ async fn skills_chat_request_without_skills_passes_unchanged() {
         .unwrap();
     assert_eq!(outcome, PreCallReturn::Unchanged);
     assert_eq!(data, before);
+    assert!(logs.warnings().is_empty());
+}
+
+#[tokio::test]
+async fn skills_lookup_runs_only_for_skill_entries() {
+    let state = state_for(&no_database_config());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let lookup = CountingLookup {
+        inner: SkillsLookup::new(None),
+        calls: Arc::clone(&calls),
+    };
+    let hook = support::manual_hook(&state, lookup);
+    let (logs, _guard) = capture();
+    let mut with_skill = object(
+        r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}],"container":{"skills":[{"skill_id":"litellm_skill_missing"}]}}"#,
+    );
+    let before = with_skill.clone();
+    hook.pre_call(&caller("alice"), &mut with_skill, CallType::Completion)
+        .await
+        .unwrap();
+    assert_eq!(with_skill, before);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let warnings = logs.warnings();
+    assert!(warnings.iter().any(|warning| warning
+        == "SkillsInjectionHook: Skill 'litellm_skill_missing' not found in LiteLLM DB"));
+    let mut without_skill =
+        object(r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}"#);
+    let before_without = without_skill.clone();
+    hook.pre_call(&caller("alice"), &mut without_skill, CallType::Completion)
+        .await
+        .unwrap();
+    assert_eq!(without_skill, before_without);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(logs.warnings().len(), warnings.len());
 }
 
 #[tokio::test]
@@ -277,11 +294,27 @@ fn skills_request_map_carries_typed_request_fields() {
 }
 
 #[test]
-fn skills_request_map_sets_api_key_and_replaces_forwarded_fields() {
+fn skills_request_map_refuses_forwarded_typed_field_collision() {
     let mut input = dispatch_input("http://127.0.0.1:1", false);
     input
         .forwarded
         .insert(String::from("model"), Json::Text(String::from("wrong")));
+    let Err(error) = request_map(&input) else {
+        panic!("the request map accepted a duplicate field");
+    };
+    assert_eq!(
+        error.to_string(),
+        "the messages request field model conflicts with the forwarded request map"
+    );
+    let MessagesDispatchAdapterError::DuplicateField { field } = error else {
+        panic!("the request map did not name the duplicate field");
+    };
+    assert_eq!(field, "model");
+}
+
+#[test]
+fn skills_request_map_preserves_forwarded_extras_and_sets_api_key() {
+    let mut input = dispatch_input("http://127.0.0.1:1", false);
     input
         .forwarded
         .insert(String::from("extra"), Json::Bool(true));
@@ -297,6 +330,25 @@ fn skills_request_map_sets_api_key_and_replaces_forwarded_fields() {
         Some(&JsonValue::String(String::from("sk-upstream")))
     );
     assert_eq!(mapped.get("extra"), Some(&JsonValue::Bool(true)));
+}
+
+#[test]
+fn skills_request_map_refuses_client_handle() {
+    let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
+    let client = ProxiedClient::outbound(&policy).unwrap();
+    let mut input = dispatch_input("http://127.0.0.1:1", false);
+    input.request.as_mut().unwrap().client = Some(client);
+    let Err(error) = request_map(&input) else {
+        panic!("the request map accepted a client handle");
+    };
+    assert_eq!(
+        error.to_string(),
+        "the messages request field client cannot be sent through the gateway request map"
+    );
+    assert!(matches!(
+        error,
+        MessagesDispatchAdapterError::UnsupportedClient
+    ));
 }
 
 #[tokio::test]
