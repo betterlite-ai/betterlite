@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_auth::model_budget_values::spend_reads::CachedSpend;
@@ -29,6 +29,7 @@ use indexmap::IndexMap;
 use redis::Value;
 use rust_decimal::Decimal;
 use serde_json::Number;
+use tokio::sync::Mutex;
 
 use super::super::budget_cache::{
     NUMBER_KEY, UsageSessionBudgetCache, increment_amount, spend_cache_json,

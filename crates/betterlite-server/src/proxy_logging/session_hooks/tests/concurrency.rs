@@ -1,6 +1,6 @@
-use std::future::pending;
+use std::future::{pending, ready};
 use std::pin::pin;
-use std::sync::{Arc, TryLockError};
+use std::sync::Arc;
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
@@ -79,15 +79,26 @@ fn session_hooks_pending_charge_releases_the_local_lock() {
     let (_cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
     let port = &hooks.session_budget.handler.cache;
     let mut waiting = pin!(port.charge(async {
-        assert!(matches!(
-            port.local_lock.try_lock(),
-            Err(TryLockError::WouldBlock)
-        ));
+        let _busy = port.local_lock.try_lock().expect_err("serialized update");
         pending::<()>().await;
     }));
     assert!(waiting.as_mut().now_or_never().is_none());
-    let _guard = port
+    let guard = port
         .local_lock
         .try_lock()
         .expect("lock released between polls");
+    assert!(waiting.as_mut().now_or_never().is_none());
+    drop(guard);
+    assert!(waiting.as_mut().now_or_never().is_none());
+}
+
+#[test]
+fn session_hooks_contended_charge_yields_and_resumes() {
+    let (_cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
+    let port = &hooks.session_budget.handler.cache;
+    let guard = port.local_lock.try_lock().expect("uncontended");
+    let mut waiting = pin!(port.charge(ready(())));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    drop(guard);
+    assert_eq!(waiting.as_mut().now_or_never(), Some(()));
 }

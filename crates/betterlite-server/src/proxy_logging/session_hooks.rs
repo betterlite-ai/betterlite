@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -14,6 +14,7 @@ use betterlite_config::sections::sensitive_data_routing::Settings as SensitiveRo
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::sensitive_data_routing::SensitiveDataRoutingHandler;
 use sha2::{Digest as _, Sha256};
+use tokio::sync::Mutex;
 
 mod budget_cache;
 mod budget_hook;

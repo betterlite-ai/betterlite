@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::task::ready;
 use std::time::Duration;
 
 use betterlite_auth::model_budget_values::amount_text::amount_from_text;
@@ -18,6 +19,7 @@ use betterlite_redis::redis_counters::scripts::RegisteredScript;
 use indexmap::IndexMap;
 use redis::Value;
 use rust_decimal::Decimal;
+use tokio::sync::Mutex;
 
 use crate::health_shared::cached::json_from_cached;
 
@@ -37,13 +39,12 @@ impl UsageSessionBudgetCache {
         F: Future<Output = ()> + Send,
     {
         let mut charge = pin!(update);
+        let mut acquire = pin!(self.local_lock.lock());
         poll_fn(|context| {
-            let guard = self
-                .local_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let guard = ready!(acquire.as_mut().poll(context));
             let result = charge.as_mut().poll(context);
             drop(guard);
+            acquire.set(self.local_lock.lock());
             result
         })
         .await;
