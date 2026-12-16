@@ -17,7 +17,7 @@ use axum::routing::get;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALLER_KEY_HEADER;
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -26,6 +26,8 @@ use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
+mod models;
+
 use super::with_key_auth;
 use crate::auth::auth_route_patterns::key_auth::{
     is_form_content_type, is_websocket_path, websocket_key_from_sources,
@@ -33,6 +35,7 @@ use crate::auth::auth_route_patterns::key_auth::{
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
+use models::state_with_virtual_key;
 
 const PROTOCOL_KEY: &str = "openai-insecure-api-key.sk-master";
 const CREDENTIAL_HEADERS: [&str; 6] = [
@@ -150,41 +153,6 @@ fn state_from_yaml(source: &str) -> Arc<ServerState> {
 
 fn state_with_master_key() -> Arc<ServerState> {
     state_from_yaml("general_settings:\n  master_key: sk-master\n")
-}
-
-fn virtual_key_token(models: &[&str]) -> UserAPIKeyAuth {
-    let fields = BTreeMap::from([
-        (
-            "token".to_owned(),
-            JsonData::String("sk-test-hash".to_owned()),
-        ),
-        ("user_id".to_owned(), JsonData::String("user-1".to_owned())),
-        (
-            "models".to_owned(),
-            JsonData::Array(
-                models
-                    .iter()
-                    .map(|model| JsonData::String((*model).to_owned()))
-                    .collect(),
-            ),
-        ),
-    ]);
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
-}
-
-fn state_with_virtual_key(models: &[&str]) -> Arc<ServerState> {
-    let mut state = state_with_master_key();
-    let resolver: Arc<dyn MasterKeyResolver> = Arc::new(VirtualKeyResolver {
-        token: virtual_key_token(models),
-    });
-    let slot = Arc::get_mut(&mut state).expect("the state is unshared");
-    slot.auth_key_validation.has_database = true;
-    *slot
-        .master_database_auth
-        .resolver
-        .lock()
-        .expect("the resolver slot locks") = Some(resolver);
-    state
 }
 
 fn keyed_router(state: &Arc<ServerState>, path: &str) -> Router {
