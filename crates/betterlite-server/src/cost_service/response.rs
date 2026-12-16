@@ -10,12 +10,11 @@ use betterlite_core::cost::call_price::model_names::{
 };
 use betterlite_core::cost::completion::args::CompletionArgs;
 use betterlite_core::cost::completion::error::CompletionCostError;
-use betterlite_core::cost::completion::lookup::MetadataCacheKind;
 use betterlite_core::cost::completion::reading;
+use betterlite_core::cost::completion::resolver::MetadataCacheKind;
 use betterlite_core::cost::completion::resolver::prefetch_target;
 use betterlite_core::cost::prepare::CompletionBillingInput;
 use betterlite_core::cost::response::response_cost_calculator;
-use betterlite_core::routes::CallType;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_provider::pricing::grounding::GroundingFormulas;

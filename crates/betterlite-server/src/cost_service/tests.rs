@@ -473,7 +473,10 @@ async fn logged_charge(
         .unwrap();
     (charge, stored.0)
 }
-fn assert_max_tokens(service: &CostService<ProviderFormulas, ConfigClient>, key: &str) {
+fn assert_max_tokens<Client: ModelInfoClient>(
+    service: &CostService<ProviderFormulas, Client>,
+    key: &str,
+) {
     let record = service
         .lookup
         .effective_model_info(key, Some("huggingface"))
@@ -527,7 +530,6 @@ async fn disabled_cache_keeps_the_soft_record() {
     assert!(matches!(record.get("max_tokens"), Some(Scalar::Null)));
     assert_eq!(log.calls(), 1);
 }
-
 #[tokio::test]
 async fn eviction_leaves_a_soft_record_until_the_next_charge() {
     let (service, log) = hf_service(1);
@@ -686,7 +688,6 @@ async fn poll_runs_the_prefetch_before_pricing() {
     assert_eq!(log.calls(), 1);
     assert_max_tokens(&service, "huggingface/org/model");
 }
-
 #[tokio::test]
 async fn response_model_selects_the_prefetched_key() {
     let (service, log) = hf_service(64);
@@ -964,7 +965,6 @@ async fn regional_response_prefetches_the_regional_key() {
 #[tokio::test]
 async fn logged_hf_charge_without_usage_skips_the_full_record() {
     let (service, log) = hf_service(64);
-    let usage = usage(10, 5);
     let response = ResponseView::Typed(TypedResponse {
         kind: ResponseKind::Chat,
         model: Some("org/model"),
