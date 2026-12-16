@@ -23,7 +23,7 @@ mod health;
 mod redis;
 mod router;
 mod serve;
-mod shutdown;
+pub mod shutdown;
 mod shutdown_ports;
 mod startup;
 mod startup_helpers;

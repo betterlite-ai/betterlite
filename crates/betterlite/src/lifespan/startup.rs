@@ -97,7 +97,7 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
         runner::stop_tracked(&tasks, &health_cancel).await;
         return Err(error);
     }
-    let database = runner.connect_database(&tasks, &health_cancel).await?;
+    let database = runner::connect_database(&runner, &tasks, &health_cancel).await?;
     let upstream = runner::Upstream {
         runner: &runner,
         prometheus_directory,

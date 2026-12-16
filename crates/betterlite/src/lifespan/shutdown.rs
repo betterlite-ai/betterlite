@@ -86,7 +86,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    async fn stop_worker_tasks(&mut self) {
+    async fn stop_worker_tasks(&self) {
         self.started.health_cancel.cancel();
         self.started.tasks.close();
         self.started.tasks.wait().await;

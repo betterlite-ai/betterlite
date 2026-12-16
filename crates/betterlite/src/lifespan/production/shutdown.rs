@@ -27,7 +27,7 @@ use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 
 const GATEWAY_FLUSH_DEADLINE: Duration = Duration::from_secs(5);
 
-pub(crate) struct ProductionShutdown {
+pub struct ProductionShutdown {
     redis_pass: Arc<dyn SpendFlushPassPort>,
     memory_pass: Arc<dyn SpendFlushPassPort>,
     spend_logs: Arc<dyn SpendLogsPort>,
@@ -36,7 +36,7 @@ pub(crate) struct ProductionShutdown {
 
 impl ProductionShutdown {
     #[must_use]
-    pub(crate) fn new(
+    pub fn new(
         redis_pass: Arc<dyn SpendFlushPassPort>,
         memory_pass: Arc<dyn SpendFlushPassPort>,
         spend_logs: Arc<dyn SpendLogsPort>,
@@ -50,7 +50,7 @@ impl ProductionShutdown {
     }
 
     #[must_use]
-    pub(crate) const fn with_gateway_deadline(mut self, deadline: Duration) -> Self {
+    pub const fn with_gateway_deadline(mut self, deadline: Duration) -> Self {
         self.gateway_deadline = deadline;
         self
     }

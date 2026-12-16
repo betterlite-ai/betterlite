@@ -74,45 +74,43 @@ pub(super) struct DatabaseSetup {
     pub(super) lookup: SecretLookup,
     pub(super) opened: Option<OpenDatabase>,
 }
-impl Runner<'_> {
-    pub(super) async fn connect_database(
-        &self,
-        tasks: &TaskTracker,
-        health_cancel: &CancellationToken,
-    ) -> Result<DatabaseSetup, LifespanError> {
-        let startup = Arc::clone(&self.inputs.startup);
-        let config = &self.inputs.config;
-        let failure_alerts = Arc::new(DbFailureAlerts::default());
-        let agents = Arc::new(AgentRegistry::default());
-        let lookup = SecretLookup::environment_only();
-        let opened = match self.database(&lookup, Arc::clone(&failure_alerts)).await {
-            Ok(opened) => opened,
-            Err(error) => {
-                stop_tracked(tasks, health_cancel).await;
-                return Err(error);
-            }
-        };
-        let migrated = match &opened {
-            Some(database) => startup.migrations(&database.handle, config).await,
-            None => Ok(()),
-        };
-        if let Err(error) = migrated {
+pub(super) async fn connect_database(
+    runner: &Runner<'_>,
+    tasks: &TaskTracker,
+    health_cancel: &CancellationToken,
+) -> Result<DatabaseSetup, LifespanError> {
+    let startup = Arc::clone(&runner.inputs.startup);
+    let config = &runner.inputs.config;
+    let failure_alerts = Arc::new(DbFailureAlerts::default());
+    let agents = Arc::new(AgentRegistry::default());
+    let lookup = SecretLookup::environment_only();
+    let opened = match runner.database(&lookup, Arc::clone(&failure_alerts)).await {
+        Ok(opened) => opened,
+        Err(error) => {
             stop_tracked(tasks, health_cancel).await;
-            if let Some(failed) = opened {
-                close_opened(failed).await;
-            }
-            return Err(LifespanError::from(error));
+            return Err(error);
         }
-        if let Some(database) = &opened {
-            migrations::run(startup.as_ref(), &database.handle, Arc::clone(&agents)).await;
+    };
+    let migrated = match &opened {
+        Some(database) => startup.migrations(&database.handle, config).await,
+        None => Ok(()),
+    };
+    if let Err(error) = migrated {
+        stop_tracked(tasks, health_cancel).await;
+        if let Some(failed) = opened {
+            close_opened(failed).await;
         }
-        Ok(DatabaseSetup {
-            failure_alerts,
-            agents,
-            lookup,
-            opened,
-        })
+        return Err(LifespanError::from(error));
     }
+    if let Some(database) = &opened {
+        migrations::run(startup.as_ref(), &database.handle, Arc::clone(&agents)).await;
+    }
+    Ok(DatabaseSetup {
+        failure_alerts,
+        agents,
+        lookup,
+        opened,
+    })
 }
 impl Upstream<'_, '_> {
     pub(super) async fn finish(mut self) -> Result<Started, LifespanError> {
