@@ -24,4 +24,13 @@ deviations:
       refuses names that cannot be a repository id, a path-traversal fix recorded as a deviation.
     link: >-
       https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5847-L5867
+  - what: >-
+      A charge can fetch the same Hugging Face config more or fewer times than LiteLLM when
+      caching is disabled, when pricing realtime session, billing or transcription models,
+      when splitting websocket usage by service tier, or when checking tool usage.
+    why: >-
+      betterlite prefetches metadata before synchronous pricing. LiteLLM checks the cache
+      at each pricing step, so repeated lookups can produce a different number of requests.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5870-L5885
 kept_bugs: []
