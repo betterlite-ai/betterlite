@@ -245,6 +245,26 @@ fn manager_without_a_system_reads_the_environment_without_a_dispatch_error() {
 }
 
 #[test]
+fn snapshot_lookup_resolves_prefixed_oidc_before_manager_dispatch() {
+    let manager = Arc::new(FakeManager::with(ManagerReply::Text("managed")));
+    let snapshot = manager_state(
+        custom_client_with(&manager),
+        Some(SecretManagerSettings::default()),
+    );
+    let variables = environment(&[("TOKEN", "oidc-token")]);
+    let value = base_lookup()
+        .get_secret_with_manager(
+            Some(&snapshot),
+            &variables,
+            "os.environ/oidc/env/TOKEN",
+            None,
+        )
+        .unwrap();
+    assert_eq!(text_value(value.as_ref()).as_deref(), Some("oidc-token"));
+    assert!(manager.reads().is_empty());
+}
+
+#[test]
 fn manager_snapshot_resolution_does_not_consult_the_live_cell() {
     let live = Arc::new(FakeManager::with(ManagerReply::Text("live-value")));
     let lookup = base_lookup();

@@ -23,11 +23,6 @@ mod tests;
 
 const OIDC_PREFIX: &str = "oidc/";
 
-enum ResolvedSecretName {
-    Token(Option<SecretValue>),
-    Name(String),
-}
-
 #[derive(Debug, Clone)]
 pub enum SecretValue {
     Text(SecretString),
@@ -78,29 +73,30 @@ impl SecretLookup {
         secret_name: &str,
         _default_value: Option<SecretValue>,
     ) -> Result<Option<SecretValue>, SecretLookupError> {
-        let resolved_name = match self.resolve_secret_name(env, secret_name)? {
-            ResolvedSecretName::Token(token) => return Ok(token),
-            ResolvedSecretName::Name(name) => name,
-        };
-        let current = self
-            .manager
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        Ok(Self::read_resolved(current.as_deref(), env, &resolved_name))
+        self.resolve_secret(env, secret_name, |name| {
+            let current = self
+                .manager
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            Self::read_resolved(current.as_deref(), env, name)
+        })
     }
 
-    fn resolve_secret_name(
+    fn resolve_secret<Read>(
         &self,
         env: &BTreeMap<String, String>,
         secret_name: &str,
-    ) -> Result<ResolvedSecretName, SecretLookupError> {
+        read: Read,
+    ) -> Result<Option<SecretValue>, SecretLookupError>
+    where
+        Read: FnOnce(&str) -> Option<SecretValue>,
+    {
         let resolved_name = os_environ::resolve(secret_name);
-        let Some(oidc_name) = resolved_name.strip_prefix(OIDC_PREFIX) else {
-            return Ok(ResolvedSecretName::Name(resolved_name));
-        };
-        let token = oidc::read(self, env, &resolved_name, oidc_name)?;
-        Ok(ResolvedSecretName::Token(token))
+        if let Some(oidc_name) = resolved_name.strip_prefix(OIDC_PREFIX) {
+            return oidc::read(self, env, &resolved_name, oidc_name);
+        }
+        Ok(read(&resolved_name))
     }
 
     pub fn get_secret_with_manager(
@@ -110,10 +106,9 @@ impl SecretLookup {
         secret_name: &str,
         _default_value: Option<SecretValue>,
     ) -> Result<Option<SecretValue>, SecretLookupError> {
-        match self.resolve_secret_name(env, secret_name)? {
-            ResolvedSecretName::Token(token) => Ok(token),
-            ResolvedSecretName::Name(name) => Ok(Self::read_resolved(snapshot, env, &name)),
-        }
+        self.resolve_secret(env, secret_name, |name| {
+            Self::read_resolved(snapshot, env, name)
+        })
     }
 
     fn read_resolved(
