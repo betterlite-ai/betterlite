@@ -17,6 +17,8 @@ use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use betterlite_server_ops::database_startup::native::Running;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::DeploymentSync;
@@ -57,7 +59,9 @@ pub struct Started {
     pub lifecycle: Option<DatabaseLifecycle>,
     pub proxy_state: Option<Arc<ProxyState>>,
     pub agents: Arc<AgentRegistry>,
-    pub jwt_handler: Option<JwtHandler>,
+    pub jwt_handler: JwtHandler,
+    pub tasks: TaskTracker,
+    pub health_cancel: CancellationToken,
     pub usage_redis: Option<Arc<RedisCache>>,
     pub buffer_redis: Option<Arc<RedisCache>>,
     pub scheduler: Option<ProxyScheduler>,
@@ -77,21 +81,48 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
     let prometheus_directory = prometheus_directory(&runner.inputs.environment);
     runner.early(prometheus_directory.as_deref()).await?;
     let config_path = runner.configuration().await?;
-    let auth_cache = Arc::new(GatewayAuthCache::build(
-        &runner.inputs.config.sections.auth_cache,
-    )?);
-    boot::run(&mut runner, config_path.as_deref()).await?;
-    let startup = runner.inputs.startup.as_ref();
+    runner
+        .inputs
+        .startup
+        .configure_timezones(&runner.inputs.config)?;
+    let tasks = TaskTracker::new();
+    let health_cancel = CancellationToken::new();
+    runner
+        .inputs
+        .startup
+        .configure_runtime(tasks.clone(), health_cancel.clone());
+    let auth_cache = match GatewayAuthCache::build(&runner.inputs.config.sections.auth_cache) {
+        Ok(built) => Arc::new(built),
+        Err(error) => {
+            runner::stop_tracked(&tasks, &health_cancel).await;
+            return Err(error);
+        }
+    };
+    if let Err(error) = boot::run(&mut runner, config_path.as_deref()).await {
+        runner::stop_tracked(&tasks, &health_cancel).await;
+        return Err(error);
+    }
+    let startup = Arc::clone(&runner.inputs.startup);
     let config = &runner.inputs.config;
     let failure_alerts = Arc::new(DbFailureAlerts::default());
     let agents = Arc::new(AgentRegistry::default());
     let lookup = SecretLookup::environment_only();
-    let opened = runner
-        .database(&lookup, Arc::clone(&failure_alerts))
-        .await?;
+    let opened = match runner.database(&lookup, Arc::clone(&failure_alerts)).await {
+        Ok(opened) => opened,
+        Err(error) => {
+            runner::stop_tracked(&tasks, &health_cancel).await;
+            return Err(error);
+        }
+    };
     if let Some(open) = &opened {
-        startup.migrations(&open.handle, config).await?;
-        migrations::run(startup, &open.handle, Arc::clone(&agents)).await;
+        if let Err(error) = startup.migrations(&open.handle, config).await {
+            runner::stop_tracked(&tasks, &health_cancel).await;
+            if let Some(open) = opened {
+                runner::close_opened(open).await;
+            }
+            return Err(error.into());
+        }
+        migrations::run(startup.as_ref(), &open.handle, Arc::clone(&agents)).await;
     }
     let upstream = runner::Upstream {
         runner: &runner,
@@ -101,6 +132,8 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
         agents,
         lookup: &lookup,
         opened,
+        tasks,
+        health_cancel,
     };
     upstream.finish().await
 }

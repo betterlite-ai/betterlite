@@ -1,33 +1,28 @@
 use std::collections::BTreeMap;
-use std::error::Error;
 use std::sync::Arc;
 
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
-use betterlite_server::server::chat_setup::chat_executor;
-use betterlite_server::server::error::ChatSetupError;
-use betterlite_server::server::{self, ServerError};
-use betterlite_server::shared_ports::cache::CacheRuntime;
+use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
-use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
-use rand::SeedableRng as _;
-use rand::rngs::{StdRng, SysRng};
 use rust_decimal::Decimal;
-use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
-use crate::job_scheduler::{BoxFuture, ProxyScheduler};
+use crate::job_scheduler::{BoxFuture, JobFn, ProxyScheduler};
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::startup_checks::database_steps::{OpenDatabase, lifecycle::DatabaseLifecycle};
@@ -36,6 +31,7 @@ use crate::verbose_levels::LevelPlan;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupStep {
     Migrations,
+    BackgroundJobs,
     ProxyBudget,
     WarmSpend,
     PromptInjection,
@@ -119,36 +115,8 @@ pub type StepResult<T> = Result<T, StepError>;
 pub type StepFuture<'run, T> = BoxFuture<'run, StepResult<T>>;
 pub type StepUnit<'run> = StepFuture<'run, ()>;
 
-#[derive(Debug, Error)]
-#[error("{step} failed: {source}")]
-pub struct StepError {
-    pub step: &'static str,
-    #[source]
-    pub source: Box<dyn Error + Send + Sync>,
-}
-
-impl StepError {
-    #[must_use]
-    pub fn new<S>(step: &'static str, source: S) -> Self
-    where
-        S: Error + Send + Sync + 'static,
-    {
-        Self {
-            step,
-            source: Box::new(source),
-        }
-    }
-}
-
-#[derive(Debug, Error)]
-pub enum ServeError {
-    #[error("the deployment picker could not be seeded from the OS")]
-    Random,
-    #[error(transparent)]
-    ChatSetup(#[from] ChatSetupError),
-    #[error(transparent)]
-    Server(#[from] ServerError),
-}
+pub use crate::lifespan::error::{ServeError, StepError};
+pub use crate::lifespan::production::{ProxyServe, RealProxyServe, ServeAddress};
 
 pub trait TracingSession: Send + Sync {
     fn close(&self) -> BoxFuture<'_, Result<(), StepError>>;
@@ -156,6 +124,13 @@ pub trait TracingSession: Send + Sync {
 
 pub trait StartupSteps: Send + Sync {
     fn apply_verbose_levels(&self, plan: LevelPlan);
+    fn configure_timezones(&self, _config: &Config) -> StepResult<()> {
+        Ok(())
+    }
+    fn configure_runtime(&self, _tasks: TaskTracker, _health_cancel: CancellationToken) {}
+    fn cache_targets(&self) -> Option<Arc<CacheAttachTargets>> {
+        None
+    }
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings>;
     fn max_budget(&self, config: &Config) -> Decimal;
     fn database_setup<'run>(
@@ -178,6 +153,8 @@ pub trait StartupSteps: Send + Sync {
         cfg: &'run Config,
         env: &'run Env,
         lookup: &'run SecretLookup,
+        previous: Option<&'run Arc<RedisCache>>,
+        targets: Option<&'run CacheAttachTargets>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>>;
     fn build_buffer_redis<'run>(
         &'run self,
@@ -197,20 +174,45 @@ pub trait StartupSteps: Send + Sync {
     ) -> StepFuture<'model, ()>;
     fn prompt_injection<'run>(&'run self, cfg: &'run Config) -> StepUnit<'run>;
     fn proxy_budget<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
-    fn warm_spend<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
+    fn warm_spend<'run>(
+        &'run self,
+        db: Db<'run>,
+        cfg: &'run Config,
+        cache: &'run Arc<GatewayAuthCache>,
+    ) -> StepUnit<'run>;
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs>;
+    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
+        Box::pin(async { Ok(None::<RegisteredJobs>) })
+    }
     fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
-    fn ui_settings<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
+    fn ui_settings<'run>(
+        &'run self,
+        db: Db<'run>,
+        cfg: &'run Config,
+    ) -> StepFuture<'run, SettingsStore>;
+    fn general_settings_store(&self, _config: &Config) -> SettingsStore {
+        SettingsStore::from(Section::GeneralSettings)
+    }
     fn background_health_checks<'run>(
         &'run self,
         db: Option<Db<'run>>,
         cfg: &'run Config,
     ) -> StepUnit<'run>;
     fn adaptive_router_flusher(&self) -> StepUnit<'_>;
+    fn router_refresh<'run>(
+        &'run self,
+        _cfg: &'run Config,
+        _env: &'run Env,
+    ) -> StepResult<Option<JobFn>> {
+        Ok(None)
+    }
     fn model_info_refresh<'run>(
         &'run self,
         cfg: &'run Config,
         env: &'run Env,
+        refresh: Option<JobFn>,
+        scheduler: Option<&'run mut ProxyScheduler>,
+        general_settings: SettingsStore,
     ) -> StepFuture<'run, ModelInfoRefresh>;
     fn roi_scheduled_sync<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>>;
@@ -256,40 +258,4 @@ pub trait ShutdownSteps: Send + Sync {
     fn close_writer_client(&self) -> StepUnit<'_>;
     fn billing_metrics_shutdown<'run>(&'run self, registry: RegistryRef<'run>) -> StepUnit<'run>;
     fn flush_langfuse(&self) -> StepFuture<'_, Option<bool>>;
-}
-
-#[derive(Clone, Copy)]
-pub struct ServeAddress<'serve> {
-    pub host: &'serve str,
-    pub port: u16,
-}
-
-pub trait ProxyServe: Send + Sync {
-    fn run<'serve>(
-        &'serve self,
-        config: Config,
-        environment: &'serve BTreeMap<String, String>,
-        address: ServeAddress<'serve>,
-        python_hooks: Arc<PythonHooks>,
-    ) -> BoxFuture<'serve, Result<(), ServeError>>;
-}
-
-pub struct RealProxyServe;
-
-impl ProxyServe for RealProxyServe {
-    #[cfg_attr(test, mutants::skip)]
-    fn run<'serve>(
-        &'serve self,
-        config: Config,
-        environment: &'serve BTreeMap<String, String>,
-        address: ServeAddress<'serve>,
-        python_hooks: Arc<PythonHooks>,
-    ) -> BoxFuture<'serve, Result<(), ServeError>> {
-        Box::pin(async move {
-            let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
-            let chat = chat_executor(&config, environment, random)?;
-            server::run(config, chat, address.host, address.port, python_hooks).await?;
-            Ok(())
-        })
-    }
 }

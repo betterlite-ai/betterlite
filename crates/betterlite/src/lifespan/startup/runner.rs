@@ -2,6 +2,7 @@ use super::redis::{RedisSelection, select_redis};
 use super::{Runner, Started, boot};
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
+use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::ports::{StartupSteps, TracingSession};
@@ -30,6 +31,8 @@ pub(super) struct Upstream<'upstream, 'inputs> {
     pub(super) agents: Arc<AgentRegistry>,
     pub(super) lookup: &'upstream SecretLookup,
     pub(super) opened: Option<OpenDatabase>,
+    pub(super) tasks: TaskTracker,
+    pub(super) health_cancel: CancellationToken,
 }
 struct ZeroInFlight;
 impl InFlightCounter for ZeroInFlight {
@@ -41,15 +44,48 @@ struct Booted {
     redis: RedisSelection,
     jwt_handler: JwtHandler,
     model_info: Option<ModelInfoRefresh>,
+    scheduler: Option<ProxyScheduler>,
     tracing: Option<Box<dyn TracingSession>>,
     cache_writes: CacheWriteTracker,
 }
+struct RuntimeBooted {
+    model_info: Option<ModelInfoRefresh>,
+    scheduler: Option<ProxyScheduler>,
+}
+pub(super) async fn stop_tracked(tasks: &TaskTracker, cancel: &CancellationToken) {
+    cancel.cancel();
+    tasks.close();
+    tasks.wait().await;
+}
+pub(super) async fn close_opened(opened: OpenDatabase) {
+    let OpenDatabase {
+        mut running,
+        handle,
+        lifecycle,
+        ..
+    } = opened;
+    lifecycle.stop().await;
+    running.shutdown().await;
+    drop(handle);
+}
 impl Upstream<'_, '_> {
-    pub(super) async fn finish(self) -> Result<Started, LifespanError> {
+    pub(super) async fn finish(mut self) -> Result<Started, LifespanError> {
         let config = &self.runner.inputs.config;
         let timeout = config.sections.health_readiness.graceful_shutdown_timeout;
-        let booted = self.boot().await?;
+        let booted = match self.boot().await {
+            Ok(booted) => booted,
+            Err(error) => {
+                self.cleanup_failed_startup().await;
+                return Err(error);
+            }
+        };
         Ok(self.started(timeout, booted))
+    }
+    async fn cleanup_failed_startup(&mut self) {
+        stop_tracked(&self.tasks, &self.health_cancel).await;
+        if let Some(opened) = self.opened.take() {
+            close_opened(opened).await;
+        }
     }
     async fn boot(&self) -> Result<Booted, LifespanError> {
         let startup = self.runner.inputs.startup.as_ref();
@@ -68,12 +104,12 @@ impl Upstream<'_, '_> {
         let max_budget = startup.max_budget(config);
         if let Some(handle) = database.filter(|_| max_budget > Decimal::ZERO) {
             startup.proxy_budget(handle, config).await?;
-            startup.warm_spend(handle, config).await?;
+            startup.warm_spend(handle, config, &self.auth_cache).await?;
         }
         warnings::warn_budget_without_db(max_budget, boot::database_presence(database.is_some()));
         let rate = &config.sections.rate_limiter_settings;
         warnings::warn_fail_closed_without_redis(rate.fail_closed, redis.usage_presence());
-        let model_info = self.boot_runtime(startup, config, database).await?;
+        let runtime = self.boot_runtime(startup, config, database).await?;
         let tracing = self.runner.tracing().await?;
         let cache_writes = CacheWriteTracker {
             tasks: TaskTracker::new(),
@@ -82,7 +118,8 @@ impl Upstream<'_, '_> {
         Ok(Booted {
             redis,
             jwt_handler,
-            model_info,
+            model_info: runtime.model_info,
+            scheduler: runtime.scheduler,
             tracing,
             cache_writes,
         })
@@ -92,15 +129,23 @@ impl Upstream<'_, '_> {
         startup: &dyn StartupSteps,
         config: &Config,
         database: Option<&DatabaseHandle>,
-    ) -> Result<Option<ModelInfoRefresh>, LifespanError> {
-        if let Some(handle) = database {
+    ) -> Result<RuntimeBooted, LifespanError> {
+        let mut scheduler = None;
+        let general_settings = if let Some(handle) = database {
+            let jobs = startup.background_jobs().await?;
+            scheduler = jobs.map(|registered| registered.scheduler);
             startup.default_team_budgets(handle, config).await?;
-            startup.ui_settings(handle, config).await?;
-        }
+            startup.ui_settings(handle, config).await?
+        } else {
+            startup.general_settings_store(config)
+        };
         startup.background_health_checks(database, config).await?;
         startup.adaptive_router_flusher().await?;
         let env = &self.runner.inputs.environment;
-        let refresh = startup.model_info_refresh(config, env).await?;
+        let refresh = startup.router_refresh(config, env)?;
+        let refresh = startup
+            .model_info_refresh(config, env, refresh, scheduler.as_mut(), general_settings)
+            .await?;
         let model_info = match refresh {
             ModelInfoRefresh::Disabled => None,
             other @ (ModelInfoRefresh::Proxy | ModelInfoRefresh::Private(_)) => Some(other),
@@ -108,7 +153,10 @@ impl Upstream<'_, '_> {
         if let Some(handle) = database {
             startup.roi_scheduled_sync(handle, config).await?;
         }
-        Ok(model_info)
+        Ok(RuntimeBooted {
+            model_info,
+            scheduler,
+        })
     }
     fn started(self, timeout: Duration, booted: Booted) -> Started {
         let (database_handle, running, lifecycle, proxy_state) = match self.opened {
@@ -132,10 +180,12 @@ impl Upstream<'_, '_> {
             lifecycle,
             proxy_state,
             agents: self.agents,
-            jwt_handler: Some(booted.jwt_handler),
+            jwt_handler: booted.jwt_handler,
+            tasks: self.tasks,
+            health_cancel: self.health_cancel,
             usage_redis: booted.redis.usage,
             buffer_redis: booted.redis.buffer,
-            scheduler: None,
+            scheduler: booted.scheduler,
             shutdown_state: Arc::new(ShutdownState::new(Arc::new(ZeroInFlight), timeout)),
             gateway_requests: Arc::new(GatewayRequestAccumulator::default()),
             cache_writes: booted.cache_writes,

@@ -71,6 +71,9 @@ impl Runner<'_> {
         step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.scheduler.as_mut()));
         step!(StartShutdown => steps.start_shutdown(&self.started.shutdown_state));
         step!(WaitForDrain => steps.wait_for_drain(&self.started.shutdown_state));
+        self.started.health_cancel.cancel();
+        self.started.tasks.close();
+        self.started.tasks.wait().await;
         if database {
             self.database_early_steps().await?;
         }
@@ -131,9 +134,7 @@ impl Runner<'_> {
         }
         step!(DrainPostCallRedisBatches => steps.drain_post_call_redis_batches());
         step!(DisconnectResponseCache => steps.disconnect_response_cache(&self.started.cache_writes, self.started.cache_runtime.as_ref()));
-        if let Some(handler) = self.started.jwt_handler.as_ref() {
-            step!(CloseJwtHandler => steps.close_jwt_handler(handler));
-        }
+        step!(CloseJwtHandler => steps.close_jwt_handler(&self.started.jwt_handler));
         step!(CloseWriterClient => steps.close_writer_client());
         step!(BillingMetricsShutdown => steps.billing_metrics_shutdown(self.started.billing_registry.as_ref()));
         Ok(())

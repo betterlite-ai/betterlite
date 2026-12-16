@@ -1,12 +1,14 @@
+use std::error::Error;
 use std::io;
 
 use betterlite_auth::master_key_boot::enforce::BootError;
 use betterlite_config::sections::includes::LoadError;
 use betterlite_logging::metrics_cleanup::CleanupError;
+use betterlite_server::server::ServerError;
+use betterlite_server::server::error::ChatSetupError;
 
 use super::StartupHookError;
 use super::config_source::ConfigSourceError;
-use super::ports::{ServeError, StepError};
 use crate::banner::BannerError;
 use crate::startup_checks::error::StartupCheckError;
 
@@ -52,4 +54,35 @@ pub enum LifespanError {
     NotBuilt { feature: &'static str },
     #[error(transparent)]
     Serve(#[from] ServeError),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{step} failed: {source}")]
+pub struct StepError {
+    pub step: &'static str,
+    #[source]
+    pub source: Box<dyn Error + Send + Sync>,
+}
+
+impl StepError {
+    #[must_use]
+    pub fn new<S>(step: &'static str, source: S) -> Self
+    where
+        S: Error + Send + Sync + 'static,
+    {
+        Self {
+            step,
+            source: Box::new(source),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error("the deployment picker could not be seeded from the OS")]
+    Random,
+    #[error(transparent)]
+    ChatSetup(#[from] ChatSetupError),
+    #[error(transparent)]
+    Server(#[from] ServerError),
 }

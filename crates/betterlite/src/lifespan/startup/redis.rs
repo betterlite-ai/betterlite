@@ -42,8 +42,9 @@ pub(super) async fn select_redis(
     let startup = runner.inputs.startup.as_ref();
     let config = &runner.inputs.config;
     let env = &runner.inputs.environment;
+    let targets = startup.cache_targets();
     let usage = startup
-        .select_usage_redis(database, config, env, lookup)
+        .select_usage_redis(database, config, env, lookup, None, targets.as_deref())
         .await?;
     let buffer = if usage.is_some() {
         usage.as_ref().map(Arc::clone)
