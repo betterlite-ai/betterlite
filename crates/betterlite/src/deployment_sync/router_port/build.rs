@@ -11,6 +11,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 
 use super::split_deployment;
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
@@ -48,6 +49,7 @@ pub(super) fn build_router(
         search_tools: router_entries(merge_search_tools(&tools, &[])),
         cache_responses: false,
         construction,
+        timezones: TimeZoneDatabase::from_env(),
     };
     match ProxyRouter::build(parts) {
         Ok(router) => {

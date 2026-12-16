@@ -1,0 +1,48 @@
+kind: http_scenario
+name: databricks-responses-provider-error
+config: |-
+  model_list:
+    - model_name: cloud-gpt
+      litellm_params:
+        model: databricks/databricks-gpt-5-nano
+        api_base: "{{upstream}}/serving-endpoints/"
+        api_key: sk-databricks-fixture
+  environment_variables:
+    CLOUD_API_BASE: "{{upstream}}"
+    DATABRICKS_API_BASE: "{{upstream}}/serving-endpoints/"
+  general_settings:
+    master_key: sk-cloud-test
+  router_settings:
+    num_retries: 0
+env: {}
+setup: {}
+steps:
+  - name: upstream-400-keeps-proxy-error-envelope
+    request:
+      method: POST
+      path: /v1/responses
+      headers:
+        authorization: Bearer sk-cloud-test
+        content-type: application/json
+        x-litellm-call-id: call-cloud-gpt-error
+      body:
+        model: cloud-gpt
+        input: hello
+    upstream:
+      - status: 400
+        headers:
+          content-type: application/json
+        body:
+          error:
+            message: The model databricks-gpt-5-nano is not available
+            type: provider_model_error
+            param: model
+            code: model_not_found
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, accept]
+      ignore:
+        - pointer: /error/message
+          why: Error wording differs between implementations.

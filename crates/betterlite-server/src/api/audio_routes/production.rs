@@ -50,6 +50,7 @@ const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "hosted_vllm",
     "nvidia_riva",
     "soniox",
+    "watsonx",
 ];
 pub(crate) struct ProductionCalls<Context> {
     pub(crate) executor: Arc<Context>,

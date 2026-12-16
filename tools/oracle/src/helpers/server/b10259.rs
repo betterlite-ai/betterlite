@@ -11,6 +11,7 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use serde::Deserialize;
 use serde_json::Error as JsonError;
 use serde_json::{Map, Value, json};
@@ -69,6 +70,7 @@ impl Helper for Op {
             search_tools: Vec::new(),
             cache_responses: false,
             construction: ConstructionSettings::default(),
+            timezones: TimeZoneDatabase::from_env(),
         })
         .or_value_error()?;
         let catalog = router.catalog_snapshot();
