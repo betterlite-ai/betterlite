@@ -193,6 +193,16 @@ fn chat_operation(model: &str, body: &str, stream: bool) -> OperationRequest {
     }
 }
 
+fn prepared_chat(
+    member: Subscription,
+    operation: &OperationRequest,
+    built: &Deployment,
+) -> PreparedRequest {
+    member
+        .prepare(operation, built, &catalog())
+        .expect("a prepared chat")
+}
+
 fn embedding_operation(model: &str, body: &str) -> OperationRequest {
     let request = serde_json::from_str(body).expect("an embedding request");
     OperationRequest::Embedding(Box::new(EmbeddingOperation {
@@ -370,9 +380,7 @@ async fn copilot_chat_defaults_sit_under_the_caller_headers(#[case] experimental
     copilot_key(root.path(), "copilot-key", &base);
     let built = subscriber(root.path(), "https://chatgpt.example", experimental);
     let operation = chat_operation("gpt-4o", EXTRA_CHAT, false);
-    let prepared = Subscription::GithubCopilot
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared copilot chat");
+    let prepared = prepared_chat(Subscription::GithubCopilot, &operation, &built);
     let body = body_text(subscription_prepared(&prepared));
     // the system message becomes an assistant one, and the caller headers leave the body
     assert!(body.contains(r#""role":"assistant""#), "{body}");
@@ -421,9 +429,7 @@ fn experimental_bodies_carry_the_router_retries(#[case] experimental: bool) {
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
         false,
     );
-    let prepared = Subscription::GithubCopilot
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared copilot chat");
+    let prepared = prepared_chat(Subscription::GithubCopilot, &operation, &built);
     let body = body_text(subscription_prepared(&prepared));
     if experimental {
         assert!(body.contains(r#""max_retries":0"#), "{body}");
@@ -431,9 +437,7 @@ fn experimental_bodies_carry_the_router_retries(#[case] experimental: bool) {
         assert!(!body.contains("max_retries"), "{body}");
     }
     built.max_retries = Some(2);
-    let retried = Subscription::GithubCopilot
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared copilot chat with retries");
+    let retried = prepared_chat(Subscription::GithubCopilot, &operation, &built);
     let retried_body = body_text(subscription_prepared(&retried));
     if experimental {
         assert!(
@@ -452,9 +456,7 @@ async fn copilot_chat_repairs_a_native_reply() {
     copilot_key(root.path(), "copilot-key", &base);
     let built = subscriber(root.path(), "https://chatgpt.example", false);
     let operation = chat_operation("gpt-4o", CHAT, false);
-    let prepared = Subscription::GithubCopilot
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared copilot chat");
+    let prepared = prepared_chat(Subscription::GithubCopilot, &operation, &built);
     let upstream = execute(Subscription::GithubCopilot, &prepared, &built)
         .await
         .expect("a copilot answer");
@@ -481,9 +483,7 @@ async fn chatgpt_chat_uses_the_logins_base_token_and_account_id() {
         "https://deployment.example/v1",
     );
     let operation = chat_operation("gpt-4o", CHAT, false);
-    let prepared = Subscription::Chatgpt
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared chatgpt chat");
+    let prepared = prepared_chat(Subscription::Chatgpt, &operation, &built);
     // map_openai_params sets stream to false when the request leaves it out
     let body = body_text(subscription_prepared(&prepared));
     assert!(body.contains(r#""stream":false"#), "{body}");
@@ -529,9 +529,7 @@ async fn tool_ids_from_stream(answer: &str) -> Vec<String> {
     chatgpt_auth(root.path(), "chatgpt-token", "account-1");
     let built = deployment(Some(runtime(root.path(), &base, true)), "");
     let operation = chat_operation("gpt-5", STREAM_CHAT, true);
-    let prepared = Subscription::Chatgpt
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared chatgpt stream");
+    let prepared = prepared_chat(Subscription::Chatgpt, &operation, &built);
     let upstream = execute(Subscription::Chatgpt, &prepared, &built)
         .await
         .expect("a chatgpt stream");
@@ -568,9 +566,7 @@ async fn usage_chunks(request_body: &str) -> Vec<UsageChunk> {
     chatgpt_auth(root.path(), "chatgpt-token", "account-1");
     let built = deployment(Some(runtime(root.path(), &base, true)), "");
     let operation = chat_operation("gpt-5", request_body, true);
-    let prepared = Subscription::Chatgpt
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared chatgpt stream");
+    let prepared = prepared_chat(Subscription::Chatgpt, &operation, &built);
     let upstream = execute(Subscription::Chatgpt, &prepared, &built)
         .await
         .expect("a chatgpt stream");
@@ -632,13 +628,9 @@ async fn a_decoded_shape_that_does_not_match_the_request_is_unsupported() {
     chatgpt_auth(root.path(), "chatgpt-token", "account-1");
     let built = deployment(Some(runtime(root.path(), &base, true)), "");
     let buffered_operation = chat_operation("gpt-4o", CHAT, false);
-    let buffered_prepared = Subscription::Chatgpt
-        .prepare(&buffered_operation, &built, &catalog())
-        .expect("a prepared buffered chat");
+    let buffered_prepared = prepared_chat(Subscription::Chatgpt, &buffered_operation, &built);
     let streamed_operation = chat_operation("gpt-4o", STREAM_CHAT, true);
-    let streamed_prepared = Subscription::Chatgpt
-        .prepare(&streamed_operation, &built, &catalog())
-        .expect("a prepared streamed chat");
+    let streamed_prepared = prepared_chat(Subscription::Chatgpt, &streamed_operation, &built);
     let upstream = execute(Subscription::Chatgpt, &streamed_prepared, &built)
         .await
         .expect("a chatgpt stream");
@@ -843,9 +835,7 @@ async fn chatgpt_chat_sends_the_body_headers_map(#[case] experimental: bool) {
         r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body","aUtHoRiZaTiOn":"Bearer chatgpt-caller"}}"#,
         false,
     );
-    let prepared = Subscription::Chatgpt
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared chatgpt chat");
+    let prepared = prepared_chat(Subscription::Chatgpt, &operation, &built);
     let body = body_text(subscription_prepared(&prepared));
     assert!(!body.contains(r#""headers""#), "{body}");
     let upstream = execute(Subscription::Chatgpt, &prepared, &built)
@@ -883,9 +873,7 @@ async fn copilot_chat_overlays_extra_headers_over_the_body_map(#[case] experimen
         r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body","Authorization":"Bearer copilot-caller"},"extra_headers":{"x-shared":"extra","x-extra":"two"}}"#,
         false,
     );
-    let prepared = Subscription::GithubCopilot
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared copilot chat");
+    let prepared = prepared_chat(Subscription::GithubCopilot, &operation, &built);
     let body = body_text(subscription_prepared(&prepared));
     assert!(!body.contains(r#""headers""#), "{body}");
     let upstream = execute(Subscription::GithubCopilot, &prepared, &built)
@@ -935,9 +923,7 @@ async fn experimental_copilot_headers_override_caller_role_and_vision(
         r#"{{"messages":{messages},"headers":{{"X-Initiator":"agent","Copilot-Vision-Request":"caller-value"}}}}"#
     );
     let operation = chat_operation("gpt-4o", &body, false);
-    let prepared = Subscription::GithubCopilot
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared Copilot call");
+    let prepared = prepared_chat(Subscription::GithubCopilot, &operation, &built);
     let upstream = execute(Subscription::GithubCopilot, &prepared, &built)
         .await
         .expect("the Copilot response");
@@ -990,9 +976,7 @@ fn subscription_prepared_debug_hides_the_caller_headers() {
         r#"{"messages":[{"role":"user","content":"hi"}],"headers":{"Authorization":"Bearer header-sentinel"},"extra_headers":{"x-api-key":"extra-sentinel"}}"#,
         false,
     );
-    let prepared = Subscription::GithubCopilot
-        .prepare(&operation, &built, &catalog())
-        .expect("a prepared copilot chat");
+    let prepared = prepared_chat(Subscription::GithubCopilot, &operation, &built);
     let printed = format!("{prepared:?}");
     assert!(printed.contains("SubscriptionPrepared"), "{printed}");
     assert!(!printed.contains("header-sentinel"), "{printed}");
