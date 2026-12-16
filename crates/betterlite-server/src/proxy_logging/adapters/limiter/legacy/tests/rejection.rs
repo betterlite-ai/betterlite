@@ -89,6 +89,10 @@ fn assert_rejection_header(event: &LoggerEvent) {
         value,
         Some(Json::Text(text)) if text.as_str() == REJECTION_HEADER_VALUE
     ));
+    assert!(matches!(
+        headers.get("x-betterlite-legacy-limiter-rejected"),
+        Some(Json::Text(text)) if text.as_str() == "1"
+    ));
 }
 
 fn assert_provider_metadata_preserved(admitted: &JsonMap) {

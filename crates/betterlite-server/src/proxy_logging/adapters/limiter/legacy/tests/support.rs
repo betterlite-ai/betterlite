@@ -409,6 +409,10 @@ pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
     assert_eq!(exception.openai_code.as_deref(), Some("429"));
     assert!(exception.provider_specific_fields.is_empty());
     assert_eq!(exception.message, RATE_LIMIT_REJECTION_MESSAGE);
+    assert_eq!(
+        exception.message,
+        "too many concurrent requests are in flight; retry when an active request finishes"
+    );
     assert_ne!(
         exception.message,
         CommonProxyErrors::MaxParallelRequestLimitReached.as_str()
@@ -418,6 +422,13 @@ pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
     assert_eq!(
         exception.headers.get(REJECTION_HEADER).map(String::as_str),
         Some(REJECTION_HEADER_VALUE)
+    );
+    assert_eq!(
+        exception
+            .headers
+            .get("x-betterlite-legacy-limiter-rejected")
+            .map(String::as_str),
+        Some("1")
     );
 }
 
