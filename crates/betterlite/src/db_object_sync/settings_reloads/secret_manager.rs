@@ -186,18 +186,23 @@ impl SelectingSecretManager {
         (Box::new(self), retirement)
     }
 
-    fn select_for(
-        &self,
+    fn apply_selection(
+        &mut self,
+        slot: &mut Option<RetirePermit>,
         kind: KeyManagementSystem,
         environment: &EnvironmentSnapshot,
-    ) -> Result<ManagerState, ConfigBootError> {
-        select_secret_manager(
+    ) -> Result<(), ConfigBootError> {
+        let manager = select_secret_manager(
             Some(system_name(kind)),
             &self.settings,
             None,
             &environment.values,
             self.ssl_verify.as_ref(),
-        )
+        )?;
+        if let Some(permit) = slot.take() {
+            self.install(manager, permit);
+        }
+        Ok(())
     }
 
     fn install(&mut self, manager: ManagerState, permit: RetirePermit) {
@@ -214,12 +219,12 @@ impl SelectingSecretManager {
         kind: KeyManagementSystem,
         environment: &EnvironmentSnapshot,
     ) -> Result<(), DirectInitializeError> {
-        let reserved = self.worker.reserve();
-        let permit = reserved.map_err(DirectInitializeError::Retire)?;
-        let selected = self.select_for(kind, environment);
-        let manager = selected.map_err(DirectInitializeError::Select)?;
-        self.install(manager, permit);
-        Ok(())
+        let permit = self
+            .worker
+            .reserve()
+            .map_err(DirectInitializeError::Retire)?;
+        self.apply_selection(&mut Some(permit), kind, environment)
+            .map_err(DirectInitializeError::Select)
     }
 }
 
@@ -250,27 +255,24 @@ impl SecretManagerSelection for SelectingSecretManager {
         kind: KeyManagementSystem,
         environment: &EnvironmentSnapshot,
     ) -> Result<(), SecretManagerInitError> {
-        let permit = self
+        let preflighted = self
             .worker
             .take_preflight()
             .map_err(|error| SecretManagerInitError {
                 message: error.to_string(),
             })?;
-        let manager = match self.select_for(kind, environment) {
-            Ok(manager) => manager,
-            Err(error) => {
-                self.worker
-                    .slots
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(permit);
-                return Err(SecretManagerInitError {
-                    message: error.to_string(),
-                });
-            }
-        };
-        self.install(manager, permit);
-        Ok(())
+        let mut slot = Some(preflighted);
+        let outcome = self.apply_selection(&mut slot, kind, environment);
+        if let Some(permit) = slot.take() {
+            self.worker
+                .slots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(permit);
+        }
+        outcome.map_err(|error| SecretManagerInitError {
+            message: error.to_string(),
+        })
     }
 }
 
