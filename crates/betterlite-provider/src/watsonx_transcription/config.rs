@@ -140,18 +140,18 @@ fn request_data(
     request: WatsonxTranscriptionRequest,
 ) -> Result<AudioTranscriptionRequestData, TranscriptionContractError> {
     let mut parts = Vec::new();
-    for (name, value) in request.fields {
-        let value: Json = serde_json::from_value(value)
-            .map_err(|_| TranscriptionContractError::MissingRequestTransform)?;
-        match value {
+    for (name, raw_value) in request.fields {
+        let field: Json = serde_json::from_value(raw_value)
+            .map_err(|_source| TranscriptionContractError::MissingRequestTransform)?;
+        match field {
             Json::Null => {}
-            Json::List(values) => {
-                for value in values {
-                    parts.push(text_part(&name, value)?);
+            Json::List(items) => {
+                for item in items {
+                    parts.push(text_part(&name, item)?);
                 }
             }
-            value @ (Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-                parts.push(text_part(&name, value)?);
+            scalar @ (Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
+                parts.push(text_part(&name, scalar)?);
             }
         }
     }
