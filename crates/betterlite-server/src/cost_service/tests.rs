@@ -370,15 +370,17 @@ async fn logged_charge(
         .unwrap();
     (charge, stored.0)
 }
-async fn raw_charge<Client: ModelInfoClient + 'static>(
+async fn assert_response_cost<Client: ModelInfoClient + 'static>(
     service: &CostService<ProviderFormulas, Client>,
     args: &CompletionArgs<'_>,
     cache_hit: bool,
-) -> Decimal {
+    expected: Decimal,
+) {
     let call = bill_call(args);
-    response_cost::<_, Stored, _, _>(service, &call, Some(cache_hit), &mut clock, None)
+    let cost = response_cost::<_, Stored, _, _>(service, &call, Some(cache_hit), &mut clock, None)
         .await
-        .unwrap()
+        .unwrap();
+    assert_eq!(cost, expected);
 }
 fn assert_max_tokens<Client: ModelInfoClient>(
     service: &CostService<ProviderFormulas, Client>,
@@ -444,7 +446,7 @@ async fn the_configured_discount_reaches_the_charge() {
 async fn a_cache_hit_costs_nothing() {
     let service = service(&AdjustmentSettings::default());
     let args = bare_args("gpt-4o", Some("openai"), None);
-    assert_eq!(raw_charge(&service, &args, true).await, dec("0"));
+    assert_response_cost(&service, &args, true, dec("0")).await;
 }
 #[tokio::test]
 async fn the_provider_header_wins_over_the_token_prices() {
@@ -453,7 +455,7 @@ async fn the_provider_header_wins_over_the_token_prices() {
     let hidden = header();
     let response = hf_response(&usage, Some(&hidden), "gpt-4o");
     let args = args(&response);
-    assert_eq!(raw_charge(&service, &args, false).await, dec("0.5"));
+    assert_response_cost(&service, &args, false, dec("0.5")).await;
 }
 #[tokio::test]
 async fn an_image_call_is_priced_by_the_provider_image_policy() {
@@ -510,7 +512,7 @@ async fn charge_caches_the_config() {
     let usage = usage(10, 5);
     let response = hf_response(&usage, None, "org/model");
     let args = hf_args(&response);
-    assert_eq!(raw_charge(&service, &args, false).await, Decimal::ZERO);
+    assert_response_cost(&service, &args, false, Decimal::ZERO).await;
     assert_eq!(log.calls(), 1);
     soft_charge(&service, &args).await;
     assert_eq!(log.calls(), 1);
@@ -538,12 +540,12 @@ async fn inferred_provider_prefetches_under_the_price_key() {
 async fn skipped_charges_skip_hf_prefetch() {
     let (service, log) = hf_service(64);
     let cached = bare_args("org/model", Some("huggingface"), None);
-    assert_eq!(raw_charge(&service, &cached, true).await, Decimal::ZERO);
+    assert_response_cost(&service, &cached, true, Decimal::ZERO).await;
     let usage = usage(10, 5);
     let hidden = header();
     let response = hf_response(&usage, Some(&hidden), "org/model");
     let args = hf_args(&response);
-    assert_eq!(raw_charge(&service, &args, false).await, dec("0.5"));
+    assert_response_cost(&service, &args, false, dec("0.5")).await;
     assert_eq!(log.calls(), 0);
 }
 #[tokio::test]
