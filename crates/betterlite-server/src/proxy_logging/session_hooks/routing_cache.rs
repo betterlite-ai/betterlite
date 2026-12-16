@@ -32,31 +32,20 @@ impl SensitiveRoutingCache for UsageSensitiveRoutingCache {
     }
 
     async fn redis_get(&self, key: &str) -> Result<Option<String>, Self::Error> {
-        let Some(redis) = super::redis_tier(&self.cache) else {
-            return Ok(None);
-        };
-        let stored = redis.async_get_cache(key).await?;
-        Ok(match stored {
-            Some(CachedValue::Text(text)) => Some(text),
-            Some(
-                CachedValue::Null
-                | CachedValue::Boolean(_)
-                | CachedValue::Number(_)
-                | CachedValue::Array(_)
-                | CachedValue::Object(_),
-            )
-            | None => None,
-        })
+        let stored = self.redis_stored(key).await?;
+        Ok(text_routing(stored))
     }
 
     async fn redis_ttl(&self, key: &str) -> Result<Option<Duration>, Self::Error> {
-        let Some(redis) = super::redis_tier(&self.cache) else {
-            return Ok(None);
-        };
-        let seconds = redis.async_get_ttl(key).await?;
-        Ok(seconds
-            .and_then(|remaining| u64::try_from(remaining).ok())
-            .map(Duration::from_secs))
+        match super::redis_tier(&self.cache) {
+            Some(redis) => {
+                let seconds = redis.async_get_ttl(key).await?;
+                Ok(seconds
+                    .and_then(|remaining| u64::try_from(remaining).ok())
+                    .map(Duration::from_secs))
+            }
+            None => Ok(None),
+        }
     }
 
     async fn redis_set(&self, key: &str, value: &str, ttl: Duration) -> Result<(), Self::Error> {
@@ -88,5 +77,31 @@ impl SensitiveRoutingCache for UsageSensitiveRoutingCache {
             refresh_ttl: false,
         };
         self.cache.async_set_cache(key, &stored, options).await;
+    }
+}
+
+impl UsageSensitiveRoutingCache {
+    async fn redis_stored(&self, key: &str) -> Result<Option<CachedValue>, RoutingCacheError> {
+        let Some(redis) = super::redis_tier(&self.cache) else {
+            return Ok(None);
+        };
+        redis
+            .async_get_cache(key)
+            .await
+            .map_err(RoutingCacheError::from)
+    }
+}
+
+fn text_routing(stored: Option<CachedValue>) -> Option<String> {
+    match stored {
+        Some(CachedValue::Text(text)) => Some(text),
+        Some(
+            CachedValue::Null
+            | CachedValue::Boolean(_)
+            | CachedValue::Number(_)
+            | CachedValue::Array(_)
+            | CachedValue::Object(_),
+        )
+        | None => None,
     }
 }

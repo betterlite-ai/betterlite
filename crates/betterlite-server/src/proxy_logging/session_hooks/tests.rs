@@ -109,12 +109,11 @@ fn assert_rate_limited(error: &ProxyHookError, expected_message: &str) {
     assert!(exception.provider_specific_fields.is_empty());
 }
 
-async fn budget_pre_call_passes(hooks: &SessionHooks, auth: &UserAPIKeyAuth, data: &mut JsonMap) {
-    let outcome = hooks
-        .session_budget
+async fn pre_call_passes(callback: &dyn ProxyCallback, auth: &UserAPIKeyAuth, data: &mut JsonMap) {
+    let outcome = callback
         .pre_call(auth, data, CallType::Completion)
         .await
-        .expect("the passing session budget pre-call");
+        .expect("the passing pre-call");
     assert_eq!(outcome, PreCallReturn::Unchanged);
 }
 
@@ -193,15 +192,6 @@ async fn route_session(
         .await;
 }
 
-async fn routing_pre_call_passes(hooks: &SessionHooks, auth: &UserAPIKeyAuth, data: &mut JsonMap) {
-    let outcome = hooks
-        .sensitive_routing
-        .pre_call(auth, data, CallType::Completion)
-        .await
-        .expect("the passing sensitive routing pre-call");
-    assert_eq!(outcome, PreCallReturn::Unchanged);
-}
-
 fn agent_hooks(
     agents: &[&str],
     environment: Arc<dyn EnvironmentLookup>,
@@ -267,7 +257,7 @@ async fn session_hooks_budget_rejects_session_over_agent_budget() {
     let (cache, hooks) = agent_hooks(&[BUDGET_AGENT, FREE_AGENT], environment(&[]));
     let auth = session_agent("agent-1");
     let mut first = session_request("session-1");
-    budget_pre_call_passes(&hooks, &auth, &mut first).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &auth, &mut first).await;
     charge(&hooks, "1.25", "session-1", "agent-1").await;
     let key = spend_key("session-1");
     assert_memory_text(&cache, &key, "1.25").await;
@@ -280,10 +270,10 @@ async fn session_hooks_budget_rejects_session_over_agent_budget() {
     )
     .await;
     let mut other = session_request("session-2");
-    budget_pre_call_passes(&hooks, &auth, &mut other).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &auth, &mut other).await;
     let free = session_agent("agent-free");
     let mut free_session = session_request("session-1");
-    budget_pre_call_passes(&hooks, &free, &mut free_session).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &free, &mut free_session).await;
 }
 
 #[tokio::test]
@@ -292,7 +282,7 @@ async fn session_hooks_budget_rejects_at_the_budget_and_passes_below() {
     let full = session_agent("agent-1");
     charge(&hooks, "0.99", "session-1", "agent-1").await;
     let mut below = session_request("session-1");
-    budget_pre_call_passes(&hooks, &full, &mut below).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &full, &mut below).await;
     charge(&hooks, "0.01", "session-1", "agent-1").await;
     assert_budget_rejected(
         &hooks,
@@ -304,7 +294,7 @@ async fn session_hooks_budget_rejects_at_the_budget_and_passes_below() {
     let half = session_agent("agent-half");
     charge(&hooks, "0.74", "session-2", "agent-half").await;
     let mut half_below = session_request("session-2");
-    budget_pre_call_passes(&hooks, &half, &mut half_below).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &half, &mut half_below).await;
     charge(&hooks, "0.01", "session-2", "agent-half").await;
     assert_budget_rejected(
         &hooks,
@@ -403,15 +393,35 @@ async fn session_hooks_budget_pre_call_passes_without_enforceable_budget() {
     );
     let keyless = auth_fields(&[]);
     let mut null_budget = session_request("session-1");
-    budget_pre_call_passes(&hooks, &session_agent("agent-null"), &mut null_budget).await;
+    pre_call_passes(
+        hooks.session_budget.as_ref(),
+        &session_agent("agent-null"),
+        &mut null_budget,
+    )
+    .await;
     let mut free = session_request("session-1");
-    budget_pre_call_passes(&hooks, &session_agent("agent-free"), &mut free).await;
+    pre_call_passes(
+        hooks.session_budget.as_ref(),
+        &session_agent("agent-free"),
+        &mut free,
+    )
+    .await;
     let mut unknown = session_request("session-1");
-    budget_pre_call_passes(&hooks, &session_agent("agent-unknown"), &mut unknown).await;
+    pre_call_passes(
+        hooks.session_budget.as_ref(),
+        &session_agent("agent-unknown"),
+        &mut unknown,
+    )
+    .await;
     let mut no_agent = session_request("session-1");
-    budget_pre_call_passes(&hooks, &keyless, &mut no_agent).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &keyless, &mut no_agent).await;
     let mut no_session = request(r#"{"model":"gpt-4o"}"#);
-    budget_pre_call_passes(&hooks, &session_agent("agent-1"), &mut no_session).await;
+    pre_call_passes(
+        hooks.session_budget.as_ref(),
+        &session_agent("agent-1"),
+        &mut no_session,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -427,7 +437,7 @@ async fn session_hooks_budget_pre_call_reads_litellm_metadata_while_charging_ign
         "Session budget exceeded for session session-1. Current spend: $1.0000, max_budget_per_session: $1.00.",
     );
     let mut other = request(r#"{"model":"gpt-4o","litellm_metadata":{"session_id":"session-2"}}"#);
-    budget_pre_call_passes(&hooks, &auth, &mut other).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &auth, &mut other).await;
     charge_params(
         &hooks,
         "1.25",
@@ -466,7 +476,7 @@ async fn session_hooks_budget_increments_the_redis_counter() {
     assert_eq!(hooks.session_budget.handler.ttl, Duration::from_secs(42));
     let auth = session_agent("agent-1");
     let mut first = session_request("session-1");
-    budget_pre_call_passes(&hooks, &auth, &mut first).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &auth, &mut first).await;
     charge(&hooks, "0.75", "session-1", "agent-1").await;
     let key = spend_key("session-1");
     assert_eq!(
@@ -500,7 +510,7 @@ async fn session_hooks_budget_rejects_from_the_redis_spend() {
     )
     .await;
     let mut other = session_request("session-2");
-    budget_pre_call_passes(&hooks, &auth, &mut other).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &auth, &mut other).await;
 }
 
 #[tokio::test]
@@ -531,7 +541,7 @@ async fn session_hooks_budget_reads_redis_spend_from_a_fresh_instance() {
     )
     .await;
     let mut other = session_request("session-2");
-    budget_pre_call_passes(&fresh, &auth, &mut other).await;
+    pre_call_passes(fresh.session_budget.as_ref(), &auth, &mut other).await;
 }
 
 #[tokio::test]
@@ -574,7 +584,7 @@ async fn session_hooks_budget_falls_back_to_memory_when_breaker_is_open() {
     assert!(hooks.session_budget.handler.script.is_some());
     let auth = session_agent("agent-1");
     let mut first = session_request("session-1");
-    budget_pre_call_passes(&hooks, &auth, &mut first).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &auth, &mut first).await;
     charge(&hooks, "1.25", "session-1", "agent-1").await;
     let key = spend_key("session-1");
     assert_memory_text(&cache, &key, "1.25").await;
@@ -605,7 +615,7 @@ async fn session_hooks_budget_redis_missing_key_ignores_memory_spend() {
     cache.async_set_cache(&key, &stored, options).await;
     let auth = session_agent("agent-1");
     let mut data = session_request("session-1");
-    budget_pre_call_passes(&hooks, &auth, &mut data).await;
+    pre_call_passes(hooks.session_budget.as_ref(), &auth, &mut data).await;
     assert_eq!(redis_spend(&redis, &key).await, None);
 }
 
@@ -615,7 +625,7 @@ async fn session_hooks_sticky_reroute_changes_only_that_session() {
     let auth = key_auth("sk-first");
     route_session(&hooks, "session-1", "routed-model", Some(&auth)).await;
     let mut routed = session_request("session-1");
-    routing_pre_call_passes(&hooks, &auth, &mut routed).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut routed).await;
     assert_eq!(model_of(&routed), Some("routed-model"));
     assert_applied(&routed);
     let metadata = metadata_of(&routed);
@@ -630,7 +640,7 @@ async fn session_hooks_sticky_reroute_changes_only_that_session() {
         Some("session-1")
     );
     let mut other = session_request("session-2");
-    routing_pre_call_passes(&hooks, &auth, &mut other).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut other).await;
     assert_eq!(model_of(&other), Some("gpt-4o"));
     assert_eq!(
         metadata_of(&other).get("sensitive_data_routing_applied"),
@@ -638,7 +648,12 @@ async fn session_hooks_sticky_reroute_changes_only_that_session() {
     );
     let other_auth = key_auth("sk-second");
     let mut other_key = session_request("session-1");
-    routing_pre_call_passes(&hooks, &other_auth, &mut other_key).await;
+    pre_call_passes(
+        hooks.sensitive_routing.as_ref(),
+        &other_auth,
+        &mut other_key,
+    )
+    .await;
     assert_eq!(model_of(&other_key), Some("gpt-4o"));
 }
 
@@ -649,7 +664,7 @@ async fn session_hooks_sensitive_routing_creates_metadata_and_records_original()
     route_session(&hooks, "session-1", "routed-model", Some(&auth)).await;
     let mut created =
         request(r#"{"model":"gpt-4o","litellm_session_id":"session-1","metadata":null}"#);
-    routing_pre_call_passes(&hooks, &auth, &mut created).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut created).await;
     assert_eq!(model_of(&created), Some("routed-model"));
     assert_applied(&created);
     let metadata = metadata_of(&created);
@@ -685,7 +700,7 @@ async fn session_hooks_sensitive_routing_rejects_non_object_metadata() {
     );
     let mut already = request(r#"{"model":"routed-model","metadata":{"session_id":"session-1"}}"#);
     let before_already = already.clone();
-    routing_pre_call_passes(&hooks, &auth, &mut already).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut already).await;
     assert_eq!(already, before_already);
 }
 
@@ -696,7 +711,7 @@ async fn session_hooks_sensitive_routing_without_session_changes_nothing() {
     route_session(&hooks, "session-1", "routed-model", Some(&auth)).await;
     let mut data = request(r#"{"model":"gpt-4o","metadata":{}}"#);
     let before = data.clone();
-    routing_pre_call_passes(&hooks, &auth, &mut data).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut data).await;
     assert_eq!(data, before);
 }
 
@@ -710,23 +725,38 @@ async fn session_hooks_sensitive_routing_scopes_sessions_by_principal() {
     ]);
     route_session(&hooks, "session-1", "claim-model", Some(&claims)).await;
     let mut same = session_request("session-1");
-    routing_pre_call_passes(&hooks, &claims, &mut same).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &claims, &mut same).await;
     assert_eq!(model_of(&same), Some("claim-model"));
     let partial = auth_fields(&[("user_id", "user-1")]);
     let mut partial_call = session_request("session-1");
-    routing_pre_call_passes(&hooks, &partial, &mut partial_call).await;
+    pre_call_passes(
+        hooks.sensitive_routing.as_ref(),
+        &partial,
+        &mut partial_call,
+    )
+    .await;
     assert_eq!(model_of(&partial_call), Some("gpt-4o"));
     let keyed = key_auth("sk-first");
     let mut keyed_call = session_request("session-1");
-    routing_pre_call_passes(&hooks, &keyed, &mut keyed_call).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &keyed, &mut keyed_call).await;
     assert_eq!(model_of(&keyed_call), Some("gpt-4o"));
     route_session(&hooks, "session-2", "default-model", None).await;
     let anonymous = auth_fields(&[]);
     let mut default_call = session_request("session-2");
-    routing_pre_call_passes(&hooks, &anonymous, &mut default_call).await;
+    pre_call_passes(
+        hooks.sensitive_routing.as_ref(),
+        &anonymous,
+        &mut default_call,
+    )
+    .await;
     assert_eq!(model_of(&default_call), Some("default-model"));
     let mut claim_on_default = session_request("session-2");
-    routing_pre_call_passes(&hooks, &claims, &mut claim_on_default).await;
+    pre_call_passes(
+        hooks.sensitive_routing.as_ref(),
+        &claims,
+        &mut claim_on_default,
+    )
+    .await;
     assert_eq!(model_of(&claim_on_default), Some("gpt-4o"));
 }
 
@@ -737,15 +767,20 @@ async fn session_hooks_sensitive_routing_prefers_the_hashed_key_over_claims() {
     route_session(&hooks, "session-4", "key-first-model", Some(&keyed_claims)).await;
     let keyed = key_auth("sk-first");
     let mut keyed_call = session_request("session-4");
-    routing_pre_call_passes(&hooks, &keyed, &mut keyed_call).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &keyed, &mut keyed_call).await;
     assert_eq!(model_of(&keyed_call), Some("key-first-model"));
     let claims = auth_fields(&[("user_id", "user-1")]);
     let mut claims_call = session_request("session-4");
-    routing_pre_call_passes(&hooks, &claims, &mut claims_call).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &claims, &mut claims_call).await;
     assert_eq!(model_of(&claims_call), Some("gpt-4o"));
     let other_key = key_auth("sk-second");
     let mut other_call = session_request("session-4");
-    routing_pre_call_passes(&hooks, &other_key, &mut other_call).await;
+    pre_call_passes(
+        hooks.sensitive_routing.as_ref(),
+        &other_key,
+        &mut other_call,
+    )
+    .await;
     assert_eq!(model_of(&other_call), Some("gpt-4o"));
 }
 
@@ -767,7 +802,7 @@ async fn session_hooks_sensitive_routing_uses_settings_ttl_for_memory_entries() 
     assert_memory_ttl(&cache, &key, Ttl::Expiry(77.0_f64)).await;
     let anonymous = auth_fields(&[]);
     let mut data = session_request("session-1");
-    routing_pre_call_passes(&hooks, &anonymous, &mut data).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &anonymous, &mut data).await;
     assert_eq!(model_of(&data), Some("staged-model"));
 }
 
@@ -821,11 +856,11 @@ async fn session_hooks_sensitive_routing_reads_redis_from_a_fresh_instance() {
         SensitiveRoutingSettings::default(),
     );
     let mut routed = session_request("session-1");
-    routing_pre_call_passes(&fresh, &auth, &mut routed).await;
+    pre_call_passes(fresh.sensitive_routing.as_ref(), &auth, &mut routed).await;
     assert_eq!(model_of(&routed), Some("redis-model"));
     assert_applied(&routed);
     let mut other = session_request("session-2");
-    routing_pre_call_passes(&fresh, &auth, &mut other).await;
+    pre_call_passes(fresh.sensitive_routing.as_ref(), &auth, &mut other).await;
     assert_eq!(model_of(&other), Some("gpt-4o"));
 }
 
@@ -846,7 +881,7 @@ async fn session_hooks_sensitive_routing_backfills_memory_from_redis() {
     let hooks = attach_hooks(&cache, &redis, None, SensitiveRoutingSettings::default());
     let key = keyed_routing_key("sk-first", "session-1");
     let mut routed = session_request("session-1");
-    routing_pre_call_passes(&hooks, &auth, &mut routed).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut routed).await;
     assert_eq!(model_of(&routed), Some("redis-model"));
     assert_memory_text(&cache, &key, "redis-model").await;
     let ttl = cache
@@ -883,7 +918,7 @@ async fn session_hooks_sensitive_routing_backfills_with_remaining_ttl() {
         .await
         .expect("the expiring seed");
     let mut first = session_request("session-1");
-    routing_pre_call_passes(&hooks, &auth, &mut first).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut first).await;
     assert_eq!(model_of(&first), Some("redis-model"));
     let backfilled = cache
         .async_get_ttl(&expiring)
@@ -910,7 +945,7 @@ async fn session_hooks_sensitive_routing_uses_settings_ttl_for_persistent_redis_
     let persistent = keyed_routing_key("sk-first", "session-2");
     raw_set(&fixture, &persistent, "\"no-ttl-model\"").await;
     let mut second = session_request("session-2");
-    routing_pre_call_passes(&hooks, &auth, &mut second).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut second).await;
     assert_eq!(model_of(&second), Some("no-ttl-model"));
     assert_memory_text(&cache, &persistent, "no-ttl-model").await;
     assert_memory_ttl(&cache, &persistent, Ttl::Expiry(77.0_f64)).await;
@@ -933,9 +968,9 @@ async fn session_hooks_sensitive_routing_falls_back_to_memory_when_redis_fails()
         None
     );
     let mut routed = session_request("session-1");
-    routing_pre_call_passes(&hooks, &auth, &mut routed).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut routed).await;
     assert_eq!(model_of(&routed), Some("memory-model"));
     let mut other = session_request("session-2");
-    routing_pre_call_passes(&hooks, &auth, &mut other).await;
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut other).await;
     assert_eq!(model_of(&other), Some("gpt-4o"));
 }
