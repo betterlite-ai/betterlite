@@ -17,7 +17,7 @@ use betterlite_server_mcp::proxy_config_state::database::{ConfigStateDatabase, S
 use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_spend::cost_settings_routes::port::{
-    ConfigOverlayPort, ConfigOverlayPortError, ConfigSnapshot, LitellmSettingUpdate,
+    ConfigOverlayPort as _, ConfigOverlayPortError, ConfigSnapshot, LitellmSettingUpdate,
 };
 use futures_util::FutureExt as _;
 use rstest::rstest;
