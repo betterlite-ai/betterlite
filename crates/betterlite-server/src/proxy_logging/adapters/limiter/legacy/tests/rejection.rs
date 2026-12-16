@@ -6,6 +6,8 @@ use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::LegacyCacheValue;
+use futures_util::StreamExt as _;
+use futures_util::stream;
 
 use super::super::handler::REJECTION_METADATA_KEY;
 use super::support::{
@@ -123,16 +125,20 @@ async fn legacy_failure_logger_keeps_slot_for_delayed_rejection_after_many_rejec
         .await
         .expect_err("the old call is refused");
     let metadata = failure_metadata_for(&stale, &hash);
-    for index in 0..1025_u32 {
-        let mut newer = request(r#"{"model":"gpt-test"}"#);
-        let _previous = newer.insert(
-            String::from("litellm_call_id"),
-            JsonValue::String(format!("call-new-{index}")),
-        );
-        admit(&fixture.limiter, &auth, &mut newer)
-            .await
-            .expect_err("each newer call is refused");
-    }
+    let limiter = &fixture.limiter;
+    let caller = &auth;
+    stream::iter(0..1025_u32)
+        .for_each(|index| async move {
+            let mut newer = request(r#"{"model":"gpt-test"}"#);
+            let _previous = newer.insert(
+                String::from("litellm_call_id"),
+                JsonValue::String(format!("call-new-{index}")),
+            );
+            admit(limiter, caller, &mut newer)
+                .await
+                .expect_err("each newer call is refused");
+        })
+        .await;
     log_failure(
         &fixture,
         payload_for_call("call-old", None),

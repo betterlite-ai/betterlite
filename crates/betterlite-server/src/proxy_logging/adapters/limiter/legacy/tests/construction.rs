@@ -107,9 +107,9 @@ async fn legacy_bounded_verbose_console_offloads_writes_and_caps_pending_lines()
         pending: Arc::new(Semaphore::new(MAX_PENDING_VERBOSE_LINES)),
     };
     let async_thread = thread::current().id();
-    for index in 0..MAX_PENDING_VERBOSE_LINES {
-        assert!(bounded.print_line(&format!("line-{index}")));
-    }
+    let accepted =
+        (0..MAX_PENDING_VERBOSE_LINES).all(|index| bounded.print_line(&format!("line-{index}")));
+    assert!(accepted);
     assert!(!bounded.print_line("line-overflow"));
     {
         let (mutex, ready) = gate.as_ref();
@@ -124,9 +124,7 @@ async fn legacy_bounded_verbose_console_offloads_writes_and_caps_pending_lines()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     assert_eq!(printed.len(), MAX_PENDING_VERBOSE_LINES);
-    for printed_on in &printed {
-        assert_ne!(printed_on, &async_thread);
-    }
+    assert!(printed.iter().all(|printed_on| printed_on != &async_thread));
     tasks.close();
     assert!(!bounded.print_line("line-after-close"));
     tasks.reopen();
