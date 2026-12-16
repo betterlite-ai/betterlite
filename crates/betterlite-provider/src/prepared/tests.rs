@@ -14,7 +14,7 @@ use std::error::Error as StdError;
 
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
-use http::header::{AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName, PROXY_AUTHORIZATION};
+use http::header::{AUTHORIZATION, CONTENT_TYPE, InvalidHeaderName};
 use http::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::operation::OperationError;
@@ -224,53 +224,32 @@ fn differently_cased_supplied_names_become_separate_values() {
     assert_eq!(values, vec!["text/plain", "text/csv"]);
 }
 
-#[test]
-fn every_credential_header_is_sensitive_and_kept_on_the_wire() {
-    let extra = supplied(&[
-        ("authorization", "Bearer auth-sentinel"),
-        ("Proxy-Authorization", "Basic proxy-sentinel"),
-        ("x-api-key", "x-key-sentinel"),
-        ("Api-Key", "api-key-sentinel"),
-        ("x-goog-api-key", "google-key-sentinel"),
-        ("Cookie", "cookie-sentinel"),
-    ]);
+#[rstest]
+#[case::authorization("authorization")]
+#[case::proxy("Proxy-Authorization")]
+#[case::key("x-api-key")]
+#[case::api_key("Api-Key")]
+#[case::google("x-goog-api-key")]
+#[case::cookie("Cookie")]
+#[case::session("Set-Cookie")]
+#[case::auth("x-auth-token")]
+#[case::access("x-access-token")]
+#[case::identity("x-id-token")]
+#[case::refresh("x-refresh-token")]
+#[case::aws("x-amz-security-token")]
+#[case::custom_key("custom-api-key")]
+#[case::custom_token("custom-access-token")]
+fn every_credential_header_is_sensitive_and_kept_on_the_wire(#[case] name: &str) {
+    let extra = supplied(&[(name, "credential-sentinel"), ("x-trace", "visible")]);
     let mut headers = HeaderMap::new();
     body::headers::insert_headers(&mut headers, Some(&extra)).unwrap();
-    assert_sensitive(&headers, &AUTHORIZATION, "Bearer auth-sentinel");
-    assert_sensitive(&headers, &PROXY_AUTHORIZATION, "Basic proxy-sentinel");
-    assert_sensitive(
-        &headers,
-        &HeaderName::from_static("x-api-key"),
-        "x-key-sentinel",
-    );
-    assert_sensitive(
-        &headers,
-        &HeaderName::from_static("api-key"),
-        "api-key-sentinel",
-    );
-    assert_sensitive(
-        &headers,
-        &HeaderName::from_static("x-goog-api-key"),
-        "google-key-sentinel",
-    );
-    assert_sensitive(
-        &headers,
-        &HeaderName::from_static("cookie"),
-        "cookie-sentinel",
-    );
-    let printed = format!("{headers:?}");
-    assert!(!printed.contains("auth-sentinel"), "{printed}");
-    assert!(!printed.contains("proxy-sentinel"), "{printed}");
-    assert!(!printed.contains("x-key-sentinel"), "{printed}");
-    assert!(!printed.contains("api-key-sentinel"), "{printed}");
-    assert!(!printed.contains("google-key-sentinel"), "{printed}");
-    assert!(!printed.contains("cookie-sentinel"), "{printed}");
-}
-
-fn assert_sensitive(headers: &HeaderMap, name: &HeaderName, expected: &str) {
     let value = headers.get(name).unwrap();
     assert!(value.is_sensitive(), "{name} is sensitive");
-    assert_eq!(value.to_str().unwrap(), expected);
+    assert_eq!(value.to_str().unwrap(), "credential-sentinel");
+    assert!(!headers.get("x-trace").unwrap().is_sensitive());
+    let printed = format!("{headers:?}");
+    assert!(!printed.contains("credential-sentinel"), "{printed}");
+    assert!(printed.contains("visible"), "{printed}");
 }
 
 #[test]

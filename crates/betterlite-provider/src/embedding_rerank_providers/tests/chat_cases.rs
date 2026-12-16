@@ -187,6 +187,7 @@ fn cohere_chat_redacts_caller_api_keys_and_mixed_case_authorization() {
     );
     assert!(
         prepared
+            .0
             .headers
             .get("authorization")
             .unwrap()

@@ -89,10 +89,9 @@ async fn gemini_and_partner_send_the_extra_headers() {
     partner_resolution.api_base = Some(partner_base);
     partner_resolution.optional_params =
         convert::options(&partner_call.request).expect("the partner options encode");
-    let partner_answer =
-        partner::dispatch(&runtime, &partner_call, &partner_resolution, &transport)
-            .await
-            .expect("the partner call answers");
+    let partner_answer = partner::dispatch(&runtime, &partner_call, partner_resolution, &transport)
+        .await
+        .expect("the partner call answers");
     assert!(matches!(partner_answer, VertexChatAnswer::Complete { .. }));
     let (partner_head, partner_body) = wire_parts(partner_server.finish().expect("the request"));
     assert_supplied(&partner_head);

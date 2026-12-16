@@ -137,6 +137,8 @@ fn gigachat_prepared_debug_redacts_supplied_authorization() {
         Some("Bearer gigachat-sentinel")
     );
     let printed = format!("{prepared:?}");
+    assert!(printed.contains("GigachatCall"));
+    assert!(printed.contains("Chat([REDACTED])"));
     assert!(!printed.contains("gigachat-sentinel"), "{printed}");
 }
 
