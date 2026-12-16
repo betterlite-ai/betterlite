@@ -5,6 +5,7 @@ use betterlite_env::EnvError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::structured::{REDACTED, SensitiveDataMasker};
+use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
@@ -27,7 +28,7 @@ use super::super::deployment::{Context, Deployment, Resolver};
 use super::HEURISTIC_LIMIT_MESSAGE;
 use super::support::{
     AttachCall, BootEnv, config_from, config_object, config_with_lookup, environment, list, object,
-    refused_port, run_without_cache, text,
+    raw_model_id, raw_model_info, refused_port, run_without_cache, text,
 };
 use crate::config_boot::test_support::{capture_logs, managed_state, secret_lookup};
 
@@ -517,6 +518,22 @@ fn loader_preserves_numeric_model_info_id_as_decimal_text_in_router() {
 }
 
 #[test]
+fn ordinary_deployment_keeps_its_configured_id_reference() {
+    let source = "model_list:\n  - model_name: public\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: os.environ/DEPLOYMENT_ID\n";
+    let vars = [("DEPLOYMENT_ID", "configured-id")];
+    let env = BootEnv::new(environment(&vars));
+    let mut config = config_with_lookup(source, &vars);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models[0].id(), Some("configured-id"));
+    assert_eq!(
+        raw_model_id(&config).as_deref(),
+        Some("os.environ/DEPLOYMENT_ID")
+    );
+}
+
+#[test]
 fn loader_resolves_environment_backed_model_name_before_implicit_id() {
     let source = "model_list:\n  - model_name: os.environ/GROUP\n    litellm_params:\n      model: openai/gpt-4o\n";
     let env = BootEnv::new(environment(&[("GROUP", "public")]));
@@ -529,11 +546,8 @@ fn loader_resolves_environment_backed_model_name_before_implicit_id() {
         JsonObject::from_iter([("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()))]);
     let expected = generate_model_id("public", &params);
     assert_eq!(installed.model_name, "public");
-    assert_eq!(
-        installed.model_info.get("id"),
-        Some(&Json::Text(expected.clone()))
-    );
-    assert_eq!(raw_model_id(&config).as_deref(), Some(expected.as_str()));
+    assert_eq!(installed.id(), Some(expected.as_str()));
+    assert_eq!(raw_model_id(&config), None);
 }
 
 #[test]
@@ -544,7 +558,7 @@ fn deployment_uses_one_managed_secret_read_for_identity_and_installation() {
     });
     let env =
         BootEnv::new(environment(&[])).with_secrets(rotating_secret_lookup(Arc::clone(&reader)));
-    let mut config = config_from(source);
+    let mut config = config_with_lookup(source, &[("API_KEY", "loader-credential")]);
     run_without_cache(&env, &mut config).expect("the router installs");
     let router = env.router().expect("the router is installed");
     let snapshot = router.catalog_snapshot();
