@@ -1,27 +1,31 @@
+use std::sync::Arc;
+
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 
 use super::Runner;
+use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::error::LifespanError;
 use crate::startup_checks::presence::RedisPresence;
 use crate::startup_checks::transaction_buffer;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct RedisSelection {
-    usage: bool,
-    buffer: bool,
+    pub(super) usage: Option<Arc<RedisCache>>,
+    pub(super) buffer: Option<Arc<RedisCache>>,
 }
 
 impl RedisSelection {
-    pub(super) const fn usage_presence(self) -> RedisPresence {
-        if self.usage {
+    pub(super) fn usage_presence(&self) -> RedisPresence {
+        if self.usage.is_some() {
             RedisPresence::Present
         } else {
             RedisPresence::Absent
         }
     }
 
-    pub(super) const fn buffer_presence(self) -> RedisPresence {
-        if self.buffer {
+    pub(super) fn buffer_presence(&self) -> RedisPresence {
+        if self.buffer.is_some() {
             RedisPresence::Present
         } else {
             RedisPresence::Absent
@@ -32,14 +36,23 @@ impl RedisSelection {
 pub(super) async fn select_redis(
     runner: &Runner<'_>,
     coordination: &CoordinationGeneralSettings,
+    database: Option<&DatabaseHandle>,
+    lookup: &SecretLookup,
 ) -> Result<RedisSelection, LifespanError> {
-    let usage = runner.inputs.startup.select_usage_redis().await?;
-    let buffer = if usage {
-        true
+    let startup = runner.inputs.startup.as_ref();
+    let config = &runner.inputs.config;
+    let env = &runner.inputs.environment;
+    let usage = startup
+        .select_usage_redis(database, config, env, lookup)
+        .await?;
+    let buffer = if usage.is_some() {
+        usage.clone()
     } else if transaction_buffer::wants_buffer_redis(coordination) {
-        runner.inputs.startup.build_buffer_redis().await?
+        startup
+            .build_buffer_redis(usage.as_ref(), config, env)
+            .await?
     } else {
-        false
+        None
     };
     Ok(RedisSelection { usage, buffer })
 }

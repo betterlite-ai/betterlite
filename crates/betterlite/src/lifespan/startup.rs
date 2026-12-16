@@ -3,26 +3,41 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 
+use betterlite_auth::agent_registry::AgentRegistry;
+use betterlite_auth::jwt_claims::handler::JwtHandler;
+use betterlite_billing::active_recorder::ActiveRecorderRegistry;
+use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_logging::metrics_cleanup::{CleanupError, mark_dead_workers};
-use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
-use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
-use rust_decimal::Decimal;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::health_readiness::shutdown_state::ShutdownState;
+use betterlite_server::shared_ports::cache::CacheRuntime;
+use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server::spend::startup::SpendProducerHandle;
+use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use betterlite_server_ops::database_startup::native::Running;
 
+use crate::background_jobs::ModelInfoRefresh;
+use crate::deployment_sync::DeploymentSync;
+use crate::deployment_sync::ports::DatabaseHandle;
+use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::config_source::{self, ConfigSource};
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::initialize;
-use crate::lifespan::ports::{StartupStep, TracingSession};
-use crate::startup_checks::{transaction_buffer, warnings};
+use crate::lifespan::ports::TracingSession;
+use crate::proxy_state::ProxyState;
+use crate::startup_checks::database_steps::OpenDatabase;
+use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 use crate::verbose_levels::plan_verbose_levels;
-
-use self::redis::RedisSelection;
 
 pub mod boot;
 pub mod filter;
 pub mod migrations;
 pub mod redis;
+mod runner;
 
 const PROMETHEUS_DIR: &str = "PROMETHEUS_MULTIPROC_DIR";
 const STARTUP_HOOKS: &str = "LITELLM_WORKER_STARTUP_HOOKS";
@@ -32,10 +47,29 @@ const LITELLM_LOG: &str = "LITELLM_LOG";
 // What startup built that serving and shutdown need to know about
 pub struct Started {
     pub database: bool,
-    pub model_info: bool,
+    pub model_info: Option<ModelInfoRefresh>,
     pub tracing: Option<Box<dyn TracingSession>>,
     pub prometheus_directory: Option<PathBuf>,
     pub auth_cache: Arc<GatewayAuthCache>,
+    pub(crate) failure_alerts: Arc<DbFailureAlerts>,
+    pub(crate) database_handle: Option<DatabaseHandle>,
+    pub(crate) running: Option<Running>,
+    pub(crate) lifecycle: Option<DatabaseLifecycle>,
+    pub(crate) proxy_state: Option<Arc<ProxyState>>,
+    pub(crate) agents: Arc<AgentRegistry>,
+    pub(crate) jwt_handler: Option<JwtHandler>,
+    pub(crate) usage_redis: Option<Arc<RedisCache>>,
+    pub(crate) buffer_redis: Option<Arc<RedisCache>>,
+    pub(crate) scheduler: Option<ProxyScheduler>,
+    pub(crate) shutdown_state: Arc<ShutdownState>,
+    pub(crate) gateway_requests: Arc<GatewayRequestAccumulator>,
+    pub(crate) cache_writes: CacheWriteTracker,
+    pub(crate) cache_runtime: Option<Arc<CacheRuntime>>,
+    pub(crate) deployment_sync: Option<Arc<DeploymentSync>>,
+    pub(crate) spend_producer: Option<Arc<SpendProducerHandle>>,
+    pub(crate) spend_runtime: Option<Arc<SpendRuntime>>,
+    pub(crate) billing_registry: Option<Arc<ActiveRecorderRegistry>>,
+    pub(crate) environment: BTreeMap<String, String>,
 }
 
 pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> {
@@ -47,25 +81,28 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
         &runner.inputs.config.sections.auth_cache,
     )?);
     boot::run(&mut runner, config_path.as_deref()).await?;
-    let database = runner.database().await?;
-    runner.inputs.startup.run(StartupStep::Migrations).await?;
-    if database {
-        migrations::run(runner.inputs.startup.as_ref()).await;
-    }
-    let coordination = runner.inputs.startup.coordination_settings();
-    let redis = redis::select_redis(&runner, &coordination).await?;
-    runner
-        .checks(&auth_cache, &coordination, redis, database)
+    let startup = runner.inputs.startup.as_ref();
+    let config = &runner.inputs.config;
+    let failure_alerts = Arc::new(DbFailureAlerts::default());
+    let agents = Arc::new(AgentRegistry::default());
+    let lookup = SecretLookup::environment_only();
+    let opened = runner
+        .database(&lookup, Arc::clone(&failure_alerts))
         .await?;
-    let model_info = runner.service_steps(database).await?;
-    let tracing = runner.tracing().await?;
-    Ok(Started {
-        database,
-        model_info,
-        tracing,
+    if let Some(open) = &opened {
+        startup.migrations(&open.handle, config).await?;
+        migrations::run(startup, &open.handle, Arc::clone(&agents)).await;
+    }
+    runner::finish(runner::Upstream {
+        runner: &runner,
         prometheus_directory,
         auth_cache,
+        failure_alerts,
+        agents,
+        lookup: &lookup,
+        opened,
     })
+    .await
 }
 
 struct Runner<'inputs> {
@@ -170,46 +207,24 @@ impl Runner<'_> {
         Ok(Some(path))
     }
 
-    async fn database(&self) -> Result<bool, LifespanError> {
-        if !self.inputs.environment.contains_key(DATABASE_URL) {
-            return Ok(false);
-        }
-        Ok(self.inputs.startup.database_setup().await?)
-    }
-
-    async fn checks(
+    async fn database(
         &self,
-        cache: &Arc<GatewayAuthCache>,
-        coordination: &CoordinationGeneralSettings,
-        redis: RedisSelection,
-        database: bool,
-    ) -> Result<(), LifespanError> {
-        transaction_buffer::check_transaction_buffer(coordination, redis.buffer_presence())?;
-        warnings::warn_mock_testing(
-            &self.inputs.config.sections.mock_testing_params,
-            &GATED_MOCK_PARAM_NAMES,
-        );
-        self.semantic_filter().await?;
-        self.inputs.startup.jwt_auth(cache).await?;
-        self.inputs
-            .startup
-            .run(StartupStep::PromptInjection)
-            .await?;
-        let max_budget = self.inputs.startup.max_budget();
-        if database && max_budget > Decimal::ZERO {
-            self.inputs.startup.run(StartupStep::ProxyBudget).await?;
-            self.inputs.startup.run(StartupStep::WarmSpend).await?;
+        lookup: &SecretLookup,
+        alerts: Arc<DbFailureAlerts>,
+    ) -> Result<Option<OpenDatabase>, LifespanError> {
+        if !self.inputs.environment.contains_key(DATABASE_URL) {
+            return Ok(None);
         }
-        warnings::warn_budget_without_db(max_budget, boot::database_presence(database));
-        warnings::warn_fail_closed_without_redis(
-            self.inputs
-                .config
-                .sections
-                .rate_limiter_settings
-                .fail_closed,
-            redis.usage_presence(),
-        );
-        Ok(())
+        Ok(self
+            .inputs
+            .startup
+            .database_setup(
+                &self.inputs.config,
+                &self.inputs.environment,
+                lookup,
+                alerts,
+            )
+            .await?)
     }
 
     async fn semantic_filter(&self) -> Result<(), LifespanError> {
@@ -225,33 +240,6 @@ impl Runner<'_> {
         port.run(block, self.inputs.semantic_filter_router.as_ref())
             .await;
         Ok(())
-    }
-
-    async fn service_steps(&self, database: bool) -> Result<bool, LifespanError> {
-        if database {
-            self.inputs.startup.run(StartupStep::BackgroundJobs).await?;
-            self.inputs
-                .startup
-                .run(StartupStep::DefaultTeamBudgets)
-                .await?;
-            self.inputs.startup.run(StartupStep::UiSettings).await?;
-        }
-        self.inputs
-            .startup
-            .run(StartupStep::BackgroundHealthChecks)
-            .await?;
-        self.inputs
-            .startup
-            .run(StartupStep::AdaptiveRouterFlusher)
-            .await?;
-        let model_info = self.inputs.startup.model_info_refresh().await?;
-        if database {
-            self.inputs
-                .startup
-                .run(StartupStep::RoiScheduledSync)
-                .await?;
-        }
-        Ok(model_info)
     }
 
     // manage_tracing: only when general_settings.tracing.store is clickhouse

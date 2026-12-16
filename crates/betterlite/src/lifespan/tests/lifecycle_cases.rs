@@ -17,7 +17,6 @@ const DATABASE_SEQUENCE: &[&str] = &[
     "select_usage_redis",
     "jwt_auth memory=60.0 redis=None",
     "step PromptInjection",
-    "step BackgroundJobs",
     "step DefaultTeamBudgets",
     "step UiSettings",
     "step BackgroundHealthChecks",
@@ -51,7 +50,6 @@ const DATABASE_SEQUENCE: &[&str] = &[
 
 const NO_DATABASE_SEQUENCE: &[&str] = &[
     "apply_verbose_levels None",
-    "step Migrations",
     "select_usage_redis",
     "jwt_auth memory=60.0 redis=None",
     "step PromptInjection",
