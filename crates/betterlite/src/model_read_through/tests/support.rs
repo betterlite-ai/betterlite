@@ -438,6 +438,7 @@ fn empty_router() -> ProxyRouter {
         search_tools: Vec::new(),
         cache_responses: false,
         construction: ConstructionSettings::default(),
+        timezones: TimeZoneDatabase::from_env(),
     })
     .expect("an empty router builds")
 }

@@ -1,13 +1,13 @@
 id: B10368
 milestone: R2 bug fixes
 title: Router construction checks access windows against the zone database it is given
-status: todo
+status: done
 depends_on: [B10296]
 file: tasks/B10368-router-zone-database.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4126
