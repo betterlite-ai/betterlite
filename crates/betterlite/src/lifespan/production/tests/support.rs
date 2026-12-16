@@ -282,8 +282,8 @@ fn buffer_config(flag: Option<ConfigValue>) -> Config {
         "litellm_settings:\n  default_redis_ttl: 120\n",
         &[("DEFAULT_REDIS_MAJOR_VERSION", "6")],
     );
-    if let Some(flag) = flag {
-        let general = ConfigObject::from([("use_redis_transaction_buffer".to_owned(), flag)]);
+    if let Some(value) = flag {
+        let general = ConfigObject::from([("use_redis_transaction_buffer".to_owned(), value)]);
         config_with_general(&mut config, general);
     }
     config

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::io;
 use std::sync::Arc;
+use std::thread::Builder as ThreadBuilder;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::types::Config;
@@ -49,7 +50,7 @@ impl Drop for FixtureGuard {
         let Some(fixture) = self.0.take() else {
             return;
         };
-        let spawned = std::thread::Builder::new()
+        let spawned = ThreadBuilder::new()
             .name("fixture-close".to_owned())
             .spawn(move || {
                 let _closed = fixture.close();

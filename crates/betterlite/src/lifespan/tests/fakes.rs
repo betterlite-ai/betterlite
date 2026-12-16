@@ -197,12 +197,12 @@ impl StartupSteps for RecordingStartup {
     fn database_setup<'run>(
         &'run self,
         config: &'run Config,
-        environment: &'run BTreeMap<String, String>,
+        env: &'run BTreeMap<String, String>,
         _lookup: &'run SecretLookup,
         reporter: Arc<dyn HealthFailureReporter>,
     ) -> StepFuture<'run, Option<OpenDatabase>> {
         self.log.push("database_setup");
-        Box::pin(self.open_recording_database(config, environment, reporter))
+        Box::pin(self.open_recording_database(config, env, reporter))
     }
 
     fn migrations<'run>(

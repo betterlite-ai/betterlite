@@ -16,7 +16,7 @@ pub(super) struct RedisSelection {
 }
 
 impl RedisSelection {
-    pub(super) fn usage_presence(&self) -> RedisPresence {
+    pub(super) const fn usage_presence(&self) -> RedisPresence {
         if self.usage.is_some() {
             RedisPresence::Present
         } else {
@@ -24,7 +24,7 @@ impl RedisSelection {
         }
     }
 
-    pub(super) fn buffer_presence(&self) -> RedisPresence {
+    pub(super) const fn buffer_presence(&self) -> RedisPresence {
         if self.buffer.is_some() {
             RedisPresence::Present
         } else {

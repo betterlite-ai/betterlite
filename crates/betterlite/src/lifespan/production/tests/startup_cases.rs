@@ -127,8 +127,7 @@ async fn coordination_settings_reads_the_document() {
     );
     let error = startup
         .coordination_settings(&malformed)
-        .err()
-        .expect("the document fails to deserialize");
+        .expect_err("the document fails to deserialize");
     assert_eq!(error.step, "coordination_settings");
     assert!(
         error
@@ -167,11 +166,11 @@ async fn database_setup_without_url_caches_master_key_and_tolerates_flag() {
         "sk-env-key"
     );
     let configured = load_config("general_settings:\n  master_key: sk-config-key\n", &[]);
-    let opened = startup
+    let configured_open = startup
         .database_setup(&configured, &env, &lookup, reporter())
         .await
         .unwrap();
-    assert!(opened.is_none());
+    assert!(configured_open.is_none());
     assert_eq!(
         startup
             .cached_master_key(&configured)
@@ -235,8 +234,7 @@ async fn migrations_are_skipped_without_a_database() {
     let error = startup
         .migrations(&handle, &rotating)
         .await
-        .err()
-        .expect("a rotation needs a database session");
+        .expect_err("a rotation needs a database session");
     assert_eq!(error.step, "migrations");
 }
 
@@ -266,8 +264,7 @@ async fn password_migration_and_agent_grant_errors_without_a_database() {
     let error = startup
         .password_migration(&handle)
         .await
-        .err()
-        .expect("password migration needs a database");
+        .expect_err("password migration needs a database");
     assert_eq!(error.step, "password_migration");
     let empty_registry = no_agents();
     let unchanged = startup
@@ -281,12 +278,11 @@ async fn password_migration_and_agent_grant_errors_without_a_database() {
             .unwrap();
     let registry = AgentRegistry::default();
     registry.load_agents_from_config(Some(&[entry])).unwrap();
-    let error = startup
+    let grant_error = startup
         .agent_grant_migration(&handle, Arc::new(registry))
         .await
-        .err()
-        .expect("agent grants need a database");
-    assert_eq!(error.step, "agent_grant_migration");
+        .expect_err("agent grants need a database");
+    assert_eq!(grant_error.step, "agent_grant_migration");
 }
 
 #[tokio::test]
@@ -377,12 +373,12 @@ async fn build_buffer_redis_rejects_malformed_input(
         .expect("the malformed document is rejected");
     assert_eq!(error.step, "build_buffer_redis");
     let malformed_env = environment_map(&[("REDIS_CLUSTER_NODES", "not json")]);
-    let error = startup
+    let env_error = startup
         .build_buffer_redis(None, enabled, &malformed_env)
         .await
         .err()
         .expect("the malformed node list is rejected");
-    assert_eq!(error.step, "build_buffer_redis");
+    assert_eq!(env_error.step, "build_buffer_redis");
 }
 
 #[tokio::test]
@@ -443,8 +439,7 @@ async fn install_cli_model_refuses_the_quick_start() {
     let error = startup
         .install_cli_model(&cli_model_config(Some("gpt-4o")))
         .await
-        .err()
-        .expect("the quick start is refused");
+        .expect_err("the quick start is refused");
     assert_eq!(error.step, "install_cli_model");
     assert!(
         error
@@ -470,8 +465,7 @@ async fn prompt_injection_validates_the_judge_model() {
     let error = startup
         .prompt_injection(&missing)
         .await
-        .err()
-        .expect("the judge model must be listed");
+        .expect_err("the judge model must be listed");
     assert_eq!(error.step, "prompt_injection");
     let wrong = load_config(
         &format!(
@@ -479,12 +473,11 @@ async fn prompt_injection_validates_the_judge_model() {
         ),
         &[],
     );
-    let error = startup
+    let wrong_error = startup
         .prompt_injection(&wrong)
         .await
-        .err()
-        .expect("the judge model must match a listed model_name");
-    assert_eq!(error.step, "prompt_injection");
+        .expect_err("the judge model must match a listed model_name");
+    assert_eq!(wrong_error.step, "prompt_injection");
 }
 
 async fn proxy_budget_rejects_malformed_fields(
@@ -496,20 +489,18 @@ async fn proxy_budget_rejects_malformed_fields(
     let error = startup
         .proxy_budget(handle, &non_text)
         .await
-        .err()
-        .expect("a non-text duration is rejected");
+        .expect_err("a non-text duration is rejected");
     assert_eq!(error.step, "proxy_budget");
     let mut non_object = budget_config();
     drop(non_object.document.values.insert(
         "litellm_settings".to_owned(),
         ConfigValue::Text("bad".to_owned()),
     ));
-    let error = startup
+    let non_object_error = startup
         .proxy_budget(handle, &non_object)
         .await
-        .err()
-        .expect("a non-object litellm_settings has no duration");
-    assert_eq!(error.step, "proxy_budget");
+        .expect_err("a non-object litellm_settings has no duration");
+    assert_eq!(non_object_error.step, "proxy_budget");
 }
 
 #[tokio::test]
@@ -523,17 +514,15 @@ async fn proxy_budget_reports_a_missing_budget_duration() {
     let error = startup
         .proxy_budget(&handle, &missing)
         .await
-        .err()
-        .expect("a max_budget needs a duration");
+        .expect_err("a max_budget needs a duration");
     assert_eq!(error.step, "proxy_budget");
     assert!(error.to_string().contains("budget_duration"));
     drop(missing.document.values.remove("litellm_settings"));
-    let error = startup
+    let missing_block_error = startup
         .proxy_budget(&handle, &missing)
         .await
-        .err()
-        .expect("a missing litellm_settings block has no duration");
-    assert_eq!(error.step, "proxy_budget");
+        .expect_err("a missing litellm_settings block has no duration");
+    assert_eq!(missing_block_error.step, "proxy_budget");
     proxy_budget_rejects_malformed_fields(&startup, &handle).await;
 }
 
@@ -600,8 +589,7 @@ async fn default_team_budgets_requires_a_master_key(
     let error = startup
         .default_team_budgets(handle, &teams)
         .await
-        .err()
-        .expect("teams need a master key");
+        .expect_err("teams need a master key");
     assert_eq!(error.step, "default_team_budgets");
     assert!(
         error
@@ -629,8 +617,7 @@ async fn default_team_budgets_accepts_valid_and_cached_settings(
     let error = startup
         .default_team_budgets(handle, &invalid)
         .await
-        .err()
-        .expect("teams must be a list");
+        .expect_err("teams must be a list");
     assert_eq!(error.step, "default_team_budgets");
     let cached = load_config(
         "litellm_settings:\n  default_internal_user_params:\n    teams: []\n",
@@ -720,8 +707,8 @@ async fn model_info_refresh_builds_or_disables(
         "general_settings:\n  disable_model_info_refresh: true\n",
         &[],
     );
-    let refresh = startup.model_info_refresh(&disabled, env).await.unwrap();
-    assert!(matches!(refresh, ModelInfoRefresh::Disabled));
+    let disabled_refresh = startup.model_info_refresh(&disabled, env).await.unwrap();
+    assert!(matches!(disabled_refresh, ModelInfoRefresh::Disabled));
 }
 
 async fn model_info_refresh_rejects_bad_settings(startup: &ProductionStartup, empty: &Config) {
@@ -741,12 +728,12 @@ async fn model_info_refresh_rejects_bad_settings(startup: &ProductionStartup, em
         .expect("a non-bool setting is rejected");
     assert_eq!(error.step, "model_info_refresh");
     let bad_env = environment_map(&[("APSCHEDULER_MAX_INSTANCES", "0")]);
-    let error = startup
+    let bad_env_error = startup
         .model_info_refresh(empty, &bad_env)
         .await
         .err()
         .expect("a zero max_instances is rejected");
-    assert_eq!(error.step, "model_info_refresh");
+    assert_eq!(bad_env_error.step, "model_info_refresh");
 }
 
 #[tokio::test]

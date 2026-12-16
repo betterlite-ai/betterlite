@@ -33,8 +33,11 @@ impl ProductionStartup {
         }
     }
     pub(crate) fn cached_master_key(&self, config: &Config) -> Option<SecretString> {
-        let slot = self.master_key.lock();
-        let cached = slot.unwrap_or_else(PoisonError::into_inner).clone();
+        let cached = self
+            .master_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         cached.or_else(|| config.general_settings.master_key.clone())
     }
 }

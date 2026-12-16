@@ -72,21 +72,11 @@ impl Runner<'_> {
         step!(StartShutdown => steps.start_shutdown(&self.started.shutdown_state));
         step!(WaitForDrain => steps.wait_for_drain(&self.started.shutdown_state));
         if database {
-            if let Some(running) = self.started.running.as_mut() {
-                step!(StopTokenRefresh => steps.stop_token_refresh(running));
-            }
-            if let Some(lifecycle) = self.started.lifecycle.as_ref() {
-                step!(StopHealthWatchdog => steps.stop_health_watchdog(lifecycle));
-            }
-            step!(StopViewSetup => steps.stop_view_setup());
+            self.database_early_steps().await?;
         }
         step!(DrainSpendProducer => steps.drain_spend_producer(self.started.spend_producer.as_deref()));
         if database {
-            let scheduler = self.started.scheduler.as_mut();
-            step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, &self.started.environment));
-            let runtime = self.started.spend_runtime.as_ref();
-            step!(FlushSpendCounters => steps.flush_spend_counters(runtime));
-            step!(DrainSpendLogs => steps.drain_spend_logs(runtime));
+            self.database_spend_steps().await?;
         }
         step!(StopConfigSync => steps.stop_config_sync(self.started.deployment_sync.as_ref()));
         step!(StopAuthInvalidation => steps.stop_auth_invalidation(self.started.deployment_sync.as_ref()));
@@ -95,20 +85,48 @@ impl Runner<'_> {
         Ok(())
     }
 
+    async fn database_early_steps(&mut self) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
+        if let Some(running) = self.started.running.as_mut() {
+            step!(StopTokenRefresh => steps.stop_token_refresh(running));
+        }
+        if let Some(lifecycle) = self.started.lifecycle.as_ref() {
+            step!(StopHealthWatchdog => steps.stop_health_watchdog(lifecycle));
+        }
+        step!(StopViewSetup => steps.stop_view_setup());
+        Ok(())
+    }
+
+    async fn database_spend_steps(&mut self) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
+        let scheduler = self.started.scheduler.as_mut();
+        step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, &self.started.environment));
+        let runtime = self.started.spend_runtime.as_ref();
+        step!(FlushSpendCounters => steps.flush_spend_counters(runtime));
+        step!(DrainSpendLogs => steps.drain_spend_logs(runtime));
+        Ok(())
+    }
+
+    async fn shutdown_database(&mut self) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
+        if let Some(running) = self.started.running.as_mut() {
+            step!(DeregisterHeartbeat => steps.deregister_heartbeat(running));
+        }
+        if let Some(handle) = self.started.database_handle.as_ref() {
+            step!(FlushGatewayRequests => steps.flush_gateway_requests(handle, &self.started.gateway_requests));
+        }
+        tracing::debug!("Disconnecting from Prisma");
+        if let Some(running) = self.started.running.as_mut() {
+            step!(DisconnectDatabase => steps.disconnect_database(running));
+        }
+        Ok(())
+    }
+
     async fn shutdown_event(&mut self, database: bool) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
         tracing::info!("Shutting down LiteLLM Proxy Server");
         if database {
-            if let Some(running) = self.started.running.as_mut() {
-                step!(DeregisterHeartbeat => steps.deregister_heartbeat(running));
-            }
-            if let Some(handle) = self.started.database_handle.as_ref() {
-                step!(FlushGatewayRequests => steps.flush_gateway_requests(handle, &self.started.gateway_requests));
-            }
-            tracing::debug!("Disconnecting from Prisma");
-            if let Some(running) = self.started.running.as_mut() {
-                step!(DisconnectDatabase => steps.disconnect_database(running));
-            }
+            self.shutdown_database().await?;
         }
         step!(DrainPostCallRedisBatches => steps.drain_post_call_redis_batches());
         step!(DisconnectResponseCache => steps.disconnect_response_cache(&self.started.cache_writes, self.started.cache_runtime.as_ref()));

@@ -56,29 +56,38 @@ impl ShutdownSteps for ProductionShutdown {
     }
     #[rustfmt::skip]
     fn pause_scheduled_jobs<'run>(&'run self, scheduler: SchedRef<'run>) -> StepUnit<'run> {
-        Box::pin(async move { if let Some(scheduler) = scheduler { pause_jobs(scheduler); } Ok::<(), StepError>(()) })
+        Box::pin(async move { if let Some(active) = scheduler { pause_jobs(active); } Ok::<(), StepError>(()) })
     }
     fn start_shutdown<'run>(&'run self, state: &'run ShutdownState) -> StepUnit<'run> {
-        Box::pin(async move { Ok::<(), StepError>(state.start_shutdown()) })
+        Box::pin(async move {
+            state.start_shutdown();
+            Ok::<(), StepError>(())
+        })
     }
     fn wait_for_drain<'run>(&'run self, state: &'run ShutdownState) -> StepUnit<'run> {
         Box::pin(async move { Ok(state.wait_for_drain(None, false).await).map(|_| ()) })
     }
     fn stop_token_refresh<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
-        Box::pin(async move { Ok::<(), StepError>(running.stop_refresh().await) })
+        Box::pin(async move {
+            running.stop_refresh().await;
+            Ok::<(), StepError>(())
+        })
     }
     fn stop_health_watchdog<'run>(
         &'run self,
         lifecycle: &'run DatabaseLifecycle,
     ) -> StepUnit<'run> {
-        Box::pin(async move { Ok::<(), StepError>(lifecycle.stop().await) })
+        Box::pin(async move {
+            lifecycle.stop().await;
+            Ok::<(), StepError>(())
+        })
     }
     fn stop_view_setup(&self) -> StepUnit<'_> {
         Box::pin(async { Ok::<(), StepError>(()) })
     }
     #[rustfmt::skip]
     fn drain_spend_producer<'run>(&'run self, producer: ProducerRef<'run>) -> StepUnit<'run> {
-        Box::pin(async move { if let Some(producer) = producer { producer.drain().await; } Ok::<(), StepError>(()) })
+        Box::pin(async move { if let Some(active) = producer { active.drain().await; } Ok::<(), StepError>(()) })
     }
     fn stop_in_flight_jobs<'run>(
         &'run self,
@@ -86,12 +95,12 @@ impl ShutdownSteps for ProductionShutdown {
         env: &'run Env,
     ) -> StepUnit<'run> {
         Box::pin(async move {
-            let Some(scheduler) = scheduler else {
+            let Some(active) = scheduler else {
                 return Ok::<(), StepError>(());
             };
             let timeouts = ShutdownTimeouts::from_env(env)
                 .map_err(|error| StepError::new("stop_in_flight_jobs", error))?;
-            stop_jobs(scheduler, timeouts.finish, timeouts.cancel).await;
+            stop_jobs(active, timeouts.finish, timeouts.cancel).await;
             Ok::<(), StepError>(())
         })
     }
@@ -111,14 +120,17 @@ impl ShutdownSteps for ProductionShutdown {
     }
     #[rustfmt::skip]
     fn stop_config_sync<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run> {
-        Box::pin(async move { if let Some(sync) = sync { sync.stop_config_sync().await; } Ok::<(), StepError>(()) })
+        Box::pin(async move { if let Some(active) = sync { active.stop_config_sync().await; } Ok::<(), StepError>(()) })
     }
     #[rustfmt::skip]
     fn stop_auth_invalidation<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run> {
-        Box::pin(async move { if let Some(sync) = sync { sync.stop_auth_invalidation().await; } Ok::<(), StepError>(()) })
+        Box::pin(async move { if let Some(active) = sync { active.stop_auth_invalidation().await; } Ok::<(), StepError>(()) })
     }
     fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
-        Box::pin(async move { Ok::<(), StepError>(running.stop_heartbeat().await) })
+        Box::pin(async move {
+            running.stop_heartbeat().await;
+            Ok::<(), StepError>(())
+        })
     }
     fn flush_gateway_requests<'run>(
         &'run self,
@@ -136,10 +148,16 @@ impl ShutdownSteps for ProductionShutdown {
         })
     }
     fn disconnect_database<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
-        Box::pin(async move { Ok::<(), StepError>(running.close().await) })
+        Box::pin(async move {
+            running.close().await;
+            Ok::<(), StepError>(())
+        })
     }
     fn drain_post_call_redis_batches(&self) -> StepUnit<'_> {
-        Box::pin(async move { Ok::<(), StepError>(drain_redis_batches().await) })
+        Box::pin(async move {
+            drain_redis_batches().await;
+            Ok::<(), StepError>(())
+        })
     }
     fn disconnect_response_cache<'run>(
         &'run self,
@@ -149,8 +167,8 @@ impl ShutdownSteps for ProductionShutdown {
         Box::pin(async move {
             tracker.cancellation.cancel();
             tracker.wait_idle().await;
-            if let Some(runtime) = runtime
-                && let Some(cache) = runtime.slot.get()
+            if let Some(active) = runtime
+                && let Some(cache) = active.slot.get()
                 && let Err(error) = cache.disconnect().await
             {
                 return Err(StepError::new("disconnect_response_cache", error));
@@ -166,7 +184,7 @@ impl ShutdownSteps for ProductionShutdown {
     }
     #[rustfmt::skip]
     fn billing_metrics_shutdown<'run>(&'run self, registry: RegistryRef<'run>) -> StepUnit<'run> {
-        Box::pin(async move { if let Some(registry) = registry { shutdown_recorder(registry); } Ok::<(), StepError>(()) })
+        Box::pin(async move { if let Some(active) = registry { shutdown_recorder(active); } Ok::<(), StepError>(()) })
     }
     fn flush_langfuse(&self) -> StepFuture<'_, Option<bool>> {
         Box::pin(async move { Ok::<_, StepError>(Some(flush_langfuse(LANGFUSE_FLUSH_MS).await)) })

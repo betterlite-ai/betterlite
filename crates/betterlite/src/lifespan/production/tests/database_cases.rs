@@ -97,7 +97,8 @@ async fn the_stop_steps_close_the_pool_once() {
     assert!(running.startup.is_none());
     assert!(running.heartbeat.is_none());
     assert!(running.refresh.is_none());
-    assert!(handle.store.session().await.is_err());
+    let refused = handle.store.session().await.unwrap_err();
+    assert!(refused.to_string().contains("No DB Connected"));
     drop(handle);
     yield_now().await;
     fixture.close_async().await.unwrap();
@@ -256,24 +257,25 @@ async fn ui_settings_syncs_a_stored_row() {
     let startup = detached_startup();
     let handle = &opened.handle;
     let empty = load_config("", &[]);
-    let (logs, guard) = capture_logs();
+    let (empty_logs, empty_guard) = capture_logs();
     startup.ui_settings(handle, &empty).await.unwrap();
-    drop(guard);
-    assert!(!logs.contents().contains("Synced UI settings"));
+    drop(empty_guard);
+    assert!(!empty_logs.contents().contains("Synced UI settings"));
     let payload = r#"{"forward_client_headers_to_llm_api": true}"#;
     execute_sql(&handle.store, SQL_INSERT_UI_SETTINGS, &[&payload]).await;
-    let (logs, guard) = capture_logs();
+    let (synced_logs, synced_guard) = capture_logs();
     startup.ui_settings(handle, &empty).await.unwrap();
-    drop(guard);
-    assert!(logs.contents().contains(
+    drop(synced_guard);
+    assert!(synced_logs.contents().contains(
         "Synced UI settings to general_settings on startup: ['forward_client_headers_to_llm_api']"
     ));
     execute_sql(&handle.store, SQL_INVALIDATE_UI_SETTINGS, &[]).await;
-    let (logs, guard) = capture_logs();
+    let (refresh_logs, refresh_guard) = capture_logs();
     startup.ui_settings(handle, &empty).await.unwrap();
-    drop(guard);
+    drop(refresh_guard);
     assert!(
-        logs.contents()
+        refresh_logs
+            .contents()
             .contains("Could not refresh UI settings from the database")
     );
     close_opened(opened, fixture).await;

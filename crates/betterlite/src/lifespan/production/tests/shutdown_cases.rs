@@ -54,15 +54,15 @@ async fn remove_job_from_private_schedulers(shutdown: &ProductionShutdown) {
         panic!("the default refresh owns a private scheduler");
     };
     stopped_scheduler.shutdown();
-    let mut stopped = ModelInfoRefresh::Private(stopped_scheduler);
+    let mut stopped_refresh = ModelInfoRefresh::Private(stopped_scheduler);
     shutdown
-        .remove_model_info_job(&mut stopped, None)
+        .remove_model_info_job(&mut stopped_refresh, None)
         .await
         .unwrap();
-    let ModelInfoRefresh::Private(scheduler) = stopped else {
+    let ModelInfoRefresh::Private(final_scheduler) = stopped_refresh else {
         panic!("the refresh still owns its stopped scheduler");
     };
-    assert_eq!(scheduler.state(), SchedulerState::Stopped);
+    assert_eq!(final_scheduler.state(), SchedulerState::Stopped);
 }
 
 #[tokio::test]
@@ -132,8 +132,7 @@ async fn stop_in_flight_jobs_parses_timeouts_and_stops_a_running_scheduler() {
     let error = shutdown
         .stop_in_flight_jobs(Some(&mut running), &invalid)
         .await
-        .err()
-        .expect("invalid timeouts are rejected");
+        .expect_err("invalid timeouts are rejected");
     assert_eq!(error.step, "stop_in_flight_jobs");
     assert_eq!(running.state(), SchedulerState::Running);
     let zeros = environment_map(&[
@@ -242,7 +241,6 @@ async fn flush_gateway_requests_errors_without_a_database() {
     let error = shutdown
         .flush_gateway_requests(&handle, &acc)
         .await
-        .err()
-        .expect("an empty store opens no session");
+        .expect_err("an empty store opens no session");
     assert_eq!(error.step, "flush_gateway_requests");
 }
