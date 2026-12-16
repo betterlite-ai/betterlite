@@ -11,6 +11,7 @@ use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::llm_passthrough_dispatch::LlmPassthroughRouteHandler;
+use betterlite_guardrails::mistral_ocr_guardrail::OcrHandler;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
 
@@ -131,6 +132,7 @@ fn chat() -> Probe {
     false
 )]
 #[case::mcp(UnifiedTranslation::Mcp(McpTranslation), ENDED_EVERYWHERE, false)]
+#[case::ocr(UnifiedTranslation::Ocr(OcrHandler), ENDED_EVERYWHERE, false)]
 #[case::endpoint(
     UnifiedTranslation::Endpoint(PassthroughEndpointTranslation::new(None, None)),
     ENDED_EVERYWHERE,

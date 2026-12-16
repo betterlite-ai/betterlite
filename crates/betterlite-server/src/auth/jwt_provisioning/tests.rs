@@ -284,7 +284,6 @@ async fn failure_stops_downstream() {
     let request = request(&reached);
     let application = routes::router(
         Arc::clone(&state),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(CHAT_ROUTE, post(mark_called)),
         Router::new(),
     )

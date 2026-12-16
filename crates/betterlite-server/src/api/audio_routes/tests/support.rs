@@ -613,12 +613,7 @@ pub(super) fn transcription_form(model: &str) -> (String, Vec<u8>) {
 
 pub(super) fn full_router(config: &Config) -> Router {
     let server_state = state_for(config);
-    server_router(
-        server_state,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    server_router(server_state, Router::new(), Router::new())
 }
 
 // a real request the auth middleware sees before any audio route runs

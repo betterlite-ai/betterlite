@@ -161,5 +161,9 @@ path = "src/routes/model_management/model_list_agent_rows.rs"
 name = "model_info_v2_agent_rows"
 path = "src/routes/model_info_v2/model_list_agent_rows.rs"
 
+[[test]]
+name = "preview_request"
+path = "fuzz/fuzz_targets/preview_request/tests.rs"
+
 [lints]
 workspace = true

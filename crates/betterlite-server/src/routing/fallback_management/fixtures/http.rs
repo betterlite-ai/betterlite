@@ -9,7 +9,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use clap::Parser;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::{collections::BTreeMap, sync::Arc, sync::atomic::AtomicBool};
+use std::{collections::BTreeMap, sync::Arc};
 use tower::ServiceExt as _;
 const CONFIG: &str = include_str!("gateway.yaml");
 #[derive(Parser)]
@@ -26,8 +26,7 @@ fn state(extra: &str) -> Arc<ServerState> {
 }
 
 pub(crate) async fn post(body: &'static str) -> (u16, String) {
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let gateway = router(state(""), shutdown, Router::new(), Router::new());
+    let gateway = router(state(""), Router::new(), Router::new());
     send(&gateway, "POST", "/fallback", body).await
 }
 

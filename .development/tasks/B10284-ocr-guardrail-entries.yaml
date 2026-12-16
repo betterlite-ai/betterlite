@@ -19,6 +19,10 @@ description: >-
   Tests go in unified_guardrail's own tests, with names that start with `ocr_`.
 scope:
   paths:
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_stream_hook/stream_end/tests.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_stream_hook/stream_end.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/hooks/tests.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/entries/tests.rs"
     - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/translation.rs
     - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/entries.rs
     - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/tests.rs

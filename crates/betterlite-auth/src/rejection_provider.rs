@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionError, ResolvedModel};
 
@@ -10,7 +12,7 @@ pub trait ProviderResolution: Send + Sync {
 
 // B302: the deployments the router serves, in the order it published them.
 pub trait DeploymentSnapshot: Send + Sync {
-    fn model_list(&self) -> Result<Option<&[Json]>, SnapshotError>;
+    fn model_list(&self) -> Result<Option<Arc<[Json]>>, SnapshotError>;
 }
 
 // The read fails here because LiteLLM's outer `except Exception` covers any failure around the model list.
@@ -97,7 +99,7 @@ fn resolve_from_router_alias(
     snapshot: &dyn DeploymentSnapshot,
 ) -> Option<(String, String)> {
     let deployments = snapshot.model_list().ok()??;
-    for underlying in alias_candidates(model, deployments) {
+    for underlying in alias_candidates(model, &deployments) {
         let Ok(found) = resolver.resolve(underlying) else {
             continue;
         };
