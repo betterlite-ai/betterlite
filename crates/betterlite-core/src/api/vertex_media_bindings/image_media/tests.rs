@@ -14,24 +14,30 @@ use crate::operation::image_generation::{
     ImageGenerationCall, ImageGenerationResult, ImageRouteFailure,
 };
 
-struct Media {
+struct Backend {
     handled: bool,
+    status: u16,
+    label: &'static str,
 }
 
 #[async_trait::async_trait]
-impl ImageGenerationCall for Media {
+impl ImageGenerationCall for Backend {
     async fn generate(
         &self,
         _deployment: ChatDeployment,
         _prompt: &str,
         _optional_params: &IndexMap<String, Json>,
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-        Err(ImageRouteFailure::plain(501, None, "media generate"))
+        Err(ImageRouteFailure::plain(
+            self.status,
+            None,
+            &format!("{} generate", self.label),
+        ))
     }
 }
 
 #[async_trait::async_trait]
-impl ImageEditCall for Media {
+impl ImageEditCall for Backend {
     async fn edit(
         &self,
         _deployment: ChatDeployment,
@@ -39,40 +45,17 @@ impl ImageEditCall for Media {
         _files: ImageEditFiles<'_>,
         _options: &ImageParams,
     ) -> Result<ImageEditResult, ImageRouteFailure> {
-        Err(ImageRouteFailure::plain(501, None, "media edit"))
+        Err(ImageRouteFailure::plain(
+            self.status,
+            None,
+            &format!("{} edit", self.label),
+        ))
     }
 }
 
-impl ImageMediaPort for Media {
+impl ImageMediaPort for Backend {
     fn handles(&self, _deployment: &ChatDeployment) -> bool {
         self.handled
-    }
-}
-
-struct Inner;
-
-#[async_trait::async_trait]
-impl ImageGenerationCall for Inner {
-    async fn generate(
-        &self,
-        _deployment: ChatDeployment,
-        _prompt: &str,
-        _optional_params: &IndexMap<String, Json>,
-    ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-        Err(ImageRouteFailure::plain(502, None, "inner generate"))
-    }
-}
-
-#[async_trait::async_trait]
-impl ImageEditCall for Inner {
-    async fn edit(
-        &self,
-        _deployment: ChatDeployment,
-        _prompt: Option<&str>,
-        _files: ImageEditFiles<'_>,
-        _options: &ImageParams,
-    ) -> Result<ImageEditResult, ImageRouteFailure> {
-        Err(ImageRouteFailure::plain(502, None, "inner edit"))
     }
 }
 
@@ -86,8 +69,16 @@ fn fixture() -> ChatDeployment {
 #[tokio::test]
 async fn generation_uses_media_or_inner(#[case] handled: bool, #[case] message: &str) {
     let routed = RoutedGeneration {
-        media: Arc::new(Media { handled }),
-        inner: Arc::new(Inner),
+        media: Arc::new(Backend {
+            handled,
+            status: 501,
+            label: "media",
+        }),
+        inner: Arc::new(Backend {
+            handled: false,
+            status: 502,
+            label: "inner",
+        }),
     };
     let failure = routed
         .generate(fixture(), "prompt", &IndexMap::new())
@@ -103,8 +94,16 @@ async fn generation_uses_media_or_inner(#[case] handled: bool, #[case] message: 
 #[tokio::test]
 async fn edit_uses_media_or_inner(#[case] handled: bool, #[case] message: &str) {
     let routed = RoutedEdit {
-        media: Arc::new(Media { handled }),
-        inner: Arc::new(Inner),
+        media: Arc::new(Backend {
+            handled,
+            status: 501,
+            label: "media",
+        }),
+        inner: Arc::new(Backend {
+            handled: false,
+            status: 502,
+            label: "inner",
+        }),
     };
     let files = ImageEditFiles {
         image: None,

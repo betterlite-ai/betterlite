@@ -61,7 +61,7 @@ impl<'call> SpeechInput<'call> {
 
 fn voice_name(voice: Option<&SpeechVoice>) -> Option<&str> {
     match voice? {
-        SpeechVoice::Name(name) => Some(name),
+        SpeechVoice::Name(name) => Some(name.as_str()),
         SpeechVoice::Options(fields) => fields.get("name")?.as_str(),
     }
 }
