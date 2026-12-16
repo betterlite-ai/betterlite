@@ -19,7 +19,6 @@ use crate::config_boot::secret_manager::select_secret_manager;
 
 pub(super) const RETIRE_QUEUE_CAPACITY: usize = 16;
 const RETIRE_THREAD_NAME: &str = "secret-manager-retire";
-const RETIRE_JOIN_THREAD_NAME: &str = "secret-manager-join";
 // CyberArk rollback can clear its client and immediately install Vault.
 const ROLLBACK_SLOTS: usize = 2;
 
@@ -119,12 +118,22 @@ impl RetireWorker {
             .map_err(|source| RetireWorkerError::Join { source })?
     }
 
-    fn reserve(&self) -> Result<RetirePermit, RetireWorkerError> {
-        let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
-        sender
-            .clone()
-            .try_reserve_owned()
-            .map_err(RetireWorkerError::from)
+    fn acquire_permit(&self) -> Result<RetirePermit, RetireWorkerError> {
+        let reserved = self
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        match reserved {
+            Some(permit) => Ok(permit),
+            None => {
+                let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
+                sender
+                    .clone()
+                    .try_reserve_owned()
+                    .map_err(RetireWorkerError::from)
+            }
+        }
     }
 }
 
@@ -145,13 +154,10 @@ impl Drop for RetireWorker {
             return;
         };
         if Handle::try_current().is_ok() && !worker_thread.is_finished() {
-            // A cancelled async owner must not block its executor while the worker drains.
-            let spawned = thread::Builder::new()
-                .name(RETIRE_JOIN_THREAD_NAME.to_owned())
-                .spawn(move || join_retire_worker(worker_thread));
-            if let Err(error) = spawned {
-                tracing::error!(%error, "could not start the secret manager retirement joiner");
-            }
+            // Returning drops the handle, detaching the worker without blocking the executor.
+            tracing::warn!(
+                "the secret manager retirement worker was detached because its owner was dropped without shutdown"
+            );
             return;
         }
         join_retire_worker(worker_thread);
@@ -198,21 +204,12 @@ impl SecretManagerSelection for SelectingSecretManager {
 
     fn drop_active_manager(&mut self) {
         // Preflight supplies the slot for an override; direct calls reserve one.
-        let reserved = self
-            .worker
-            .slots
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop();
-        let permit = match reserved {
-            Some(permit) => permit,
-            None => match self.worker.reserve() {
-                Ok(permit) => permit,
-                Err(error) => {
-                    tracing::error!("could not retire the active secret manager: {error}");
-                    return;
-                }
-            },
+        let permit = match self.worker.acquire_permit() {
+            Ok(permit) => permit,
+            Err(error) => {
+                tracing::error!("could not retire the active secret manager: {error}");
+                return;
+            }
         };
         let mut current = self.manager.write().unwrap_or_else(PoisonError::into_inner);
         let previous = current.take();
@@ -227,17 +224,14 @@ impl SecretManagerSelection for SelectingSecretManager {
         kind: KeyManagementSystem,
         environment: &EnvironmentSnapshot,
     ) -> Result<(), SecretManagerInitError> {
-        // Preflight reserves rollback slots so an override consumes them after its database read.
-        let Some(permit) = self
-            .worker
-            .slots
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop()
-        else {
-            return Err(SecretManagerInitError {
-                message: "the secret manager selection was not preflighted".to_owned(),
-            });
+        // Preflight supplies rollback slots for overrides; direct calls reserve one.
+        let permit = match self.worker.acquire_permit() {
+            Ok(permit) => permit,
+            Err(error) => {
+                return Err(SecretManagerInitError {
+                    message: error.to_string(),
+                });
+            }
         };
         let selected = select_secret_manager(
             Some(system_name(kind)),

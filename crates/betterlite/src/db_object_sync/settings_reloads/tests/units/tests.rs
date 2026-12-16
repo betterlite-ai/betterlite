@@ -3,6 +3,9 @@
 #[path = "cancellation_tests.rs"]
 mod cancellation;
 
+#[path = "initialize_tests.rs"]
+mod initialize;
+
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
@@ -505,9 +508,10 @@ fn check_refused_changes(
     let vault = EnvironmentSnapshot {
         values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
     };
-    let _refused = control
+    let refused = control
         .initialize(KeyManagementSystem::HashicorpVault, &vault)
-        .expect_err("a selection without reserved retirement slots is refused");
+        .expect_err("a full retirement queue refuses a direct initialization");
+    assert_eq!(refused.message, RetireWorkerError::Saturated.to_string());
     assert_eq!(control.active_manager(), Some(KeyManagementSystem::Custom));
 }
 
