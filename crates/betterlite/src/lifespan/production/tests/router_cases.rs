@@ -247,7 +247,8 @@ async fn router_refresh_caches_successful_lists_with_the_refresh_ttl() {
     let config = refresh_config(&base);
     let startup = detached_startup();
     let cache = Arc::new(RecordingCache::default());
-    let injected: Arc<dyn ModelListCache> = Arc::clone(&cache);
+    let recording = Arc::clone(&cache);
+    let injected: Arc<dyn ModelListCache> = recording;
     *startup
         .models
         .lock()
@@ -285,7 +286,8 @@ async fn router_refresh_caches_failed_lists_with_the_failure_ttl() {
     let config = refresh_config(&base);
     let startup = detached_startup();
     let cache = Arc::new(RecordingCache::default());
-    let injected: Arc<dyn ModelListCache> = Arc::clone(&cache);
+    let recording = Arc::clone(&cache);
+    let injected: Arc<dyn ModelListCache> = recording;
     *startup
         .models
         .lock()

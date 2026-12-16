@@ -73,7 +73,7 @@ pub struct ProductionStartup {
     targets: Mutex<Option<Arc<CacheAttachTargets>>>,
     usage: Mutex<Option<Arc<RedisCache>>>,
     router: Mutex<Arc<RouterHandle>>,
-    pub detectors: Arc<Mutex<Vec<PromptInjectionDetection>>>,
+    detectors: Arc<Mutex<Vec<PromptInjectionDetection>>>,
     zones: Mutex<TimeZoneDatabase>,
     sources: Mutex<Option<Arc<dyn DeploymentSource>>>,
     health: Mutex<Arc<HealthResultsCache>>,

@@ -26,7 +26,9 @@ impl SharedModelListCache {
         let (_stored, expires, list) = entries
             .iter()
             .find(|(stored, _expires, _list)| stored.as_str() == key)?;
-        (*expires > now).then(|| list.clone())
+        let cached = (*expires > now).then(|| list.clone());
+        drop(entries);
+        cached
     }
 
     pub(super) fn set_at(&self, key: &str, list: ModelList, ttl: Duration, now: Instant) {

@@ -332,7 +332,7 @@ async fn lifespan_retains_persisted_ui_settings_for_serving() {
     fixture.close_async().await.unwrap();
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct JudgeCall {
     model: String,
     system_prompt: String,
