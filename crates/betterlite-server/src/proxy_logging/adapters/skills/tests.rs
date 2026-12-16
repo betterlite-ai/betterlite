@@ -409,6 +409,10 @@ fn skills_transport_conflicts_accept_matching_and_absent_fields() {
         ports.transport_conflicts(&conflicting, &deployment.litellm_model, true),
         vec!["api_base", "api_key", "timeout"]
     );
+    assert_eq!(
+        ports.transport_conflicts(&conflicting, "messages-test", false),
+        vec!["api_base", "api_key", "timeout"]
+    );
     let nulls = object(r#"{"api_base":null,"api_key":null,"timeout":null}"#);
     assert!(
         ports
