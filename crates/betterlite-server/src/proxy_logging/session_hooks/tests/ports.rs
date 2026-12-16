@@ -8,7 +8,8 @@ use betterlite_auth::resolved_key::credential::safe_hash_api_key;
 use betterlite_auth::session_budget::INCREMENT_SPEND_SCRIPT;
 use betterlite_auth::session_budget::cache::SessionBudgetCache as _;
 use betterlite_auth::session_budget::error::SessionBudgetError;
-use betterlite_cache::dual_cache::{CacheOptions, Ttl};
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{CacheOptions, DualCache, Ttl};
 use betterlite_error::rate_limit::{
     InvalidRateLimitHeader, ProxyRateLimitError, ProxyRateLimitErrorInit,
 };
@@ -459,23 +460,21 @@ fn assert_bad_reply(reply: Value) {
     assert_unexpected_increment_reply(&error);
 }
 
-async fn redis_budget_port(fixture: &RedisFixture) -> (Arc<RedisCache>, UsageSessionBudgetCache) {
+async fn redis_ports(fixture: &RedisFixture) -> (Arc<RedisCache>, Arc<DualCache<LocalMemoryOps>>) {
     let redis = redis_cache(fixture).await;
     let cache = memory_usage();
     cache.attach_redis_cache(Some(Arc::clone(&redis)), None);
-    (
-        redis,
-        UsageSessionBudgetCache {
-            cache,
-            local_lock: Mutex::new(()),
-        },
-    )
+    (redis, cache)
 }
 
 #[tokio::test]
 async fn session_hooks_budget_cache_runs_the_redis_script() {
     let fixture = RedisFixture::start().await.expect("the redis fixture");
-    let (redis, port) = redis_budget_port(&fixture).await;
+    let (redis, cache) = redis_ports(&fixture).await;
+    let port = UsageSessionBudgetCache {
+        cache,
+        local_lock: Mutex::new(()),
+    };
     assert!(port.redis_configured());
     let script = port
         .register_increment_script(INCREMENT_SPEND_SCRIPT)
@@ -512,7 +511,11 @@ async fn session_hooks_budget_cache_runs_the_redis_script() {
 #[tokio::test]
 async fn session_hooks_budget_cache_accumulates_redis_script_spend() {
     let fixture = RedisFixture::start().await.expect("the redis fixture");
-    let (redis, port) = redis_budget_port(&fixture).await;
+    let (redis, cache) = redis_ports(&fixture).await;
+    let port = UsageSessionBudgetCache {
+        cache,
+        local_lock: Mutex::new(()),
+    };
     let script = port
         .register_increment_script(INCREMENT_SPEND_SCRIPT)
         .expect("the increment script");
@@ -534,7 +537,11 @@ async fn session_hooks_budget_cache_accumulates_redis_script_spend() {
 #[tokio::test]
 async fn session_hooks_budget_cache_reports_bad_increment_replies() {
     let fixture = RedisFixture::start().await.expect("the redis fixture");
-    let (_, port) = redis_budget_port(&fixture).await;
+    let (_, cache) = redis_ports(&fixture).await;
+    let port = UsageSessionBudgetCache {
+        cache,
+        local_lock: Mutex::new(()),
+    };
     let explicit = port
         .register_increment_script(INCREMENT_SPEND_SCRIPT)
         .expect("the increment script");
@@ -635,19 +642,11 @@ async fn session_hooks_routing_cache_memory_side_ignores_non_text() {
     assert_eq!(port.memory_get("list").await, None);
 }
 
-async fn redis_routing_port(
-    fixture: &RedisFixture,
-) -> (Arc<RedisCache>, UsageSensitiveRoutingCache) {
-    let redis = redis_cache(fixture).await;
-    let cache = memory_usage();
-    cache.attach_redis_cache(Some(Arc::clone(&redis)), None);
-    (redis, UsageSensitiveRoutingCache { cache })
-}
-
 #[tokio::test]
 async fn session_hooks_routing_cache_redis_side_reads_text_only() {
     let fixture = RedisFixture::start().await.expect("the redis fixture");
-    let (redis, port) = redis_routing_port(&fixture).await;
+    let (redis, cache) = redis_ports(&fixture).await;
+    let port = UsageSensitiveRoutingCache { cache };
     assert!(port.redis_configured());
     assert_eq!(
         port.redis_get("missing").await.expect("the redis read"),
@@ -683,7 +682,8 @@ async fn session_hooks_routing_cache_redis_side_reads_text_only() {
 #[tokio::test]
 async fn session_hooks_routing_cache_redis_side_writes_tiers_separately() {
     let fixture = RedisFixture::start().await.expect("the redis fixture");
-    let (redis, port) = redis_routing_port(&fixture).await;
+    let (redis, cache) = redis_ports(&fixture).await;
+    let port = UsageSensitiveRoutingCache { cache };
     port.redis_set("written", "routed-write", Duration::from_secs(45))
         .await
         .expect("the redis set");
