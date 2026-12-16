@@ -35,8 +35,8 @@ fn prefix_formed_by_replacement_is_part_of_the_secret_name() {
     );
     state.hosted_keys = Some(vec!["os.environ/KEY".to_owned()]);
     *lookup.manager.write().unwrap() = Some(Arc::new(state));
-    let managed = lookup.get_secret(&variables, name, None).unwrap();
-    assert_eq!(text_value(managed.as_ref()).as_deref(), Some("managed"));
+    let secret = lookup.get_secret(&variables, name, None).unwrap();
+    assert_eq!(text_value(secret.as_ref()).as_deref(), Some("managed"));
     assert_eq!(manager.reads(), vec!["os.environ/KEY".to_owned()]);
     let snapshot = lookup
         .resolve(SecretRequest {
