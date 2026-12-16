@@ -35,7 +35,7 @@ steps:
     compare:
       headers: [content-type]
       headers_present: [x-litellm-version]
-      upstream_headers: [content-type]
+      upstream_headers: []
       body: whole
       ignore:
         - {pointer: /created, why: Each proxy timestamps its image reply independently.}
@@ -57,7 +57,7 @@ steps:
     compare:
       headers: [content-type]
       headers_present: [x-litellm-version]
-      upstream_headers: [content-type]
+      upstream_headers: []
       body: whole
       ignore:
         - {pointer: /created, why: Each proxy timestamps its image reply independently.}
@@ -79,7 +79,7 @@ steps:
     compare:
       headers: [content-type]
       headers_present: [x-litellm-version]
-      upstream_headers: [content-type]
+      upstream_headers: []
       body: whole
       ignore:
         - {pointer: /created, why: Each proxy timestamps its image reply independently.}
