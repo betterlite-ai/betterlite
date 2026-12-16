@@ -1,0 +1,6 @@
+task: B033
+deviations:
+  - what: Vertex image edit requests to the upstream carry a content-type header of application/json.
+    why: LiteLLM sends the JSON edit payload as a raw string body without a content-type header, while betterlite's shared JSON outbound request body always inserts application/json. The image edit oracle cases ignore the upstream content-type header.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L6888-L6896
+kept_bugs: []
