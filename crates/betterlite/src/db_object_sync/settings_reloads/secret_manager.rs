@@ -58,7 +58,7 @@ impl<T> From<TrySendError<T>> for RetireWorkerError {
     }
 }
 
-fn init_error(error: &impl Display) -> SecretManagerInitError {
+fn init_error(error: &dyn Display) -> SecretManagerInitError {
     SecretManagerInitError {
         message: error.to_string(),
     }
@@ -97,8 +97,9 @@ impl RetireLifecycleOwner {
 async fn finish_shutdown(
     mut joins: JoinSet<Result<(), RetireWorkerError>>,
 ) -> Result<(), RetireWorkerError> {
-    let joined = joins.join_next().await.ok_or(RetireWorkerError::Closed)?;
-    joined.map_err(RetireWorkerError::Join)?
+    let joined = joins.join_next().await;
+    let outcome = joined.ok_or(RetireWorkerError::Closed)?;
+    outcome.map_err(RetireWorkerError::Join)
 }
 
 #[derive(Clone)]
@@ -148,7 +149,8 @@ impl RetireWorker {
     }
     fn reserve(&self) -> Result<RetirePermit, RetireWorkerError> {
         let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
-        Ok(sender.clone().try_reserve_owned()?)
+        let permit = sender.clone().try_reserve_owned()?;
+        Ok(permit)
     }
     pub(super) fn take_preflight(&self) -> Result<RetirePermit, RetireWorkerError> {
         let mut reserved = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
