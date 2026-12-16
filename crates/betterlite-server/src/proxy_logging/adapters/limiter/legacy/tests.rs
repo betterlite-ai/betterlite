@@ -270,7 +270,11 @@ fn legacy_register_limiter_loggers_and_release_port() {
     ];
     let identities = registry.list_identities(CallbackList::Callbacks);
     assert_eq!(identities, expected.as_slice());
-    assert_ne!(identities[0].key(), identities[1].key());
+    let first = identities.first().expect("the success logger identity");
+    let second = identities
+        .get(1_usize)
+        .expect("the failure logger identity");
+    assert_ne!(first.key(), second.key());
     assert!(
         harness
             .logging

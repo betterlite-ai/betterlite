@@ -64,20 +64,23 @@ pub fn logger_identity(phase: &str) -> CallbackIdentity {
 
 #[must_use]
 pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
-    let cache = Arc::new(LegacyDualCache {
-        cache: Arc::clone(&inputs.usage_cache),
-    });
+    let LegacyLimiterInputs {
+        usage_cache,
+        router,
+        tasks,
+    } = inputs;
+    let cache = Arc::new(LegacyDualCache { cache: usage_cache });
     let usage: Arc<dyn LegacyUsageCache> = Arc::<LegacyDualCache>::clone(&cache);
     let counters: Arc<dyn CounterCache> = cache;
     let catalog = Arc::new(HandleDeploymentLimitCatalog {
-        router: Arc::clone(&inputs.router),
+        router: Arc::clone(&router),
     });
-    let handler = build_handler(&inputs, usage);
+    let handler = build_handler(router, usage);
     let limit_port: Arc<dyn DeploymentLimitCatalog + Send + Sync> =
         Arc::<HandleDeploymentLimitCatalog>::clone(&catalog);
     let admission = LegacyAdmission {
         handler,
-        tasks: inputs.tasks.as_ref().clone(),
+        tasks: tasks.as_ref().clone(),
         catalog: Some(limit_port),
     };
     let object = Arc::new(LegacyHandler {
@@ -98,15 +101,13 @@ pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
 }
 
 fn build_handler(
-    inputs: &LegacyLimiterInputs,
+    router: Arc<RouterHandle>,
     usage: Arc<dyn LegacyUsageCache>,
 ) -> LegacyRateLimitHandler {
     let native: Arc<dyn ProviderResolution> = Arc::new(HandleProviderResolution {
-        router: Arc::clone(&inputs.router),
+        router: Arc::clone(&router),
     });
-    let snapshot: Arc<dyn DeploymentSnapshot> = Arc::new(HandleDeploymentSnapshot {
-        router: Arc::clone(&inputs.router),
-    });
+    let snapshot: Arc<dyn DeploymentSnapshot> = Arc::new(HandleDeploymentSnapshot { router });
     let verbose: Arc<dyn VerboseConsole> = Arc::new(SystemVerboseConsole {
         writer: io::stdout(),
     });
