@@ -320,6 +320,25 @@ async fn websocket_encoded_path_prepares_query_model() {
 }
 
 #[tokio::test]
+async fn websocket_encoded_path_applies_alias_rewrite() {
+    let route = get(|uri: Uri, body: Bytes| async move {
+        assert_eq!(uri, "/v1/%72ealtime?model=alias-one");
+        assert_eq!(body.as_ref(), br#"{"model":"group-one"}"#);
+        StatusCode::OK
+    });
+    let router = with_key_auth(
+        Router::new().route("/v1/%72ealtime", route),
+        &state_with_master_key(),
+    );
+    let mut request = subprotocol_upgrade("/v1/%72ealtime?model=alias-one");
+    request
+        .extensions_mut()
+        .insert(Arc::new(models::alias_rule("group-one")));
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn websocket_handler_unauthorized_stays_unauthorized() {
     let state = state_with_master_key();
     let router = with_key_auth(

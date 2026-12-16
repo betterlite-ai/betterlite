@@ -173,7 +173,7 @@ async fn websocket_model_delimiters() {
     assert_virtual_key_reached(response).await;
 }
 
-fn alias_rule(target: &str) -> RewriteRule {
+pub(super) fn alias_rule(target: &str) -> RewriteRule {
     let aliases = JsonObject::from([("alias-one".to_owned(), Json::Text(target.to_owned()))]);
     let settings = JsonObject::from([("model_group_alias".to_owned(), Json::Object(aliases))]);
     RewriteRule {
