@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::chat::response::ChatResponse;
 use crate::openai_base_config::{CatalogCapabilities, Headers, Object, OpenAiConfig};
+use crate::request::is_credential_header;
 use error::{CompatibleWireError, OpenAiLikeError};
 
 pub mod error;
@@ -70,8 +71,12 @@ pub fn validate_environment(
 pub fn header_map(headers: &Headers) -> Result<HeaderMap, http::Error> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
+        let mut parsed = HeaderValue::try_from(value)?;
+        if is_credential_header(&name.to_ascii_lowercase()) {
+            parsed.set_sensitive(true);
+        }
         // append: HeaderMap matches names case-insensitively, so insert would drop one of two spellings
-        map.append(HeaderName::try_from(name)?, HeaderValue::try_from(value)?);
+        map.append(HeaderName::try_from(name)?, parsed);
     }
     Ok(map)
 }

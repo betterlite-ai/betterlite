@@ -289,34 +289,37 @@ fn multi_entry_headers_serialize_as_ordered_objects() {
 }
 
 #[test]
-fn replayed_header_objects_forward_both_mixed_case_values() {
+fn authenticated_replay_sorts_mixed_case_header_objects_as_deviation() {
     let mut request = ChatRequest::parse(
-        br#"{"model":"m","messages":[],"headers":{"x-trace":"body"},"extra_headers":{"X-Trace":"extra"}}"#,
+        br#"{"model":"m","messages":[],"headers":{"x-trace":"body","X-Trace":"body-upper","x-shared":"old"},"extra_headers":{"x-trace":"extra","x-shared":"replacement","X-Trace":"extra-upper","x-extra":"one","X-Extra":"two"}}"#,
     )
     .unwrap();
+    // replay.rs replaces the ordered header text with serde_json objects, and serde_json's map sorts keys
     request.passthrough.insert(
         String::from("headers"),
-        serde_json::from_str::<Value>(r#"{"x-trace":"body","X-Trace":"second"}"#).unwrap(),
+        serde_json::from_str::<Value>(
+            r#"{"x-trace":"body","X-Trace":"body-upper","x-shared":"old"}"#,
+        )
+        .unwrap(),
     );
     request.passthrough.insert(
         String::from("extra_headers"),
-        serde_json::from_str::<Value>(r#"{"x-extra":"one","X-Extra":"two"}"#).unwrap(),
+        serde_json::from_str::<Value>(
+            r#"{"x-trace":"extra","x-shared":"replacement","X-Trace":"extra-upper","x-extra":"one","X-Extra":"two"}"#,
+        )
+        .unwrap(),
     );
     let entries = request.supplied_header_entries().unwrap();
-    let mut traces = entries
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("x-trace"))
-        .map(|(_, value)| value.as_str())
-        .collect::<Vec<_>>();
-    traces.sort_unstable();
-    assert_eq!(traces, ["body", "second"]);
-    let mut extras = entries
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("x-extra"))
-        .map(|(_, value)| value.as_str())
-        .collect::<Vec<_>>();
-    extras.sort_unstable();
-    assert_eq!(extras, ["one", "two"]);
+    assert_eq!(
+        entries.into_iter().collect::<Vec<_>>(),
+        vec![
+            (String::from("X-Trace"), String::from("extra-upper")),
+            (String::from("x-shared"), String::from("replacement")),
+            (String::from("x-trace"), String::from("extra")),
+            (String::from("X-Extra"), String::from("two")),
+            (String::from("x-extra"), String::from("one")),
+        ]
+    );
 }
 
 #[test]
