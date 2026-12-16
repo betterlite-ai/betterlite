@@ -465,6 +465,20 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
         Some(KeyManagementSystem::Custom)
     );
     assert_eq!(dropped.load(Ordering::SeqCst), 1_usize);
+    let vault = EnvironmentSnapshot {
+        values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
+    };
+    let refused_selection = selection
+        .initialize(KeyManagementSystem::HashicorpVault, &vault)
+        .expect_err("a full retirement queue refuses a selection");
+    assert_eq!(
+        refused_selection.message,
+        "the secret manager retirement queue is full"
+    );
+    assert_eq!(
+        selection.active_manager(),
+        Some(KeyManagementSystem::Custom)
+    );
     let mut shutdown = Box::pin(selection.shutdown());
     let pending =
         poll_fn(|context| Poll::Ready(shutdown.as_mut().poll(context).is_pending())).await;
