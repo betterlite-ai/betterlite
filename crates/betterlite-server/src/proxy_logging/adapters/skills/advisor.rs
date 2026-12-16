@@ -53,14 +53,16 @@ impl AdvisorPorts {
         model: &str,
         specific_deployment: bool,
     ) -> Vec<&'static str> {
-        let matching = match self.routing.as_deref() {
-            Some(routing) => routing.matching_deployments(model, specific_deployment),
-            None => matching_deployments(
-                self.executor.deployments.as_slice(),
-                model,
-                specific_deployment,
-            ),
-        };
+        let matching = self.routing.as_deref().map_or_else(
+            || {
+                matching_deployments(
+                    self.executor.deployments.as_slice(),
+                    model,
+                    specific_deployment,
+                )
+            },
+            |routing| routing.matching_deployments(model, specific_deployment),
+        );
         if matching.is_empty() {
             return Vec::new();
         }

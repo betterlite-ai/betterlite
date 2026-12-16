@@ -140,27 +140,23 @@ enum StartOutcome {
     SdkMissing,
 }
 
+fn initialization_settled(opener: &SdkSessions, expected: StartOutcome) -> bool {
+    let slot = opener
+        .initialization
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    slot.as_ref().is_some_and(|receiver| {
+        let borrowed = receiver.borrow();
+        match expected {
+            StartOutcome::Session => matches!(&*borrowed, Some(Ok(_))),
+            StartOutcome::SdkMissing => matches!(&*borrowed, Some(Err(SessionError::SdkMissing))),
+        }
+    })
+}
+
 async fn wait_for_initialization(opener: &SdkSessions, expected: StartOutcome, failure: &str) {
     let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
-    loop {
-        let settled = {
-            let slot = opener
-                .initialization
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            slot.as_ref().is_some_and(|receiver| {
-                let borrowed = receiver.borrow();
-                match expected {
-                    StartOutcome::Session => matches!(&*borrowed, Some(Ok(_))),
-                    StartOutcome::SdkMissing => {
-                        matches!(&*borrowed, Some(Err(SessionError::SdkMissing)))
-                    }
-                }
-            })
-        };
-        if settled {
-            return;
-        }
+    while !initialization_settled(opener, expected) {
         assert!(Instant::now() < deadline, "{failure}");
         sleep(Duration::from_millis(5)).await;
     }

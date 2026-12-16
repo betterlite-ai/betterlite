@@ -130,7 +130,7 @@ async fn start_sdk_sessions(
                 "the Python host task failed: {error}"
             ))))));
         }
-        Ok(Some(Ok(()))) | Ok(None) => {}
+        Ok(Some(Ok(())) | None) => {}
         Err(_elapsed) => blocking.detach_all(),
     }
 }

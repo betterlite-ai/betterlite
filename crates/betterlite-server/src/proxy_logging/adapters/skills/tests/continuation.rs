@@ -544,28 +544,32 @@ async fn skills_continuation_routes_advisor_wildcard_to_pattern_deployment() {
     assert_executor_second(&executor_requests[1]);
 }
 
-#[tokio::test]
-async fn skills_continuation_uses_environment_credentials_for_provider_model() {
-    let environment_server = ScriptedServer::start(vec![reply(
+fn message_server() -> ScriptedServer {
+    ScriptedServer::start(vec![reply(
         "200 OK",
         &[("content-type", "application/json")],
         support::MESSAGE,
-    )]);
-    let deployment_server = ScriptedServer::start(vec![reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        support::MESSAGE,
-    )]);
-    let environment = BTreeMap::from([
+    )])
+}
+
+fn provider_environment(server: &ScriptedServer) -> BTreeMap<String, String> {
+    BTreeMap::from([
         (
             String::from("ANTHROPIC_API_KEY"),
             String::from("sk-environment"),
         ),
         (
             String::from("ANTHROPIC_API_BASE"),
-            format!("http://{}", environment_server.address),
+            format!("http://{}", server.address),
         ),
-    ]);
+    ])
+}
+
+#[tokio::test]
+async fn skills_continuation_uses_environment_credentials_for_provider_model() {
+    let environment_server = message_server();
+    let deployment_server = message_server();
+    let environment = provider_environment(&environment_server);
     let config = environment_config(
         environment,
         &format!("http://{}", deployment_server.address),

@@ -166,8 +166,8 @@ fn recording_ports(
     state: &Arc<ServerState>,
     recording: &Arc<RecordingDispatch>,
 ) -> Arc<AdvisorPorts> {
-    let dispatch: Arc<dyn MessagesDispatch> = recording.clone();
-    let routing = SkillsRouting::new(Arc::clone(&state.executor), recording.clone());
+    let dispatch: Arc<dyn MessagesDispatch> = Arc::clone(recording);
+    let routing = SkillsRouting::new(Arc::clone(&state.executor), Arc::clone(recording));
     Arc::new(AdvisorPorts {
         dispatch,
         routing: Some(routing),
@@ -188,6 +188,52 @@ fn call_value(call: &JsonMap) -> JsonValue {
     JsonValue::Object(call.clone())
 }
 
+fn assert_routed_fields(call: &JsonMap, model: &str, api_base: &str, model_id: &str) {
+    let value = call_value(call);
+    assert_eq!(
+        value.pointer("/model").and_then(JsonValue::as_str),
+        Some(model)
+    );
+    assert_eq!(
+        value.pointer("/api_base").and_then(JsonValue::as_str),
+        Some(api_base)
+    );
+    assert_eq!(
+        value
+            .pointer("/litellm_metadata/model_info/id")
+            .and_then(JsonValue::as_str),
+        Some(model_id)
+    );
+}
+
+fn assert_unqualified_call(call: &JsonMap, timeout_seconds: f64) {
+    assert_routed_fields(
+        call,
+        "gpt-4o-mini",
+        "http://127.0.0.1:1",
+        "executor-deployment",
+    );
+    let value = call_value(call);
+    assert_eq!(
+        value.pointer("/api_key").and_then(JsonValue::as_str),
+        Some("sk-upstream")
+    );
+    assert_eq!(
+        value.pointer("/timeout").and_then(JsonValue::as_f64),
+        Some(timeout_seconds)
+    );
+}
+
+fn assert_direct_call(call: &JsonMap) {
+    let value = call_value(call);
+    assert_eq!(
+        value.pointer("/model").and_then(JsonValue::as_str),
+        Some("unlisted-model")
+    );
+    assert!(value.pointer("/api_base").is_none());
+    assert!(value.pointer("/api_key").is_none());
+}
+
 #[tokio::test]
 async fn skills_dispatch_routes_unqualified_deployment_and_unknown_model() {
     let state = state_for(&load(UNQUALIFIED_CONFIG));
@@ -202,62 +248,43 @@ async fn skills_dispatch_routes_unqualified_deployment_and_unknown_model() {
     record_dispatch(&adapter, "unlisted-model").await;
     let calls = recording.take();
     assert_eq!(calls.len(), 4_usize);
-    let by_model = call_value(&calls[0]);
-    assert_eq!(
-        by_model.pointer("/model").and_then(JsonValue::as_str),
-        Some("gpt-4o-mini")
+    let timeout_seconds = state.executor.deployments[0].timeout_seconds;
+    assert_unqualified_call(&calls[0], timeout_seconds);
+    assert_routed_fields(
+        &calls[1],
+        "gpt-4o-mini",
+        "http://127.0.0.1:1",
+        "executor-deployment",
     );
-    assert_eq!(
-        by_model.pointer("/api_base").and_then(JsonValue::as_str),
-        Some("http://127.0.0.1:1")
+    assert_routed_fields(
+        &calls[2],
+        "gpt-4o-mini",
+        "http://127.0.0.1:1",
+        "executor-deployment",
     );
+    assert_direct_call(&calls[3]);
+}
+
+fn assert_wildcard_call(call: &JsonMap, model: &str) {
+    assert_routed_fields(call, model, "http://127.0.0.1:2", "first-wildcard");
+    let value = call_value(call);
     assert_eq!(
-        by_model.pointer("/api_key").and_then(JsonValue::as_str),
-        Some("sk-upstream")
+        value.pointer("/api_key").and_then(JsonValue::as_str),
+        Some("sk-first")
     );
-    assert_eq!(
-        by_model.pointer("/timeout").and_then(JsonValue::as_f64),
-        Some(state.executor.deployments[0].timeout_seconds)
-    );
-    assert_eq!(
-        by_model
-            .pointer("/litellm_metadata/model_info/id")
-            .and_then(JsonValue::as_str),
-        Some("executor-deployment")
-    );
-    let by_group = call_value(&calls[1]);
-    assert_eq!(
-        by_group.pointer("/model").and_then(JsonValue::as_str),
-        Some("gpt-4o-mini")
-    );
-    assert_eq!(
-        by_group
-            .pointer("/litellm_metadata/model_info/id")
-            .and_then(JsonValue::as_str),
-        Some("executor-deployment")
-    );
-    let by_id = call_value(&calls[2]);
-    assert_eq!(
-        by_id.pointer("/model").and_then(JsonValue::as_str),
-        Some("gpt-4o-mini")
-    );
-    assert_eq!(
-        by_id.pointer("/api_base").and_then(JsonValue::as_str),
-        Some("http://127.0.0.1:1")
-    );
-    assert_eq!(
-        by_id
-            .pointer("/litellm_metadata/model_info/id")
-            .and_then(JsonValue::as_str),
-        Some("executor-deployment")
-    );
-    let direct = call_value(&calls[3]);
-    assert_eq!(
-        direct.pointer("/model").and_then(JsonValue::as_str),
-        Some("unlisted-model")
-    );
-    assert!(direct.pointer("/api_base").is_none());
-    assert!(direct.pointer("/api_key").is_none());
+}
+
+fn assert_wildcard_conflicts(ports: &AdvisorPorts, timeout_seconds: f64) {
+    let mut timeout_match = JsonMap::new();
+    timeout_match.insert(String::from("timeout"), JsonValue::from(timeout_seconds));
+    let no_conflicts = ports.transport_conflicts(&timeout_match, "advisor-special", false);
+    assert!(no_conflicts.is_empty());
+    let conflicting =
+        object(r#"{"api_base":"http://127.0.0.1:9","api_key":"sk-other","timeout":1}"#);
+    let conflicts = ports.transport_conflicts(&conflicting, "advisor-special", false);
+    assert_eq!(conflicts, vec!["api_base", "api_key", "timeout"]);
+    let specific = ports.transport_conflicts(&conflicting, "advisor-special", true);
+    assert!(specific.is_empty());
 }
 
 #[tokio::test]
@@ -272,57 +299,10 @@ async fn skills_dispatch_routes_wildcard_pattern_and_slash_edge() {
     record_dispatch(&adapter, "advisor-/").await;
     let calls = recording.take();
     assert_eq!(calls.len(), 2_usize);
-    let routed = call_value(&calls[0]);
-    assert_eq!(
-        routed.pointer("/model").and_then(JsonValue::as_str),
-        Some("minimax/MiniMax-M2-special")
-    );
-    assert_eq!(
-        routed.pointer("/api_base").and_then(JsonValue::as_str),
-        Some("http://127.0.0.1:2")
-    );
-    assert_eq!(
-        routed.pointer("/api_key").and_then(JsonValue::as_str),
-        Some("sk-first")
-    );
-    assert_eq!(
-        routed
-            .pointer("/litellm_metadata/model_info/id")
-            .and_then(JsonValue::as_str),
-        Some("first-wildcard")
-    );
-    let slash = call_value(&calls[1]);
-    assert_eq!(
-        slash.pointer("/model").and_then(JsonValue::as_str),
-        Some("minimax/MiniMax-M2-/")
-    );
-    assert_eq!(
-        slash.pointer("/api_base").and_then(JsonValue::as_str),
-        Some("http://127.0.0.1:2")
-    );
-    assert_eq!(
-        slash.pointer("/api_key").and_then(JsonValue::as_str),
-        Some("sk-first")
-    );
-    assert_eq!(
-        slash
-            .pointer("/litellm_metadata/model_info/id")
-            .and_then(JsonValue::as_str),
-        Some("first-wildcard")
-    );
-    let mut timeout_match = JsonMap::new();
-    timeout_match.insert(
-        String::from("timeout"),
-        JsonValue::from(state.executor.deployments[0].timeout_seconds),
-    );
-    let no_conflicts = ports.transport_conflicts(&timeout_match, "advisor-special", false);
-    assert!(no_conflicts.is_empty());
-    let conflicting =
-        object(r#"{"api_base":"http://127.0.0.1:9","api_key":"sk-other","timeout":1}"#);
-    let conflicts = ports.transport_conflicts(&conflicting, "advisor-special", false);
-    assert_eq!(conflicts, vec!["api_base", "api_key", "timeout"]);
-    let specific = ports.transport_conflicts(&conflicting, "advisor-special", true);
-    assert!(specific.is_empty());
+    assert_wildcard_call(&calls[0], "minimax/MiniMax-M2-special");
+    assert_wildcard_call(&calls[1], "minimax/MiniMax-M2-/");
+    let timeout_seconds = state.executor.deployments[0].timeout_seconds;
+    assert_wildcard_conflicts(&ports, timeout_seconds);
 }
 
 #[tokio::test]
