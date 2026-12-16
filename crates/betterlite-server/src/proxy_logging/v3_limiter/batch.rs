@@ -88,7 +88,6 @@ impl<Files, Access> BatchRateLimiter<Files, Access> {
         access: Access,
         counter: Arc<dyn BatchTokenCounter>,
     ) -> Self {
-        let limiter = PreCallBatchLimiter::new(Arc::clone(&hook));
         let refunds = EnqueuedTokenRefund {
             clock: Arc::clone(&shared.monotonic),
             scripts: shared.refund_scripts.take(),
@@ -97,34 +96,35 @@ impl<Files, Access> BatchRateLimiter<Files, Access> {
             settings: BatchEnqueuedTokenSettings::default(),
             limits: ApiLimits::default(),
         };
-        let counters = Arc::new(StdMutex::new(UsageCachePorts {
-            cache: Arc::clone(&shared.cache),
-        }));
+        let cache = Arc::clone(&shared.cache);
         let reserve = SharedReserveStore(Arc::new(BatchEnqueuedTokenStore {
             clock: Arc::clone(&shared.monotonic),
             scripts: shared.reserve_scripts.take(),
-            counters,
+            counters: Arc::new(StdMutex::new(UsageCachePorts {
+                cache: Arc::clone(&cache),
+            })),
             owner: shared.owner.clone(),
             settings: BatchEnqueuedTokenSettings::default(),
         }));
-        let epoch = Arc::clone(&hook.assembly.clock);
-        let seconds = move || match epoch.current_time().duration_since(UNIX_EPOCH) {
-            Ok(duration) => duration.as_secs_f64(),
-            Err(_before) => 0.0_f64,
-        };
-        let clock: EpochClock = Arc::new(seconds);
         Self {
-            limiter,
+            limiter: PreCallBatchLimiter::new(Arc::clone(&hook)),
             files,
             access,
             counter,
             refunds,
             reserve,
             applier: TokenApplier(Arc::clone(&hook.assembly.adjustments)),
-            cache: Arc::clone(&shared.cache),
-            clock,
+            cache,
+            clock: epoch_clock(&hook),
         }
     }
+}
+fn epoch_clock(hook: &RateLimitPreCallHook) -> EpochClock {
+    let epoch = Arc::clone(&hook.assembly.clock);
+    Arc::new(move || {
+        let since = epoch.current_time().duration_since(UNIX_EPOCH);
+        since.unwrap_or_default().as_secs_f64()
+    })
 }
 pub(super) fn install_batch_limiter(
     hook: &Arc<RateLimitPreCallHook>,

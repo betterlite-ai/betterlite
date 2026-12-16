@@ -85,7 +85,7 @@ pub fn v3_limiter(inputs: V3LimiterInputs) -> V3Limiter {
         ports,
     } = inputs;
     let scripts = ScriptSet::new(&usage_cache);
-    let mut batch_shared = batch::BatchShared::new(Arc::clone(&usage_cache), &scripts);
+    let batch_shared = batch::BatchShared::new(Arc::clone(&usage_cache), &scripts);
     let stores = build_stores(Arc::clone(&usage_cache), &scripts);
     let clock: Arc<dyn LimiterClock> = Arc::new(SystemLimiterClock);
     let limits = build_limits(

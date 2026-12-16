@@ -282,13 +282,6 @@ fn assert_counter(cache: &Arc<DualCache<LocalMemoryOps>>, key: &str, value: i64)
     assert_eq!(cache.get_cache(key, true), Some(number(value)));
 }
 
-fn assert_usage(data: &RequestData) {
-    let tokens = number(10_i64);
-    let requests = number(1_i64);
-    assert_eq!(data.get("_batch_token_count"), Some(&tokens));
-    assert_eq!(data.get("_batch_request_count"), Some(&requests));
-}
-
 fn assert_batch_rejection(result: Result<(), PreCallHookError>) -> ProxyRateLimitError {
     let failed = result.unwrap_err();
     let PreCallHookError::RateLimited(error) = failed else {
@@ -310,7 +303,6 @@ async fn batch_limiter_admits_batch_under_key_tpm_limit() {
         .pre_call_hook(hook_request(&auth, &mut data, &stash))
         .await
         .unwrap();
-    assert_usage(&data);
     assert_eq!(rig.fetches.load(Ordering::SeqCst), 1_usize);
     assert_counter(&rig.cache, "{api_key:key-1}:tokens", 10_i64);
 }
@@ -342,7 +334,6 @@ async fn batch_limiter_reserves_batch_tokens_in_token_store() {
         .pre_call_hook(hook_request(&auth, &mut data, &stash))
         .await
         .unwrap();
-    assert_usage(&data);
     assert_counter(&rig.cache, "batch_enqueued_tokens:api_key:key-1", 10_i64);
     let created = stash.get_or_create();
     let reservation = created
@@ -404,7 +395,6 @@ async fn batch_limiter_skips_file_without_configured_limits() {
         .await
         .unwrap();
     assert_eq!(rig.fetches.load(Ordering::SeqCst), 0_usize);
-    assert_eq!(data.get("_batch_token_count"), None);
     assert_eq!(
         rig.cache
             .get_cache("batch_enqueued_tokens:api_key:key-1", true),

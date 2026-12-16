@@ -19,6 +19,7 @@ use betterlite_rate_limit::token_adjustments::store::{
 use betterlite_redis::cache_primitives::pipeline_increment::IncrementOperation;
 use num_traits::ToPrimitive as _;
 use std::future::Future;
+use std::mem::take;
 use std::sync::{Arc, PoisonError};
 #[derive(Clone)]
 pub struct SlotBatchStash(pub RequestStashSlot);
@@ -52,7 +53,7 @@ impl BatchPrecallStash for SlotBatchStash {
     fn take_refund_operations(&self) -> Vec<BatchTpdRefundOperation> {
         let stash = self.0.get_or_create();
         let mut state = stash.state.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut state.batch_tpd_refund_ops)
+        take(&mut state.batch_tpd_refund_ops)
             .into_iter()
             .filter_map(increment_to_operation)
             .collect()
