@@ -14,7 +14,7 @@ use betterlite_core::api::skills::wiring::lookup::SkillLookup as _;
 use betterlite_core::api::skills::wiring::messages::MessagesDispatchService as _;
 use betterlite_core::routes::CallType;
 use betterlite_core::skills::store::SkillPage;
-use betterlite_core::skills::store::repository::SkillRepository as _;
+use betterlite_core::skills::store::repository::{SkillRepository as _, SkillWrite};
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_http_fixture::reply::reply;
@@ -124,6 +124,30 @@ async fn skills_owned_repository_without_database_answers_no_db_connected() {
     assert!(matches!(
         repository
             .find_many(SkillPage::default(), None)
+            .await
+            .unwrap_err(),
+        TableError::Database(DbError::NoDbConnected)
+    ));
+    let write = SkillWrite {
+        skill_id: String::from("litellm_skill_missing"),
+        display_title: None,
+        description: None,
+        instructions: None,
+        source: String::from("test"),
+        metadata: None,
+        file_content: None,
+        file_name: None,
+        file_type: None,
+        created_by: String::from("user"),
+        updated_by: String::from("user"),
+    };
+    assert!(matches!(
+        repository.create(write).await.unwrap_err(),
+        TableError::Database(DbError::NoDbConnected)
+    ));
+    assert!(matches!(
+        repository
+            .delete("litellm_skill_missing")
             .await
             .unwrap_err(),
         TableError::Database(DbError::NoDbConnected)
