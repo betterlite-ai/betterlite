@@ -128,6 +128,11 @@ async fn skills_owned_repository_without_database_answers_no_db_connected() {
             .unwrap_err(),
         TableError::Database(DbError::NoDbConnected)
     ));
+}
+
+#[tokio::test]
+async fn skills_owned_repository_without_database_refuses_writes() {
+    let repository = OwnedSkillRepository::new(None);
     let write = SkillWrite {
         skill_id: String::from("litellm_skill_missing"),
         display_title: None,
