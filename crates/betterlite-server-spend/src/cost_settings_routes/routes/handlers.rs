@@ -37,6 +37,7 @@ use super::SuccessReply;
 use super::SwitchReply;
 use super::ValuesReply;
 use super::errors::configuration_failure;
+use super::errors::save_failure;
 use super::storage::map_value;
 use super::storage::persist;
 use super::storage::require_writable;
@@ -151,6 +152,10 @@ pub(super) async fn update_unpriced_switch(
     if let Some(response) = require_writable(state.port.as_ref()).await {
         return response;
     }
+    let _writer = match state.port.acquire_writer().await {
+        Ok(permit) => permit,
+        Err(error) => return save_failure(SETTING_PREFIX, &error.to_string()),
+    };
     if let Some(response) = persist(
         state.port.as_ref(),
         BLOCK_UNPRICED,
@@ -240,6 +245,10 @@ async fn store_map(
     message: &'static str,
     values: &JsonValue,
 ) -> Response {
+    let _writer = match port.acquire_writer().await {
+        Ok(permit) => permit,
+        Err(error) => return save_failure(prefix, &error.to_string()),
+    };
     if let Some(response) = persist(port, key, values.clone(), prefix).await {
         return response;
     }

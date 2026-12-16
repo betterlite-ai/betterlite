@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 // LiteLLM's config as the persisted rows hold it: the values a save writes and the baseline it diffs against.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -27,9 +29,29 @@ pub struct LitellmSettingUpdate {
     pub value: JsonValue,
 }
 
+// All cost keys share a configuration row, so a PATCH owns the writer from reload through publication.
+pub struct CostWriter(Arc<Semaphore>);
+
+impl Default for CostWriter {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(1)))
+    }
+}
+
+impl CostWriter {
+    pub async fn acquire(&self) -> Result<OwnedSemaphorePermit, ConfigOverlayPortError> {
+        Arc::clone(&self.0)
+            .acquire_owned()
+            .await
+            .map_err(|_error| ConfigOverlayPortError::Save)
+    }
+}
+
 // B8379 keeps the reload and B8380 the save in the binary crate this crate cannot depend on, so the cost routes reach them through this port.
 #[async_trait]
 pub trait ConfigOverlayPort: Send + Sync {
+    async fn acquire_writer(&self) -> Result<OwnedSemaphorePermit, ConfigOverlayPortError>;
+
     fn database_connected(&self) -> bool;
 
     async fn store_model_in_db(&self) -> bool;

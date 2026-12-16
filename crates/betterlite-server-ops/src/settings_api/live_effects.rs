@@ -14,7 +14,7 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_spend::cost_settings_routes::port::{
     ConfigOverlayPort, ConfigOverlayPortError, ConfigSnapshot, LitellmSettingUpdate,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
 use self::reconcile::{StoredRows, replay_persisted, stored_rows};
 use super::overlay::error::reload;
@@ -112,6 +112,10 @@ impl LiveCostSettings {
 
 #[async_trait]
 impl ConfigOverlayPort for LiveCostSettings {
+    async fn acquire_writer(&self) -> Result<OwnedSemaphorePermit, ConfigOverlayPortError> {
+        self.inputs.overrides.cost_writer.acquire().await
+    }
+
     fn database_connected(&self) -> bool {
         self.inputs.database.is_some()
     }
@@ -140,13 +144,6 @@ impl ConfigOverlayPort for LiveCostSettings {
         let Some(inner) = self.inputs.database.as_deref() else {
             return Err(ConfigOverlayPortError::Save);
         };
-        let _permit = self
-            .inputs
-            .overrides
-            .cost_writer
-            .acquire()
-            .await
-            .map_err(|_error| ConfigOverlayPortError::Save)?;
         let (mut staged, before_rows) = self.stage().await;
         // Storage can change during reload. A cost PATCH must never write resolved settings to YAML.
         if !staged.store_model_in_db_enabled() {

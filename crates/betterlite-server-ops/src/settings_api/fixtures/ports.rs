@@ -27,9 +27,12 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use tokio::sync::OwnedSemaphorePermit;
 
 #[derive(Default)]
 pub(crate) struct Ports {
+    writer: cost::CostWriter,
+    pub(crate) fail_writer: AtomicBool,
     pub(crate) database: AtomicBool,
     pub(crate) enabled: AtomicBool,
     pub(crate) unpriced: AtomicBool,
@@ -40,6 +43,13 @@ pub(crate) struct Ports {
 
 #[async_trait]
 impl cost::ConfigOverlayPort for Ports {
+    async fn acquire_writer(&self) -> Result<OwnedSemaphorePermit, cost::ConfigOverlayPortError> {
+        if self.fail_writer.load(Ordering::SeqCst) {
+            return Err(cost::ConfigOverlayPortError::Save);
+        }
+        self.writer.acquire().await
+    }
+
     fn database_connected(&self) -> bool {
         self.database.load(Ordering::SeqCst)
     }

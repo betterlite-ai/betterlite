@@ -39,6 +39,8 @@ use crate::settings_services::ports::LitellmSettingPublisher as _;
 use crate::settings_services::tests::support::{RecordingDatabase, events, parse_json, recording};
 use crate::signup_defaults_routes::testing::{Fixture, Observations};
 
+mod overlap;
+
 const MARGIN_KEY: &str = "cost_margin_config";
 const MARGIN_PATH: &str = "/config/cost_margin_config";
 const SWITCH_KEY: &str = "block_requests_for_models_without_pricing";
@@ -547,12 +549,10 @@ struct OverlapScenario {
     recorded: Arc<RecordingDatabase>,
     reached: Arc<Notify>,
     release: Arc<Notify>,
-    margin: ConfigSnapshot,
-    switch: ConfigSnapshot,
 }
 
 async fn overlap_scenario(after_commit: bool) -> OverlapScenario {
-    let (setup, recorded, reached, release) = gated_setup(after_commit);
+    let (mut setup, recorded, reached, release) = gated_setup(after_commit);
     let starting = entries(
         r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}}"#,
     );
@@ -560,42 +560,30 @@ async fn overlap_scenario(after_commit: bool) -> OverlapScenario {
         r#"{"cost_margin_config": {"openai": 0.1}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}"#,
     );
     seed_litellm(&setup, recorded.as_ref(), stored).await;
-    setup.config.lock().await.snapshot = starting.clone();
-    let margin = ConfigSnapshot {
-        values: entries(
-            r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.5}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}}"#,
-        ),
-        baseline: Some(starting.clone()),
-    };
-    let switch = ConfigSnapshot {
-        values: entries(
-            r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.1}, "block_requests_for_models_without_pricing": true, "unrelated_setting": true}}"#,
-        ),
-        baseline: Some(starting),
-    };
+    setup.overlay = fixture_with(starting.clone(), None);
+    setup.config.lock().await.snapshot = starting;
     OverlapScenario {
         setup,
         recorded,
         reached,
         release,
-        margin,
-        switch,
     }
 }
 
-async fn run_overlapping_saves(scenario: &mut OverlapScenario) {
-    let saving = scenario.setup.cost();
-    let mut save = saving.save_config(&mut scenario.margin);
+async fn run_overlapping_saves(scenario: &OverlapScenario, later: Request<Body>) {
+    let first = cost_router(&scenario.setup);
+    let margin = route_request("PATCH", MARGIN_PATH, Body::from(r#"{"openai":0.5}"#));
+    let mut save = Box::pin(send_request(&first, margin));
     assert!(save.as_mut().now_or_never().is_none());
     timeout(Duration::from_secs(5), scenario.reached.notified())
         .await
         .expect("the database save reaches the gate");
-    let other = scenario.setup.cost();
-    let mut switch_save = other.save_config(&mut scenario.switch);
-    assert!(switch_save.as_mut().now_or_never().is_none());
+    let other = cost_router(&scenario.setup);
+    let mut queued = Box::pin(send_request(&other, later));
+    assert!(queued.as_mut().now_or_never().is_none());
     scenario.release.notify_one();
-    save.await.unwrap();
-    switch_save.await.unwrap();
+    assert_eq!(save.await.0, StatusCode::OK);
+    assert_eq!(queued.await.0, StatusCode::OK);
 }
 
 fn assert_merged_cost_state(state: &ProxyConfigState) {
@@ -609,16 +597,18 @@ fn assert_merged_cost_state(state: &ProxyConfigState) {
 
 #[tokio::test]
 async fn live_effects_save_config_reconciles_persisted_row_after_commit() {
-    let mut scenario = overlap_scenario(true).await;
-    run_overlapping_saves(&mut scenario).await;
+    let scenario = overlap_scenario(true).await;
+    let switch = route_request("PATCH", SWITCH_PATH, Body::from(r#"{"enabled":true}"#));
+    run_overlapping_saves(&scenario, switch).await;
     let state = scenario.setup.config.lock().await;
     assert_merged_cost_state(&state);
 }
 
 #[tokio::test]
 async fn live_effects_save_config_merges_overlapping_section_saves() {
-    let mut scenario = overlap_scenario(false).await;
-    run_overlapping_saves(&mut scenario).await;
+    let scenario = overlap_scenario(false).await;
+    let switch = route_request("PATCH", SWITCH_PATH, Body::from(r#"{"enabled":true}"#));
+    run_overlapping_saves(&scenario, switch).await;
     let state = scenario.setup.config.lock().await;
     assert_merged_cost_state(&state);
 }
@@ -628,11 +618,9 @@ async fn live_effects_save_config_merges_overlapping_section_saves() {
 #[case::after_commit(true)]
 #[tokio::test]
 async fn live_effects_save_config_keeps_the_last_committed_margin_save(#[case] after_commit: bool) {
-    let mut scenario = overlap_scenario(after_commit).await;
-    scenario.switch.values = entries(
-        r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.9}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}}"#,
-    );
-    run_overlapping_saves(&mut scenario).await;
+    let scenario = overlap_scenario(after_commit).await;
+    let later = route_request("PATCH", MARGIN_PATH, Body::from(r#"{"openai":0.9}"#));
+    run_overlapping_saves(&scenario, later).await;
     let raw = r#"{"cost_margin_config": {"openai": 0.9}, "block_requests_for_models_without_pricing": false, "unrelated_setting": true}"#;
     assert_eq!(
         scenario.recorded.stored(Section::LitellmSettings),
@@ -649,34 +637,20 @@ async fn live_effects_save_config_keeps_the_last_committed_margin_save(#[case] a
 #[tokio::test]
 async fn live_effects_save_config_merges_overlapping_saves_without_a_baseline_section() {
     let (setup, recorded, reached, release) = gated_setup(true);
-    let baseline = BTreeMap::new();
-    let mut margin = ConfigSnapshot {
-        values: entries(r#"{"litellm_settings": {"cost_margin_config": {"openai": 0.5}}}"#),
-        baseline: Some(baseline.clone()),
+    let scenario = OverlapScenario {
+        setup,
+        recorded,
+        reached,
+        release,
     };
-    let mut switch = ConfigSnapshot {
-        values: entries(
-            r#"{"litellm_settings": {"block_requests_for_models_without_pricing": true}}"#,
-        ),
-        baseline: Some(baseline),
-    };
-    let live = setup.cost();
-    let mut margin_save = live.save_config(&mut margin);
-    assert!(margin_save.as_mut().now_or_never().is_none());
-    timeout(Duration::from_secs(5), reached.notified())
-        .await
-        .expect("the margin database save reaches the gate");
-    let mut switch_save = live.save_config(&mut switch);
-    assert!(switch_save.as_mut().now_or_never().is_none());
-    release.notify_one();
-    margin_save.await.unwrap();
-    switch_save.await.unwrap();
+    let switch = route_request("PATCH", SWITCH_PATH, Body::from(r#"{"enabled":true}"#));
+    run_overlapping_saves(&scenario, switch).await;
     let raw = r#"{"cost_margin_config": {"openai": 0.5}, "block_requests_for_models_without_pricing": true}"#;
     assert_eq!(
-        recorded.stored(Section::LitellmSettings),
+        scenario.recorded.stored(Section::LitellmSettings),
         Some(entries(raw))
     );
-    let state = setup.config.lock().await;
+    let state = scenario.setup.config.lock().await;
     assert_eq!(
         state.snapshot.get("litellm_settings"),
         Some(&parse_json(raw))
