@@ -262,7 +262,8 @@ impl Harness {
                 Arc::clone(&self.lookup.manager),
                 raw.convert(&BTreeMap::new()).unwrap(),
                 Some(VerifySetting::Bool(false)),
-            ),
+            )
+            .expect("the retirement worker starts"),
             handle,
             periodic_reloads: Arc::clone(&self.periodic_reloads),
             reload_sources: self.reload_sources.clone(),

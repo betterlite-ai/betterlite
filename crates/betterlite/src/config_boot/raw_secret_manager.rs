@@ -13,7 +13,7 @@ use betterlite_config::tls::VerifySetting;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::SecretValue;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
-use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_lookup::manager::{ManagerState, SharedManager};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use secrecy::ExposeSecret as _;
@@ -70,10 +70,12 @@ impl RawSecretManager {
         litellm_ssl_verify: Option<&VerifySetting>,
     ) -> Result<(), RawSecretManagerError> {
         let cell = &self.lookup.manager;
-        let initial = cell.read().unwrap_or_else(PoisonError::into_inner).clone();
-        if Self::has_client(initial.as_deref()) {
+        let snapshot = cell.read().unwrap_or_else(PoisonError::into_inner);
+        if Self::has_client(snapshot.as_deref()) {
             return Ok(());
         }
+        let initial = (*snapshot).clone();
+        drop(snapshot);
         let Some(raw_system) = projection.key_management_system.as_deref() else {
             return Ok(());
         };
@@ -95,11 +97,12 @@ impl RawSecretManager {
             env,
             litellm_ssl_verify,
         )?;
-        let mut current = self
-            .lookup
-            .manager
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        Self::install_if_uninitialized(cell, state);
+        Ok(())
+    }
+
+    fn install_if_uninitialized(cell: &SharedManager, state: ManagerState) {
+        let mut current = cell.write().unwrap_or_else(PoisonError::into_inner);
         // the NoneType placeholder is no client, so a retry replaces it while a real manager stays
         if current
             .as_ref()
@@ -107,8 +110,6 @@ impl RawSecretManager {
         {
             *current = Some(Arc::new(state));
         }
-        drop(current);
-        Ok(())
     }
     // LiteLLM returns on secret_manager_client is not None; the NoneType placeholder stands for no client
     fn has_client(snapshot: Option<&ManagerState>) -> bool {

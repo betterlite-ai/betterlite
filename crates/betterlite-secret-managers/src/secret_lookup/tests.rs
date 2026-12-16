@@ -4,7 +4,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::sync::{Arc, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError, Weak};
 use std::time::Instant;
 
 use rstest::rstest;
@@ -17,7 +17,8 @@ use crate::custom_interface::{
 use crate::oidc::http_timeouts::OidcHttpTimeouts;
 use crate::secret_lookup::SecretLookup;
 use crate::secret_lookup::SecretValue;
-use crate::secret_lookup::manager::SharedManager;
+use crate::secret_lookup::manager::{ManagerState, SharedManager};
+use crate::secret_lookup::ports::{OidcHttp, OidcHttpError, OidcRequest, OidcResponse};
 use crate::secret_read_dispatch::SecretManagerClient;
 use crate::secret_read_dispatch::settings::SecretManagerSettings;
 use crate::secret_types::{KeyManagementSystem, SecretAccessMode};

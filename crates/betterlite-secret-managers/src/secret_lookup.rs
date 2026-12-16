@@ -23,6 +23,11 @@ mod tests;
 
 const OIDC_PREFIX: &str = "oidc/";
 
+enum ResolvedSecretName {
+    Token(Option<SecretValue>),
+    Name(String),
+}
+
 #[derive(Debug, Clone)]
 pub enum SecretValue {
     Text(SecretString),
@@ -73,12 +78,29 @@ impl SecretLookup {
         secret_name: &str,
         default_value: Option<SecretValue>,
     ) -> Result<Option<SecretValue>, SecretLookupError> {
+        let resolved_name = match self.resolve_secret_name(env, secret_name)? {
+            ResolvedSecretName::Token(token) => return Ok(token),
+            ResolvedSecretName::Name(name) => name,
+        };
         let current = self
             .manager
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        self.get_secret_with_manager(current.as_deref(), env, secret_name, default_value)
+        self.get_secret_with_manager(current.as_deref(), env, &resolved_name, default_value)
+    }
+
+    fn resolve_secret_name(
+        &self,
+        env: &BTreeMap<String, String>,
+        secret_name: &str,
+    ) -> Result<ResolvedSecretName, SecretLookupError> {
+        let resolved_name = os_environ::resolve(secret_name);
+        let Some(oidc_name) = resolved_name.strip_prefix(OIDC_PREFIX) else {
+            return Ok(ResolvedSecretName::Name(resolved_name));
+        };
+        let token = oidc::read(self, env, &resolved_name, oidc_name)?;
+        Ok(ResolvedSecretName::Token(token))
     }
 
     pub fn get_secret_with_manager(
@@ -115,10 +137,10 @@ impl SecretLookup {
         fallback: Option<SecretValue>,
     ) -> Result<Option<SecretString>, SecretLookupError> {
         let secret = self.get_secret(environment, name, fallback)?;
-        let Some(SecretValue::Text(text)) = secret else {
-            return Ok(None);
-        };
-        Ok(Some(text))
+        match secret {
+            Some(SecretValue::Text(text)) => Ok(Some(text)),
+            Some(SecretValue::Bool(_)) | None => Ok(None),
+        }
     }
 
     pub fn get_secret_bool(

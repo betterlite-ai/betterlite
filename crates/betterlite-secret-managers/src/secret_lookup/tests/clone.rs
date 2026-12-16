@@ -112,6 +112,48 @@ impl CustomSecretManager for ClearingManager {
     }
 }
 
+struct SnapshotWatchingHttp {
+    observed: Arc<Mutex<usize>>,
+    manager: Weak<ManagerState>,
+}
+
+impl OidcHttp for SnapshotWatchingHttp {
+    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
+        *self.observed.lock().unwrap_or_else(PoisonError::into_inner) = self.manager.strong_count();
+        Ok(OidcResponse {
+            status: 200,
+            body: b"google-token".to_vec(),
+        })
+    }
+}
+
+#[test]
+fn oidc_read_does_not_clone_the_installed_manager() {
+    let mut lookup = base_lookup();
+    let state = Arc::new(manager_state(
+        custom_client(ManagerReply::Text("manager-value")),
+        Some(SecretManagerSettings::default()),
+    ));
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&state));
+    let observed = Arc::new(Mutex::new(0_usize));
+    lookup.oidc_http = Arc::new(SnapshotWatchingHttp {
+        observed: Arc::clone(&observed),
+        manager: Arc::downgrade(&state),
+    });
+    drop(state);
+    let value = lookup
+        .get_secret(&BTreeMap::new(), "oidc/google/audience", None)
+        .expect("the OIDC read succeeds");
+    assert_eq!(text_value(value.as_ref()).as_deref(), Some("google-token"));
+    assert_eq!(
+        *observed.lock().unwrap_or_else(PoisonError::into_inner),
+        1_usize
+    );
+}
+
 #[test]
 fn a_manager_read_holds_no_selection_lock() {
     let lookup = base_lookup();
