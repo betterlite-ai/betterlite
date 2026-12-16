@@ -1,5 +1,6 @@
 pub mod adapters;
 pub mod ports;
+pub mod session_hooks;
 pub mod startup;
 pub mod state;
 pub mod v3_limiter;

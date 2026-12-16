@@ -141,6 +141,7 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
     let mut parts = RouterParts::from_config(config, cache_enabled);
     parts.entries = entries;
     parts.search_tools = search_tools;
+    parts.timezones = timezones.clone();
     let router = ProxyRouter::build(parts)?;
     if !handle.install(router) {
         warn!("RouterHandle already holds a router; startup router was not installed");
