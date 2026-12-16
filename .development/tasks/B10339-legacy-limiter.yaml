@@ -54,6 +54,8 @@ scope:
     - crates/betterlite-server/src/proxy_logging/state.rs
     - crates/betterlite-server/src/proxy_logging/startup.rs
     - crates/betterlite-rate-limit/src/rate_limiters/legacy_rate_limit_counters.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/support_guardrails.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/__init__.py#L33-L34
