@@ -74,7 +74,7 @@ async fn fail_logger(
 async fn assert_slot_state(fixture: &LegacyFixture, hash: &str, requests: i64, active: usize) {
     let key = key_for(&fixture.limiter, hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, requests);
-    assert_eq!(fixture.limiter.handler.admissions.len(), active);
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), active);
 }
 
 async fn log_success(
@@ -255,7 +255,7 @@ async fn legacy_failure_callback_releases_global_and_key_only_once() {
         read_entry(&fixture.limiter, "global_max_parallel_requests").await,
         Some(LegacyCacheValue::Count(0))
     );
-    assert!(fixture.limiter.handler.admissions.is_empty());
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
     let replay = fail_via_callback(&fixture, &mut admitted, &caller_auth, &error).await;
     assert!(matches!(replay, FailureReply::Original));
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
@@ -273,7 +273,7 @@ async fn legacy_success_logger_cleans_admission_when_call_id_excluded() {
     let admitted = admit_call(&fixture, &caller_auth, "call-success").await;
     assert!(admission_token(&admitted).is_some());
     let admissions = &fixture.limiter.handler.admissions;
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
     let excluded_fields = vec![String::from("litellm_call_id")];
@@ -286,7 +286,7 @@ async fn legacy_success_logger_cleans_admission_when_call_id_excluded() {
     )
     .await;
     assert!(logged);
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
 
@@ -297,13 +297,13 @@ async fn legacy_success_logger_ignores_payload_call_id_without_call_details() {
     let hash = hashed_key(&caller_auth);
     let mut admitted = admit_call(&fixture, &caller_auth, "call-success").await;
     let admissions = &fixture.limiter.handler.admissions;
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     assert!(!log_success(&fixture, "call-success", IndexMap::new(), &hash, &[]).await);
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     let _updated = run_success_hook(&fixture, &caller_auth, &mut admitted)
         .await
         .expect("the post-call runs");
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[tokio::test]
@@ -317,7 +317,7 @@ async fn legacy_success_with_shared_call_id_keeps_other_admission() {
     let _updated = run_success_hook(&fixture, &caller_auth, &mut first)
         .await
         .expect("the post-call runs");
-    assert_eq!(fixture.limiter.handler.admissions.len(), 1_usize);
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 1_usize);
     let excluded_fields = vec![String::from("litellm_call_id")];
     let logged = log_success(
         &fixture,
@@ -340,7 +340,7 @@ async fn legacy_success_hook_cleans_admission_when_settlement_errors() {
     let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let mut admitted = admit_data(&fixture, &caller_auth, r#"{"model":"gpt-test"}"#).await;
     let admissions = &fixture.limiter.handler.admissions;
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     let error = fixture
         .limiter
         .proxy_hook
@@ -348,5 +348,5 @@ async fn legacy_success_hook_cleans_admission_when_settlement_errors() {
         .await
         .expect_err("the post-call needs the authenticated key");
     assert_eq!(exception(error).code, "500");
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
 }

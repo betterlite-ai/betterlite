@@ -425,7 +425,7 @@ async fn legacy_success_hook_and_logger_clean_admission() {
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
     let admissions = &fixture.limiter.handler.admissions;
-    assert!(!admissions.is_empty());
+    assert_ne!(admissions.active_count(), 0_usize);
     let _updated = fixture
         .limiter
         .proxy_hook
@@ -436,7 +436,7 @@ async fn legacy_success_hook_and_logger_clean_admission() {
         )
         .await
         .expect("the post-call runs");
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     let call = success_call(
         details(r#"{"litellm_call_id":"call-success"}"#),
         decision(r#"{"object":"chat.completion","usage":{"total_tokens":0}}"#),
@@ -453,7 +453,7 @@ async fn legacy_success_hook_and_logger_clean_admission() {
         .async_log_success_call(Arc::new(event), call)
         .await
         .expect("the success logs");
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[tokio::test]
@@ -584,7 +584,7 @@ async fn legacy_failure_logger_skips_release_without_key_and_clears_admission() 
         .await
         .expect("the failure logs");
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert!(fixture.limiter.handler.admissions.is_empty());
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
 }
 
 #[tokio::test]
@@ -620,7 +620,7 @@ async fn legacy_failure_logger_releases_key_and_global_slots() {
         read_entry(&fixture.limiter, "global_max_parallel_requests").await,
         Some(LegacyCacheValue::Count(-1))
     );
-    assert!(fixture.limiter.handler.admissions.is_empty());
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
 }
 
 #[tokio::test]

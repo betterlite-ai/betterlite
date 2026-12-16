@@ -7,6 +7,7 @@ use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_principal_metadata::principal::logged_api_key;
 use betterlite_core::routes::CallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
@@ -179,8 +180,10 @@ impl ProxyCallback for LegacyHandler {
         }
         let (metadata_key, global_max_parallel_requests) =
             events::request_failure_metadata(request_data);
-        let user_api_key =
-            metadata_key.or_else(|| events::authenticated_user_key(user_api_key_dict));
+        let user_api_key = metadata_key.or_else(|| {
+            let facts = events::principal_facts(user_api_key_dict);
+            logged_api_key(&facts).map(str::to_owned)
+        });
         let failure = FailureEvent {
             user_api_key: user_api_key.as_deref(),
             global_max_parallel_requests,

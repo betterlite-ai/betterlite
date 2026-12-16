@@ -5,7 +5,6 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::session_token_codec::record::SessionRecord;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
-use betterlite_core::api::request_principal_metadata::principal::logged_api_key;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::callback_logger::event::SuccessCall;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
@@ -119,35 +118,15 @@ pub(super) fn request_failure_metadata(data: &JsonMap) -> (Option<String>, Optio
     let Some(JsonValue::Object(metadata)) = data.get("metadata") else {
         return (None, None);
     };
-    let user_api_key = match metadata.get("user_api_key") {
-        Some(JsonValue::String(key)) => Some(key.clone()),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_),
-        )
-        | None => None,
-    };
-    let global_cap = match metadata.get("global_max_parallel_requests") {
-        Some(JsonValue::Number(number)) => whole_i64(number),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::String(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_),
-        )
-        | None => None,
-    };
+    let user_api_key = metadata
+        .get("user_api_key")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    let global_cap = metadata
+        .get("global_max_parallel_requests")
+        .and_then(JsonValue::as_number)
+        .and_then(whole_i64);
     (user_api_key, global_cap)
-}
-
-#[must_use]
-pub(super) fn authenticated_user_key(auth: &UserAPIKeyAuth) -> Option<String> {
-    let facts = principal_facts(auth);
-    logged_api_key(&facts).map(str::to_owned)
 }
 
 #[must_use]

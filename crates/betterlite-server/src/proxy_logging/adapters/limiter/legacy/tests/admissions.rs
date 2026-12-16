@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_principal_metadata::principal::logged_api_key;
 use betterlite_models::decisions::Json;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::clock::LegacyClock;
 use indexmap::IndexMap;
@@ -46,28 +47,27 @@ fn event_carrier(token: Json) -> IndexMap<String, Json> {
 #[test]
 fn legacy_admissions_track_tokens_until_released_or_settled() {
     let (_clock, admissions) = direct_admissions();
-    assert_eq!(admissions.len(), 0_usize);
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     assert!(!admissions.finish_failure(None));
     assert!(!admissions.finish_failure(Some("unknown-token")));
     admissions.finish_success_hook(None);
     admissions.finish_success_hook(Some("unknown-token"));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     let first = admissions.admit(Some("call-1"));
     assert_eq!(first.len(), 36_usize);
-    assert_eq!(admissions.len(), 1_usize);
-    assert!(!admissions.is_empty());
+    assert_eq!(admissions.active_count(), 1_usize);
+    assert_ne!(admissions.active_count(), 0_usize);
     let second = admissions.admit(None);
     assert_ne!(first, second);
-    assert_eq!(admissions.len(), 2_usize);
+    assert_eq!(admissions.active_count(), 2_usize);
     assert!(admissions.finish_failure(Some(first.as_str())));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     assert!(!admissions.finish_failure(Some(first.as_str())));
     assert!(admissions.finish_failure(Some(second.as_str())));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     let settled = admissions.admit(Some("call-2"));
     admissions.finish_success_hook(Some(settled.as_str()));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     assert!(!admissions.finish_failure(Some(settled.as_str())));
 }
 
@@ -76,38 +76,38 @@ fn legacy_admissions_success_logger_settles_unambiguous_call_ids() {
     let (_clock, admissions) = direct_admissions();
     admissions.finish_success_logger(None);
     admissions.finish_success_logger(Some("missing"));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     let solo = admissions.admit(Some("solo"));
     admissions.finish_success_logger(Some("solo"));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     assert!(!admissions.finish_failure(Some(solo.as_str())));
     let hooked = admissions.admit(Some("hooked"));
     admissions.finish_success_hook(Some(hooked.as_str()));
     let hooked_again = admissions.admit(Some("hooked"));
     admissions.finish_success_logger(Some("hooked"));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     assert!(!admissions.finish_failure(Some(hooked_again.as_str())));
     let first = admissions.admit(Some("shared"));
     let second = admissions.admit(Some("shared"));
     admissions.finish_success_logger(Some("shared"));
-    assert_eq!(admissions.len(), 2_usize);
+    assert_eq!(admissions.active_count(), 2_usize);
     admissions.finish_success_hook(Some(second.as_str()));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     admissions.finish_success_logger(Some("shared"));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     assert!(admissions.finish_failure(Some(first.as_str())));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     let triple = [
         admissions.admit(Some("triple")),
         admissions.admit(Some("triple")),
         admissions.admit(Some("triple")),
     ];
     admissions.finish_success_logger(Some("triple"));
-    assert_eq!(admissions.len(), 3_usize);
+    assert_eq!(admissions.active_count(), 3_usize);
     triple
         .iter()
         .for_each(|token| assert!(admissions.finish_failure(Some(token.as_str()))));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[test]
@@ -121,9 +121,9 @@ fn legacy_admissions_refresh_duplicate_receipt_expiry() {
     admissions.finish_success_hook(Some(second.as_str()));
     clock.advance(HALF_TTL_SECONDS);
     admissions.finish_success_logger(Some("shared"));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     assert!(admissions.finish_failure(Some(third.as_str())));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[test]
@@ -134,16 +134,16 @@ fn legacy_admissions_count_repeated_duplicate_successes() {
     let third = admissions.admit(Some("shared"));
     admissions.finish_success_hook(Some(first.as_str()));
     admissions.finish_success_hook(Some(second.as_str()));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     assert!(admissions.finish_failure(Some(third.as_str())));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     let active = admissions.admit(Some("shared"));
     admissions.finish_success_logger(Some("shared"));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     admissions.finish_success_logger(Some("shared"));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     admissions.finish_success_logger(Some("shared"));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     assert!(!admissions.finish_failure(Some(active.as_str())));
 }
 
@@ -152,14 +152,14 @@ fn legacy_admissions_expire_entries_and_receipts_at_the_ttl_boundary() {
     let (clock, admissions) = direct_admissions();
     let old = admissions.admit(Some("old"));
     clock.advance(ADMISSION_TTL_SECONDS.saturating_sub(1_i64));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     clock.advance(1);
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     assert!(!admissions.finish_failure(Some(old.as_str())));
     let expiring = admissions.admit(Some("expiring"));
     clock.advance(ADMISSION_TTL_SECONDS);
     assert!(!admissions.finish_failure(Some(expiring.as_str())));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     clock.set(fixture_moment());
     let first = admissions.admit(Some("shared"));
     let second = admissions.admit(Some("shared"));
@@ -167,9 +167,9 @@ fn legacy_admissions_expire_entries_and_receipts_at_the_ttl_boundary() {
     clock.advance(ADMISSION_TTL_SECONDS.saturating_sub(1_i64));
     let late = admissions.admit(Some("shared"));
     clock.advance(1);
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     admissions.finish_success_logger(Some("shared"));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     assert!(!admissions.finish_failure(Some(late.as_str())));
     assert!(!admissions.finish_failure(Some(second.as_str())));
     let first_inside = admissions.admit(Some("inside"));
@@ -177,16 +177,16 @@ fn legacy_admissions_expire_entries_and_receipts_at_the_ttl_boundary() {
     admissions.finish_success_hook(Some(first_inside.as_str()));
     clock.advance(ADMISSION_TTL_SECONDS.saturating_sub(1_i64));
     admissions.finish_success_logger(Some("inside"));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     assert!(admissions.finish_failure(Some(second_inside.as_str())));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[test]
 fn legacy_admissions_cap_entries_and_evict_the_oldest() {
     let (_clock, admissions) = direct_admissions();
     let tokens = admit_many(&admissions, MAX_ADMISSIONS);
-    assert_eq!(admissions.len(), MAX_ADMISSIONS);
+    assert_eq!(admissions.active_count(), MAX_ADMISSIONS);
     let first = tokens.first().expect("the first token exists").clone();
     let second = tokens
         .get(1_usize)
@@ -194,12 +194,15 @@ fn legacy_admissions_cap_entries_and_evict_the_oldest() {
         .clone();
     let last = tokens.last().expect("the last token exists").clone();
     let extra = admissions.admit(None);
-    assert_eq!(admissions.len(), MAX_ADMISSIONS);
+    assert_eq!(admissions.active_count(), MAX_ADMISSIONS);
     assert!(!admissions.finish_failure(Some(first.as_str())));
     assert!(admissions.finish_failure(Some(second.as_str())));
     assert!(admissions.finish_failure(Some(last.as_str())));
     assert!(admissions.finish_failure(Some(extra.as_str())));
-    assert_eq!(admissions.len(), MAX_ADMISSIONS.saturating_sub(3_usize));
+    assert_eq!(
+        admissions.active_count(),
+        MAX_ADMISSIONS.saturating_sub(3_usize)
+    );
 }
 
 #[test]
@@ -207,22 +210,22 @@ fn legacy_admissions_cap_success_receipts_and_evict_the_oldest() {
     let (_clock, admissions) = direct_admissions();
     (0..MAX_ADMISSIONS)
         .for_each(|index| make_success_receipt(&admissions, &format!("call-{index}")));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     let extra_first = admissions.admit(Some("extra"));
     let extra_second = admissions.admit(Some("extra"));
     admissions.finish_success_hook(Some(extra_first.as_str()));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     assert!(admissions.finish_failure(Some(extra_second.as_str())));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     let active_oldest = admissions.admit(Some("call-0"));
     admissions.finish_success_logger(Some("call-0"));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
     assert!(!admissions.finish_failure(Some(active_oldest.as_str())));
     let active_second = admissions.admit(Some("call-1"));
     admissions.finish_success_logger(Some("call-1"));
-    assert_eq!(admissions.len(), 1_usize);
+    assert_eq!(admissions.active_count(), 1_usize);
     assert!(admissions.finish_failure(Some(active_second.as_str())));
-    assert!(admissions.is_empty());
+    assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[test]
@@ -334,17 +337,20 @@ fn legacy_events_parse_request_failure_metadata() {
 #[test]
 fn legacy_events_derive_authenticated_user_key() {
     let regular = auth(r#"{"api_key":"key-1"}"#);
+    let regular_facts = events::principal_facts(&regular);
     assert_eq!(
-        events::authenticated_user_key(&regular),
+        logged_api_key(&regular_facts).map(str::to_owned),
         Some(hashed_key(&regular))
     );
     let session = auth(
         r#"{"api_key":"key-1","key_alias":"alias-1","is_session_token":true,"max_budget":12.5,"team_id":"team-1","team_alias":"team-alias","project_id":"project-1","org_id":"org-1","user_id":"user-1","budget_reset_at":"2024-01-01T00:00:00"}"#,
     );
+    let session_facts = events::principal_facts(&session);
     assert_eq!(
-        events::authenticated_user_key(&session),
+        logged_api_key(&session_facts).map(str::to_owned),
         Some(String::from("alias-1"))
     );
     let missing = auth("{}");
-    assert_eq!(events::authenticated_user_key(&missing), None);
+    let missing_facts = events::principal_facts(&missing);
+    assert_eq!(logged_api_key(&missing_facts), None);
 }

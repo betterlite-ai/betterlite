@@ -109,7 +109,7 @@ async fn legacy_failure_logger_frees_slot_when_admitted_payload_fields_are_exclu
     assert_eq!(event.payload.id, "call-admitted");
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert!(fixture.limiter.handler.admissions.is_empty());
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
 }
 
 #[tokio::test]
@@ -138,7 +138,7 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payloa
     assert!(event.payload.litellm_call_id.is_none());
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(fixture.limiter.handler.admissions.len(), 1_usize);
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 1_usize);
 }
 
 #[tokio::test]
@@ -149,7 +149,7 @@ async fn legacy_rejected_call_leaves_admission_empty() {
     let _refused = run_pre_call(&fixture.limiter, &caller_auth, &data)
         .await
         .expect_err("the zero limit refuses the call");
-    assert!(fixture.limiter.handler.admissions.is_empty());
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
 }
 
 #[tokio::test]
@@ -157,8 +157,8 @@ async fn legacy_admitted_call_keeps_admission_without_failure_callback() {
     let fixture = fixture();
     let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let _admitted = admit_call(&fixture, &caller_auth, "call-admitted").await;
-    assert!(!fixture.limiter.handler.admissions.is_empty());
-    assert_eq!(fixture.limiter.handler.admissions.len(), 1_usize);
+    assert_ne!(fixture.limiter.handler.admissions.active_count(), 0_usize);
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 1_usize);
 }
 
 #[tokio::test]
@@ -190,7 +190,7 @@ async fn legacy_admitted_failure_with_rejection_headers_releases_only_admitted_s
     assert_eq!(requests_for(&fixture.limiter, &second_key).await, 0);
     let first_key = key_for(&fixture.limiter, &first_hash);
     assert_eq!(requests_for(&fixture.limiter, &first_key).await, 1);
-    assert_eq!(fixture.limiter.handler.admissions.len(), 1_usize);
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 1_usize);
 }
 
 #[rstest]
@@ -220,7 +220,7 @@ async fn legacy_failure_logger_releases_slot_for_provider_error_messages(
     assert!(error_str.contains(message));
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert!(fixture.limiter.handler.admissions.is_empty());
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
 }
 
 #[tokio::test]
@@ -249,7 +249,7 @@ async fn legacy_global_rejection_failure_keeps_global_and_key_counts() {
     );
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
-    assert_eq!(fixture.limiter.handler.admissions.len(), 2_usize);
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 2_usize);
 }
 
 #[tokio::test]
@@ -333,7 +333,7 @@ async fn legacy_failure_logger_keeps_slot_when_rejection_gains_call_id_during_lo
     );
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(fixture.limiter.handler.admissions.len(), 1_usize);
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 1_usize);
 }
 
 #[tokio::test]
@@ -353,5 +353,5 @@ async fn legacy_failure_logger_releases_admitted_call_despite_payload_call_id() 
     assert_eq!(event.payload.id, "unknown-call");
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert!(fixture.limiter.handler.admissions.is_empty());
+    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
 }

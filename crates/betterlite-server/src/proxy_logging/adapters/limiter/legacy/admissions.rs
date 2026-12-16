@@ -145,16 +145,11 @@ impl LegacyAdmissions {
     }
 
     #[must_use]
-    pub(super) fn len(&self) -> usize {
+    pub(super) fn active_count(&self) -> usize {
         let now = self.clock.now();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         prune(&mut state, now);
         state.entries.len()
-    }
-
-    #[must_use]
-    pub(super) fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 }
 
@@ -184,23 +179,12 @@ pub(super) fn set_request_token(metadata: &mut JsonMap, token: &str) {
 
 #[must_use]
 pub(super) fn request_token(data: &JsonMap) -> Option<&str> {
-    let Some(JsonValue::Object(metadata)) = data.get("metadata") else {
-        return None;
-    };
-    let Some(JsonValue::Object(carrier)) = metadata.get(ADMISSION_METADATA_KEY) else {
-        return None;
-    };
-    match carrier.get(TOKEN_FIELD) {
-        Some(JsonValue::String(token)) => Some(token.as_str()),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_),
-        )
-        | None => None,
-    }
+    data.get("metadata")
+        .and_then(JsonValue::as_object)
+        .and_then(|metadata| metadata.get(ADMISSION_METADATA_KEY))
+        .and_then(JsonValue::as_object)
+        .and_then(|carrier| carrier.get(TOKEN_FIELD))
+        .and_then(JsonValue::as_str)
 }
 
 #[must_use]
