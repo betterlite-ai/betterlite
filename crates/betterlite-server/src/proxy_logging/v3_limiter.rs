@@ -1,5 +1,4 @@
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Instant;
 
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -8,7 +7,7 @@ use betterlite_config::sections::dynamic_rate_limit_health;
 use betterlite_config::sections::rate_limiter_settings::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_enqueued_refund::EnqueuedTokenRefund;
-use betterlite_core::api::batch_enqueued_reserve::{BatchEnqueuedTokenSettings, Monotonic};
+use betterlite_core::api::batch_enqueued_reserve::BatchEnqueuedTokenSettings;
 // ast-grep-ignore: no-long-names
 use betterlite_rate_limit::atomic_counter::lua_script::CHECK_AND_INCREMENT_BY_N_SCRIPT as CHECK_SCRIPT;
 use betterlite_rate_limit::concurrency_gauges::ConcurrencyGauges;
@@ -38,16 +37,16 @@ use betterlite_rate_limit::token_estimation::services::{
 use betterlite_rate_limit::windowed_admission::{UuidSlotIds, WindowedAdmission};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
-use uuid::Uuid;
 
-use crate::proxy_logging::v3_limiter::caches::{
-    UsageBatchTokenStore, UsageCachePorts, UsageLocalStore,
-};
+use crate::proxy_logging::v3_limiter::batch::install::install_batch_limiter;
+use crate::proxy_logging::v3_limiter::batch::ports::files::ProviderFileRuntime;
+use crate::proxy_logging::v3_limiter::caches::{UsageBatchTokenStore, UsageCachePorts};
 use crate::proxy_logging::v3_limiter::scripts::{
     BatchScripts, POP_RESERVATION_SCRIPT, REFUND_ENQUEUED_TOKENS_SCRIPT,
     RESERVE_ENQUEUED_TOKENS_SCRIPT, SAVE_RESERVATION_SCRIPT, SystemLimiterClock, script_registrar,
 };
 
+pub mod batch;
 pub mod caches;
 pub mod hook_ports;
 pub mod scripts;
@@ -80,6 +79,19 @@ pub struct V3Limiter {
 
 #[must_use]
 pub fn v3_limiter(inputs: V3LimiterInputs) -> V3Limiter {
+    let (hook, batch_shared) = build_limiter(inputs);
+    let batch_store = install_batch_limiter(&hook, batch_shared, None);
+    V3Limiter { hook, batch_store }
+}
+
+#[must_use]
+pub fn v3_limiter_with_runtime(inputs: V3LimiterInputs, runtime: ProviderFileRuntime) -> V3Limiter {
+    let (hook, batch_shared) = build_limiter(inputs);
+    let batch_store = install_batch_limiter(&hook, batch_shared, Some(runtime));
+    V3Limiter { hook, batch_store }
+}
+
+fn build_limiter(inputs: V3LimiterInputs) -> (Arc<RateLimitPreCallHook>, batch::BatchShared) {
     let V3LimiterInputs {
         settings,
         health_settings,
@@ -88,6 +100,7 @@ pub fn v3_limiter(inputs: V3LimiterInputs) -> V3Limiter {
         ports,
     } = inputs;
     let scripts = ScriptSet::new(&usage_cache);
+    let batch_shared = batch::BatchShared::new(Arc::clone(&usage_cache), &scripts);
     let stores = build_stores(Arc::clone(&usage_cache), &scripts);
     let clock: Arc<dyn LimiterClock> = Arc::new(SystemLimiterClock);
     let limits = build_limits(
@@ -109,14 +122,13 @@ pub fn v3_limiter(inputs: V3LimiterInputs) -> V3Limiter {
         model_groups: Box::new(SharedModelGroups(Arc::clone(&ports.model_groups))),
         batch_limiter: StdMutex::new(None),
     });
-    let batch_store = build_batch_store(usage_cache, &scripts);
     let hook = build_hook(
         assembly,
         ports,
         tasks,
         health_settings.error_threshold_per_minute,
     );
-    V3Limiter { hook, batch_store }
+    (hook, batch_shared)
 }
 
 struct CacheStores {
@@ -188,19 +200,12 @@ fn build_limits(
     ParallelLimits { gauges, admission }
 }
 
-fn build_batch_store(
-    cache: Arc<DualCache<LocalMemoryOps>>,
-    scripts: &ScriptSet,
-) -> Arc<dyn BatchEnqueuedTokenStore> {
-    let batch_scripts = scripts.batch_scripts();
-    let started = Instant::now();
-    let monotonic: Monotonic = Arc::new(move || started.elapsed().as_secs_f64());
-    let local_store = UsageLocalStore { cache };
+fn build_batch_store(shared: &mut batch::BatchShared) -> Arc<dyn BatchEnqueuedTokenStore> {
     let service = EnqueuedTokenRefund {
-        clock: monotonic,
-        scripts: batch_scripts,
-        store: Arc::new(StdMutex::new(local_store)),
-        owner: Uuid::new_v4().simple().to_string(),
+        clock: Arc::clone(&shared.monotonic),
+        scripts: shared.store_scripts.take(),
+        store: Arc::clone(&shared.local_store),
+        owner: shared.owner.clone(),
         settings: BatchEnqueuedTokenSettings::default(),
         limits: ApiLimits::default(),
     };

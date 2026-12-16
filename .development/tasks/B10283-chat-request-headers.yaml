@@ -282,6 +282,8 @@ out_of_scope:
   - "extra_headers on aleph_alpha and oobabooga: _complete_aleph_alpha (main.py L2998-L3046) and _complete_oobabooga (main.py L3301-L3334) pass no headers."
   - "extra_headers on Bedrock chat: B028's converse call takes the supplied extra_headers and signs them."
   - "The adapters that already send both keys (azure, foundry, B036's xai_mistral) keep their own reader and order; beyond the seven sites, only the four readers swap."
+  - "The order of header names that differ only in letter case (x-trace and X-Trace, content-type and Content-Type). Exact names keep LiteLLM's order and position; case variants keep their values but may go out in another order or position, in replay, the Gemini and cache header maps and the partner streaming path. docs/deviations/B10283.yaml records it, and a review does not ask to restore it (architect, 12-16)."
+  - "Sending a caller's authorization header in another letter case beside the provider's own Authorization, as on Vertex partner streaming. The adapter drops it; the deviations file records that as a security deviation, since two credentials in one request reach the upstream otherwise."
 pitfalls:
   - "legacy_dispatch/proxy.rs is at 296 lines and vertex_dispatch/gemini.rs and anthropic_dispatch/gateway/call.rs at 293, so each site there is one insert_headers or supplied_headers call; anything longer moves out of those files."
   - "regional `dispatched` already takes five arguments; carry the headers inside a value it already takes (one input struct with messages and options) rather than as a sixth."
