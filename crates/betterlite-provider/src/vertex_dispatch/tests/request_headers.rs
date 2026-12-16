@@ -302,7 +302,7 @@ fn cacheable_body() -> String {
     )
 }
 
-fn serve_batch<const N: usize>(listener: TcpListener, answers: [Vec<u8>; N]) -> Vec<Request> {
+fn serve_batch<const N: usize>(listener: &TcpListener, answers: [Vec<u8>; N]) -> Vec<Request> {
     let mut seen = Vec::with_capacity(N);
     for answer in answers {
         let (mut stream, _peer) = listener.accept().expect("a connection");
@@ -320,7 +320,7 @@ fn serving_batch<const N: usize>(answers: [Vec<u8>; N]) -> (String, JoinSet<Vec<
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
     let address = listener.local_addr().expect("an address");
     let mut server = JoinSet::new();
-    server.spawn_blocking(move || serve_batch(listener, answers));
+    server.spawn_blocking(move || serve_batch(&listener, answers));
     (format!("http://{address}/"), server)
 }
 

@@ -203,7 +203,7 @@ pub(crate) enum HostedAuth<'key> {
 }
 
 pub(crate) fn wire_headers(
-    auth: HostedAuth<'_>,
+    auth: &HostedAuth<'_>,
     entries: &HeaderEntries,
     stream: bool,
     deployment: &Deployment,
@@ -211,7 +211,7 @@ pub(crate) fn wire_headers(
     let merged = merged_sources(Headers::new(), entries);
     let sources = match auth {
         HostedAuth::Raw => merged,
-        HostedAuth::Keyed(api_key) => validated_sources(api_key, merged),
+        HostedAuth::Keyed(api_key) => validated_sources(*api_key, merged),
     };
     let mut headers = sources_map(sources)?;
     self_hosted_finish(&mut headers, stream, deployment)?;
