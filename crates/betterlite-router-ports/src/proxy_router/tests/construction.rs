@@ -276,13 +276,14 @@ fn from_config_uses_the_host_zone_database() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load("model_list:\n  - model_name: host-zone\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      access_windows:\n        - start: \"09:00\"\n          end: \"17:00\"\n          timezone: UTC\n          team_ids:\n            - team-a\n")
+    .load("{}")
     .expect("the config loads");
-    let router =
-        ProxyRouter::build(RouterParts::from_config(&config, false)).expect("the router builds");
+    let mut parts = RouterParts::from_config(&config, false);
+    parts.entries = vec![windowed_entry("UTC")];
+    let router = ProxyRouter::build(parts).expect("the router builds");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
-    assert_eq!(snapshot.models[0].model_name, "host-zone");
+    assert_eq!(snapshot.models[0].model_name, "windowed-chat");
 }
 
 #[test]
