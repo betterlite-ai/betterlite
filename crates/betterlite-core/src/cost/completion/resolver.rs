@@ -160,13 +160,13 @@ fn request_target(
     })
 }
 
-// Only responses with projected usage can rebind a provider. Preparing a bare prompt
-// here would ask the endpoint's counter to count it twice.
+// Preparing a bare prompt here would invoke the endpoint's token counter twice.
 pub async fn prefetch_target(
     lookup: &CatalogLookup,
     billing: &CompletionBillingInput<'_>,
     counter: &dyn BillingTokenCounter,
 ) -> Option<PrefetchTarget> {
+    // A response can name a model even when the call has no billing target.
     billing.model?;
     let mut target = if matches!(billing.response, None | Some(ResponseView::Other)) {
         request_target(lookup, billing)?

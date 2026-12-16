@@ -200,8 +200,7 @@ fn rate_key(
     Some((cache, key, names.provider))
 }
 
-// Replay the same pricing decision with a recording lookup so declared-free models,
-// session overrides and completed transcriptions select the same repositories.
+// Reuse realtime pricing so a declared zero rate stops candidate selection here too.
 fn realtime_models<Formulas, Client>(
     service: &CostService<Formulas, Client>,
     args: &CompletionArgs<'_>,
@@ -209,6 +208,7 @@ fn realtime_models<Formulas, Client>(
     provider: &str,
     moment: DateTime<Utc>,
 ) -> IndexSet<String> {
+    // The billing model alone would omit the separately priced transcription repository.
     let Some(ResponseView::Realtime { record, .. }) = args.billing.response else {
         return IndexSet::new();
     };
@@ -241,8 +241,8 @@ impl PriceLookup for FullPrices<'_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        self.effective_priced_model(model, custom_llm_provider)
-            .map(|priced| priced.record)
+        let PricedModel { record, .. } = self.effective_priced_model(model, custom_llm_provider)?;
+        Some(record)
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {

@@ -236,12 +236,12 @@ fn web_search_tools() -> ToolBillingResponse {
     let fixture = r#"{"other":{"usage":{"server_tool_use":{"web_search_requests":1}}}}"#;
     serde_json::from_str(fixture).expect("the tool fixture parses")
 }
-fn image_billing() -> ImageBilling {
-    ImageBilling {
-        image_count: 1,
-        ..ImageBilling::default()
-    }
-}
+static IMAGE: ImageBilling = ImageBilling {
+    image_count: 1,
+    size: None,
+    quality: None,
+    usage: None,
+};
 #[derive(Default)]
 struct FetchLog(Mutex<Vec<String>>);
 impl FetchLog {
@@ -410,10 +410,9 @@ async fn the_provider_header_wins_over_the_token_prices() {
 #[tokio::test]
 async fn an_image_call_is_priced_by_the_provider_image_policy() {
     let (service, _log) = hf_service(0);
-    let image = image_billing();
     let kind = Some(CallType::ImageGeneration);
     let mut args = billing_args(None, "dall-e-3", Some("openai"), kind);
-    args.charge.response.image.response = ImageResponseView::Image(&image);
+    args.charge.response.image.response = ImageResponseView::Image(&IMAGE);
     assert_eq!(soft_charge(&service, &args).await, dec("0.04"));
 }
 #[test]
@@ -589,7 +588,9 @@ async fn realtime_provider_is_filtered_for_prefetch(
             prompt_tokens: 10,
             completion_tokens: 5,
             total_tokens: 15,
-            ..SumUsage::default()
+            prompt_tokens_details: None,
+            completion_tokens_details: None,
+            numeric_extras: BTreeMap::new(),
         },
         service_tier: None,
     };
@@ -941,11 +942,10 @@ async fn hf_image_response_prices_from_deployment_without_fetching() {
     let fixture = r#"{"metadata": {"model_info": {"input_cost_per_image": 0.25}}}"#;
     let params = hidden_fields(fixture);
     let (service, log) = hf_service(64);
-    let image = image_billing();
     let mut args = billing_args(None, INFERRED_KEY, HF, Some(CallType::ImageGeneration));
     args.billing.custom_pricing = Some(true);
     args.charge.logging.params = Some(&params);
-    args.charge.response.image.response = ImageResponseView::Image(&image);
+    args.charge.response.image.response = ImageResponseView::Image(&IMAGE);
     assert_eq!(soft_charge(&service, &args).await, dec("0.25"));
     assert_eq!(log.calls(), 0);
 }
