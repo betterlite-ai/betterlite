@@ -165,7 +165,7 @@ fn request_data(
         let candidate = format!("betterlite-{}", Uuid::new_v4().simple());
         match encode(&candidate, &parts) {
             Ok(body) => break (candidate, body),
-            Err(TransportError::MultipartBoundary { .. }) => continue,
+            Err(TransportError::MultipartBoundary { .. }) => {}
             Err(_) => return Err(TranscriptionContractError::MissingRequestTransform),
         }
     };
@@ -181,7 +181,7 @@ fn text_part(name: &str, value: Json) -> Result<MultipartPart, TranscriptionCont
     let text = match value {
         Json::Text(text) => text,
         Json::Number(number) => number.to_string(),
-        Json::Bool(value) => value.to_string(),
+        Json::Bool(flag) => flag.to_string(),
         Json::Null => String::new(),
         Json::List(_) | Json::Object(_) => {
             return Err(TranscriptionContractError::MissingRequestTransform);
