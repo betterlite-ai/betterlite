@@ -13,7 +13,7 @@ use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error as _;
-use std::future::{Future as _, poll_fn};
+use std::future::{Future, poll_fn};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, PoisonError};
@@ -61,7 +61,7 @@ use crate::config_boot::test_support::capture_logs;
 use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
 use crate::db_object_sync::settings_reloads::rows::{availability_snapshot, native_fault};
 use crate::db_object_sync::settings_reloads::secret_manager::{
-    RETIRE_QUEUE_CAPACITY, RetireWorker, SelectingSecretManager, system_name,
+    RETIRE_QUEUE_CAPACITY, RetireWorker, RetireWorkerError, SelectingSecretManager, system_name,
 };
 use crate::db_object_sync::settings_reloads::semantic_filter::SemanticFilterSlotReload;
 use crate::db_object_sync::settings_reloads::websearch::WebsearchCallbacks;
@@ -468,8 +468,21 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
         &dropped,
         &ran_on_runtime,
     );
+    check_refused_changes(&lookup, control.as_mut(), &dropped, &ran_on_runtime);
+    assert!(!worker.ready());
+    drop(control);
+    check_shutdown_waits(worker.shutdown(), gate_sender).await;
+    check_drained_queue(&lookup, &dropped, &ran_on_runtime);
+}
+
+fn check_refused_changes(
+    lookup: &SecretLookup,
+    control: &mut dyn SecretManagerSelection,
+    dropped: &Arc<AtomicUsize>,
+    ran_on_runtime: &Arc<AtomicBool>,
+) {
     let (refused, _refused_handle) =
-        probe_state(None, Arc::clone(&dropped), Arc::clone(&ran_on_runtime));
+        probe_state(None, Arc::clone(dropped), Arc::clone(ran_on_runtime));
     *lookup
         .manager
         .write()
@@ -488,17 +501,24 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
         "the secret manager retirement queue is full"
     );
     assert_eq!(control.active_manager(), Some(KeyManagementSystem::Custom));
-    assert!(!worker.ready());
-    drop(control);
-    let mut shutdown = Box::pin(worker.shutdown());
+}
+
+async fn check_shutdown_waits<Shutdown>(completion: Shutdown, gate_sender: oneshot::Sender<()>)
+where
+    Shutdown: Future<Output = Result<(), RetireWorkerError>>,
+{
+    let mut shutdown = Box::pin(completion);
     let pending =
         poll_fn(|context| Poll::Ready(shutdown.as_mut().poll(context).is_pending())).await;
     assert!(pending, "shutdown waits for the retirement worker");
-    let _released = gate_sender.send(());
+    gate_sender.send(()).unwrap();
     timeout(Duration::from_secs(5), shutdown)
         .await
         .expect("shutdown finishes within the timeout")
         .expect("the retirement worker joins");
+}
+
+fn check_drained_queue(lookup: &SecretLookup, dropped: &AtomicUsize, ran_on_runtime: &AtomicBool) {
     assert_eq!(
         dropped.load(Ordering::SeqCst),
         RETIRE_QUEUE_CAPACITY + 1_usize
@@ -552,15 +572,7 @@ async fn busy_worker_preserves_the_override_until_the_next_reload() {
     assert_eq!(retained.state.vault_last_config.as_ref(), Some(&marker));
     assert_eq!(retained.state.cyberark_last_config.as_ref(), Some(&marker));
     drop(retained);
-    let mut shutdown = Box::pin(reloads.shutdown());
-    let pending =
-        poll_fn(|context| Poll::Ready(shutdown.as_mut().poll(context).is_pending())).await;
-    assert!(pending, "the reloader waits for pending retirements");
-    gate_sender.send(()).unwrap();
-    timeout(Duration::from_secs(5), shutdown)
-        .await
-        .unwrap()
-        .unwrap();
+    check_shutdown_waits(reloads.shutdown(), gate_sender).await;
 }
 
 fn check_rejected_selection(selection: &mut SelectingSecretManager, vault: &EnvironmentSnapshot) {
