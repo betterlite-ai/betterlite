@@ -31,7 +31,6 @@ use betterlite_rate_limit::identity_descriptors::agent_registry::AgentPolicyRegi
 use betterlite_rate_limit::limiter_records::{
     ModelGroupResolver, TagRateLimit, TagRateLimitResolver,
 };
-use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore as _;
 use betterlite_rate_limit::pre_call_hook::{PreCallHookError, PreCallHookRequest};
 use betterlite_rate_limit::request_scopes::deployment_health::{
     DeploymentHealthError, DeploymentHealthSource, DeploymentRef,
@@ -287,6 +286,60 @@ fn batch_data() -> RequestData {
     data
 }
 
+fn provider_request<'params>(
+    file_id: &'params str,
+    params: &'params JsonObject,
+) -> BatchFileRequest<'params> {
+    BatchFileRequest::Provider {
+        file_id,
+        params,
+        caller: None,
+    }
+}
+
+fn provider_params(provider: &str) -> JsonObject {
+    JsonObject::from([
+        (
+            "custom_llm_provider".to_owned(),
+            Json::Text(provider.to_owned()),
+        ),
+        ("api_key".to_owned(), Json::Bool(true)),
+    ])
+}
+
+async fn save_and_pop_reservation(
+    limiter: &V3Limiter,
+    cache: &Arc<DualCache<LocalMemoryOps>>,
+    stash: &RequestStashSlot,
+) {
+    let created = stash.get_or_create();
+    let reservation = created
+        .state
+        .lock()
+        .unwrap()
+        .batch_enqueued_reservation
+        .clone()
+        .unwrap();
+    limiter
+        .batch_store
+        .save_reservation("batch-1", &reservation)
+        .await
+        .unwrap();
+    let stored = cache.get_cache("batch_enqueued_token_reservation:batch-1", true);
+    assert!(matches!(stored, Some(Json::Text(_))));
+    let popped = limiter
+        .batch_store
+        .pop_reservation("batch-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(popped.tokens, reservation.tokens);
+    assert_eq!(
+        cache.get_cache("batch_enqueued_token_reservation:batch-1", true),
+        None
+    );
+}
+
 fn hook_request<'request>(
     auth: &'request UserAPIKeyAuth,
     data: &'request mut RequestData,
@@ -494,24 +547,7 @@ async fn batch_limiter_v3_limiter_installs_batch_limiter() {
         .clone()
         .unwrap();
     assert_eq!(reservation.tokens, 7_i64);
-    limiter
-        .batch_store
-        .save_reservation("batch-1", &reservation)
-        .await
-        .unwrap();
-    let stored = cache.get_cache("batch_enqueued_token_reservation:batch-1", true);
-    assert!(matches!(stored, Some(Json::Text(_))));
-    let popped = limiter
-        .batch_store
-        .pop_reservation("batch-1")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(popped.tokens, 7_i64);
-    assert_eq!(
-        cache.get_cache("batch_enqueued_token_reservation:batch-1", true),
-        None
-    );
+    save_and_pop_reservation(&limiter, &cache, &stash).await;
 }
 
 #[test]
@@ -572,31 +608,16 @@ async fn batch_limiter_file_source_answers_managed_and_unsupported_provider_requ
             .unwrap(),
         BatchFileFetch::ManagedUnavailable(BatchManagedFileError::HookMissing)
     );
-    let params = JsonObject::from([
-        (
-            "custom_llm_provider".to_owned(),
-            Json::Text("azure".to_owned()),
-        ),
-        ("api_key".to_owned(), Json::Bool(true)),
-    ]);
-    assert!(
-        matches!(source.fetch(BatchFileRequest::Provider { file_id: "f", params: &params, caller: None }).await.unwrap(),
+    let params = provider_params("azure");
+    let unsupported = source.fetch(provider_request("f", &params)).await.unwrap();
+    assert!(matches!(
+        unsupported,
         BatchFileFetch::Http(error)
-            if error.status == 400 && error.detail == Json::Text("unsupported `azure`".to_owned()))
-    );
-    let openai_params = JsonObject::from([
-        (
-            "custom_llm_provider".to_owned(),
-            Json::Text("openai".to_owned()),
-        ),
-        ("api_key".to_owned(), Json::Bool(true)),
-    ]);
+            if error.status == 400 && error.detail == Json::Text("unsupported `azure`".to_owned())
+    ));
+    let openai_params = provider_params("openai");
     let invalid = source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "f",
-            params: &openai_params,
-            caller: None,
-        })
+        .fetch(provider_request("f", &openai_params))
         .await
         .unwrap_err();
     assert!(matches!(

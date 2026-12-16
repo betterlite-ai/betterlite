@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, SnapshotError};
@@ -6,9 +7,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::resource_sdk_settings::Settings as ConfiguredSettings;
 use betterlite_config::types::ProxyTrust;
-use betterlite_core::api::batch_input_accounting::ports::{
-    BatchFileFetch, BatchFileRequest, BatchFileSource as _,
-};
+use betterlite_core::api::batch_input_accounting::ports::{BatchFileFetch, BatchFileSource as _};
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
@@ -30,12 +29,14 @@ use super::super::ports::files::{FileSourceError, ProviderFileRuntime, ProviderF
 use super::super::ports::inputs::RouterCredentials;
 use super::{
     AllowAccess, auth, batch_data, dual, hook_request, limiter_inputs, limiter_with_ports,
+    provider_request,
 };
 use crate::proxy_logging::v3_limiter::v3_limiter_with_runtime;
 
 const FILE: &str = r#"{"custom_id":"c1","body":{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":5}}
 "#;
 
+#[derive(Clone)]
 struct RecordedRequest {
     url: String,
     authorization: Option<String>,
@@ -56,10 +57,10 @@ struct StubTransport {
 }
 
 impl FileTransport for StubTransport {
-    async fn send_buffered(
+    fn send_buffered(
         &self,
         request: OutboundRequest,
-    ) -> Result<UpstreamResponse, TransportError> {
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         let recorded = RecordedRequest {
             url: request.url.to_string(),
             authorization: request
@@ -77,7 +78,7 @@ impl FileTransport for StubTransport {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(recorded);
-        match &self.reply {
+        let reply = match &self.reply {
             StubReply::Content(body) => Ok(UpstreamResponse {
                 status: 200_u16,
                 headers: HeaderMap::new(),
@@ -89,11 +90,15 @@ impl FileTransport for StubTransport {
                 body: body.clone(),
             }),
             StubReply::Closed => Err(TransportError::Closed),
-        }
+        };
+        ready(reply)
     }
 
-    async fn send_stream(&self, _request: OutboundRequest) -> Result<StreamReply, TransportError> {
-        Err(TransportError::Closed)
+    fn send_stream(
+        &self,
+        _request: OutboundRequest,
+    ) -> impl Future<Output = Result<StreamReply, TransportError>> + Send {
+        ready(Err(TransportError::Closed))
     }
 }
 
@@ -158,11 +163,7 @@ async fn batch_limiter_provider_source_reads_with_env_api_key() {
     );
     let params = JsonObject::new();
     let fetched = source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-1",
-            params: &params,
-            caller: None,
-        })
+        .fetch(provider_request("file-1", &params))
         .await
         .unwrap();
     assert_eq!(fetched, BatchFileFetch::Content(b"file-body".to_vec()));
@@ -197,11 +198,7 @@ async fn batch_limiter_provider_source_reads_with_env_base_and_organization() {
     );
     let params = JsonObject::new();
     source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-1",
-            params: &params,
-            caller: None,
-        })
+        .fetch(provider_request("file-1", &params))
         .await
         .unwrap();
     let recorded = requests.lock().unwrap_or_else(PoisonError::into_inner);
@@ -230,11 +227,7 @@ async fn batch_limiter_provider_source_falls_back_to_openai_api_base() {
     );
     let params = JsonObject::new();
     source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-1",
-            params: &params,
-            caller: None,
-        })
+        .fetch(provider_request("file-1", &params))
         .await
         .unwrap();
     let recorded = requests.lock().unwrap_or_else(PoisonError::into_inner);
@@ -244,8 +237,10 @@ async fn batch_limiter_provider_source_falls_back_to_openai_api_base() {
     );
 }
 
-#[tokio::test]
-async fn batch_limiter_provider_source_prefers_params_then_settings_then_env() {
+async fn fetch_with_configured_settings(
+    file_id: &str,
+    params: &JsonObject,
+) -> Vec<RecordedRequest> {
     let configured = configured_settings(
         Some("litellm-key"),
         Some("openai-key"),
@@ -265,6 +260,16 @@ async fn batch_limiter_provider_source_prefers_params_then_settings_then_env() {
         environment,
         ResourceSdkSettings::from(configured),
     );
+    source
+        .fetch(provider_request(file_id, params))
+        .await
+        .unwrap();
+    let recorded = requests.lock().unwrap_or_else(PoisonError::into_inner);
+    recorded.clone()
+}
+
+#[tokio::test]
+async fn batch_limiter_provider_source_prefers_params_over_settings_and_env() {
     let params = JsonObject::from([
         ("api_key".to_owned(), Json::Text("param-key".to_owned())),
         (
@@ -276,25 +281,8 @@ async fn batch_limiter_provider_source_prefers_params_then_settings_then_env() {
             Json::Text("param-org".to_owned()),
         ),
     ]);
-    source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-1",
-            params: &params,
-            caller: None,
-        })
-        .await
-        .unwrap();
-    let empty = JsonObject::new();
-    source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-2",
-            params: &empty,
-            caller: None,
-        })
-        .await
-        .unwrap();
-    let recorded = requests.lock().unwrap_or_else(PoisonError::into_inner);
-    assert_eq!(recorded.len(), 2_usize);
+    let recorded = fetch_with_configured_settings("file-1", &params).await;
+    assert_eq!(recorded.len(), 1_usize);
     assert_eq!(
         recorded[0].url,
         "https://param.example/v1/files/file-1/content"
@@ -304,15 +292,22 @@ async fn batch_limiter_provider_source_prefers_params_then_settings_then_env() {
         Some("Bearer param-key")
     );
     assert_eq!(recorded[0].organization.as_deref(), Some("param-org"));
+}
+
+#[tokio::test]
+async fn batch_limiter_provider_source_prefers_settings_over_env() {
+    let empty = JsonObject::new();
+    let recorded = fetch_with_configured_settings("file-2", &empty).await;
+    assert_eq!(recorded.len(), 1_usize);
     assert_eq!(
-        recorded[1].url,
+        recorded[0].url,
         "https://litellm.example/v1/files/file-2/content"
     );
     assert_eq!(
-        recorded[1].authorization.as_deref(),
+        recorded[0].authorization.as_deref(),
         Some("Bearer litellm-key")
     );
-    assert_eq!(recorded[1].organization.as_deref(), Some("litellm-org"));
+    assert_eq!(recorded[0].organization.as_deref(), Some("litellm-org"));
 }
 
 #[tokio::test]
@@ -326,11 +321,7 @@ async fn batch_limiter_provider_source_prefers_openai_key_before_env() {
     );
     let params = JsonObject::new();
     source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-1",
-            params: &params,
-            caller: None,
-        })
+        .fetch(provider_request("file-1", &params))
         .await
         .unwrap();
     let recorded = requests.lock().unwrap_or_else(PoisonError::into_inner);
@@ -358,11 +349,7 @@ async fn batch_limiter_provider_source_rejects_invalid_fetch_parameters(
     );
     let params = JsonObject::from([(field.to_owned(), value)]);
     let failure = source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-1",
-            params: &params,
-            caller: None,
-        })
+        .fetch(provider_request("file-1", &params))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -382,11 +369,7 @@ async fn batch_limiter_provider_source_default_has_no_transport() {
     let source = ProviderFileSource::<ProxiedClient>::default();
     let params = JsonObject::from([("api_key".to_owned(), Json::Text("secret".to_owned()))]);
     let failure = source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-1",
-            params: &params,
-            caller: None,
-        })
+        .fetch(provider_request("file-1", &params))
         .await
         .unwrap_err();
     assert!(matches!(failure, FileSourceError::ClientUnavailable));
@@ -402,11 +385,7 @@ async fn batch_limiter_provider_source_maps_file_failures() {
         ResourceSdkSettings::from(ConfiguredSettings::default()),
     );
     let status_error = status_source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-1",
-            params: &params,
-            caller: None,
-        })
+        .fetch(provider_request("file-1", &params))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -419,11 +398,7 @@ async fn batch_limiter_provider_source_maps_file_failures() {
         ResourceSdkSettings::from(ConfiguredSettings::default()),
     );
     let closed_error = closed_source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-1",
-            params: &params,
-            caller: None,
-        })
+        .fetch(provider_request("file-1", &params))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -515,7 +490,7 @@ impl DeploymentSnapshot for ProductionSnapshot {
     fn model_list(&self) -> Result<Option<Arc<[Json]>>, SnapshotError> {
         let row: Json =
             serde_json::from_str(r#"{"model_name":"gpt-4o","litellm_params":{"model":"gpt-4o"}}"#)
-                .unwrap();
+                .map_err(|_| SnapshotError::Unreadable)?;
         Ok(Some(Arc::from(vec![row])))
     }
 }
@@ -533,11 +508,7 @@ async fn batch_limiter_production_row_credentials_cannot_authenticate_provider_r
         ResourceSdkSettings::from(ConfiguredSettings::default()),
     );
     let failure = source
-        .fetch(BatchFileRequest::Provider {
-            file_id: "file-1",
-            params: &credentials,
-            caller: None,
-        })
+        .fetch(provider_request("file-1", &credentials))
         .await
         .unwrap_err();
     assert!(matches!(
