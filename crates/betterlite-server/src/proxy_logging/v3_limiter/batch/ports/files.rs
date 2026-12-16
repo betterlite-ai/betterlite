@@ -54,7 +54,7 @@ impl ProviderFileRuntime {
                 (name.clone(), text)
             })
             .collect();
-        let settings = ResourceSdkSettings::from(config.sections.resource_sdk_settings.clone());
+        let settings = ResourceSdkSettings::from(&config.sections.resource_sdk_settings);
         Self {
             client,
             policy,

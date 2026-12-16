@@ -7,7 +7,7 @@ use betterlite_config::sections::dynamic_rate_limit_health;
 use betterlite_config::sections::rate_limiter_settings::Settings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_enqueued_refund::EnqueuedTokenRefund;
-use betterlite_core::api::batch_enqueued_reserve::{BatchEnqueuedTokenSettings, Monotonic};
+use betterlite_core::api::batch_enqueued_reserve::BatchEnqueuedTokenSettings;
 // ast-grep-ignore: no-long-names
 use betterlite_rate_limit::atomic_counter::lua_script::CHECK_AND_INCREMENT_BY_N_SCRIPT as CHECK_SCRIPT;
 use betterlite_rate_limit::concurrency_gauges::ConcurrencyGauges;
@@ -201,9 +201,8 @@ fn build_limits(
 }
 
 fn build_batch_store(shared: &mut batch::BatchShared) -> Arc<dyn BatchEnqueuedTokenStore> {
-    let clock: Monotonic = Arc::clone(&shared.monotonic);
     let service = EnqueuedTokenRefund {
-        clock,
+        clock: Arc::clone(&shared.monotonic),
         scripts: shared.store_scripts.take(),
         store: Arc::clone(&shared.local_store),
         owner: shared.owner.clone(),
