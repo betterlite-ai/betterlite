@@ -5,15 +5,20 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-use crate::startup_checks::database_steps::lifecycle::start;
-use crate::startup_checks::database_steps::tests::{lifecycle_inputs, load_config, stalled_handle};
+use crate::startup_checks::database_steps::lifecycle::{DatabaseLifecycle, ProbeGeneration, start};
+use crate::startup_checks::database_steps::tests::{
+    lifecycle_inputs, load_config, stalled_handle, stalled_pool, unreachable_pool,
+};
 use betterlite_db::auth_reconnect::engine::{EngineState, ReconnectEngine as _};
+use betterlite_db::database_refresh::handle::PoolHandle as _;
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_views::contracts::{SupportsExecuteRaw as _, SupportsRawQueries as _};
 use betterlite_db::database_views::definitions::RUNTIME_VIEWS;
 use betterlite_db::database_views::runtime::{create_missing_views, create_view_tolerating_race};
 use betterlite_db::db_lifecycle::LifecycleDatabase as _;
 use betterlite_db::db_lifecycle::health::HealthTarget as _;
+use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
 use betterlite_db::db_lifecycle::views::ViewCatalog as _;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -34,6 +39,7 @@ fn lifecycle_without_pool() -> PostgresLifecycle {
         probe_timeout: Duration::from_secs(5),
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
+        serving_pool: unreachable_pool(),
     }
 }
 
@@ -46,6 +52,7 @@ fn lifecycle(database: &ConfigDatabase) -> PostgresLifecycle {
         probe_timeout: Duration::from_secs(5),
         store: Arc::clone(&database.handle.store),
         availability: Arc::clone(&database.handle.availability),
+        serving_pool: Arc::clone(&database.serving),
     }
 }
 
@@ -248,7 +255,8 @@ async fn watchdog_probes_keep_the_ten_second_timeout() {
     );
     let mut inputs = lifecycle_inputs();
     inputs.health_check_disabled = true;
-    let (active, failure) = start(&config, inputs, &handle, None, None).await;
+    let pool = stalled_pool();
+    let (active, failure) = start(&config, inputs, &handle, &pool, None).await;
     assert!(failure.is_none());
     let watchdog = &active.watchdog.database;
     assert_eq!(watchdog.probe_timeout, Duration::from_secs(10));
@@ -327,7 +335,7 @@ async fn recreation_retries_reader_and_falls_back_when_it_breaks() {
         &reader.handle.store
     ));
     reader.close().await;
-    assert!(target.recreate(&url, Some(0)).await.unwrap());
+    assert!(target.recreate(&url, Some(1)).await.unwrap());
     assert!(failed.load(Ordering::SeqCst));
     assert!(Arc::ptr_eq(
         &target.probe_target().store,
@@ -343,8 +351,83 @@ async fn stale_recovery_does_not_evict_a_healthy_writer() {
     let pool = target.store.pool.as_ref().unwrap();
     drop(pool.get().await.unwrap());
     assert_eq!(pool.status().size, 1);
-    assert!(!target.recover_writer(Some(1)).await.unwrap());
+    assert!(!target.repair_writer(Some(1)).await.unwrap());
     assert_eq!(pool.status().size, 1);
-    assert!(target.recover_writer(Some(0)).await.unwrap());
+    assert!(target.repair_writer(Some(0)).await.unwrap());
+    database.close().await;
+}
+
+fn serving_generation(target: &PostgresLifecycle) -> &dyn ProbeGeneration {
+    target
+        .generation
+        .as_deref()
+        .expect("the health target exposes the serving pool generation")
+}
+
+async fn force_recreate_and_check_generation(
+    active: &DatabaseLifecycle,
+    target: &PostgresLifecycle,
+    database: &ConfigDatabase,
+) {
+    assert!(
+        active
+            .watchdog
+            .reconnect
+            .force_recreate("health-target", None)
+            .await
+    );
+    assert_eq!(target.generation(), 1);
+    let service = serving_generation(target);
+    let observation = service.snapshot();
+    assert_eq!(observation.generation, 1);
+    assert!(observation.connected);
+    assert!(database.serving.is_connected());
+    assert!(Arc::ptr_eq(
+        &observation.handle.expect("the serving pool handle"),
+        &database.serving
+    ));
+    assert!(service.recovery_pool(Some(0)).is_none());
+    assert!(service.recovery_pool(Some(1)).is_some());
+}
+
+async fn assert_blocked_settle(target: &PostgresLifecycle, database: &ConfigDatabase) {
+    let settle = Duration::from_millis(200);
+    let hold = database
+        .serving
+        .acquire_recreate_gate(None)
+        .await
+        .expect("the recreate gate is free");
+    let blocked_started = Instant::now();
+    target.wait_for_replacement(settle).await;
+    let waited = blocked_started.elapsed();
+    assert!(waited >= settle, "{waited:?}");
+    assert!(waited < settle.saturating_add(Duration::from_secs(2)));
+    drop(hold);
+}
+
+#[tokio::test]
+async fn serving_pool_generation_reaches_the_health_target() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let config = load_config("", &[("PRISMA_HEALTH_WATCHDOG_ENABLED", "false")]);
+    let mut inputs = lifecycle_inputs();
+    inputs.health_check_disabled = true;
+    let url = Some(SecretString::from("postgres://localhost/writer"));
+    let (active, failure) = start(&config, inputs, &database.handle, &database.serving, url).await;
+    assert!(failure.is_none());
+    let target = active.watchdog.database.clone();
+    let service = serving_generation(&target);
+    assert_eq!(target.generation(), 0);
+    assert!(!service.snapshot().connected);
+    assert!(!database.serving.is_connected());
+    assert!(service.recovery_pool(Some(0)).is_some());
+    assert!(service.recovery_pool(Some(1)).is_none());
+    let started = Instant::now();
+    target.wait_for_replacement(Duration::from_secs(5)).await;
+    assert!(started.elapsed() < Duration::from_millis(100));
+    force_recreate_and_check_generation(&active, &target, &database).await;
+    assert_blocked_settle(&target, &database).await;
+    active.stop().await;
+    drop(target);
+    drop(active);
     database.close().await;
 }
