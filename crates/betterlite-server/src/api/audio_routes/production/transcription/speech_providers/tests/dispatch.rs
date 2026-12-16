@@ -53,6 +53,7 @@ struct Upstream {
     status: StatusCode,
     body: &'static str,
     media: &'static str,
+    location: Option<&'static str>,
 }
 
 async fn respond(State(upstream): State<Upstream>, request: Request) -> Response {
@@ -72,11 +73,13 @@ async fn respond(State(upstream): State<Upstream>, request: Request) -> Response
         headers,
         body: body.to_vec(),
     });
-    Response::builder()
+    let mut builder = Response::builder()
         .status(upstream.status)
-        .header("content-type", upstream.media)
-        .body(Body::from(response))
-        .unwrap()
+        .header("content-type", upstream.media);
+    if let Some(location) = upstream.location {
+        builder = builder.header("location", location);
+    }
+    builder.body(Body::from(response)).unwrap()
 }
 
 async fn serve(upstream: Upstream) -> (String, JoinSet<()>) {
@@ -178,6 +181,7 @@ async fn speech_providers_live_speech(
         status: StatusCode::OK,
         body: "audio",
         media: "audio/mpeg",
+        location: None,
     };
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
@@ -265,6 +269,7 @@ async fn speech_providers_live_transcription(
         status: StatusCode::OK,
         body,
         media: "application/json",
+        location: None,
     };
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
@@ -340,6 +345,7 @@ async fn watsonx_transcription_route_forwards_form_fields_and_project() {
         status: StatusCode::OK,
         body: r#"{"text":"hello","usage":{"type":"usage","total_tokens":3},"model":"ignored-upstream-model","duration":1,"segments":[]}"#,
         media: "application/json",
+        location: None,
     };
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
@@ -419,12 +425,47 @@ async fn watsonx_transcription_route_forwards_form_fields_and_project() {
 }
 
 #[tokio::test]
+async fn watsonx_audio_redirect_is_not_followed() {
+    let upstream = Upstream {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        status: StatusCode::TEMPORARY_REDIRECT,
+        body: "",
+        media: "application/json",
+        location: Some("/redirected"),
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let operations = ProductionCalls {
+        executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
+    };
+    let data: JsonObject = serde_json::from_str(r#"{"model":"model","language":"en"}"#).unwrap();
+    let upload = ProcessedAudioFile {
+        filename: String::from("audio.wav"),
+        file_content: b"audio".to_vec(),
+        content_type: String::from("audio/wav"),
+    };
+    let result = operations
+        .transcription(TranscriptionCallInput {
+            model: "model",
+            data: &data,
+            upload: &upload,
+        })
+        .await;
+    assert!(result.is_err());
+    let captured = upstream.calls.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].path, "/ml/v1/audio/transcriptions");
+    drop(captured);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn watsonx_transcription_route_forwards_only_space() {
     let upstream = Upstream {
         calls: Arc::new(Mutex::new(Vec::new())),
         status: StatusCode::OK,
         body: r#"{"text":"hello","usage":{"total_tokens":3}}"#,
         media: "application/json",
+        location: None,
     };
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
@@ -466,6 +507,7 @@ async fn watsonx_transcription_route_preserves_provider_error_mapping() {
         status: StatusCode::BAD_REQUEST,
         body: r#"{"errors":[{"code":"bad_request","message":"model is required"}]}"#,
         media: "application/json",
+        location: None,
     };
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {

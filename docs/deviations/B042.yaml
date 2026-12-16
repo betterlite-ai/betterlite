@@ -27,4 +27,13 @@ deviations:
       Responses stream cost stamping is shared endpoint behavior owned by B080 and outside B042's
       allowed paths. The oracle fixture keeps the provider reply free of a cost so the mismatch stays visible.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L1591-L1592
+  - what: >-
+      Watsonx audio transcription does not follow a 302 or 307 response after its ordered multipart
+      request is sent as a raw body, while LiteLLM's transcription HTTP clients follow redirects.
+    why: >-
+      The shared betterlite transcription wire encoder only preserves redirect following for its
+      encoded multipart path. B042's ordered request body uses the raw path to preserve part order;
+      adding ordered parts to the encoded wire path is owned by B2453/B173 and is outside this task's
+      paths. The route test records the current behavior so the difference stays explicit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L618-L625
 kept_bugs: []
