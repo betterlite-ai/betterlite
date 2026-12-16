@@ -94,15 +94,7 @@ async fn legacy_pre_call_reads_global_cap_from_request_metadata() {
     let refused = admit(&fixture.limiter, &auth, &mut data)
         .await
         .expect_err("the global cap refuses the first call at one");
-    let exception = exception(refused);
-    assert_eq!(exception.code, "429");
-    assert_eq!(
-        exception.message,
-        CommonProxyErrors::MaxParallelRequestLimitReached.as_str()
-    );
-    assert_eq!(exception.error_type, "rate_limit_error");
-    assert_eq!(exception.openai_code.as_deref(), Some("429"));
-    assert!(exception.headers.contains_key("retry-after"));
+    assert_rate_limit_rejection(refused);
 }
 
 #[tokio::test]

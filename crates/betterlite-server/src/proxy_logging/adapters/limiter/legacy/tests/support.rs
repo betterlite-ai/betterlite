@@ -28,6 +28,7 @@ use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
+use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::super::{LegacyLimiter, LegacyLimiterInputs, legacy_limiter, legacy_limiter_with_ports};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
@@ -359,12 +360,32 @@ pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
     assert_eq!(exception.param, None);
     assert_eq!(exception.openai_code.as_deref(), Some("429"));
     assert!(exception.provider_specific_fields.is_empty());
-    assert_eq!(
+    assert_eq!(exception.message, RATE_LIMIT_REJECTION_MESSAGE);
+    assert_ne!(
         exception.message,
         CommonProxyErrors::MaxParallelRequestLimitReached.as_str()
     );
     assert!(!exception.message.contains("LiteLLM"));
     assert!(exception.headers.contains_key("retry-after"));
+}
+
+pub(super) fn failure_metadata_for(data: &JsonMap, hash: &str) -> IndexMap<String, Json> {
+    let mut metadata = match data.get("metadata") {
+        Some(JsonValue::Object(fields)) => {
+            serde_json::from_value::<IndexMap<String, Json>>(JsonValue::Object(fields.clone()))
+                .unwrap_or_default()
+        }
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::String(_)
+            | JsonValue::Array(_),
+        )
+        | None => IndexMap::new(),
+    };
+    let _previous = metadata.insert(String::from("user_api_key"), Json::Text(hash.to_owned()));
+    metadata
 }
 
 pub(super) async fn log_failure(

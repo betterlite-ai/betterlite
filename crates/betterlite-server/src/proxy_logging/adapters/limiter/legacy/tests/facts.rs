@@ -74,13 +74,16 @@ fn legacy_principal_facts_read_auth_with_timezone_free_budget_reset() {
 #[test]
 fn legacy_events_read_end_user_from_kwargs_user() {
     let text = success_call(details(r#"{"user":"end-1"}"#), Json::Null);
-    assert_eq!(events::end_user(&text).as_deref(), Some("end-1"));
+    assert_eq!(
+        events::text_field(text.call_details.get("user")).as_deref(),
+        Some("end-1")
+    );
     let numeric = success_call(details(r#"{"user":7}"#), Json::Null);
-    assert_eq!(events::end_user(&numeric), None);
+    assert_eq!(events::text_field(numeric.call_details.get("user")), None);
     let null = success_call(details(r#"{"user":null}"#), Json::Null);
-    assert_eq!(events::end_user(&null), None);
+    assert_eq!(events::text_field(null.call_details.get("user")), None);
     let absent = success_call(IndexMap::new(), Json::Null);
-    assert_eq!(events::end_user(&absent), None);
+    assert_eq!(events::text_field(absent.call_details.get("user")), None);
 }
 
 #[test]
