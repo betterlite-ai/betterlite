@@ -6,7 +6,7 @@ use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig}
 use crate::cost::completion::resolver::{
     MetadataCacheKind, prefetch_target, together_category, uses_full_cache,
 };
-use crate::cost::completion::tool_source::tool_metadata;
+use crate::cost::completion::tool_source::{RecordedSource, ToolReads, tool_metadata};
 use crate::cost::context::ProviderInference as _;
 use crate::cost::image_dispatch::policy::ImageResponseView;
 use crate::cost::prepare::{BillingTokenCounter, DictionaryResponse, ResponseView, TypedResponse};
@@ -973,4 +973,28 @@ async fn unresolved_base_model_prefetches_the_hugging_face_fallback() {
         )
         .await;
     assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
+}
+#[test]
+fn recorded_source_records_model_reads_and_forwards_container_rates() {
+    let source = lookup();
+    let reads = Arc::new(ToolReads::default());
+    let recorded = RecordedSource {
+        source: &source,
+        reads: Arc::clone(&reads),
+    };
+    let info = recorded.model_info("tool-priced", Some("openai")).unwrap();
+    assert_eq!(info.litellm_provider.as_deref(), Some("openai"));
+    assert_eq!(reads.winner().unwrap().0, "tool-priced");
+    assert_eq!(reads.winner().unwrap().1.as_deref(), Some("openai"));
+    let rate = recorded.container_session_rate("openai").unwrap();
+    assert_eq!(rate, Rate::Value(dec("6.5")));
+}
+#[test]
+fn tool_reads_keep_the_first_provider_but_follow_a_new_model() {
+    let reads = ToolReads::default();
+    reads.record("gpt-4o", Some("openai"));
+    reads.record("gpt-4o", None);
+    assert_eq!(reads.winner().unwrap().1.as_deref(), Some("openai"));
+    reads.record("other", None);
+    assert_eq!(reads.winner(), Some(("other".to_owned(), None)));
 }
