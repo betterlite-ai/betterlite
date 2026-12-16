@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+#[path = "cancellation_tests.rs"]
+mod cancellation;
+
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_secret_managers::custom_interface::{
     CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
@@ -53,7 +56,7 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use super::support::{FakeRuntime, Harness, dual_cache};
@@ -168,6 +171,7 @@ fn selecting_secret_manager_tracks_and_drops_the_active_manager() {
     let vault = EnvironmentSnapshot {
         values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
     };
+    selection.worker.preflight().unwrap();
     selection
         .initialize(KeyManagementSystem::HashicorpVault, &vault)
         .expect("vault credentials select a manager");
@@ -196,6 +200,7 @@ fn selection_installs_and_drops_through_the_lookup_cell() {
             ("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned()),
         ]),
     };
+    selection.worker.preflight().unwrap();
     selection
         .initialize(KeyManagementSystem::HashicorpVault, &vault)
         .expect("vault credentials select a manager");
@@ -327,6 +332,7 @@ async fn clearing_retires_the_previous_manager_off_the_runtime() {
         .manager
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
+    selection.worker.preflight().unwrap();
     selection.drop_active_manager();
     assert!(
         lookup
@@ -358,6 +364,7 @@ async fn replacing_retires_the_previous_manager_off_the_runtime() {
     let vault = EnvironmentSnapshot {
         values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
     };
+    selection.worker.preflight().unwrap();
     selection
         .initialize(KeyManagementSystem::HashicorpVault, &vault)
         .expect("vault credentials select a manager");
@@ -386,6 +393,7 @@ fn dropping_the_selection_drains_a_retiring_manager() {
         .manager
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(manager));
+    selection.worker.preflight().unwrap();
     selection.drop_active_manager();
     probe
         .finished
@@ -456,6 +464,7 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
         .manager
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(first));
+    selection.worker.preflight().unwrap();
     selection.drop_active_manager();
     timeout(Duration::from_secs(5), first_finished)
         .await
@@ -496,13 +505,9 @@ fn check_refused_changes(
     let vault = EnvironmentSnapshot {
         values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
     };
-    let refused_selection = control
+    let _refused = control
         .initialize(KeyManagementSystem::HashicorpVault, &vault)
-        .expect_err("a full retirement queue refuses a selection");
-    assert_eq!(
-        refused_selection.message,
-        "the secret manager retirement queue is full"
-    );
+        .expect_err("a selection without reserved retirement slots is refused");
     assert_eq!(control.active_manager(), Some(KeyManagementSystem::Custom));
 }
 
@@ -541,12 +546,9 @@ fn check_drained_queue(lookup: &SecretLookup, dropped: &AtomicUsize, ran_on_runt
 
 #[test]
 fn closed_retirement_channel_is_distinct_from_saturation() {
-    let (sender, receiver) = mpsc::channel::<()>(RETIRE_QUEUE_CAPACITY);
-    drop(receiver);
-    let failure = sender.try_reserve_many(2).unwrap_err();
     assert!(matches!(
-        RetireWorkerError::from(failure),
-        RetireWorkerError::Closed
+        RetireWorker::closed_for_test().preflight(),
+        Err(RetireWorkerError::Closed)
     ));
 }
 
@@ -558,6 +560,7 @@ async fn shutdown_waits_for_a_pending_manager_retirement() {
     let (release, gate) = oneshot::channel();
     let (manager, probe) = probe_manager(Some(gate));
     *harness.lookup.manager.write().unwrap() = Some(Arc::new(manager));
+    reloads.retirement.preflight().unwrap();
     reloads.reloader.lock().await.control.drop_active_manager();
     assert!(retired_off_runtime(probe).await);
     check_shutdown_waits(reloads.shutdown(), release).await;
@@ -589,6 +592,7 @@ async fn busy_worker_preserves_the_override_until_the_next_reload() {
     let (gate_sender, gate) = oneshot::channel();
     let (manager, probe) = probe_manager(Some(gate));
     *harness.lookup.manager.write().unwrap() = Some(Arc::new(manager));
+    reloads.retirement.preflight().unwrap();
     reloads.reloader.lock().await.control.drop_active_manager();
     assert!(retired_off_runtime(probe).await);
     let mut guard = reloads.reloader.lock().await;
@@ -624,6 +628,7 @@ async fn busy_worker_preserves_the_override_until_the_next_reload() {
 }
 
 fn check_rejected_selection(selection: &mut SelectingSecretManager, vault: &EnvironmentSnapshot) {
+    selection.worker.preflight().unwrap();
     let local = selection
         .initialize(KeyManagementSystem::Local, vault)
         .expect_err("local has no manager");

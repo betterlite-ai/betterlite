@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use betterlite_config::sections::key_management_settings::Settings;
@@ -10,6 +10,7 @@ use betterlite_server_management::config_override_support::environment::Environm
 use betterlite_server_management::config_override_support::state::SecretManagerInitError;
 use betterlite_server_ops::db_settings_reload::ports::SecretManagerSelection;
 use thiserror::Error;
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::{JoinError, JoinSet};
@@ -18,8 +19,13 @@ use crate::config_boot::secret_manager::select_secret_manager;
 
 pub(super) const RETIRE_QUEUE_CAPACITY: usize = 16;
 const RETIRE_THREAD_NAME: &str = "secret-manager-retire";
+const RETIRE_JOIN_THREAD_NAME: &str = "secret-manager-join";
 // CyberArk rollback can clear its client and immediately install Vault.
 const ROLLBACK_SLOTS: usize = 2;
+
+type RetireSender = mpsc::Sender<Arc<ManagerState>>;
+type RetirePermit = mpsc::OwnedPermit<Arc<ManagerState>>;
+type RetireSlots = Mutex<Vec<RetirePermit>>;
 
 #[derive(Debug, Error)]
 pub enum RetireWorkerError {
@@ -41,18 +47,19 @@ pub enum RetireWorkerError {
     Closed,
 }
 
-impl From<TrySendError<()>> for RetireWorkerError {
-    fn from(error: TrySendError<()>) -> Self {
+impl<T> From<TrySendError<T>> for RetireWorkerError {
+    fn from(error: TrySendError<T>) -> Self {
         match error {
-            TrySendError::Full(()) => Self::Saturated,
-            TrySendError::Closed(()) => Self::Closed,
+            TrySendError::Full(_value) => Self::Saturated,
+            TrySendError::Closed(_value) => Self::Closed,
         }
     }
 }
 
 pub(super) struct RetireWorker {
-    sender: Option<mpsc::Sender<Arc<ManagerState>>>,
+    sender: Option<RetireSender>,
     worker_thread: Option<JoinHandle<()>>,
+    slots: Arc<RetireSlots>,
 }
 
 impl RetireWorker {
@@ -69,13 +76,31 @@ impl RetireWorker {
         Ok(Self {
             sender: Some(sender),
             worker_thread: Some(worker_thread),
+            slots: Arc::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn closed_for_test() -> Self {
+        let (sender, receiver) = mpsc::channel(1);
+        drop(receiver);
+        Self {
+            sender: Some(sender),
+            worker_thread: None,
+            slots: Arc::default(),
+        }
     }
 
     pub(super) fn preflight(&self) -> Result<(), RetireWorkerError> {
         // The reloader mutex excludes other producers until the override finishes.
         let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
-        drop(sender.try_reserve_many(ROLLBACK_SLOTS)?);
+        let mut reserved = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        reserved.clear();
+        let mut fresh = Vec::with_capacity(ROLLBACK_SLOTS);
+        for _slot in 0..ROLLBACK_SLOTS {
+            fresh.push(sender.clone().try_reserve_owned()?);
+        }
+        *reserved = fresh;
         Ok(())
     }
 
@@ -87,6 +112,10 @@ impl RetireWorker {
         joins.spawn_blocking(move || {
             // The control may own the last blocking Vault client as well as a sender.
             drop(control);
+            self.slots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
             drop(self.sender.take());
             let worker = self.worker_thread.take().ok_or(RetireWorkerError::Closed)?;
             worker
@@ -100,24 +129,42 @@ impl RetireWorker {
             .map_err(|source| RetireWorkerError::Join { source })?
     }
 
-    fn reserve(&self) -> Result<mpsc::Permit<'_, Arc<ManagerState>>, RetireWorkerError> {
-        self.sender
-            .as_ref()
-            .ok_or(RetireWorkerError::Closed)?
-            .try_reserve()
+    fn reserve(&self) -> Result<RetirePermit, RetireWorkerError> {
+        let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
+        sender
+            .clone()
+            .try_reserve_owned()
             .map_err(RetireWorkerError::from)
+    }
+}
+
+fn join_retire_worker(worker_thread: JoinHandle<()>) {
+    if worker_thread.join().is_err() {
+        tracing::error!("the secret manager retirement worker panicked");
     }
 }
 
 impl Drop for RetireWorker {
     fn drop(&mut self) {
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         drop(self.sender.take());
-        // Synchronous owners still drain the worker when no async shutdown took its handle.
-        if let Some(worker_thread) = self.worker_thread.take()
-            && let Err(_panic) = worker_thread.join()
-        {
-            tracing::error!("the secret manager retirement worker panicked");
+        let Some(worker_thread) = self.worker_thread.take() else {
+            return;
+        };
+        if Handle::try_current().is_ok() && !worker_thread.is_finished() {
+            // A cancelled async owner must not block its executor while the worker drains.
+            let spawned = thread::Builder::new()
+                .name(RETIRE_JOIN_THREAD_NAME.to_owned())
+                .spawn(move || join_retire_worker(worker_thread));
+            if let Err(error) = spawned {
+                tracing::error!(%error, "could not start the secret manager retirement joiner");
+            }
+            return;
         }
+        join_retire_worker(worker_thread);
     }
 }
 
@@ -125,7 +172,7 @@ pub struct SelectingSecretManager {
     manager: SharedManager,
     settings: Settings,
     ssl_verify: Option<VerifySetting>,
-    worker: RetireWorker,
+    pub(super) worker: RetireWorker,
 }
 
 impl SelectingSecretManager {
@@ -147,6 +194,7 @@ impl SelectingSecretManager {
         let retirement = RetireWorker {
             sender: self.worker.sender.clone(),
             worker_thread: self.worker.worker_thread.take(),
+            slots: Arc::clone(&self.worker.slots),
         };
         (Box::new(self), retirement)
     }
@@ -159,12 +207,22 @@ impl SecretManagerSelection for SelectingSecretManager {
     }
 
     fn drop_active_manager(&mut self) {
-        let permit = match self.worker.reserve() {
-            Ok(permit) => permit,
-            Err(error) => {
-                tracing::error!("could not retire the active secret manager: {error}");
-                return;
-            }
+        // Preflight supplies the slot for an override; direct calls reserve one.
+        let reserved = self
+            .worker
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop();
+        let permit = match reserved {
+            Some(permit) => permit,
+            None => match self.worker.reserve() {
+                Ok(permit) => permit,
+                Err(error) => {
+                    tracing::error!("could not retire the active secret manager: {error}");
+                    return;
+                }
+            },
         };
         let mut current = self.manager.write().unwrap_or_else(PoisonError::into_inner);
         let previous = current.take();
@@ -179,12 +237,18 @@ impl SecretManagerSelection for SelectingSecretManager {
         kind: KeyManagementSystem,
         environment: &EnvironmentSnapshot,
     ) -> Result<(), SecretManagerInitError> {
-        let permit = self
+        // Preflight reserves rollback slots so an override consumes them after its database read.
+        let Some(permit) = self
             .worker
-            .reserve()
-            .map_err(|error| SecretManagerInitError {
-                message: error.to_string(),
-            })?;
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+        else {
+            return Err(SecretManagerInitError {
+                message: "the secret manager selection was not preflighted".to_owned(),
+            });
+        };
         let selected = select_secret_manager(
             Some(system_name(kind)),
             &self.settings,
@@ -202,9 +266,16 @@ impl SecretManagerSelection for SelectingSecretManager {
                 }
                 Ok(())
             }
-            Err(error) => Err(SecretManagerInitError {
-                message: error.to_string(),
-            }),
+            Err(error) => {
+                self.worker
+                    .slots
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(permit);
+                Err(SecretManagerInitError {
+                    message: error.to_string(),
+                })
+            }
         }
     }
 }
