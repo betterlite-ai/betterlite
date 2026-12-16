@@ -1,7 +1,7 @@
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
 
-use super::types::{SuccessMode, SuccessResult};
+use super::types::{SuccessError, SuccessMode, SuccessResult};
 use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_state::LoggingState;
 
@@ -16,6 +16,14 @@ pub trait StandardPayloadBuilder: Send + Sync {
 }
 
 pub trait StreamAssembler: Send + Sync {
+    fn logged_result(
+        &self,
+        _state: &mut LoggingState,
+        result: SuccessResult,
+    ) -> Result<SuccessResult, SuccessError> {
+        Ok(result)
+    }
+
     fn assemble(
         &self,
         state: &LoggingState,
