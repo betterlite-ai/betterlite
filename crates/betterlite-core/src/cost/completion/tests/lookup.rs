@@ -515,8 +515,8 @@ async fn punctuated_repository_name_fetches() {
     assert_eq!(urls.lock().unwrap().as_slice(), [config]);
 }
 
-#[test]
-fn sync_lookup_starts_fetch() {
+#[tokio::test]
+async fn sync_lookup_starts_fetch() {
     let urls = Arc::new(Mutex::new(Vec::new()));
     let catalog = configured(MapHf {
         replies: BTreeMap::new(),

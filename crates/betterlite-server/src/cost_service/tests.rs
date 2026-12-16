@@ -53,6 +53,7 @@ use betterlite_tokenizer::count::error::CountError;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use crate::server::shared_state::shared;
@@ -694,8 +695,8 @@ async fn custom_second_rate_skips_hf_prefetch() {
     assert_eq!(log.calls(), 0);
 }
 
-#[test]
-fn pending_transport_keeps_the_soft_charge() {
+#[tokio::test]
+async fn pending_transport_keeps_the_soft_charge() {
     let service = configured_service(&AdjustmentSettings::default(), PendingClient, 64);
     let usage = usage(10, 5);
     let response = hf_view(&usage, None);
@@ -852,4 +853,62 @@ async fn realtime_provider_is_filtered_for_prefetch() {
     prefetch_model_info(&service, &args.billing).await;
     assert_eq!(log.calls(), 1);
     assert_eq!(log.urls().as_slice(), [EXPLICIT_URL]);
+}
+
+fn hf_typed<'view>(usage: &'view Usage, kind: ResponseKind) -> ResponseView<'view> {
+    ResponseView::Typed(TypedResponse {
+        kind,
+        model: Some("org/model"),
+        usage: BillingUsage::Chat(usage),
+        service_tier: None,
+        hidden_params: None,
+    })
+}
+
+#[rstest]
+#[case::speech(None, ResponseKind::Speech)]
+#[case::async_speech(Some(CallType::Aspeech), ResponseKind::Chat)]
+#[case::transcription(None, ResponseKind::Transcription)]
+#[case::async_transcription(Some(CallType::Atranscription), ResponseKind::Chat)]
+#[tokio::test]
+async fn speech_and_transcription_prefetch_without_the_prefix(
+    #[case] call_type: Option<CallType>,
+    #[case] kind: ResponseKind,
+) {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_typed(&usage, kind);
+    let mut args = hf_args(&response);
+    args.billing.call_type = call_type;
+    prefetch_model_info(&service, &args.billing).await;
+    assert_eq!(log.calls(), 1);
+    assert_eq!(log.urls().as_slice(), [INFERRED_URL]);
+    let record = service
+        .lookup
+        .effective_model_info("org/model", Some("huggingface"))
+        .expect("the speech or transcription prefetch fills the pricing key");
+    assert!(matches!(
+        record.get("max_tokens"),
+        Some(Scalar::Number(value)) if value.as_i64() == Some(4096)
+    ));
+}
+
+#[rstest]
+#[case::inferred_send_message(None, ResponseKind::SendMessage)]
+#[case::send_message(Some(CallType::SendMessage), ResponseKind::Chat)]
+#[case::asend_message(Some(CallType::AsendMessage), ResponseKind::Chat)]
+#[case::call_mcp_tool(Some(CallType::CallMcpTool), ResponseKind::Chat)]
+#[tokio::test]
+async fn protocol_calls_skip_hf_prefetch(
+    #[case] call_type: Option<CallType>,
+    #[case] kind: ResponseKind,
+) {
+    let (service, log) = hf_service(64);
+    let usage = usage(10, 5);
+    let response = hf_typed(&usage, kind);
+    let mut args = hf_args(&response);
+    args.billing.call_type = call_type;
+    prefetch_model_info(&service, &args.billing).await;
+    assert_eq!(log.calls(), 0);
+    assert!(log.urls().is_empty());
 }

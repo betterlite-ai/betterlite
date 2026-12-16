@@ -171,30 +171,30 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         custom_llm_provider: Option<&str>,
         region_name: Option<&str>,
     ) {
-        self.prefetch_with(&self.hf, model, custom_llm_provider, region_name)
-            .await;
-    }
-
-    pub async fn prefetch_with<Transport>(
-        &self,
-        hf: &HfConfigClient<Transport>,
-        model: &str,
-        custom_llm_provider: Option<&str>,
-        region_name: Option<&str>,
-    ) where
-        Transport: ModelInfoClient,
-    {
         let resolution = self.resolution();
         let Ok(names) = names_for(model, custom_llm_provider, region_name, self, &resolution)
         else {
             return;
         };
-        if names.provider == "huggingface" && !bounded_repo_path(&names.model) {
+        self.prefetch_key_with(&self.hf, &names.model, &names.provider)
+            .await;
+    }
+
+    pub async fn prefetch_key_with<Transport>(
+        &self,
+        hf: &HfConfigClient<Transport>,
+        model: &str,
+        provider: &str,
+    ) where
+        Transport: ModelInfoClient,
+    {
+        if provider == "huggingface" && !bounded_repo_path(model) {
             return;
         }
+        let resolution = self.resolution();
         let query = HelperQuery {
-            model: &names.model,
-            custom_llm_provider: Some(&names.provider),
+            model,
+            custom_llm_provider: Some(provider),
             api_base: None,
         };
         let sources = HelperSources {

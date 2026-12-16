@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::SystemTime;
 
+use betterlite_core::cost::call_price::model_names::names_for;
 use betterlite_core::cost::completion::args::CompletionArgs;
 use betterlite_core::cost::completion::error::CompletionCostError;
 use betterlite_core::cost::completion::lookup::CatalogLookup;
@@ -20,7 +21,9 @@ use betterlite_provider::pricing::image::error::ImagePolicyError;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
-use super::{Call, CostService, provider_stated_cost, response_cost_view};
+use super::{
+    Call, CostService, PrefetchKey, prefetch_key, provider_stated_cost, response_cost_view,
+};
 
 pub(super) type ChargeResult = Result<Decimal, CompletionCostError<ImagePolicyError>>;
 pub(super) type PrefetchFuture<'charge> = Pin<Box<dyn Future<Output = ()> + Send + 'charge>>;
@@ -142,7 +145,8 @@ pub(super) async fn prefetch_model_info<Formulas, Client>(
     Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
     Client: ModelInfoClient + 'static,
 {
-    if billing.model.is_none() {
+    let key = prefetch_key(billing);
+    if billing.model.is_none() || matches!(key, PrefetchKey::Skip) {
         return;
     }
     let Some(hf) = &service.hf else {
@@ -151,14 +155,19 @@ pub(super) async fn prefetch_model_info<Formulas, Client>(
     let Some(target) = prefetch_target(&service.lookup, billing) else {
         return;
     };
+    let Ok(names) = names_for(
+        &target.model,
+        target.provider.as_deref(),
+        target.region.as_deref(),
+        &service.lookup,
+        &service.lookup.resolution(),
+    ) else {
+        return;
+    };
+    let model = key.model_key(&names);
     service
         .lookup
-        .prefetch_with(
-            hf,
-            &target.model,
-            target.provider.as_deref(),
-            target.region.as_deref(),
-        )
+        .prefetch_key_with(hf, model, &names.provider)
         .await;
 }
 

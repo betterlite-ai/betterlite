@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
+use betterlite_core::cost::call_price::model_names::ModelNames;
 use betterlite_core::cost::call_price::policy::ProviderPricePolicy;
 use betterlite_core::cost::completion::args::{
     CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
@@ -12,8 +13,10 @@ use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::context::CostResponse;
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
-use betterlite_core::cost::prepare::{BillingTokenCounter, ResponseView};
+use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput, ResponseView};
 use betterlite_core::cost::special::policy::SpecialPricePolicy;
+use betterlite_core::cost::usage::{ResponseKind, infer_call_type};
+use betterlite_core::routes::CallType;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
 use betterlite_models::decisions::Json;
@@ -245,4 +248,43 @@ fn provider_stated_cost(response: Option<&ResponseView<'_>>) -> bool {
         return false;
     };
     !matches!(headers.get(COST_HEADER), None | Some(Json::Null))
+}
+
+#[derive(Clone, Copy)]
+enum PrefetchKey {
+    Skip,
+    Model,
+    WithoutPrefix,
+}
+
+impl PrefetchKey {
+    const fn model_key(self, names: &ModelNames) -> &str {
+        if matches!(self, Self::WithoutPrefix) {
+            names.without_prefix.as_str()
+        } else {
+            names.model.as_str()
+        }
+    }
+}
+
+const fn prefetch_key(billing: &CompletionBillingInput<'_>) -> PrefetchKey {
+    let kind = match billing.response {
+        Some(ResponseView::Typed(typed)) => typed.kind,
+        Some(ResponseView::Realtime { .. } | ResponseView::Dictionary(_) | ResponseView::Other)
+        | None => ResponseKind::Other,
+    };
+    let call_type = infer_call_type(billing.call_type, kind).unwrap_or(CallType::Completion);
+    if matches!(
+        call_type,
+        CallType::SendMessage | CallType::AsendMessage | CallType::CallMcpTool
+    ) {
+        PrefetchKey::Skip
+    } else if matches!(
+        call_type,
+        CallType::Speech | CallType::Aspeech | CallType::Transcription | CallType::Atranscription
+    ) {
+        PrefetchKey::WithoutPrefix
+    } else {
+        PrefetchKey::Model
+    }
 }
