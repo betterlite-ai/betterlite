@@ -13,21 +13,40 @@ use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use thiserror::Error;
 
-use super::advisor::{AdvisorPorts, build_ports};
+use super::advisor::AdvisorPorts;
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
-use crate::state::ServerState;
 
 pub struct MessagesDispatchAdapter {
-    ports: Arc<AdvisorPorts>,
+    pub(super) ports: Arc<AdvisorPorts>,
 }
 
 impl MessagesDispatchAdapter {
-    #[must_use]
-    pub fn new(state: &ServerState) -> Self {
-        Self {
-            ports: build_ports(state),
+    fn check_transport_conflicts(
+        &self,
+        data: &JsonMap,
+    ) -> Result<(), MessagesDispatchAdapterError> {
+        let Some(routing) = self.ports.routing.as_deref() else {
+            return Ok(());
+        };
+        let model = data
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
+        let specific_deployment = if routing.is_recognized_model(model) {
+            false
+        } else if routing.is_deployment_name(model) {
+            true
+        } else {
+            return Ok(());
+        };
+        let fields = self
+            .ports
+            .transport_conflicts(data, model, specific_deployment);
+        if fields.is_empty() {
+            return Ok(());
         }
+        Err(MessagesDispatchAdapterError::TransportConflict { fields })
     }
 
     async fn dispatch_routed(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
@@ -37,12 +56,11 @@ impl MessagesDispatchAdapter {
         let model = data
             .get("model")
             .and_then(JsonValue::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        if routing.is_recognized_model(&model) {
+            .unwrap_or_default();
+        if routing.is_recognized_model(model) {
             return routing.anthropic_messages(data, false).await;
         }
-        if routing.is_deployment_name(&model) {
+        if routing.is_deployment_name(model) {
             return routing.anthropic_messages(data, true).await;
         }
         self.ports.dispatch.dispatch(data).await
@@ -57,6 +75,11 @@ pub enum MessagesDispatchAdapterError {
     DuplicateField { field: String },
     #[error("the messages request field client cannot be sent through the gateway request map")]
     UnsupportedClient,
+    #[error(
+        "the messages request transport fields {} conflict with the routed deployment",
+        .fields.join(", ")
+    )]
+    TransportConflict { fields: Vec<&'static str> },
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
@@ -73,6 +96,7 @@ impl MessagesDispatchService for MessagesDispatchAdapter {
         input: MessagesDispatchInput,
     ) -> Result<MessagesNativeCallResult, MessagesDispatchAdapterError> {
         let data = request_map(&input)?;
+        self.check_transport_conflicts(&data)?;
         let outcome = self
             .dispatch_routed(data)
             .await

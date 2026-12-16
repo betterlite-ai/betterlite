@@ -8,14 +8,18 @@ use betterlite_core::skills::store::repository::{
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::managed_resource_rows::skills::SkillTable;
-use betterlite_db::postgres_store::diagnostics::PoolFailure;
-use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use deadpool_postgres::{PoolError, TimeoutType};
-use tokio::time::timeout;
+use deadpool_postgres::Client;
+use tokio_postgres::Row;
 
 pub(super) const SKILL_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+const FIND_ONE_SQL: &str = concat!(
+    "SELECT (to_jsonb(row) || jsonb_build_object('file_content', encode(row.file_content, 'base64')))::text ",
+    "FROM \"LiteLLM_SkillsTable\" AS row WHERE row.skill_id = $1"
+);
 
 pub(super) struct OwnedSkillRepository {
     pub(super) database: Option<Arc<PostgresStore>>,
@@ -47,10 +51,11 @@ impl SkillRepository for OwnedSkillRepository {
     }
 
     async fn find_unique(&self, skill_id: &str) -> Result<Option<SkillTable>, TableError> {
-        let repository = self.repository();
-        let found = timeout(self.lookup_timeout, repository.find_unique(skill_id))
-            .await
-            .map_err(|_elapsed| lookup_timeout())??;
+        let Some(store) = self.database.as_deref() else {
+            return Err(TableError::Database(DbError::NoDbConnected));
+        };
+        let mut client = store.session().await?;
+        let found = query_skill(&mut client, skill_id, self.lookup_timeout).await?;
         Ok(found.map(plain_base64_row))
     }
 
@@ -70,12 +75,57 @@ impl SkillRepository for OwnedSkillRepository {
     }
 }
 
-const fn lookup_timeout() -> TableError {
-    TableError::Database(DbError::Pool {
-        source: PoolFailure {
-            driver: PoolError::Timeout(TimeoutType::Wait),
-        },
-    })
+async fn query_skill(
+    client: &mut Client,
+    skill_id: &str,
+    lookup_timeout: Duration,
+) -> Result<Option<SkillTable>, TableError> {
+    let transaction = client
+        .transaction()
+        .await
+        .map_err(|source| TableError::Database(backend(source)))?;
+    let milliseconds = lookup_timeout
+        .as_millis()
+        .clamp(1, u128::from(i32::MAX.unsigned_abs()));
+    let setting = format!("{milliseconds}ms");
+    transaction
+        .query_one(
+            "SELECT set_config('statement_timeout', $1, true)",
+            &[&setting],
+        )
+        .await
+        .map_err(|source| TableError::Database(backend(source)))?;
+    let outcome = transaction.query_opt(FIND_ONE_SQL, &[&skill_id]).await;
+    let decoded = match outcome {
+        Ok(Some(row)) => decode_skill_row(&row).map(Some),
+        Ok(None) => Ok(None),
+        Err(source) => Err(TableError::Database(backend(source))),
+    };
+    match decoded {
+        Ok(skill) => {
+            transaction
+                .commit()
+                .await
+                .map_err(|source| TableError::Database(backend(source)))?;
+            Ok(skill)
+        }
+        Err(error) => {
+            if let Err(rollback) = transaction.rollback().await {
+                tracing::debug!(
+                    %rollback,
+                    "the skills lookup transaction could not roll back"
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+fn decode_skill_row(row: &Row) -> Result<SkillTable, TableError> {
+    let text: String = row
+        .try_get(0)
+        .map_err(|source| TableError::Database(backend(source)))?;
+    serde_json::from_str(&text).map_err(TableError::Row)
 }
 
 // PostgreSQL encode(bytea, 'base64') wraps lines at 76 columns, which the strict archive decoder rejects.

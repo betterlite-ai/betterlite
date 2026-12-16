@@ -5,7 +5,7 @@ mod repository;
 pub mod sandbox;
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_core::api::skills::hook::settings::{HookKwargs, HookSettings};
 use betterlite_core::api::skills::wiring::sandbox::{SkillsSandboxAdapter, sandbox_executor};
@@ -17,6 +17,7 @@ use tokio::sync::OnceCell;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 
+use self::advisor::build_ports;
 use self::lookup::SkillsLookup;
 use self::messages::MessagesDispatchAdapter;
 use self::sandbox::{HostInitializer, SdkSessions};
@@ -38,11 +39,15 @@ pub fn skills_hook(state: &Arc<ServerState>) -> Arc<SkillsHook> {
         &settings,
         SdkSessions {
             deadline: settings.sandbox_timeout,
+            tasks: state.auth_key_lookup.tasks.clone(),
             sessions: OnceCell::const_new(),
+            initialization: Mutex::new(None),
             initializer,
         },
     );
-    let messages = MessagesDispatchAdapter::new(state);
+    let messages = MessagesDispatchAdapter {
+        ports: build_ports(state),
+    };
     Arc::new(SkillsProxyHook::new(
         lookup,
         (),

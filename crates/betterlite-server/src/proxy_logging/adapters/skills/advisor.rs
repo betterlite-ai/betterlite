@@ -13,6 +13,7 @@ use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
@@ -26,6 +27,62 @@ use crate::state::ServerState;
 pub(super) struct AdvisorPorts {
     pub(super) dispatch: Arc<dyn MessagesDispatch>,
     pub(super) routing: Option<Arc<dyn MessagesRouting>>,
+    pub(super) deployments: Arc<[ChatDeployment]>,
+}
+
+impl AdvisorPorts {
+    pub(super) fn transport_conflicts(
+        &self,
+        data: &JsonMap,
+        model: &str,
+        specific_deployment: bool,
+    ) -> Vec<&'static str> {
+        let matching: Vec<&ChatDeployment> = self
+            .deployments
+            .iter()
+            .filter(|deployment| {
+                if specific_deployment {
+                    deployment.litellm_model == model
+                } else {
+                    deployment.model_group == model
+                }
+            })
+            .collect();
+        if matching.is_empty() {
+            return Vec::new();
+        }
+        let mut conflicts = Vec::new();
+        let api_base_conflict = data.get("api_base").is_some_and(|value| {
+            !value.is_null()
+                && matching
+                    .iter()
+                    .any(|deployment| value.as_str() != Some(deployment.api_base.as_str()))
+        });
+        if api_base_conflict {
+            conflicts.push("api_base");
+        }
+        let api_key_conflict = data.get("api_key").is_some_and(|value| {
+            !value.is_null()
+                && matching.iter().any(|deployment| {
+                    deployment.api_key.as_ref().is_some_and(|configured| {
+                        value.as_str() != Some(configured.expose_secret())
+                    })
+                })
+        });
+        if api_key_conflict {
+            conflicts.push("api_key");
+        }
+        let timeout_conflict = data.get("timeout").is_some_and(|value| {
+            !value.is_null()
+                && matching
+                    .iter()
+                    .any(|deployment| value.as_f64() != Some(deployment.timeout_seconds))
+        });
+        if timeout_conflict {
+            conflicts.push("timeout");
+        }
+        conflicts
+    }
 }
 
 pub(super) struct AdvisorTransport {
@@ -60,7 +117,12 @@ pub(super) fn build_ports(state: &ServerState) -> Arc<AdvisorPorts> {
                 Arc::clone(&dispatch),
             )
         });
-        AdvisorPorts { dispatch, routing }
+        let deployments = Arc::from(state.executor.deployments.clone());
+        AdvisorPorts {
+            dispatch,
+            routing,
+            deployments,
+        }
     })
 }
 
