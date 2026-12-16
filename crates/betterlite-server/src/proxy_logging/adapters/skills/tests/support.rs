@@ -38,8 +38,12 @@ pub(super) const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assis
 pub(super) const STREAM: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-3-haiku-20240307\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
 pub(super) fn load(yaml: &str) -> Config {
+    load_with_environment(yaml, BTreeMap::new())
+}
+
+pub(super) fn load_with_environment(yaml: &str, environment: BTreeMap<String, String>) -> Config {
     ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
+        lookup: environment,
     }
     .load(yaml)
     .unwrap()

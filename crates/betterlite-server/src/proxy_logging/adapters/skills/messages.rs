@@ -35,6 +35,10 @@ impl MessagesDispatchAdapter {
             .unwrap_or_default();
         let specific_deployment = if routing.is_recognized_model(model) {
             false
+        } else if is_provider_qualified(model) {
+            return Ok(());
+        } else if routing.matches_pattern(model) {
+            false
         } else if routing.is_deployment_name(model) {
             true
         } else {
@@ -60,11 +64,24 @@ impl MessagesDispatchAdapter {
         if routing.is_recognized_model(model) {
             return routing.anthropic_messages(data, false).await;
         }
+        if is_provider_qualified(model) {
+            return self.ports.dispatch.dispatch(data).await;
+        }
+        if routing.matches_pattern(model) {
+            return routing.anthropic_messages(data, false).await;
+        }
         if routing.is_deployment_name(model) {
             return routing.anthropic_messages(data, true).await;
         }
         self.ports.dispatch.dispatch(data).await
     }
+}
+
+// The hook calls the SDK directly, so a provider-qualified model resolves its own provider credentials.
+fn is_provider_qualified(model: &str) -> bool {
+    model
+        .split_once('/')
+        .is_some_and(|(provider, name)| !provider.is_empty() && !name.is_empty())
 }
 
 #[derive(Debug, Error)]

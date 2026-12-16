@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::ErrorKind::{Interrupted, WouldBlock};
 use std::io::{self, ErrorKind, Read, Write as _};
 use std::mem::take;
@@ -33,9 +34,11 @@ const GREETING_HISTORY: &str = r#"[{"role":"user","content":"hello"}]"#;
 
 const TOOL_HISTORY: &str = r#"[{"role":"user","content":"hello"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_prior","name":"litellm_skill_demo","input":{"query":"ready"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_prior","content":"skill ready"}]}]"#;
 
-const SKILL_TOOL: &str = r#"{"name":"litellm_skill_demo","description":"Use the skill.","input_schema":{"type":"object","properties":{},"required":[]}}"#;
+const SKILL_TOOL: &str = r#"{"name":"litellm_skill_demo","description":"Use the skill.","input_schema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}"#;
 const ADVISOR_TOOL: &str =
-    r#"{"type":"advisor_20260301","name":"advisor","model":"advisor-test","max_uses":2}"#;
+    r#"{"type":"advisor_20260301","name":"advisor","model":"advisor-deployment","max_uses":2}"#;
+const WILDCARD_ADVISOR_TOOL: &str =
+    r#"{"type":"advisor_20260301","name":"advisor","model":"advisor-special","max_uses":2}"#;
 
 const TOOL_USE_REPLY: &str = r#"{"id":"msg_tool","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"checking"},{"type":"tool_use","id":"toolu_1","name":"litellm_skill_demo","input":{"query":"x"}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}"#;
 
@@ -80,6 +83,7 @@ impl ScriptedServer {
     }
 
     async fn finish(mut self) -> Vec<Request> {
+        self.stop.store(true, Ordering::SeqCst);
         while let Some(joined) = timeout(SERVING_TIMEOUT, self.workers.join_next())
             .await
             .unwrap()
@@ -223,6 +227,21 @@ fn advisor_config(executor_base: &str, advisor_base: &str) -> Config {
     ))
 }
 
+fn wildcard_advisor_config(executor_base: &str, advisor_base: &str) -> Config {
+    support::load(&format!(
+        "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {executor_base}\n      api_key: sk-upstream\n    model_info:\n      id: executor-deployment\n  - model_name: advisor-*\n    litellm_params:\n      model: minimax/MiniMax-M2-*\n      api_base: {advisor_base}\n      api_key: sk-wildcard\n    model_info:\n      id: wildcard-deployment\n"
+    ))
+}
+
+fn environment_config(environment: BTreeMap<String, String>, deployment_base: &str) -> Config {
+    support::load_with_environment(
+        &format!(
+            "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: executor-deployment\n"
+        ),
+        environment,
+    )
+}
+
 fn start_advisor_servers() -> (ScriptedServer, ScriptedServer) {
     let executor = ScriptedServer::start(vec![
         reply(
@@ -301,9 +320,15 @@ fn assert_request_envelope(
     body
 }
 
+fn assert_skill_tool(body: &JsonValue) {
+    let expected: JsonValue = serde_json::from_str(SKILL_TOOL).unwrap();
+    assert_eq!(body.pointer("/tools/0"), Some(&expected));
+}
+
 fn assert_anthropic_request(request: &Request) {
     let body = assert_request_envelope(request, "sk-upstream", 64_u64, "claude-3-haiku-20240307");
     assert_fields(&body, ANTHROPIC_FIELDS);
+    assert_skill_tool(&body);
 }
 
 fn assert_executor_first(request: &Request) {
@@ -341,9 +366,13 @@ fn assert_advisor_body(body: &JsonValue) {
 }
 
 fn assert_advisor_request(request: &Request) {
+    assert_advisor_request_with(request, "sk-advisor", "MiniMax-M2");
+}
+
+fn assert_advisor_request_with(request: &Request, api_key: &str, model_fragment: &str) {
     assert!(!request.body.contains("litellm_skill_demo"));
     assert!(!request.body.contains("advisor_20260301"));
-    let body = assert_request_envelope(request, "sk-advisor", 32_u64, "MiniMax-M2");
+    let body = assert_request_envelope(request, api_key, 32_u64, model_fragment);
     assert_advisor_body(&body);
     assert_fields(&body, ADVISOR_FIELDS);
 }
@@ -477,4 +506,98 @@ async fn skills_continuation_runs_minimax_advisor_loop_with_skill_tool() {
     assert_executor_first(&executor_requests[0]);
     assert_advisor_request(&advisor_requests[0]);
     assert_executor_second(&executor_requests[1]);
+}
+
+#[tokio::test]
+async fn skills_continuation_routes_advisor_wildcard_to_pattern_deployment() {
+    let (executor, advisor) = start_advisor_servers();
+    let config = wildcard_advisor_config(
+        &format!("http://{}", executor.address),
+        &format!("http://{}", advisor.address),
+    );
+    let state = state_for(&config);
+    let continuation = MessagesDispatchContinuation {
+        dispatch: MessagesDispatchAdapter {
+            ports: build_ports(&state),
+        },
+    };
+    let request = continuation_request(
+        "messages-test",
+        &format!("[{SKILL_TOOL},{WILDCARD_ADVISOR_TOOL}]"),
+        32_u64,
+        GREETING_HISTORY,
+    );
+    let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
+        .await
+        .unwrap()
+        .unwrap();
+    let rendered = rendered_response(response);
+    assert_eq!(text_at(&rendered, "/id"), Some("msg_exec_2"));
+    assert_eq!(text_at(&rendered, "/content/0/text"), Some("hello"));
+    assert_eq!(text_at(&rendered, "/stop_reason"), Some("end_turn"));
+    let executor_requests = executor.finish().await;
+    let advisor_requests = advisor.finish().await;
+    assert_eq!(executor_requests.len(), 2_usize);
+    assert_eq!(advisor_requests.len(), 1_usize);
+    assert_executor_first(&executor_requests[0]);
+    assert_advisor_request_with(&advisor_requests[0], "sk-wildcard", "MiniMax-M2-special");
+    assert_executor_second(&executor_requests[1]);
+}
+
+#[tokio::test]
+async fn skills_continuation_uses_environment_credentials_for_provider_model() {
+    let environment_server = ScriptedServer::start(vec![reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        support::MESSAGE,
+    )]);
+    let deployment_server = ScriptedServer::start(vec![reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        support::MESSAGE,
+    )]);
+    let environment = BTreeMap::from([
+        (
+            String::from("ANTHROPIC_API_KEY"),
+            String::from("sk-environment"),
+        ),
+        (
+            String::from("ANTHROPIC_API_BASE"),
+            format!("http://{}", environment_server.address),
+        ),
+    ]);
+    let config = environment_config(
+        environment,
+        &format!("http://{}", deployment_server.address),
+    );
+    let state = state_for(&config);
+    let continuation = MessagesDispatchContinuation {
+        dispatch: MessagesDispatchAdapter {
+            ports: build_ports(&state),
+        },
+    };
+    let request = continuation_request(
+        "anthropic/claude-3-haiku-20240307",
+        &format!("[{SKILL_TOOL}]"),
+        64_u64,
+        GREETING_HISTORY,
+    );
+    let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
+        .await
+        .unwrap()
+        .unwrap();
+    let rendered = rendered_response(response);
+    assert_eq!(text_at(&rendered, "/id"), Some("msg_1"));
+    assert_eq!(text_at(&rendered, "/content/0/text"), Some("hello"));
+    let environment_requests = environment_server.finish().await;
+    let deployment_requests = deployment_server.finish().await;
+    assert_eq!(environment_requests.len(), 1_usize);
+    assert!(deployment_requests.is_empty());
+    let body = assert_request_envelope(
+        &environment_requests[0],
+        "sk-environment",
+        64_u64,
+        "claude-3-haiku-20240307",
+    );
+    assert_skill_tool(&body);
 }

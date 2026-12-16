@@ -20,15 +20,16 @@ use secrecy::ExposeSecret as _;
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
-use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
-use crate::messages_call::standalone::standalone_routing;
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::routes::anthropic_messages::gateway::GatewayMessagesDispatch;
 use crate::state::ServerState;
 
+use super::routing::{SkillsRouting, matching_deployments};
+
 pub(super) struct AdvisorPorts {
     pub(super) dispatch: Arc<dyn MessagesDispatch>,
-    pub(super) routing: Option<Arc<dyn MessagesRouting>>,
+    pub(super) routing: Option<Arc<SkillsRouting>>,
     pub(super) executor: Arc<ChatExecutor>,
 }
 
@@ -52,11 +53,14 @@ impl AdvisorPorts {
         model: &str,
         specific_deployment: bool,
     ) -> Vec<&'static str> {
-        let matching = matching_deployments(
-            self.executor.deployments.as_slice(),
-            model,
-            specific_deployment,
-        );
+        let matching = match self.routing.as_deref() {
+            Some(routing) => routing.matching_deployments(model, specific_deployment),
+            None => matching_deployments(
+                self.executor.deployments.as_slice(),
+                model,
+                specific_deployment,
+            ),
+        };
         if matching.is_empty() {
             return Vec::new();
         }
@@ -74,25 +78,6 @@ impl AdvisorPorts {
             }
         }
         conflicts
-    }
-}
-
-fn matching_deployments<'deployment>(
-    deployments: &'deployment [ChatDeployment],
-    model: &str,
-    specific_deployment: bool,
-) -> Vec<&'deployment ChatDeployment> {
-    deployments
-        .iter()
-        .filter(|deployment| matches_model(deployment, model, specific_deployment))
-        .collect()
-}
-
-fn matches_model(deployment: &ChatDeployment, model: &str, specific_deployment: bool) -> bool {
-    if specific_deployment {
-        deployment.litellm_model == model
-    } else {
-        deployment.model_group == model
     }
 }
 
@@ -144,13 +129,8 @@ pub(super) fn build_ports(state: &ServerState) -> Arc<AdvisorPorts> {
         let dispatch: Arc<dyn MessagesDispatch> =
             Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
         let executor = Arc::clone(&state.executor);
-        let routing = (!state.config.model_list.is_empty()).then(|| {
-            standalone_routing(
-                "anthropic_messages",
-                Arc::clone(&executor),
-                Arc::clone(&dispatch),
-            )
-        });
+        let routing = (!state.config.model_list.is_empty())
+            .then(|| SkillsRouting::new(Arc::clone(&executor), Arc::clone(&dispatch)));
         AdvisorPorts {
             dispatch,
             routing,
@@ -170,9 +150,10 @@ impl AdvisorSubCalls for AdvisorTransport {
         let Some(ports) = self.ports.upgrade() else {
             return false;
         };
-        ports.routing.as_ref().is_some_and(|router| {
-            router.is_recognized_model(model) || router.has_default_or_pattern()
-        })
+        ports
+            .routing
+            .as_ref()
+            .is_some_and(|router| router.serves(model))
     }
 
     async fn executor(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {

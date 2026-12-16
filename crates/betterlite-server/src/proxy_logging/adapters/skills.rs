@@ -2,6 +2,7 @@ mod advisor;
 pub mod lookup;
 pub mod messages;
 mod repository;
+mod routing;
 pub mod sandbox;
 mod tests;
 
