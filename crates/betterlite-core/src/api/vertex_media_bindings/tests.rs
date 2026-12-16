@@ -64,3 +64,9 @@ fn audio_sniffer_uses_signature() {
     assert_eq!(SNIFF_AUDIO(b"ID3abc").as_deref(), Some("audio/mpeg"));
     assert_eq!(SNIFF_AUDIO(b"unknown"), None);
 }
+
+#[test]
+fn edit_sniffs_image_bytes() {
+    assert_eq!(super::IMAGE_MIME(b"GIF89a"), "image/gif");
+    assert_eq!(super::IMAGE_MIME(b"unknown"), "image/png");
+}

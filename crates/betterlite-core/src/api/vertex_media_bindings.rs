@@ -1,3 +1,4 @@
+use crate::api::image_input_options::mime::mime_for_image_type;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::api::audio_file_input::decoder::AudioDecodeLimits;
@@ -5,6 +6,7 @@ use betterlite_openai::api::speech_chat_bridge::media_type::sniff_speech_audio;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::speech::client::SuppliedClient;
 use betterlite_openai::speech::request::SpeechOptions;
+use betterlite_tokenizer::image::header::image_type;
 use secrecy::SecretString;
 use std::time::Duration;
 
@@ -64,3 +66,5 @@ fn voice_name(voice: Option<&SpeechVoice>) -> Option<&str> {
 
 pub const SNIFF_AUDIO: fn(&[u8]) -> Option<String> =
     |bytes| sniff_speech_audio(bytes, &AudioDecodeLimits::default()).map(str::to_owned);
+
+pub const IMAGE_MIME: fn(&[u8]) -> &'static str = |bytes| mime_for_image_type(image_type(bytes));
