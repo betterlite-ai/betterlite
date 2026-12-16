@@ -258,11 +258,11 @@ enum PrefetchKey {
 }
 
 impl PrefetchKey {
-    const fn model_key(self, names: &ModelNames) -> &str {
-        if matches!(self, Self::WithoutPrefix) {
-            names.without_prefix.as_str()
-        } else {
-            names.model.as_str()
+    const fn model_key(self, names: &ModelNames) -> Option<&str> {
+        match self {
+            Self::Skip => None,
+            Self::Model => Some(names.model.as_str()),
+            Self::WithoutPrefix => Some(names.without_prefix.as_str()),
         }
     }
 }

@@ -21,9 +21,7 @@ use betterlite_provider::pricing::image::error::ImagePolicyError;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
-use super::{
-    Call, CostService, PrefetchKey, prefetch_key, provider_stated_cost, response_cost_view,
-};
+use super::{Call, CostService, prefetch_key, provider_stated_cost, response_cost_view};
 
 pub(super) type ChargeResult = Result<Decimal, CompletionCostError<ImagePolicyError>>;
 pub(super) type PrefetchFuture<'charge> = Pin<Box<dyn Future<Output = ()> + Send + 'charge>>;
@@ -146,7 +144,7 @@ pub(super) async fn prefetch_model_info<Formulas, Client>(
     Client: ModelInfoClient + 'static,
 {
     let key = prefetch_key(billing);
-    if billing.model.is_none() || matches!(key, PrefetchKey::Skip) {
+    if billing.model.is_none() {
         return;
     }
     let Some(hf) = &service.hf else {
@@ -155,19 +153,22 @@ pub(super) async fn prefetch_model_info<Formulas, Client>(
     let Some(target) = prefetch_target(&service.lookup, billing) else {
         return;
     };
+    let resolution = service.lookup.resolution();
     let Ok(names) = names_for(
         &target.model,
         target.provider.as_deref(),
         target.region.as_deref(),
         &service.lookup,
-        &service.lookup.resolution(),
+        &resolution,
     ) else {
         return;
     };
-    let model = key.model_key(&names);
+    let Some(model) = key.model_key(&names) else {
+        return;
+    };
     service
         .lookup
-        .prefetch_key_with(hf, model, &names.provider)
+        .prefetch_key_with(hf, model, &names.provider, &resolution)
         .await;
 }
 

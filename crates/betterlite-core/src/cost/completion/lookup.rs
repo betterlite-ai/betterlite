@@ -176,7 +176,7 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         else {
             return;
         };
-        self.prefetch_key_with(&self.hf, &names.model, &names.provider)
+        self.prefetch_key_with(&self.hf, &names.model, &names.provider, &resolution)
             .await;
     }
 
@@ -185,20 +185,20 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         hf: &HfConfigClient<Transport>,
         model: &str,
         provider: &str,
+        resolution: &ResolutionContext<'_>,
     ) where
         Transport: ModelInfoClient,
     {
         if provider == "huggingface" && !bounded_repo_path(model) {
             return;
         }
-        let resolution = self.resolution();
         let query = HelperQuery {
             model,
             custom_llm_provider: Some(provider),
             api_base: None,
         };
         let sources = HelperSources {
-            environment: &self.environment(&resolution),
+            environment: &self.environment(resolution),
             dynamic: &NoDynamicMetadata,
             hf,
         };
