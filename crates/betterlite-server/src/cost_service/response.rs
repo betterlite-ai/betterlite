@@ -241,25 +241,25 @@ impl PriceLookup for FullPrices<'_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        let PricedModel { record, .. } = self.effective_priced_model(model, custom_llm_provider)?;
-        Some(record)
+        self.read(model, custom_llm_provider).map(|row| row.record)
     }
-
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
         self.0.raw_cost_map_entry(key)
     }
-
     fn effective_priced_model(
         &self,
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PricedModel> {
+        self.read(model, custom_llm_provider)
+    }
+}
+impl FullPrices<'_> {
+    fn read(&self, model: &str, provider: Option<&str>) -> Option<PricedModel> {
         if let Some(names) = self.1 {
-            names
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(model.to_owned());
+            let mut repositories = names.lock().unwrap_or_else(PoisonError::into_inner);
+            repositories.insert(model.to_owned());
         }
-        self.0.priced(Cache::Full, model, custom_llm_provider)
+        self.0.priced(Cache::Full, model, provider)
     }
 }
