@@ -132,17 +132,15 @@ pub fn wire_headers(
     supplied: &CallerHeaders,
 ) -> Result<HeaderMap, PostError> {
     let mut map = HeaderMap::new();
-    let names: HashSet<&str> = supplied.iter().map(|(name, _)| name.as_str()).collect();
-    let mut ordered: IndexMap<&str, &SecretString> =
-        ["Content-Type", "Authorization", "x-goog-api-key"]
-            .into_iter()
-            .filter_map(|name| headers.get(name).map(|value| (name, value)))
-            .collect();
-    for (name, value) in headers {
-        if !names.contains(name.as_str()) && !ordered.contains_key(name.as_str()) {
-            ordered.insert(name.as_str(), value);
-        }
-    }
+    let names: HashSet<&str> = supplied
+        .iter()
+        .map(|(name, _value)| name.as_str())
+        .collect();
+    let mut ordered: IndexMap<&str, &SecretString> = headers
+        .iter()
+        .filter(|(name, _value)| !names.contains(name.as_str()))
+        .map(|(name, value)| (name.as_str(), value))
+        .collect();
     ordered.extend(supplied.iter().map(|(name, value)| (name.as_str(), value)));
     for (name, secret) in ordered {
         let header =

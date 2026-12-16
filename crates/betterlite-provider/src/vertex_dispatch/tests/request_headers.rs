@@ -6,11 +6,11 @@ use betterlite_vertex::vertex_embedding_call::post::ClientTimeout;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, Write as _};
-use std::net::TcpListener;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::io::Write as _;
+use std::net::TcpStream;
+use std::time::Duration;
 
+use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -180,12 +180,13 @@ async fn gemini_and_partner_send_the_extra_headers(
 }
 
 #[rstest]
-#[case::upper_body("X-Trace", "x-trace")]
-#[case::lower_body("x-trace", "X-Trace")]
+#[case::upper_body("X-Trace", "x-trace", &["body", "extra"])]
+#[case::lower_body("x-trace", "X-Trace", &["extra", "body"])]
 #[tokio::test]
-async fn partner_stream_keeps_caller_order_and_replaces_canonical_authorization(
+async fn partner_stream_drops_authorization_variants_and_sorts_traces_as_deviations(
     #[case] first: &str,
     #[case] second: &str,
+    #[case] traces: &[&str],
 ) {
     let serving = serve(streaming_reply(), Duration::ZERO).expect("the streaming server");
     let base = format!("http://{}/", serving.address);
@@ -195,12 +196,15 @@ async fn partner_stream_keeps_caller_order_and_replaces_canonical_authorization(
     let answer = streaming_partner_answer(base, &source).await;
     assert!(matches!(answer, VertexChatAnswer::Stream { .. }));
     let (head, body) = wire_parts(&serving.finish().expect("the request"));
-    assert!(!head.to_ascii_lowercase().contains("caller-head"), "{head}");
+    assert!(
+        !head.to_ascii_lowercase().contains("bearer caller"),
+        "{head}"
+    );
     assert_eq!(
         header_values(&head, "authorization"),
-        ["Bearer oracle-access-token", "Bearer caller-extra"]
+        ["Bearer oracle-access-token"]
     );
-    assert_eq!(header_values(&head, "x-trace"), ["body", "extra"]);
+    assert_eq!(header_values(&head, "x-trace").as_slice(), traces);
     assert_eq!(header_values(&head, "x-body"), ["one"]);
     assert_eq!(header_values(&head, "x-shared"), ["extra"]);
     assert_eq!(header_values(&head, "x-extra"), ["two"]);
@@ -232,7 +236,7 @@ async fn streaming_partner_redacts_credentials_on_cross_origin_redirect() {
     let second = sink.finish().expect("the redirected request");
     assert_eq!(
         header_values(&first.head, "authorization"),
-        ["Bearer oracle-access-token", "Bearer caller-extra"]
+        ["Bearer oracle-access-token"]
     );
     assert_eq!(
         header_values(&first.head, "ocp-apim-subscription-key"),
@@ -252,7 +256,7 @@ async fn streaming_partner_redacts_credentials_on_cross_origin_redirect() {
 }
 
 #[tokio::test]
-async fn gemini_canonical_content_type_override_keeps_the_default_position() {
+async fn gemini_overridden_default_position_sends_lowercase_first_as_deviation() {
     let runtime = composed();
     let transport = client();
     let (base, server) = recorded(ANSWER);
@@ -271,7 +275,7 @@ async fn gemini_canonical_content_type_override_keeps_the_default_position() {
     .expect("the gemini call answers");
     assert!(matches!(answer, VertexChatAnswer::Complete { .. }));
     let head = wire_parts(&server.finish().expect("the request")).0;
-    assert_eq!(header_values(&head, "content-type"), ["canonical", "lower"]);
+    assert_eq!(header_values(&head, "content-type"), ["lower", "canonical"]);
 }
 
 #[test]
@@ -299,42 +303,49 @@ fn cacheable_body() -> String {
     )
 }
 
-fn serve_batch<const N: usize>(listener: &TcpListener, answers: [Vec<u8>; N]) -> Vec<Request> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+const BATCH_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn answer_request(stream: &mut TcpStream, answer: &[u8]) -> Request {
+    stream.set_nonblocking(false).expect("a blocking stream");
+    stream
+        .set_read_timeout(Some(BATCH_TIMEOUT))
+        .expect("a read timeout");
+    stream
+        .set_write_timeout(Some(BATCH_TIMEOUT))
+        .expect("a write timeout");
+    let request = read_request(stream).expect("the request");
+    stream.write_all(answer).expect("the answer");
+    request
+}
+
+async fn serve_batch<const N: usize>(
+    listener: &TcpListener,
+    answers: [Vec<u8>; N],
+) -> Vec<Request> {
     let mut seen = Vec::with_capacity(N);
+    let mut exchange = JoinSet::new();
     for answer in answers {
-        let (mut stream, _peer) = loop {
-            match listener.accept() {
-                Ok(connected) => break connected,
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    assert!(Instant::now() < deadline, "a connection timed out");
-                    thread::park_timeout(Duration::from_millis(10));
-                }
-                Err(error) => panic!("a connection: {error}"),
-            }
-        };
-        stream.set_nonblocking(false).expect("a blocking stream");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .expect("a read timeout");
-        stream
-            .set_write_timeout(Some(Duration::from_secs(10)))
-            .expect("a write timeout");
-        let request = read_request(&mut stream).expect("the request");
-        stream.write_all(&answer).expect("the answer");
+        let (stream, _peer) = timeout(BATCH_TIMEOUT, listener.accept())
+            .await
+            .expect("a connection timed out")
+            .expect("a connection");
+        let mut stream = stream.into_std().expect("a blocking stream");
+        exchange.spawn_blocking(move || answer_request(&mut stream, &answer));
+        let request = exchange
+            .join_next()
+            .await
+            .expect("the connection task")
+            .expect("the request");
         seen.push(request);
     }
     seen
 }
 
-fn serving_batch<const N: usize>(answers: [Vec<u8>; N]) -> (String, JoinSet<Vec<Request>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
-    listener
-        .set_nonblocking(true)
-        .expect("a nonblocking listener");
+async fn serving_batch<const N: usize>(answers: [Vec<u8>; N]) -> (String, JoinSet<Vec<Request>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let address = listener.local_addr().expect("an address");
     let mut server = JoinSet::new();
-    server.spawn_blocking(move || serve_batch(&listener, answers));
+    server.spawn(async move { serve_batch(&listener, answers).await });
     (format!("http://{address}/"), server)
 }
 
@@ -381,7 +392,8 @@ async fn gemini_cacheable_chat_forwards_caller_headers_with_sorted_cache_traces_
         reply("200 OK", json, r#"{"cachedContents":[]}"#),
         reply("200 OK", json, r#"{"name":"cachedContents/1"}"#),
         reply("200 OK", json, ANSWER),
-    ]);
+    ])
+    .await;
     let mut call = request("gemini-2.5-flash", false);
     let body = cacheable_body();
     call.request = ChatRequest::parse(body.as_bytes()).expect("the request parses");

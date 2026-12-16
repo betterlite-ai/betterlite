@@ -33,6 +33,7 @@ where
     let entries = request.request.supplied_header_entries()?;
     let mut litellm_params: Object =
         serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
+    // The partner handler takes a sorted map, so keep the caller's key order alongside it without copying credentials.
     let names = entries.keys().collect::<Vec<_>>();
     litellm_params.insert(String::from("header_order"), serde_json::to_value(names)?);
     let input = VertexPartnerInput {
