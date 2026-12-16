@@ -24,6 +24,7 @@ use http::{HeaderMap, Method};
 use url::Url;
 use uuid::Uuid;
 
+use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::operation::{ChatOperation, OperationError, OperationResult};
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
@@ -74,16 +75,7 @@ pub(super) fn prepare(
         headers: supplied.as_ref(),
     };
     let call = dispatched(Regional::NlpCloud, &input, deployment, named)?;
-    let built = completion_request(&CompletionInput {
-        model: &call.model,
-        messages: &operation.request.messages,
-        api_base: call.api_base.as_deref().unwrap_or_default(),
-        api_key: call.api_key.as_ref(),
-        caller_headers: supplied.as_ref().unwrap_or(&Headers::new()),
-        optional_params: &body::convert(call.optional_params)?,
-        config: &NlpCloudConfig::default(),
-    })
-    .map_err(nlp_cloud_error)?;
+    let built = built_request(&call, operation, supplied.as_ref())?;
     let chat = chat_call(&built, deployment, operation.request.model.as_deref())?;
     Ok(PreparedRequest::Regional(RegionalPrepared {
         call: Call::NlpCloud(Box::new(NlpCloudCall {
@@ -94,6 +86,23 @@ pub(super) fn prepare(
         request: RegionalRequest::Chat(Box::new(operation.request.clone())),
         stream: named,
     }))
+}
+
+fn built_request(
+    call: &CompletionCall,
+    operation: &ChatOperation,
+    supplied: Option<&Headers>,
+) -> Result<CompletionRequest, OperationError> {
+    completion_request(&CompletionInput {
+        model: &call.model,
+        messages: &operation.request.messages,
+        api_base: call.api_base.as_deref().unwrap_or_default(),
+        api_key: call.api_key.as_ref(),
+        caller_headers: supplied.unwrap_or(&Headers::new()),
+        optional_params: &body::convert(&call.optional_params)?,
+        config: &NlpCloudConfig::default(),
+    })
+    .map_err(nlp_cloud_error)
 }
 
 fn chat_call(

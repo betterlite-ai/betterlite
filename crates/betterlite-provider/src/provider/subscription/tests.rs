@@ -993,8 +993,8 @@ async fn copilot_chat_reports_an_unusable_organization_header() {
         panic!()
     };
     let rt = built.subscription.as_deref().expect("the runtime");
-    let err = headers::chat(Subscription::GithubCopilot, rt, &built, &op)
-        .await
-        .unwrap_err();
+    let Err(err) = headers::chat(Subscription::GithubCopilot, rt, &built, &op).await else {
+        panic!("an unusable organization header must be refused")
+    };
     assert!(err.to_string().contains("openai-organization"), "{err:?}");
 }

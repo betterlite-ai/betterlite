@@ -77,24 +77,7 @@ pub(super) fn prepare(
     let ordered = request.supplied_header_entries().map_err(supplied_error)?;
     let resolved = prepare.resolved(&optional, &messages, caller_headers.as_ref())?;
     if member.is_native() {
-        return Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Native(
-            NativeCall::Chat(Box::new(ChatCall {
-                member,
-                model: prepare.deployment.model.clone(),
-                client_model: operation.request.model.clone(),
-                stream: prepare.stream,
-                api_base: resolved.api_base,
-                headers: resolved.headers,
-                optional_params: resolved.optional_params,
-                messages,
-                timeout: prepare.deployment.timeout,
-                text_completion: operation
-                    .request
-                    .passthrough
-                    .contains_key(TEXT_COMPLETION_ROUTE),
-                request: operation.request.clone(),
-            })),
-        )));
+        return Ok(native_request(prepare, operation, messages, resolved));
     }
     let (url, headers) = prepare.wire(
         resolved.api_base.as_deref(),
@@ -103,6 +86,31 @@ pub(super) fn prepare(
         &ordered,
     )?;
     assemble(prepare, operation, &resolved.optional_params, &url, headers)
+}
+
+fn native_request(
+    prepare: &ChatPrepare<'_>,
+    operation: &ChatOperation,
+    messages: Vec<Message>,
+    resolved: Resolved,
+) -> PreparedRequest {
+    let call = ChatCall {
+        member: prepare.member,
+        model: prepare.deployment.model.clone(),
+        client_model: operation.request.model.clone(),
+        stream: prepare.stream,
+        api_base: resolved.api_base,
+        headers: resolved.headers,
+        optional_params: resolved.optional_params,
+        messages,
+        timeout: prepare.deployment.timeout,
+        text_completion: operation
+            .request
+            .passthrough
+            .contains_key(TEXT_COMPLETION_ROUTE),
+        request: operation.request.clone(),
+    };
+    PreparedRequest::SelfHosted(SelfHostedPrepared::Native(NativeCall::Chat(Box::new(call))))
 }
 
 // The call's body, URL and headers assembled into the request the executor sends or streams.

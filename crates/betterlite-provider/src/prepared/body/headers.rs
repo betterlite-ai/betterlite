@@ -43,7 +43,10 @@ struct HeaderNameError {
     name: String,
     source: InvalidHeaderName,
 }
-fn encode_error<E: StdError + Send + Sync + 'static>(error: E) -> OperationError {
+fn encode_error<E>(error: E) -> OperationError
+where
+    E: StdError + Send + Sync + 'static,
+{
     OperationError::Encode {
         source: JsonError::io(IoError::other(error)),
     }
@@ -58,7 +61,11 @@ pub(crate) fn insert_headers(
     extra: Option<&Headers>,
 ) -> Result<(), OperationError> {
     if let Some(map) = extra {
-        insert_entries(headers, map.iter().map(|(n, v)| (n.as_str(), v.as_str())))?;
+        insert_entries(
+            headers,
+            map.iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )?;
     }
     Ok(())
 }
@@ -68,13 +75,18 @@ pub(crate) fn insert_ordered_headers(
 ) -> Result<(), OperationError> {
     insert_entries(
         headers,
-        entries.iter().map(|(n, v)| (n.as_str(), v.as_str())),
+        entries
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
     )
 }
-fn insert_entries<'name, Entries: IntoIterator<Item = (&'name str, &'name str)>>(
+fn insert_entries<'name, Entries>(
     headers: &mut HeaderMap,
     entries: Entries,
-) -> Result<(), OperationError> {
+) -> Result<(), OperationError>
+where
+    Entries: IntoIterator<Item = (&'name str, &'name str)>,
+{
     let mut replaced = HashSet::new();
     for (name, value) in entries {
         let field = HeaderName::try_from(name).map_err(|source| {
@@ -97,7 +109,7 @@ fn insert_entries<'name, Entries: IntoIterator<Item = (&'name str, &'name str)>>
 }
 pub(crate) fn set_exact_header(entries: &mut Vec<(String, String)>, name: &str, value: &str) {
     if let Some((_entry, existing)) = entries.iter_mut().find(|(entry, _value)| *entry == name) {
-        *existing = value.to_owned();
+        value.clone_into(existing);
     } else {
         entries.push((name.to_owned(), value.to_owned()));
     }
@@ -129,7 +141,7 @@ pub(crate) fn merge_header_entries(
     let mut merged = entries.to_vec();
     for (name, value) in headers {
         match merged.iter_mut().find(|(key, _v)| key == name) {
-            Some((_entry, existing)) => *existing = value.clone(),
+            Some((_entry, existing)) => existing.clone_from(value),
             None => merged.push((name.clone(), value.clone())),
         }
     }
@@ -155,7 +167,7 @@ pub(crate) fn url_authorization(
     }
     Ok(())
 }
-fn accept_literal(stream: bool) -> &'static str {
+const fn accept_literal(stream: bool) -> &'static str {
     if stream {
         "text/event-stream"
     } else {
