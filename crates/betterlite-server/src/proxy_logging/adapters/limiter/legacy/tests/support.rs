@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
-use std::slice;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use async_trait::async_trait;
 use betterlite_auth::auth_limit_inputs::account::account_limits;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -16,11 +14,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::normalize::Normalizer;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_records::error::GuardrailSpanError;
-use betterlite_guardrails::guardrail_records::record::{
-    GuardrailInvocationRecord, GuardrailSpanSink,
-};
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_logging::exporter_options::redaction::ResponseStamp;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
@@ -52,27 +45,12 @@ use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use super::super::handler::{
-    RATE_LIMIT_REJECTION_MESSAGE, REJECTION_HEADER, REJECTION_HEADER_VALUE,
-};
+use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::super::{
     CLASS_NAME, LegacyLimiter, LegacyLimiterInputs, legacy_limiter, legacy_limiter_with_ports,
 };
-use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
-};
-use crate::guardrails::hook_execution::execute::{
-    BalanceError, GuardrailBalancer, GuardrailBases, HookAnswer, HookExecution, UnifiedCall,
-    UnifiedHooks,
-};
-use crate::guardrails::pipeline_execution::PipelineCall;
-use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::guardrails::pre_call_hook::pipelines::PreCallPipelines;
-use crate::guardrails::pre_call_hook::walk::ports::{AlertHooks, PreCallMode, PreCallRequest};
-use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
-use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
+use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
@@ -404,16 +382,10 @@ pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
     );
     assert!(!exception.message.contains("LiteLLM"));
     assert!(exception.headers.contains_key("retry-after"));
-    assert_eq!(
-        exception.headers.get(REJECTION_HEADER).map(String::as_str),
-        Some(REJECTION_HEADER_VALUE)
-    );
-    assert_eq!(
-        exception
+    assert!(
+        !exception
             .headers
-            .get("x-betterlite-legacy-limiter-rejected")
-            .map(String::as_str),
-        Some("1")
+            .contains_key("x-betterlite-legacy-limiter-rejected")
     );
 }
 
@@ -541,100 +513,14 @@ pub(super) fn stub_builtins() -> BTreeMap<String, BuiltinProxyHook> {
         .collect()
 }
 
-struct NoPipelines;
-
-#[async_trait]
-impl PreCallPipelines for NoPipelines {
-    async fn execute(&self, _call: PipelineCall<'_>) -> Result<Option<JsonValue>, ProxyHookError> {
-        Ok(None)
-    }
-}
-
-struct NoUnified;
-
-#[async_trait]
-impl UnifiedHooks for NoUnified {
-    async fn run(&self, _call: UnifiedCall<'_>) -> Result<HookAnswer, ProxyHookError> {
-        Ok(HookAnswer::PreCall(PreCallReturn::Unchanged))
-    }
-}
-
-struct NoBalancer;
-
-impl GuardrailBalancer for NoBalancer {
-    fn should_use_load_balancing(&self, _guardrail_name: &str) -> bool {
-        false
-    }
-
-    fn available_guardrail(
-        &self,
-        guardrail_name: &str,
-    ) -> Result<Arc<dyn ProxyCallback>, BalanceError> {
-        Err(BalanceError::NoCallback {
-            guardrail_name: String::from(guardrail_name),
-        })
-    }
-}
-
-struct NoBases;
-
-impl GuardrailBases for NoBases {
-    fn base(&self, _callback: &dyn ProxyCallback) -> Option<Arc<GuardrailBase>> {
-        None
-    }
-}
-
-struct NoSink;
-
-impl GuardrailSpanSink for NoSink {
-    fn emit(&self, _record: &GuardrailInvocationRecord) -> Result<(), GuardrailSpanError> {
-        Ok(())
-    }
-}
-
-struct NoClock;
-
-impl InvocationClock for NoClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::UNIX_EPOCH
-    }
-}
-
-struct NoAlerts;
-
-impl AlertHooks for NoAlerts {
-    fn start_hanging_request_check(&self, _data: Option<JsonMap>) {}
-}
-
-fn guardrail_pre_call() -> Arc<PreCallHook> {
-    let unified: Arc<dyn UnifiedHooks> = Arc::new(NoUnified);
-    let balancer: Arc<dyn GuardrailBalancer> = Arc::new(NoBalancer);
-    let bases: Arc<dyn GuardrailBases> = Arc::new(NoBases);
-    let sink: Arc<dyn GuardrailSpanSink + Send + Sync> = Arc::new(NoSink);
-    let clock: Arc<dyn InvocationClock> = Arc::new(NoClock);
-    let execution = Arc::new(HookExecution {
-        unified,
-        balancer,
-        bases,
-        recorder: Arc::new(MetadataGuardrailRecorder),
-        metrics: None,
-        sensitive_routing: None,
-        sink,
-        clock,
-    });
-    let pipelines: Arc<dyn PreCallPipelines> = Arc::new(NoPipelines);
-    let alerts: Arc<dyn AlertHooks> = Arc::new(NoAlerts);
-    let cache: Arc<CallbackCache> = Arc::new(CallbackCache::default());
-    Arc::new(PreCallHook::new(pipelines, execution, alerts, None, cache))
-}
-
 pub(super) async fn run_pre_call(
     limiter: &LegacyLimiter,
     caller_auth: &UserAPIKeyAuth,
     data: &JsonMap,
 ) -> Result<JsonMap, ProxyHookError> {
-    let pre_call = guardrail_pre_call();
-    let callbacks = slice::from_ref(&limiter.proxy_hook);
+    let pre_call =
+        crate::proxy_logging::adapters::limiter::tests::support_guardrails::guardrail_pre_call();
+    let callbacks = std::slice::from_ref(&limiter.proxy_hook);
     let returned = pre_call
         .run(
             Some(caller_auth),
@@ -727,7 +613,7 @@ pub(super) fn failure_payload(error: &ProxyHookError, call_id: &str) -> Standard
         privacy: Settings::default(),
     });
     let moment = fixture_moment();
-    let error_str = exception.message.clone().unwrap_or_default();
+    let error_str = exception.message.as_deref().unwrap_or_default();
     FailurePayloadSource::build(
         &builder,
         FailurePayloadInput {
@@ -735,7 +621,7 @@ pub(super) fn failure_payload(error: &ProxyHookError, call_id: &str) -> Standard
             exception: &exception,
             start_time: moment,
             end_time: moment,
-            error_str: &error_str,
+            error_str,
         },
     )
     .expect("the failure payload builds")
@@ -767,12 +653,12 @@ pub(super) async fn deliver_failure(
     fixture: &LegacyFixture,
     error: &ProxyHookError,
     metadata: IndexMap<String, Json>,
-    options: FailureOptions<'_>,
+    options: &FailureOptions<'_>,
 ) -> Arc<LoggerEvent> {
     let event = Arc::new(delivered_event(
         failure_payload(error, options.call_id),
         metadata,
-        &options,
+        options,
         fixture,
     ));
     deliver_event(fixture, Arc::clone(&event)).await;

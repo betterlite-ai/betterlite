@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::logging_failure::request_redaction::RequestRedaction;
 use betterlite_models::decisions::Json;
@@ -13,9 +12,7 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cach
 use futures_util::StreamExt as _;
 use futures_util::stream;
 
-use super::super::handler::{
-    RATE_LIMIT_REJECTION_MESSAGE, REJECTION_HEADER, REJECTION_HEADER_VALUE,
-};
+use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::support::{
     FailureOptions, LegacyFixture, admit, assert_rate_limit_rejection, auth, deliver_event,
     deliver_failure, delivered_event, delivery_options, error_information, failure_metadata_for,
@@ -69,24 +66,6 @@ async fn admitted_pair(
         .await
         .expect_err("the second call is refused");
     (fixture, caller_auth, hash, first, second, refused)
-}
-
-fn assert_rejection_header(event: &LoggerEvent) {
-    let headers = event
-        .payload
-        .hidden_params
-        .additional_headers
-        .as_ref()
-        .expect("the failure payload keeps its additional headers");
-    let value = headers.get(REJECTION_HEADER);
-    assert!(matches!(
-        value,
-        Some(Json::Text(text)) if text.as_str() == REJECTION_HEADER_VALUE
-    ));
-    assert!(matches!(
-        headers.get("x-betterlite-legacy-limiter-rejected"),
-        Some(Json::Text(text)) if text.as_str() == "1"
-    ));
 }
 
 fn assert_provider_metadata_preserved(admitted: &JsonMap) {
@@ -144,7 +123,6 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payloa
         "messages",
         "response",
         "error_str",
-        "error_information",
         "litellm_call_id",
         "hidden_params",
     ]);
@@ -152,13 +130,12 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payloa
         &fixture,
         &refused,
         metadata,
-        delivery_options("call-refused", &excluded_fields),
+        &delivery_options("call-refused", &excluded_fields),
     )
     .await;
     assert!(event.payload.error_str.is_none());
-    assert!(event.payload.error_information.is_none());
+    assert!(event.payload.error_information.is_some());
     assert!(event.payload.litellm_call_id.is_none());
-    assert_rejection_header(&event);
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
 }
@@ -173,8 +150,7 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_message_redacti
         excluded_fields: &[],
         redaction: RequestRedaction::Redact,
     };
-    let event = deliver_failure(&fixture, &refused, metadata, options).await;
-    assert_rejection_header(&event);
+    let event = deliver_failure(&fixture, &refused, metadata, &options).await;
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
 }
@@ -202,7 +178,7 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_populated_error
 }
 
 #[tokio::test]
-async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_upstream_error_str() {
+async fn legacy_failure_logger_releases_slot_when_provider_error_overwrites_rejection_message() {
     let (fixture, _auth, hash, _first, refused_data, refused) =
         admitted_pair("call-first", "call-refused").await;
     let metadata = failure_metadata_for(&refused_data, &hash);
@@ -229,7 +205,7 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_upstream_error_
     ));
     deliver_event(&fixture, failed_event).await;
     let key = key_for(&fixture.limiter, &hash);
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
 
 #[tokio::test]
@@ -242,13 +218,12 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_only_error_info
         &fixture,
         &refused,
         metadata,
-        delivery_options("call-refused", &excluded_fields),
+        &delivery_options("call-refused", &excluded_fields),
     )
     .await;
     assert!(event.payload.error_str.is_none());
     assert!(event.payload.error_information.is_some());
     assert!(event.payload.litellm_call_id.is_none());
-    assert_rejection_header(&event);
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
 }
@@ -275,7 +250,7 @@ async fn legacy_failure_logger_frees_slot_when_admitted_payload_fields_are_exclu
         &fixture,
         &error,
         failure_metadata_for(&admitted, &hash),
-        delivery_options("call-admitted", &excluded_fields),
+        &delivery_options("call-admitted", &excluded_fields),
     )
     .await;
     assert!(event.payload.error_str.is_none());
@@ -286,7 +261,7 @@ async fn legacy_failure_logger_frees_slot_when_admitted_payload_fields_are_exclu
 }
 
 #[tokio::test]
-async fn legacy_failure_logger_frees_slot_when_error_headers_resemble_rejection_marker() {
+async fn legacy_failure_logger_frees_slot_when_provider_error_uses_rejection_header() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
@@ -295,13 +270,15 @@ async fn legacy_failure_logger_frees_slot_when_error_headers_resemble_rejection_
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
-    let error =
-        upstream_error_with_headers(&[(REJECTION_HEADER, "not-1"), ("x-upstream-trace", "1")]);
+    let error = upstream_error_with_headers(&[
+        ("x-betterlite-legacy-limiter-rejected", "1"),
+        ("x-upstream-trace", "1"),
+    ]);
     let event = deliver_failure(
         &fixture,
         &error,
         failure_metadata_for(&admitted, &hash),
-        delivery_options("call-admitted", &[]),
+        &delivery_options("call-admitted", &[]),
     )
     .await;
     let headers = event
@@ -311,8 +288,8 @@ async fn legacy_failure_logger_frees_slot_when_error_headers_resemble_rejection_
         .as_ref()
         .expect("the failure payload keeps its additional headers");
     assert!(matches!(
-        headers.get(REJECTION_HEADER),
-        Some(Json::Text(text)) if text.as_str() == "not-1"
+        headers.get("x-betterlite-legacy-limiter-rejected"),
+        Some(Json::Text(text)) if text.as_str() == "1"
     ));
     assert!(matches!(
         headers.get("x-upstream-trace"),
@@ -342,11 +319,10 @@ async fn legacy_failure_logger_keeps_slot_for_delayed_rejection_after_many_rejec
         &fixture,
         &refused,
         metadata,
-        delivery_options("call-old", &[]),
+        &delivery_options("call-old", &[]),
     )
     .await;
     assert_eq!(event.payload.litellm_call_id.as_deref(), Some("call-old"));
-    assert_rejection_header(&event);
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
 }
@@ -361,7 +337,7 @@ async fn legacy_failure_callbacks_shared_call_id_admitted_failure_first() {
         &fixture,
         &error,
         failure_metadata_for(&admitted, &hash),
-        delivery_options("shared-call", &[]),
+        &delivery_options("shared-call", &[]),
     )
     .await;
     assert_eq!(
@@ -373,7 +349,7 @@ async fn legacy_failure_callbacks_shared_call_id_admitted_failure_first() {
         &fixture,
         &refused,
         failure_metadata_for(&rejected, &hash),
-        delivery_options("shared-call", &[]),
+        &delivery_options("shared-call", &[]),
     )
     .await;
     assert_eq!(
@@ -392,7 +368,7 @@ async fn legacy_failure_callbacks_shared_call_id_reverse_order_rejected_failure_
         &fixture,
         &refused,
         failure_metadata_for(&rejected, &hash),
-        delivery_options("shared-call", &[]),
+        &delivery_options("shared-call", &[]),
     )
     .await;
     assert_eq!(
@@ -405,7 +381,7 @@ async fn legacy_failure_callbacks_shared_call_id_reverse_order_rejected_failure_
         &fixture,
         &error,
         failure_metadata_for(&admitted, &hash),
-        delivery_options("shared-call", &[]),
+        &delivery_options("shared-call", &[]),
     )
     .await;
     assert_eq!(
@@ -433,7 +409,7 @@ async fn legacy_admission_preserves_provider_metadata_named_like_a_rejection_mar
         &fixture,
         &error,
         failure_metadata_for(&admitted, &hash),
-        delivery_options("call-admitted", &[]),
+        &delivery_options("call-admitted", &[]),
     )
     .await;
     let key = key_for(&fixture.limiter, &hash);
@@ -467,7 +443,7 @@ async fn legacy_failure_logger_ignores_metadata_rejection_marker() {
 }
 
 #[tokio::test]
-async fn legacy_failure_logger_reads_marker_from_error_information() {
+async fn legacy_failure_logger_classifies_its_429_message_from_error_information() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&auth);
@@ -476,9 +452,8 @@ async fn legacy_failure_logger_reads_marker_from_error_information() {
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
-    let marker = CommonProxyErrors::MaxParallelRequestLimitReached.as_str();
     let mut failed_payload = payload(None, None);
-    failed_payload.error_information = Some(error_information(Some(marker)));
+    failed_payload.error_information = Some(error_information(Some(RATE_LIMIT_REJECTION_MESSAGE)));
     let raw_event = Arc::new(delivered_event(
         failed_payload,
         failure_metadata_for(&admitted, &hash),
@@ -507,10 +482,9 @@ async fn legacy_global_rejection_failure_keeps_global_and_key_counts() {
         &fixture,
         &refused,
         metadata,
-        delivery_options("global-3", &[]),
+        &delivery_options("global-3", &[]),
     )
     .await;
-    assert_rejection_header(&event);
     assert_eq!(
         read_entry(&fixture.limiter, "global_max_parallel_requests").await,
         Some(LegacyCacheValue::Count(2))

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 mod support;
-mod support_guardrails;
+pub(crate) mod support_guardrails;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
