@@ -16,21 +16,22 @@ pub(crate) struct LimiterSlot {
     pub(crate) inner: OnceCell<InstalledLimiter>,
 }
 
+impl From<SetError<InstalledLimiter>> for ProxyLoggingError {
+    fn from(error: SetError<InstalledLimiter>) -> Self {
+        match error {
+            SetError::AlreadyInitializedError(_) | SetError::InitializingError(_) => {
+                Self::LimiterAlreadyInstalled
+            }
+        }
+    }
+}
+
 impl LimiterSlot {
     // the v3-only readers and lifecycle tests still read the v3 hook set through this accessor
     pub(crate) fn get(&self) -> Option<&LimiterHookSet<RateLimitPreCallHook>> {
         match self.inner.get() {
             Some(InstalledLimiter::V3(set)) => Some(set),
             Some(InstalledLimiter::Legacy(_)) | None => None,
-        }
-    }
-
-    pub(crate) fn install(&self, limiter: InstalledLimiter) -> Result<(), ProxyLoggingError> {
-        match self.inner.set(limiter) {
-            Ok(()) => Ok(()),
-            Err(SetError::AlreadyInitializedError(_) | SetError::InitializingError(_)) => {
-                Err(ProxyLoggingError::LimiterAlreadyInstalled)
-            }
         }
     }
 

@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod catalog;
+mod console;
 pub mod events;
 pub mod handler;
 pub mod ports;
@@ -7,9 +8,8 @@ pub(crate) mod slot;
 
 mod tests;
 
-use std::collections::VecDeque;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution};
@@ -30,10 +30,13 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::{
     LegacyHandlerFields, LegacyRateLimitHandler,
 };
 use indexmap::IndexMap;
+use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
 use self::cache::LegacyDualCache;
 use self::catalog::HandleDeploymentLimitCatalog;
+use self::console::{BoundedVerboseConsole, MAX_PENDING_VERBOSE_LINES};
 use self::handler::LegacyHandler;
 use self::ports::{HandleDeploymentSnapshot, HandleProviderResolution};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
@@ -68,8 +71,12 @@ pub fn logger_identity(phase: &str) -> CallbackIdentity {
 #[must_use]
 pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
     let clock: Arc<dyn LegacyClock> = Arc::new(SystemLegacyClock);
-    let verbose: Arc<dyn VerboseConsole> = Arc::new(SystemVerboseConsole {
-        writer: io::stdout(),
+    let verbose: Arc<dyn VerboseConsole> = Arc::new(BoundedVerboseConsole {
+        console: Arc::new(SystemVerboseConsole {
+            writer: io::stdout(),
+        }),
+        tasks: Arc::clone(&inputs.tasks),
+        pending: Arc::new(Semaphore::new(MAX_PENDING_VERBOSE_LINES)),
     });
     legacy_limiter_with_ports(inputs, clock, verbose)
 }
@@ -103,7 +110,7 @@ fn legacy_limiter_with_ports(
         admission,
         counters,
         catalog: Arc::clone(&catalog),
-        rejected_calls: Mutex::new(VecDeque::new()),
+        rejection_marker: Uuid::new_v4().to_string(),
     });
     let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);

@@ -263,7 +263,10 @@ impl ProxyLogging {
         set: LimiterHookSet<RateLimitPreCallHook>,
     ) -> Result<(), ProxyLoggingError> {
         let endpoint = Arc::clone(&set.callbacks.endpoint_hook);
-        self.limiter.install(InstalledLimiter::V3(set))?;
+        self.limiter
+            .inner
+            .set(InstalledLimiter::V3(set))
+            .map_err(ProxyLoggingError::from)?;
         let installed_pre_call_hook = {
             let pre_call_guard = self.pre_call.read().unwrap_or_else(PoisonError::into_inner);
             pre_call_guard.as_ref().map(Arc::clone)
@@ -274,8 +277,10 @@ impl ProxyLogging {
         Ok(())
     }
     pub fn install_legacy_limiter(&self, limiter: LegacyLimiter) -> Result<(), ProxyLoggingError> {
-        self.limiter.install(InstalledLimiter::Legacy(limiter))?;
-        Ok(())
+        self.limiter
+            .inner
+            .set(InstalledLimiter::Legacy(limiter))
+            .map_err(ProxyLoggingError::from)
     }
     pub fn register_limiter_loggers(&self, registry: &mut CallbackRegistry) {
         if let Some(loggers) = self.limiter.loggers() {

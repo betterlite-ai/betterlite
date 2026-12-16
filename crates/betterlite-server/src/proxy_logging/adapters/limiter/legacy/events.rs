@@ -114,15 +114,6 @@ pub(super) fn failure_metadata(metadata: &IndexMap<String, Json>) -> (Option<&st
 }
 
 #[must_use]
-pub(super) fn end_user(call: &SuccessCall) -> Option<String> {
-    match call.call_details.get("user") {
-        Some(Json::Text(user)) => Some(user.clone()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
-}
-
-#[must_use]
 pub(super) fn failure_message(payload: &StandardLoggingPayload) -> Option<&str> {
     if let Some(error) = payload.error_str.as_deref() {
         return Some(error);
@@ -210,7 +201,8 @@ fn user_api_key_field(value: Option<&Json>) -> UserApiKeyField {
     }
 }
 
-fn text_field(value: Option<&Json>) -> Option<String> {
+#[must_use]
+pub(super) fn text_field(value: Option<&Json>) -> Option<String> {
     match value {
         Some(Json::Text(text)) => Some(text.clone()),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
