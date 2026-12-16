@@ -305,6 +305,8 @@ async fn batch_limiter_admits_batch_under_key_tpm_limit() {
         .unwrap();
     assert_eq!(rig.fetches.load(Ordering::SeqCst), 1_usize);
     assert_counter(&rig.cache, "{api_key:key-1}:tokens", 10_i64);
+    assert_eq!(data.get("_batch_token_count"), None);
+    assert_eq!(data.get("_batch_request_count"), None);
 }
 
 #[tokio::test]
