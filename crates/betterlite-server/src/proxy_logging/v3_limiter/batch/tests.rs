@@ -21,6 +21,7 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::routes::CallType;
 use betterlite_error::rate_limit::{ProxyRateLimitError, RateLimitCategory, RateLimitDimension};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionError, ResolvedModel};
 use betterlite_rate_limit::identity_descriptors::agent_registry::AgentPolicyRegistry;
 use betterlite_rate_limit::limiter_records::{
@@ -40,6 +41,9 @@ use betterlite_rate_limit::windowed_admission::WindowedAdmissionError;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 
+use super::ports::files::{
+    FileSourceError, KeyModelAccess, ProviderFileSource, client_args, optional_text,
+};
 use super::ports::inputs::InputTokenCounterPort;
 use super::{BatchRateLimiter, BatchShared};
 use crate::proxy_logging::v3_limiter::{
@@ -429,4 +433,90 @@ fn batch_limiter_v3_limiter_installs_batch_limiter() {
     };
     let limiter = v3_limiter(inputs);
     limiter.hook.assembly.batch_limiter().unwrap();
+}
+
+#[test]
+fn batch_limiter_optional_file_text_handles_missing_null_empty_and_text() {
+    let params = JsonObject::from([
+        ("null".to_owned(), Json::Null),
+        ("empty".to_owned(), Json::Text(String::new())),
+        ("text".to_owned(), Json::Text("value".to_owned())),
+        ("api_key".to_owned(), Json::Bool(true)),
+    ]);
+    assert_eq!(optional_text(&params, "missing").unwrap(), None);
+    assert_eq!(optional_text(&params, "null").unwrap(), None);
+    assert_eq!(optional_text(&params, "empty").unwrap(), None);
+    assert_eq!(
+        optional_text(&params, "text").unwrap(),
+        Some("value".to_owned())
+    );
+    assert!(matches!(
+        client_args(&params),
+        Err(FileSourceError::InvalidParameter { .. })
+    ));
+    let args = client_args(&JsonObject::from([
+        ("api_key".to_owned(), Json::Text("secret".to_owned())),
+        (
+            "api_base".to_owned(),
+            Json::Text("https://api.example".to_owned()),
+        ),
+        ("organization".to_owned(), Json::Text("org".to_owned())),
+    ]))
+    .unwrap();
+    assert_eq!(args.api_base.as_deref(), Some("https://api.example"));
+    assert_eq!(args.organization.as_deref(), Some("org"));
+}
+
+#[tokio::test]
+async fn batch_limiter_file_source_answers_managed_and_unsupported_provider_requests() {
+    let source = ProviderFileSource::default();
+    let auth = auth(r#"{"api_key":"key"}"#);
+    assert_eq!(
+        source
+            .fetch(BatchFileRequest::Managed {
+                file_id: "f",
+                caller: &auth
+            })
+            .await
+            .unwrap(),
+        BatchFileFetch::ManagedUnavailable(
+            betterlite_core::api::batch_input_accounting::error::BatchManagedFileError::HookMissing
+        )
+    );
+    let params = JsonObject::from([(
+        "custom_llm_provider".to_owned(),
+        Json::Text("azure".to_owned()),
+    )]);
+    assert!(
+        matches!(source.fetch(BatchFileRequest::Provider { file_id: "f", params: &params, caller: None }).await.unwrap(),
+        BatchFileFetch::Http(error)
+            if error.status == 400 && error.detail == Json::Text("unsupported `azure`".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn batch_limiter_model_access_reports_fallback_decisions() {
+    let access = KeyModelAccess;
+    let auth = auth(r#"{"api_key":"key"}"#);
+    assert!(!access.database_available());
+    assert!(matches!(
+        access.team("team").await.unwrap(),
+        BatchTeamLookup::Failed
+    ));
+    assert!(matches!(
+        access.key_group_grants("model", &auth, &()).await.unwrap(),
+        BatchKeyGrant::Denied
+    ));
+    assert!(matches!(
+        access.member_can_access("model", &auth, &()).await.unwrap(),
+        BatchAccessCheck::Allowed
+    ));
+    assert!(matches!(
+        access.team_can_access("model", &auth, &()).await.unwrap(),
+        BatchAccessCheck::Failed { .. }
+    ));
+    assert!(matches!(
+        access.key_can_call("model", &auth).await.unwrap(),
+        BatchAccessCheck::Allowed
+    ));
 }
