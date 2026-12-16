@@ -87,7 +87,7 @@ fn assert_rejection_header(event: &LoggerEvent) {
     let value = headers.get(REJECTION_HEADER);
     assert!(matches!(
         value,
-        Some(Json::Text(text)) if text == REJECTION_HEADER_VALUE
+        Some(Json::Text(text)) if text.as_str() == REJECTION_HEADER_VALUE
     ));
 }
 
