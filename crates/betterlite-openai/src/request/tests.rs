@@ -275,7 +275,7 @@ fn the_extra_headers_reader_keeps_only_the_extra_map() {
 }
 
 #[test]
-fn supplied_header_entries_keep_replacement_positions_and_append_new_names() {
+fn supplied_header_entries_keep_replacement_positions() {
     let replaced = ChatRequest::parse(
         br#"{"model":"m","messages":[],"headers":{"x-trace":"old","X-Trace":"extra"},"extra_headers":{"x-trace":"replacement"}}"#,
     )
@@ -306,6 +306,10 @@ fn supplied_header_entries_keep_replacement_positions_and_append_new_names() {
             (String::from("X-Trace"), String::from("extra")),
         ]
     );
+}
+
+#[test]
+fn supplied_header_entries_append_new_names_and_ignore_absent_maps() {
     let extra_first = ChatRequest::parse(
         br#"{"model":"m","messages":[],"headers":{"X-Trace":"body"},"extra_headers":{"x-trace":"extra"}}"#,
     )
