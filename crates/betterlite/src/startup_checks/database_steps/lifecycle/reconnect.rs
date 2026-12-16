@@ -1,21 +1,33 @@
 use super::LifecycleDatabaseError;
 use super::postgres::{PostgresLifecycle, probe_reader, report_reader_failure};
 use crate::proxy_state::{ProxyState, ProxyStateVariable};
+use betterlite_db::auth_reconnect::clock::ReconnectClock;
 use betterlite_db::auth_reconnect::engine::{EngineState, ReconnectEngine};
+use betterlite_db::auth_reconnect::lock::ReconnectLock;
 use betterlite_db::auth_reconnect::policy::AuthReconnect;
+use betterlite_db::auth_reconnect::probe::writer_is_read_only as read_only_probe;
 use betterlite_db::auth_reconnect::request::ReconnectRequest;
 use betterlite_db::database_refresh::generation::Observation;
 use betterlite_db::database_refresh::handle::PoolFuture;
-use betterlite_db::db_lifecycle::health::HealthTarget as _;
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl;
 use betterlite_db::db_lifecycle::{LifecycleDatabase as _, LifecycleFuture, ProxyStateSink};
 use betterlite_db::postgres_store::session::PostgresStore;
 use secrecy::SecretString;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+pub(super) struct DirectGate;
+impl ReconnectLock for DirectGate {
+    type Error = Infallible;
+    type Hold = ();
+    fn acquire(&self, _limit: Option<Duration>) -> PoolFuture<'_, Option<Self::Hold>, Self::Error> {
+        Box::pin(async { Ok(Some(())) })
+    }
+}
 pub(super) struct PostgresReconnect {
-    pub(super) policy: AuthReconnect<PostgresLifecycle>,
+    pub(super) policy: AuthReconnect<PostgresLifecycle, Arc<dyn ReconnectClock>, DirectGate>,
     pub(super) url: Option<SecretString>,
 }
 impl PostgresReconnect {
@@ -36,7 +48,7 @@ impl ReconnectEngine for PostgresLifecycle {
     type Error = LifecycleDatabaseError;
     fn writer(&self) -> Observation<Self::Handle> {
         Observation {
-            generation: self.generation(),
+            generation: self.serving_pool.observe().generation,
             handle: Some(Arc::clone(&self.store)),
             connected: !self.writer_unavailable(),
         }
@@ -58,7 +70,7 @@ impl ReconnectEngine for PostgresLifecycle {
         expected_generation: Option<u64>,
     ) -> PoolFuture<'_, bool, Self::Error> {
         Box::pin(async move {
-            if !self.recover_writer(expected_generation).await? {
+            if !self.repair_writer(expected_generation).await? {
                 return Ok(false);
             }
             self.mark_writer_recovered();
@@ -71,10 +83,14 @@ impl ReconnectEngine for PostgresLifecycle {
         })
     }
     fn writer_read_only(&self) -> PoolFuture<'_, bool, Self::Error> {
-        self.writer_is_read_only()
+        Box::pin(async move {
+            read_only_probe(self.serving_pool.observe().pool)
+                .await
+                .map_err(LifecycleDatabaseError::from)
+        })
     }
     fn writer_select_one(&self) -> PoolFuture<'_, (), Self::Error> {
-        self.probe()
+        Box::pin(async move { self.writer_select(self.serving_pool.observe().pool).await })
     }
     fn mark_writer_recovered(&self) {
         self.availability
