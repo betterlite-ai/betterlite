@@ -15,8 +15,7 @@ use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::body::headers::{
-    compatible_headers, merge_header_entries, self_hosted_keyed_headers,
-    self_hosted_validated_headers, supplied_error,
+    HostedAuth as Auth, compatible_headers, merge_header_entries, supplied_error, wire_headers,
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -255,7 +254,7 @@ impl ChatPrepare<'_> {
             let url = oobabooga::completion_url(&self.deployment.model, base)
                 .map_err(|error| raised(Some(error.status_code), error.message))?;
             let entries: HeaderEntries = oobabooga::validate_environment(key).into_iter().collect();
-            let headers = self_hosted_validated_headers(&entries, self.stream, self.deployment)?;
+            let headers = wire_headers(Auth::Raw, &entries, self.stream, self.deployment)?;
             return Ok((url, headers));
         }
         if self.member == SelfHosted::Lemonade {
@@ -263,7 +262,7 @@ impl ChatPrepare<'_> {
                 validate_environment(key, base, EndpointType::ChatCompletions, supplied, false)
                     .map_err(|error| raised(Some(error.status_code), error.message))?;
             let entries = merge_header_entries(ordered, &validated);
-            let headers = self_hosted_validated_headers(&entries, self.stream, self.deployment)?;
+            let headers = wire_headers(Auth::Raw, &entries, self.stream, self.deployment)?;
             return Ok((url, headers));
         }
         let url = self.compatible_url(base)?;
@@ -277,7 +276,7 @@ impl ChatPrepare<'_> {
             let headers = compatible_headers(key, ordered, self.stream, self.deployment)?;
             return Ok((url, headers));
         }
-        let headers = self_hosted_keyed_headers(key, ordered, self.stream, self.deployment)?;
+        let headers = wire_headers(Auth::Keyed(key), ordered, self.stream, self.deployment)?;
         Ok((url, headers))
     }
 }

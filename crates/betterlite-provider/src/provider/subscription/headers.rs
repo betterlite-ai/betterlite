@@ -56,34 +56,25 @@ pub(super) async fn chat(
     let extra = request.supplied_header_entries().map_err(supplied_error)?;
     match member {
         Subscription::Chatgpt => {
-            chatgpt_authenticated(runtime, deployment, operation, &extra).await
+            let login = chatgpt_login_parts(runtime)?;
+            let mut config = chatgpt_config(runtime, login);
+            let provider = config
+                .provider_info(&operation.model, None, None, "chatgpt")
+                .await
+                .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
+            // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
+            let supplied = if runtime.experimental_handler {
+                chatgpt_defaults(&mut config, provider.api_key.clone(), &extra)
+            } else {
+                merged_sources(Headers::new(), &extra)
+            };
+            let token = provider.api_key;
+            authenticated(deployment, runtime, token, supplied, &provider.api_base)
         }
         Subscription::GithubCopilot => {
             copilot_authenticated(runtime, deployment, operation, &extra).await
         }
     }
-}
-
-async fn chatgpt_authenticated(
-    runtime: &SubscriptionRuntime,
-    deployment: &Deployment,
-    operation: &ChatOperation,
-    extra: &HeaderEntries,
-) -> Result<Authenticated, OperationError> {
-    let login = chatgpt_login_parts(runtime)?;
-    let mut config = chatgpt_config(runtime, login);
-    let provider = config
-        .provider_info(&operation.model, None, None, "chatgpt")
-        .await
-        .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
-    // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
-    let supplied = if runtime.experimental_handler {
-        chatgpt_defaults(&mut config, provider.api_key.clone(), extra)
-    } else {
-        merged_sources(Headers::new(), extra)
-    };
-    let token = provider.api_key;
-    authenticated(deployment, runtime, token, supplied, &provider.api_base)
 }
 
 async fn copilot_authenticated(

@@ -28,21 +28,23 @@ pub(crate) fn mark_sensitive(headers: &mut HeaderMap) {
     }
 }
 
+fn borrowed_sources(headers: &Headers) -> OrderedHeaders<'_> {
+    let mut sources: OrderedHeaders<'_> = OrderedHeaders::new();
+    for (name, value) in headers {
+        sources.insert(
+            name.clone(),
+            HeaderSource::Text(Cow::Borrowed(value.as_str())),
+        );
+    }
+    sources
+}
+
 pub(crate) fn insert_headers(
     headers: &mut HeaderMap,
     extra: Option<&Headers>,
 ) -> Result<(), OperationError> {
     if let Some(map) = extra {
-        let sources: OrderedHeaders<'_> = map
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.clone(),
-                    HeaderSource::Text(Cow::Borrowed(value.as_str())),
-                )
-            })
-            .collect();
-        insert_sources(headers, sources)?;
+        insert_sources(headers, borrowed_sources(map))?;
     }
     Ok(())
 }
@@ -74,12 +76,7 @@ pub(crate) fn merged_sources(defaults: Headers, extra: &HeaderEntries) -> Ordere
     for (name, source) in generated_sources(defaults) {
         ordered.insert(name, source);
     }
-    ordered.extend(extra.iter().map(|(name, value)| {
-        (
-            name.clone(),
-            HeaderSource::Text(Cow::Borrowed(value.as_str())),
-        )
-    }));
+    ordered.extend(borrowed_sources(extra));
     ordered
 }
 

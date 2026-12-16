@@ -7,7 +7,6 @@ pub(crate) use self::sources::{
     merged_sources, supplied_error, validated_sources,
 };
 pub(crate) use self::wire::{
-    compatible_headers, deployment_source_headers, openai_headers, sdk_headers_from_entries,
-    self_hosted_keyed_headers, self_hosted_validated_headers, url_authorization,
-    validated_wire_headers,
+    HostedAuth, compatible_headers, deployment_source_headers, openai_headers,
+    sdk_headers_from_entries, url_authorization, validated_wire_headers, wire_headers,
 };

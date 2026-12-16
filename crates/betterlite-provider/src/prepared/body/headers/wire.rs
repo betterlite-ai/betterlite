@@ -156,15 +156,22 @@ pub(crate) fn compatible_headers(
     stream: bool,
     deployment: &Deployment,
 ) -> Result<HeaderMap, OperationError> {
-    let mut headers = if deployment
+    let experimental = deployment
         .regional
         .as_deref()
-        .is_some_and(|runtime| runtime.hosted.experimental_handler)
-    {
+        .is_some_and(|runtime| runtime.hosted.experimental_handler);
+    let headers = if experimental {
         experimental_headers(api_key, entries, stream)?
     } else {
         sdk_headers_from_entries(api_key, entries, stream)?
     };
+    finish_compatible(headers, deployment)
+}
+
+fn finish_compatible(
+    mut headers: HeaderMap,
+    deployment: &Deployment,
+) -> Result<HeaderMap, OperationError> {
     url_authorization(&mut headers, deployment)?;
     Ok(headers)
 }
@@ -184,26 +191,29 @@ fn self_hosted_finish(
     Ok(())
 }
 
-pub(crate) fn self_hosted_validated_headers(
-    entries: &HeaderEntries,
-    stream: bool,
-    deployment: &Deployment,
-) -> Result<HeaderMap, OperationError> {
+fn sources_map(sources: OrderedHeaders<'_>) -> Result<HeaderMap, OperationError> {
     let mut headers = HeaderMap::new();
-    insert_sources(&mut headers, merged_sources(Headers::new(), entries))?;
-    self_hosted_finish(&mut headers, stream, deployment)?;
+    insert_sources(&mut headers, sources)?;
     Ok(headers)
 }
 
-pub(crate) fn self_hosted_keyed_headers(
-    api_key: Option<&SecretString>,
+pub(crate) enum HostedAuth<'key> {
+    Raw,
+    Keyed(Option<&'key SecretString>),
+}
+
+pub(crate) fn wire_headers(
+    auth: HostedAuth<'_>,
     entries: &HeaderEntries,
     stream: bool,
     deployment: &Deployment,
 ) -> Result<HeaderMap, OperationError> {
-    let validated = validated_sources(api_key, merged_sources(Headers::new(), entries));
-    let mut headers = HeaderMap::new();
-    insert_sources(&mut headers, validated)?;
+    let merged = merged_sources(Headers::new(), entries);
+    let sources = match auth {
+        HostedAuth::Raw => merged,
+        HostedAuth::Keyed(api_key) => validated_sources(api_key, merged),
+    };
+    let mut headers = sources_map(sources)?;
     self_hosted_finish(&mut headers, stream, deployment)?;
     Ok(headers)
 }
