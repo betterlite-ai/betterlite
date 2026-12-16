@@ -105,33 +105,25 @@ pub async fn buffered(
     })
 }
 
-fn outbound_request(
+async fn send(
     client: &ProxiedClient,
     request: &PostRequest<'_>,
     supplied: &CallerHeaders,
-) -> Result<OutboundRequest, PostError> {
+) -> Result<StreamResponse, PostError> {
     let url = Url::parse(request.url).map_err(PostError::Url)?;
     let headers = wire_headers(request.headers, supplied)?;
     let deadline = match request.timeout {
         ClientTimeout::Explicit(timeout) => timeout.total,
         ClientTimeout::HandlerDefault => client.limits.read_timeout,
     };
-    Ok(OutboundRequest {
+    let outbound = OutboundRequest {
         method: Method::POST,
         url,
         query: Vec::new(),
         headers,
         body: RequestBody::Json(request.body.to_vec()),
         deadline,
-    })
-}
-
-async fn send(
-    client: &ProxiedClient,
-    request: &PostRequest<'_>,
-    supplied: &CallerHeaders,
-) -> Result<StreamResponse, PostError> {
-    let outbound = outbound_request(client, request, supplied)?;
+    };
     client.send_following(outbound).await.map_err(send_error)
 }
 
