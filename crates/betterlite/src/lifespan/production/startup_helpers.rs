@@ -1,6 +1,6 @@
+use std::io;
 use std::sync::{Arc, PoisonError};
 
-use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::availability::Availability;
@@ -11,7 +11,8 @@ use betterlite_server_management::ui_settings_state::repository::{
     DatabaseUiSettingsRepository, UiSettingsRepository,
 };
 use jiff::tz::TimeZoneDatabase;
-use tracing_subscriber::filter::{LevelFilter, Targets};
+use tokio::task::JoinSet;
+use tracing_subscriber::filter::LevelFilter;
 
 use super::ProductionStartup;
 use super::{TimezoneFailure, VERBOSE_TARGETS, config_json};
@@ -23,8 +24,6 @@ use crate::startup_checks::database_steps::{
     OpenDatabase, lifecycle::LifecycleInputs, open_database, run_migrations, settings,
 };
 use crate::startup_checks::detectors::attach_router_to_detectors;
-use crate::startup_checks::jwt::init_jwt_auth;
-use crate::startup_checks::stores::agents::RegistryAgents;
 use crate::startup_checks::ui_settings::sync_ui_settings;
 use crate::verbose_levels::{LevelPlan, LogLevel};
 
@@ -37,7 +36,7 @@ pub(super) fn apply_verbose_levels(startup: &ProductionStartup, plan: LevelPlan)
         let filter = match level {
             Some(LogLevel::Info) => LevelFilter::INFO,
             Some(LogLevel::Debug) => LevelFilter::DEBUG,
-            None => current_level(&targets, target),
+            None => continue,
         };
         targets = targets.with_target(target, filter);
     }
@@ -46,27 +45,33 @@ pub(super) fn apply_verbose_levels(startup: &ProductionStartup, plan: LevelPlan)
     }
 }
 
-fn current_level(targets: &Targets, target: &str) -> LevelFilter {
-    let own = targets
-        .iter()
-        .find_map(|(name, level)| (name == target).then_some(level));
-    own.or_else(|| targets.default_level())
-        .unwrap_or(LevelFilter::OFF)
-}
-
-pub(super) fn configure_timezones(startup: &ProductionStartup, config: &Config) -> StepResult<()> {
-    let Some(directory) = config.sections.user_info.timezone_directory.as_ref() else {
+pub(super) async fn configure_timezones(
+    startup: &ProductionStartup,
+    config: &Config,
+) -> StepResult<()> {
+    let Some(directory) = config.sections.user_info.timezone_directory.clone() else {
         return Ok(());
     };
-    let zones = TimeZoneDatabase::from_dir(directory).map_err(|source| {
-        StepError::new(
+    let rendered = directory.display().to_string();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || TimeZoneDatabase::from_dir(&directory));
+    let Some(outcome) = tasks.join_next().await else {
+        return Err(StepError::new(
             "configure_timezones",
-            TimezoneFailure {
-                directory: directory.display().to_string(),
-                source,
-            },
-        )
-    })?;
+            io::Error::other("the timezone loader did not run"),
+        ));
+    };
+    let zones = outcome
+        .map_err(|error| StepError::new("configure_timezones", error))?
+        .map_err(|source| {
+            StepError::new(
+                "configure_timezones",
+                TimezoneFailure {
+                    directory: rendered,
+                    source,
+                },
+            )
+        })?;
     *startup.zones.lock().unwrap_or_else(PoisonError::into_inner) = zones;
     Ok(())
 }
@@ -96,14 +101,6 @@ pub(super) async fn database_setup(
     open_database(config, env, None, Arc::new(Availability::default()), inputs)
         .await
         .map_err(|error| StepError::new("database_setup", error))
-}
-
-pub(super) fn build_jwt_auth(cfg: &Config, agents: Arc<AgentRegistry>) -> JwtHandler {
-    init_jwt_auth(
-        &cfg.sections.jwt_settings,
-        Arc::new(RegistryAgents { registry: agents }),
-        JwtHandler::default(),
-    )
 }
 
 pub(super) async fn migrate_step(

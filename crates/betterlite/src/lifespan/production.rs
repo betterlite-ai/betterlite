@@ -1,8 +1,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_guardrails::prompt_injection::hook::PromptInjectionDetection;
+use betterlite_openai::compatible_models::ModelListCache;
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_server::health_shared::background::DeploymentSource;
 use betterlite_server::health_shared::results::HealthResultsCache;
@@ -17,6 +20,8 @@ use tokio_util::task::TaskTracker;
 use tracing_subscriber::{Registry, filter::Targets, reload};
 
 use crate::background_jobs::BackgroundJobInputs;
+
+use self::router::SharedModelListCache;
 
 mod budget;
 mod health;
@@ -52,31 +57,29 @@ pub(super) struct TimezoneFailure {
     pub(super) source: jiff::Error,
 }
 
+pub type CredentialSource = Arc<dyn Fn() -> CredentialSnapshot + Send + Sync>;
+
+#[derive(Default)]
 struct RuntimeHandles {
     tasks: TaskTracker,
     health_cancel: CancellationToken,
-}
-
-impl Default for RuntimeHandles {
-    fn default() -> Self {
-        Self {
-            tasks: TaskTracker::new(),
-            health_cancel: CancellationToken::new(),
-        }
-    }
 }
 
 pub struct ProductionStartup {
     reload: reload::Handle<Targets, Registry>,
     runtime: Mutex<RuntimeHandles>,
     master_key: Mutex<Option<SecretString>>,
-    background_inputs: Mutex<Option<BackgroundJobInputs>>,
+    jobs: Mutex<Option<BackgroundJobInputs>>,
     targets: Mutex<Option<Arc<CacheAttachTargets>>>,
+    usage: Mutex<Option<Arc<RedisCache>>>,
     router: Mutex<Arc<RouterHandle>>,
-    detectors: Arc<Mutex<Vec<PromptInjectionDetection>>>,
+    pub detectors: Arc<Mutex<Vec<PromptInjectionDetection>>>,
     zones: Mutex<TimeZoneDatabase>,
-    deployments: Mutex<Option<Arc<dyn DeploymentSource>>>,
-    health_results: Arc<HealthResultsCache>,
+    sources: Mutex<Option<Arc<dyn DeploymentSource>>>,
+    health: Mutex<Arc<HealthResultsCache>>,
+    creds: Mutex<CredentialSource>,
+    models: Mutex<Arc<dyn ModelListCache>>,
+    live: Mutex<SettingsStore>,
 }
 
 impl ProductionStartup {
@@ -86,28 +89,72 @@ impl ProductionStartup {
             reload,
             runtime: Mutex::new(RuntimeHandles::default()),
             master_key: Mutex::new(None),
-            background_inputs: Mutex::new(None),
+            jobs: Mutex::new(None),
             targets: Mutex::new(None),
+            usage: Mutex::new(None),
             router: Mutex::new(Arc::new(RouterHandle::default())),
             detectors: Arc::new(Mutex::new(Vec::new())),
             zones: Mutex::new(TimeZoneDatabase::bundled()),
-            deployments: Mutex::new(None),
-            health_results: Arc::new(HealthResultsCache::default()),
+            sources: Mutex::new(None),
+            health: Mutex::new(Arc::new(HealthResultsCache::default())),
+            creds: Mutex::new(Arc::new(CredentialSnapshot::default)),
+            models: Mutex::new(Arc::new(SharedModelListCache::default())),
+            live: Mutex::new(SettingsStore::from(Section::GeneralSettings)),
         }
     }
 
     pub fn supply_background_job_inputs(&self, inputs: BackgroundJobInputs) {
-        *self
-            .background_inputs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(inputs);
+        let mut held = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = Some(inputs);
     }
 
     pub fn install_deployment_source(&self, source: Arc<dyn DeploymentSource>) {
-        *self
-            .deployments
+        let mut held = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = Some(source);
+    }
+
+    pub fn install_cache_targets(&self, targets: Arc<CacheAttachTargets>) {
+        let mut held = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = Some(targets);
+    }
+
+    pub fn install_cache_usage(&self, redis: Arc<RedisCache>) {
+        let mut held = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = Some(redis);
+    }
+
+    pub fn install_router(&self, router: Arc<RouterHandle>) {
+        let mut held = self.router.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = router;
+    }
+
+    pub fn install_credential_source(&self, source: CredentialSource) {
+        let mut held = self.creds.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = source;
+    }
+
+    pub fn install_model_list_cache(&self, cache: Arc<dyn ModelListCache>) {
+        let mut held = self.models.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = cache;
+    }
+
+    pub fn install_health_results(&self, results: Arc<HealthResultsCache>) {
+        let mut held = self.health.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = results;
+    }
+
+    pub(super) fn retain_live_settings(&self, settings: SettingsStore) -> SettingsStore {
+        let mut held = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = settings.clone();
+        settings
+    }
+
+    #[must_use]
+    pub fn live_general_settings(&self) -> SettingsStore {
+        self.live
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(source);
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub fn register_prompt_detector(&self, detector: PromptInjectionDetection) {

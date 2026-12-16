@@ -81,7 +81,7 @@ impl DeploymentSource for RouterDeployments {
 
 fn deployment_source(steps: &ProductionStartup) -> Arc<dyn DeploymentSource> {
     let installed = steps
-        .deployments
+        .sources
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
@@ -94,8 +94,7 @@ fn deployment_source(steps: &ProductionStartup) -> Arc<dyn DeploymentSource> {
 
 pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config) {
     let settings = &cfg.sections.health_check_settings;
-    let tasks = steps.tasks();
-    let cancel = steps.health_cancel();
+    let (tasks, cancel) = (steps.tasks(), steps.health_cancel());
     let deployments = Some(deployment_source(steps));
     let probe: Arc<dyn SharedHealthProbe> = Arc::new(DatabaseHealthProbe {
         database: db.cloned().unwrap_or_else(unconnected_handle),
@@ -115,6 +114,7 @@ pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config)
             new_id: Arc::new(|| Uuid::new_v4().to_string()),
         })
     });
+    let results = Arc::clone(&steps.health.lock().unwrap_or_else(PoisonError::into_inner));
     let cycle = BackgroundHealthLoop::<HealthCheckRows, RedisLockCache> {
         interval_seconds: settings.health_check_interval,
         details: settings.health_check_details,
@@ -122,7 +122,7 @@ pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config)
         manager: None,
         probe,
         deployments,
-        results: Arc::clone(&steps.health_results),
+        results,
         store,
         lock: None,
         health_state: None,
@@ -130,8 +130,7 @@ pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config)
         save_deadline: SAVE_DEADLINE,
         tasks: tasks.clone(),
     };
-    let sleeper = CancellableSleeper { cancel };
-    let _handle = tasks.spawn(background_loop(cycle, sleeper));
+    let _handle = tasks.spawn(background_loop(cycle, CancellableSleeper { cancel }));
 }
 
 pub(super) fn background_health_checks(

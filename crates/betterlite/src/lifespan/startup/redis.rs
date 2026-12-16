@@ -43,14 +43,14 @@ pub(super) async fn select_redis(
     let startup = runner.inputs.startup.as_ref();
     let config = &runner.inputs.config;
     let env = &runner.inputs.environment;
-    let targets = startup.cache_targets();
+    let (targets, previous) = startup.cache_inputs();
     let usage = startup
         .select_usage_redis(UsageRedisInputs {
             db: database,
             config,
             env,
             lookup,
-            previous: None,
+            previous: previous.as_ref(),
             targets: targets.as_deref(),
         })
         .await?;

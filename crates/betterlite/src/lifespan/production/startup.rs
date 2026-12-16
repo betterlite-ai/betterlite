@@ -35,6 +35,8 @@ use crate::lifespan::ports::{
 use crate::startup_checks::database_steps::{
     OpenDatabase, migrate_agent_grants, migrate_passwords,
 };
+use crate::startup_checks::jwt::init_jwt_auth;
+use crate::startup_checks::stores::agents::RegistryAgents;
 use crate::verbose_levels::LevelPlan;
 
 fn register_job_inputs(inputs: BackgroundJobInputs) -> StepFuture<'static, RegisteredJobs> {
@@ -50,11 +52,8 @@ fn take_background_job_inputs(
     startup: &ProductionStartup,
 ) -> StepFuture<'_, Option<RegisteredJobs>> {
     Box::pin(async move {
-        let pending = startup
-            .background_inputs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let slot = &startup.jobs;
+        let pending = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
         match pending {
             Some(inputs) => register_job_inputs(inputs).await.map(Some),
             None => Ok(None),
@@ -67,8 +66,8 @@ impl StartupSteps for ProductionStartup {
         super::startup_helpers::apply_verbose_levels(self, plan);
     }
 
-    fn configure_timezones(&self, config: &Config) -> StepResult<()> {
-        super::startup_helpers::configure_timezones(self, config)
+    fn configure_timezones<'run>(&'run self, config: &'run Config) -> StepUnit<'run> {
+        Box::pin(super::startup_helpers::configure_timezones(self, config))
     }
 
     fn configure_runtime(&self, tasks: TaskTracker, health_cancel: CancellationToken) {
@@ -77,11 +76,10 @@ impl StartupSteps for ProductionStartup {
         runtime.health_cancel = health_cancel;
     }
 
-    fn cache_targets(&self) -> Option<Arc<CacheAttachTargets>> {
-        self.targets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    fn cache_inputs(&self) -> (Option<Arc<CacheAttachTargets>>, Option<Arc<RedisCache>>) {
+        let targets = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
+        let usage = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
+        (targets.clone(), usage.clone())
     }
 
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings> {
@@ -152,7 +150,11 @@ impl StartupSteps for ProductionStartup {
         cfg: &'run Config,
         agents: Arc<AgentRegistry>,
     ) -> StepFuture<'run, JwtHandler> {
-        Box::pin(async move { Ok(super::startup_helpers::build_jwt_auth(cfg, agents)) })
+        Box::pin(async move {
+            let settings = &cfg.sections.jwt_settings;
+            let lookup = Arc::new(RegistryAgents { registry: agents });
+            Ok(init_jwt_auth(settings, lookup, JwtHandler::default()))
+        })
     }
 
     fn install_cli_model<'model>(
@@ -205,11 +207,15 @@ impl StartupSteps for ProductionStartup {
         db: Db<'run>,
         cfg: &'run Config,
     ) -> StepFuture<'run, SettingsStore> {
-        Box::pin(super::startup_helpers::sync_ui_settings_step(db, cfg))
+        Box::pin(async move {
+            let settings = super::startup_helpers::sync_ui_settings_step(db, cfg).await?;
+            Ok::<SettingsStore, StepError>(self.retain_live_settings(settings))
+        })
     }
 
     fn general_settings_store(&self, config: &Config) -> SettingsStore {
-        super::startup_helpers::general_settings_store(config)
+        let settings = super::startup_helpers::general_settings_store(config);
+        self.retain_live_settings(settings)
     }
 
     fn background_health_checks<'run>(

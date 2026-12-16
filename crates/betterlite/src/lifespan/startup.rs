@@ -82,7 +82,7 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
     runner.early(prometheus_directory.as_deref()).await?;
     let config_path = runner.configuration().await?;
     let startup = Arc::clone(&runner.inputs.startup);
-    startup.configure_timezones(&runner.inputs.config)?;
+    startup.configure_timezones(&runner.inputs.config).await?;
     let tasks = TaskTracker::new();
     let health_cancel = CancellationToken::new();
     startup.configure_runtime(tasks.clone(), health_cancel.clone());

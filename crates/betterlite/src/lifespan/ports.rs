@@ -159,12 +159,12 @@ pub trait TracingSession: Send + Sync {
 
 pub trait StartupSteps: Send + Sync {
     fn apply_verbose_levels(&self, plan: LevelPlan);
-    fn configure_timezones(&self, _config: &Config) -> StepResult<()> {
-        Ok(())
+    fn configure_timezones<'run>(&'run self, _config: &'run Config) -> StepUnit<'run> {
+        Box::pin(async { Ok(()) })
     }
     fn configure_runtime(&self, _tasks: TaskTracker, _health_cancel: CancellationToken) {}
-    fn cache_targets(&self) -> Option<Arc<CacheAttachTargets>> {
-        None
+    fn cache_inputs(&self) -> (Option<Arc<CacheAttachTargets>>, Option<Arc<RedisCache>>) {
+        (None, None)
     }
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings>;
     fn max_budget(&self, config: &Config) -> Decimal;

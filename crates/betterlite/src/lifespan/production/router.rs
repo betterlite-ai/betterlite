@@ -1,7 +1,6 @@
-use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
@@ -14,14 +13,39 @@ use crate::job_scheduler::{BoxFuture, JobFn};
 use crate::lifespan::error::StepError;
 use crate::lifespan::ports::{Env, StepResult};
 
-struct NoModelListCache;
+const MODEL_LIST_CACHE_LIMIT: usize = 256;
 
-impl ModelListCache for NoModelListCache {
-    fn get(&self, _key: &str) -> Option<ModelList> {
-        None
+#[derive(Default)]
+pub(super) struct SharedModelListCache {
+    entries: Mutex<Vec<(String, Instant, ModelList)>>,
+}
+
+impl ModelListCache for SharedModelListCache {
+    fn get(&self, key: &str) -> Option<ModelList> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_stored, expires, list) = entries
+            .iter()
+            .find(|(stored, _expires, _list)| stored.as_str() == key)?;
+        is_live(*expires, Instant::now()).then(|| list.clone())
     }
 
-    fn set(&self, _key: &str, _list: ModelList, _ttl: Duration) {}
+    fn set(&self, key: &str, list: ModelList, ttl: Duration) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        entries.retain(|(stored, expires, _list)| is_live(*expires, now) && stored.as_str() != key);
+        let oldest = entries
+            .iter()
+            .enumerate()
+            .min_by_key(|(_index, (_stored, expires, _list))| *expires)
+            .map(|(index, _entry)| index);
+        if entries.len() >= MODEL_LIST_CACHE_LIMIT
+            && let Some(index) = oldest
+        {
+            entries.swap_remove(index);
+        }
+        let expires = now.checked_add(ttl).unwrap_or(now);
+        entries.push((key.to_owned(), expires, list));
+    }
 }
 
 pub(super) fn router_refresh(
@@ -29,37 +53,42 @@ pub(super) fn router_refresh(
     cfg: &Config,
     env: &Env,
 ) -> StepResult<Option<JobFn>> {
-    let policy = Arc::new(
-        ProxyPolicy::resolve(&cfg.litellm_settings.proxy_trust, env)
-            .map_err(|error| StepError::new("router_refresh", error))?,
-    );
-    let router = Arc::clone(&steps.router.lock().unwrap_or_else(PoisonError::into_inner));
+    let resolved = ProxyPolicy::resolve(&cfg.litellm_settings.proxy_trust, env)
+        .map_err(|error| StepError::new("router_refresh", error))?;
+    let policy = Arc::new(resolved);
+    let outbound = ProxiedClient::outbound(&policy)
+        .map_err(|error| StepError::new("router_refresh", error))?;
+    let client = Arc::new(outbound);
+    let router_handle = Arc::clone(&steps.router.lock().unwrap_or_else(PoisonError::into_inner));
+    let credential_source = Arc::clone(&steps.creds.lock().unwrap_or_else(PoisonError::into_inner));
+    let model_cache = Arc::clone(&steps.models.lock().unwrap_or_else(PoisonError::into_inner));
     let refresh: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
-        let active_router = Arc::clone(&router);
-        let outbound_policy = Arc::clone(&policy);
+        let active_router = Arc::clone(&router_handle);
+        let source = Arc::clone(&credential_source);
+        let cache = Arc::clone(&model_cache);
+        let http_client = Arc::clone(&client);
         Box::pin(async move {
             let Some(active) = active_router.get() else {
                 return;
             };
-            let Ok(client) = ProxiedClient::outbound(&outbound_policy) else {
-                tracing::warn!("the model info refresh could not build its HTTP client");
-                return;
-            };
             let catalogs: CatalogHandle = CatalogHandle::new(active.catalog_snapshot());
             let resolution = active.lookup.resolution();
-            let credentials = CredentialSnapshot::default();
-            let cache = NoModelListCache;
+            let credentials = source();
             let context = RefreshContext {
                 catalogs: &catalogs,
                 discovery: &active.discovery,
                 credentials: &credentials,
                 resolution: &resolution,
                 invalidation: &active.group_info,
-                client: &client,
-                model_list_cache: &cache,
+                client: &http_client,
+                model_list_cache: cache.as_ref(),
             };
             refresh_model_info(&context).await;
         })
     });
     Ok(Some(refresh))
+}
+
+pub(super) fn is_live(expires: Instant, now: Instant) -> bool {
+    expires > now
 }
