@@ -28,7 +28,9 @@ use super::support::{
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::ports::{Env, ShutdownSteps as _, StartupSteps as _, UsageRedisInputs};
+use crate::lifespan::ports::{
+    Env, ShutdownSteps as _, StartupSteps as _, StepResult, UsageRedisInputs,
+};
 use crate::lifespan::production::ProductionStartup;
 use crate::startup_checks::database_steps::OpenDatabase;
 
@@ -176,14 +178,14 @@ async fn agent_grant_migration_rewrites_legacy_ids() {
     close_opened(opened, fixture).await;
 }
 
-async fn select_usage_redis_ignores_bad_documents(
+async fn select_from_database(
     startup: &ProductionStartup,
     handle: &DatabaseHandle,
     config: &Config,
     env: &Env,
     lookup: &SecretLookup,
-) {
-    let empty = startup
+) -> StepResult<Option<Arc<RedisCache>>> {
+    startup
         .select_usage_redis(UsageRedisInputs {
             db: Some(handle),
             config,
@@ -193,35 +195,53 @@ async fn select_usage_redis_ignores_bad_documents(
             targets: None,
         })
         .await
-        .unwrap();
-    assert!(empty.is_none());
-    set_general_settings(&handle.store, r#"{"coordination_redis":{"port":6380}}"#).await;
-    let (logs, guard) = capture_logs();
-    let targetless = startup
-        .select_usage_redis(UsageRedisInputs {
-            db: Some(handle),
-            config,
-            env,
-            lookup,
-            previous: None,
-            targets: None,
-        })
-        .await
-        .unwrap();
-    drop(guard);
-    assert!(targetless.is_none());
-    assert!(
-        logs.contents()
-            .contains("names no connection target; ignoring it.")
-    );
 }
 
-async fn select_usage_redis_rejects_malformed_config(
-    startup: &ProductionStartup,
-    handle: &DatabaseHandle,
-    env: &Env,
-    lookup: &SecretLookup,
-) {
+#[derive(Clone, Copy)]
+struct UsageRedisCase<'run> {
+    startup: &'run ProductionStartup,
+    handle: &'run DatabaseHandle,
+    config: &'run Config,
+    env: &'run Env,
+    lookup: &'run SecretLookup,
+}
+
+async fn assert_select_none_logs(case: UsageRedisCase<'_>, expected: &str) {
+    let (logs, guard) = capture_logs();
+    let selected = select_from_database(
+        case.startup,
+        case.handle,
+        case.config,
+        case.env,
+        case.lookup,
+    )
+    .await
+    .unwrap();
+    drop(guard);
+    assert!(selected.is_none());
+    assert!(logs.contents().contains(expected));
+}
+
+async fn select_usage_redis_ignores_bad_documents(case: UsageRedisCase<'_>) {
+    let empty = select_from_database(
+        case.startup,
+        case.handle,
+        case.config,
+        case.env,
+        case.lookup,
+    )
+    .await
+    .unwrap();
+    assert!(empty.is_none());
+    set_general_settings(
+        &case.handle.store,
+        r#"{"coordination_redis":{"port":6380}}"#,
+    )
+    .await;
+    assert_select_none_logs(case, "names no connection target; ignoring it.").await;
+}
+
+async fn select_usage_redis_rejects_malformed_config(case: UsageRedisCase<'_>) {
     let mut malformed = redis_config();
     config_with_litellm(
         &mut malformed,
@@ -230,15 +250,7 @@ async fn select_usage_redis_rejects_malformed_config(
             ConfigValue::Text("yes".to_owned()),
         )]),
     );
-    let error = startup
-        .select_usage_redis(UsageRedisInputs {
-            db: Some(handle),
-            config: &malformed,
-            env,
-            lookup,
-            previous: None,
-            targets: None,
-        })
+    let error = select_from_database(case.startup, case.handle, &malformed, case.env, case.lookup)
         .await
         .err()
         .expect("the malformed document is rejected");
@@ -249,32 +261,9 @@ async fn select_usage_redis_rejects_malformed_config(
     assert!(error.to_string().contains(&expected));
 }
 
-async fn select_usage_redis_ignores_unreadable_config(
-    startup: &ProductionStartup,
-    handle: &DatabaseHandle,
-    config: &Config,
-    env: &Env,
-    lookup: &SecretLookup,
-) {
-    batch_execute(&handle.store, SQL_DROP_CONFIG).await;
-    let (logs, guard) = capture_logs();
-    let unreadable = startup
-        .select_usage_redis(UsageRedisInputs {
-            db: Some(handle),
-            config,
-            env,
-            lookup,
-            previous: None,
-            targets: None,
-        })
-        .await
-        .unwrap();
-    drop(guard);
-    assert!(unreadable.is_none());
-    assert!(
-        logs.contents()
-            .contains("Could not read coordination_redis from the database:")
-    );
+async fn select_usage_redis_ignores_unreadable_config(case: UsageRedisCase<'_>) {
+    batch_execute(&case.handle.store, SQL_DROP_CONFIG).await;
+    assert_select_none_logs(case, "Could not read coordination_redis from the database:").await;
 }
 
 fn assert_persisted_usage_redis(selected: &RedisCache, port: u16) {
@@ -296,8 +285,15 @@ async fn select_usage_redis_uses_a_persisted_target() {
     let env = environment_map(&[]);
     let lookup = secret_lookup();
     let handle = &opened.handle;
-    select_usage_redis_ignores_bad_documents(&startup, handle, &config, &env, &lookup).await;
-    select_usage_redis_rejects_malformed_config(&startup, handle, &env, &lookup).await;
+    let case = UsageRedisCase {
+        startup: &startup,
+        handle,
+        config: &config,
+        env: &env,
+        lookup: &lookup,
+    };
+    select_usage_redis_ignores_bad_documents(case).await;
+    select_usage_redis_rejects_malformed_config(case).await;
     let refused = refused_port();
     let port = refused.address.port();
     let row = format!(r#"{{"coordination_redis":{{"host":"127.0.0.1","port":{port}}}}}"#);
@@ -324,7 +320,7 @@ async fn select_usage_redis_uses_a_persisted_target() {
             String::from("config"),
         ]
     );
-    select_usage_redis_ignores_unreadable_config(&startup, handle, &config, &env, &lookup).await;
+    select_usage_redis_ignores_unreadable_config(case).await;
     close_opened(opened, fixture).await;
 }
 
