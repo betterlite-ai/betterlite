@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, SnapshotError};
 use betterlite_config::loader::ConfigLoader;
@@ -8,12 +10,17 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::resource_sdk_settings::Settings as ConfiguredSettings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::batch_input_accounting::ports::{BatchFileFetch, BatchFileSource as _};
+use betterlite_core::api::file_routing_ids::RoutingIdType;
+use betterlite_core::api::file_routing_ids::routing::encode_file_id_with_model;
 use betterlite_core::api::model_credentials::CredentialSource as _;
+use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::files::error::FilesError;
@@ -28,8 +35,8 @@ use super::super::install::BatchPorts;
 use super::super::ports::files::{FileSourceError, ProviderFileRuntime, ProviderFileSource};
 use super::super::ports::inputs::RouterCredentials;
 use super::{
-    AllowAccess, auth, batch_data, dual, hook_request, limiter_inputs, limiter_with_ports,
-    provider_request,
+    AllowAccess, assert_batch_rejection, assert_counter, auth, batch_data, dual, hook_request,
+    limiter_inputs, limiter_with_ports, provider_request,
 };
 use crate::proxy_logging::v3_limiter::v3_limiter_with_runtime;
 
@@ -526,21 +533,98 @@ async fn batch_limiter_production_row_credentials_cannot_authenticate_provider_r
     );
 }
 
-#[test]
-fn batch_limiter_runtime_installs_batch_limiter() {
+fn local_runtime(address: SocketAddr) -> ProviderFileRuntime {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("litellm_settings: {}\n")
+    .load(&format!(
+        "litellm_settings:\n  api_base: http://{address}/v1\n  api_key: runtime-key\nenvironment_variables:\n  OPENAI_ORGANIZATION: runtime-org\n"
+    ))
     .unwrap();
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
-    let runtime = ProviderFileRuntime::from_config(
-        &config,
-        ProxiedClient::outbound(&policy).unwrap(),
-        Arc::clone(&policy),
-    );
-    let limiter = v3_limiter_with_runtime(limiter_inputs(dual()), runtime);
+    let client = ProxiedClient::outbound(&policy).unwrap();
+    ProviderFileRuntime::from_config(&config, client, policy)
+}
+
+async fn assert_runtime_charge(mut data: RequestData) {
+    let server = serve(reply("200 OK", &[], FILE), Duration::ZERO).unwrap();
+    let address = server.address;
+    let runtime = local_runtime(address);
+    let cache = dual();
+    let mut inputs = limiter_inputs(Arc::clone(&cache));
+    inputs.ports.router = Some(Arc::new(ProductionSnapshot));
+    let limiter = v3_limiter_with_runtime(inputs, runtime);
     limiter.hook.assembly.batch_limiter().unwrap();
+    let fields = auth(r#"{"api_key":"key-1","tpm_limit":20}"#);
+    let stash = RequestStashSlot::default();
+    limiter
+        .hook
+        .pre_call_hook(hook_request(&fields, &mut data, &stash))
+        .await
+        .unwrap();
+    let request = server.finish().unwrap();
+    assert_eq!(request.line, "GET /v1/files/file-1/content HTTP/1.1");
+    assert!(request.head.contains(&format!("host: {address}\r\n")));
+    assert!(
+        request
+            .head
+            .contains("authorization: Bearer runtime-key\r\n")
+    );
+    assert!(
+        request
+            .head
+            .contains("openai-organization: runtime-org\r\n")
+    );
+    assert_counter(&cache, "{api_key:key-1}:tokens", 10_i64);
+}
+
+#[tokio::test]
+async fn batch_limiter_runtime_installs_batch_limiter() {
+    assert_runtime_charge(batch_data()).await;
+}
+
+#[tokio::test]
+async fn batch_limiter_empty_provider_uses_request_model() {
+    let mut data = batch_data();
+    data.insert("custom_llm_provider".to_owned(), Json::Text(String::new()));
+    data.insert("model".to_owned(), Json::Text("gpt-4o".to_owned()));
+    assert_runtime_charge(data).await;
+}
+
+#[tokio::test]
+async fn batch_limiter_empty_provider_prefers_embedded_model() {
+    let file = encode_file_id_with_model("file-1", "gpt-4o", RoutingIdType::File);
+    let data = RequestData::from([
+        ("custom_llm_provider".to_owned(), Json::Text(String::new())),
+        ("model".to_owned(), Json::Text("unknown".to_owned())),
+        ("input_file_id".to_owned(), Json::Text(file)),
+    ]);
+    assert_runtime_charge(data).await;
+}
+
+#[tokio::test]
+async fn batch_limiter_empty_provider_rejects_resolved_batch_over_tpm() {
+    let server = serve(reply("200 OK", &[], FILE), Duration::ZERO).unwrap();
+    let cache = dual();
+    let mut inputs = limiter_inputs(Arc::clone(&cache));
+    inputs.ports.router = Some(Arc::new(ProductionSnapshot));
+    let limiter = v3_limiter_with_runtime(inputs, local_runtime(server.address));
+    let fields = auth(r#"{"api_key":"key-1","tpm_limit":9}"#);
+    let stash = RequestStashSlot::default();
+    let mut data = batch_data();
+    data.insert("custom_llm_provider".to_owned(), Json::Text(String::new()));
+    data.insert("model".to_owned(), Json::Text("gpt-4o".to_owned()));
+    let result = limiter
+        .hook
+        .pre_call_hook(hook_request(&fields, &mut data, &stash))
+        .await;
+    assert_eq!(
+        server.finish().unwrap().line,
+        "GET /v1/files/file-1/content HTTP/1.1"
+    );
+    let error = assert_batch_rejection(result);
+    assert!(error.message.contains("batch tokens rate limit reached"));
+    assert_eq!(cache.get_cache("{api_key:key-1}:tokens", true), None);
 }
 
 #[test]
@@ -553,7 +637,9 @@ fn batch_limiter_provider_file_runtime_reads_config_environment_and_settings() {
     )
     .unwrap();
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
-    let client = ProxiedClient::outbound(&policy).unwrap();
+    let client_policy =
+        Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
+    let client = ProxiedClient::outbound(&client_policy).unwrap();
     let runtime = ProviderFileRuntime::from_config(&config, client, Arc::clone(&policy));
     assert!(Arc::ptr_eq(&policy, &runtime.policy));
     assert_eq!(
@@ -572,4 +658,7 @@ fn batch_limiter_provider_file_runtime_reads_config_environment_and_settings() {
     );
     let api_key = runtime.settings.api_key.as_ref().unwrap();
     assert_eq!(api_key.expose_secret(), "litellm-key");
+    let source = ProviderFileSource::new(runtime);
+    let transport = source.transport.unwrap();
+    assert!(Arc::ptr_eq(&policy, &transport.policy));
 }

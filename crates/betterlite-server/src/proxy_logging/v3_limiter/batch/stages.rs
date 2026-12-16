@@ -12,7 +12,9 @@ use betterlite_core::api::batch_input_accounting::error::{
 use betterlite_core::api::batch_input_accounting::input::{
     BatchInputAccountingInput, BatchInputProvider,
 };
-use betterlite_core::api::batch_input_accounting::ports::{BatchFileSource, BatchModelAccess};
+use betterlite_core::api::batch_input_accounting::ports::{
+    BatchAccountingCalls as _, BatchFileSource, BatchModelAccess,
+};
 use betterlite_core::api::batch_input_accounting::result::BatchInputAccountingResult;
 use betterlite_core::api::batch_input_accounting::service::BatchInputAccounting;
 use betterlite_core::api::batch_limit_counters::input::{
@@ -28,6 +30,7 @@ use betterlite_core::api::batch_limit_descriptors::descriptors::BatchLimitDescri
 use betterlite_core::api::batch_limit_descriptors::input::{
     BatchLimitCall, BatchLimitDescriptorsInput, BatchLimitPrincipal,
 };
+use betterlite_core::api::batch_limit_descriptors::routing::provider_from;
 use betterlite_core::api::batch_precall::ports::{
     BatchAccountRequest, BatchPrecallSkip, BatchPrecallStages,
 };
@@ -128,18 +131,24 @@ where
         request: &BatchAccountRequest<'_>,
     ) -> Result<BatchFileUsage, Self::Error> {
         let provider = request.custom_llm_provider;
-        let provider_kind = match provider {
+        let calls = self.0.limiter.1.as_ref();
+        let routed = if provider.is_empty() {
+            let fetch = calls
+                .resolve_fetch_params(request.file_id, provider, request.data)
+                .map_err(BatchInputAccountingError::Calls)
+                .map_err(|error| StageError::Accounting(Box::new(error)))?;
+            provider_from(&fetch.params)
+        } else {
+            None
+        };
+        let provider_kind = match routed.as_deref().unwrap_or(provider) {
             "openai" => BatchInputProvider::Openai,
             "azure" => BatchInputProvider::Azure,
             "vertex_ai" => BatchInputProvider::VertexAi,
-            _ => {
-                return Err(StageError::UnsupportedProvider(
-                    provider.to_owned().into_boxed_str(),
-                ));
-            }
+            other => return Err(StageError::UnsupportedProvider(Box::from(other))),
         };
         let accounting = BatchInputAccounting {
-            calls: self.0.limiter.1.as_ref(),
+            calls,
             files: &self.0.files,
             access: &self.0.access,
             counter: self.0.counter.as_ref(),
@@ -177,40 +186,27 @@ where
             Ok(rejection)
         }
     }
-    fn charge(
+    async fn charge(
         &self,
         principal: &BatchLimitPrincipal,
         data: &RequestData,
         usage: &BatchFileUsage,
         descriptors: Option<&[BatchLimitDescriptor]>,
-    ) -> impl Future<Output = Result<Option<Box<ProxyRateLimitError>>, Self::Error>> + Send {
-        run_charge(self, principal, data, usage, descriptors)
+    ) -> Result<Option<Box<ProxyRateLimitError>>, Self::Error> {
+        let call = BatchLimitCounterCall::CheckAndIncrementBatchCounters {
+            data: data.clone(),
+            batch_usage: usage.clone(),
+            descriptors: descriptors.map(<[BatchLimitDescriptor]>::to_vec),
+        };
+        let answer = run_counters(self.0, &self.1, principal, call).await?;
+        let BatchLimitCounterAnswer::CheckAndIncrementBatchCounters { rejection } = answer else {
+            return Err(StageError::Unexpected);
+        };
+        Ok(rejection)
     }
     fn http(&self, error: &Self::Error) -> Option<BatchHttpError> {
         error.http()
     }
-}
-async fn run_charge<Files, Access>(
-    stages: &BatchStages<'_, Files, Access>,
-    principal: &BatchLimitPrincipal,
-    data: &RequestData,
-    usage: &BatchFileUsage,
-    descriptors: Option<&[BatchLimitDescriptor]>,
-) -> Result<Option<Box<ProxyRateLimitError>>, StageError<Files::Error>>
-where
-    Files: BatchFileSource,
-    Access: BatchModelAccess,
-{
-    let call = BatchLimitCounterCall::CheckAndIncrementBatchCounters {
-        data: data.clone(),
-        batch_usage: usage.clone(),
-        descriptors: descriptors.map(<[BatchLimitDescriptor]>::to_vec),
-    };
-    let answer = run_counters(stages.0, &stages.1, principal, call).await?;
-    let BatchLimitCounterAnswer::CheckAndIncrementBatchCounters { rejection } = answer else {
-        return Err(StageError::Unexpected);
-    };
-    Ok(rejection)
 }
 fn file_usage(result: BatchInputAccountingResult) -> BatchFileUsage {
     let per_model_usage = result
