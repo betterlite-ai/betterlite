@@ -8,11 +8,11 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALLER_KEY_HEADER;
 use betterlite_core::api::deepgram::listen_metadata::query::decode_listen_query;
-use betterlite_core::api::realtime_contracts::cache::RealtimeRequestBodyCache;
 use betterlite_core::api::request_body::{MediaTypeKind, classify_media_type};
 use betterlite_server_passthrough::passthrough_openai_routes::helpers::is_websocket_upgrade;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use self::websocket_body::{seeded_request_body, websocket_synthetic_body};
 use crate::auth::auth_identity::StageFailure;
 use crate::auth::auth_route_patterns::{self, AuthDenial, AuthSettings, empty_forbidden};
 use crate::auth::route_match::{self, decoded_route_path};
@@ -33,6 +33,9 @@ const DEEPGRAM_LISTEN_PATHS: [&str; 2] = ["/deepgram/v1/listen", "/deepgram/list
 const KEY_PROTOCOL_PREFIX: &str = "openai-insecure-api-key.";
 const LITELLM_API_KEY_HEADER: &str = "x-litellm-api-key";
 const FORM_MEDIA_TYPES: [&[u8]; 2] = [b"application/x-www-form-urlencoded", b"multipart/form-data"];
+
+#[path = "key_auth/websocket_body.rs"]
+pub mod websocket_body;
 
 pub fn with_key_auth(router: Router, state: &Arc<ServerState>) -> Router {
     let auth = AuthSettings {
@@ -70,10 +73,14 @@ pub(crate) async fn http_auth_stage(
         parts.headers.remove(LITELLM_API_KEY_HEADER);
     }
     let model = query_model(route.as_str(), parts.uri.query());
-    let synthetic_body = RealtimeRequestBodyCache::new().body(model.as_deref());
+    let synthetic = websocket_synthetic_body(&parts.headers, model.as_deref());
     parts.headers.insert(header::AUTHORIZATION, authorization);
     mark_sensitive_headers(&mut parts.headers, custom_header);
-    let websocket_request = Request::from_parts(parts, Body::from(synthetic_body));
+    if synthetic.seed_request_body {
+        let seeded = seeded_request_body(&parts, &synthetic.bytes, model.as_deref());
+        parts.extensions.insert(seeded);
+    }
+    let websocket_request = Request::from_parts(parts, Body::from(synthetic.bytes));
     auth_route_patterns::run_auth_stage(
         settings,
         websocket_request,
