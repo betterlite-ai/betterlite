@@ -13,6 +13,22 @@ pub struct ModelNames {
     pub without_prefix: String,
 }
 
+const MAX_REPOSITORY_SEGMENTS: usize = 8;
+const MAX_REPOSITORY_SEGMENT_BYTES: usize = 128;
+
+pub(crate) fn bounded_repo_path(model: &str) -> bool {
+    model.split('/').enumerate().all(|(index, segment)| {
+        index < MAX_REPOSITORY_SEGMENTS
+            && !segment.is_empty()
+            && segment.len() <= MAX_REPOSITORY_SEGMENT_BYTES
+            && segment != "."
+            && segment != ".."
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    })
+}
+
 // The model after repeated leading `provider/` chains collapse to one.
 fn collapse<'name>(model: &'name str, prefix: &str) -> &'name str {
     let mut current = model;

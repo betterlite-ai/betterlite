@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::value::{RawValue, to_raw_value};
 
-use crate::cost::call_price::model_names::names_for;
+use crate::cost::call_price::model_names::{bounded_repo_path, names_for};
 
 const CACHE_READ_KEY: &str = "cache_read_input_token_cost";
 
@@ -189,6 +189,9 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         else {
             return;
         };
+        if names.provider == "huggingface" && !bounded_repo_path(&names.model) {
+            return;
+        }
         let query = HelperQuery {
             model: &names.model,
             custom_llm_provider: Some(&names.provider),
@@ -209,6 +212,9 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             return to_raw_value(&*info).ok();
         }
         let resolution = self.resolution();
+        if !bounded_repo_path(model) && inferred_hf(model, provider, &resolution) {
+            return huggingface_model_info(model, None).ok();
+        }
         let environment = self.environment(&resolution);
         let request = MetadataRequest {
             model,

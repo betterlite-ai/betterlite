@@ -404,6 +404,94 @@ fn resolved_record_keeps_nested_values() {
 }
 
 #[rstest]
+#[case::parent_segment("../org/model")]
+#[case::inner_parent("org/../model")]
+#[case::dot_segment("org/./model")]
+#[case::query("org/model?revision=main")]
+#[case::fragment("org/model#section")]
+#[case::empty_segment("org//model")]
+#[case::too_many_segments("a/b/c/d/e/f/g/h/i")]
+#[tokio::test]
+async fn unsafe_repository_path_skips_fetch(#[case] model: &str) {
+    let (catalog, urls) = mapped();
+    catalog.prefetch_model_info(model, HF, None).await;
+    let soft = catalog
+        .effective_model_info(model, HF)
+        .expect("the refused path answers the soft record");
+    assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
+    assert!(
+        catalog
+            .effective_model_info(model, Some("openai"))
+            .is_none()
+    );
+    assert!(urls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn oversized_repository_segment_skips_fetch() {
+    let (catalog, urls) = mapped();
+    let model = format!("org/{}", "a".repeat(129));
+    catalog.prefetch_model_info(&model, HF, None).await;
+    let soft = catalog
+        .effective_model_info(&model, HF)
+        .expect("the refused path answers the soft record");
+    assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
+    assert!(urls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn segment_at_limit_fetches() {
+    let model = format!("org/{}", "a".repeat(128));
+    let config = format!("https://huggingface.co/{model}/raw/main/config.json");
+    let urls = Arc::new(Mutex::new(Vec::new()));
+    let catalog = configured(MapHf {
+        replies: BTreeMap::from([(
+            config.clone(),
+            br#"{"max_position_embeddings":4096}"#.to_vec(),
+        )]),
+        urls: Arc::clone(&urls),
+    });
+    catalog.prefetch_model_info(&model, HF, None).await;
+    assert_eq!(urls.lock().unwrap().as_slice(), [config]);
+    let record = catalog
+        .effective_model_info(&model, HF)
+        .expect("the fetched model resolves");
+    assert!(
+        matches!(record.get("max_tokens"), Some(Scalar::Number(value)) if value.as_i64() == Some(4096))
+    );
+}
+
+#[tokio::test]
+async fn punctuated_repository_name_fetches() {
+    let model = "org_1/model.v2-beta";
+    let config = "https://huggingface.co/org_1/model.v2-beta/raw/main/config.json";
+    let urls = Arc::new(Mutex::new(Vec::new()));
+    let catalog = configured(MapHf {
+        replies: BTreeMap::from([(
+            config.to_owned(),
+            br#"{"max_position_embeddings":4096}"#.to_vec(),
+        )]),
+        urls: Arc::clone(&urls),
+    });
+    catalog.prefetch_model_info(model, HF, None).await;
+    assert_eq!(urls.lock().unwrap().as_slice(), [config]);
+}
+
+#[test]
+fn sync_lookup_starts_fetch() {
+    let urls = Arc::new(Mutex::new(Vec::new()));
+    let catalog = configured(MapHf {
+        replies: BTreeMap::new(),
+        urls: Arc::clone(&urls),
+    });
+    let soft = catalog
+        .effective_model_info(MODEL, HF)
+        .expect("the transport error answers the soft record");
+    assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
+    assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
+}
+
+#[rstest]
 #[case::zero(br#"{"max_position_embeddings":0}"#, Some(0))]
 #[case::null(br#"{"max_position_embeddings":null}"#, None)]
 #[case::malformed(b"not json", None)]

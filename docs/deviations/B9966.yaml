@@ -14,4 +14,14 @@ deviations:
       records no row for it.
     link: >-
       https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5992-L6013
+  - what: >-
+      A Hugging Face model name with an empty, dot or parent path segment, URL delimiters, a byte
+      outside letters, digits, '-', '_' and '.', more than eight segments or a segment over 128
+      bytes skips the config fetch and answers the soft chat-mode record with max_tokens absent.
+    why: >-
+      The model name is interpolated into the config URL, so a request-supplied delimiter or traversal
+      segment could change the outbound request path. LiteLLM interpolates the raw name; betterlite
+      refuses names that cannot be a repository id, a path-traversal fix recorded as a deviation.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5847-L5867
 kept_bugs: []
