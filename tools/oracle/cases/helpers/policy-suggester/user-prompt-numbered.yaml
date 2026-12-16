@@ -1,0 +1,9 @@
+kind: helper
+name: user-prompt-numbered
+call:
+  b3253:
+    function: user_prompt
+    attack_examples: [" first ", second]
+    description: " block these "
+env: {}
+compare: {ignore: []}

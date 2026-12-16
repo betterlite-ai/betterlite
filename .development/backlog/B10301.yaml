@@ -1,0 +1,13 @@
+id: B10301
+milestone: M8 platform
+title: Model Armor runs as a held guardrail, with its Vertex token source moved into betterlite-server-guardrails
+status: todo
+depends_on: [B8666, B10300, B9440, B3732, B3733, B3734, B3735, B8521]
+file: tasks/B10301-model-armor-live-variant.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

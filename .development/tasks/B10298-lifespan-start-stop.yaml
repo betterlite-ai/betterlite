@@ -1,0 +1,173 @@
+id: B10298
+title: Lifespan start and stop halves and the shared values Started carries
+description: >-
+  B8374 runs LiteLLM's startup and shutdown in one function, `run_proxy` (crates/betterlite/src/lifespan.rs), and
+  keeps nothing startup builds except flags. The server needs those values (B8610 hands them to Shared), the collector
+  needs startup and shutdown without the listener, and LiteLLM's later startup steps read values made earlier. With
+  the production steps (B10294), the config load steps (B10295), the cache, router and guardrail boot (B10296) and the
+  sync wiring (B10299) in place, this task splits run_proxy and makes every shared value once, at LiteLLM's position.
+
+
+  Split. `start(inputs: LifespanInputs) -> Result<Startup, LifespanError>` runs every startup step in B8374's order
+  and returns `Startup { started: Started, chat: ChatExecutor }`; `stop(started: Started, ...)` runs every shutdown
+  step in B8374's order. run_proxy becomes start, `serve.run(config, chat, &environment, address, python_hooks)`, then
+  stop. Start builds the one `ChatExecutor` with betterlite-server's `chat_executor(&config, &environment, rng)` right
+  after the environment is resolved, so ProxyLogging and later B8613's guardrail classes share its `ProxiedClient`;
+  `ProxyServe::run` takes that executor instead of building one, and `RealProxyServe` passes it to `server::run`.
+  Update the ProxyServe fakes in lifespan's tests and in proxy_cli/tests/doubles.rs. `LifespanCollector`
+  (collector/lifespan.rs, B10297) moves from startup::run and shutdown::run to start and stop.
+
+
+  Add betterlite-prometheus and betterlite-server-spend to the [dependencies] of crates/betterlite/Cargo.toml.
+
+
+  Started contract. `Started` is a struct in lifespan/started.rs; each public field below is the only instance, and
+  later code clones the Arc. B8613 adds `guardrail_classes`; every other field is made here.
+
+  `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime and the spend report jobs; the server keeps its own request tracker);
+  `store_slot: Arc<std::sync::OnceLock<Arc<PostgresStore>>>` and `availability: Arc<Availability>` (betterlite-db, made
+  first, since load_config builds the guardrail rows and the audit repository before the database opens; the slot is
+  filled once right after it opens); `failure_alerts: Arc<DbFailureAlerts>` (betterlite-server
+  state::auth_key_lookup::failure_hook, B10364, made first with an empty alerts slot; database_setup takes it as its
+  health reporter, B8891 fills the slot right after apply_alerting, and B8610 hands it to the server's central checks); `proxy_state: Arc<ProxyState>` (crate::proxy_state, B4172's spend log row counter, made first; database_setup takes this Arc as B10292's DatabaseInputs.state, and B8770 reads it for /sso/get/ui_settings); `database:
+  Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same store and availability Arcs; B8610's `db` is
+  its `store`); `redis_factory: Arc<LiveClientFactory>` (betterlite-redis, `LiveClientFactory::new(Some(source))` over
+  B8501's cloud Redis credential source, made before any Redis client); `usage_redis: Option<Arc<RedisCache>>` (the
+  client that won: coordination block, database block or the response cache backend); `buffer_redis:
+  Option<Arc<RedisCache>>`; `auth_cache: Arc<GatewayAuthCache>` (lifespan/auth_cache.rs, whose `cache` field becomes
+  `Arc<AuthCache<DualCache<LocalMemoryOps>>>` so ProxyLogging::new and B8610 take the same Arc); `cache: CacheRuntime`
+  (betterlite-server shared_ports: `slot`, `reinit`, `settings`, `usage`); `cache_writes: Arc<CacheWriteTracker>`;
+  `secrets: Arc<SecretLookup>` (betterlite-secret-managers; B10295's bootstrap lookup, and every consumer gets a clone of it so all share B10365's manager cell); `environment: Arc<tokio::sync::Mutex<BTreeMap<String,
+  String>>>`; `overlay: Arc<tokio::sync::Mutex<OverlayState>>` (db_config_overlay; the live ProxyConfigState lives inside it); `proxy_config:
+  Arc<ProxyConfigState>` (betterlite-server-mcp proxy_config_state, built once from the loaded config, read-only, for
+  B9948's ProxyDbObjects and the merged holders that take an Arc; it does not see later database overlays, B8613 notes
+  decision 1); `config_overlay: Arc<dyn ConfigOverlayPort>` (betterlite-server-ops
+  config_overlay_port); `runtime_overrides: Arc<RuntimeOverrides>` (betterlite-server-ops config_overlay_port, B10289); `router:
+  Arc<RouterHandle>` (betterlite-server proxy_router::handle, `RouterHandle::new(None)` before the response cache);
+  `callbacks: Arc<tokio::sync::RwLock<CallbackRegistry>>` (betterlite-logging registry, with
+  callback_settings.max_callbacks); `proxy_logging: Arc<ProxyLogging>`; `guardrail_runtime:
+  Arc<GuardrailRuntime<DatabaseGuardrailRows>>`; `router_guardrails: Arc<Vec<RouterGuardrail>>`; `tool_policies:
+  Arc<std::sync::Mutex<ToolPolicyRegistry>>` (betterlite-db); `policy_registry: Arc<std::sync::Mutex<PolicyRegistry>>`
+  and `attachment_registry: Arc<std::sync::Mutex<AttachmentRegistry>>` (betterlite-policy); `prompts:
+  Arc<tokio::sync::RwLock<InMemoryPromptRegistry>>`; `agents: Arc<AgentRegistry>` (betterlite-auth); `plugins:
+  Arc<PluginRegistry>` (betterlite-server-ops plugin_routes); `pass_through: Arc<PassThroughState>` (betterlite-server
+  server_registries); `credentials: Arc<CredentialRegistry>` (betterlite-server credentials, the same Arc as
+  DeploymentSyncPorts.registry); `jwt_signer: Arc<JwtSignerSlot>` (betterlite-guardrails, empty; B8461's MCP
+  upstream client reads it and B10300's signer initializer fills it); `python_hooks: Arc<PythonHooks>` (Arc::ptr_eq
+  with LifespanInputs.python_hooks; start makes none); `audit: Arc<AuditService>` (betterlite-server-management, B10295);
+  `periodic_reloads: Arc<PeriodicReloads>`; `deployment_sync: Arc<dyn DeploymentSyncPort>`; `auto_router_catalog:
+  Arc<dyn AutoRouterCatalog>` (betterlite-server-inference router_preview_validation::catalog, the same
+  DeploymentSync); `model_reconcile_lock: ModelReconcileLock`; `model_read_through: Option<Arc<dyn
+  ModelReadThrough>>`; `gateway_requests: Arc<GatewayRequestAccumulator>`; `vantage_loggers: Arc<VantageLoggers>`;
+  `prometheus_registry: Arc<CollectorRegistry>` (multiprocess over `MultiProcessWriter::new(folder,
+  std::process::id())?` when PROMETHEUS_MULTIPROC_DIR is set and not empty, a folder the writer refuses stops startup,
+  `CollectorRegistry::default()` otherwise, made before anything registers a collector); `shutdown:
+  Arc<ShutdownState>` (`ShutdownState::new` over the in-flight counter and the health_readiness drain timeout);
+  `in_flight: Arc<InFlightRequests>` (`InFlightRequests::new` over the same registry); `spend_producer:
+  Arc<std::sync::OnceLock<SpendProducerHandle>>` (betterlite-server spend::startup, empty; B8662 fills it); `spend_runtime:
+  Arc<std::sync::OnceLock<Arc<SpendRuntime>>>` (betterlite-server spend::runtime, empty; B8662 fills it when it starts
+  the spend runtime, and stop flushes the spend counters and drains the spend logs through it). Private
+  fields hold what only stop uses: the `Running` database and the `DatabaseLifecycle` open_database started, the registered scheduler and heartbeat, the model info job,
+  the `Arc<DeploymentSync>` and the trace session.
+
+
+  Order. Make the tracker, the Redis factory, the empty store slot, the availability and the failure alerts first; then B10295's bootstrap_secrets and resolve_environment, the
+  chat executor, the auth cache and `ProxyLogging::new(Arc::clone(&auth_cache.cache), false,
+  ProxyLoggingParts::new(...))` over the executor's client and the tracker (premium_user is false in open-source
+  LiteLLM); the router handle, the callback, plugin, credential and JWT signer values; the Prometheus registry, the
+  in-flight counter and ShutdownState. The database and Redis come from the reshaped StartupSteps at B8374's
+  positions: pass Started.failure_alerts and Started.secrets to database_setup in place of the startup.rs handle and
+  the environment-only lookup B10294 passes, fill the store slot right after the database opens, call the router's attach_redis again when the
+  coordination Redis won (L1400-L1413), and `startup_event(&proxy_logging, Some(router views over the handle), usage_redis)` runs at
+  ProxyStartupEvent._initialize_startup_logging (L1415-L1420), after the Redis selection and before the transaction
+  buffer check. Config load runs inside B8374's configuration step, before database_setup (load_config L1298 against _setup_prisma_client L1341), and follows load_config's lines: B10296's boot_cache (L6355-L6377) and start_legacy
+  (L6380-L6388), B10295's start_audit (L6518-L6547), apply_alerting and load_non_llm, B10296's boot_router (L6905-L6992)
+  and start_configured (L7008-L7018), B10295's init_policies and load_prompts (L7027-L7034). B10299's builders run after
+  the database and the router, then the PeriodicReloads, GatewayRequestAccumulator and VantageLoggers, then
+  `register_jobs(job_inputs(...))`, then the trace session.
+
+
+  Parallel limiter. Once startup_event has attached the usage Redis and load_non_llm has built the AgentRegistry (the
+  handler is built in startup_event's _init_litellm_callbacks, utils.py L1244-L1250), and only when B8399's
+  proxy_hook_selection picks v3: B10316's `v3_limiter` over `proxy_logging.internal_usage_cache()`, the
+  rate_limiter_settings section and B10318's `hook_ports` (the router handle, the store, the auth tag cache, that
+  AgentRegistry), with B10319's batch limiter set inside; then B10317's
+  `proxy_logging.install_limiter(LimiterHookSet::assemble(&V3LimiterCallbacks::new(...), hook, Arc::new(RequestStashes::default())))`.
+  When it picks legacy: B10339's `legacy_limiter` over the same usage cache, router handle and tracker, then
+  `proxy_logging.install_legacy_limiter(...)`, so init_callbacks finds parallel_request_limiter under either pick.
+
+
+  Stop adds, each once: drain what the spend producer slot holds at B8374's DrainSpendProducer position (L1625) with the
+  producer's timeout, nothing when empty; flush the one gateway accumulator at FlushGatewayRequests (L1132); fire the
+  CacheWriteTracker and await wait_idle before the response cache disconnects; keep the trace session close after the
+  other steps.
+
+
+  Tests in lifespan/handoff_tests.rs (declared from lifespan.rs; names start with `handoff_`) drive start and stop with
+  recording fakes and assert: the factory exists before the first Redis build; the secret lookup before env_overlay;
+  the handle before the cache and the router after it; startup_event between the Redis selection and the buffer check;
+  install_limiter once, after startup_event and load_non_llm, and install_legacy_limiter in its place when
+  LEGACY_MULTI_INSTANCE_RATE_LIMITING is true;
+  the overlay, object sync and deployment sync share Started.overlay; Started.python_hooks is Arc::ptr_eq with the
+  input; the reporter database_setup gets is Arc::ptr_eq with Started.failure_alerts; the DatabaseInputs.state database_setup gets is Arc::ptr_eq with Started.proxy_state; an env with PROMETHEUS_MULTIPROC_DIR naming a temporary folder gives that multiprocess_dir, one without it
+  gives none and one naming a file stops startup; the tracker drains before the cache disconnect; the gateway
+  accumulator and the spend producer drain once each; and run_proxy calls start, serve and stop in that order with the
+  executor start built.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/started/**
+    - crates/betterlite/src/lifespan/handoff_tests.rs
+    - crates/betterlite/src/lifespan/handoff_tests/**
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
+    - crates/betterlite/src/lifespan/shutdown.rs
+    - crates/betterlite/src/lifespan/auth_cache.rs
+    - crates/betterlite/src/lifespan/error.rs
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/tests/**
+    - crates/betterlite/src/collector/lifespan.rs
+    - crates/betterlite/src/collector/lifespan/**
+    - crates/betterlite/src/proxy_cli/launch/lifespan.rs
+    - crates/betterlite/src/proxy_cli/tests/doubles.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1400-L1420
+    why: The coordination Redis selection and _initialize_startup_logging right after it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10184-L10195
+    why: _initialize_startup_logging calls proxy_logging_obj.startup_event with the router and the usage Redis.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6235-L7034
+    why: load_config, whose line order the config load steps follow.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
+    why: The module globals this task turns into values made once.
+dod:
+  - text: start and stop run B8374's steps in the same order, Started carries every contract field, and run_proxy is start, serve with the executor start built, and stop.
+    proof: [handoff-tests, lifespan-regression]
+  - text: Every Started value is made once at LiteLLM's position, and stop drains the cache write tracker, the spend producer and the gateway accumulator once each.
+    proof: [handoff-tests]
+checks:
+  optional: []
+  commands:
+    - id: handoff-tests
+      why: a startup value is missing, made twice or made after the step that uses it, or a drain runs late or twice
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_/)'
+    - id: lifespan-regression
+      why: the split changed the order or error handling B8374's tests pin, or broke the collector and proxy CLI tests
+      run: grep -q 'pub struct Started' crates/betterlite/src/lifespan/started.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^collector::/) | test(/^proxy_cli::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "GuardrailClasses: B8613. The main.rs switch and the Shared fields: B8610."
+  - "McpRegistry and VectorStores in BootRegistries, DbObjectSync and Started: B9997 and B9998."
+  - "Calling init_callbacks: B8742's callback_loggers slot. The other seven PROXY_HOOKS objects: B10336, installed by B8742 in application(); autorouter_baseline_cache: B342. The skills hook needs ServerState."
+  - "The DbFailureAlerts type: B10364. Building LifecycleInputs from it: B10294. Building the ProxyAlerts and the one call that fills its slot right after apply_alerting in this start order: B8891."
+pitfalls:
+  - "A second AgentRegistry, ProxyLogging, prompt registry, PeriodicReloads, GatewayRequestAccumulator, CollectorRegistry, ShutdownState or CallbackRegistry built anywhere later splits state between startup and request handling."
+  - "B3682's Redis change publisher captures its client when built; build the guardrail rows' publish closure after the usage Redis is chosen."
+  - "lifespan/tests.rs is at the 1000-line cap; declare the handoff tests from lifespan.rs."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

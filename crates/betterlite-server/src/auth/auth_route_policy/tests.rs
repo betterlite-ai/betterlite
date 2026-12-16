@@ -29,6 +29,8 @@ use crate::routes;
 use crate::routes::tests::state_for;
 
 const ROUTE: &str = "/user/new";
+// an admin-viewer route no production router serves, so the probe handler merges without overlapping a real route
+const PROBE_ROUTE: &str = "/audit";
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 const MASTER_KEY: &str = "secret-master-key";
 
@@ -122,7 +124,6 @@ async fn run_request(
 ) -> (StatusCode, String, bool) {
     let application = routes::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(route, post(mark_called)),
         Router::new(),
     )
@@ -245,7 +246,7 @@ fn master_key_request_is_inert() {
 #[tokio::test]
 async fn failure_stops_downstream() {
     let configuration = loaded(&[]);
-    let (status, body, reached) = run_request(&configuration, rule(), ROUTE, "").await;
+    let (status, body, reached) = run_request(&configuration, rule(), PROBE_ROUTE, "").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert!(body.contains("\"type\":\"auth_error\""), "{body}");
     assert!(body.contains("\"param\":\"None\""), "{body}");
@@ -256,8 +257,13 @@ async fn failure_stops_downstream() {
 #[tokio::test]
 async fn master_key_request_reaches_downstream() {
     let configuration = loaded(&[]);
-    let (status, body, reached) =
-        run_request(&configuration, AuthRoutePolicyRule::default(), ROUTE, "").await;
+    let (status, body, reached) = run_request(
+        &configuration,
+        AuthRoutePolicyRule::default(),
+        PROBE_ROUTE,
+        "",
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "reached");
     assert!(reached);

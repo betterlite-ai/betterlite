@@ -1,0 +1,13 @@
+id: B10337
+milestone: M8 platform
+title: max_budget_per_session_limiter and sensitive_data_routing as built hook objects over the usage cache
+status: todo
+depends_on: [B3007, B3704, B4776, B8399, B10318]
+file: tasks/B10337-session-hook-objects.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -23,7 +23,14 @@ description: >-
   LiteLLM's class and bound-method identifiers. Neither is named slack: that would redirect the
   health service probe into its generic mock-completion branch before it tests the webhook.
 
-  install also sets the central checks slot's `alerts: OnceLock<Arc<ProxyAlerts>>` (B10249, crates/betterlite-server/src/state/central_auth_checks.rs) once, with the ProxyAlerts over this runtime, and changes nothing else in that file. Until it is set, the budget alert sinks of B10249 and B10250 send nothing, as LiteLLM does with alerting unset. A binding test asserts the cell holds that instance after install.
+  The one ProxyAlerts builder first runs at LiteLLM's alerting position. load_config sets alerting (proxy_server.py L1298, _load_alerting_settings L7140-L7153) before _setup_prisma_client and its startup health check (L1341), so a failed startup check already reaches failure_handler with the configured alerting. Add `pub fn fill_failure_alerts(target: &DbFailureAlerts, inputs: FailureAlertInputs<'_>) -> Result<(), AlertBindingError>` in alerting/bindings/failure_alerts.rs. FailureAlertInputs borrows the `Arc<ProxyLogging>` (this runtime, the internal usage cache, alerting, alert_types and alerting_args), the config, the environment, the tracker and the service logging target. It builds the ProxyAlerts with its Slack, usage cache, budget email (the SmtpEmailSender below), service logging port and `sentry: None` (LiteLLM pins sentry_sdk_instance and capture_exception to `Final = None`, litellm/utils.py L492-L493, so failure_handler never captures and an alerting list naming sentry answers "Missing SENTRY_DSN from environment") and stores it in the `Arc<Mutex<Option<Arc<ProxyAlerts>>>>` slot that B10364's DbFailureAlerts holds and B8610 hands to the central checks as `PortsInstall.alerts` (B10249, state/central_auth_checks.rs), replacing what the slot held. It fills the slot with alerting unset too, since failure_handler still calls service logging, and ProxyAlerts sends no alert without a destination.
+
+  It runs twice. B10298's start calls it right after B10295's apply_alerting and before database_setup, with Started.failure_alerts and no service logging target, since the logging pipeline only starts in application() (B10313); that one call goes wherever start calls apply_alerting (crates/betterlite/src/lifespan.rs, startup.rs or startup/). install calls it again over the server's values, with B10313's logging_wiring slot as the target (read per call through a Weak state handle), so the ProxyAlerts also carries the alerting the first database settings pass applied (register_jobs, L1505 and L10760) and later failures reach the service callbacks. No other code builds a ProxyAlerts, and install changes nothing in central_auth_checks.rs.
+
+  A binding test fills a DbFailureAlerts over the real runtime with alerting [webhook] and alert_types [db_exceptions] against a local webhook fixture, reports one HealthFailure through it and sees one db_exceptions alert there; after an update_values that adds email to alerting, install leaves a new ProxyAlerts in the slot whose alerting includes it. A lifespan test in crates/betterlite/src/lifespan/tests/failure_alerts.rs proves the order: the reporter database_setup gets already holds a ProxyAlerts, so a HealthFailure it reports reaches the same fixture.
+
+  Later alert changes. LiteLLM's _apply_alerting_settings (proxy_server.py L7873-L7894) sets proxy_logging_obj.alerting and alert_types on every database settings pass, and failure_handler reads them per event. Here every such change goes through ProxyLogging's update_values (proxy_logging/state/values.rs; the overlay's runtime_sink/alerting.rs calls it), and the ProxyAlerts in the slot keeps the values it was built with. So install also gives ProxyLogging a refill handle next to the two logger handles (AlertLoggers in proxy_logging/state/alerts.rs), and update_values calls it after any change to alerting, alerting_threshold or alert_types. The handle holds Weak references to the server state and the slot and calls fill_failure_alerts over the updated values, so the slot holds a new ProxyAlerts before update_values returns. A binding test runs install with alerting [webhook] and alert_types [db_exceptions]; an update_values that adds email to alerting leaves a new ProxyAlerts in the slot whose alerting includes it, one that sets alert_types to [llm_exceptions] stops the next HealthFailure from reaching the webhook fixture, and one that changes no alert field leaves the same Arc in the slot.
+
 
   AlertMetricsLogger implements only the asynchronous success and failure methods of B8740's
   CallbackLogger. Project LoggerEvent.payload into the typed input B8656's SlackAlertingEvents
@@ -75,7 +82,13 @@ scope:
   paths:
     - crates/betterlite-server/src/alerting/bindings.rs
     - crates/betterlite-server/src/alerting/bindings/**
-    - crates/betterlite-server/src/state/central_auth_checks.rs
+    - crates/betterlite-server/src/proxy_logging/state/alerts.rs
+    - crates/betterlite-server/src/proxy_logging/state/values.rs
+    - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/tests/failure_alerts.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L1685-L1749
@@ -86,8 +99,14 @@ references:
     why: Compose the legacy key/invitation and budget email dependencies; the rendering, lookup and result policies stay with B4022/B4023.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1320-L1342
     why: B8399 owns these registration rules; installing the concrete loggers must preserve them for startup and later updates.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7873-L7894
+    why: Every database settings pass sets alerting and alert_types on the one ProxyLogging, and failure_handler reads them per event.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7012-L7116
     why: B8400 owns the reused SMTP transport, its validation ordering and swallowed send errors.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7140-L7153
+    why: _load_alerting_settings runs inside load_config (L1298), before _setup_prisma_client and its startup health check (L1341), so the slot is filled at this position.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3156-L3195
+    why: failure_handler checks alert_types, sends the db_exceptions alert, then calls service logging whether alerting is set or not; capture_exception is None at the pin (litellm/utils.py L493).
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L176-L202
     why: Existing health introspection obtains the callback identifier from its class or function when no registered alias exists.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_endpoints/_health_endpoints.py#L1635-L1645
@@ -101,7 +120,9 @@ dod:
     proof: [binding-tests]
   - text: Mail secrets reach only the configured SMTP destination and never adapter diagnostics.
     proof: [binding-tests]
-  - text: install sets the central checks slot's alerts cell once, so the admission budget alerts reach the configured destinations.
+  - text: fill_failure_alerts fills the one alerts slot right after apply_alerting and before database_setup and again in install over the server's values, so a failed startup health check and the admission budget alerts reach the configured destinations, and no other code builds a ProxyAlerts.
+    proof: [binding-tests, startup-alert]
+  - text: Every ProxyLogging update_values that changes alerting, alerting_threshold or alert_types leaves a ProxyAlerts that fill_failure_alerts built from the new values in the slot, so a failure after a database settings pass reaches the destinations that pass set.
     proof: [binding-tests]
 checks:
   optional: []
@@ -109,6 +130,9 @@ checks:
     - id: binding-tests
       why: an event adapter, startup attachment or SMTP binding is missing or changes the producer's result
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^alerting::bindings::/)'
+    - id: startup-alert
+      why: the ProxyAlerts is built after database_setup or outside fill_failure_alerts, so a failed startup health check only logs
+      run: grep -rq 'fill_failure_alerts' crates/betterlite/src/lifespan && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::failure_alerts::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
@@ -119,13 +143,16 @@ out_of_scope:
   - "Daily metrics, reports and scheduling at L309-L479, L1685-L1718 and L1751-L1824 are B4028; B8656 retains event orchestration at L1685-L1749 and the outage/spend adapters, while B8372 owns spend-job registration."
   - "Spend report methods at L1826-L2023 are B4029; model/deprecation/fallback/management functions at L1040-L1191 and L2025-L2092 are B4030, including the injected replacement for _proxy_llm_router at L80-L83."
   - "The unused methods at L194-L198, L1097-L1098 and L2094-L2109 have no caller at the pin."
-  - "B8399 owns install_alert_loggers and registration on update_values; B8742 owns the single call to install from app::callbacks::start; B8540 owns health route adapters, and B8675 owns the admin mounts."
+  - "B8399 owns install_alert_loggers and registration on update_values (this task adds only the refill handle beside the two loggers); B8742 owns the single call to install from app::callbacks::start; B8540 owns health route adapters, and B8675 owns the admin mounts."
+  - "The DbFailureAlerts type and its slot: B10364. Started.failure_alerts and the start order around the one fill call: B10298. apply_alerting: B10295."
   - "Key-created scheduling is B898 and user-invitation scheduling is B797; management event projection is B1228 with B4030 delivery, and customer_spend_alert itself is B4025, called by B069."
 pitfalls:
+  - "Build the ProxyAlerts only in fill_failure_alerts; one built anywhere else, or over a new SlackAlerting runtime, splits what the health check, the key read hook and the central checks send."
   - "An SMTP transport rejection returns Ok from B8400, so B4023 still returns true while a missing SMTP_SENDER_EMAIL returns false."
   - "A CallbackSink::Logger does nothing through registry.deliver; B250/B251 dispatch through registry.loggers, which is the path these adapters must implement."
   - "Holding Shared strongly inside a logger stored by Shared.proxy_logging would keep the entire server alive after shutdown."
   - "The slow-response callback is a separate success registration even when daily_reports and outage alerts are disabled."
+  - "register_alert_loggers returns early unless slack or ms_teams is configured, so a refill placed after that check misses a webhook or email only change."
   - "The enterprise-only BaseEmailLogger is unrelated to legacy SMTP sends, so its absence must not disable a configured legacy email destination."
 review_level: security
 budget:

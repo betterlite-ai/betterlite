@@ -1,23 +1,21 @@
 pub mod chat_setup;
 
-use crate::admission_control::in_flight::InFlightRequests;
-use crate::admission_control::{AdmissionControl, AdmissionStack};
 use crate::api::request_intake::IntakeServiceEventRecorder;
-use crate::app::inference::native_compaction;
-use crate::middleware::{request_root_paths::RootPaths, request_stack};
+use crate::middleware::request_stack;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::headers::failure_headers;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, chat_routes_with_call_id};
 use crate::routes::embeddings::embedding_routes;
-use crate::routes::router;
+use crate::routes::{self, guarded};
 use crate::server::connections::{
     Background, accept_connection, configure_connection_builder, drain_connections,
     serve_connection,
 };
 use crate::server::filter::filter_route;
 use crate::shutdown::build_shutdown_signal;
-use crate::state::{ServerState, auth_key_lookup::Slot};
+use crate::state::shared::Shared;
+use crate::state::{ServerState, audit_sink, auth_key_lookup::Slot, logging_wiring};
 use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
@@ -27,12 +25,12 @@ use betterlite_config::types::Config;
 use betterlite_error::envelope::{EnvelopeError, error_body_call_id};
 use betterlite_logging::logging_service_events::middleware::{ServiceEventState, service_events};
 use betterlite_logging::logging_service_events::pipeline::PipelineError;
-use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
+use betterlite_logging::logging_service_events::wiring::LoggingWiring;
+use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
-use betterlite_prometheus::collector_registry::CollectorRegistry;
-use chat_setup::provider_call::Runtimes;
+use betterlite_server_management::python_hooks::PythonHooks;
 use chat_setup::vertex_embedding::vertex_chat_runtime;
 use chat_setup::vertex_embedding::{VertexEmbeddingSetupError, vertex_embedding_calls};
 use error::ChatCallsError;
@@ -94,10 +92,18 @@ pub async fn run(
     chat: ChatExecutor,
     host: &str,
     port: u16,
+    python_hooks: Arc<PythonHooks>,
 ) -> Result<(), ServerError> {
     let listener = bind(host, port).await?;
     // a taken port stops startup before the application is built
-    Box::pin(run_with_listener(config, chat, listener, host)).await
+    Box::pin(run_with_listener(
+        config,
+        chat,
+        listener,
+        host,
+        python_hooks,
+    ))
+    .await
 }
 
 pub async fn run_with_listener(
@@ -105,28 +111,16 @@ pub async fn run_with_listener(
     chat: ChatExecutor,
     listener: TcpListener,
     host: &str,
+    python_hooks: Arc<PythonHooks>,
 ) -> Result<(), ServerError> {
-    let shutting_down = Arc::new(AtomicBool::new(false));
-    let outbound = chat.client.clone();
+    let shared = shared_state::shared_from_process(&config, &chat, python_hooks)
+        .map_err(|source| ServerError::AwsCredentials { source })?;
+    let outbound = shared.http.clone();
     let tasks = TaskTracker::new();
-    let registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks);
-    let stream_assembler = Arc::new(ChatStreamAssembler);
-    let logging = start_logging(&config, registry, stream_assembler)?;
-    let events = ServiceEventState {
-        pipeline: Arc::clone(&logging.pipeline),
-        call_id: resolve_call_id,
-    };
-    let pipeline = Arc::clone(&logging.pipeline);
-    let intake_recorder: Arc<IntakeServiceEventRecorder> = Arc::new(move |event| {
-        pipeline.record(event);
-    });
-    let app = application(&config, chat, Arc::clone(&shutting_down), &tasks)
-        .await?
-        .layer(Extension(intake_recorder))
-        .layer(from_fn_with_state(events, service_events));
+    let (app, state) = application(&config, chat, Arc::clone(&shared), &tasks).await?;
     let background = Background { outbound, tasks };
-    let served = Box::pin(serve(app, shutting_down, background, host, listener)).await;
-    logging.pipeline.stop().await;
+    let served = Box::pin(serve(app, shared, background, host, listener)).await;
+    logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
 }
 
@@ -139,7 +133,7 @@ async fn bind(host: &str, port: u16) -> Result<TcpListener, ServerError> {
 
 async fn serve(
     application: Router,
-    shutting_down: Arc<AtomicBool>,
+    shared: Arc<Shared>,
     background: Background,
     host: &str,
     listener: TcpListener,
@@ -152,7 +146,13 @@ async fn serve(
     tracing::info!(host, port = bound.port(), "betterlite server listening");
     let mut connections = JoinSet::new();
     let connection_builder = configure_connection_builder();
-    connections.spawn(shutdown_signal.wait(Arc::clone(&shutting_down)));
+    // the accept loop stops on the signal flag; the signal also starts the shared shutdown
+    let shutting_down = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&shutting_down);
+    connections.spawn(async move {
+        shutdown_signal.wait(flag).await;
+        shared.shutdown.start_shutdown();
+    });
     while !shutting_down.load(Ordering::Acquire) {
         while let Some(result) = connections.try_join_next() {
             if let Err(error) = result {
@@ -181,62 +181,59 @@ async fn serve(
 
 pub(crate) async fn application(
     config: &Config,
-    chat: ChatExecutor,
-    shutting_down: Arc<AtomicBool>,
+    mut chat: ChatExecutor,
+    shared: Arc<Shared>,
     tasks: &TaskTracker,
-) -> Result<Router, ServerError> {
-    let shared = shared_state::shared_from_process(&chat)
-        .map_err(|source| ServerError::AwsCredentials { source })?;
+) -> Result<(Router, Arc<ServerState>), ServerError> {
     let vertex = vertex_embedding_calls(config, &chat, tasks, &shared.aws_credentials)?;
-    let vertex_chat = vertex_chat_runtime(config, &chat, tasks, &shared.aws_credentials)?;
-    let mut installed = chat;
-    installed.vertex_chat = vertex_chat;
-    let executor = Arc::new(installed);
-    let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
+    chat.vertex_chat = vertex_chat_runtime(config, &chat, tasks, &shared.aws_credentials)?;
+    let executor = Arc::new(chat);
+    let shared_arc = Arc::clone(&shared);
+    let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared_arc));
+    // the audit writes run on the tracker the shutdown closes and waits, so they finish before the process does
+    audit_sink::Slot::install(&state, tasks).await;
+    let registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks);
+    let built_logging = start_logging(config, registry, Arc::clone(&shared.stream_assembler))?;
+    let logging = logging_wiring::Slot::install(&state, built_logging);
+    let events = ServiceEventState {
+        pipeline: Arc::clone(&logging.pipeline),
+        call_id: resolve_call_id,
+    };
+    let intake_recorder: Arc<IntakeServiceEventRecorder> =
+        Arc::new(move |event| logging.pipeline.record(event));
     let shared_cache = Slot::install(&state).await.is_some();
     tracing::debug!(shared_cache, "the shared key cache is ready at startup");
     let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
     let counter = Arc::clone(&calls.counter);
     let read_through = state.model_read_through.read_through.clone();
-    let include_call_id = config
-        .sections
-        .error_body_call_id
-        .include_call_id_in_error_body;
+    let error_body = &config.sections.error_body_call_id;
+    let include_call_id = error_body.include_call_id_in_error_body;
     let endpoints = chat_routes_with_call_id(calls, include_call_id)?;
-    let runtimes = Runtimes {
-        anthropic: None,
-        regional: state.regional_runtime.runtime.as_ref().ok(),
-        self_hosted: state.self_hosted_runtime.runtime.as_ref().ok(),
-        subscription: Some(&state.subscription_runtime),
-        azure: &state.azure_runtime.composition,
-    };
-    let embeddings = embedding_routes(executor, vertex, read_through, runtimes);
-    let routed = router(state, shutting_down, endpoints, embeddings)
+    let embeddings = embedding_routes(executor, vertex, read_through, state.embedding_runtimes());
+    let routed = routes::router(Arc::clone(&state), endpoints, embeddings)
         .layer(Extension(counter))
-        .layer(Extension(tasks.clone()));
+        .layer(Extension(tasks.clone()))
+        .layer(Extension(Arc::clone(&shared.python_hooks)));
     let stacked = request_stack::wrap(
         routed.route_layer(from_fn(filter_route)),
         &config.sections.request_size_limit,
         &config.sections.security_headers,
     );
-    Ok(guarded(stacked, config))
+    let app = guarded(stacked, config, &shared)
+        .layer(Extension(intake_recorder))
+        .layer(from_fn_with_state(events, service_events));
+    Ok((app, state))
 }
 
-fn guarded(stacked: Router, config: &Config) -> Router {
-    let registry = Arc::new(CollectorRegistry::default());
-    let admission =
-        AdmissionControl::from_settings(&config.sections.admission_control, Arc::clone(&registry));
-    let stack = AdmissionStack {
-        admission: Arc::new(admission),
-        in_flight: Arc::new(InFlightRequests::new(registry)),
-    };
-    let admitted = stack.wrap(stacked);
-    let root_wrapped = match RootPaths::from_settings(&config.sections.request_root_paths) {
-        Some(paths) => paths.wrap(admitted),
-        None => admitted,
-    };
-    let scalar_root = config.sections.request_root_paths.server_root_path.clone();
-    native_compaction::install(root_wrapped, scalar_root)
+pub(crate) fn start_logging_empty(
+    config: &Config,
+    stream_assembler: Arc<dyn StreamAssembler>,
+) -> Result<LoggingWiring, ServerError> {
+    start_logging(
+        config,
+        CallbackRegistry::new(config.sections.callback_settings.max_callbacks),
+        stream_assembler,
+    )
 }
 
 #[derive(serde::Serialize)]

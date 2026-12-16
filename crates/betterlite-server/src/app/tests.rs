@@ -1,8 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::Body;
@@ -38,7 +36,6 @@ async fn status_through(router: Router) -> StatusCode {
 async fn aggregator_keeps_area_routes_behind_auth() {
     let application = router(
         state_for(&master_key_config()),
-        Arc::new(AtomicBool::new(false)),
         Router::new(),
         Router::new(),
     );

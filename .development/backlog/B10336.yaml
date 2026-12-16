@@ -1,0 +1,13 @@
+id: B10336
+milestone: M8 platform
+title: The builtin proxy hooks are built once and installed, so init_callbacks finds every PROXY_HOOKS name
+status: todo
+depends_on: [B8399, B3705, B929, B3054, B4776, B10316, B10317, B10318, B10337, B10338, B10339, B10340]
+file: tasks/B10336-builtin-proxy-hooks.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

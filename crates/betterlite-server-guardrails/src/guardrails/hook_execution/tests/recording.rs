@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::time::SystemTime;
+
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_logging::prometheus_latency::guardrail_series::{
@@ -13,11 +16,14 @@ use super::support::{
 use super::{NAME, context, http, metadata_field, reroute, rerouted};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{PreCallReturn, ProxyCallback};
-use crate::guardrails::hook_execution::execute::{GuardrailHook, HookAnswer, HookCall};
+use crate::guardrails::hook_execution::execute::{
+    GuardrailHook, HookAnswer, HookCall, process_pre_call_response,
+};
 use crate::guardrails::hook_execution::metrics::{
     GuardrailMetrics as _, PrometheusGuardrails, run_guardrail_with_metrics,
 };
 use crate::guardrails::hook_execution::sensitive_route::handle_sensitive_data_route;
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
 // each record's status and mode, in the order the records were written
 fn records(data: &JsonMap) -> Vec<(JsonValue, JsonValue)> {
@@ -54,6 +60,33 @@ async fn execute(
         context: context(Some(&user), CallType::Acompletion),
     };
     harness.execution.execute_guardrail_hook(call, data).await
+}
+
+async fn apply_replacement(setup: &Harness, returned: JsonMap, data: &mut JsonMap) {
+    let callback = fake(
+        "ToolPermissionGuardrail",
+        Some(guardrail(Some(NAME))),
+        Answer::Replace(returned),
+        &setup.log,
+    );
+    let answer = execute(setup, &callback, GuardrailHook::PreCall, data)
+        .await
+        .unwrap();
+    let HookAnswer::PreCall(replacement) = answer else {
+        panic!("expected pre-call data");
+    };
+    process_pre_call_response(replacement, data, CallType::Acompletion).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn pre_call_replacement_preserves_only_the_guardrail_records() {
+    let setup = harness();
+    let mut data = map(r#"{"metadata":{"custom":"before","removed":true}}"#);
+    let returned = map(r#"{"metadata":{"custom":"after"}}"#);
+    apply_replacement(&setup, returned, &mut data).await;
+    assert_eq!(records(&data), [(text("success"), text("pre_call"))]);
+    assert_eq!(metadata_field(&data, "custom"), Some(&text("after")));
+    assert_eq!(metadata_field(&data, "removed"), None);
 }
 
 #[rstest]
@@ -431,4 +464,69 @@ async fn a_route_without_a_model_or_guardrail_writes_nulls() {
         r#"{"model": "onprem", "metadata": {"sensitive_data_routing_applied": true, "sensitive_data_routing_original_model": null, "sensitive_data_routing_guardrail": null, "sensitive_data_routing_detection_info": {"entity": "SSN"}}}"#,
     );
     assert_eq!(data, expected);
+}
+
+struct FixedClock;
+
+impl InvocationClock for FixedClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH
+    }
+}
+
+#[tokio::test]
+async fn pre_call_replacement_preserves_equal_invocations() {
+    let mut setup = harness();
+    setup.execution.clock = Arc::new(FixedClock);
+    let mut data = map(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
+    apply_replacement(&setup, data.clone(), &mut data).await;
+    assert_eq!(records(&data), [(text("success"), text("pre_call"))]);
+    apply_replacement(&setup, data.clone(), &mut data).await;
+    let Some(JsonValue::Array(entries)) =
+        metadata_field(&data, "standard_logging_guardrail_information")
+    else {
+        panic!("missing guardrail records");
+    };
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0], entries[1]);
+    assert_eq!(entries[0]["guardrail_status"], "success");
+}
+
+#[tokio::test]
+async fn pre_call_replacement_preserves_distinct_single_record() {
+    let setup = harness();
+    let mut data = JsonMap::new();
+    let returned = map(
+        r#"{"metadata":{"standard_logging_guardrail_information":{"guardrail_name":"custom"}}}"#,
+    );
+    apply_replacement(&setup, returned, &mut data).await;
+    let Some(JsonValue::Array(entries)) =
+        metadata_field(&data, "standard_logging_guardrail_information")
+    else {
+        panic!("missing guardrail records");
+    };
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["guardrail_name"], "custom");
+    assert_eq!(entries[1]["guardrail_name"], NAME);
+    assert_eq!(entries[1]["guardrail_status"], "success");
+}
+
+#[test]
+fn pre_call_replacement_preserves_single_record_in_other_bucket() {
+    let mut data = map(
+        r#"{"litellm_metadata":{"standard_logging_guardrail_information":{"guardrail_name":"existing"}}}"#,
+    );
+    let returned = map(r#"{"litellm_metadata":{"standard_logging_guardrail_information":null}}"#);
+    process_pre_call_response(
+        PreCallReturn::Data(returned),
+        &mut data,
+        CallType::Acompletion,
+    )
+    .unwrap();
+    assert_eq!(
+        data,
+        map(
+            r#"{"litellm_metadata":{"standard_logging_guardrail_information":[{"guardrail_name":"existing"}]}}"#
+        )
+    );
 }

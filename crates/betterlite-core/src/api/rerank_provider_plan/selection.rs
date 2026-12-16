@@ -42,6 +42,7 @@ pub fn selected_config(
         return match config {
             RerankConfig::Cohere => SelectedConfig::Cohere,
             RerankConfig::CohereV2 => SelectedConfig::CohereV2,
+            RerankConfig::Deepinfra => SelectedConfig::Deepinfra,
             RerankConfig::Infinity => SelectedConfig::Infinity,
             RerankConfig::JinaAi => SelectedConfig::JinaAi,
             RerankConfig::Voyage => SelectedConfig::Voyage,

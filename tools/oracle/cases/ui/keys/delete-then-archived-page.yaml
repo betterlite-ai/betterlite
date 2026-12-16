@@ -1,0 +1,37 @@
+name: ui-keys-delete-then-archived-page
+config: |
+  model_list: [{model_name: gpt-4o, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-keys-delete-then-archived-page}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: owner, user_email: owner@example.org}]
+    keys: [{token: sk-target, user_id: owner, models: [gpt-4o]}]
+steps:
+  - request: {method: POST, path: "/key/delete",
+      headers: &session {authorization: Bearer sk-test, content-type: application/json}, body: {keys: [3670b6e87d7f49f90be26c388afc58f6df52d8506dcfa9ffebedd9a23d118566]}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/key/list?page=1&size=50&sort_by=created_at&sort_order=desc&expand=user&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/key/list?page=1&size=50&status=deleted&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *session, body: null}
+    captures:
+      - {name: archived, source: {body: {pointer: /keys/0/token}}, secret: true}
+      - {name: deleted, source: {body: {pointer: /keys/0/deleted_at}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /keys/0/id, why: independently generated row id},
+      {pointer: /keys/0/deleted_at, why: independent database clocks},
+      {pointer: /keys/0/created_at, why: independent database clocks},
+      {pointer: /keys/0/updated_at, why: independent database clocks}]}
+  - request: {method: GET, path: "/key/list?page=1&size=50&sort_by=created_at&sort_order=desc&expand=user&status=deleted&return_full_object=true&include_team_keys=true&include_created_by_keys=true&substring_matching=true",
+      headers: *session, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /keys/0/created_at, why: independent database clocks},
+      {pointer: /keys/0/updated_at, why: independent database clocks},
+      {pointer: /keys/0/user/created_at, why: independent database clocks},
+      {pointer: /keys/0/user/updated_at, why: independent database clocks},
+      {pointer: /keys/0/id, why: independently generated row id},
+      {pointer: /keys/0/deleted_at, why: independent database clocks}]}

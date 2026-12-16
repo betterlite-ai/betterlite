@@ -25,12 +25,18 @@ pub enum VerifierStoreError {
 
 #[async_trait]
 pub trait VerifierStore: Send + Sync {
+    fn shared_cache(&self) -> Option<&RedisCache> {
+        None
+    }
     async fn store(&self, key: &str, verifier: &SecretString) -> Result<(), VerifierStoreError>;
 }
 
 // a Redis write needs a live server, so the mutation run cannot kill this body; B1618's login code cache does the same
 #[async_trait]
 impl VerifierStore for RedisCache {
+    fn shared_cache(&self) -> Option<&RedisCache> {
+        Some(self)
+    }
     #[cfg_attr(test, mutants::skip)]
     async fn store(&self, key: &str, verifier: &SecretString) -> Result<(), VerifierStoreError> {
         let written = self

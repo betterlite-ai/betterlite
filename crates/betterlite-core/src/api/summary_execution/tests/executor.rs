@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::sections::mock_response::selection::MockPermission;
 use betterlite_config::sections::mock_response::{MockResponse, UsageDefaults};
@@ -111,6 +112,7 @@ fn deployment(model_id: &str, api_base: &str) -> ChatDeployment {
         tpm: 0,
         global_drop_params: false,
         drop_policy: DeploymentDropPolicy::default(),
+        request_params: DeploymentRequestParams::default(),
     }
 }
 

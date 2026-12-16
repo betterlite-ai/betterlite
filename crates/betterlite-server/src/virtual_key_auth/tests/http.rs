@@ -813,7 +813,6 @@ async fn downstream(Extension(called): Extension<Arc<AtomicBool>>) -> &'static s
 fn application(state: Arc<ServerState>, called: Arc<AtomicBool>) -> Router {
     routes::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route("/v1/chat/completions", post(downstream)),
         Router::new(),
     )
@@ -884,7 +883,6 @@ async fn pre_authenticated_request_keeps_its_caller() {
     .expect("the pre-authenticated principal");
     let application = routes::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route("/v1/chat/completions", get(echo_caller)),
         Router::new(),
     );

@@ -1,0 +1,113 @@
+id: B10334
+title: Streamed responses park their success logging until the stream guardrails finish
+description: >-
+  With post-call guardrails active, LiteLLM's proxy arms the request's logging object before it streams
+  (_arm_deferred_stream_dispatch, common_request_processing.py L2705-L2711 and L3428-L3515). The stream producer then
+  parks its end-of-stream success logging on that object instead of scheduling it (streaming_handler.py L2161-L2176),
+  and ProxyLogging fires the parked call only after every guardrail end-of-stream block has run
+  (_fire_deferred_stream_logging, utils.py L4096-L4114), so the spend log carries guardrail_information. B6370 ported
+  the wrapper side against a `ParkedStreamLogging` trait (crates/betterlite-server-guardrails/src/guardrails/
+  proxy_stream_wrapper/serve_log.rs), and B191's passthrough lifecycle parks through a `DeferredStreamLogging` trait
+  (betterlite-logging passthrough_stream_lifecycle/ports.rs), but nothing implements either over a real request, so
+  B8632's deferred logging fire and B8633's cleanup have nothing to call. This task adds the parked state, the arming,
+  the deferred guardrail run and both implementations.
+
+
+  Parked state (crates/betterlite-logging/src/logging_state/parked_stream.rs, `pub mod parked_stream;` in
+  logging_state.rs). `ParkedStream { on_complete: Option<Arc<dyn StreamCompletion>>, assembled:
+  Option<ParkedAssembled> }` is a new LoggingState field, empty in LoggingState::new, with `ParkedAssembled { response:
+  Json, cache_hit: Option<bool> }`. `ParkedArgs` is `Assembled(ParkedAssembled)` or `Job(StreamLoggingJob)`, the two
+  shapes LiteLLM's closures accept, and `pub trait StreamCompletion: Send + Sync { fn complete(&self, args:
+  ParkedArgs) -> StreamWork; }`. LoggingState never holds a Job: its future is Send but not Sync, and LoggingState is
+  borrowed across awaits. `LoggingState::park_assembled(&mut self, response, cache_hit) -> bool` stores the args and
+  answers true when a completion is armed, and answers false with nothing stored otherwise, so a stream producer
+  schedules its own success dispatch exactly as CSW's else branch does.
+
+
+  The server side, in crates/betterlite-server/src/proxy_logging/deferred_stream.rs (`mod deferred_stream;` in
+  proxy_logging.rs). `RequestParking` holds the request's `Arc<Mutex<LoggingState>>`, its own `Mutex<Option<
+  StreamLoggingJob>>` for a parked Job, and an `Arc<dyn ResponseCostService>` whose production value is B068Costs
+  (passthrough_runtime/cost.rs) over the proxy's one CostService. It implements ParkedStreamLogging:
+  record_served_texts calls betterlite-logging's payload::response::record_served_output_texts; parked_assembled
+  answers the assembled response; take_deferred takes the completion and the parked args (the assembled pair or the
+  Job) together and answers `StreamLoggingJob { kind: Success, work: completion.complete(args) }` only when both were
+  set; clear_deferred empties all three; schedule_deferred spawns the job's work, LiteLLM's create_task;
+  record_assembled_for_failure calls logging_failure::partial_usage::record_assembled_response_for_failure with that
+  cost service. It also implements DeferredStreamLogging, whose park stores the Job. A poisoned lock is recovered with
+  into_inner, as InterruptedUsage (passthrough_runtime/streams.rs) does.
+
+
+  Arming. `pub fn arm_deferred_stream_dispatch(arm: StreamArm<'_>)` takes the stream's producer (`ChatWrapper`,
+  `Native` or `Raw`), the route type, the key, a `DeferredRequestData` handle and the RequestParking. ChatWrapper sets a
+  ChatCompletion whose complete runs `run_deferred_stream_guardrails`; Native, only for anthropic_messages and
+  aresponses, sets a NativeCompletion that enqueues a Job on B191's LoggingWorker and sends Assembled args to B250's
+  dispatch_success_handlers; Raw arms nothing. `pub trait DeferredRequestData: Send + Sync { fn current(&self) ->
+  JsonObject; }` is read when the completion runs, never at arming, because LiteLLM's closure keeps a live reference to
+  the request data that stream guardrails keep writing into. The caller arms only when `pub fn
+  has_post_call_guardrails(callbacks: &[Arc<dyn ProxyCallback>]) -> bool` answers true, the port of L3197-L3210: some
+  guardrail callback has an event_hook set and that hook includes post_call, so an unset event_hook does not count.
+
+
+  run_deferred_stream_guardrails ports L3517-L3608. It builds the guardrail data and the stream-gated names through
+  B10309's PipelineSource, so the deferred run sees the same inputs as the stream wrapper, then walks
+  `state::callbacks::callbacks` in order. A callback is skipped when it is not a guardrail, is stream-gated, does not
+  answer true to should_run_guardrail for post_call, routes through apply_guardrail without native lifecycle hooks, or
+  overrides the streaming iterator hook (the capability facts B10309's iterator_overrides reads). Every other one runs
+  its post_call_success_hook, and a returned response replaces the one passed on. A hook error logs "Error running
+  post-call guardrail {name} on streaming response: {error}", and a block also sets
+  `model_call_details.metadata.guardrail_blocked` to true. Whatever happens, the last step spawns
+  dispatch_success_handlers with the final response, the cache hit, no start or end time and async handlers preferred,
+  logging "Error in deferred streaming success logging: {error}" on failure.
+
+
+  Tests. logging_state/parked_stream/tests.rs (`parked_` prefix): park_assembled with and without an armed completion.
+  proxy_logging/deferred_stream/tests.rs (`deferred_` prefix) over fakes: has_post_call_guardrails ignores a guardrail
+  with no event_hook; each producer arms what LiteLLM arms and a
+  passthrough route arms nothing; take_deferred needs both halves and serve_log::fire schedules once; a request data
+  edit made after arming reaches the guardrail run; the guardrail walk skips each excluded kind and runs a native
+  post_call hook whose replacement reaches the success dispatch; a blocking hook marks guardrail_blocked and success
+  logging still runs; serve_log::discard_for_failure over RequestParking writes the failure row's usage and cost.
+scope:
+  paths:
+    - crates/betterlite-logging/src/logging_state.rs
+    - crates/betterlite-logging/src/logging_state/parked_stream.rs
+    - crates/betterlite-logging/src/logging_state/parked_stream/**
+    - crates/betterlite-server/src/proxy_logging.rs
+    - crates/betterlite-server/src/proxy_logging/deferred_stream.rs
+    - crates/betterlite-server/src/proxy_logging/deferred_stream/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3428-L3608
+    why: The arming closures and the deferred post-call guardrail run with its skips and logging.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2161-L2190
+    why: Where the chat stream parks its args instead of scheduling success logging.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4089-L4130
+    why: Recording served output, firing the parked call and discarding it for a failure.
+dod:
+  - text: LoggingState holds the parked completion and args, and park_assembled stores only when a completion is armed.
+    proof: [parked-tests]
+  - text: RequestParking implements ParkedStreamLogging and DeferredStreamLogging, and arming follows LiteLLM's three producer shapes.
+    proof: [deferred-tests]
+  - text: The deferred guardrail run applies LiteLLM's skips, records a block and always dispatches success logging.
+    proof: [deferred-tests]
+checks:
+  optional: []
+  commands:
+    - id: parked-tests
+      why: the parked state is missing or stores args with nothing armed
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_state::parked_stream::/)'
+    - id: deferred-tests
+      why: arming, the parked logging impl or the deferred guardrail run differs from LiteLLM
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::deferred_stream::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Calling arm_deferred_stream_dispatch and handing RequestParking to the stream wrapper and the cleanup: B8633 for chat, B10351 for /v1/messages and /v1/responses. The deferred fire in the stream hooks: B8632."
+  - "The chat stream's own end-of-stream success dispatch that calls park_assembled: B8633."
+pitfalls:
+  - "take_deferred must empty both fields before the work runs, so a second fire from the cleanup path finds nothing."
+  - "Hold the LoggingState lock only to read or write the parked fields; the completion's work locks it again when it runs."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

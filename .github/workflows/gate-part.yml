@@ -279,8 +279,8 @@ jobs:
       # lint and task split every check between them, so a check added to checks.yaml runs in task
       - name: Run the gate's ${{ matrix.part }} checks on the merged result
         if: github.event_name != 'pull_request' || inputs.task != ''
-        # the cache build took 22 to 33 minutes before its heavy builds took turns, which adds about 30%; out of memory, it once hung until the runner was lost at 61 minutes (run 45129968169)
-        timeout-minutes: ${{ matrix.part == 'cache' && 50 || 350 }}
+        # the cache build took 31 to 37 minutes on 12-12 and passed 50 on a slower runner with no OOM (run 49015160288); out of memory, it once hung until the runner was lost at 61 minutes (run 45129968169)
+        timeout-minutes: ${{ matrix.part == 'cache' && 75 || 350 }}
         env:
           EVENT: ${{ github.event_name }}
           GATE_BASE: ${{ inputs.base }}
@@ -308,7 +308,7 @@ jobs:
               # clippy starts at once, so hooks and similarity run while it builds
               selection+=(--beside clippy)
               # find reads rules.toml without the gate, so a queued change that got no tests part must affect no package
-              if [[ $EVENT == merge_group && -z $TASK && $PARTS != *tests-1* ]]; then
+              if [[ $EVENT == merge_group && -z $TASK && $PARTS != *tests-1* && $PARTS != *edited-1* ]]; then
                 affected=$(cargo gate affected) || exit 1
                 if [[ -n $affected ]]; then echo "the change affects $affected, but find started no tests part"; exit 1; fi
               fi

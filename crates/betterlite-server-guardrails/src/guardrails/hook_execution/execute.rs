@@ -14,6 +14,7 @@ use super::own_hook::run_own_hook;
 use super::sensitive_route::SensitiveRouting;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, PreCallReturn, ProxyCallback};
+use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::recorder::AppliedGuardrailRecorder;
 
@@ -181,7 +182,10 @@ pub fn process_pre_call_response(
 ) -> Result<(), ProxyHookError> {
     match response {
         PreCallReturn::Unchanged => Ok(()),
-        PreCallReturn::Data(replacement) => {
+        PreCallReturn::Data(mut replacement) => {
+            for key in ["metadata", "litellm_metadata"] {
+                carry_records(data, &mut replacement, key);
+            }
             *data = replacement;
             Ok(())
         }
@@ -199,5 +203,50 @@ pub fn process_pre_call_response(
                 detail: JsonValue::Object(detail).to_string(),
             })
         }
+    }
+}
+
+// Skip only the record prefix that the callback copied before the decorator ran.
+fn carry_records(data: &mut JsonMap, replacement: &mut JsonMap, key: &str) {
+    let Some(value) = data
+        .get_mut(key)
+        .and_then(JsonValue::as_object_mut)
+        .and_then(|fields| fields.remove(RECORDS_KEY))
+    else {
+        return;
+    };
+
+    let recorded = record_list(value);
+    if recorded.is_empty() {
+        return;
+    }
+    let bucket = replacement.entry(key.to_owned()).or_insert(JsonValue::Null);
+    if !bucket.is_object() {
+        *bucket = JsonValue::Object(JsonMap::new());
+    }
+    let Some(fields) = bucket.as_object_mut() else {
+        return;
+    };
+    let mut existing = fields
+        .remove(RECORDS_KEY)
+        .map(record_list)
+        .unwrap_or_default();
+    let copied = existing
+        .iter()
+        .zip(&recorded)
+        .take_while(|(old, new)| old == new)
+        .count();
+    existing.extend(recorded.into_iter().skip(copied));
+    fields.insert(RECORDS_KEY.to_owned(), JsonValue::Array(existing));
+}
+
+fn record_list(value: JsonValue) -> Vec<JsonValue> {
+    match value {
+        JsonValue::Null => Vec::new(),
+        JsonValue::Array(entries) => entries,
+        single @ (JsonValue::Object(_)
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::String(_)) => vec![single],
     }
 }

@@ -49,7 +49,8 @@ where
             | Self::A2a(_)
             | Self::Rerank(_)
             | Self::GoogleGenAi(_)
-            | Self::Mcp(_) => false,
+            | Self::Mcp(_)
+            | Self::Ocr(_) => false,
         }
     }
 }

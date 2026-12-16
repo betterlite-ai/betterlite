@@ -284,7 +284,6 @@ async fn failure_stops_downstream() {
     let request = request(&reached);
     let application = routes::router(
         Arc::clone(&state),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(CHAT_ROUTE, post(mark_called)),
         Router::new(),
     )
@@ -451,9 +450,9 @@ fn pooled_writes(pool: &Pool) -> ServerWrites {
         members: Arc::new(RecordingMembers {
             writes: Arc::new(Mutex::new(Vec::new())),
         }),
-        store: Arc::new(PostgresStore {
+        store: Some(Arc::new(PostgresStore {
             pool: Some(pool.clone()),
-        }),
+        })),
     }
 }
 
@@ -462,7 +461,7 @@ fn unpooled_writes(events: &Arc<Mutex<Vec<String>>>) -> ServerWrites {
         members: Arc::new(RecordingMembers {
             writes: Arc::clone(events),
         }),
-        store: Arc::new(PostgresStore { pool: None }),
+        store: Some(Arc::new(PostgresStore { pool: None })),
     }
 }
 

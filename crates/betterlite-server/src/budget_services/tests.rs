@@ -289,7 +289,10 @@ async fn reservations_enabled_need_a_settlement_backend() {
         Ok(_services) => panic!("the services should not build without a settlement backend"),
         Err(error) => error,
     };
-    assert_eq!(error, BudgetServicesError::MissingSettlementBackend);
+    assert!(matches!(
+        error,
+        BudgetServicesError::MissingSettlementBackend
+    ));
 }
 
 #[test]

@@ -1,0 +1,8 @@
+kind: helper
+name: system-prompt-with-examples
+call:
+  b3253:
+    function: system_prompt
+    template_ids: [advanced-au-pii-protection, baseline-pii-protection]
+env: {}
+compare: {ignore: []}

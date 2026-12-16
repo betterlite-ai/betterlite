@@ -6,7 +6,6 @@ pub mod cache_settings_update;
 pub mod callback_config;
 pub mod callback_metadata_routes;
 pub mod callback_replay;
-pub mod cloud_ml_parity;
 pub mod collector;
 pub mod config_audit;
 pub mod config_fields;

@@ -1,0 +1,104 @@
+id: B10286
+title: Owned guardrail rows and the database object rows the object sync reads
+description: >-
+  B8384's DbObjectSync reads every database object through one `DbObjectStore` (crates/betterlite/src/db_object_sync/ports.rs),
+  and no production value implements it. The guardrail rows type it needs cannot live in the lifespan either:
+  B3682's `PostgresGuardrailRows<'db>` (crates/betterlite-guardrails/src/guardrail_registry/postgres_rows.rs) borrows a
+  `PrismaClient<'db>`, so a `GuardrailRuntime<PostgresGuardrailRows<'_>>` cannot be kept beside the store it borrows. This
+  task makes the rows type owned and builds the object rows half of the store.
+
+
+  Owned guardrail rows. Replace `PostgresGuardrailRows<'db>` in postgres_rows.rs with `DatabaseGuardrailRows`, which owns
+  `store: Arc<std::sync::OnceLock<Arc<PostgresStore>>>`, `availability: Arc<Availability>` (both betterlite-db) and
+  `publish: PublishChange<TableError>`, and builds a `PrismaClient` and a `PrismaTableRepository<'_, GuardrailsTable>` for each
+  call, the way crates/betterlite's `DatabaseHandle::client` does.
+  `DatabaseGuardrailRows::new(store, availability, publish)` keeps the same `GuardrailRows` answers. The store is a
+  late-bound slot because LiteLLM's load_config starts the guardrails before _setup_prisma_client opens the database
+  (proxy_server.py L1298 against L1341), and the rows read the global prisma_client at call time: start makes the slot
+  empty and fills it once after the database opens. While the slot is empty every method answers the database error LiteLLM raises with
+  prisma_client None. Keep the SQL constants and the six methods; only the holder changes, so there is still one rows
+  type. Update guardrail_registry/tests.rs and tests/postgres.rs, which name the old type, to the new constructor and add tests whose names start
+  with `owned_`: a runtime built over the rows outlives the scope that built it, and rows over an empty slot answer the
+  database error on find_active and read rows once the slot is filled.
+
+
+  Object rows. crates/betterlite/src/db_object_sync/object_rows.rs (the skeleton declares the module) holds
+  `DatabaseObjectRows` with one inherent async method per object loader of `DbObjectStore`, each with the trait
+  method's exact name and signature, so B10299's store delegates to it line by line:
+
+  - `sync_guardrails_from_db`: B3683's `poll_database` over the `Arc<GuardrailRuntime<DatabaseGuardrailRows>>` it holds.
+
+  - `sync_policies_from_db` and `sync_attachments_from_db`: betterlite-db's policy_persistence `sync_policies_from_db`
+  and `sync_attachments_from_db` over `PolicyStore` and `AttachmentStore`, with the `Arc<std::sync::Mutex<PolicyRegistry>>`
+  and `Arc<std::sync::Mutex<AttachmentRegistry>>` it holds. betterlite-policy's `PolicyTableSource` and
+  `AttachmentTableSource` have only fixture impls: add the Postgres impls over `LiteLLM_PolicyTable` and
+  `LiteLLM_PolicyAttachmentTable` in crates/betterlite-db/src/policy_persistence/postgres_tables.rs (skeleton module).
+
+  - `get_all_agents_from_db`: betterlite-server-mcp's agent_rows listing over the store. It returns
+  betterlite-core's AgentResponse while the port answers betterlite-auth's agent_policy AgentResponse; build the port's
+  value field by field in this method, with no converter function.
+
+  - `get_all_prompts_from_db`: `LiteLLM_PromptTable` rows through betterlite-db's PromptTable binding (find_many with no
+  filter), as LiteLLM's `prisma_client.db.litellm_prompttable.find_many()`.
+
+  - `get_all_search_tools_from_db`: betterlite-db's `SearchToolRegistry::get_all_search_tools_from_db` over
+  `PostgresSearchTools`.
+
+  - `sync_tool_policy_from_db`: betterlite-db's tool_policy_store refresh over `ToolPolicyStore` with the one
+  `Arc<std::sync::Mutex<ToolPolicyRegistry>>` it holds (the same Arc B8665's StoreToolPolicies reads).
+
+
+  Add betterlite-policy to the [dependencies] of crates/betterlite/Cargo.toml for the registries.
+
+
+  `DatabaseObjectRows::new` takes the `DatabaseHandle` (crates/betterlite/src/deployment_sync/ports.rs) and the Arcs
+  above; it makes none of them. Tests in object_rows/tests.rs run against the nextest Postgres server: each loader reads
+  seeded rows, and a guardrail row added after the first poll appears in the runtime's handler after the next one.
+scope:
+  paths:
+    - crates/betterlite-guardrails/src/guardrail_registry/postgres_rows.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/tests.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/tests/postgres.rs
+    - crates/betterlite-db/src/policy_persistence/postgres_tables.rs
+    - crates/betterlite-db/src/policy_persistence/postgres_tables/**
+    - crates/betterlite/src/db_object_sync/object_rows.rs
+    - crates/betterlite/src/db_object_sync/object_rows/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8243-L8310
+    why: _init_non_llm_objects_in_db, the order the object loaders run in.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8749-L8871
+    why: The prompt, guardrail, policy and tool policy loaders.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8982-L9073
+    why: The agent and search tool loaders.
+dod:
+  - text: DatabaseGuardrailRows replaces the borrowed rows type, owns its store, answers the database error without one, and the existing Postgres row tests pass over it.
+    proof: [owned-rows]
+  - text: DatabaseObjectRows reads guardrails, policies, attachments, agents, prompts, search tools and tool policies from Postgres with the DbObjectStore method signatures, and the policy and attachment tables have Postgres sources.
+    proof: [object-rows, policy-tables]
+checks:
+  optional: []
+  commands:
+    - id: owned-rows
+      why: the rows type still borrows its client, a store-less value answers something other than the database error, or the existing row tests broke
+      run: grep -q 'pub struct DatabaseGuardrailRows' crates/betterlite-guardrails/src/guardrail_registry/postgres_rows.rs && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^guardrail_registry::tests::postgres::/)'
+    - id: object-rows
+      why: a loader reads the wrong table, drops rows, or the guardrail poll misses a row added later
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_object_sync::object_rows::/)'
+    - id: policy-tables
+      why: the Postgres policy or attachment source reads the wrong columns or skips rows
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^policy_persistence::postgres_tables::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The settings reloads of DbObjectStore (beta headers, SSO, semantic filter, websearch, vault, CyberArk, cache settings, get_config_param): B10287. initialize_pass_through: B10288."
+  - "The DbObjectStore impl that delegates to these methods: B10299. The guardrail runtime build: B10296."
+  - "The GuardrailRows trait, the handler and the registry: B3682 and B10285."
+pitfalls:
+  - "B3682's redis_config_change_publisher captures its Redis client when the closure is built, and the guardrails start before the usage Redis is chosen, so the publish closure must read the live usage Redis at publish time (B10296 builds it over CacheRuntime.usage)."
+  - "Availability is not Clone; the rows share the one `Arc<Availability>` of DatabaseHandle instead of making their own, so a replica failover seen by one reader is seen by all."
+  - "LiteLLM's _init_guardrails_in_db swallows its own errors and logs them; sync_guardrails_from_db returns nothing, so poll_database must keep logging inside, not bubble."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

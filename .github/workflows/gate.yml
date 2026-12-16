@@ -27,8 +27,8 @@ env:
   TEST_SHARDS: 6
   # cargo mutants tests one mutant at a time, so a task pull request splits them over six runners; three took a median 20 and a p90 38 minutes on 11-13
   MUTANTS_SHARDS: 6
-  # the queue splits the edited crates the same way: B10240 edited eight crates, and their 64,178 tests ran 62 minutes on one runner against the queue's 60-minute limit (run 47185071097)
-  EDITED_SHARDS: 2
+  # the queue splits the edited crates the same way: at two shards 7 of the last 40 queue runs had a shard at 58 to 69 minutes against the queue's 60-minute limit; every shard builds for 15 to 30 minutes and only the tests divide (B047's run 48980393017: 30 minutes of build, then 26k tests in 38), so four keep the slowest near 50
+  EDITED_SHARDS: 4
 
 concurrency:
   group: gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'scheduled') || github.ref }}
@@ -118,8 +118,9 @@ jobs:
                 mutants_key="mutants-pass-$task-$({ printf '%s\n' "$tests"; git diff "$base" HEAD -- '*.rs' | sed -nE '/^(diff --git |[-+])/p'; } | sha256sum | cut -c1-64)"
               fi
             fi
-          elif [[ $EVENT == merge_group && -n $task ]]; then
+          elif [[ $EVENT == merge_group && (-n $task || $branch == plan/*) ]]; then
             # the pull request run passed the task's own checks, and edited runs every test of the crates the queued change edits (Max, 11-15)
+            # a plan PR's skeleton modules edit betterlite-server, and its 8,264 test-seconds in one tests part outlast the queue's 60 minute check limit (#4071, 12-15)
             parts=$(jq -cn --argjson shards "$EDITED_SHARDS" '["lint"] + [range(1; $shards + 1) | "edited-\(.)"]')
           elif [[ $EVENT == push ]]; then
             parts='["lint"]'

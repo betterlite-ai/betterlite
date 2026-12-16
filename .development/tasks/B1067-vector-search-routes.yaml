@@ -23,8 +23,15 @@ description: >-
   aliases.
 scope:
   paths:
+  - "crates/betterlite-server/src/auth/route_match.rs"
+  - "crates/betterlite-server/src/app/inference.rs"
   - crates/betterlite-server/src/api/vector_search_routes.rs
   - crates/betterlite-server/src/api/vector_search_routes/**
+  - crates/betterlite-server/src/messages_call.rs
+  - crates/betterlite-server/src/api/response_tail.rs
+  - crates/betterlite-guardrails/src/guardrail_metadata.rs
+  - crates/betterlite-guardrails/src/guardrail_metadata/projection.rs
+  - crates/betterlite-server/src/api/responses_routes/processing.rs
   - crates/betterlite-server-base/fuzz/corpus/request_body/vector-search-*
   - tools/oracle/cases/api/vector-search-routes/**
   - tools/oracle/helpers/b1067.py
@@ -109,6 +116,8 @@ deviations:
   why: Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31).
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L221-L244
 out_of_scope:
+- "Like every B1100 route module, this one runs PreCallStep::standalone. Its request preparer passes data through, and B8804 swaps in the production step (app::inference::pre_call_step) after this task. What that step does is B8804's, not this route's: caller metadata cleanup and its two buckets, the x-litellm-timeout and other backend headers, and promoting provider auth headers such as x-api-key."
+- Like B085, this task passes no router, so every search and create takes LiteLLM's no-router branch and calls B1064's SDK directly, whatever model the body names. The router branch of route_request (deployment selection, retries, fallbacks and their headers for avector_store_search and avector_store_create) is B8354's and B8353's router calls over B8631's router_calls(state), and B8636 wires it into these routes.
 - B1068 owns retrieve/list/update/delete in this file; B1064 owns SDK create/search and its provider calls.
 - Enterprise hook invocation and the downstream "LLM Router not initialized. Ensure models are added to proxy." branch cannot run without that hook and are not built.
 - B004 owns processing/error conversion, B10014 detailed access messages and B1062 index DB projection; their APIs are called rather than copied.
@@ -118,5 +127,5 @@ pitfalls:
 - Search accepts slash-containing ids, but the retrieve/update/delete decorators in B1068 do not use the path converter.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2300
   max_new_expects: 0

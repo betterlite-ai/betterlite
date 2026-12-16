@@ -7,7 +7,7 @@ use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::table_ops::{TableOpsError, rows::RowError};
-use betterlite_db::team_rows::decoder::TeamRowError as StoredTeamRowError;
+use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError, decode_team_record};
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use serde::Deserialize;
@@ -31,21 +31,25 @@ pub enum TeamInfoRowError {
     #[error("the stored team row is not a JSON object")]
     NotAnObject,
     #[error("the stored team row cannot be decoded")]
-    Team(#[from] StoredTeamRowError),
+    Team(#[from] TeamRecordError),
     #[error("the stored organization row cannot be decoded")]
     Organization,
 }
 
 impl TeamRow {
     pub fn from_value(value: JsonData) -> Result<Self, TeamInfoRowError> {
-        let JsonData::Object(fields) = &value else {
+        let JsonData::Object(fields) = value else {
             return Err(TeamInfoRowError::NotAnObject);
         };
         let organization = fields
             .get("litellm_organization_table")
             .filter(|found| !matches!(found, JsonData::Null))
             .cloned();
-        let team = LiteLLMTeamTable::try_from(value)?;
+        // team writes store the model's JSON columns as text, as Prisma stores json.dumps
+        let record = TeamRecord {
+            fields: fields.into_iter().collect(),
+        };
+        let team = decode_team_record(Some(&record))?.ok_or(TeamInfoRowError::NotAnObject)?;
         Ok(Self { team, organization })
     }
 

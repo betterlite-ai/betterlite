@@ -4,10 +4,23 @@ mod getters;
 pub mod route_hooks;
 pub mod values;
 
-use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, RwLock};
-
+use crate::alerting::runtime::AlertRuntime;
+use crate::alerting::runtime::error::AlertRuntimeError;
+use crate::alerting::runtime::options::RuntimeOptions;
+use crate::failure_hook::hook::FailureKey;
+use crate::failure_hook::ports::FailureLogging;
+use crate::guardrails::callback_caps::caps::CallbackCache;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
+use crate::guardrails::pre_call_hook::PreCallHook;
+use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
+use crate::proxy_logging::adapters::limiter::release::V3Release;
+use crate::proxy_logging::adapters::{
+    BuiltinProxyHook, HookParts, LimiterHookSet, RuntimeAlertHooks, assemble_hooks,
+};
+use crate::proxy_logging::ports::{
+    LimiterReleasePort, ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
+};
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::backend::BackendError;
@@ -23,68 +36,20 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::hanging_requests::clock::Clock;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_redis::redis_cache::RedisCache;
-use futures_util::future::BoxFuture;
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, PoisonError, RwLock};
+use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
-
-use crate::alerting::runtime::AlertRuntime;
-use crate::alerting::runtime::error::AlertRuntimeError;
-use crate::alerting::runtime::options::RuntimeOptions;
-use crate::failure_hook::hook::FailureKey;
-use crate::failure_hook::ports::FailureLogging;
-use crate::guardrails::callback_caps::caps::CallbackCache;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
-use crate::proxy_logging::adapters::{
-    BuiltinProxyHook, HookParts, RuntimeAlertHooks, assemble_hooks,
-};
-use crate::proxy_logging::ports::{
-    ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
-};
-
 pub(crate) enum CallbackEntry {
     Named(String),
     Built(Arc<dyn ProxyCallback>),
-}
-
-struct GuardrailOnlyCallback {
-    guardrail: Arc<dyn GuardrailCallback>,
-}
-
-impl ProxyCallback for GuardrailOnlyCallback {
-    fn overrides(&self) -> HookOverrides {
-        HookOverrides::default()
-    }
-
-    fn class_name(&self) -> &str {
-        self.guardrail.guardrail_name().unwrap_or("guardrail")
-    }
-
-    fn is_base_logger(&self) -> bool {
-        false
-    }
-
-    fn enforces_request_content(&self) -> bool {
-        false
-    }
-
-    fn use_native_lifecycle_hooks(&self) -> bool {
-        false
-    }
-
-    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
-        Some(self.guardrail.as_ref())
-    }
-}
-
-// asked on every listing, never cached, so a runtime change shows at once
-pub trait GuardrailCallbackSource: Send + Sync {
-    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn GuardrailCallback>>>;
-}
-
-pub trait ProxyCallbackSource: Send + Sync {
-    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -93,6 +58,8 @@ pub enum ProxyLoggingError {
     Cache(#[from] BackendError),
     #[error(transparent)]
     Alerts(#[from] AlertRuntimeError<TransportError>),
+    #[error("the parallel request limiter is already installed")]
+    LimiterAlreadyInstalled,
 }
 
 pub struct ProxyLoggingParts {
@@ -192,12 +159,14 @@ impl Core {
 pub struct ProxyLogging {
     core: Core,
     pub(crate) callbacks: RwLock<Vec<CallbackEntry>>,
-    guardrail_sources: RwLock<Vec<Arc<dyn GuardrailCallbackSource>>>,
+    guardrail_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
     proxy_callback_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
     pub(crate) proxy_hook_mapping: RwLock<BTreeMap<String, Arc<dyn ProxyCallback>>>,
     pub(crate) builtin_proxy_hooks: BTreeMap<String, BuiltinProxyHook>,
     pub(crate) service_logging: Option<Arc<dyn ProxyCallback>>,
     hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
+    pub(crate) pre_call: RwLock<Option<Arc<PreCallHook>>>,
+    pub(crate) limiter: OnceCell<LimiterHookSet<RateLimitPreCallHook>>,
     pub(crate) alert_logger_handles: RwLock<Option<alerts::AlertLoggers>>,
     pub(crate) alert_loggers: RwLock<alerts::AlertLoggers>,
     pub(crate) scheduled_alerts: Option<Arc<dyn ScheduledAlertTasks>>,
@@ -219,9 +188,12 @@ impl ProxyLogging {
             runtime: Arc::clone(&core.slack_alerting),
             tasks,
         });
+        let mut pre_call = None;
         let hooks: Option<Arc<dyn ProxyHooks>> = if let Some(hook_set) = parts.hook_parts.take() {
             let cache = Arc::clone(&core.capability_cache);
-            Some(Arc::new(assemble_hooks(hook_set, cache, alerts)))
+            let live = assemble_hooks(hook_set, cache, alerts);
+            pre_call = Some(Arc::clone(&live.pre_call));
+            Some(Arc::new(live))
         } else {
             None
         };
@@ -240,6 +212,8 @@ impl ProxyLogging {
             builtin_proxy_hooks: parts.builtin_proxy_hooks,
             service_logging: parts.service_logging,
             hooks: RwLock::new(hooks),
+            pre_call: RwLock::new(pre_call),
+            limiter: OnceCell::new(),
             alert_logger_handles: RwLock::new(None),
             alert_loggers: RwLock::new(alerts::AlertLoggers::default()),
             scheduled_alerts: parts.scheduled_alerts,
@@ -255,40 +229,74 @@ impl ProxyLogging {
     pub fn internal_usage_cache(&self) -> Arc<DualCache<LocalMemoryOps>> {
         Arc::clone(&self.core.internal_usage_cache)
     }
-
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - LiteLLM keeps call_details['user_api_key_cache'] readable
     pub fn user_api_key_cache(&self) -> Arc<AuthCache<DualCache<LocalMemoryOps>>> {
         Arc::clone(&self.core.user_api_key_cache)
     }
-
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - LiteLLM keeps the premium-user flag readable
     pub const fn premium_user(&self) -> bool {
         self.core.premium_user
     }
-
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8656 reads the SlackAlerting value through this getter
     pub fn slack_alerting(&self) -> Arc<AlertRuntime> {
         Arc::clone(&self.core.slack_alerting)
     }
-
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8656 reads the alerting destinations through this getter
     pub fn alerting(&self) -> Option<Vec<AlertDestination>> {
         self.core.slack_alerting.snapshot().settings.alerting
     }
-
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8656 reads the alert types through this getter
     pub fn alert_types(&self) -> Vec<AlertType> {
         self.core.slack_alerting.snapshot().settings.alert_types
     }
-
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8656 reads the alerting args through this getter
     pub fn alerting_args(&self) -> SlackAlertingArgs {
         self.core.slack_alerting.snapshot().settings.alerting_args
+    }
+    pub fn install_limiter(
+        &self,
+        set: LimiterHookSet<RateLimitPreCallHook>,
+    ) -> Result<(), ProxyLoggingError> {
+        let endpoint = Arc::clone(&set.callbacks.endpoint_hook);
+        if self.limiter.set(set).is_err() {
+            return Err(ProxyLoggingError::LimiterAlreadyInstalled);
+        }
+        let installed_pre_call_hook = {
+            let pre_call_guard = self.pre_call.read().unwrap_or_else(PoisonError::into_inner);
+            pre_call_guard.as_ref().map(Arc::clone)
+        };
+        if let Some(hook) = installed_pre_call_hook {
+            hook.set_endpoint_pre_call_hook(endpoint);
+        }
+        Ok(())
+    }
+    pub fn register_limiter_loggers(&self, registry: &mut CallbackRegistry) {
+        let Some(installed) = self.limiter.get() else {
+            return;
+        };
+        for (phase, logger) in [
+            ("success", Arc::clone(&installed.callbacks.success)),
+            ("failure", Arc::clone(&installed.callbacks.failure)),
+        ] {
+            let _registration = registry.register(
+                logger_identity(phase),
+                CallbackSink::Logger(logger),
+                CallbackList::Callbacks,
+            );
+        }
+    }
+    #[must_use]
+    pub fn parallel_limiter(&self) -> LimiterReleasePort<V3Release> {
+        self.limiter
+            .get()
+            .map_or_else(LimiterReleasePort::older, |installed| {
+                LimiterReleasePort::v3(installed.callbacks.release.clone())
+            })
     }
 }

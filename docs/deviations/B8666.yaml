@@ -1,0 +1,12 @@
+task: B8666
+deviations:
+  - what: A held guardrail reaches its class through one match on its spec instead of a Python subclass instance.
+    why: Guardrail callbacks are data in betterlite (B3682), and Rust has no class dictionary to inspect; clients see the same hooks run.
+    link: ""
+  - what: Bedrock, Lakera, LakeraV2, Model Armor and the other vendor HookSpec variants stop startup with a NotBuilt error naming the guardrail and kind instead of building a class.
+    why: Those classes move to B10300 to B10303; stopping startup keeps a configured guardrail from being silently skipped until then.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_registry.py
+  - what: When a replacement build and the rebuild of the previous guardrail both fail, the previous row, source, callback slots and live class stay held instead of the guardrail being deleted.
+    why: LiteLLM deletes the previous row and callback before initializing the update, so a failed restore leaves a previously enforcing guardrail removed and requests unprotected; betterlite keeps the working state until a replacement or restoration succeeds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_registry.py#L838-L858
+kept_bugs: []

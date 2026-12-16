@@ -1,0 +1,20 @@
+kind: helper
+name: bedrock-invoke-request-families
+call:
+  bedrock_invoke_request:
+    transform:
+      requests:
+        - model: anthropic.claude-3-5-sonnet-20240620-v1:0
+          messages: [{role: user, content: hello}]
+          optional_params: {max_tokens: 64, aws_access_key_id: AKIAEXAMPLE, stream: true}
+          litellm_params: {custom_prompt_dict: {}}
+          headers: {x-case: value}
+        - model: amazon.nova-pro-v1:0
+          messages: [{role: user, content: hello}]
+        - model: twelvelabs.pegasus-1-2-v1:0
+          messages: [{role: user, content: hello}]
+        - model: openai.gpt-oss-120b-1:0
+          messages: [{role: user, content: hello}]
+          optional_params: {max_tokens: 64}
+env: {}
+compare: {ignore: []}

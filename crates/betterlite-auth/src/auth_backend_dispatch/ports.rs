@@ -14,8 +14,14 @@ use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_prefetch::rows::CachedProject;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
-// B8646 converts an AgentIdentityFailure through B4772's raise_identity_failure.
-pub type AuthError = AgentIdentityError;
+#[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
+pub enum AuthError {
+    #[error(transparent)]
+    Failure(#[from] Box<AuthFailure>),
+    #[error(transparent)]
+    Identity(#[from] AgentIdentityError),
+}
+
 pub type ManagedAgent = ManagedAgentContext;
 
 // record_authentication returns no row of its own; its success is the evidence that the write happened.

@@ -141,6 +141,19 @@ fn controls_never_reach_the_provider_params(#[case] control: &str) {
     assert_eq!(params.get("max_retries"), Some(&Value::from(4_i64)));
 }
 
+// main.py reads the custom prompt kwargs itself, and the Codestral FIM options belong to the codestral text config
+#[test]
+fn custom_prompt_fim_and_supported_parameters_are_accepted_together() {
+    let request = parsed(
+        r#"{"model":"m","prompt":"x","suffix":"after","bos_token":"<s>","eos_token":"</s>","n":2}"#,
+    );
+    let params = request.optional_params().expect("optional params");
+    assert_eq!(params.get("n"), Some(&Value::from(2_i64)));
+    assert!(!params.contains_key("suffix"));
+    assert!(!params.contains_key("bos_token"));
+    assert!(!params.contains_key("eos_token"));
+}
+
 #[test]
 fn a_client_api_key_never_stays_on_the_request() {
     let request = parsed(r#"{"model":"m","prompt":"x","api_key":"sk-secret"}"#);

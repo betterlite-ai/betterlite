@@ -15,8 +15,7 @@ use crate::routing_groups::group::{
 };
 use crate::routing_groups::index::RoutingGroupIndex;
 use crate::routing_groups::params::{
-    drop_classifier_effort, is_classifier_internal_call, params_with_reasoning_override,
-    tier_params_the_target_accepts,
+    drop_classifier_effort, is_classifier_internal_call, tier_params_the_target_accepts,
 };
 use crate::strategy_dispatch::groups::{GroupStrategy, RoutingGroups};
 use crate::strategy_dispatch::service::StrategyDispatch;
@@ -401,24 +400,6 @@ fn a_duplicate_group_in_the_index_names_the_group() {
     );
 }
 
-fn an_extra_body_that_empties_is_removed() {
-    let deployment_params = info(&[("extra_body", object(&[("reasoning_effort", text("low"))]))]);
-    let request = info(&[("reasoning_effort", text("high"))]);
-    assert_eq!(
-        params_with_reasoning_override(&deployment_params, &request),
-        JsonMap::new()
-    );
-}
-
-fn a_non_object_extra_body_is_left_alone() {
-    let deployment_params = info(&[("extra_body", text("keep"))]);
-    let request = info(&[("reasoning_effort", text("high"))]);
-    assert_eq!(
-        params_with_reasoning_override(&deployment_params, &request),
-        deployment_params
-    );
-}
-
 fn only_an_auto_router_classifier_call_names_itself() {
     assert!(!is_classifier_internal_call(&info(&[(
         "litellm_metadata",
@@ -545,8 +526,6 @@ fn a_kept_tier_param_keeps_its_value() {
 #[case::a_duplicate_group_in_the_index_names_the_group(settled(
     a_duplicate_group_in_the_index_names_the_group
 ))]
-#[case::an_extra_body_that_empties_is_removed(settled(an_extra_body_that_empties_is_removed))]
-#[case::a_non_object_extra_body_is_left_alone(settled(a_non_object_extra_body_is_left_alone))]
 #[case::only_an_auto_router_classifier_call_names_itself(settled(
     only_an_auto_router_classifier_call_names_itself
 ))]

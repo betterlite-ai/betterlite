@@ -95,7 +95,7 @@ description: >-
   state/cost_service.rs, Slot::new reads `shared.http`, builds `HfConfigClient { client:
   shared.http.clone(), base_url: HF_CONFIG_BASE_URL.to_owned() }` and
   `ModelInfoCache::new(config.sections.full_model_metadata.default_max_lru_cache_size)`, and passes both to
-  CostService::new. That is B8610's field, the clone of chat.client whose tracker server::run drains; build
+  CostService::new. That is B10313's field, the clone of chat.client whose tracker server::run drains; build
   no second ProxiedClient. Slot stays `Result<CostService<ProviderFormulas>, SlotError>` through the
   default type parameter. This is the only production construction of a Hugging Face client: the
   synchronous limits lookup (crates/betterlite-models/src/lookup/limits.rs), B197's base_model clamp and
@@ -126,7 +126,7 @@ description: >-
   completion_cost charges zero and effective_model_info then answers max_tokens 4096) and
   charge_caches_the_config (two charges make one client request). The existing
   the_slot_builds_the_shared_service_from_the_bundled_catalog test keeps whatever Shared construction
-  B8610 left it; the slot-wiring check proves the field reads.
+  B10313 left it; the slot-wiring check proves the field reads.
 
 
   Oracle helper. The skeleton registers this task's helper operation b9966 in the core_ops group and adds
@@ -378,7 +378,7 @@ pitfalls:
   Keep no second ProxiedClient in state/cost_service.rs. shared.http is the clone of chat.client whose
   tracker server::run drains; a fresh client leaves its requests undrained at shutdown.
 - >-
-  The existing Slot test constructs &Shared. It keeps whatever B8610's Shared construction requires; the
+  The existing Slot test constructs &Shared. It keeps whatever B10313's Shared construction requires; the
   slot-wiring check, not that test, proves the field reads.
 review_level: standard
 budget:

@@ -1,0 +1,84 @@
+id: B10339
+title: The legacy parallel request limiter is built and installed when LEGACY_MULTI_INSTANCE_RATE_LIMITING picks it
+description: >-
+  LEGACY_MULTI_INSTANCE_RATE_LIMITING=true puts LiteLLM's legacy `_PROXY_MaxParallelRequestsHandler` under
+  parallel_request_limiter (hooks/__init__.py L33-L34). B3047, B3048, B3049 and B3054 built its counters, pre-call and
+  accounting in betterlite-rate-limit, and B8399's proxy_hook_selection section reads the flag, but nothing builds the
+  hook: `LimiterSelection::Legacy` carries no limiter (betterlite-server-ops hooks/rate_limit_pre_call.rs L22-L25), and
+  B10298 installs nothing for that pick, so B8742's init_callbacks would stop on parallel_request_limiter. Three ports
+  have no production impl: LegacyUsageCache (rate_limiters/legacy_rate_limit_counters/usage_cache.rs L31), the
+  accounting CounterCache (legacy_completion_accounting/counter_cache.rs L15) and B302's DeploymentLimitCatalog
+  (betterlite-auth auth_limit_inputs/deployment.rs L70). Paths without a crate are under crates/betterlite-server/src/.
+
+
+  In proxy_logging/adapters/limiter/legacy.rs and legacy/: LegacyUsageCache and the accounting CounterCache over the
+  internal usage DualCache, the cache B10316's v3 ports use; DeploymentLimitCatalog over the one RouterHandle, read per
+  call and answering None with no router, as LiteLLM's llm_router None does; and `pub fn legacy_limiter(inputs) ->
+  LegacyLimiter` building LegacyRateLimitHandler with SystemLegacyClock, SystemVerboseConsole, B10318's
+  ProviderResolution and DeploymentSnapshot over the handle, then LegacyAdmission with the tracker and that catalog.
+  One object with class_name `_PROXY_MaxParallelRequestsHandler` is the proxy hook and both loggers, as LiteLLM's one
+  handler is: pre_call runs `LegacyAdmission::pre_call` and answers its rate limit error as the 429 ProxyHookError
+  with its headers (parallel_request_limiter.py L246-L491); post_call_success runs legacy_completion_accounting's
+  post_call_success_hook (L803-L855); the success logger runs log_success_event (L492-L696) and the failure logger runs
+  log_failure_event (L697-L768). The legacy handler keeps no request stash, so it reads nothing from B10317's
+  RequestStashes. Inputs, as LiteLLM reads its kwargs: pre_call builds AdmissionRequest from the data's model and
+  metadata and writes the edited metadata back; post_call_success builds PostCallHook from the key's principal facts,
+  rpm_limit and tpm_limit and the response's additional headers; the success logger sets `reads_call_details` and
+  builds SuccessEvent in async_log_success_call from the payload metadata's user_api_key fields (SuccessMetadata), the
+  end user, B3891's model group, the call's response as CompletionResponse and the catalog, with no parent span; the
+  failure logger builds FailureEvent from the payload metadata's user_api_key, the request metadata's
+  global_max_parallel_requests and the payload's error string.
+
+
+  LegacyRateLimitHandler (betterlite-rate-limit rate_limiters/legacy_rate_limit_counters.rs L35-L43) has only
+  pub(crate) fields and no constructor, so add `pub fn new` there taking the six fields in their order.
+
+
+  ProxyLogging (proxy_logging/state.rs and startup.rs): `install_legacy_limiter(&self, limiter: LegacyLimiter)` fills
+  the OnceLock B10317's install_limiter fills, so a second install of either kind fails. register_builtin_hooks answers
+  it under parallel_request_limiter, register_limiter_loggers registers its success and failure loggers, and
+  parallel_limiter answers `older`, since LiteLLM's legacy handler has no disconnect release.
+
+
+  Tests in proxy_logging/adapters/limiter/legacy/tests.rs (names start with `legacy_`) over a memory-only usage cache:
+  a key with max_parallel_requests 1 is refused with 429 on a second concurrent call and admitted after the first
+  succeeds; a failed call frees its slot; a success counts the response's tokens in the minute's TPM; the catalog
+  answers a deployment's default limit and None with no router installed; installing legacy after v3 fails, and
+  register_builtin_hooks answers the legacy hook under parallel_request_limiter.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/**
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter.rs
+    - crates/betterlite-server/src/proxy_logging/state.rs
+    - crates/betterlite-server/src/proxy_logging/startup.rs
+    - crates/betterlite-rate-limit/src/rate_limiters/legacy_rate_limit_counters.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/__init__.py#L33-L34
+    why: The flag swaps the legacy handler in under parallel_request_limiter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L54-L855
+    why: The legacy handler's pre-call, success, failure and post-call hooks on one object.
+dod:
+  - text: legacy_limiter builds one legacy hook over the usage cache and the router handle, and it admits, refuses and settles as LiteLLM's legacy handler does.
+    proof: [legacy-tests]
+  - text: install_legacy_limiter shares the limiter install with v3, so init_callbacks finds parallel_request_limiter under either pick and a second install fails.
+    proof: [legacy-tests]
+checks:
+  optional: []
+  commands:
+    - id: legacy-tests
+      why: the legacy pick still has no hook, counts in a second cache, or can be installed next to v3
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::adapters::limiter::legacy::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Calling legacy_limiter and install_legacy_limiter at startup: B10298. The HTTP case for the legacy pick: B9250."
+  - "The v3 limiter: B10316 to B10319."
+pitfalls:
+  - "Read the router through the handle on each call; a router captured at startup misses a reload."
+  - "The legacy minute counters keep their 60 second TTL whatever the v3 window setting says."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

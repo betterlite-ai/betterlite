@@ -308,12 +308,7 @@ fn booted(master_key: &str) -> Router {
     }
     .load(&format!("general_settings:\n  master_key: {master_key}\n"))
     .expect("the test config");
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(&config), Router::new(), Router::new())
 }
 
 async fn booted_call(

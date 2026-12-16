@@ -190,7 +190,7 @@ fn route_input(
     }
 }
 
-fn merge_overrides(data: &mut JsonMap) {
+pub fn merge_overrides(data: &mut JsonMap) {
     let Some(JsonValue::Object(settings)) = data.remove("router_settings_override") else {
         return;
     };

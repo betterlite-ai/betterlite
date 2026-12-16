@@ -1,0 +1,64 @@
+id: B10343
+title: One production UnifiedGuardrailHooks over the installed registry answers the hooks service's unified and clock ports
+description: >-
+  B10341 installs ProxyLogging's hooks service, and its HookExecution and PipelineExecutor each take the unified
+  guardrail hooks: HookExecution through UnifiedHooks (betterlite-server-guardrails hook_execution/execute.rs L72-L76)
+  and the executor through PipelineUnifiedHooks (pipeline_executor/hooks.rs L132). B3680's UnifiedGuardrailHooks
+  (unified_guardrail/hooks.rs L91-L101) implements only the second and nothing builds one outside tests; HookExecution
+  also takes an InvocationClock (unified_guardrail/apply_record.rs L18) with no production impl. This task builds them
+  over B10342's registry. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  In proxy_logging/unified_hooks.rs and unified_hooks/:
+
+  - Hooks (hooks.rs). `pub fn unified_hooks(state: &ServerState) -> Result<Arc<ProductionUnifiedHooks>,
+    UnifiedHooksError>`. `ProductionUnifiedHooks` holds `Arc<UnifiedGuardrailHooks<..>>` over the registry
+    `ProxyLogging::translations()` answers (B10342; a missing one is an error), with MetadataGuardrailRecorder, the
+    RouteCatalog parsed from betterlite-core's pinned CATALOG (as state/auth_policy_support.rs parses it),
+    catalog_apply::ports::NoSpans as the span sink (the production sink B10300 puts in ClassPorts), the clock below and
+    GuardrailSkipDefaults from the guardrail_message_skip config section. It is a local struct because UnifiedHooks and
+    UnifiedGuardrailHooks are both foreign to betterlite-server. `pipeline_hooks(&self) -> Arc<dyn
+    PipelineUnifiedHooks>` answers the inner Arc for the executor.
+
+  - UnifiedHooks for ProductionUnifiedHooks (unified.rs). The call's GuardrailHook picks pre_call, moderation or
+    post_call_success; the guardrail goes in as a StepGuardrail (pipeline_executor/hooks.rs L162-L168) over B10345's
+    ListedGuardrail for the callback's guardrail name and B8666's own hooks, the way PipelineUnifiedHooks takes it; the
+    data and the key convert to HookRequest's maps and back, and the answer maps to HookAnswer.
+
+  - Clock (clock.rs). An InvocationClock answering SystemTime::now.
+
+
+  Tests in proxy_logging/unified_hooks/tests.rs (names start with `unified_hooks_`) with B3693's content filter as the
+  guardrail, blocking the word "forbidden": a pre_call over a chat request with the word answers the block, and one
+  without it passes the data unchanged with the guardrail recorded; a post_call over a chat response with the word
+  answers the block; unified_hooks errors before B10342's registry is installed.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/unified_hooks.rs
+    - crates/betterlite-server/src/proxy_logging/unified_hooks/**
+    - crates/betterlite-server/src/proxy_logging.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L73-L102
+    why: The unified guardrail the hooks run.
+dod:
+  - text: One UnifiedGuardrailHooks over B10342's registry implements UnifiedHooks through a local struct, and a content filter blocks at pre_call and post_call through it.
+    proof: [unified-hook-tests]
+checks:
+  optional: []
+  commands:
+    - id: unified-hook-tests
+      why: the unified hooks have no production value, build a second registry, or a pre-call block does not reach the caller
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::unified_hooks::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The registry, the stream translation source and B10309's StreamTranslations impl: B10342."
+  - "Assembling HookExecution and PipelineExecutor around these values and installing the hooks service: B10341."
+  - "The listed guardrail lookup, bases and the other slot ports: B10345."
+pitfalls:
+  - "Take the registry from ProxyLogging::translations(); a second build_registry call would split the DualLocalCache."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

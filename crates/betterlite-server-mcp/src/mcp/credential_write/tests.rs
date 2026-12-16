@@ -3,7 +3,6 @@ use super::access::ServerAccess;
 use super::{
     AuthorizedJwt, JwtAdmission, JwtFault, JwtIdentity, JwtKeyMapping, WriteChecks, WriteDenied,
 };
-use crate::cli_team_grants::records::CliSsoTeamDetail;
 use crate::mcp::active_subjects::{
     ActiveSubjectSettings, ActiveSubjects, IdentityLookup, SubjectReadError, SubjectStore,
     UserRowSource,
@@ -14,6 +13,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_mcp::ui_session::UiSessionError;
 use betterlite_secrets::secret_codec::OsNonces;
+use betterlite_server_management::cli_team_grants::records::CliSsoTeamDetail;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, Method};
 use secrecy::SecretString;

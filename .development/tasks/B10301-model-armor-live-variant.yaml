@@ -1,0 +1,112 @@
+id: B10301
+title: Model Armor runs as a held guardrail, with its Vertex token source moved into betterlite-server-guardrails
+description: >-
+  A config that names `guardrail: model_armor` stops startup today, since B8666's dispatcher answers NotBuilt for
+  HookKind::ModelArmor. Every piece of the class exists: B3732's `ModelArmorGuardrail` (betterlite-guardrails
+  model_armor/config.rs), B3733's `ModelArmorTransport`, B3734's `ModelArmorHooks` (pre_call, moderation,
+  post_call_success, apply_guardrail in model_armor/hooks.rs), B3735's buffered stream in betterlite-core
+  guardrails/model_armor/streams, and B9440's `VertexArmorTokens`, the production `ArmorTokens` over the Vertex
+  credential cache. That last one sits in betterlite-server-management, and that crate depends on
+  betterlite-server-guardrails, so the dispatcher cannot name it. This task moves it down and builds the Model Armor variant over B10300's
+  VendorHook seam.
+
+
+  The move. crates/betterlite-server-management/src/model_armor_tokens.rs, its error.rs and its tests.rs move to
+  crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor/tokens.rs, tokens/error.rs and
+  tokens/tests.rs with the same code, declared as `pub mod tokens;` in model_armor.rs. Only the variant uses the token
+  source, so it lives under B10300's model_armor module and no crate root changes. The file imports
+  betterlite_config, betterlite_guardrails (the ArmorTokens trait), betterlite_vertex, secrecy, async_trait and
+  tokio_util's TaskTracker, and betterlite-server-guardrails already depends on all of them (betterlite-vertex is on
+  its line 35), so the move adds no crate edge; betterlite-guardrails would need betterlite-vertex for it. Nothing
+  outside the module uses VertexArmorTokens or ArmorTokenError on main (grep crates and tools), so no import elsewhere
+  changes. The old model_armor_tokens.rs stays as an empty file, because betterlite-server-management's lib.rs still
+  declares it and a task never edits a crate root; delete the old error.rs and tests.rs. The moved tests keep their
+  function names and run under `guardrail_dispatch::model_armor::tokens::`. One behavior changes on the way: `new` decodes the
+  credentials text and fails at once, but LiteLLM's ModelArmorGuardrail only stores it and decodes it in load_auth at
+  the first scan (model_armor.py L298), so a bad text keeps the guardrail and fails each scan through its fail_on_error
+  branch. Make `new` infallible, keep the text, and decode it in `access_token` with the same B1301 error; the
+  unreadable-credentials test asserts on access_token instead of new.
+
+
+  The variant. B10300 left guardrail_dispatch/model_armor.rs holding `pub mod error;` and a NotBuilt stub `build(ports,
+  args, base)` that vendors.rs already calls for HookKind::ModelArmor; replace the stub's body and put the rest under
+  model_armor/; vendors.rs and live.rs stay as B10300 left them. Build what LiteLLM's model_armor `initialize_guardrail` builds: `ModelArmorGuardrail::new` from
+  B8521's `ModelArmorArgs` (template_id, project_id, location, credentials, api_endpoint, sanitize_error_detail,
+  timeout, the guardrail base) with `async_handler` the ports' `client.client`; one `VertexArmorTokens::new(credentials,
+  project_id, ports.vertex.clock, ports.vertex.executor, ports.client.tracker)` per guardrail, since VertexBase.__init__
+  runs once per instance; and a `ModelArmorTransport` over that token source with a fresh `ResolvedProject`. A
+  `ModelArmorGuardrail::new` error goes into `ModelArmorBuildError` and is logged and skipped like other build failures. The
+  held value implements VendorHook with class_name "ModelArmorGuardrail" and overrides pre_call, moderation,
+  post_call.success, streaming.iterator and apply_guardrail, the five hooks model_armor.py defines on its class.
+
+
+  Hooks. pre_call and moderation call `ModelArmorHooks::pre_call` and `::moderation` with a `HookContext` whose
+  suppressed set is empty, invocation a new `GuardrailInvocation`, sink `ports.spans`, no log target and no
+  model_call_details; the hook's HookError maps into GuardrailFailure (Blocked keeps its status 400 and detail).
+  post_call_success turns the response GuardrailValue into B3732's `CallResponse`, runs `post_call_success`, and returns
+  the masked response. apply_guardrail forwards to `ModelArmorHooks::apply_guardrail`. streaming_iterator collects
+  the input channel into chunks, runs B3735's `buffered_stream` with a `StreamHook` whose wire is a production
+  `StreamWire` written in model_armor/stream_wire.rs over the transport (scan), B3732's decisions
+  (should_block_content, get_sanitized_content, build_logging_response, build_block_error_detail) and betterlite-guardrails'
+  anthropic_sse helpers, then sends the resulting chunks to the output channel. A guardrail with fail_on_error false
+  that cannot reach Model Armor lets the request through, as LiteLLM's except branch does.
+
+
+  Tests in model_armor/tests.rs, prefixed `armor_`, with a fake `CredentialExecutor` and a local HTTP fixture standing in
+  for modelarmor.<location>.rep.googleapis.com (the transport takes api_endpoint, so point it at the fixture): the
+  variant builds from a held model_armor guardrail through LiveGuardrail::build with B8666's tests.rs `ports()`, so the
+  routing is covered too; a pre_call with a flagged verdict
+  blocks with 400 and the sanitized detail; a clean verdict passes the request unchanged; a deidentified prompt is
+  masked when mask_request_content is on; post_call_success masks the response; fail_on_error false passes on a 500;
+  apply_guardrail records the verdict; unreadable credentials block a pre_call when fail_on_error is true; the stream refuses a flagged buffered response; overrides lists the five hooks.
+  The chat route reaches this variant once B8613 installs the callbacks; B106's Model Armor cases cover it over HTTP, so
+  this task adds none.
+scope:
+  paths:
+    - crates/betterlite-server-management/src/model_armor_tokens.rs
+    - crates/betterlite-server-management/src/model_armor_tokens/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/model_armor/__init__.py
+    why: initialize_guardrail, the arguments the variant builds the class from.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/model_armor/model_armor.py#L118-L187
+    why: The class and its VertexBase init, one credential cache per instance.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/model_armor/model_armor.py#L646-L923
+    why: The pre-call, moderation and post-call hooks the variant forwards to.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/model_armor/model_armor.py#L1104-L1292
+    why: The streaming iterator hook and apply_guardrail.
+dod:
+  - text: VertexArmorTokens, its error and its tests live in betterlite-server-guardrails under the Model Armor variant's module, and the server-management copy is gone.
+    proof: [token-tests, old-module-empty]
+  - text: A held model_armor guardrail builds through VendorHook with one token source per guardrail, and unreadable credentials fail each scan instead of dropping the guardrail.
+    proof: [armor-tests]
+  - text: pre_call, moderation, post_call_success, apply_guardrail and the streaming iterator answer as LiteLLM's class does for flagged, clean, masked and unreachable verdicts, and overrides lists exactly those five hooks.
+    proof: [armor-tests]
+checks:
+  optional: []
+  commands:
+    - id: token-tests
+      why: the token source did not move or lost a behavior on the way
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::model_armor::tokens::/)'
+    - id: old-module-empty
+      why: the server-management copy still has code, an error module or tests
+      run: test ! -s crates/betterlite-server-management/src/model_armor_tokens.rs && test ! -e crates/betterlite-server-management/src/model_armor_tokens/error.rs && test ! -e crates/betterlite-server-management/src/model_armor_tokens/tests.rs
+    - id: armor-tests
+      why: the Model Armor variant is missing, built per request, or answers a hook differently from LiteLLM
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::model_armor::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The seam, ClassPorts.vertex and ClassPorts.spans: B10300. The class pieces: B3732, B3733, B3734, B3735, B9440."
+  - "Dropping `pub mod model_armor_tokens;` from betterlite-server-management's lib.rs: the architect, since a task never edits a crate root."
+  - "The HTTP cases: B106."
+pitfalls:
+  - "Dropping a guardrail whose credentials do not decode would let every request through even with fail_on_error true; the scan must fail instead, as LiteLLM's does."
+  - "ModelArmorParams takes `build_client: fn() -> Client`; pass the ports' client as async_handler so build_client is never the one used, rather than reaching for a global client."
+  - "The empty old file must stay empty (zero bytes), not hold a re-export, or the old path keeps compiling against a second home."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

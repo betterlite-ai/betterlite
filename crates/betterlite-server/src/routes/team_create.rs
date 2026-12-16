@@ -1,5 +1,5 @@
 mod budget;
-mod engine;
+pub(crate) mod engine;
 mod request;
 mod respond;
 mod tests;
@@ -115,7 +115,7 @@ struct Run<'run> {
     litellm_changed_by: Option<&'run str>,
 }
 
-async fn call_service(
+pub(crate) async fn call_service(
     engine: &Arc<Engine>,
     request: &NewTeamRequest,
     caller: &UserAPIKeyAuth,

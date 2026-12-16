@@ -49,12 +49,11 @@ pub enum InvokeChunk {
 }
 
 pub struct InvokeStreamDecoder {
-    base: ConverseStreamState,
+    pub(crate) base: ConverseStreamState,
     projection: Projection,
     has_finished_thinking: bool,
     clock: DecoderClock,
 }
-
 enum Projection {
     Base,
     Anthropic(Box<StreamEventConverter<anthropic::ZeroCounter>>),

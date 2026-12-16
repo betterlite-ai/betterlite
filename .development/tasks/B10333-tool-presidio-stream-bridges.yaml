@@ -1,0 +1,108 @@
+id: B10333
+title: Tool permission and Presidio guardrails run on streamed responses
+description: >-
+  B10309 wires the guardrail stream wrapper but makes LiveCallback::iterator_hook fail closed for the ToolPermission
+  and Presidio variants: their stream hooks take collaborators no production code supplies. ToolPermission's
+  `streaming_iterator_hook` (betterlite-guardrails tool_permission_responses/streaming.rs) needs a `StreamServices`
+  (stream_services.rs) with a `betterlite_streaming::streamed_response_assembly::cost::StreamCostCalculator`, a
+  `betterlite_streaming::stream_usage_assembly::UsageTokenCounter`, an `Arc<betterlite_redact::secret::Redactor>`, a
+  `betterlite_anthropic::stream_state::state::IdSource` and the current unix time. Presidio's `streaming_iterator_hook`
+  (presidio_streams/hook.rs) needs an implementation of `betterlite_guardrails::presidio_streams::assembly::StreamAssembly`,
+  and none exists outside tests. LiteLLM runs both as async_post_call_streaming_iterator_hook overrides
+  (tool_permission.py L892-L954, presidio.py L1649-L1679). This task supplies both and replaces the two fail-closed
+  arms. Paths without a crate are under crates/betterlite-server-guardrails/src/guardrail_dispatch/.
+
+
+  Services, from what production already uses. betterlite-core's collected chat assembly
+  (openai_streaming_assembly/collected.rs) calls the same builder with `NoCosts`
+  (betterlite_streaming::collected_assembly::silent) and `CollectedCounter::bundled()` (collected_assembly/counter.rs);
+  use both here too. Without a logging object LiteLLM's builder prices the assembled response with completion_cost and
+  keeps that price only in its `_hidden_params.response_cost` (main.py L8920-L8958); neither hook passes a logging object (tool_permission.py
+  L918, presidio.py L1432 and L1624), and the hooks turn the response back into a chunk whose hidden price no body, header or log reads, so NoCosts changes nothing a caller sees. The redactor is built the way `silent_hooks()` builds it. For ids, make
+  crates/betterlite-bedrock/src/invoke_events/ids.rs's `IdFunction` and its `next` field pub (and `pub mod ids;` in
+  invoke_events.rs): it already implements betterlite_anthropic's state::IdSource, and server-guardrails does not
+  depend on betterlite-bedrock, so the binary crate builds it. Add `pub stream_parts: Arc<StreamParts>` to ClassPorts
+  (ports.rs) with `counter: CollectedCounter`, `redactor: Arc<Redactor>` and `ids: Arc<dyn IdSource>`, built once in
+  lifespan/guardrail_classes.rs as `IdFunction { next: Uuid::new_v4 }`, a missing bundled tokenizer or a redactor error
+  stopping startup there. test_ports.rs builds the same parts with fixed ids. StreamBufferLimits comes from its Default.
+
+
+  The assembly. `GuardStreamAssembly` in callback/stream_bridge/assembly.rs implements Presidio's StreamAssembly over
+  code that exists, converting between ChatModelResponse and each function's own types: is_anthropic_sse_stream wraps
+  the one chunk as a Bytes item for anthropic_sse's is_anthropic_sse_stream; stream_chunk_builder runs B2227's builder
+  (betterlite-streaming streamed_response_assembly) with the same services as the tool stream and the request's
+  messages; assemble_anthropic_sse_stream, model_response_text and anthropic_sse_chunks call anthropic_sse's
+  assemble_anthropic_sse_stream, model_response_text and sse_chunks_from_response; convert_to_streaming calls
+  tool_permission_responses' reconstruct_chunk, LiteLLM's MockResponseIterator conversion, made pub along with its
+  module (`pub mod reconstruct;` in tool_permission_responses.rs). Its Error type wraps each failure with its source.
+
+
+  The bridges, in callback/stream_bridge.rs. LiveCallback (callback.rs) holds no ports today, so give it an
+  `Arc<StreamParts>` that GuardrailClasses (classes.rs) clones in when it builds each callback. ToolPermission: build
+  StreamServices from those parts, NoCosts and the current time, then run `LiveGuardrail::streaming_iterator` with
+  `StreamCall::ToolPermission(ToolStream { limits, services, input, output })`, pumping the ItemStream's StreamItems in
+  and the output back out as the vendor bridge does. Presidio reads `Result<StreamEvent, ModelStreamError>` and writes
+  StreamEvent, so on the way in a `StreamItem::Json` whose object is chat.completion.chunk becomes StreamEvent::Chat
+  (LiteLLM's ModelResponseStream check), any other Json item becomes Other, and Bytes stays Bytes; on the way out each
+  event maps back to the same StreamItem kind. Then run `StreamCall::Presidio(PresidioStream { data, assembly, input,
+  output })` with the request data and a GuardStreamAssembly. For both variants an Err from the source stops the hook
+  and goes on to the wrapper as the same StreamWrapError, as LiteLLM's hooks let an upstream exception escape their
+  `async for`. A hook error becomes the StreamHookError the wrapper turns into an error frame, as for vendors.
+
+
+  Tests in callback/stream_bridge/tests.rs, prefixed `bridge_`: replace B10309's fail-closed test with one where a
+  ToolPermission guardrail denies a streamed tool call and the client gets LiteLLM's rewritten finish chunk, one where
+  an allowed tool call streams unchanged, one where Presidio masks an entity in an OpenAI stream and in an Anthropic SSE
+  stream against a fake analyzer, and one where Presidio relays a stream with nothing to mask. Assembly tests in
+  callback/stream_bridge/assembly/tests.rs (`assembly_` prefix) cover each method against fixtures. B109 holds the
+  tool permission booted-proxy stream case.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/test_ports.rs
+    - crates/betterlite-guardrails/src/tool_permission_responses/reconstruct.rs
+    - crates/betterlite-guardrails/src/tool_permission_responses.rs
+    - crates/betterlite-bedrock/src/invoke_events.rs
+    - crates/betterlite-bedrock/src/invoke_events/ids.rs
+    - crates/betterlite/src/lifespan/guardrail_classes.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/presidio.py#L1423-L1530
+    why: Presidio's streaming iterator hook, its assembly calls and the Anthropic SSE masking path.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8920-L8968
+    why: Without a logging object stream_chunk_builder only stamps a hidden response cost, the reason NoCosts loses nothing a client sees.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3905-L4022
+    why: The wrapper that calls each override with the item stream.
+dod:
+  - text: A held ToolPermission guardrail checks and rewrites tool calls in a streamed response through LiveCallback.
+    proof: [bridge-tests]
+  - text: A held Presidio guardrail masks OpenAI and Anthropic SSE streams through GuardStreamAssembly.
+    proof: [bridge-tests, assembly-tests]
+  - text: Neither variant fails closed any more, and the services come from ClassPorts and the existing silent cost and bundled counter.
+    proof: [bridge-tests]
+checks:
+  optional: []
+  commands:
+    - id: bridge-tests
+      why: a stream bridge still fails closed or converts items wrongly
+      run: grep -rq 'StreamCall::Presidio' crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge.rs crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::callback::stream_bridge::tests::/)'
+    - id: assembly-tests
+      why: a StreamAssembly method is missing or calls the wrong helper
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::callback::stream_bridge::assembly::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The wrapper, the vendor bridge and the stream guardrail inputs: B10309. The booted-proxy stream cases: B109 and B8633."
+  - "Parking and firing the deferred stream logging: B10334."
+pitfalls:
+  - "GuardrailValue is untagged with an f64 variant, so bring a Presidio event back through serde_json::Value and from_value; from_str fails on every float where arbitrary_precision is on."
+  - "CollectedCounter::bundled() answers None without the bundled tokenizer; build it once at startup, never per stream."
+  - "A raw SSE frame must stay a Bytes item through the Presidio conversion both ways, or the Anthropic masking path never sees the stream as SSE."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

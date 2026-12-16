@@ -20,7 +20,7 @@ use crate::guardrails::unified_simple::tables::{
     TRANSCRIPTION_CALL_TYPES, VIDEO_CALL_TYPES,
 };
 
-// the 14 guardrail_translation_mappings dicts at the pin
+// the 15 guardrail_translation_mappings dicts at the pin
 fn pinned_tables() -> Vec<(&'static str, Vec<CallType>)> {
     let passthrough = PASSTHROUGH_TABLE
         .iter()
@@ -41,6 +41,7 @@ fn pinned_tables() -> Vec<(&'static str, Vec<CallType>)> {
         ("google_genai", GOOGLE_GENAI_CALL_TYPES.to_vec()),
         ("a2a", A2A_CALL_TYPES.to_vec()),
         ("mcp", MCP_CALL_TYPES.to_vec()),
+        ("ocr", vec![CallType::Ocr, CallType::Aocr]),
     ]
 }
 
@@ -48,7 +49,7 @@ fn pinned_tables() -> Vec<(&'static str, Vec<CallType>)> {
 fn every_pinned_table_is_registered_once() {
     let built = registry();
     let tables = pinned_tables();
-    assert_eq!(tables.len(), 14);
+    assert_eq!(tables.len(), 15);
     let expected: Vec<CallType> = tables
         .into_iter()
         .flat_map(|(_name, call_types)| call_types)
@@ -80,6 +81,8 @@ fn every_pinned_table_is_registered_once() {
 #[case::pass_through(CallType::PassThroughEndpoint, false)]
 #[case::llm_route(CallType::AllmPassthroughRoute, false)]
 #[case::mcp(CallType::CallMcpTool, false)]
+#[case::ocr(CallType::Ocr, false)]
+#[case::aocr(CallType::Aocr, false)]
 fn only_chat_entries_carry_the_chat_completions_flag(
     #[case] call_type: CallType,
     #[case] flagged: bool,
@@ -104,6 +107,8 @@ fn only_chat_entries_carry_the_chat_completions_flag(
 #[case::rerank(CallType::Arerank, "Rerank")]
 #[case::google_genai(CallType::GenerateContentStream, "GoogleGenAi")]
 #[case::mcp(CallType::ListMcpTools, "Mcp")]
+#[case::ocr(CallType::Ocr, "Ocr")]
+#[case::aocr(CallType::Aocr, "Ocr")]
 fn each_call_type_holds_its_adapter(#[case] call_type: CallType, #[case] variant: &str) {
     let built = registry();
     let held = match &built.get(call_type).unwrap().translation {
@@ -122,14 +127,13 @@ fn each_call_type_holds_its_adapter(#[case] call_type: CallType, #[case] variant
         UnifiedTranslation::Rerank(_) => "Rerank",
         UnifiedTranslation::GoogleGenAi(_) => "GoogleGenAi",
         UnifiedTranslation::Mcp(_) => "Mcp",
+        UnifiedTranslation::Ocr(_) => "Ocr",
     };
     assert_eq!(held, variant);
 }
 
 #[rstest]
 #[case::sync_llm_route(CallType::LlmPassthroughRoute)]
-#[case::ocr(CallType::Ocr)]
-#[case::aocr(CallType::Aocr)]
 fn unmapped_call_types_have_no_entry(#[case] call_type: CallType) {
     assert!(registry().get(call_type).is_none());
 }

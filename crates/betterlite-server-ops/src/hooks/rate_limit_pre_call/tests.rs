@@ -232,7 +232,7 @@ fn test_admission(
 
 fn test_adjustments() -> TokenAdjustments {
     TokenAdjustments {
-        windows: window_store(),
+        windows: Arc::new(window_store()),
         usage: Arc::new(Noop),
         post_call_batch: None,
         token_increment_script: None,
@@ -336,7 +336,7 @@ struct ProxyErrorFields {
 #[tokio::test]
 async fn main_limiter_returns_the_v3_hook() {
     let gate = RateLimitPreCallGate {
-        selection: LimiterSelection::V3(hooks(None)),
+        selection: LimiterSelection::V3(Arc::new(hooks(None))),
     };
 
     assert!(gate.main_limiter().is_some());
@@ -374,7 +374,7 @@ async fn legacy_pre_call_passes_without_touching_the_stash() {
 #[tokio::test]
 async fn batch_call_without_a_batch_limiter_maps_to_503() {
     let gate = RateLimitPreCallGate {
-        selection: LimiterSelection::V3(hooks(None)),
+        selection: LimiterSelection::V3(Arc::new(hooks(None))),
     };
     let state = RequestRateLimitState::default();
 
@@ -510,7 +510,7 @@ async fn other_hook_errors_map_to_500() {
 #[tokio::test]
 async fn every_call_of_one_request_shares_the_stash() {
     let gate = RateLimitPreCallGate {
-        selection: LimiterSelection::V3(hooks(None)),
+        selection: LimiterSelection::V3(Arc::new(hooks(None))),
     };
     let auth = test_auth();
     let mut data = RequestData::default();

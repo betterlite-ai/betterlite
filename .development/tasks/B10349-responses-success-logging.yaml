@@ -1,0 +1,99 @@
+id: B10349
+title: /v1/responses calls log success on the request's state, full replies at the call's end and streams at their terminal event
+description: >-
+  LiteLLM's aresponses goes through the @client exit like chat (utils.py L1347-L1432), and a streamed create logs from
+  ResponsesAPIStreamingIterator when the terminal event arrives (_log_completed_response, responses/streaming_iterator.py
+  L534-L576): async_success_handler on the worker with the completed response, parked instead when deferred logging
+  is armed. betterlite logs neither. api/responses_routes/dispatch.rs moves PreCallOutput.logging into Pipeline,
+  create() takes it out for provider.invoke and drops it after the call, so no state is left to log on. B10251's core
+  port already does the stream half: log_completed_response (crates/betterlite-core/src/api/responses_stream_hooks/logging.rs
+  L112-L148) builds the SuccessRequest from the terminal event once and hands it to a ResponsesStreamSuccessTarget
+  (ports.rs L76-L84), but the server's stream (api/responses_routes/stream.rs) never calls it and no target exists.
+  Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Keep the state. Pipeline::create puts the LoggingState back into its slot after provider.invoke, success or not,
+  and dispatch::execute returns it next to the result, so handler.rs's complete() holds the request's state after
+  the call. Wrap it in `Arc<Mutex<LoggingState>>` there, build B10346's SuccessExit from CreateState.server, and hand
+  both down: AnswerRequest (answer.rs) gains the Arc and the exit, so answer() and stream::answer() reach them; build AnswerRequest after
+  dispatch::execute returns, since handler.rs builds it before the call today.
+
+
+  Full replies. A `ResponsesResult::Responses` runs B10346's full-reply exit with `SuccessResult::Other` of the
+  stamped response's JSON. This route runs no post_call_success_hook yet, so the exit fires as soon as the call
+  answers and the deferral flag stays unset; B10356 adds the hooks and the deferral. Raw, Live and Synthetic results do not take this exit.
+
+
+  Streams. In api/responses_routes/stream/success.rs, `StreamSuccess` holds the request's state and implements
+  ResponsesStreamSuccessTarget: dispatch_success_handlers goes through B10346's shared spawn on the tracker,
+  async_success_handler and success_handler run B250's handlers on the state with the SuccessExit's handler, and deferred_armed answers whether B10334's ParkedStream on
+  the state holds an on_complete. In stream.rs, when the payload loop sees the terminal event, call
+  log_completed_response once with ResponsesStreamHooks whose success is that target and whose other ports stay empty,
+  the stream's ResponsesStreamBaseState with completed_response set to the terminal event, and Dispatch::Spawned. A
+  stream that ends without a terminal event logs nothing.
+
+
+  Polling. A background create (polling.rs) runs processing::respond, so it reaches the same handler and stream code,
+  as LiteLLM's background task runs the same wrapper and iterator (response_api_endpoints/endpoints.py L280-L355).
+  Wire nothing extra there; one test proves the path logs.
+
+
+  Responses over chat. When the deployment has no native Responses API, the route runs chat through
+  api/responses_routes/chat.rs. LiteLLM passes the request's logging object into the inner acompletion (main.py
+  _bridge_kwargs keeps every litellm param, handler.py L111-L118), so the chat wrapper claims the log first with the
+  chat ModelResponse, and for a stream with the assembled chat response; the outer aresponses exit then logs nothing.
+  Do the same: on this path the success log carries the chat response, once, and the Responses body is never logged.
+
+
+  Tests. In api/responses_routes/tests/ (names start with `responses_success_log_`), with a recording success logger:
+  a full create reaches it once with the response id and the request's litellm_call_id; a streamed create reaches it
+  once with the terminal event's response; a background create reaches it once when its stream completes; a stream
+  cut before its terminal event and an upstream 500 reach it never; a full and a streamed create over a chat
+  deployment reach it once each with the chat response.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/responses_routes/answer.rs
+    - crates/betterlite-server/src/api/responses_routes/chat.rs
+    - crates/betterlite-server/src/api/responses_routes/dispatch.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
+    - crates/betterlite-server/src/api/responses_routes/stream.rs
+    - crates/betterlite-server/src/api/responses_routes/stream/**
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L534-L576
+    why: A streamed create logs its terminal event once, or parks it when deferred logging is armed.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1432
+    why: The success exit a full aresponses reply takes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L280-L355
+    why: A background create runs the same call and stream, so it logs the same way.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/handler.py#L97-L139
+    why: The chat bridge runs acompletion with the request's logging object, so the chat response is what gets logged.
+dod:
+  - text: A full /v1/responses create logs success once on the request's own state, and a background create logs once through polling.
+    proof: [responses-success-tests]
+  - text: A streamed create logs its terminal event once through the core log_completed_response port, and a stream without one logs nothing.
+    proof: [responses-success-tests]
+  - text: A create over a chat deployment, full or streamed, logs the chat response once and never the Responses body.
+    proof: [responses-success-tests]
+checks:
+  optional: []
+  commands:
+    - id: responses-success-tests
+      why: a create never logs success, logs twice, or a cut stream still logs
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::.*responses_success_log_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The shared exit, its deferral rule and the tracker spawn: B10346."
+  - "Arming deferred logging for /v1/responses streams and moving the parked log into RequestParking: B10351. This task only reads whether it is armed."
+  - "Failure logging on this route, the polling path included: B10354."
+  - "The Responses terminal event conversion for logging: B9840."
+pitfalls:
+  - "Put the state back into the Pipeline slot on the error path too, or a failed call loses it before the failure logging can read it."
+  - "log_completed_response sets completed_response_logged; call it from the stream loop only, never from the cleanup path as well."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

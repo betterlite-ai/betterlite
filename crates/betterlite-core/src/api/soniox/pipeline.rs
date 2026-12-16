@@ -15,7 +15,7 @@ use betterlite_openai::api::audio_file_input::AuthorizedAudioFiles;
 use betterlite_openai::openai_base_config::{Headers, Object};
 
 use self::error::PipelineError;
-use self::job::{PipelineTarget, begin, finish};
+use self::job::{PipelineInput, begin, finish};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::soniox::prepare::{PrepareInput, Prepared, prepare};
 use crate::api::soniox::remote::transport::{RemoteTransport, Sleeper};
@@ -54,7 +54,7 @@ where
     pub fn transcribe<'run, T>(
         &'run self,
         call: &'run PipelineCall<'_>,
-        target: PipelineTarget<'run, '_>,
+        target: PipelineInput<'run, '_, '_>,
         supplied: Option<SuppliedClient<'run, T>>,
     ) -> JobFuture<'run>
     where
@@ -86,7 +86,7 @@ fn start<'run, P, S, T>(
     pipeline: &'run SonioxPipeline<'_, P, S>,
     call: &'run PipelineCall<'_>,
     prepared: Prepared,
-    target: PipelineTarget<'run, '_>,
+    target: PipelineInput<'run, '_, '_>,
     transport: &'run T,
 ) -> JobFuture<'run>
 where

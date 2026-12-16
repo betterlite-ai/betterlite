@@ -58,6 +58,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 getrandom = "0.4.3"
 hex.workspace = true
 http = "1.5.0"
+httpdate = "1.0.3"
 icu_properties = "2.4.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
 ipnet = "2.12.2"
@@ -89,6 +90,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
+tower = { workspace = true, features = ["util"] }
+tower-http = { version = "0.6.11", features = ["fs"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url = "2.5.8"
@@ -115,7 +118,6 @@ secrecy = { workspace = true, features = ["serde"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
-tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
 
 [lints]

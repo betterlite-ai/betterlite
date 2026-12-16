@@ -2,15 +2,13 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use async_trait::async_trait;
-use axum::Json;
-use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
-use axum::http::HeaderMap;
-use axum::http::HeaderValue;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
+use axum::{Json, Router};
 use betterlite_context::call_context::{CallContext as DispatchContext, CallInputs};
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
@@ -21,7 +19,8 @@ use betterlite_core::operation::text_completion::{
 };
 use betterlite_core::operation::text_stream::TextStreamAnswer;
 use betterlite_core::operation::{CallResult, Operation};
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_core::xai_mistral::fim;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::completion_chat_bridge::answer::text_answer_body;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
@@ -86,18 +85,6 @@ struct CompletionState {
     anthropic: Result<Arc<AnthropicRuntime>, Arc<RuntimeError>>,
 }
 
-impl CompletionState {
-    // the per-request handle the route's dispatch calls run through
-    fn calls(&self) -> Arc<CompletionCalls> {
-        Arc::new(CompletionCalls {
-            state: Arc::clone(&self.state),
-            execution: Arc::clone(&self.execution),
-            counter: self.counter.clone(),
-            anthropic: self.anthropic.clone(),
-        })
-    }
-}
-
 // one per request: LiteLLM's completion route answers a failure with the call id header alone, never with the provider's
 struct CompletionCalls {
     state: Arc<ServerState>,
@@ -140,7 +127,18 @@ impl TextCompletionCall for CompletionCalls {
         call: TextCompletionCallInput<'_>,
         mode: ChatCallMode,
     ) -> Result<ChatCallAnswer, TextCompletionFailure> {
-        chat_bridge(self, &call, mode).await
+        // prefix_provider keeps the declared provider on the resolved model, so its prefix selects the FIM leaf
+        let codestral = match &call.deployment.provider {
+            Provider::Unsupported { model } => model.strip_prefix("text-completion-codestral/"),
+            Provider::OpenAi { .. } => None,
+        };
+        let Some(model) = codestral else {
+            return chat_bridge(self, &call, mode).await;
+        };
+        let prompts = &self.anthropic()?.prompt_factory;
+        let settings = &self.state.config.sections.codestral_credentials;
+        let client = self.execution.client.clone();
+        fim(&call, model, client, prompts, settings).await
     }
 }
 
@@ -195,18 +193,13 @@ async fn execute(
 ) -> Response {
     let asked_model = request.model.clone();
     let endpoint = state.execution.endpoint(deployment).await;
-    let operation = text_operation(request, state.calls(), state, deployment, call_id);
-    let context = DispatchContext::start(CallInputs {
-        now: SystemTime::now,
-        id: Uuid::new_v4,
-        deadline: None,
-        privacy: false,
-    });
-    let answered = state.dispatch.execute(operation, &context).await;
-    let mut result = match answered {
+    let operation = dispatch_operation(state, request, deployment, call_id);
+    let context = dispatch_context();
+    let mut result = match state.dispatch.execute(operation, &context).await {
         Ok(CallResult::TextCompletion(completion)) => completion,
         Ok(CallResult::TextStream(stream)) => {
-            return streaming::render(stream, deployment, call_id, started);
+            return streaming::render(stream, deployment, call_id, started, state.include_call_id)
+                .await;
         }
         Ok(_) => {
             let unbuilt = DispatchError::NotBuilt {
@@ -234,14 +227,29 @@ async fn execute(
     chat_response(&result, deployment, call_id, state, started)
 }
 
-// the dispatch operation for the route's parsed request: a stream or a buffered completion
-fn text_operation(
-    request: CompletionRequest,
-    calls: Arc<CompletionCalls>,
+// one dispatch context per request: a call id, a clock and no deadline until the request sets one
+fn dispatch_context() -> DispatchContext<'static> {
+    DispatchContext::start(CallInputs {
+        now: SystemTime::now,
+        id: Uuid::new_v4,
+        deadline: None,
+        privacy: false,
+    })
+}
+
+// the operation a completion request dispatches to, with the provider calls behind it
+fn dispatch_operation(
     state: &CompletionState,
+    request: CompletionRequest,
     deployment: &ChatDeployment,
     call_id: &str,
 ) -> Operation {
+    let calls = Arc::new(CompletionCalls {
+        state: Arc::clone(&state.state),
+        execution: Arc::clone(&state.execution),
+        counter: state.counter.clone(),
+        anthropic: state.anthropic.clone(),
+    });
     let streaming = request.stream == Some(true);
     let call = TextCompletionRequest {
         call_id: call_id.to_owned(),

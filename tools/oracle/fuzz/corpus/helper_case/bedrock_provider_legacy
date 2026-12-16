@@ -1,0 +1,5 @@
+kind: helper
+name: bedrock-provider-legacy-boto-credentials
+env: {}
+call: {"bedrock_provider": {"model": "invoke/meta.llama", "provider": "legacy", "drops": [], "params": {}}}
+compare: {ignore: []}

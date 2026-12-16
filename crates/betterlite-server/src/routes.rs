@@ -1,8 +1,12 @@
+use crate::admission_control::{AdmissionControl, AdmissionStack};
+use crate::app::inference::native_compaction;
+use crate::middleware::request_root_paths::RootPaths;
+use betterlite_config::types::Config;
 mod access_group_read;
 mod access_group_write;
 mod agent_daily_activity;
 mod agent_discovery;
-mod anthropic_messages;
+pub(crate) mod anthropic_messages;
 mod assistant_object;
 mod assistant_runs;
 mod assistant_thread;
@@ -35,11 +39,13 @@ mod customer_update;
 mod customer_validation;
 mod debug_report;
 pub(crate) mod embeddings;
+pub(crate) mod fallback_management;
 pub(crate) mod file_content;
 mod file_read;
 mod file_upload;
 mod image;
 mod jwt_mapping_api;
+pub(crate) mod key_auth;
 mod key_block;
 mod key_bulk_update;
 mod key_delete;
@@ -94,15 +100,15 @@ mod tag_reads;
 mod tag_writes;
 mod team_activity;
 mod team_callbacks;
-mod team_create;
+pub(crate) mod team_create;
 mod team_delete;
 mod team_info;
 mod team_lists;
 mod team_logging_controls;
 mod team_member_bulk;
-mod team_member_delete;
+pub(crate) mod team_member_delete;
 mod team_member_resets;
-mod team_member_writes;
+pub(crate) mod team_member_writes;
 mod team_merge_patch;
 pub(crate) mod team_models;
 mod team_state;
@@ -134,17 +140,15 @@ use crate::error_body::json_error;
 use crate::model_list::model_routes;
 use crate::scim::scim_router;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 use axum::Json;
 use axum::Router;
 use axum::error_handling::HandleErrorLayer;
-use axum::extract::{Extension, State};
+use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::middleware;
-use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
 use serde::Serialize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tower::ServiceBuilder;
 use tower::timeout::TimeoutLayer;
@@ -248,7 +252,6 @@ macro_rules! stub_router {
             .merge(file_read::routes($state))
             .merge(key_block::handlers::mount(key_block::deps::build($state)))
             .merge(key_list::routes($state))
-            .merge(login::routes($state))
             .merge(model_group_budget::routes($state))
             .merge(model_info_v2::routes($state))
             .merge(model_public_settings::routes($state))
@@ -269,12 +272,7 @@ macro_rules! stub_router {
     };
 }
 
-pub(crate) fn router(
-    state: Arc<ServerState>,
-    shutting_down: Arc<AtomicBool>,
-    chat: Router,
-    embeddings: Router,
-) -> Router {
+pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) -> Router {
     let auth = AuthSettings {
         master_key: state.config.general_settings.master_key.clone(),
         routes: state.config.sections.auth_route_patterns.clone(),
@@ -283,12 +281,13 @@ pub(crate) fn router(
     let outside_state = Arc::clone(&state);
     let outside_gate = cost_estimate_router::routes(&state)
         .merge(compliance_router::routes(&state))
+        .merge(fallback_management::routes(&state))
         .route_layer(middleware::from_fn_with_state(
             auth.clone(),
             auth_route_patterns::stage,
         ))
         .layer(Extension(outside_state));
-    let application = base_application(shutting_down)
+    let application = base_application()
         .merge(model_routes(&state.config.model_list))
         .merge(chat)
         .merge(embeddings)
@@ -305,63 +304,53 @@ pub(crate) fn router(
         .layer(Extension(state))
         .merge(outside_gate);
     router = router.merge(app::mount_public(Router::new(), &public_state));
+    router = router.merge(login::routes(&public_state));
     app::wrap(router, &public_state)
 }
 
-fn base_application(shutting_down: Arc<AtomicBool>) -> Router {
-    let timeout_layers = ServiceBuilder::new()
-        .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
-            json_error(
-                StatusCode::REQUEST_TIMEOUT,
-                "request timed out",
-                "invalid_request_error",
-                "408",
-            )
-        }))
-        .layer(TimeoutLayer::new(Duration::from_secs(30)));
-    Router::new()
-        .route("/health/liveliness", get(health_liveliness))
-        .route("/health/liveness", get(health_liveliness))
-        .route("/health/readiness", get(health_readiness))
-        .with_state(shutting_down)
-        .fallback(|| async {
-            (
-                StatusCode::NOT_FOUND,
-                Json(NotFoundBody {
-                    detail: "Not Found",
-                }),
-            )
-        })
-        .layer(timeout_layers)
+fn base_application() -> Router {
+    with_request_timeout(Router::new().fallback(|| async {
+        (
+            StatusCode::NOT_FOUND,
+            Json(NotFoundBody {
+                detail: "Not Found",
+            }),
+        )
+    }))
 }
 
-async fn health_liveliness(State(shutting_down): State<Arc<AtomicBool>>) -> Response {
-    if shutting_down.load(Ordering::Acquire) {
-        return shutdown_health_response();
-    }
-    Json("I'm alive!").into_response()
+pub(crate) fn with_request_timeout(router: Router) -> Router {
+    router.layer(
+        ServiceBuilder::new()
+            .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
+                json_error(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "request timed out",
+                    "invalid_request_error",
+                    "408",
+                )
+            }))
+            .layer(TimeoutLayer::new(Duration::from_secs(30))),
+    )
 }
-async fn health_readiness(State(shutting_down): State<Arc<AtomicBool>>) -> Response {
-    if shutting_down.load(Ordering::Acquire) {
-        return shutdown_health_response();
-    }
-    Json(ReadinessBody { status: "healthy" }).into_response()
-}
-fn shutdown_health_response() -> Response {
-    let body = ShutdownBody {
-        status: "shutting_down",
-    };
-    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
-}
-#[derive(Serialize)]
-struct ShutdownBody {
-    status: &'static str,
-}
-#[derive(Serialize)]
-struct ReadinessBody {
-    status: &'static str,
-}
+
 #[derive(Serialize)]
 struct NotFoundBody {
     detail: &'static str,
+}
+
+pub(crate) fn guarded(stacked: Router, config: &Config, shared: &Shared) -> Router {
+    let registry = Arc::clone(&shared.prometheus_registry);
+    let admission = AdmissionControl::from_settings(&config.sections.admission_control, registry);
+    let stack = AdmissionStack {
+        admission: Arc::new(admission),
+        in_flight: Arc::clone(&shared.in_flight),
+    };
+    let admitted = stack.wrap(stacked);
+    let root_wrapped = match RootPaths::from_settings(&config.sections.request_root_paths) {
+        Some(paths) => paths.wrap(admitted),
+        None => admitted,
+    };
+    let scalar_root = config.sections.request_root_paths.server_root_path.clone();
+    native_compaction::install(root_wrapped, scalar_root)
 }

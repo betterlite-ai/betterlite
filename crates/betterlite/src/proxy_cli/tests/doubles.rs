@@ -9,6 +9,7 @@ use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::serving::{StartupDatabase, StartupFuture};
 use betterlite_server_ops::worker_options::LaunchPlan;
@@ -21,8 +22,8 @@ use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ProxyServe, ServeError, ShutdownStep, ShutdownSteps, StartupStep,
-    StartupSteps, StepError, TracingSession,
+    AgentGrantMigration, ProxyServe, ServeAddress, ServeError, ShutdownStep, ShutdownSteps,
+    StartupStep, StartupSteps, StepError, TracingSession,
 };
 use crate::proxy_cli::deps::ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,
@@ -267,8 +268,11 @@ impl LifespanRunner for RecordingRunner {
                 .run(
                     inputs.config,
                     &inputs.environment,
-                    &inputs.host,
-                    inputs.port,
+                    ServeAddress {
+                        host: &inputs.host,
+                        port: inputs.port,
+                    },
+                    Arc::clone(&inputs.python_hooks),
                 )
                 .await
                 .unwrap();
@@ -389,9 +393,10 @@ impl ProxyServe for RecordingServe {
         &'serve self,
         config: Config,
         _environment: &'serve BTreeMap<String, String>,
-        host: &'serve str,
-        port: u16,
+        address: ServeAddress<'serve>,
+        _python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
+        let ServeAddress { host, port } = address;
         self.recorder.push(format!(
             "serve {host}:{port} models={}",
             config.model_list.len()

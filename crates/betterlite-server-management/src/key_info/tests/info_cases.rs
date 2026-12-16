@@ -2,12 +2,14 @@ use std::slice::from_ref;
 use std::sync::atomic::Ordering;
 
 use betterlite_auth::user_roles::UserRole;
+use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 
 use super::super::info::{KeyInfoError, info, not_found_exception};
+use super::super::source::KeyInfoSourceError;
 use super::support::{
-    FakeSource, FakeSpend, Hours, caller, context, info_fields, json, key_team, no_teams, now, row,
-    sha256, text,
+    FakeSource, FakeSpend, Hours, PERMISSION_DUMP, caller, context, info_fields, json, key_team,
+    no_teams, now, row, sha256, text,
 };
 
 #[tokio::test]
@@ -39,7 +41,73 @@ async fn info_default_key() {
     assert!(!info.contains_key("token"));
     assert_eq!(info.get("status"), Some(&text("active")));
     assert_eq!(info.get("user_id"), Some(&text("owner-1")));
+    assert_eq!(info.get("organization_id"), Some(&JsonData::Null));
+    assert_eq!(info.get("jwt_key_mappings"), Some(&JsonData::Null));
+    assert_eq!(info.get("policies"), Some(&json("[]")));
     assert!(source.deleted_reads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn info_live_token_relations() {
+    let source = FakeSource::default();
+    *source.live.lock().unwrap() = Some(row(
+        r#"{"token":"hash-live","key_alias":"ops","organization_id":"org-1",
+            "policies":["audit"],"litellm_budget_table":{"max_budget":12.5},
+            "metadata":"{\"description\":\"daily\"}",
+            "jwt_key_mappings":[{"claim_value":"private"}]}"#,
+    ));
+    let spend = FakeSpend::default();
+    let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
+    let response = info(
+        &source,
+        &spend,
+        &auth,
+        Some("hash-live"),
+        &context(&no_teams(), now(), &Hours),
+    )
+    .await
+    .unwrap();
+    let fields = info_fields(&response);
+    assert_eq!(fields.get("jwt_key_mappings"), Some(&JsonData::Null));
+    assert_eq!(
+        fields.get("litellm_organization_table"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(fields.get("litellm_project_table"), Some(&JsonData::Null));
+    assert_eq!(fields.get("organization_id"), Some(&text("org-1")));
+    assert_eq!(fields.get("policies"), Some(&json(r#"["audit"]"#)));
+    assert_eq!(
+        fields.get("metadata"),
+        Some(&json(r#"{"description":"daily"}"#))
+    );
+    assert_eq!(
+        fields.get("litellm_budget_table"),
+        Some(&json(r#"{"max_budget":12.5}"#))
+    );
+    assert!(!fields.contains_key("org_id"));
+    assert!(!fields.contains_key("token"));
+}
+
+#[tokio::test]
+async fn info_malformed_token_json() {
+    let source = FakeSource::default();
+    *source.live.lock().unwrap() = Some(row(r#"{"token":"hash-live","metadata":"{"}"#));
+    let spend = FakeSpend::default();
+    let auth = caller(Some(UserRole::ProxyAdmin), Some("sk-admin"), None);
+    let error = info(
+        &source,
+        &spend,
+        &auth,
+        Some("hash-live"),
+        &context(&no_teams(), now(), &Hours),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        KeyInfoError::Source(KeyInfoSourceError::Token(_))
+    ));
+    assert_eq!(source.attach_count.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -125,6 +193,7 @@ async fn info_latest_archive() {
     let info = info_fields(&response);
     assert_eq!(info.get("status"), Some(&text("deleted")));
     assert_eq!(info.get("deleted_by"), Some(&text("admin-1")));
+    assert!(!info.contains_key("jwt_key_mappings"));
     assert!(!info.contains_key("token"));
 }
 
@@ -194,10 +263,7 @@ async fn info_status_and_permission(
     .unwrap();
     let info = info_fields(&response);
     assert_eq!(info.get("status"), Some(&text(expected)));
-    assert_eq!(
-        info.get("object_permission"),
-        Some(&json(r#"{"id":"perm-1"}"#))
-    );
+    assert_eq!(info.get("object_permission"), Some(&json(PERMISSION_DUMP)));
     assert_eq!(source.attach_count.load(Ordering::SeqCst), 1);
 }
 

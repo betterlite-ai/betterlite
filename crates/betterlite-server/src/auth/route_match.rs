@@ -1,4 +1,6 @@
+use crate::api::vector_store_routes::{Operation, search_method_error};
 use axum::Json;
+use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::middleware::Next;
@@ -14,14 +16,21 @@ use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
+use crate::api::vector_search_routes::{INDEX_PATH, search_id};
+use crate::auth::auth_errors::raised_exception;
+use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::auto_router_read_api::READ_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
+use crate::error_body::json_error;
 use crate::management::spend_facets::PATHS as SPEND_FACET_PATHS;
 use crate::router_settings::ROUTE_PATHS;
 use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
 use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
+use crate::state::ServerState;
+use crate::virtual_key_auth::authorize;
+use std::sync::Arc;
 
 mod tests;
 
@@ -143,6 +152,7 @@ struct NotFoundBody {
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
+        || check_route_access(route, auxiliary_routes::SELF_MANAGED_ROUTES)
         || SPEND_FACET_PATHS.contains(&route)
         || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
@@ -155,6 +165,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
+        || vector_route(route, method)
         || route == CACHE_ACTIVITY_PATH
         || route == EVENT_LOGGING_PATH
         || route == MAKE_PUBLIC_PATH
@@ -176,10 +187,9 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || RESOURCE_ROUTE_PATTERNS
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern));
-    if !recognized {
-        return Err(RouteMatchError::Unrecognized);
-    }
-    Ok(())
+    recognized
+        .then_some(())
+        .ok_or(RouteMatchError::Unrecognized)
 }
 
 // The organization paths the dashboard pages request, including the v2 PATCH template
@@ -196,10 +206,32 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
     }
+    if let Some(response) = search_method_error(&route, request.method()) {
+        return response;
+    }
     let method = request.method().as_str().to_owned();
-    match admit(&route, &method) {
-        Ok(()) => next.run(mark_admitted(request)).await,
-        Err(error) => error.into_response(),
+    if let Err(error) = admit(&route, &method) {
+        return error.into_response();
+    }
+    let mut admitted = mark_admitted(request);
+    // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
+    if matches!(
+        Operation::resolve(&route, &method),
+        Some(Operation::List | Operation::Retrieve(_) | Operation::Delete(_))
+    ) {
+        *admitted.body_mut() = Body::empty();
+    }
+    if vector_route(&route, &method) {
+        return vector_auth(admitted, next).await;
+    }
+    next.run(admitted).await
+}
+
+fn vector_route(path: &str, method: &str) -> bool {
+    match (method, path) {
+        ("GET" | "POST", INDEX_PATH) | ("POST", "/vector_stores" | "/v1/vector_stores") => true,
+        ("POST", candidate) if search_id(candidate).is_some() => true,
+        _ => Operation::resolve(path, method).is_some(),
     }
 }
 
@@ -220,4 +252,46 @@ pub fn decoded_route_path(path: &str) -> Option<String> {
         .decode_utf8()
         .ok()
         .map(std::borrow::Cow::into_owned)
+}
+
+// B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
+async fn vector_auth(request: Request, next: Next) -> Response {
+    let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
+        return next.run(request).await;
+    };
+    let Some(master) = server.config.general_settings.master_key.clone() else {
+        return next.run(request).await;
+    };
+    match Box::pin(authorize(
+        server,
+        Some(master),
+        request,
+        stage_failure_response,
+    ))
+    .await
+    {
+        Ok(authorized) => next.run(authorized).await,
+        Err(denial) => {
+            let failure = denial.failure.as_deref();
+            if matches!(failure, Some(StageFailure::AuthRequestPolicy(_))) {
+                return *denial.response;
+            }
+            let exception = failure.and_then(raised_exception);
+            // A database outage also answers no_db_connection, but with the 503 LiteLLM's handler derives from its code.
+            if matches!(failure, Some(StageFailure::Authentication(_)))
+                || denial.response.status() == StatusCode::UNAUTHORIZED
+                || exception.is_some_and(|error| {
+                    error.error_type == "no_db_connection" && error.code == "400"
+                })
+            {
+                return json_error(
+                    StatusCode::UNAUTHORIZED,
+                    "the API key is not valid",
+                    "authentication_error",
+                    "401",
+                );
+            }
+            *denial.response
+        }
+    }
 }

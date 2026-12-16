@@ -1,0 +1,13 @@
+id: B10360
+milestone: M8 platform
+title: One routed store value, and the read replica for startup, auth and the server's state and routes
+status: todo
+depends_on: [B10358, B10359, B10361, B10365, B8610, B10298, B10293, B10321, B10315, B10322, B10327, B10324, B8660, B10320, B8636, B8804, B8646, B10344, B10325]
+file: tasks/B10360-read-replica-routing.yaml
+covers: []
+parent: B8613
+split_from: B10358
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -168,6 +168,7 @@ pub(super) fn decode(call: &Call, upstream: Upstream) -> Result<OperationResult,
         model: call.client_model.clone().filter(|model| !model.is_empty()),
         choices: output,
         system_fingerprint: None,
+        service_tier: None,
         usage,
     };
     Ok(OperationResult::Chat(ChatCompletion::AiohttpOpenAi(

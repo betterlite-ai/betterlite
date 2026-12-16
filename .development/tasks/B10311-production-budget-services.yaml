@@ -1,0 +1,101 @@
+id: B10311
+title: Production limiter and settlement parts for the one BudgetServices
+description: >-
+  This is a part of B8610. B8481's `BudgetServices::new(spend_counter_cache, settlement, parts, reservations_enabled)`
+  (crates/betterlite-server/src/budget_services.rs) is on main, but only its tests build `LimiterParts` and
+  `SettlementParts`. B8610 holds the one BudgetServices in Shared as `budget`, so this task writes the production
+  assembly it calls, over inputs B8610 hands in, and tests it alone. It needs no lifespan value of its own, so it runs
+  beside the lifespan chain.
+
+
+  Entry point. crates/betterlite-server/src/budget_services/production.rs (the skeleton declares `pub mod production;`
+  in budget_services.rs) exports `ProductionBudget` with public fields `db: Option<Arc<PostgresStore>>`, `auth_cache:
+  Arc<AuthCache<DualCache<LocalMemoryOps>>>` (the auth cache the lifespan makes, which is B3003's source spend cache),
+  `catalog: Arc<ModelCatalog>` (Shared's bundled_catalog), `tasks: TaskTracker` (the server's tracker) and
+  `reservations_enabled: bool`, and `pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError>`, where `Budget` holds
+  `spend_counter_cache: Arc<DualCache<LocalMemoryOps>>` and `services: Arc<BudgetServices>`. B8610 puts both in Shared,
+  so the auth slots, B1225's admission slot and the edge's release layer share one limiter and one counter cache.
+
+
+  The values, each made once in build:
+
+  spend_counter_cache is LiteLLM's module-level `DualCache(default_in_memory_ttl=UserAPIKeyCacheTTLEnum.in_memory_cache_ttl)`
+  (proxy_server.py L2614), memory only: nothing in open-source LiteLLM attaches a Redis client to it, so its
+  redis_cache stays None and every `spend_counter_cache.redis_cache is not None` branch is the memory path. The TTL is 60 seconds (UserAPIKeyCacheTTLEnum, L1888-L1889).
+
+  LimiterParts: `durations` is betterlite-server-management's `key_info::spend::OwnedDurations` over jiff's `TimeZoneDatabase::from_env()`, the
+  parser key_info's production reseed uses (duration_in_seconds); `catalog` is a new `CatalogBedrock` in this module
+  implementing betterlite-auth's `BedrockCatalog` the way model_max_budget_limiter.py's `_bedrock_candidates`
+  (L184-L197) does: `base_model` is betterlite-context's `get_bedrock_base_model`, and `prices_as_bedrock` is true only
+  when the model catalog has an entry for that base model whose litellm_provider starts with "bedrock"; `clock` is
+  betterlite-auth model_budget_limiter::clock::SystemClock; `spend_clock` the wall clock in seconds as the routing value
+  store's `Clock`; `budget_exceeded_status` is betterlite-auth's `BUDGET_EXCEEDED_STATUS`, the 422 that
+  `litellm.budget_exceeded_status_code` defaults to (auth_key_budgets::key_budget); `tasks` the
+  given tracker.
+
+  SettlementParts, only when `db` is Some: `batch` is betterlite-auth's `SpendCounterScope` default; `reseed` is the
+  production reseed over `SqlSpendCounterRows` on the store; `sources` the auth cache. key_info/spend.rs in
+  betterlite-server-management already builds that reseed in its private `reseed_plan` with RESEED_LOCKS,
+  RESEED_GATE_SLOTS and RESEED_DEADLINE_SECONDS. Do not copy it: move the constructor and its three constants into
+  crates/betterlite-auth/src/spend_reseed/production.rs (the skeleton declares `pub mod production;` in
+  spend_reseed.rs) as `pub fn production_reseed(store: PostgresStore, durations: Arc<dyn DurationParser + Send +
+  Sync>, tasks: TaskTracker) -> SpendCounterReseed<SqlSpendCounterRows>`, and make key_info call it, keeping what its
+  tests assert. Without a database settlement is None.
+
+  B8610 sets reservations_enabled to `!config.sections.budget_admission_handoff.disable_budget_reservation`
+  (general_settings.disable_budget_reservation, false by default). With reservations enabled and no database,
+  BudgetServices::new answers its typed error and build returns it; B8610 stops run with it before it binds.
+
+
+  Tests in budget_services/production/tests.rs (names start with `production_budget_`): without a database and with
+  disable_budget_reservation true, build succeeds and spend_counters() is None; without a database and reservations on,
+  build fails with the typed error; with a database (betterlite-postgres-fixture's PostgresFixture on the nextest Postgres server, as roi_spend/tests.rs uses it)
+  build succeeds and spend_counters() is Some; CatalogBedrock answers true and the vendor split for a catalog entry
+  priced as bedrock and false for "azure/gpt-4.1"; the counter cache has no Redis client. The existing key_info tests
+  keep passing after the reseed move. No oracle case: the limiter's behavior reaches a client through B8660 and B8680,
+  which add the cases.
+scope:
+  paths:
+    - "crates/betterlite-server/src/budget_services/tests.rs"
+    - "crates/betterlite-server/src/budget_services/error.rs"
+    - crates/betterlite-server/src/budget_services/production.rs
+    - crates/betterlite-server/src/budget_services/production/**
+    - crates/betterlite-auth/src/spend_reseed/production.rs
+    - crates/betterlite-auth/src/spend_reseed/production/**
+    - crates/betterlite-server-management/src/key_info/spend.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2614-L2617
+    why: spend_counter_cache and the one model_max_budget_limiter built over it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/model_max_budget_limiter.py#L172-L197
+    why: The budget model candidates and the Bedrock gate CatalogBedrock ports.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L3044-L3075
+    why: The spend counter batch scope over spend_counter_cache.redis_cache.
+dod:
+  - text: build makes one memory-only spend counter cache and one BudgetServices from production limiter and settlement parts, with settlement only over a database and the typed error when reservations are on without one.
+    proof: [production-budget-tests]
+  - text: The reseed constructor lives once in betterlite-auth and key_info calls it unchanged.
+    proof: [production-budget-tests, key-info-regression]
+checks:
+  optional: []
+  commands:
+    - id: production-budget-tests
+      why: a part is a test fake, settlement exists without a database, the Bedrock gate splits non-Bedrock ids, or the counter cache gets Redis
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^budget_services::production::/)'
+    - id: key-info-regression
+      why: moving the reseed constructor changed what key_info's window reads do
+      run: grep -q 'pub fn production_reseed' crates/betterlite-auth/src/spend_reseed/production.rs && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_info::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Holding Budget in Shared, passing the lifespan's database, auth cache and tracker, and stopping run on the error: B8610."
+  - "Handing the limiter ports to the auth slots and the reservation call: B8660. The release layer: B8680."
+  - "The limiter, settlement and reseed logic themselves: B8481, B3003 and their parts, on main."
+pitfalls:
+  - "LiteLLM's docstring says the counter cache has a Redis backend when available, but no open-source line sets spend_counter_cache.redis_cache; giving it the usage Redis would change which counters pods share."
+  - "_bedrock_candidates gates on the cost map's litellm_provider, not on a vendor list, so gpt-image-1.5 must not split into a vendor and a model."
+  - "Two reseed constructors would let the lock count, gate slots and deadline drift between key_info and the budget services."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,73 @@
+id: B10340
+title: prompt_cache_prediction becomes a success logger over the usage cache, fed the upstream request from the logging state
+description: >-
+  prompt_cache_prediction is a logger only in LiteLLM: PromptCacheObserver.async_log_success_event reads kwargs'
+  httpx_response (its request and status), standard_logging_object and first_api_call_start_time, and writes the
+  observed prefix to the internal usage cache (prompt_cache_prediction.py L79-L142). B3122 built the observer
+  (betterlite-logging cache_observer/observer.rs), and its SuccessEvent needs the upstream request's url, headers and
+  body (WireRequest, cache_observer.rs L27-L31). Nothing wraps it as a CallbackLogger, ObservationCache has no
+  production impl (cache_observer.rs L61), and SuccessCall carries no upstream exchange (callback_logger/event.rs
+  L18-L22): B9840's `LoggingState.httpx_response` keeps the response's status, headers and body but not the request
+  (logging_state.rs L84-L85). This task builds the hook object B10336's map installs and the path its event data
+  takes. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  In betterlite-logging: LoggingState gains `upstream_request: Option<UpstreamRequest>` (url, headers, body, next to
+  httpx_response and None in LoggingState::new), and SuccessCall gains `upstream: Option<Arc<UpstreamExchange>>` (that
+  request and httpx_response's status), set in logging_success/delivery.rs's success_call when both are present and
+  None otherwise; update the other SuccessCall literals. cache_observer/logger.rs holds `PromptCacheLogger` over one
+  PromptCacheObserver: `reads_call_details` answers true, and async_log_success_call builds the observer's SuccessEvent
+  from the LoggerEvent's payload, stream flag and completion fields and the call's upstream exchange and response, and
+  returns without a write when the exchange is absent, as LiteLLM returns when _Event fails to validate (L97-L105).
+
+
+  In proxy_logging/adapters/prompt_cache.rs and prompt_cache/: ObservationCache over the internal usage DualCache
+  (get, set with the TTL and local_only, has_redis), and `pub fn prompt_cache_hook(usage_cache) -> PromptCacheHook`
+  with one PromptCacheObserver over that cache and betterlite-anthropic's ObservedCacheParser, answered both as a
+  ProxyCallback with class_name `PromptCacheObserver` and every override false and as the PromptCacheLogger.
+
+
+  Tests: in betterlite-logging cache_observer/logger/tests.rs (names start with `prompt_cache_logger_`), a success call
+  with an Anthropic messages exchange and a cache-creation response stores the observation, one without the exchange
+  stores nothing, and a cache hit or a non-200 status stores nothing; in proxy_logging/adapters/prompt_cache/tests.rs
+  (names start with `prompt_cache_`), the cache writes local_only values to memory only and reads back what it wrote,
+  and the ProxyCallback side leaves request data unchanged.
+scope:
+  paths:
+    - crates/betterlite-logging/src/cache_observer/logger.rs
+    - crates/betterlite-logging/src/cache_observer/logger/**
+    - crates/betterlite-logging/src/cache_observer.rs
+    - crates/betterlite-logging/src/callback_logger/event.rs
+    - crates/betterlite-logging/src/callback_logger/tests.rs
+    - crates/betterlite-logging/src/logging_success/delivery.rs
+    - crates/betterlite-logging/src/logging_state.rs
+    - crates/betterlite-server-inference/src/shadow_eval_logger/tests/support.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/prompt_cache.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/prompt_cache/**
+    - crates/betterlite-server/src/proxy_logging/adapters.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/prompt_cache_prediction.py#L79-L142
+    why: The observer reads httpx_response's request and writes to the internal usage cache.
+dod:
+  - text: A success call that carries an Anthropic messages exchange stores the observed prefix in the usage cache through the one observer, and a call without one stores nothing.
+    proof: [prompt-cache-tests]
+  - text: prompt_cache_hook answers one object as both the inert proxy hook and the logger B10336 installs.
+    proof: [prompt-cache-tests]
+checks:
+  optional: []
+  commands:
+    - id: prompt-cache-tests
+      why: the observer is never fed the upstream request, writes to a second cache, or the hook and logger are two objects
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^cache_observer::logger::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::adapters::prompt_cache::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Placing the hook in the builtin map and registering its logger: B10336, called from application() by B8742."
+  - "Recording the upstream request and httpx_response on the /v1/messages request state and running its success logging: B10347 for full replies and B10348 for streams. They depend on this task, not the reverse, since B8803 and B8804 already reach it through B8742 and B10336. The HTTP cases: B9280."
+pitfalls:
+  - "Leave the exchange None unless both the request and the response status are on the state; a partial exchange would store a wrong prefix."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

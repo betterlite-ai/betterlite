@@ -1,9 +1,12 @@
+pub mod callback_lists;
 pub mod callbacks;
+pub mod config_params;
 mod credentials;
 pub mod database;
 pub mod error;
 mod json;
 pub mod ports;
+pub mod router_port;
 mod router_settings;
 mod router_sync;
 mod steps;
@@ -55,7 +58,7 @@ pub struct DeploymentSync {
     data: ReconcileData,
     master_key_set: bool,
     reconcile_lock: ModelReconcileLock,
-    catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
+    pub(crate) catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
     callbacks: Mutex<CallbackState>,
     router_settings: Mutex<RouterRuntimeSettings>,
     config_sync: SubscriberSlot,

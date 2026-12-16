@@ -57,7 +57,7 @@ pub struct BackgroundJobInputs {
     pub heartbeat: Arc<dyn WorkerHeartbeat>,
     pub prometheus_budget: PrometheusBudget,
     pub ptu_rollup: Arc<dyn PtuRollupJobs>,
-    pub router: RouterHandle,
+    pub router: Arc<RouterHandle>,
     pub slack_alerting: Option<SlackAlerting>,
     pub spend_capture_rate: Arc<dyn CaptureRateJobs>,
     pub spend_exports: Arc<dyn SpendExports>,

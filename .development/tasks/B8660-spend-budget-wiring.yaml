@@ -51,6 +51,8 @@ dod:
     proof: [admission-removed]
   - text: A key or team with a zero model cap is refused on /v1/chat/completions for that model and a key is served for a model outside its map, the same as LiteLLM.
     proof: [new-cases, oracle]
+  - text: A JWT-authenticated user with a zero model cap is refused on /v1/chat/completions for that model through B053's JWT path, the same as LiteLLM (jwt-user-model-zero-cap.yaml, the case B053 leaves to this task).
+    proof: [new-cases, oracle]
   - text: The central checks slot's router and budget cells hold shared.router_views and shared.budget, so key, team and tag budget reads answer instead of refusing with 503.
     proof: [budget-tests]
 checks:
@@ -69,6 +71,7 @@ oracle_cases:
   - tools/oracle/cases/budget-services/key-model-zero-cap.yaml
   - tools/oracle/cases/budget-services/key-model-not-capped.yaml
   - tools/oracle/cases/budget-services/team-model-zero-cap.yaml
+  - tools/oracle/cases/budget-services/jwt-user-model-zero-cap.yaml
 deviations: []
 out_of_scope:
   - "BudgetServices, its adapters and its constructor: B8481. Holding it in Shared as budget: B8610."

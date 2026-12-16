@@ -1,11 +1,13 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::jwt_settings::records::{OverridePath, RoutingOverride, Selector};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -13,14 +15,15 @@ use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 use tracing::Level;
 
+use crate::agent_identity::error::AgentIdentityError;
 use crate::agent_policy::{ManagedAgentContext, ManagedAgentMode};
 use crate::auth_backend_dispatch::claims::VerifiedClaims;
 use crate::auth_backend_dispatch::dispatch::{JwtDispatch, Outcome, dispatch_jwt};
 use crate::auth_backend_dispatch::mapping::MANAGED_AGENT_MAPPING;
 use crate::auth_backend_dispatch::ports::{
-    AccountEmail, AccountLookup, AgentIdentity, AuthBackend, BUDGETS_MISSING, ClaimsVerification,
-    JwtKeyMapping, LookupFailure, MappingOutcome, ModelFacts, ModelResolver, PendingAutoRegister,
-    Ports, PortsError, ProjectLookup, RequestContext, UserBudgets,
+    AccountEmail, AccountLookup, AgentIdentity, AuthBackend, AuthError, BUDGETS_MISSING,
+    ClaimsVerification, JwtKeyMapping, LookupFailure, MappingOutcome, ModelFacts, ModelResolver,
+    PendingAutoRegister, Ports, PortsError, ProjectLookup, RequestContext, UserBudgets,
 };
 use crate::auth_backend_dispatch::settings::DispatchSettings;
 use crate::auth_backend_dispatch::standard::ADMIN_SENTINEL;
@@ -816,4 +819,67 @@ async fn budget_429_envelope() {
     assert_eq!(exception.param, None);
     assert_eq!(exception.code, "429");
     assert_eq!(exception.message, "over the gpt-4o model budget");
+}
+
+// JWTHandler.auth_jwt raises expired_key with its own type and 401; the dispatch returns that envelope unchanged.
+#[tokio::test]
+async fn expired_key_envelope_passes_through() {
+    let expired = ProxyException::new(ProxyExceptionInit {
+        message: "Token Expired".to_owned(),
+        error_type: "expired_key".to_owned(),
+        param: None,
+        code: ExceptionCode::Status(401),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    });
+    let mut parts = Parts::new(token(&[]));
+    let mut backend = FakeBackend::new(parts.order.clone(), authenticated(token(&[])));
+    backend.failure = Some(AuthError::Failure(Box::new(AuthFailure::Proxy {
+        exception: expired,
+        invalid_virtual_key: false,
+    })));
+    parts.backend = Arc::new(backend);
+    let failure = run_dispatch(&parts, &DispatchSettings::default(), false)
+        .await
+        .unwrap_err();
+    let projected = as_proxy_exception(&failure);
+    let exception = projected.exception();
+    assert_eq!(exception.error_type, "expired_key");
+    assert_eq!(exception.message, "Token Expired");
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.param, None);
+}
+
+// B8646's identity failure still converts to the status it carries, so a 503 stays a 503.
+#[tokio::test]
+async fn identity_failure_keeps_its_status() {
+    let mut parts = Parts::new(token(&[]));
+    let mut backend = FakeBackend::new(parts.order.clone(), authenticated(token(&[])));
+    backend.failure = Some(AuthError::Identity(AgentIdentityError {
+        status: 503_u16,
+        message: "identity policy unavailable".to_owned(),
+    }));
+    parts.backend = Arc::new(backend);
+    let failure = run_dispatch(&parts, &DispatchSettings::default(), false)
+        .await
+        .unwrap_err();
+    let projected = as_proxy_exception(&failure);
+    let exception = projected.exception();
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.message, "identity policy unavailable");
+    assert_eq!(exception.code, "503");
+    assert_eq!(exception.param.as_deref(), Some("None"));
+}
+
+// user_api_key_auth_from_result marks a delegated managed-agent JWT, and admission consumes the proof once.
+#[test]
+fn verified_delegation_constructor_consumed_once() {
+    let mut delegated = token(&[("user_id", "agent-1")]).verified_delegation();
+    assert!(delegated.take_delegation_verified());
+    assert!(!delegated.take_delegation_verified());
+
+    // a key the standard builder constructs carries no delegation proof
+    let mut plain = token(&[("user_id", "user-1")]);
+    assert!(!plain.take_delegation_verified());
 }

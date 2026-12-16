@@ -16,6 +16,7 @@ aws-config = { version = "=1.12.0", default-features = false, features = ["defau
 aws-credential-types = "=1.3.1"
 axum = { workspace = true, features = ["query", "ws"] }
 base64 = "0.23.1"
+betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-azure = { path = "../betterlite-azure" }
 betterlite-cache = { path = "../betterlite-cache" }
@@ -33,11 +34,13 @@ betterlite-ocr = { path = "../betterlite-ocr" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-policy = { path = "../betterlite-policy" }
 betterlite-prometheus = { path = "../betterlite-prometheus" }
+betterlite-provider = { path = "../betterlite-provider" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-rate-limit = { path = "../betterlite-rate-limit" }
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-router = { path = "../betterlite-router" }
+betterlite-routes = { path = "../betterlite-routes" }
 betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
@@ -49,6 +52,7 @@ betterlite-server-spend = { path = "../betterlite-server-spend" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 cbc = { version = "0.2.1", features = ["alloc"] }
 chrono = { workspace = true, features = ["clock"] }
+deadpool-postgres.workspace = true
 form_urlencoded = "1.2.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }
 hmac = "0.13.0"
@@ -68,6 +72,7 @@ serde_path_to_error = "0.1.20"
 serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
 sha2.workspace = true
 soft-canonicalize = "0.5.6"
+speedate = "0.18.0"
 strum = { version = "0.28.0", features = ["derive"] }
 subtle.workspace = true
 thiserror.workspace = true
@@ -82,7 +87,9 @@ uuid.workspace = true
 [dev-dependencies]
 base64 = "0.23.1"
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
+betterlite-context = { path = "../betterlite-context" }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
+betterlite-policy = { path = "../betterlite-policy", features = ["fixtures"] }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
@@ -90,7 +97,6 @@ betterlite-server-base = { path = "../betterlite-server-base", features = ["test
 betterlite-server-mcp = { path = "../betterlite-server-mcp" }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
-deadpool-postgres.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }
 hex.workspace = true
 opentelemetry-http = { version = "0.33.1", default-features = false }

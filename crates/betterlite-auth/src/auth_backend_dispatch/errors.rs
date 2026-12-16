@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
-use crate::agent_identity::error::AgentIdentityError;
 use crate::auth_errors::conversion::AuthFailure;
+
+use super::ports::AuthError;
 
 const INTERNAL_SERVER_ERROR: &str = "internal_server_error";
 
@@ -25,13 +26,15 @@ pub fn missing(message: &str) -> Box<AuthFailure> {
     })
 }
 
-// B8646's port keeps the identity failure's own status: policy_unavailable is 503 and the rest carry 403.
 #[must_use]
-pub fn denied(error: AgentIdentityError) -> Box<AuthFailure> {
-    Box::new(AuthFailure::Http {
-        detail: error.message,
-        param: None,
-        status_code: error.status,
-        invalid_virtual_key: false,
-    })
+pub fn denied(error: AuthError) -> Box<AuthFailure> {
+    match error {
+        AuthError::Failure(failure) => failure,
+        AuthError::Identity(identity) => Box::new(AuthFailure::Http {
+            detail: identity.message,
+            param: None,
+            status_code: identity.status,
+            invalid_virtual_key: false,
+        }),
+    }
 }

@@ -1,0 +1,29 @@
+kind: helper
+name: sso-user-values-nonempty-db-models-win
+call:
+  sso_user_values:
+    identity:
+      kind: plain
+      id: sso-1
+      email: sso@example.com
+      first_name: Sso
+      last_name: User
+      display_name: Sso User
+      provider: okta
+      team_ids: []
+      user_role: null
+    user_email: sso@example.com
+    user_info:
+      user_id: user-4
+      user_alias: Sso User
+      user_role: internal_user
+      models: [gpt-4o, claude-3]
+    user_defined_values:
+      models: [gpt-4]
+      user_id: user-4
+      user_email: sso@example.com
+      user_role: internal_user
+      max_budget: null
+      budget_duration: null
+env: {}
+compare: {ignore: []}

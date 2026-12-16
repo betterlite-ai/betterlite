@@ -1,0 +1,24 @@
+kind: helper
+name: cyberark-config-probe-denial-and-wrong-manager
+call:
+  b1648:
+    environment:
+      CYBERARK_API_BASE: "https://boot.example"
+      CYBERARK_API_KEY: "boot-secret"
+    manager: hashicorp_vault
+    steps:
+      - {method: POST, probe: true, role: admin}
+      - {method: POST, probe: true, role: viewer}
+      - {method: POST, probe: true, role: member}
+      - {method: POST, role: admin, body: '{"cyberark_api_key":"new-key"}'}
+      - {method: POST, probe: true, role: admin, auth_status: 0}
+      - {method: POST, probe: true, role: admin, auth_status: 200, whoami_status: 200}
+      - {method: POST, probe: true, role: admin, auth_status: 200, whoami_status: 403}
+      - {method: POST, probe: true, role: admin, auth_status: 200, whoami_status: 0}
+      - {method: POST, probe: true, role: admin, auth_status: 200, whoami_status: 200}
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/responses/4/body/detail, why: "betterlite omits the upstream error text from its 502 detail"}
+    - {pointer: /value/responses/6/body/detail, why: "betterlite omits the upstream error text from its 502 detail"}
+    - {pointer: /value/responses/7/body/detail, why: "betterlite omits the upstream error text from its 502 detail"}

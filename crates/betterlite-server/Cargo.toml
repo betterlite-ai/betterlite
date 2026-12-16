@@ -73,6 +73,7 @@ betterlite-vertex = { path = "../betterlite-vertex" }
 bytes = "1.12.1"
 caseless = "0.2.2"
 chrono = { workspace = true, features = ["clock"] }
+cookie = "0.18.3"
 deadpool-postgres.workspace = true
 form_urlencoded = "1.2.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }
@@ -82,7 +83,7 @@ http = "1.5.0"
 http-body = "1.1.0"
 hyper-util = { workspace = true, features = ["server-auto", "tokio", "service"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
-jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
 multipart-rs = "0.2.3"
 num-traits = "0.2.19"
@@ -159,6 +160,10 @@ path = "src/routes/model_management/model_list_agent_rows.rs"
 [[test]]
 name = "model_info_v2_agent_rows"
 path = "src/routes/model_info_v2/model_list_agent_rows.rs"
+
+[[test]]
+name = "preview_request"
+path = "fuzz/fuzz_targets/preview_request/tests.rs"
 
 [lints]
 workspace = true

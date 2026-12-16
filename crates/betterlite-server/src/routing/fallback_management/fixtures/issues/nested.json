@@ -1,0 +1,14 @@
+[
+  "{\"model\":\"a\",\"fallback_models\":[1]}",
+  [
+    {
+      "type": "string_type",
+      "loc": [
+        "body",
+        "fallback_models",
+        0
+      ],
+      "msg": "Input should be a valid string"
+    }
+  ]
+]

@@ -1,10 +1,23 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_auth::auth_backend_dispatch::ports::{AgentIdentity, Ports, PortsError};
+use async_trait::async_trait;
+use betterlite_auth::agent_identity::error::AgentIdentityError;
+use betterlite_auth::agent_store::AgentIdentityStore;
+use betterlite_auth::agent_store::authentication::record_authentication;
+use betterlite_auth::agent_store::cache::ManagementObjectCache;
+use betterlite_auth::agent_store::resolve::resolve_managed_agent;
+use betterlite_auth::auth_backend_dispatch::claims::VerifiedClaims;
+use betterlite_auth::auth_backend_dispatch::errors;
+use betterlite_auth::auth_backend_dispatch::ports::{
+    AgentIdentity, AuthError, IdentityEvidence, ManagedAgent, Ports, PortsError,
+};
 use betterlite_auth::auth_backend_dispatch::settings::DispatchSettings;
 use betterlite_auth::dev_auth_mode::{AuthModeFlags, AuthModeSwitch};
+use betterlite_auth::identity::{AgentIdentityFailure, FailureCode};
 use betterlite_config::sections::jwt_settings::records::RoutingOverride;
 use betterlite_config::types::Config;
+use betterlite_db::identity_rows::Payload;
+use betterlite_db::postgres_store::session::PostgresStore;
 use secrecy::ExposeSecret as _;
 
 use crate::state::shared::Shared;
@@ -16,7 +29,7 @@ pub struct Slot {
     pub(crate) settings: DispatchSettings,
     pub(crate) routing_overrides: Option<Vec<RoutingOverride>>,
     pub(crate) database: bool,
-    // B8646 builds StoreAgentIdentity from AgentServices and hands it to this slot.
+    // The managed-agent lookup a composition installs before the JWT stage is built.
     agent_identity: Option<Arc<dyn AgentIdentity>>,
     installed: Mutex<Ports>,
 }
@@ -67,6 +80,39 @@ impl Slot {
             ports.agents.clone_from(&self.agent_identity);
         }
         ports
+    }
+}
+
+// The managed-agent lookup and authentication record over the proxy database, behind B875's agent port.
+pub(crate) struct StoreAgentIdentity {
+    pub(crate) client: Option<Arc<PostgresStore>>,
+    pub(crate) cache: Option<Arc<dyn ManagementObjectCache>>,
+}
+
+#[async_trait]
+impl AgentIdentity for StoreAgentIdentity {
+    async fn resolve(&self, claims: &VerifiedClaims) -> Result<Option<ManagedAgent>, AuthError> {
+        let payload = serde_json::from_value::<Payload>(claims.as_ref().json.clone())
+            .map_err(|error| AuthError::Failure(errors::missing(&error.to_string())))?;
+        resolve_managed_agent(&payload, self.client.as_deref(), self.cache.clone())
+            .await
+            .map_err(AuthError::Identity)
+    }
+
+    async fn record(&self, agent: &ManagedAgent) -> Result<IdentityEvidence, AuthError> {
+        let Some(client) = self.client.as_deref() else {
+            // raise_identity_failure answers a policy_unavailable failure with 503
+            let failure = AgentIdentityFailure {
+                code: FailureCode::PolicyUnavailable,
+                message: String::from("Agent policy could not be loaded"),
+            };
+            return Err(AuthError::Identity(AgentIdentityError::from(failure)));
+        };
+        let store = AgentIdentityStore::from_client(client, None);
+        record_authentication(&store, agent)
+            .await
+            .map_err(|failure| AuthError::Identity(AgentIdentityError::from(failure)))?;
+        Ok(IdentityEvidence)
     }
 }
 

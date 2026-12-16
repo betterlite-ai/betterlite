@@ -1,17 +1,49 @@
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use betterlite_db::combined_key_read::ports::{FailureHook, HookFuture, KeyFailureHook};
+use betterlite_db::db_lifecycle::health::HealthFailure;
+use betterlite_db::db_lifecycle::{HealthFailureReporter, LifecycleFuture};
 
 use crate::failure_hook::alerts::ProxyAlerts;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
-// The key read's failure hook, forwarded to the proxy's alerting handler as LiteLLM's ProxyLogging does.
-pub(crate) struct AlertsKeyFailureHook {
+// The lifespan creates the handle before alerting is configured, so both callers read the shared slot on every failure.
+#[derive(Default)]
+pub struct DbFailureAlerts {
     pub(crate) alerts: Arc<Mutex<Option<Arc<ProxyAlerts>>>>,
 }
 
-impl KeyFailureHook for AlertsKeyFailureHook {
+impl KeyFailureHook for DbFailureAlerts {
     fn schedule(&self, hook: FailureHook) -> HookFuture {
+        self.schedule_failure(
+            ProxyHookError::Other(hook.failure.to_string()),
+            hook.duration,
+            hook.call_type,
+            hook.traceback,
+        )
+    }
+}
+
+impl HealthFailureReporter for DbFailureAlerts {
+    fn report(&self, failure: HealthFailure) -> LifecycleFuture<'_, ()> {
+        self.schedule_failure(
+            ProxyHookError::Other(failure.message),
+            failure.duration,
+            "health_check",
+            failure.traceback,
+        )
+    }
+}
+
+impl DbFailureAlerts {
+    fn schedule_failure(
+        &self,
+        error: ProxyHookError,
+        duration: Duration,
+        call_type: &'static str,
+        traceback: String,
+    ) -> HookFuture {
         let pending = self
             .alerts
             .lock()
@@ -20,10 +52,6 @@ impl KeyFailureHook for AlertsKeyFailureHook {
         let Some(alerts) = pending else {
             return Box::pin(async {});
         };
-        let error = ProxyHookError::Other(hook.failure.to_string());
-        let duration = hook.duration;
-        let call_type = hook.call_type;
-        let traceback = hook.traceback;
         Box::pin(async move {
             alerts
                 .failure_handler(&error, duration, call_type, &traceback)
@@ -31,3 +59,5 @@ impl KeyFailureHook for AlertsKeyFailureHook {
         })
     }
 }
+
+mod tests;

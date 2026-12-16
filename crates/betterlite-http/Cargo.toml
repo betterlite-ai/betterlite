@@ -22,6 +22,7 @@ betterlite-models = { path = "../betterlite-models" }
 betterlite-prometheus = { path = "../betterlite-prometheus" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 bytes = "1.12.1"
+encoding_rs = "0.8.42"
 futures-util = { version = "0.3.34", default-features = false, features = ["async-await", "sink"] }
 hex.workspace = true
 http = "1.5.0"

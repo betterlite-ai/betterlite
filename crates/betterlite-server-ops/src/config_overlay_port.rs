@@ -3,6 +3,8 @@ use betterlite_config::sections::settings::JsonValue;
 
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
 
+pub mod runtime_overrides;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigOverlayPortError {
     #[error("the config database is not reachable")]

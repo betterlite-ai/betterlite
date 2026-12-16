@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
-use betterlite_auth::auth_org_lookup::ports::{GatewayOrgCache, OrgCache};
+use betterlite_auth::auth_org_lookup::ports::OrgCache;
 use betterlite_auth::auth_org_lookup::store::DatabaseOrgStore;
 use betterlite_auth::auth_user_lookup::store::DatabaseUserStore;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -74,7 +74,7 @@ pub(crate) fn collaborators(
 
 // No MCP server catalog is composed into this state yet, so the grants check reads an empty registry.
 #[cfg_attr(test, mutants::skip)]
-fn empty_registry() -> SharedRegistry {
+pub(in crate::routes) fn empty_registry() -> SharedRegistry {
     Arc::new(RwLock::new(ServerRegistry::new(
         RegistrySettings {
             public_mcp_servers: Vec::new(),
@@ -87,7 +87,9 @@ fn empty_registry() -> SharedRegistry {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn stored_cipher(state: &ServerState) -> StoredCipher<OsNonces, TracingDiagnostics> {
+pub(in crate::routes) fn stored_cipher(
+    state: &ServerState,
+) -> StoredCipher<OsNonces, TracingDiagnostics> {
     StoredCipher {
         settings: state.config.general_settings.cipher.clone(),
         nonces: OsNonces,
@@ -127,20 +129,17 @@ pub(super) fn rotation_time<'run>(
 
 // get_org_object and the caller's user and budget limits, over the shared gateway cache.
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn limit_reads(
+pub(in crate::routes) fn limit_reads(
     state: &ServerState,
     store: &PostgresStore,
     tasks: &TaskTracker,
-    cache: &Arc<KeyCache>,
+    cache: Arc<dyn OrgCache>,
 ) -> PostgresKeyLimitReads {
     let deadline = state.config.sections.database_failures.deadline_seconds;
     let availability = Arc::new(Availability::default());
     let tracker = Arc::new(DbLookupStallTracker {
         clock: DatabaseClock,
         last_hit: Mutex::new(None),
-    });
-    let org_cache: Arc<dyn OrgCache> = Arc::new(GatewayOrgCache {
-        cache: Arc::clone(cache),
     });
     let projects = OrgLookup {
         store: Some(Arc::new(DatabaseOrgStore {
@@ -151,7 +150,7 @@ pub(super) fn limit_reads(
             tracker: Arc::clone(&tracker),
             tasks: tasks.clone(),
         })),
-        cache: org_cache,
+        cache,
         in_memory_ttl: 0.0,
     };
     let users = Arc::new(DatabaseUserStore {

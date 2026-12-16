@@ -26,6 +26,7 @@ pub mod auth_route_policy;
 pub mod auth_tag_budgets;
 pub mod auth_tenant_budgets;
 pub mod azure_runtime;
+mod bedrock_runtime;
 pub mod budget_admission_handoff;
 pub mod callback_loggers;
 pub mod central_auth_checks;
@@ -48,6 +49,7 @@ pub mod jwt_team_selection;
 pub mod jwt_verification;
 pub mod key_context;
 pub mod key_rotation;
+pub mod logging_wiring;
 pub mod master_database_auth;
 pub mod model_grant_intersection;
 pub mod model_read_through;
@@ -70,6 +72,8 @@ pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
 use crate::routing::routing_state::RoutingState;
+use crate::routing::{io_token_limits, routing_budgets};
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
@@ -84,10 +88,13 @@ pub struct ServerState {
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
     pub routing: RoutingState,
+    pub routing_budgets: routing_budgets::Slot,
+    pub token_limits: Option<io_token_limits::Runtime>,
     pub shared: Arc<Shared>,
     pub managed_batch_store: Mutex<Option<Option<Arc<PostgresStore>>>>,
     pub adaptive_persistence: adaptive_persistence::Slot,
     pub anthropic_runtime: anthropic_runtime::Slot,
+    pub audit_sink: audit_sink::Slot,
     pub auth_admission: auth_admission::Slot,
     pub auth_backend_dispatch: auth_backend_dispatch::Slot,
     pub auth_cached_sessions: auth_cached_sessions::Slot,
@@ -122,6 +129,7 @@ pub struct ServerState {
     pub custom_auth: custom_auth::Slot,
     pub end_user_identity: end_user_identity::Slot,
     pub entity_model_access: entity_model_access::Slot,
+    pub health: health::HealthSlot,
     pub identity_store: identity_store::Slot,
     pub jwt_auth: jwt_auth::Slot,
     pub jwt_db_teams: jwt_db_teams::Slot,
@@ -134,6 +142,7 @@ pub struct ServerState {
     pub jwt_verification: jwt_verification::Slot,
     pub key_context: key_context::Slot,
     pub key_rotation: key_rotation::Slot,
+    pub logging: logging_wiring::Slot,
     pub master_database_auth: master_database_auth::Slot,
     pub model_grant_intersection: model_grant_intersection::Slot,
     pub model_read_through: model_read_through::Slot,
@@ -162,6 +171,7 @@ impl ServerState {
         reason = "one Slot::new per planned state entry"
     )]
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
+        let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
@@ -169,8 +179,15 @@ impl ServerState {
             managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
+            routing_budgets: routing_budgets::Slot::new(),
+            token_limits: io_token_limits::Runtime::new(config)
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "the routing counter cache is unavailable");
+                })
+                .ok(),
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),
-            anthropic_runtime: anthropic_runtime::Slot::new(config, &shared),
+            anthropic_runtime,
+            audit_sink: audit_sink::Slot::new(config, &shared),
             auth_admission: auth_admission::Slot::new(config, &shared),
             auth_backend_dispatch: auth_backend_dispatch::Slot::new(config, &shared),
             auth_cached_sessions: auth_cached_sessions::Slot::new(config, &shared),
@@ -205,6 +222,7 @@ impl ServerState {
             custom_auth: custom_auth::Slot::new(config, &shared),
             end_user_identity: end_user_identity::Slot::new(config, &shared),
             entity_model_access: entity_model_access::Slot::new(config, &shared),
+            health: health::HealthSlot::new(config, &shared),
             identity_store: identity_store::Slot::new(config, &shared),
             jwt_auth: jwt_auth::Slot::new(config, &shared),
             jwt_db_teams: jwt_db_teams::Slot::new(config, &shared),
@@ -217,6 +235,7 @@ impl ServerState {
             jwt_verification: jwt_verification::Slot::new(config, &shared),
             key_context: key_context::Slot::new(config, &shared),
             key_rotation: key_rotation::Slot::new(config, &shared),
+            logging: logging_wiring::Slot::new(config, &shared),
             master_database_auth: master_database_auth::Slot::new(config, &shared),
             model_grant_intersection: model_grant_intersection::Slot::new(config, &shared),
             model_read_through: model_read_through::Slot::new(config, &shared),
@@ -236,6 +255,17 @@ impl ServerState {
             virtual_key_auth: virtual_key_auth::Slot::new(config, &shared),
             virtual_key_routes: virtual_key_routes::Slot::new(config, &shared),
             shared,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn embedding_runtimes(&self) -> Runtimes<'_> {
+        Runtimes {
+            anthropic: None,
+            regional: self.regional_runtime.runtime.as_ref().ok(),
+            self_hosted: self.self_hosted_runtime.runtime.as_ref().ok(),
+            subscription: Some(&self.subscription_runtime),
+            azure: &self.azure_runtime.composition,
         }
     }
 }

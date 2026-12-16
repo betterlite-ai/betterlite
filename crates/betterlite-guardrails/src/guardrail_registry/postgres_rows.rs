@@ -1,10 +1,17 @@
-use std::sync::Arc;
+#![allow(
+    clippy::disallowed_types,
+    reason = "the rows own the proxy's shared store slot, which stays empty until startup creates the prisma client"
+)]
+
+use std::sync::{Arc, OnceLock};
 
 use betterlite_db::auxiliary_repository::bindings::GuardrailsTable;
 use betterlite_db::auxiliary_repository::repository::{
     PrismaClient, PrismaTableRepository, TableBinding as _, TableError,
 };
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::backend;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::config_sync::publish::PublishChange;
 use tokio_postgres::types::ToSql;
 
@@ -65,18 +72,34 @@ pub(super) const DELETE: &str = concat!(
     projection!()
 );
 
-pub struct PostgresGuardrailRows<'db> {
-    base: PrismaTableRepository<'db, GuardrailsTable>,
+pub struct DatabaseGuardrailRows {
+    store: Arc<OnceLock<Arc<PostgresStore>>>,
+    availability: Arc<Availability>,
     publish: PublishChange<TableError>,
 }
 
-impl<'db> PostgresGuardrailRows<'db> {
+impl DatabaseGuardrailRows {
     #[must_use]
-    pub fn new(client: Option<PrismaClient<'db>>, publish: PublishChange<TableError>) -> Self {
+    pub const fn new(
+        store: Arc<OnceLock<Arc<PostgresStore>>>,
+        availability: Arc<Availability>,
+        publish: PublishChange<TableError>,
+    ) -> Self {
         Self {
-            base: PrismaTableRepository::new(client, Arc::clone(&publish), GuardrailsTable),
+            store,
+            availability,
             publish,
         }
+    }
+
+    // proxy_server reads the global prisma client at each call, and startup fills the slot after guardrails load
+    fn client(&self) -> Option<PrismaClient<'_>> {
+        let store = self.store.get()?;
+        Some(PrismaClient {
+            writer: store.as_ref(),
+            reader: store.as_ref(),
+            availability: self.availability.as_ref(),
+        })
     }
 
     // B726 has no guardrails adapter, so a write runs here and publishes as the config-sync wrapper does.
@@ -86,7 +109,9 @@ impl<'db> PostgresGuardrailRows<'db> {
         params: &[&(dyn ToSql + Sync)],
         write: bool,
     ) -> Result<Vec<GuardrailRow>, RowsError> {
-        let access = self.base.access()?;
+        let repository =
+            PrismaTableRepository::new(self.client(), Arc::clone(&self.publish), GuardrailsTable);
+        let access = repository.access()?;
         let store = if write { access.write } else { access.read };
         let client = store.session().await?;
         let rows = client
@@ -107,7 +132,7 @@ fn decode_row(row: &tokio_postgres::Row) -> Result<GuardrailRow, RowsError> {
     serde_json::from_str(&text).map_err(|source| RowsError::Row { source })
 }
 
-impl GuardrailRows for PostgresGuardrailRows<'_> {
+impl GuardrailRows for DatabaseGuardrailRows {
     async fn create(&self, row: NewGuardrailRow) -> Result<GuardrailRow, RowsError> {
         let created_at = row.created_at.naive_utc();
         let updated_at = row.fields.updated_at.naive_utc();

@@ -1,0 +1,48 @@
+kind: http_scenario
+name: auth-errors-and-upstream-failures
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: error-model
+      litellm_params: {"model": "cometapi/gpt-4o", "api_base": "{{upstream}}/v1", "api_key": "oracle-key"}
+env: {}
+steps:
+  - name: no-token
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json"}
+      body: {"model": "error-model", "messages": [{"role": "user", "content": "hello"}]}
+    compare: &comparison {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: wrong-token
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer wrong-key"}
+      body: {"model": "error-model", "messages": [{"role": "user", "content": "hello"}]}
+    compare: *comparison
+  - name: upstream-429
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "error-model", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 429, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture failure", "type": "rate_limit_error", "param": null, "code": "rate_limit_exceeded"}}}]
+    compare: *comparison
+  - name: upstream-500
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "error-model", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 500, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture failure", "type": "internal_server_error", "param": null, "code": null}}}]
+    compare: *comparison
+  - name: upstream-401
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "error-model", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 401, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture failure", "type": "authentication_error", "param": null, "code": "invalid_api_key"}}}]
+    compare: *comparison

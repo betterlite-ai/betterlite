@@ -1,0 +1,13 @@
+[
+  "{\"model\":\"a\",\"fallback_models\":3}",
+  [
+    {
+      "type": "list_type",
+      "loc": [
+        "body",
+        "fallback_models"
+      ],
+      "msg": "Input should be a valid list"
+    }
+  ]
+]

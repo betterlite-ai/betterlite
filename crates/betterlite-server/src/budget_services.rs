@@ -1,6 +1,7 @@
 mod cache;
 pub mod error;
 mod model_budget;
+pub mod production;
 mod reservation;
 mod shared_spend;
 pub(crate) mod tests;

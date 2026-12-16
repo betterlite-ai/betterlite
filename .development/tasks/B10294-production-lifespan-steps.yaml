@@ -1,0 +1,123 @@
+id: B10294
+title: Production StartupSteps and ShutdownSteps, with step traits that pass the values they build
+description: >-
+  B8374 merged the lifespan order behind two ports in crates/betterlite/src/lifespan/ports.rs, `StartupSteps` and
+  `ShutdownSteps`, but every startup method answers a bool or nothing, so what a step builds (the database, the Redis
+  clients, the scheduler, the model info job, the trace session) is dropped, and `Started` (lifespan/startup.rs) keeps
+  only flags. No production impl of either port exists, so the proxy CLI's lifespan returns RunError::Unavailable. This
+  task reshapes both traits so built values flow, and writes the production impls over the functions B10292, B10293
+  and the merged startup checks provide.
+
+
+  Reshape. A startup method that builds something returns it: `database_setup` answers `Option<OpenDatabase>`
+  (B10292) and takes the health reporter as an `Arc<dyn HealthFailureReporter>`, `select_usage_redis` and `build_buffer_redis` answer `Option<Arc<RedisCache>>`, `model_info_refresh`
+  answers the `ModelInfoRefresh` B8372's `register_model_info_refresh` returns, `jwt_auth` answers the `JwtHandler`,
+  and `StartupStep::BackgroundJobs` becomes `register_jobs(inputs: BackgroundJobInputs) -> RegisteredJobs`, so the
+  caller builds the inputs. A step that needs the database takes `&DatabaseHandle` instead of running on a flag, so
+  Migrations no longer runs without one. Shutdown steps take the value they act on: the scheduler, the model info job,
+  the `Running` database (its three stop methods from B10292), the `ShutdownState`, the gateway accumulator and the
+  `CacheWriteTracker`. startup.rs keeps the values in `Started` (private fields for what only stop uses), shutdown.rs
+  hands them to the steps in B8374's order, and the order and error handling B8374's lifespan tests pin stay the same.
+  Update the recording fakes in lifespan/tests.rs (which must stay at or under its 1000 lines) and in
+  proxy_cli/tests/doubles.rs to the new signatures.
+
+
+  Production impls in crates/betterlite/src/lifespan/production.rs and lifespan/production/** (the skeleton declares the
+  module): `ProductionStartup` and `ProductionShutdown`. main.rs makes the proxy CLI's CliParts before run_cli
+  loads the config (proxy_cli/launch/lifespan.rs takes the prebuilt steps), so both are built with no config, and every
+  reshaped method that needs settings takes `&Config` and the environment as arguments. Startup: coordination settings from
+  `CoordinationRedisSettings::from_config`, max_budget from config.sections.auth_key_validation, the database,
+  migrations, password and agent grant migrations and both Redis clients from B10292, `init_jwt_auth` with B10293's
+  agent lookup, ProxyBudget, WarmSpend, DefaultTeamBudgets and the health loop over B10293's stores,
+  `attach_router_to_detectors` for PromptInjection, UiSettings over `DatabaseUiSettingsRepository`, and `apply_verbose_levels` through a
+  `tracing_subscriber::reload::Handle` the impl is given. AdaptiveRouterFlusher does nothing, since
+  betterlite-server's adaptive persistence slot already starts the flusher on first use. Shutdown: `pause_scheduled_jobs` and
+  `stop_in_flight_jobs` with `ShutdownTimeouts::from_env`, ShutdownState's start_shutdown and wait_for_drain,
+  DeploymentSync's stop_config_sync and stop_auth_invalidation, `flush_gateway_requests`,
+  `drain_post_call_redis_batches`, the tracker's token then `wait_idle` before `Cache::disconnect`,
+  `shutdown_recorder` when a billing recorder registry exists, and `flush_langfuse_tracing`. StopTokenRefresh,
+  DeregisterHeartbeat and DisconnectDatabase call B10292's stop_refresh, stop_heartbeat and close on the Running
+  database. FlushSpendCounters and DrainSpendLogs act on the spend runtime slot Started carries (empty until B8662
+  starts the spend runtime): SpendUpdateTransactionHandler's commit_spend_updates and `SpendRuntime::shutdown`, nothing
+  when the slot is empty. StopHealthWatchdog awaits `stop` on the `DatabaseLifecycle` open_database started (B10292;
+  Started keeps it beside Running), which stops the watchdog and then the view setup task in the order of L1613-L1621,
+  and StopViewSetup does nothing more, since that call already ended it. A `--model` quick start (LiteLLM's user_model) stops startup with "the --model quick start is
+  not supported yet", since no chat path reads it yet; B10320 replaces that refusal once the chat path reads it. CloseJwtHandler and
+  CloseWriterClient do nothing: betterlite's JwtHandler holds no client and SpendUpdateClient has no connection to
+  close. RoiScheduledSync and start_tracing answer nothing until B8677 and B110 add their steps to production.rs.
+
+
+  Database lifecycle. B10292's open_database starts the health watchdog, the view setup task and the startup health
+  check over the `LifecycleInputs` it is given, and only its tests build one. startup.rs makes one
+  `Arc<DbFailureAlerts>` (B10364, betterlite-server state::auth_key_lookup::failure_hook) before the database step,
+  hands it to database_setup as the reporter and keeps it in `Started.failure_alerts`, the instance B10298 and B8610
+  carry on to the server; B8891 fills its alerts slot right after B10295's apply_alerting, before this step. database_setup also takes the `&SecretLookup`
+  it resolves secrets with: startup.rs passes `SecretLookup::environment_only()` until B10298 passes Started.secrets,
+  B10295's bootstrap_secrets lookup. ProductionStartup's database_setup calls B10292's `settings::startup_secrets`
+  once with it, for run_migrations' master key and for `health_check_disabled`, which reads
+  DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP as get_secret_bool does at proxy_server.py L11387. It builds the inputs from
+  the reporter, that flag, the clock `Arc::new(SystemClock)` (betterlite-db auth_reconnect::clock; B10357 makes the
+  field an Arc of a ReconnectClock) and None for writer_generation, reader_generation and reader. With those None,
+  B10357's lifecycle follows the serving pool's recreate count and B10358's takes the reader pool and its count from
+  Running. It passes None for open_database's `credentials` (B10358's parameter); B10361 builds the production minted credentials from the config inside open.rs when a caller passes None.
+
+
+  Tests in production/tests.rs drive both impls over a nextest Postgres server and no Redis: a database step returns a
+  handle whose store reads a row, migrations are skipped without a database, the usage Redis is None without Redis
+  config, register_jobs returns the scheduler shutdown later pauses, and the stop steps close the pool once.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
+    - crates/betterlite/src/lifespan/shutdown.rs
+    - crates/betterlite/src/lifespan/error.rs
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/tests/**
+    - crates/betterlite/src/lifespan/production.rs
+    - crates/betterlite/src/lifespan/production/**
+    - crates/betterlite/src/proxy_cli/tests/doubles.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1231-L1647
+    why: proxy_startup_event, the startup and shutdown steps these impls run.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1122-L1172
+    why: proxy_shutdown_event.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11386-L11388
+    why: The startup health check runs unless get_secret_bool("DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP") is true.
+dod:
+  - text: The step traits return what each step builds and shutdown steps take the value they stop, with B8374's order and error handling unchanged.
+    proof: [lifespan-steps]
+  - text: ProductionStartup and ProductionShutdown run every step over real services.
+    proof: [production-steps]
+  - text: database_setup starts the database lifecycle with the reporter Started keeps, the system clock, DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP read through the secret lookup, and no writer generation, reader generation or reader.
+    proof: [lifecycle-inputs]
+checks:
+  optional: []
+  commands:
+    - id: production-steps
+      why: a step drops what it built, runs without a database, or a stop step runs twice
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::/)'
+    - id: lifecycle-inputs
+      why: database_setup builds no LifecycleInputs from the startup secrets and the system clock
+      run: grep -rq 'health_check_disabled' crates/betterlite/src/lifespan/production.rs crates/betterlite/src/lifespan/production && grep -rq 'SystemClock' crates/betterlite/src/lifespan/production.rs crates/betterlite/src/lifespan/production && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::/)'
+    - id: lifespan-steps
+      why: the reshape changed B8374's order or the proxy CLI's lifespan tests
+      run: grep -q 'fn register_jobs' crates/betterlite/src/lifespan/ports.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The value-returning functions and stores: B10292 and B10293. Building BackgroundJobInputs: B10299."
+  - "Splitting run_proxy into start and stop and the shared values in Started: B10298."
+  - "The ROI scheduled sync registration: B8677. The trace receiver factory and start_tracing: B110. The --model quick start: B10320."
+  - "The DbFailureAlerts type and its health reporter: B10364. Building the ProxyAlerts and filling its alerts slot right after apply_alerting: B8891. Passing Started.secrets in place of the environment-only lookup: B10298."
+  - "The read replica pool the lifecycle takes from Running while reader and reader_generation are None: B10358. Routing request reads to it: B10360."
+pitfalls:
+  - "Make the DbFailureAlerts once in startup.rs and pass that Arc to database_setup; one built inside ProductionStartup is a second slot that B8891 never fills, so its health failures never alert."
+  - "lifespan/tests.rs is at the 1000-line cap; new tests go in production/tests.rs and changed fakes must not grow it."
+  - "NativeDatabase starts the worker heartbeat; BackgroundJobInputs.heartbeat must deregister that one at DeregisterHeartbeat, not a second ProxyWorkerHeartbeat."
+  - "The CacheWriteTracker must drain before Cache::disconnect, or cache writes already started are cut off (B4304)."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

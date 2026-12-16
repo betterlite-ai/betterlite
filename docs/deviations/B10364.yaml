@@ -1,0 +1,9 @@
+task: B10364
+deviations:
+  - what: A failed startup health check sends its db_exceptions alert but no DB service failure event to the service loggers.
+    why: LiteLLM's failure_handler also logs a service failure (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3156-L3195), but betterlite starts its logging pipeline with the server state in application() (B10313), after database_setup, and starting it earlier would split that start. The alert and the warning log still carry the failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3156-L3195
+  - what: The health_check failure traceback is the LiteLLM heading line followed by one "Caused by:" line per source error of the probe failure, where LiteLLM appends Python's traceback.format_exc() frames after the heading line.
+    why: Python traceback frames name Python modules and source lines and have no Rust counterpart; betterlite's typed probe errors carry their cause chain instead, so the traceback still names the failing error and each cause the alert can show.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L6829-L6831
+kept_bugs: []

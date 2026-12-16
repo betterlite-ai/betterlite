@@ -1,7 +1,7 @@
 id: B063
 milestone: M4 keys, spend and management
 title: Assemble OAuth, CLI and SAML login services
-status: todo
+status: done
 depends_on: [B002, B003, B165, B1608, B1615, B1625, B1627, B1628, B1630, B1646]
 file: tasks/B063-sso-services.yaml
 covers:
@@ -11,7 +11,7 @@ covers:
   - "litellm/integrations/custom_sso_handler.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4032

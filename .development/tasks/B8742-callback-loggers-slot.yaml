@@ -47,7 +47,7 @@ description: >-
   callback.
 
 
-  The loggers. The success handler B10185 builds reads one CallbackRegistry, and CallbackRegistry::register takes `&mut self`, so the configured loggers go in before that registry is wrapped. B8610 builds this slot in application() (crates/betterlite-server/src/server.rs) before ServerState::new and keeps `CallbackRegistry::new(config.sections.callback_settings.max_callbacks)` on its own line before B10185's start_logging. Make that line `let mut registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks).with_resolver(callback_loggers.resolver());` and call B8399's `register_callback_loggers(&mut registry, &config.sections.callback_settings)?` on the next line; a RegistryError stops application() through a new `ServerError::CallbackLoggers(#[from] RegistryError)` that keeps the callback name. LiteLLM registers them in proxy_startup_event before it yields to requests (proxy_server.py L1415-L1419 and L1577), so this keeps its order. Touch nothing else in server.rs.
+  The loggers. The success handler B10185 builds reads one CallbackRegistry, and CallbackRegistry::register takes `&mut self`, so the configured loggers go in before that registry is wrapped. B10313 builds ServerState in application() (crates/betterlite-server/src/server.rs), whose ServerState::new builds this slot, and keeps `CallbackRegistry::new(config.sections.callback_settings.max_callbacks)` on its own line before B10185's start_logging and the logging install. Before that line, `state.shared.proxy_logging.install_builtin_hooks(builtin_hooks(BuiltinHookInputs { .. }))` (B10336) installs the other PROXY_HOOKS objects, built from state: the internal usage cache, `shared.router`, `shared.agents`, B10337's session_hooks, B10338's `skills_hook(&state)` and B10340's prompt_cache_hook; a failed install stops application() through ServerError. B8610 calls `shared.budget.register(&mut registry)` on the line right after the registry is made; keep that call first, since LiteLLM adds the model max budget limiter at import, before any configured callback (proxy_server.py L2616-L2617). Make that line `let mut registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks).with_resolver(state.callback_loggers.resolver());` and call B8399's `register_callback_loggers(&mut registry, &config.sections.callback_settings)?` on the next line; a RegistryError stops application() through a new `ServerError::CallbackLoggers(#[from] RegistryError)` that keeps the callback name. On the line after it, `state.shared.proxy_logging.register_limiter_loggers(&mut registry)` (B10317) adds the parallel limiter's success and failure loggers, after the configured ones, since _add_proxy_hooks appends the hook to the callbacks load_config already set (utils.py L1349-L1371). On the next line, `state.shared.proxy_logging.register_builtin_loggers(&mut registry)` (B10336) adds the session budget and prompt cache loggers in PROXY_HOOKS order. LiteLLM registers them in proxy_startup_event before it yields to requests (proxy_server.py L1415-L1419 and L1577), so this keeps its order. Touch nothing else in server.rs.
 
 
   The slot also exposes the catalog Arc, whose ordered list of built loggers (the order B8910's selection and
@@ -67,7 +67,7 @@ description: >-
   without a team key reaches the catalog (with LITELLM_OTEL_V2 on and no runtime injected, UnavailableAdapter naming
   newrelic, before B8746 fills the arm and after); generic_api with missing headers
   gives Ok(None); langsmith gives UnavailableAdapter naming langsmith; an unknown name gives UnavailableAdapter;
-  websearch_interception and code_interpreter_interception give Ok(None). `callback_loggers_fill_the_success_registry` builds a registry with this slot's resolver, runs register_callback_loggers over a config whose callbacks list prometheus, and asserts the registry lists prometheus in the Callbacks list and answers a failure_counter. A
+  websearch_interception and code_interpreter_interception give Ok(None). `callback_loggers_fill_the_success_registry` builds a registry with this slot's resolver, runs register_callback_loggers over a config whose callbacks list prometheus, and asserts the registry lists prometheus in the Callbacks list and answers a failure_counter; it then calls register_limiter_loggers on B10317's testing ProxyLogging with a limiter installed and asserts the limiter's two loggers come after prometheus, then installs B10336's builtin hooks over fakes and asserts register_builtin_loggers adds the session budget and prompt cache loggers after the limiter's, once each. A
   hooks.rs test: a config with dynamic_rate_limiter in callbacks makes configured() fail naming it, and a config
   without hook names gives an empty list.
 scope:
@@ -95,6 +95,8 @@ dod:
     proof: [slot-tests]
   - text: app::callbacks::start calls init_callbacks once with the configured hooks, application() fills the logging registry through the slot's resolver before start_logging, and a configured hook name with no built arm stops startup naming it.
     proof: [slot-tests]
+  - text: application() installs the builtin hook objects before the registry is made and registers their loggers after the limiter's, so init_callbacks finds every PROXY_HOOKS name.
+    proof: [slot-tests]
 checks:
   optional: []
   commands:
@@ -104,6 +106,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Building the builtin hook objects and their loggers: B10336 with B10337, B10338 and B10340. The model max budget limiter registration: B8610."
   - "The server arms and their caches: B8655. The catalog and its modules: B8741 and the logger tasks."
   - "The logger registration itself: B8399's register_callback_loggers. Per request selection: B248. The hook arms of hooks.rs: B8747 (anthropic_cache_control_hook) and B8749 (the dynamic rate limiters)."
   - "compression_interception, websearch_interception and code_interpreter_interception as SDK callbacks: B9821 builds the list, takes compression_interception out of hooks.rs and installs the list in start after the init_callbacks line; B9822, B9823 and B9824 register each one."

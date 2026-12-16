@@ -137,6 +137,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "onboarding_claim"
+path = "fuzz_targets/onboarding_claim.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "proxy_request_contracts"
 path = "fuzz_targets/proxy_request_contracts.rs"
 test = false
@@ -244,6 +251,27 @@ bench = false
 [[bin]]
 name = "user_banner_input"
 path = "fuzz_targets/user_banner_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "user_list_query"
+path = "fuzz_targets/user_list_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "login_routes"
+path = "fuzz_targets/login_routes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cli_login_input"
+path = "fuzz_targets/cli_login_input.rs"
 test = false
 doc = false
 bench = false

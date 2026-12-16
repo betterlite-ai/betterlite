@@ -1,0 +1,251 @@
+id: B10300
+title: Vendor hook seam for held guardrails, and the class ports every vendor kind needs
+description: >-
+  B8666 built `LiveGuardrail`, the one match from a held guardrail's spec to its class, but it ends with eight
+  classes. Bedrock, Lakera, LakeraV2 and 42 HookSpec kinds answer `DispatchError::NotBuilt { kind }` and stop startup.
+  live.rs is at 283 of 300 lines and every hook method there matches on the variant, so one more arm per vendor does
+  not fit, and LiveCallback forwards only pre_call and post_call_success, so no class can answer LiteLLM's
+  async_moderation_hook yet. This task adds the seam the vendor tasks build on: an object-safe vendor trait, one
+  `LiveGuardrail` variant that holds it, the missing hook forwards, the routing that lets B10301, B10302, B10303 and
+  B9460 each fill their own file, and every `ClassPorts` field the moved kinds need, filled where the lifespan builds
+  `ClassPorts`. It builds no vendor; its tests use fake vendors. All paths below are under
+  crates/betterlite-server-guardrails/src/guardrail_dispatch/ unless they say otherwise.
+
+
+  The trait. vendor_hook.rs declares `pub trait VendorHook: Send + Sync` with boxed futures, the way semantic.rs's
+  `GuardEmbedder` does, since `GuardrailContract` returns `impl Future` and cannot be a trait object. `pub type
+  HookFuture<'call, T> = BoxFuture<'call, Result<T, GuardrailFailure>>`. Methods, each mirroring the CustomGuardrail
+  method LiteLLM calls, with that method's default as the default body:
+  `fn class_name(&self) -> &'static str` (LiteLLM's class name, for ProxyCallback::class_name);
+  `fn overrides(&self) -> HookOverrides` (the hooks the vendor's LiteLLM class defines on itself);
+  `fn should_run_guardrail(&self, base: &GuardrailBase, data: &Object, event: GuardrailEventHooks) -> Result<bool,
+  GuardrailSelectionError>` defaulting to `base.should_run_guardrail(data, event, &BTreeSet::new())`, for
+  LLM-as-a-judge and PANW, whose classes change should_run_guardrail's answer;
+  `fn pre_call<'call>(&'call self, key: &'call UserAPIKeyAuth, data: &'call mut Object, call_type: &'call str) -> HookFuture<'call, PreCallOutcome>`
+  defaulting to Unchanged;
+  `fn moderation<'call>(&'call self, key: Option<&'call UserAPIKeyAuth>, data: &'call mut Object, call_type: &'call str) -> HookFuture<'call, ()>`;
+  `fn post_call_success<'call>(&'call self, key: Option<&'call UserAPIKeyAuth>, data: &'call mut Object, response: &'call mut GuardrailValue) ->
+  HookFuture<'call, Option<GuardrailValue>>` defaulting to None (response unchanged);
+  `fn streaming_chunk<'call>(&'call self, key: &'call UserAPIKeyAuth, response: &'call str) -> HookFuture<'call, Option<String>>` for
+  async_post_call_streaming_hook (Azure text moderation is the one vendor that overrides it), defaulting to None;
+  `fn streaming_iterator<'call>(&'call self, stream: VendorStream<'call>) -> HookFuture<'call,
+  Option<VendorStream<'call>>>` defaulting to `Ok(Some(stream))`, the way B8666's streaming_iterator hands back the
+  channels of a class without an iterator hook;
+  `fn apply_guardrail<'call>(&'call self, inputs: GuardrailApiInputs, data: &'call mut Object, input_type:
+  GuardrailInputType, log: Option<&'call mut GuardrailLogTarget>) -> HookFuture<'call, GuardrailApiInputs>` defaulting
+  to the inputs unchanged.
+  No vendor class at the pin overrides async_post_call_failure_hook or async_post_call_response_headers_hook (grep
+  guardrail_hooks/ for both), so the trait has neither and LiveCallback keeps ProxyCallback's defaults for them.
+  `VendorStream<'call> { key: &'call UserApiKey, data: &'call mut Object, input: Receiver<StreamItem>, output: Sender<StreamItem> }` goes into
+  stream.rs beside ToolStream, with a third `StreamCall::Vendor(VendorStream<'call>)` variant.
+  The key arguments carry the caller LiteLLM hands every hook as user_api_key_dict: AIM, Cato, Noma, Pangea,
+  Purview, Cisco and Agent 365 read its key_alias, user_email or user_id. The hook methods take betterlite_auth's
+  `UserAPIKeyAuth`, the type ProxyCallback's hooks receive, so LiveCallback passes its own argument on unchanged.
+  VendorStream holds B6370's `UserApiKey` map (betterlite_core streaming_rewrite traits) instead, because that is the
+  form the stream wrapper's IteratorCall carries when B10309 builds a VendorStream.
+
+
+  Two shared pieces go into vendor_hook.rs so the vendor tasks never copy them. `ContractHook<G> { guard: G,
+  class_name: &'static str, overrides: HookOverrides }` implements VendorHook for any `G: GuardrailContract + Send +
+  Sync` by forwarding apply_guardrail, for the classes that already implement GuardrailContract and override only
+  apply_guardrail (Qohash, Hiddenlayer, CrowdStrike AIDR, Alice, Noma v2 and others). `SharedEnvironment(pub Arc<dyn
+  EnvironmentLookup>)` implements betterlite_config::loader::EnvironmentLookup by forwarding lookup and system_home,
+  since about twenty vendor constructors take a generic `L: EnvironmentLookup` and that bound needs a sized value.
+
+
+  live.rs. Add `Vendor(Box<dyn VendorHook>)` to `LiveGuardrail` and one arm per method: overrides, pre_call,
+  streaming_iterator (`(Self::Vendor(hook), StreamCall::Vendor(stream))`, with the mismatched pairs answering the
+  existing "incompatible guardrail stream" failure), post_call_success (no response stays `Ok(None)` before the match,
+  as now) and the GuardrailContract apply_guardrail. LiveGuardrail's pre_call and post_call_success gain the key
+  argument their VendorHook methods take; only the Vendor arm reads it, and B8666's call sites in callback.rs and
+  tests.rs pass the caller's key or None. To stay under 300 lines with those arms and the new fields, move
+  `ClassPorts` and its imports out to a new ports.rs. A second inherent `impl LiveGuardrail` in vendor_hook.rs adds the methods live.rs
+  lacks: `moderation(&self, key, data, call_type)` (Vendor forwards, every other variant answers `Ok(())`, since none
+  of B8666's classes overrides async_moderation_hook), `streaming_chunk(&self, key, response)` (Vendor forwards,
+  others None) and `should_run_guardrail(&self, base, data, event)` (Vendor forwards, others call the base gate).
+
+
+  callback.rs. `class_name` gets `LiveGuardrail::Vendor(hook) => hook.class_name()`. LiveCallback implements
+  ProxyCallback::moderation (convert the JsonMap through OpaqueParams exactly as pre_call does, call
+  `live.moderation` with the caller's key and `call_type_name(call_type)`, write the data back, map the failure through
+  `proxy_error`) and ProxyCallback::streaming_chunk (the caller's key and the response go to `live.streaming_chunk`,
+  and a returned string becomes `JsonValue::String`). GuardrailCallback::should_run_guardrail
+  calls `live.should_run_guardrail(&self.base, ...)` instead of the base gate directly, keeping its error mapping. The
+  file is at 255 lines, so move `convert`, `invalid`, `proxy_error`, `route_error` and `modified_error` to a new
+  hook_errors.rs and import them; the moved bodies do not change, and `convert` and `proxy_error` become `pub` so a
+  legacy callback outside the crate (B107's lakera_prompt_injection) maps a vendor hook's failure the same way.
+
+
+  Routing. The gate will not run two tasks at once whose scopes share a file (gate/src/dispatch/overlap.rs), so
+  B10301, B10302, B10303 and B9460 must each fill only files of their own. This task therefore routes every kind they
+  build to a stub in that task's home module, and the owning task replaces only the stub's body. vendors.rs keeps its
+  `vendor_dispatch!` macro: take the sixteen routed kinds out of its NotBuilt list and give each an arm in the macro's
+  match, `HookKind::ModelArmor(args) => model_armor::build(self, args, base)`; one arm per apply-only kind calling the same-named function in apply_vendors.rs (`akto`,
+  `block_code_execution`, `crowdstrike_aidr`, `deepkeep`, `generic_guardrail_api`, `grayswan`, `hiddenlayer`,
+  `promptguard`, `qostodian_nexus`, `qualifire`, `singulr`, `zscaler_ai_guard`, each taking its HookKind payload);
+  `HookKind::Pillar(args) => pillar::build(self, args, base)`. In live.rs, `LiveGuardrail::plan`'s Bedrock, Lakera and
+  LakeraV2 arms call `builtin_kinds::bedrock`, `builtin_kinds::lakera` and `builtin_kinds::lakera_v2` with the ports,
+  the args and `&callback.base`. Every stub has the signature `pub(super) fn <name><'ports>(_ports: &'ports ClassPorts,
+  _args: &<Args>, _base: &GuardrailBase) -> Result<Build<'ports>, DispatchError>` and answers `Err(DispatchError::NotBuilt
+  { kind: wire::X })` with the wire name vendors.rs or live.rs answers today, so startup stops with the same "guardrail
+  <wire name> has no runtime" text. The kinds no task holds yet stay in the macro's NotBuilt list, in groups with one blank line between them: Aim, Aporia, CatoNetworks,
+  Dynamoai, Enkryptai, Javelin; IbmGuardrails, Lasso, Noma, Pangea, GuardrailsAi, Repelloai; CiscoAiDefense,
+  PanwPrismaAirs, MicrosoftPurview, Straiker; Alice, Onyx, OpenaiModeration, NomaV2, Ovalix, McpJwtSigner, Rubrik,
+  AzurePromptShield, AzureTextModerations, Agent365; LitellmContentFilter, LlmAsAJudge, CustomCode. B10308 builds
+  the first group, B10307 the second, B10306 the third, B10305 the fourth and B10304 the last, in a chain that starts
+  with B10304. B8210, B3792 and B3815 add HookKind variants too; all of them edit vendors.rs, so they run one after
+  another.
+
+
+  Each later task owns one error enum (typed-errors), and DispatchError in error.rs is shared, so this task adds the
+  wrapping variants once: `#[error(transparent)] ModelArmor(#[from] model_armor::error::ModelArmorBuildError)`,
+  `Builtin(#[from] builtin_kinds::error::BuiltinBuildError)`, `ApplyVendor(#[from]
+  apply_vendors::error::ApplyVendorError)` and `Pillar(#[from] pillar::error::PillarBuildError)`. Create each of those
+  four enums as `#[derive(Debug, thiserror::Error)] pub enum <Name> {}` with no variants in model_armor/error.rs,
+  builtin_kinds/error.rs, apply_vendors/error.rs and pillar/error.rs; the parent files model_armor.rs,
+  builtin_kinds.rs, apply_vendors.rs and pillar.rs hold `pub mod error;` and their stubs. The owning tasks add their
+  variants and code. Declare every new module in guardrail_dispatch.rs: `pub mod vendor_hook;`, `pub mod ports;`,
+  `pub mod hook_errors;`, `mod model_armor;`, `pub mod builtin_kinds;` (B107 builds B10302's Lakera hook from
+  betterlite-server), `mod apply_vendors;` and `mod pillar;`.
+
+
+  Ports. B8613 builds `ClassPorts` with B8666's six fields (client, secrets, embedder, tool_cache, presidio,
+  xecguard). This task adds every field the moved kinds' constructors need beyond those, so B10301 to B10303 never
+  reopen the lifespan, and fills them in the crates/betterlite lifespan file where B8613 builds ClassPorts (the
+  architect pins its path in scope once B8613's re-plan merges):
+  `environment: Arc<dyn EnvironmentLookup>`, the same environment B8521's HookPorts gets (LakeraV2, GraySwan,
+  CrowdStrike, Hiddenlayer, PromptGuard, Qohash, Qualifire, Singulr, Zscaler and most of the later groups);
+  `strict_modes: bool` from `config.sections.guardrail_modes.strict` (LITELLM_STRICT_GUARDRAIL_MODES, default true),
+  which BlockCodeExecution, EnkryptAI, Noma and Repello pass to GuardrailBase;
+  `spans: Arc<dyn GuardrailSpanSink + Send + Sync>` for the classes whose hooks record through B3664's GuardrailRecordContext
+  or a HookContext with a sink (LakeraV2, Model Armor, CrowdStrike, BlockCodeExecution); no OTEL-backed sink exists
+  yet, so the lifespan passes catalog_apply::ports::NoSpans, the production sink catalog_apply already uses; CrowdStrike
+  AIDR's Dependencies takes a `Box<dyn GuardrailSpanSink + Send + Sync>`, so also add `impl<S: GuardrailSpanSink +
+  ?Sized> GuardrailSpanSink for Arc<S>` beside the trait in betterlite-guardrails guardrail_records/record.rs, forwarding
+  emit, and a vendor boxes an Arc clone of the port;
+  `aws: AwsCredentialChain` (betterlite_bedrock::credentials::chain) for Bedrock's CredentialSource. The chat executor
+  and the server's own chain only exist once the server runs, after the lifespan builds ClassPorts, so build one here
+  the way shared_state::shared does: `AwsCredentialChain::from_environment(environment, &ports.client,
+  Arc::new(SecretLookup::environment_only()))`, a chain error stopping startup through the lifespan's error enum;
+  LiteLLM's BedrockGuardrail keeps its own credential cache per instance too;
+  `vertex: VertexCredentials { clock: Arc<dyn CredentialClock>, executor: Arc<dyn CredentialExecutor> }` (a struct in
+  ports.rs) for Model Armor's token source; the only production executor is betterlite-server's
+  `VertexCredentialExecutor`, built by the private `credential_parts(config, chat, aws)` in
+  crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs. It reads nothing from the ChatExecutor but
+  `chat.client`, a ProxiedClient, so change its second parameter to `client: &ProxiedClient` (update its one caller,
+  vertex_mesh), make it, the `mod executor;` line and the `VertexCredentialExecutor` struct in vertex_embedding/executor.rs
+  `pub` (a pub function returning a pub(crate) type trips private_interfaces), and call it from the lifespan with the
+  config, the ports' client and the chain above, coercing the executor to `Arc<dyn CredentialExecutor>` at the field;
+  `usage_cache: Arc<DualCache<LocalMemoryOps>>`, `internal_usage_cache()` of the ProxyLogging B8613 builds just before
+  ClassPorts, the cache LiteLLM's Bedrock
+  incremental scan uses (`_incremental_scan_cache` returns proxy_logging_obj.internal_usage_cache.dual_cache);
+  `catalog: Arc<ModelCatalog>` for Bedrock's ApiInvocation, from `BundledCatalog::default().get()` as chat_executor
+  loads it, and `routes: Arc<RouteCatalog>` for Bedrock's is_responses_api_route, from
+  `RouteCatalog::parse(betterlite_core::routes::catalog::CATALOG)` as guardrail_ports/tool_policy.rs parses it;
+  `legacy_guardrails: legacy_guardrails::Settings` (config.sections.legacy_guardrails), whose prompt_injection item
+  gives the legacy Lakera callback its enabled_roles;
+  `add_function_to_prompt: bool`, litellm.add_function_to_prompt; the lifespan already holds it from the CLI flag
+  (crates/betterlite/src/lifespan/initialize.rs) and the legacy Lakera body builder reads it.
+  The MCP JWT signer needs no field: B8521's arm already built it through the JwtSignerSlot and HookKind::McpJwtSigner
+  holds the `Arc<JwtSigner>`. betterlite-server-guardrails gains `betterlite-bedrock` and `betterlite-cache` in
+  [dependencies] in name order; `cargo tree --offline -i betterlite-server-guardrails` must show neither reaching back
+  into it. B8666's tests.rs builds ClassPorts in its `ports()` helper and sits at 969 of 1000 lines, so move
+  that helper to a new test_ports.rs (`#[cfg(test)] pub(super) mod test_ports;` in guardrail_dispatch.rs), give it the
+  new fields (local fakes, an empty environment, NoSpans) and import it in tests.rs; the vendor tasks' tests reuse it
+  instead of copying it.
+
+
+  Tests in vendor_hook/tests.rs, prefixed `seam_`: a fake VendorHook that records calls proves each LiveGuardrail and
+  LiveCallback method forwards to it (pre_call, moderation, post_call_success, streaming_chunk, streaming_iterator,
+  apply_guardrail, should_run_guardrail), that each hook sees the caller's key, and that the overrides and class_name
+  LiveCallback reports are the fake's; a
+  default-only fake proves every default answers like CustomGuardrail's (Unchanged, Ok, None, the channels back, the
+  inputs unchanged, the base gate); ContractHook forwards apply_guardrail to a GuardrailContract fake;
+  SharedEnvironment forwards lookup; an `Arc` around a recording sink forwards emit; a held custom_code guardrail still stops
+  `GuardrailClasses::new` with its NotBuilt text and the guardrail name. Test no kind B10301, B10302, B10303 or B9460
+  builds: their tasks replace the stubs and must not have to edit this file. For the same reason, move the pillar case
+  of B8666's classes_startup_failures in tests.rs to custom_code, the kind B10304 to B10308 leave unbuilt. B8666's other guardrail_dispatch tests must keep passing,
+  since this task moves code out of live.rs and callback.rs. Nothing a client sees changes until a vendor is
+  built, so this task adds no oracle case.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/Cargo.toml
+    - Cargo.lock
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/hook_errors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/live.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/pipeline.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/stream.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/test_ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor/error.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/error.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/apply_vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/apply_vendors/error.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/pillar.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/pillar/error.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding/executor.rs
+    - crates/betterlite-guardrails/src/guardrail_records/record.rs
+    - crates/betterlite/src/lifespan/guardrail_classes.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py
+    why: The CustomGuardrail methods and defaults the trait mirrors, should_run_guardrail among them.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_logger.py#L507-L525
+    why: async_moderation_hook and async_post_call_streaming_hook, whose defaults the trait keeps.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1139-L1147
+    why: The class dictionary walk the overrides value stands in for.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/bedrock_guardrails.py#L3063-L3080
+    why: _incremental_scan_cache, the proxy's internal usage cache the usage_cache port carries.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/azure/text_moderation.py#L268-L280
+    why: The one vendor async_post_call_streaming_hook; streaming_chunk carries it.
+dod:
+  - text: VendorHook is object safe, LiveGuardrail holds it in one Vendor variant, and every LiveGuardrail method, moderation, streaming_chunk and should_run_guardrail included, forwards to it.
+    proof: [seam-tests]
+  - text: Every VendorHook default answers what CustomGuardrail's default answers, and ContractHook, SharedEnvironment and the Arc span sink forward to what they wrap.
+    proof: [seam-tests]
+  - text: LiveCallback implements ProxyCallback's moderation and streaming_chunk and routes should_run_guardrail through the live guardrail, and reports the vendor's class name and overrides.
+    proof: [seam-tests]
+  - text: A kind no task builds yet still stops startup with its NotBuilt text and the guardrail name, classes_startup_failures checks custom_code instead of pillar, and B8666's dispatch tests still pass after the moves out of live.rs and callback.rs.
+    proof: [seam-tests, dispatch-tests]
+  - text: ClassPorts carries the environment, strict_modes, spans, aws, vertex, usage_cache, catalog, routes, legacy_guardrails and add_function_to_prompt fields, and the lifespan fills them.
+    proof: [ports-fields, seam-tests]
+checks:
+  optional: []
+  commands:
+    - id: seam-tests
+      why: the seam, a forward, a default or a NotBuilt route is missing or wrong
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::vendor_hook::/)'
+    - id: dispatch-tests
+      why: moving ClassPorts, the test fixture or the error conversions broke one of B8666's classes
+      run: test -f crates/betterlite-server-guardrails/src/guardrail_dispatch/hook_errors.rs && ! grep -q "pillar has no runtime" crates/betterlite-server-guardrails/src/guardrail_dispatch/tests.rs && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::/)'
+    - id: ports-fields
+      why: a port the moved kinds need is missing, or the lifespan does not fill it
+      run: for field in environment strict_modes spans aws vertex usage_cache catalog routes legacy_guardrails add_function_to_prompt; do grep -q "pub $field:" crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs || exit 1; done && grep -q 'pub fn credential_parts' crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Building Model Armor and moving VertexArmorTokens: B10301. Bedrock, Lakera and LakeraV2: B10302. The twelve apply-only vendors routed to apply_vendors: B10303. Pillar: B9460."
+  - "The kinds in the five unowned groups: B10304 (content filter and judge, with the router completion slot), B10305 (Alice to Rubrik, plus the two Azure kinds and Agent 365), B10306 (Cisco, PANW, Purview and Straiker), B10307 (IBM to Repello) and B10308 (AIM to Javelin). Each adds the ports its kinds need beyond this task's. CustomCode stays NotBuilt until a ModuleHost over betterlite-pyhost has a task."
+  - "Running streaming iterator hooks from the proxy: B10309 builds the production CallbackSet and the stream bridge. This task only gives LiveGuardrail the vendor arm and VendorStream."
+  - "async_logging_hook: B10306 adds it to VendorHook with Purview's body and B10307 gives Guardrails AI its body; B10332 calls it from the logging pipeline."
+pitfalls:
+  - "GuardrailContract::apply_guardrail returns impl Future, so ContractHook must box the call (Box::pin(self.guard.apply_guardrail(...))) rather than make GuardrailContract a supertrait."
+  - "A generic constructor bound `L: EnvironmentLookup` rejects `&*ports.environment` (dyn is unsized); pass `&SharedEnvironment(Arc::clone(&ports.environment))`."
+  - "Each stub must answer with the wire constant its arm used before (wire::MODEL_ARMOR, \"bedrock\" and so on), or the startup error for an unbuilt kind changes its text."
+  - "LiveCallback::moderation must write the converted data back even when the hook fails, as pre_call does, since a vendor may have masked messages before raising."
+  - "Keep the unowned groups in the vendor_dispatch! list one blank line apart: the tasks that build them later edit only their own group."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

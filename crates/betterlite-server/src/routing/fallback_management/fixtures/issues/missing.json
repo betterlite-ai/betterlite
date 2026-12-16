@@ -1,0 +1,13 @@
+[
+  "{\"model\":\"a\"}",
+  [
+    {
+      "type": "missing",
+      "loc": [
+        "body",
+        "fallback_models"
+      ],
+      "msg": "Field required"
+    }
+  ]
+]

@@ -1,0 +1,13 @@
+id: B10321
+milestone: M8 platform
+title: DeploymentSync reschedules the spend log cleanup on the live proxy scheduler once register_jobs made it
+status: todo
+depends_on: [B10294, B10298, B10299]
+file: tasks/B10321-cleanup-scheduler-handover.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

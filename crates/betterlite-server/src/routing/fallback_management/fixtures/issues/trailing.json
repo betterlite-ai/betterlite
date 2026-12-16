@@ -1,0 +1,13 @@
+[
+  "{\"model\":\"\u00e9\",\n\"fallback_models\":[\"b\"]}!",
+  [
+    {
+      "type": "json_invalid",
+      "loc": [
+        "body",
+        38
+      ],
+      "msg": "JSON decode error"
+    }
+  ]
+]

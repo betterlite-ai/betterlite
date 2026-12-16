@@ -28,7 +28,6 @@ use betterlite_server_management::user_update::service::{
     UpdateCaller, UpdateSettings, update_single_user,
 };
 use chrono::Utc;
-use tokio_util::task::TaskTracker;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{denial_response, unauthenticated};
@@ -55,7 +54,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 async fn update_user_handler(
     State(state): State<Arc<UserUpdateRouteState>>,
     authenticated: Option<Extension<AuthContext>>,
-    Extension(tasks): Extension<TaskTracker>,
     body: Bytes,
 ) -> Response {
     let Some(Extension(context)) = authenticated else {
@@ -69,7 +67,7 @@ async fn update_user_handler(
     if let Some(error) = audit_callback_rejection(&state.server.config.sections.audit_events) {
         return denial_response(&error.route_exception());
     }
-    Box::pin(respond(&state, &request, &context, tasks)).await
+    Box::pin(respond(&state, &request, &context)).await
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -77,14 +75,13 @@ async fn respond(
     state: &UserUpdateRouteState,
     request: &UpdateUserRequest,
     context: &AuthContext,
-    tasks: TaskTracker,
 ) -> Response {
     let presented = context.principal.source_key.0.clone();
     let Some(parts) = read_caller(context, presented.as_ref()) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     let (auth, caller, identity) = parts;
-    let effects = update_effects(state, &auth, identity, tasks);
+    let effects = update_effects(state, &auth, identity);
     let settings = update_settings(state);
     let update_caller = UpdateCaller {
         caller: &caller,

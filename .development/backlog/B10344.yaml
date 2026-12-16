@@ -1,0 +1,13 @@
+id: B10344
+milestone: M8 platform
+title: The proxy failure hook gets production ports so the hooks service can carry it
+status: todo
+depends_on: [B8891, B8742, B8610]
+file: tasks/B10344-failure-hook-ports.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

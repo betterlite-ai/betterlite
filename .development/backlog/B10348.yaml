@@ -1,0 +1,13 @@
+id: B10348
+milestone: M8 platform
+title: /v1/messages streams log success at the end of the stream through the messages stream logging port
+status: todo
+depends_on: [B10347, B8640, B7980]
+file: tasks/B10348-messages-stream-success-logging.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -217,12 +217,7 @@ fn booted(master_key: &str, public_route: bool) -> Router {
     if public_route {
         source.push_str("  public_routes:\n    - /claude-code/marketplace.json\n");
     }
-    router(
-        state_for(&config(&source)),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    router(state_for(&config(&source)), Router::new(), Router::new())
 }
 
 async fn booted_call(application: Router, path: &str, authorization: Option<&str>) -> Reply {

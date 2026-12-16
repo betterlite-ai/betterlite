@@ -124,8 +124,8 @@ async fn input_without_a_guardrail_leaves_the_data() {
 #[rstest]
 #[case::pre_call_refused(true, "post_call", CallType::TextCompletion)]
 #[case::moderation_refused(false, "pre_call", CallType::TextCompletion)]
-#[case::pre_call_unmapped(true, "pre_call", CallType::Ocr)]
-#[case::moderation_unmapped(false, "during_call", CallType::Aocr)]
+#[case::pre_call_unmapped(true, "pre_call", CallType::LlmPassthroughRoute)]
+#[case::moderation_unmapped(false, "during_call", CallType::LlmPassthroughRoute)]
 #[tokio::test]
 async fn input_leaves_the_data_when_nothing_runs(
     #[case] pre_call: bool,
@@ -573,7 +573,7 @@ async fn post_call_returns_none_when_nothing_runs(
 )]
 #[case::logged_pass_through(None, ResponseKind::Other, Some(CallType::PassThroughEndpoint), true)]
 #[case::logged_completion_ignored(None, ResponseKind::Other, Some(CallType::TextCompletion), false)]
-#[case::logged_ocr_unmapped(None, ResponseKind::Other, Some(CallType::Ocr), false)]
+#[case::logged_ocr_without_pages(None, ResponseKind::Other, Some(CallType::Ocr), false)]
 #[case::unresolved(None, ResponseKind::Other, None, false)]
 #[tokio::test]
 async fn post_call_resolves_route_then_kind_then_logged_call_type(

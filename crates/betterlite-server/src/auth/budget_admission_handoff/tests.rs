@@ -133,7 +133,6 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 fn application(state: Arc<ServerState>, rule: Arc<CommonChecksRule>) -> Router {
     routes::router(
         state,
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(CHAT_ROUTE, post(mark_called)),
         Router::new(),
     )

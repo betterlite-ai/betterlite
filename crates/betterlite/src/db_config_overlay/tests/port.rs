@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_secret_managers::secret_lookup::ports::OidcHttp;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
@@ -21,6 +23,7 @@ use super::support::{
 use crate::config_boot::test_support::capture_logs;
 use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers};
 use crate::db_config_overlay::port::{OverlayParts, OverlayPortAdapter};
+use crate::db_config_overlay::runtime_sink::rows::into_db_error;
 use crate::db_config_overlay::state::{OverlayDatabase, OverlayState, PASS_THROUGH_ENDPOINTS};
 
 const CONFIG: &str =
@@ -187,6 +190,14 @@ async fn port_install_failure_gives_pass_through() {
     assert_eq!(error, ConfigOverlayPortError::PassThrough);
 }
 
+fn acquisition_timeout() -> DbError<RowError> {
+    let timeout = TableOpsError::<Infallible>::Timeout {
+        operation: "acquire",
+        deadline: Duration::from_secs(10),
+    };
+    into_db_error(timeout)
+}
+
 #[tokio::test]
 async fn port_database_unavailable_on_no_db_connected() {
     let directory = TempDir::new().unwrap();
@@ -195,6 +206,22 @@ async fn port_database_unavailable_on_no_db_connected() {
     let error = port(
         &path,
         Some(failing_database(failure)),
+        RecordingInstaller::default(),
+    )
+    .overlay
+    .reload_config()
+    .await
+    .unwrap_err();
+    assert_eq!(error, ConfigOverlayPortError::DatabaseUnavailable);
+}
+
+#[tokio::test]
+async fn port_database_unavailable_on_acquisition_timeout() {
+    let directory = TempDir::new().unwrap();
+    let path = write_config(directory.path(), CONFIG);
+    let error = port(
+        &path,
+        Some(failing_database(acquisition_timeout)),
         RecordingInstaller::default(),
     )
     .overlay

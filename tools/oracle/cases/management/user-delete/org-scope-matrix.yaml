@@ -1,0 +1,74 @@
+# An org admin deletes a target whose whole organization set is inside the administered scope.
+# A target in another organization and a target in no organization both answer the outside-scope
+# 403, and the proxy admin may delete the out-of-scope target.
+name: user-delete-org-scope-matrix
+config: |
+  general_settings:
+    master_key: oracle-user-delete-scope
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: org-admin}
+      - {user_id: u-in-scope}
+      - {user_id: u-outside}
+      - {user_id: u-no-org}
+    keys:
+      - {token: sk-org-admin, user_id: org-admin, role: internal_user, allowed_routes: [/user/delete]}
+    budgets:
+      - {budget_id: budget-a, user_id: org-admin}
+      - {budget_id: budget-b, user_id: org-admin}
+    finops:
+      organizations:
+        - {organization_id: org-a, organization_alias: Org A, budget_id: budget-a, created_by: org-admin, updated_by: org-admin}
+        - {organization_id: org-b, organization_alias: Org B, budget_id: budget-b, created_by: org-admin, updated_by: org-admin}
+    organization_memberships:
+      - {user_id: org-admin, organization_id: org-a, user_role: org_admin}
+      - {user_id: u-in-scope, organization_id: org-a, user_role: internal_user}
+      - {user_id: u-outside, organization_id: org-b, user_role: internal_user}
+steps:
+  # every organization of the target is administered by the caller
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer sk-org-admin, content-type: application/json}
+      body: {user_ids: [u-in-scope]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the target belongs to an organization outside the caller's scope
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer sk-org-admin, content-type: application/json}
+      body: {user_ids: [u-outside]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # a target with no organization at all needs the proxy admin
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer sk-org-admin, content-type: application/json}
+      body: {user_ids: [u-no-org]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the proxy admin is not scoped
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-scope, content-type: application/json}
+      body: {user_ids: [u-outside]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

@@ -1,5 +1,9 @@
 #![cfg(test)]
 
+use crate::{
+    db_settings_reload::SettingsReloadError,
+    search_settings_routes::{decode::SearchKind, reload::SearchReload},
+};
 use async_trait::async_trait;
 use betterlite_config::ui_settings::UiSettingsDict;
 use betterlite_db::auxiliary_repository::repository::TableError;
@@ -23,9 +27,12 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use tokio::sync::OwnedSemaphorePermit;
 
 #[derive(Default)]
 pub(crate) struct Ports {
+    writer: cost::CostWriter,
+    pub(crate) fail_writer: AtomicBool,
     pub(crate) database: AtomicBool,
     pub(crate) enabled: AtomicBool,
     pub(crate) unpriced: AtomicBool,
@@ -36,10 +43,17 @@ pub(crate) struct Ports {
 
 #[async_trait]
 impl cost::ConfigOverlayPort for Ports {
+    async fn acquire_writer(&self) -> Result<OwnedSemaphorePermit, cost::ConfigOverlayPortError> {
+        if self.fail_writer.load(Ordering::SeqCst) {
+            return Err(cost::ConfigOverlayPortError::Save);
+        }
+        self.writer.acquire().await
+    }
+
     fn database_connected(&self) -> bool {
         self.database.load(Ordering::SeqCst)
     }
-    fn store_model_in_db(&self) -> bool {
+    async fn store_model_in_db(&self) -> bool {
         self.enabled.load(Ordering::SeqCst)
     }
     fn block_unpriced(&self) -> bool {
@@ -155,4 +169,11 @@ impl theme::ThemeStorage for Ports {
 #[async_trait]
 impl theme::ThemeAudit for Ports {
     async fn record_theme_update(&self, _entry: theme::ThemeAuditEntry) {}
+}
+
+#[async_trait]
+impl SearchReload for Ports {
+    async fn reload(&self, _kind: SearchKind) -> Result<(), SettingsReloadError> {
+        panic!("the construction fixture must not reinitialize search settings")
+    }
 }

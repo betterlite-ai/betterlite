@@ -1,0 +1,41 @@
+task: B10278
+deviations:
+  - what: >-
+      A request that sends its own tools keeps them alone. LiteLLM concatenates
+      the deployment's litellm_params.tools with the request's before the call
+      (_merge_tools_from_deployment), and a request without tools takes the
+      deployment's.
+    why: >-
+      B10278 merges each request param per key under the request's values, so a
+      key the request sets is never merged; tools is one of those keys, and the
+      deployment's tool_choice still fills a request that leaves it out, which is
+      what LiteLLM does too.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3973-L3990
+  - what: >-
+      max_tokens, max_completion_tokens, n and top_logprobs are u32 on a
+      deployment, and seed is i64, the types ChatRequest declares. A
+      litellm_params value outside those ranges, such as a negative max_tokens
+      or a fractional seed, stops the config load with an error naming the
+      path, where LiteLLM keeps the extra value on the deployment and forwards
+      it to the provider as given.
+    why: >-
+      The chat merge fills ChatRequest's typed fields, so a value those fields
+      cannot hold has nowhere to go, and the chat request refuses the same
+      values from a client. Values inside the ranges load and reach the
+      provider like any other deployment param.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L426
+  - what: >-
+      A deployment's n written as a plain YAML key (n: 2 under litellm_params)
+      stops the load with a YAML error naming an untagged ConfigValue, and
+      quoting the key ("n": 2) loads it as the choice count. PyYAML keeps a
+      bare n as a text key, so LiteLLM reads the unquoted form as written.
+    why: >-
+      serde-saphyr reads a bare y or n as a YAML 1.1 boolean, the dialect
+      difference B4055 records for frontmatter, and the document snapshot that
+      feeds the bug report is a string-keyed map behind an untagged enum, so
+      serde buffers the nested map and the key reaches it as a boolean. The
+      snapshot parse came with B4171; the deployment section reads the key
+      before that parse, and a quoted key reaches the provider like every other
+      deployment param.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5463-L5472
+kept_bugs: []

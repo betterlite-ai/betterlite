@@ -14,8 +14,10 @@ use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::streaming_rewrite::callback::StepCallback;
 
+use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
 use crate::guardrails::chat_guardrail_translation::rewrites::rebuild_ended_stream::ChunkAssembler;
 use crate::guardrails::unified_chat::stamps::StampSource;
@@ -40,6 +42,14 @@ pub trait PipelineGuardrail: Send + Sync {
     fn messages_cover_full_request(&self) -> bool;
 
     fn scan_raw_request(&self) -> bool;
+
+    fn skip_flags(&self) -> GuardrailSkipFlags {
+        GuardrailSkipFlags::default()
+    }
+
+    fn live_callback(&self) -> Option<&LiveCallback> {
+        None
+    }
 
     fn apply_guardrail<'guardrail>(
         &'guardrail self,
@@ -84,6 +94,7 @@ impl PipelineGuardrailLookup for RegisteredGuardrails {
 // LiteLLM's async_pre_call_hook for a guardrail that runs its own hook: None, a dict, a str or a returned exception
 pub struct OwnPreCall<'call> {
     pub guardrail_name: &'call str,
+    pub callback: Option<&'call dyn PipelineGuardrail>,
     pub data: &'call mut BTreeMap<String, GuardrailValue>,
     pub user_api_key_dict: &'call UserApiKey,
     pub call_type: &'call str,
@@ -92,6 +103,7 @@ pub struct OwnPreCall<'call> {
 // LiteLLM's async_post_call_success_hook for a guardrail that runs its own hook
 pub struct OwnPostCall<'call> {
     pub guardrail_name: &'call str,
+    pub callback: Option<&'call dyn PipelineGuardrail>,
     pub data: &'call mut BTreeMap<String, GuardrailValue>,
     pub user_api_key_dict: &'call UserApiKey,
     pub response: &'call mut Option<GuardrailValue>,
@@ -210,6 +222,7 @@ impl StepCallback for StepGuardrail<'_> {
                 .own_hooks
                 .post_call_success(OwnPostCall {
                     guardrail_name: callback.name,
+                    callback: Some(callback.handle),
                     data: call.data,
                     user_api_key_dict: call.user_api_key_dict,
                     response: call.response,

@@ -60,8 +60,11 @@ description: >-
 
 
   Registry arm. B8521's hook registry (crates/betterlite-guardrails/src/hook_registry) answers decision_model with
-  HookRegistryError::NotBuilt until this task lands. B8666's LiveGuardrail::build has no decision_model arm
-  either, so also add the `LiveGuardrail` variant and arm in crates/betterlite-server-guardrails/src/guardrail_dispatch/live.rs. Replace that answer in hook_registry/kinds.rs with the
+  HookRegistryError::NotBuilt until this task lands. B8666's dispatcher has no decision_model arm
+  either. live.rs has no room for another variant, so the new HookKind variant gets its arm in
+  crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs, in the vendor_dispatch! NotBuilt list with
+  the decision_model wire name: the class sends its decisions call through the router or the SDK, and B10300's
+  ClassPorts has no port for either. The task that adds that port builds the class over B10300's vendor hook seam. Replace that answer in hook_registry/kinds.rs with the
   decision_model arm: build_hook_spec calls initialize_decision_model and keeps the result as
   `HookSpec::DecisionModel(DecisionModelArgs)` in spec.rs, with its HookSpec::settings arm, and an initializer error
   comes back as HookRegistryError::Init with the message above. supported_event_hooks("decision_model") in hooks.rs is
@@ -84,7 +87,7 @@ scope:
     - tools/oracle/helpers/b8210/**
     - tools/oracle/src/helpers/guardrails/b8210.rs
     - tools/oracle/src/helpers/guardrails/b8210/**
-    - crates/betterlite-server-guardrails/src/guardrail_dispatch/live.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
   lint_tables: false
 
 references:

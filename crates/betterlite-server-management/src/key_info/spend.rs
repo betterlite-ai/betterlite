@@ -2,15 +2,14 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::future::ready;
-use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::budget_counter::CounterEntityType;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::current_spend::{
     CurrentSpend, CurrentSpendError, SpendQuery, WindowDescriptors,
 };
-use betterlite_auth::model_budget_limiter::clock::SystemClock as BudgetSystemClock;
 use betterlite_auth::model_budget_values::amount_text::amount_from_text;
 use betterlite_auth::model_budget_values::budget_config::BudgetRuntime;
 use betterlite_auth::model_budget_values::budget_scope::BudgetScope;
@@ -21,16 +20,11 @@ use betterlite_auth::model_budget_values::usage_report::{
 };
 use betterlite_auth::spend_reads::batch::NoSpendBatch;
 use betterlite_auth::spend_reseed::cache::dual::ReseedCacheError;
-use betterlite_auth::spend_reseed::locks::LockRegistry;
-use betterlite_auth::spend_reseed::reseed::SpendCounterReseed;
-use betterlite_auth::spend_reseed::sql::SqlSpendCounterRows;
+use betterlite_auth::spend_reseed::production::production_reseed;
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
-use betterlite_db::database_failures::gate::{
-    DbLookupStallTracker, LoopBoundSemaphore, SystemClock as GateSystemClock,
-};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, Utc};
@@ -41,9 +35,6 @@ use tokio_util::task::TaskTracker;
 use crate::team_limits::durations::ZoneDurations;
 
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
-const RESEED_LOCKS: i64 = 1_000;
-const RESEED_GATE_SLOTS: usize = 25;
-const RESEED_DEADLINE_SECONDS: f64 = 5.0_f64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeySpendError {
@@ -142,7 +133,37 @@ impl KeySpend for DatabaseSpend {
         &self,
         request: WindowSpendRequest<'_>,
     ) -> impl Future<Output = Result<Decimal, KeySpendError>> + Send {
-        window_spend(self, request)
+        let batch = NoSpendBatch;
+        async move {
+            let reseed = production_reseed(
+                PostgresStore::clone(&self.store),
+                Arc::clone(&self.durations),
+                self.tasks.clone(),
+            );
+            let current = CurrentSpend {
+                cache: self.cache.as_ref(),
+                batch: &batch,
+                reseed: &reseed,
+                fail_closed_budget_enforcement: false,
+            };
+            let entity = CounterEntityType::Key;
+            let query = SpendQuery {
+                counter_key: &request.counter_key,
+                fallback_spend: request.fallback_spend,
+                max_budget: request.max_budget,
+                window: WindowDescriptors {
+                    entity_type: Some(&entity),
+                    entity_id: Some(request.entity_id),
+                    duration: Some(request.duration),
+                    start: request.start,
+                },
+                fallback_authoritative: false,
+            };
+            current
+                .get_current_spend(&query)
+                .await
+                .map_err(KeySpendError::Current)
+        }
     }
 
     fn model_spend(
@@ -152,59 +173,6 @@ impl KeySpend for DatabaseSpend {
     ) -> impl Future<Output = Result<BTreeMap<String, ModelBudgetUsage>, KeySpendError>> + Send
     {
         read_model_usage(self, api_key_hash, model_max_budget)
-    }
-}
-
-async fn window_spend(
-    spend: &DatabaseSpend,
-    request: WindowSpendRequest<'_>,
-) -> Result<Decimal, KeySpendError> {
-    let batch = NoSpendBatch;
-    let reseed = reseed_plan(spend);
-    let current = CurrentSpend {
-        cache: spend.cache.as_ref(),
-        batch: &batch,
-        reseed: &reseed,
-        fail_closed_budget_enforcement: false,
-    };
-    let entity = CounterEntityType::Key;
-    let query = SpendQuery {
-        counter_key: &request.counter_key,
-        fallback_spend: request.fallback_spend,
-        max_budget: request.max_budget,
-        window: WindowDescriptors {
-            entity_type: Some(&entity),
-            entity_id: Some(request.entity_id),
-            duration: Some(request.duration),
-            start: request.start,
-        },
-        fallback_authoritative: false,
-    };
-    current
-        .get_current_spend(&query)
-        .await
-        .map_err(KeySpendError::Current)
-}
-
-// the reseed a window read runs with: the shared spend cache, locks and deadline
-fn reseed_plan(spend: &DatabaseSpend) -> SpendCounterReseed<SqlSpendCounterRows> {
-    SpendCounterReseed {
-        rows: Some(Arc::new(SqlSpendCounterRows::from(spend.store.clone()))),
-        locks: LockRegistry::from(RESEED_LOCKS),
-        clock: Box::new(BudgetSystemClock {
-            started: Instant::now(),
-        }),
-        durations: Arc::clone(&spend.durations),
-        tasks: spend.tasks.clone(),
-        gate: Arc::new(LoopBoundSemaphore {
-            value: RESEED_GATE_SLOTS,
-            slot: Mutex::new(None),
-        }),
-        stall_tracker: Arc::new(DbLookupStallTracker {
-            clock: GateSystemClock,
-            last_hit: Mutex::new(None),
-        }),
-        deadline_seconds: RESEED_DEADLINE_SECONDS,
     }
 }
 

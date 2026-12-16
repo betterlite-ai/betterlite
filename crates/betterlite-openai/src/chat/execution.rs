@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::chat::deployment::request_params::merged_request;
 use crate::chat::deployment::vertex::VertexChatDispatch;
 use crate::chat::deployment::{ChatDeployment, Provider};
 use crate::chat::response::ChatResponse;
@@ -166,7 +167,7 @@ impl ChatExecutor {
         accept: &'static str,
     ) -> Result<OutboundRequest, ChatError> {
         let model = servable(deployment)?;
-        let body = serde_json::to_vec(&self.body(request, model)?)
+        let body = serde_json::to_vec(&self.body(deployment, request, model)?)
             .map_err(|source| ChatError::Encode { source })?;
         let mut headers = HeaderMap::new();
         let authorization = deployment.credential().ok_or(ChatError::MissingApiKey)?;
@@ -191,9 +192,15 @@ impl ChatExecutor {
         })
     }
 
-    fn body(&self, request: &ChatRequest, model: &str) -> Result<Map<String, Value>, ChatError> {
+    fn body(
+        &self,
+        deployment: &ChatDeployment,
+        request: &ChatRequest,
+        model: &str,
+    ) -> Result<Map<String, Value>, ChatError> {
+        let merged = merged_request(deployment, request);
         let Value::Object(mut requested) =
-            serde_json::to_value(request).map_err(|source| ChatError::Encode { source })?
+            serde_json::to_value(merged).map_err(|source| ChatError::Encode { source })?
         else {
             return Ok(Map::new());
         };

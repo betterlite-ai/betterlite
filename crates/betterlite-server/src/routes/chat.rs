@@ -217,7 +217,7 @@ async fn execute_chat(
             (response_headers, json, answer.body).into_response()
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
-            render_stream(answer, deployment, request, call)
+            render_stream(answer, deployment, request, call, &state.executor).await
         }
         Ok(_) => dispatch_failure(
             DispatchError::NotBuilt { entry: "chat" },

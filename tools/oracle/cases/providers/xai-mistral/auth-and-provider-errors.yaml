@@ -1,0 +1,44 @@
+kind: http_scenario
+name: auth-and-provider-errors
+config: |
+  general_settings: {master_key: oracle-master}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: grok
+      litellm_params: {"model": "xai/grok-3", "api_base": "{{upstream}}/v1", "api_key": "oracle-grok"}
+    - model_name: large
+      litellm_params: {"model": "mistral/mistral-large-latest", "api_base": "{{upstream}}/v1", "api_key": "oracle-large"}
+env: {}
+steps:
+  - name: grok-v1-chat-completions-unauthenticated
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {"content-type": "application/json"}
+      body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: []
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: grok-chat-completions-400
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 400, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture", "type": "invalid_request_error", "param": null, "code": "400"}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: large-chat-completions-401
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "large", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 401, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture", "type": "authentication_error", "param": null, "code": "401"}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}
+  - name: grok-chat-completions-429
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
+      body: {"model": "grok", "messages": [{"role": "user", "content": "hello"}]}
+    upstream: [{"status": 429, "headers": {"content-type": "application/json"}, "body": {"error": {"message": "fixture", "type": "rate_limit_error", "param": null, "code": "429"}}}]
+    compare: {"headers": ["content-type"], "upstream_headers": ["authorization", "content-type"], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own message"}]}

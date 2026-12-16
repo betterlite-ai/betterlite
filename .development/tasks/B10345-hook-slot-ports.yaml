@@ -1,0 +1,96 @@
+id: B10345
+title: The hooks service's guardrail lookup, policy, deployment and A2A ports get production impls over the live callbacks and the router
+description: >-
+  B10341 installs ProxyLogging's hooks service from one HookParts (crates/betterlite-server/src/proxy_logging/
+  adapters.rs L97-L107) and the HookExecution and PipelineExecutor inside it. Six of the ports they take have only test
+  fakes: GuardrailBases (betterlite-server-guardrails hook_execution/execute.rs L96), PipelineGuardrail and
+  PipelineGuardrailLookup (pipeline_executor/hooks.rs L30-L56), DeferralContext (pipeline_slots/deferral.rs L17-L20),
+  DeploymentGuardrails (pipeline_slots/model_guardrails.rs L21-L24), PipelineCallbacks (pipeline_slots/streaming.rs
+  L15-L17) and A2aText (post_call_hooks/chunk.rs L25-L28). This task builds them in betterlite-server. Paths without a
+  crate are under crates/betterlite-server/src/.
+
+
+  The live list. LiteLLM's versions read litellm.callbacks synchronously, and these ports are sync, but ProxyLogging's
+  list (`state::callbacks::callbacks`, proxy_logging/state/callbacks.rs L27) is async, since B8666's GuardrailClasses
+  build each held guardrail on first use behind a tokio lock. Give ProxyLogging (proxy_logging/state.rs) a
+  `listed: std::sync::RwLock<Arc<[Arc<dyn ProxyCallback>]>>` field, empty in ProxyLogging::new, that callbacks() replaces
+  with the list it answers, and `listed_callbacks(&self) -> Arc<[Arc<dyn ProxyCallback>]>`. The route hooks list the
+  callbacks before they run a hook, so a request's sync ports see that request's list.
+
+
+  The guardrail facts. GuardrailCallback (callback_caps/traits.rs) gets `fn base(&self) -> Option<Arc<GuardrailBase>>`,
+  defaulting to None, and one defaulted method for each PipelineGuardrail fact it lacks (hook surface, records own
+  information, messages cover the full request); B8666's LiveCallback (guardrail_dispatch/callback.rs) answers them from
+  its class. Every other implementer keeps compiling through the defaults.
+
+
+  In proxy_logging/hook_ports.rs and hook_ports/, one file per port, each a struct the hooks service can hold:
+
+  - Live guardrails (live.rs). `LiveGuardrails` over a Weak ProxyLogging. PipelineGuardrailLookup answers, for a
+    guardrail name, the first listed callback whose guardrail carries it, wrapped in a `ListedGuardrail` that implements
+    PipelineGuardrail from those facts and B10309's ProxyCallback::apply_guardrail. GuardrailBases answers the callback's
+    own `guardrail()` base. PipelineCallbacks answers LiteLLM's supports_unified_execution and
+    supports_streaming_execution for the listed guardrail of that name (proxy/utils.py L639-L649).
+
+  - DeferralContext (deferral.rs). Its constructor takes `policies: Arc<std::sync::Mutex<PolicyRegistry>>`, the live
+    handle B9320's PolicyRuntime holds (B10341 passes it). resolved_policy_guardrails resolves the name over it, with betterlite-policy's resolve_policy_guardrails and no match context, as LiteLLM's
+    _guardrails_outside_pipeline does (proxy/utils.py L665-L669). standalone_pre_call_guardrails answers the names of the
+    listed guardrails whose should_run_guardrail says yes for the request at pre_call
+    (_guardrails_run_standalone_pre_call, L672-L679).
+
+  - DeploymentGuardrails (deployments.rs) over the one router handle in Shared (B8610), read on every call:
+    get_deployment by model id and get_model_list by model group and team, each Deployment carrying the deployment's
+    litellm_params guardrails value. No router answers None and an empty list.
+
+  - A2aText (a2a_text.rs) parses the response into betterlite-a2a's A2aResponse and calls
+    extract_text_from_a2a_response with depth 10, the default of the common_utils function utils.py L3845-L3847
+    calls; a parse failure is a ProxyHookError.
+
+
+  Tests in proxy_logging/hook_ports/tests.rs (names start with `hook_ports_`) over an in-memory state whose config
+  holds one content filter guardrail in pre_call mode and one policy that names it: after callbacks() runs once, the
+  lookup and the bases answer that guardrail by name and nothing for an unknown name; standalone_pre_call_guardrails
+  names it for a chat request; resolved_policy_guardrails answers it for the policy; the deployment port lists the
+  config's deployment and answers nothing before a router is installed; A2aText answers the text of an A2A message
+  result and an error for a body that is not one.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/hook_ports.rs
+    - crates/betterlite-server/src/proxy_logging/hook_ports/**
+    - crates/betterlite-server/src/proxy_logging.rs
+    - crates/betterlite-server/src/proxy_logging/state.rs
+    - crates/betterlite-server/src/proxy_logging/state/callbacks.rs
+    - crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L639-L679
+    why: Streaming support, the guardrails outside a pipeline and the standalone pre-call guardrails.
+dod:
+  - text: The lookup, bases and pipeline callbacks answer the listed guardrail of a name from the request's callback list, and nothing for an unknown name.
+    proof: [hook-port-tests]
+  - text: The deferral port resolves policies over B9320's live registry and names the guardrails that run at pre_call on their own.
+    proof: [hook-port-tests]
+  - text: The deployment and A2A ports read the live router and betterlite-a2a's text extraction, with no test double in production.
+    proof: [hook-port-tests]
+checks:
+  optional: []
+  commands:
+    - id: hook-port-tests
+      why: a hooks service port has no production impl, reads a router captured at startup, or misses a listed guardrail
+      run: grep -q 'fn listed_callbacks' crates/betterlite-server/src/proxy_logging/state.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::hook_ports::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The translation registry and the stream translation source: B10342. The unified guardrail hooks and the invocation clock: B10343."
+  - "The failure hook ports: B10344."
+  - "Assembling HookExecution, PipelineExecution and HookParts and installing the hooks service: B10341."
+  - "The own pre-call and post-call hooks of a non-unified guardrail: B8666's pipeline.rs."
+  - "Putting B9320's PolicyRuntime in Started and Shared: B8613; B10341 reads it there."
+pitfalls:
+  - "Never block on the async callback list inside a sync port; read listed_callbacks."
+  - "Hold ProxyLogging through a Weak; the ports live inside ProxyLogging, so an Arc would never drop."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

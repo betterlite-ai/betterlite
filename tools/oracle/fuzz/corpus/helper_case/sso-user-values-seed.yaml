@@ -1,0 +1,29 @@
+kind: helper
+name: sso-user-values-seed
+call:
+  sso_user_values:
+    identity:
+      kind: custom
+      id: sso-1
+      email: sso@example.com
+      first_name: Sso
+      last_name: User
+      display_name: Sso User
+      provider: okta
+      team_ids: [team-a]
+      user_role: internal_user
+    user_email: sso@example.com
+    user_info:
+      user_id: user-1
+      user_alias: null
+      user_role: internal_user_viewer
+      models: []
+    user_defined_values:
+      models: []
+      user_id: sso-1
+      user_email: sso@example.com
+      user_role: null
+      max_budget: null
+      budget_duration: null
+env: {}
+compare: {ignore: []}

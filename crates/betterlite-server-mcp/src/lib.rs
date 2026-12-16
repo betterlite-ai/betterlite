@@ -4,7 +4,6 @@ pub mod agent_endpoints;
 pub mod agent_persistence;
 pub mod agent_rows;
 pub mod agent_skills_routes;
-pub mod cli_team_grants;
 pub mod lens_billing;
 pub mod lens_inference;
 pub mod mcp;

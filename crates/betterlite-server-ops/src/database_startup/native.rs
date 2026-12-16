@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_config::sections::database_startup::packaged;
 use betterlite_config::sections::database_startup::startup::{
@@ -6,13 +7,12 @@ use betterlite_config::sections::database_startup::startup::{
 };
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _};
 use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
+use betterlite_db::db_lifecycle::DatabaseFailure;
 use betterlite_db::migration_deploy::catalog::Migration;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_ledger::lock::{JitterSource, LockError, SystemJitter};
 use betterlite_db::migration_recovery::RecoveryError;
-use betterlite_db::worker_heartbeat::{
-    PostgresDatabase, ProxyWorkerHeartbeat, SystemWorkerIdentity,
-};
+use betterlite_db::worker_heartbeat::{ProxyWorkerHeartbeat, SystemWorkerIdentity};
 use secrecy::SecretString;
 
 use super::heartbeat::HeartbeatTask;
@@ -59,10 +59,20 @@ impl StartupDatabase for NativeStartup {
 }
 
 pub struct NativeDatabase<Startup = NativeStartup> {
+    reader_connected: bool,
     startup: Arc<Startup>,
     settings: Arc<StartupSettings>,
     state: DatabaseState,
     refresh: Option<Arc<dyn CredentialRefresh>>,
+}
+
+impl DatabaseFailure for StartupError {
+    fn is_connection_failure(&self) -> bool {
+        match self {
+            Self::Pool { source } => source.is_connection_failure(),
+            Self::Unrecoverable { .. } | Self::SetupFailed | Self::Heartbeat { .. } => false,
+        }
+    }
 }
 
 impl NativeDatabase<NativeStartup> {
@@ -93,6 +103,7 @@ where
             configured: settings.database_url.is_some(),
         };
         Self {
+            reader_connected: false,
             startup,
             settings: Arc::new(settings),
             state,
@@ -117,7 +128,7 @@ where
                 pool: None,
             });
         };
-        let (pool, heartbeat) = match open_pool(url).await {
+        let (pool, heartbeat) = match open_pool(url, self.reader_connected).await {
             Ok(opened) => opened,
             Err(error) => {
                 startup.shutdown().await;
@@ -135,21 +146,32 @@ where
             pool: Some(pool),
         })
     }
+
+    #[must_use]
+    pub const fn with_reader_status(mut self, connected: bool) -> Self {
+        self.reader_connected = connected;
+        self
+    }
 }
 
-// the pool and its heartbeat start together, and a failure past the pool closes it
-async fn open_pool(url: &SecretString) -> Result<(Arc<NativePool>, HeartbeatTask), StartupError> {
+const CONNECT_LIMIT: Duration = Duration::from_secs(5);
+async fn open_pool(
+    url: &SecretString,
+    reader_connected: bool,
+) -> Result<(Arc<NativePool>, HeartbeatTask), StartupError> {
     let pool = match NativePoolProvider.build(url, None) {
         Ok(pool) => Arc::new(pool),
         Err(source) => return Err(StartupError::Pool { source }),
     };
-    let client = match pool.session().await {
-        Ok(client) => client,
-        Err(source) => {
+    if let Err(source) = pool.connect(Some(CONNECT_LIMIT)).await {
+        if !reader_connected {
             pool.close();
             return Err(StartupError::Pool { source });
         }
-    };
+        tracing::warn!(
+            "Failed to connect to primary (writer) DB: {source}. Serving reads from the read replica until the writer recovers."
+        );
+    }
     let heartbeat = match ProxyWorkerHeartbeat::new(None, &SystemWorkerIdentity) {
         Ok(heartbeat) => heartbeat,
         Err(source) => {
@@ -157,8 +179,7 @@ async fn open_pool(url: &SecretString) -> Result<(Arc<NativePool>, HeartbeatTask
             return Err(StartupError::Heartbeat { source });
         }
     };
-    let task =
-        HeartbeatTask::start(Arc::new(heartbeat), Arc::new(PostgresDatabase { client })).await;
+    let task = HeartbeatTask::start(Arc::new(heartbeat), Arc::clone(&pool)).await;
     Ok((pool, task))
 }
 
@@ -172,24 +193,36 @@ pub struct Running {
 }
 
 impl Running {
-    // LiteLLM's shutdown order: deregister this worker, drain owned work, then close the pool
-    pub async fn shutdown(self) {
-        if let Some(heartbeat) = self.heartbeat
+    pub async fn stop_heartbeat(&mut self) {
+        if let Some(heartbeat) = self.heartbeat.take()
             && let Err(error) = heartbeat.stop().await
             && error.is_panic()
         {
             tracing::error!("the proxy worker heartbeat task stopped with an error: {error}");
         }
-        if let Some(refresh) = &self.refresh
+    }
+
+    pub async fn stop_refresh(&mut self) {
+        if let Some(refresh) = self.refresh.take()
             && let Err(error) = refresh.stop().await
         {
             tracing::error!("the database credential refresh task stopped with an error: {error}");
         }
-        if let Some(startup) = self.startup {
+    }
+
+    pub async fn close(&mut self) {
+        if let Some(startup) = self.startup.take() {
             startup.shutdown().await;
         }
-        if let Some(pool) = &self.pool {
+        if let Some(pool) = self.pool.take() {
             pool.close();
         }
+    }
+
+    // LiteLLM's shutdown order: deregister this worker, drain owned work, then close the pool
+    pub async fn shutdown(mut self) {
+        self.stop_heartbeat().await;
+        self.stop_refresh().await;
+        self.close().await;
     }
 }

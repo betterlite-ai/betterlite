@@ -1,0 +1,13 @@
+id: B10342
+milestone: M8 platform
+title: One unified guardrail translation registry, kept on ProxyLogging, with the stream translation source over it
+status: todo
+depends_on: [B8742, B8656, B10309]
+file: tasks/B10342-translation-registry.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

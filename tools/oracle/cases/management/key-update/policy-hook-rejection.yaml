@@ -1,0 +1,27 @@
+name: policy-hook-rejection
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+    custom_key_policy: litellm-files.hooks.reject
+files:
+  hooks.py: |-
+    async def reject(request):
+        return {"decision": False, "message": "policy denied"}
+env: {ORACLE_CASE_GROUP: policy-hook-rejection}
+upstream: []
+database:
+  seed:
+    users: [{user_id: owner}]
+    keys: [{token: sk-target, user_id: owner}]
+request:
+  method: POST
+  path: /key/update
+  headers: {authorization: Bearer sk-test, content-type: application/json}
+  body: {key: sk-target, key_alias: rejected}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: implementation-owned error text}

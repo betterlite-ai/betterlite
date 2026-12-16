@@ -10,6 +10,12 @@ pub struct VerifiedClaims {
     pub(super) trusted_issuers: Vec<String>,
 }
 
+impl AsRef<TypedValue> for VerifiedClaims {
+    fn as_ref(&self) -> &TypedValue {
+        &self.claims
+    }
+}
+
 impl VerifiedClaims {
     #[must_use]
     pub const fn new(

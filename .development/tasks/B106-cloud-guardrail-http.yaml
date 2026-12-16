@@ -3,7 +3,8 @@ title: Cloud provider guardrails over HTTP and the legacy Azure Content Safety c
 description: >-
   Finish the cloud guardrail umbrella. Its parts built the Bedrock, Azure, OpenAI moderation, Model Armor, IBM,
   Purview and Agent 365 classes (B3720 to B3742), B8290 built their initializers, B8521 registers their wire names and
-  B8666 runs a held guardrail through its class. Two things are left. First, the legacy `azure_content_safety` arm of
+  B8666 runs a held guardrail through its class, with the Bedrock variant from B10302 and Model Armor from B10301, the
+  Azure, OpenAI moderation and Agent 365 variants from B10305, Purview from B10306 and IBM from B10307. Two things are left. First, the legacy `azure_content_safety` arm of
   initialize_callbacks_on_proxy (callback_utils.py L346-L359): `litellm_settings.callbacks: [azure_content_safety]`
   plus `litellm_settings.azure_content_safety_params` builds B3728's `_PROXY_AzureContentSafety` hook and puts it in
   the proxy callbacks, and no task turns that config into a running hook (B8741 still answers it with
@@ -251,9 +252,9 @@ oracle_cases:
 deviations: []
 
 out_of_scope:
-  - "The guardrail classes and their hooks: B3720 to B3742. Their initializers: B8290. Their registry arms: B8521. Running a held guardrail: B8666. Installing the callbacks: B8613. ProxyLogging and hook dispatch: B8399 and B8390. Config guardrail startup: B3683."
+  - "The guardrail classes and their hooks: B3720 to B3742. Their initializers: B8290. Their registry arms: B8521. Running a held guardrail: B8666, the Bedrock variant B10302, the Model Armor variant B10301 and the other variants B10305 to B10307. Installing the callbacks: B8613. ProxyLogging and hook dispatch: B8399 and B8390. Config guardrail startup: B3683."
   - "The legacy hook itself (_PROXY_AzureContentSafety, its thresholds, test_violation and both hooks): B3728."
-  - "The Model Armor class and transport: B3732 and B3733. The token source: B9440. Building the guardrail with that source: B8666. The selector that skips the token request's body: B9850."
+  - "The Model Armor class and transport: B3732 and B3733. The token source: B9440. Building the guardrail with that source: B10301. The selector that skips the token request's body: B9850."
   - "Purview and Agent 365 get no HTTP case: their token and Graph or evaluation URLs are fixed Microsoft hosts (microsoft_purview/base.py L25-L27, agent_365.py L51-L52), and Agent 365 ignores api_base, so no case can point them at the mock."
   - "The input scan with scan headers for openai_moderation: B104. The unified pre/during/post-call cases across endpoints: B3680."
   - "The other arms of initialize_callbacks_on_proxy: detect_prompt_injection is B8850; the rest stay with B189's inventory. Callback name acceptance, the resolver answer and the hooks::configured entry for azure_content_safety are architect prerequisites in B8741's and B8742's files."

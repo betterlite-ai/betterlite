@@ -1,0 +1,18 @@
+kind: helper
+name: stream-log-assembly-chat-on-interaction-call
+call:
+  b9840:
+    step: assemble
+    stream: true
+    call_type: create
+    result_kind: chat
+    result:
+      id: chatcmpl-fixed
+      created: 1700000000
+      object: chat.completion
+      model: served
+      system_fingerprint: null
+      choices: []
+env: {}
+compare:
+  ignore: []

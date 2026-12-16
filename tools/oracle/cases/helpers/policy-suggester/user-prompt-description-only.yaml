@@ -1,0 +1,9 @@
+kind: helper
+name: user-prompt-description-only
+call:
+  b3253:
+    function: user_prompt
+    attack_examples: []
+    description: "PII leaks"
+env: {}
+compare: {ignore: []}

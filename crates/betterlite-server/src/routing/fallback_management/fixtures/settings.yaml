@@ -1,0 +1,17 @@
+router_settings:
+  max_fallbacks: 2
+  default_fallbacks: [b, os.environ/ROUTER_TIMEOUT]
+  enable_tag_filtering: os.environ/FILTER_TAGS
+  tag_filtering_match_any: true
+  retry_after: 0
+  timeout: os.environ/ROUTER_TIMEOUT
+  default_litellm_params:
+    timeout: os.environ/EMPTY_TIMEOUT
+    stream_timeout: os.environ/ROUTER_TIMEOUT
+  routing_groups:
+    - group_name: group
+      models: [a, b]
+      routing_strategy: simple-shuffle
+      routing_strategy_args:
+        direct: [{k: os.environ/ROUTER_TIMEOUT}]
+        matrix: [[{k: os.environ/ROUTER_TIMEOUT}]]

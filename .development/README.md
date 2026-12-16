@@ -7,10 +7,10 @@ This folder drives the agents that build betterlite, a Rust rewrite of LiteLLM's
 | Role | Played by (agents.yaml) | Writes | Answers with |
 |---|---|---|---|
 | Architect | main Claude session with Max | backlog, specs, merges | numbered questions for Max |
-| Planner | Codex gpt-6-astra, xhigh effort | task files on a plan branch | report JSON |
-| Worker | Codex gpt-6-luna, then Claude Sonnet 5.5, then Claude Opus 5.5, then Codex gpt-6-astra | code on its task branch | report JSON |
-| Reviewer | Claude Sonnet (Opus for tasks with review_level security), or Codex gpt-6-astra when the worker was Claude | nothing | review JSON |
-| Parity reviewer | Claude Opus, or Codex gpt-6-astra at xhigh effort when the worker was Claude | nothing | review JSON |
+| Planner | Codex gpt-6.3-astra, xhigh effort | task files on a plan branch | report JSON |
+| Worker | Codex gpt-6-luna, then Claude Sonnet 5.5, then Claude Opus 5.5, then Codex gpt-6.3-astra | code on its task branch | report JSON |
+| Reviewer | Claude Sonnet (Opus for tasks with review_level security), or Codex gpt-6.3-astra when the worker was Claude | nothing | review JSON |
+| Parity reviewer | Claude Opus, or Codex gpt-6.3-astra at xhigh effort when the worker was Claude | nothing | review JSON |
 
 Each role has its rules in roles/ and its output format in schema/. The worker and both reviewer rows are what `cargo gate dispatch <ID>` runs; the planner is started by the architect as roles/architect.md describes. Models, effort, attempts and timeouts live in agents.yaml, so changing who plays a role is a one-line edit that `cargo gate validate` checks.
 

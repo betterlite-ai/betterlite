@@ -1,0 +1,13 @@
+id: B10303
+milestone: M8 platform
+title: The twelve apply-only vendor guardrails run as held guardrails
+status: todo
+depends_on: [B8666, B10300, B8521, B3751, B3767, B3770, B3771, B3772, B3775, B3776, B3690, B3701, B3702, B7932, B7933, B8211, B8212, B8213, B8215, B8216, B8217, B9451, B10029]
+file: tasks/B10303-apply-only-vendor-variants.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

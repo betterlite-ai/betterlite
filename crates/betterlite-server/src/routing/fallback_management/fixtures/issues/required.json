@@ -1,0 +1,21 @@
+[
+  "{}",
+  [
+    {
+      "type": "missing",
+      "loc": [
+        "body",
+        "model"
+      ],
+      "msg": "Field required"
+    },
+    {
+      "type": "missing",
+      "loc": [
+        "body",
+        "fallback_models"
+      ],
+      "msg": "Field required"
+    }
+  ]
+]

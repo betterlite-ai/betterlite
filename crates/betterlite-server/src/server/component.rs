@@ -1,18 +1,19 @@
 use super::chat_setup::chat_executor;
 use super::connections::Background;
 use super::filter::ComponentRoutes;
-use super::{application, bind, serve};
+use super::{ServerError, application, bind, serve, shared_state};
+use crate::state::logging_wiring;
 use axum::Extension;
 use betterlite_config::loader::startup::{load_config, process_environment};
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use std::io;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use tokio::runtime::{Builder, Runtime};
 use tokio_util::task::TaskTracker;
 
@@ -77,14 +78,17 @@ pub fn serve_component(
     };
     let result = runtime.block_on(async {
         let listener = bind(host, port).await?;
-        let shutting_down = Arc::new(AtomicBool::new(false));
-        let outbound = chat.client.clone();
+        let python_hooks = Arc::new(PythonHooks::new(Some(config_path.to_path_buf())));
+        let shared = shared_state::shared_from_process(&config, &chat, python_hooks)
+            .map_err(|source| ServerError::AwsCredentials { source })?;
+        let outbound = shared.http.clone();
         let tasks = TaskTracker::new();
-        let app = application(&config, chat, Arc::clone(&shutting_down), &tasks)
-            .await?
-            .layer(Extension(routes));
+        let (app, state) = application(&config, chat, Arc::clone(&shared), &tasks).await?;
+        let layered = app.layer(Extension(routes));
         let background = Background { outbound, tasks };
-        Box::pin(serve(app, shutting_down, background, host, listener)).await
+        let served = Box::pin(serve(layered, shared, background, host, listener)).await;
+        logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
+        served
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -4,6 +4,9 @@ description: >-
   B1657 handed over its gateway auth case tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml, since it answers only once settings_api is mounted: with general_settings.master_key set, PATCH /update/internal_user_settings with a non-admin key (Bearer sk-signup-user) and an invalid body (teams mixing a string and an object, user_role org_admin) gets LiteLLM's 401 before any body validation, where an unmounted route answers 404.
 
 
+  B1647 handed over its seven Vault override gateway cases under tools/oracle/cases/management/vault-config, since /config_overrides/hashicorp_vault answers only once settings_api is mounted. Six are on main as B1647 drafted them; check each against the pinned LiteLLM and fix what differs. null-row-falls-back-to-environment.yaml is still to write: it needs a stored hashicorp_vault row whose value is null, so add a ConfigOverrides seed to the postgres fixture (seed.rs, seed_sql.rs, with a test in tests.rs) the way B10268 added its null list columns.
+
+
   Five finished route modules answer 404 today because nothing merges them into the app. B8594 built POST
   /config/update in config_update.rs, B8595 built POST /config/field/update, GET /config/field/info, GET /config/list
   and POST /config/field/delete in config_fields.rs, B8596 built POST /config/callback/delete, GET
@@ -31,7 +34,7 @@ description: >-
   `shared.plugins` (B8230's PluginRegistry; the same Arc that B8595's field update re-registers and that
   plugin_routes reads, so an update shows on the next /api/plugins call), `shared.general_settings`,
   `shared.proxy_logging` (B8389's denial log), `shared.secrets` where B8596's alert resolution takes
-  it, and `shared.router_views.current()` per request wherever a module reads router settings. B8594 and B8596 end
+  it and as the cell the production VaultControl and CyberArkControl (betterlite-server-ops vault_config_routes and cyberark_config_routes state.rs) select over, so a manager set through /config_overrides reaches every lookup (B10365), and `shared.router_views.current()` per request wherever a module reads router settings. B8594 and B8596 end
   with B8381's add_deployment, and B8381's DeploymentSync lives in crates/betterlite, so pass the handle B8613 hands
   over as `shared.deployment_sync` (B10136's DeploymentSyncPort) to the routes functions that take it. The audit sink B10137's config_audit_log writes through is B2330's, over
   `shared.db`. config_fields::routes also takes `shared.config_overlay` (B8379's ConfigOverlayPort), the same Arc
@@ -48,7 +51,9 @@ description: >-
   `config::mount_settings_public`. That function merges settings_api's public router once, so the public and keyed
   split B066 builds stays. The state settings_api takes is built once from `state.config` and `state.shared`, with
   `shared.config_overlay` wherever it takes B8379's ConfigOverlayPort (B1657's router and the bundles that call B1656's
-  shared update or reload_config).
+  shared update or reload_config). SettingsState.cost is
+  `shared.cost_settings` and the signup and search states' runtime is `shared.setting_publisher`, B10329's live ports
+  that B10314 carries.
   This task also writes the HTTP oracle cases for B066's routes, since they answer only once settings_api is mounted: the
   settings composition (public settings next to the keyed controls), callback metadata (phase membership and catalog,
   authentication) and user banner cases (no database, corrupt stored row, republish revision, partial body, message
@@ -77,6 +82,10 @@ description: >-
   worker writes them from those tasks' texts.
 scope:
   paths:
+    - tools/oracle/cases/management/vault-config/**
+    - tools/postgres-fixture/src/seed.rs
+    - tools/postgres-fixture/src/seed_sql.rs
+    - tools/postgres-fixture/src/tests.rs
     - crates/betterlite-server/src/app/admin.rs
     - crates/betterlite-server/src/app/admin/config.rs
     - crates/betterlite-server/src/app/admin/config/**
@@ -146,6 +155,13 @@ oracle_cases:
   - tools/oracle/cases/management/user-banner/partial-body-replaces-with-defaults.yaml
   - tools/oracle/cases/management/user-banner/message-length-and-enabled-whitespace.yaml
   - tools/oracle/cases/management/user-banner/admin-write-with-storage-switch-disabled.yaml
+  - tools/oracle/cases/management/vault-config/omission-keeps-token-empty-clears.yaml
+  - tools/oracle/cases/management/vault-config/null-row-falls-back-to-environment.yaml
+  - tools/oracle/cases/management/vault-config/viewer-can-read-masked-values-only.yaml
+  - tools/oracle/cases/management/vault-config/incomplete-auth-and-missing-address.yaml
+  - tools/oracle/cases/management/vault-config/delete-twice-clears-runtime.yaml
+  - tools/oracle/cases/management/vault-config/lookup-self-uses-login-namespace.yaml
+  - tools/oracle/cases/management/vault-config/wrong-manager-and-upstream-denial.yaml
 
 deviations: []
 out_of_scope:
@@ -159,5 +175,5 @@ pitfalls:
   - The plugin proxy route takes GET, POST, PUT, DELETE, PATCH, OPTIONS and HEAD; merging it twice or under a second path panics at boot.
 review_level: security
 budget:
-  max_changed_lines: 2100
+  max_changed_lines: 2500
   max_new_expects: 0

@@ -120,7 +120,12 @@ impl<T: ConjurTransport> CyberArkSecretManager<T> {
         })
     }
 
-    async fn authorization(&self) -> Result<SecretString, CyberArkError<T::Error>> {
+    pub const fn settings(&self) -> &CyberArkSettings {
+        let Self { settings, .. } = self;
+        settings
+    }
+
+    pub async fn authorization(&self) -> Result<SecretString, CyberArkError<T::Error>> {
         if let Some(header) = self.tokens.get(TOKEN_KEY) {
             return Ok(header);
         }

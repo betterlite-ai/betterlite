@@ -1,13 +1,13 @@
 id: B10278
 milestone: R2 bug fixes
 title: A deployment's request params from litellm_params reach the gateway chat call
-status: todo
+status: done
 depends_on: [B10277]
 file: tasks/B10278-deployment-request-params.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4007

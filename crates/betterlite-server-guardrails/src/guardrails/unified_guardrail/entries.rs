@@ -4,6 +4,7 @@ use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::llm_passthrough_dispatch::LlmPassthroughRouteHandler;
+use betterlite_guardrails::mistral_ocr_guardrail::OcrHandler;
 use betterlite_guardrails::unified_dispatch::registry::{TranslationEntry, TranslationRegistry};
 use betterlite_models::decisions::Json;
 
@@ -91,6 +92,9 @@ where
     });
     push_table(&mut entries, &MCP_CALL_TYPES, || {
         UnifiedTranslation::Mcp(McpTranslation)
+    });
+    push_table(&mut entries, &[CallType::Ocr, CallType::Aocr], || {
+        UnifiedTranslation::Ocr(OcrHandler)
     });
     TranslationRegistry { entries }
 }

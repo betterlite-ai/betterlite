@@ -3,8 +3,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -591,12 +589,7 @@ async fn a_non_object_body_is_rejected_instead_of_failing_inside_auth() {
 #[tokio::test]
 async fn the_application_mounts_both_routes_behind_the_key_check() {
     let loaded = config();
-    let application = routes::router(
-        state_for(&loaded),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = routes::router(state_for(&loaded), Router::new(), Router::new());
     let authorized = Request::post("/compliance/eu-ai-act")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, "Bearer oracle-master")

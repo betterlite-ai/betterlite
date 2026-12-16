@@ -1,0 +1,13 @@
+kind: helper
+name: filter-drops-unknown-id
+call:
+  b3253:
+    function: filter_selection
+    result:
+      selected_templates:
+        - {template_id: canadian-pii-protection, reason: published only}
+        - {template_id: topic-filtering, reason: local}
+      explanation: mixed
+      extra: kept
+env: {}
+compare: {ignore: []}

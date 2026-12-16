@@ -19,7 +19,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 
-mod execution;
+pub(crate) mod execution;
 pub mod rule;
 mod tests;
 

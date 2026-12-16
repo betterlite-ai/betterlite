@@ -1,0 +1,13 @@
+id: B10322
+milestone: M8 platform
+title: Shared carries the runtime override store, and the login budget and three auth checks read it per call
+status: todo
+depends_on: [B10289, B10298, B8610, B10314, B10329]
+file: tasks/B10322-override-store-auth-readers.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

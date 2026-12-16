@@ -189,13 +189,13 @@ fn token_adjustments(
     effects: &Arc<Effects>,
 ) -> TokenAdjustments {
     TokenAdjustments {
-        windows: WindowStore {
+        windows: Arc::new(WindowStore {
             cache: Arc::new(RecordingCache::new(cache, Arc::clone(effects))),
             rate_limiter_script: None,
             counter_read_script: None,
             request_batch: None,
             check_and_increment_lock: Mutex::new(()),
-        },
+        }),
         usage: Arc::new(RecordingUsage {
             effects: Arc::clone(effects),
         }),

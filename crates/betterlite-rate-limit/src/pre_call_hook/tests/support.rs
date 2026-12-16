@@ -527,7 +527,7 @@ fn admission(
 
 fn adjustments(recorder: &Arc<Recorder>) -> TokenAdjustments {
     TokenAdjustments {
-        windows: window_store(recorder),
+        windows: Arc::new(window_store(recorder)),
         usage: Arc::<Recorder>::clone(recorder),
         post_call_batch: None,
         token_increment_script: None,

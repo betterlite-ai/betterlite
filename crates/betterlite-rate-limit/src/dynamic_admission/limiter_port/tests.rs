@@ -133,7 +133,7 @@ fn windowed_admission(
 
 fn token_adjustments() -> TokenAdjustments {
     TokenAdjustments {
-        windows: window_store(),
+        windows: Arc::new(window_store()),
         usage: Arc::new(NoUsage),
         post_call_batch: None,
         token_increment_script: None,

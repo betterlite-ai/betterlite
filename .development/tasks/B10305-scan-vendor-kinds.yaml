@@ -1,0 +1,140 @@
+id: B10305
+title: Alice, Onyx, OpenAI moderation, Noma v2, Ovalix, MCP JWT signer, Rubrik, Azure and Agent 365 guardrails run as held guardrails
+description: >-
+  Ten guardrail kinds still answer `DispatchError::NotBuilt` in vendors.rs after B10304: Alice, Onyx,
+  OpenaiModeration, NomaV2, Ovalix, McpJwtSigner and Rubrik from B10300's fourth NotBuilt group, and
+  AzurePromptShield, AzureTextModerations and Agent365 from its third. The third group came to about a thousand lines
+  of work, so its three smallest kinds moved here and B10306 builds the rest of it. Each class is ported in
+  betterlite-guardrails (Rubrik in betterlite-logging); this task builds them over B10300's VendorHook seam. Paths are
+  under crates/betterlite-server-guardrails/src/guardrail_dispatch/ unless they say otherwise.
+
+
+  Where. scan_vendors.rs holds `pub mod error;`, one `mod` per vendor file in scan_vendors/ (alice.rs, onyx.rs,
+  openai_moderation.rs, noma_v2.rs, ovalix.rs, jwt_signer.rs, rubrik.rs, azure.rs, agent_365.rs) and `#[cfg(test)]
+  mod tests;`. Declare `mod scan_vendors;` in guardrail_dispatch.rs, add `#[error(transparent)] ScanVendor(#[from]
+  scan_vendors::error::ScanVendorError)` to DispatchError, and in vendors.rs move the ten kinds out of the NotBuilt
+  list into arms that call `scan_vendors::<vendor>::build(self, args, base)`. Each build returns a `Build` whose
+  LiveGuardrail is `Vendor(Box<dyn VendorHook>)` with LiteLLM's class name and the overrides its class defines.
+
+
+  Two shared pieces. Onyx, OpenAI moderation and Noma v2 take a `reqwest::ClientBuilder` and build their own client
+  with their own timeout. A bare `ClientBuilder::new()` reads the process proxy variables and follows redirects with
+  the vendor key attached, the two things betterlite-http's `ProxiedClient::build` turns off. Split the builder setup
+  out of `ProxiedClient::build` into `pub fn policy_builder(builder: ClientBuilder, policy: &Arc<ProxyPolicy>, limits:
+  TransportLimits) -> ClientBuilder` in crates/betterlite-http/src/proxy.rs (no_proxy, no retry, no redirects,
+  connect and read timeouts, the header cap and the forward routes), have build call it, and pass these classes
+  `policy_builder(base_builder(), &ports.client.policy, TransportLimits::DEFAULT)`. Second, Alice's constructor takes
+  `get_secret_str: fn(&str) -> String`, and a fn pointer cannot reach the secret port. Change that parameter to
+  `secrets: &dyn SecretLookup` (hook_initializers/secret_lookup.rs, the trait ClassPorts.secrets holds), keep the
+  value a missing secret gave before, and update alice/tests.rs and the oracle helper b3752.rs that call it. Noma v2
+  and Ovalix register through their own CallbackRegistry traits: implement both for B10304's `Collected<T>` in
+  collected.rs.
+
+
+  Per vendor:
+  Alice: `AliceGuardrail::new(params, &*ports.secrets, ports.client.client.clone(), timeout)` from AliceArgs, through
+  B10300's ContractHook; overrides apply_guardrail only.
+  Onyx: `OnyxGuardrail::new` with the key, base and timeout from the held LitellmParams, `&SharedEnvironment` and the
+  policy builder; apply_guardrail only.
+  OpenAI moderation: `OpenAIModerationGuardrail::new(params, global_keys, &SharedEnvironment, builder, clock)` from
+  OpenAiArgs. LiteLLM falls back from the params to OPENAI_API_KEY, then litellm.api_key, then litellm.openai_key
+  (moderations.py L96-L101), so add `pub global_keys: GlobalApiKeys` to ClassPorts in ports.rs and test_ports.rs and
+  fill it in the crates/betterlite lifespan file (lifespan/guardrail_classes.rs) from the loaded config's
+  litellm_settings api_key and openai_key, the values sections/azure_url_policy.rs already reads; apply_guardrail
+  only.
+  Noma v2: `noma_v2::initialize_guardrail_v2(&params, &SharedEnvironment, builder, &mut collected)`; apply_guardrail
+  only.
+  Ovalix: `ovalix::initialize_guardrail(params, &SharedEnvironment, clock, ports.client.client.clone(), &mut
+  collected)`; apply_guardrail only.
+  MCP JWT signer: HookKind::McpJwtSigner already holds the `Arc<JwtSigner>` B8521 built. The VendorHook answers
+  MCPJWTSigner, overrides pre_call only, and its pre_call builds mcp_jwt_signer/sign_request.rs's PreCallInput from
+  the request data and call type and writes the HookData `sign` returns back into the data.
+  Rubrik: RubrikLogger (betterlite-logging rubrik_delivery/logger.rs) from RubrikArgs, with apply_guardrail calling
+  rubrik_moderation/apply.rs `apply_guardrail` and converting GuardrailApiInputs and the input type both ways; no
+  logging object reaches a held guardrail's apply call, so pass None.
+  Azure prompt shield: the class from AzureArgs with `&*ports.secrets`, overrides apply_guardrail and pre_call, its
+  pre_call through the class's async_pre_call_hook.
+  Azure text moderation: the class from AzureArgs and the client, overrides apply_guardrail, pre_call,
+  post_call_success and the streaming chunk hook, this one through B10300's `streaming_chunk` (text_moderation.py
+  L268-L280).
+  Agent 365: `Agent365Guardrail::new(settings, Arc::new(HttpPoster over the client), ports.strict_modes, clock)` from
+  Agent365Args, overriding pre_call only.
+
+
+  Tests in scan_vendors/tests.rs, prefixed `scan_`, with test_ports.rs and a local HTTP fixture per vendor endpoint:
+  each kind builds from a held guardrail through LiveGuardrail::build and reports its class name and overrides; each
+  apply-only vendor blocks and allows as its class does; OpenAI moderation picks the explicit key, then the
+  environment, then the global keys; a vendor built with the policy builder sends no request through a proxy
+  variable it was not given; the JWT signer's pre_call writes the signed header; Azure text moderation's streaming
+  chunk hook blocks a flagged chunk; Agent 365's pre_call blocks on a Defender verdict; Rubrik's apply forwards a
+  prompt verdict. The booted-proxy cases for these kinds are B104, B106, B107, B109 and B9465's.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/collected.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/test_ports.rs
+    - crates/betterlite/src/lifespan/guardrail_classes.rs
+    - crates/betterlite-http/src/proxy.rs
+    - crates/betterlite-guardrails/src/alice.rs
+    - crates/betterlite-guardrails/src/alice/tests.rs
+    - tools/oracle/src/helpers/guardrails/b3752.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/openai/moderations.py#L35-L101
+    why: OpenAIModerationGuardrail and its api key fallback order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_jwt_signer/mcp_jwt_signer.py#L220
+    why: MCPJWTSigner, whose only hook is async_pre_call_hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/rubrik/__init__.py
+    why: The Rubrik initializer that builds a RubrikLogger as the guardrail.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/azure/text_moderation.py#L30-L290
+    why: The Azure text moderation class and its four hooks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/azure/prompt_shield.py#L113-L401
+    why: The Azure prompt shield class, apply_guardrail and its pre_call hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/agent_365/agent_365.py#L143-L632
+    why: Agent365Guardrail and its pre_call hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/alice/alice.py#L102-L373
+    why: AliceGuardrail and its get_secret_str fallbacks.
+dod:
+  - text: Each of the ten kinds builds from a held guardrail over VendorHook with its LiteLLM class name and overrides, and answers its hooks as its class does.
+    proof: [scan-tests]
+  - text: OpenAI moderation resolves its key from the params, the environment and the global keys in LiteLLM's order, and the lifespan fills the global keys.
+    proof: [scan-tests, global-keys]
+  - text: The builder-taking vendors get betterlite-http's policy builder, and ProxiedClient builds through the same function.
+    proof: [scan-tests, http-tests]
+  - text: Alice reads its secrets through the secret port, and its own tests still pass.
+    proof: [alice-tests]
+checks:
+  optional: []
+  commands:
+    - id: scan-tests
+      why: a kind still answers NotBuilt or answers differently from its LiteLLM class
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::scan_vendors::/)'
+    - id: global-keys
+      why: the global keys port is missing or the lifespan leaves it empty
+      run: grep -q 'pub global_keys:.GlobalApiKeys' crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs && grep -q 'global_keys' crates/betterlite/src/lifespan/guardrail_classes.rs
+    - id: http-tests
+      why: moving the builder setup changed how ProxiedClient builds
+      run: grep -q 'pub fn policy_builder' crates/betterlite-http/src/proxy.rs && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^proxy::/)'
+    - id: alice-tests
+      why: the secret port changed what Alice resolves
+      run: grep -q 'dyn SecretLookup' crates/betterlite-guardrails/src/alice.rs && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^alice::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Content filter, judge and the completion slot: B10304. Cisco, PANW, Purview and Straiker: B10306. The IBM to Repello group: B10307. The AIM to Javelin group: B10308."
+  - "Rubrik's event logging as a success and failure callback for a held Rubrik guardrail: B10332."
+  - "The mcp_end_user_permission and mcp_security kinds: B3815."
+pitfalls:
+  - "Ovalix takes a built reqwest::Client while Onyx, OpenAI moderation and Noma v2 take a builder; give each the shape its constructor asks for."
+  - "The global keys are secrets: keep them SecretString from the config to the class and never log them."
+  - "policy_builder must keep the exact order of the old build body, since connect_timeout set later by a vendor overrides the default one."
+  - "The JWT signer's pre_call must write the data back even when sign fails, as LiveCallback's pre_call does for the other hooks."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

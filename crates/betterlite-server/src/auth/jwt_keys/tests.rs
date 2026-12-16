@@ -167,12 +167,7 @@ async fn failure_stops_downstream() {
     .unwrap();
     let reached = Arc::new(AtomicBool::new(false));
     let chat = Router::new().route("/v1/chat/completions", get(reached_handler));
-    let application = routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    );
+    let application = routes::router(state_for(&config), chat, Router::new());
     let http: Arc<dyn JwksHttp> = Arc::new(UnreachableJwks);
     let request = Request::get("/v1/chat/completions")
         .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))

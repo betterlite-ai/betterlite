@@ -1,7 +1,10 @@
 name: Python wheels
 
+# wheels build on main and on release tags, not on pull requests: from 12-07 to 12-14, 172 pull request runs on 37 branches took runners the gate shards need (Max, 12-14)
 on:
-  pull_request:
+  push:
+    branches:
+      - main
     paths:
       - .github/workflows/python-wheels.yml
       - crates/betterlite-python/**
@@ -9,17 +12,15 @@ on:
       - tools/oracle/litellm/uv.lock
       - tools/python-release/**
       - Cargo.lock
-  workflow_dispatch:
-  push:
     tags:
       - "python-v*"
+  workflow_dispatch:
 
 permissions: {}
 
-# macOS runs five jobs at a time, and on 11-28 146 runs from 36 branches waited up to 20 hours, so a new push of a pull request cancels its older run
 concurrency:
-  group: python-wheels-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: python-wheels-${{ github.ref }}
+  cancel-in-progress: false
 
 defaults:
   run:

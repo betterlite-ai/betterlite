@@ -1,3 +1,6 @@
+pub mod builtin;
+pub mod limiter;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -7,7 +10,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_rate_limit::request_stash::RequestStashSlot;
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
@@ -32,8 +34,10 @@ use crate::guardrails::post_call_hooks::success::post_call_success_hook;
 use crate::guardrails::pre_call_hook::PreCallHook;
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::guardrails::pre_call_hook::walk::ports::{
-    AlertHooks, PreCallMode, PreCallRequest, PreCallServiceLogging,
+    AlertHooks, EndpointPreCallHook, PreCallMode, PreCallRequest, PreCallServiceLogging,
 };
+use crate::proxy_logging::adapters::limiter::release::V3Release;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_logging::ports::{
     DuringCall, HeadersCall, PreCall, ProxyHooks, RequestStatusWriter, SuccessCall, SuccessFuture,
 };
@@ -42,15 +46,17 @@ pub struct LimiterCallbacks {
     pub success: Arc<dyn CallbackLogger>,
     pub failure: Arc<dyn CallbackLogger>,
     pub proxy_hook: Arc<dyn ProxyCallback>,
+    pub endpoint_hook: Arc<dyn EndpointPreCallHook>,
+    pub release: V3Release,
 }
 
 pub trait LimiterCallbackFactory<Limiter>: Send + Sync {
-    fn build(&self, limiter: &Arc<Limiter>, stash: &Arc<RequestStashSlot>) -> LimiterCallbacks;
+    fn build(&self, limiter: &Arc<Limiter>, stashes: &Arc<RequestStashes>) -> LimiterCallbacks;
 }
 
 pub struct LimiterHookSet<Limiter> {
     pub limiter: Arc<Limiter>,
-    pub stash: Arc<RequestStashSlot>,
+    pub stashes: Arc<RequestStashes>,
     pub callbacks: LimiterCallbacks,
 }
 
@@ -59,12 +65,12 @@ impl<Limiter> LimiterHookSet<Limiter> {
     pub fn assemble(
         factory: &dyn LimiterCallbackFactory<Limiter>,
         limiter: Arc<Limiter>,
-        stash: Arc<RequestStashSlot>,
+        stashes: Arc<RequestStashes>,
     ) -> Self {
-        let callbacks = factory.build(&limiter, &stash);
+        let callbacks = factory.build(&limiter, &stashes);
         Self {
             limiter,
-            stash,
+            stashes,
             callbacks,
         }
     }

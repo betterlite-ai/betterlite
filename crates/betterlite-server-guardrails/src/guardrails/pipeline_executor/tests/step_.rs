@@ -10,16 +10,17 @@ use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_deployment::markers::PRE_CALL_EXECUTED_KEY;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::streaming_rewrite::callback::StepCallback as _;
 use betterlite_policy::pipeline::StepOutcome;
 
 use super::support::{
     FakeFlag, FakeGuardrail, FakeOwnHooks, FakeTranslation, FakeUnifiedHooks, Harness, PostScript,
-    PreScript, guardrail, object, step, text,
+    PreScript, guardrail, object, scoped_guardrail, step, text,
 };
 use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
 use crate::guardrails::pipeline_executor::error::PipelineExecError;
-use crate::guardrails::pipeline_executor::hooks::StepGuardrail;
+use crate::guardrails::pipeline_executor::hooks::{PipelineGuardrail as _, StepGuardrail};
 use crate::guardrails::pipeline_executor::step::run_step;
 
 fn metadata(data: &RequestData) -> &BTreeMap<String, GuardrailValue> {
@@ -112,7 +113,7 @@ async fn step_pre_call_marks_the_returned_map_too() {
 #[tokio::test]
 async fn step_pre_call_uses_the_unified_hook_for_a_unified_guardrail() {
     let harness = Harness::new(
-        vec![guardrail("pii", true)],
+        vec![scoped_guardrail("pii", true)],
         FakeOwnHooks::default(),
         FakeUnifiedHooks::default(),
     );
@@ -126,6 +127,14 @@ async fn step_pre_call_uses_the_unified_hook_for_a_unified_guardrail() {
     let calls = harness.unified.pre_calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].guardrail.as_deref(), Some("pii"));
+    assert_eq!(
+        calls[0].skip_flags,
+        Some(GuardrailSkipFlags {
+            skip_system_message: Some(true),
+            skip_tool_message: None,
+            scan_only_tool_results: None,
+        })
+    );
     assert_eq!(calls[0].call_type, CallType::Completion);
     assert!(!calls[0].logging);
     assert_eq!(calls[0].data.get("messages"), Some(&text("live")));
@@ -470,6 +479,7 @@ fn step_guardrail_forwards_the_flag_contract() {
         name: "pii",
     };
     assert_eq!(plain_step.guardrail_name(), Some("pii"));
+    assert!(plain.live_callback().is_none());
     assert!(!plain_step.messages_cover_full_request());
     assert!(!plain_step.records_own_information());
     let mut marked = FakeGuardrail::new("pii", false);

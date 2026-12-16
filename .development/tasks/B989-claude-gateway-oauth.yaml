@@ -90,7 +90,8 @@ description: >-
   still uses FastAPI detail, while explicit JSONResponse helpers keep their own code/null fields; do not coerce
   those into ProxyException semantics. The constructor inventory above is not a claim that the raw HTTPException
   reaches the client unchanged.
-  B1100 registers routes/claude_gateway_oauth.rs as a stub, so fill only crates/betterlite-server/src/routes/claude_gateway_oauth.rs and leave routes.rs and state.rs as they are.
+  B1100 registers routes/claude_gateway_oauth.rs as a stub; fill crates/betterlite-server/src/routes/claude_gateway_oauth.rs. LiteLLM serves these three routes with no auth dependency, so in crates/betterlite-server/src/routes.rs move the claude_gateway_oauth::routes merge out of stub_router! and merge it beside login::routes, outside both auth layers; change nothing else in routes.rs and leave state.rs as it is.
+  The browser half of the device flow comes from B1613 (CLI login start and confirm), B1614 (CLI poll grants) and B8770 (public SSO mount); call what they install and don't rebuild it.
 scope:
   paths:
   - crates/betterlite-server/Cargo.toml
@@ -98,6 +99,7 @@ scope:
   - crates/betterlite-server/src/api/claude_gateway_oauth/**
   - crates/betterlite-server/src/routes/claude_gateway_oauth.rs
   - crates/betterlite-server/src/routes/claude_gateway_oauth/**
+  - crates/betterlite-server/src/routes.rs
   - crates/betterlite-core/Cargo.toml
   - crates/betterlite-core/src/api/claude_gateway_oauth.rs
   - crates/betterlite-core/src/api/claude_gateway_oauth/**

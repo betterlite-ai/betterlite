@@ -6,7 +6,7 @@ mod request_stack;
 use std::collections::BTreeMap;
 use std::fs::{File, read_to_string};
 use std::future::pending;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,27 +15,35 @@ use axum::Router;
 use axum::http::{HeaderMap, Method};
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use signal_hook::consts::SIGTERM;
 use signal_hook::low_level::raise;
+use tempfile::TempDir;
+use tokio::fs as async_fs;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
-use tracing::subscriber::set_default;
+use tokio_util::task::TaskTracker;
+use tracing::subscriber::{DefaultGuard, set_default};
 use url::Url;
 
 use super::chat_setup::chat_executor;
 use super::component::serve_component;
 use super::connections::{
-    CONNECTION_DRAIN_TIMEOUT, configure_connection_builder, serve_connection,
+    Background, CONNECTION_DRAIN_TIMEOUT, configure_connection_builder, serve_connection,
 };
 use super::filter::ComponentRoutes;
-use super::{OUTBOUND_DRAIN_TIMEOUT, run_with_listener};
+use super::shared_state::shared_from_process;
+use super::{OUTBOUND_DRAIN_TIMEOUT, application, run_with_listener, serve};
+use crate::state::logging_wiring;
+use crate::state::shared::Shared;
 
 // Answers with headers and then keeps the response open, so the client holds a lease on it.
 async fn hold_open(listener: TcpListener) {
@@ -51,18 +59,28 @@ async fn hold_open(listener: TcpListener) {
     pending::<()>().await;
 }
 
+// a server that never logs the listening line fails the test instead of waiting for nextest's slow-timeout
+async fn wait_until_listening(log: &Path) {
+    timeout(Duration::from_secs(30), async {
+        while !async_fs::read_to_string(log)
+            .await
+            .unwrap()
+            .contains("betterlite server listening")
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 // the listener is bound before the signal handler, so only the listening line says SIGTERM is handled
 async fn shut_down(
     log: &Path,
     held: StreamResponse,
     release: Option<Duration>,
 ) -> Option<StreamResponse> {
-    while !read_to_string(log)
-        .unwrap()
-        .contains("betterlite server listening")
-    {
-        sleep(Duration::from_millis(10)).await;
-    }
+    wait_until_listening(log).await;
     raise(SIGTERM).unwrap();
     match release {
         Some(after) => {
@@ -114,7 +132,13 @@ async fn http_pool_tests_behavior(#[case] release: Option<Duration>, #[case] war
     let (served, _kept) = tokio::join!(
         timeout(
             limit,
-            run_with_listener(config, chat, listener, "127.0.0.1")
+            run_with_listener(
+                config,
+                chat,
+                listener,
+                "127.0.0.1",
+                Arc::new(PythonHooks::new(None)),
+            )
         ),
         shut_down(&path, held, release)
     );
@@ -169,4 +193,124 @@ fn a_component_without_a_readable_config_exits_with_failure() {
     };
     let code = serve_component(&folder.path().join("missing.yaml"), "127.0.0.1", 0, routes);
     assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::FAILURE));
+}
+
+fn empty_config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("{}")
+    .unwrap()
+}
+
+fn log_file() -> (TempDir, PathBuf, DefaultGuard) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(Arc::new(File::create(&path).unwrap()))
+        .finish();
+    (folder, path, set_default(subscriber))
+}
+
+fn shared_for(config: &Config) -> Arc<Shared> {
+    let environment = BTreeMap::new();
+    let chat = chat_executor(config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    shared_from_process(config, &chat, Arc::new(PythonHooks::new(None))).unwrap()
+}
+
+#[tokio::test]
+async fn shared_values_signal_starts_the_shared_shutdown() {
+    let config = empty_config();
+    let shared = shared_for(&config);
+    assert!(!shared.shutdown.is_shutting_down());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let router = Router::new().route("/", get(|| async { "ok" }));
+    let serving_shared = Arc::clone(&shared);
+    let background = Background {
+        outbound: shared.http.clone(),
+        tasks: TaskTracker::new(),
+    };
+    let (_folder, path, _guard) = log_file();
+    let (served, ()) = tokio::join!(
+        timeout(
+            Duration::from_secs(30),
+            serve(router, serving_shared, background, "127.0.0.1", listener),
+        ),
+        async {
+            wait_until_listening(&path).await;
+            assert!(!shared.shutdown.is_shutting_down());
+            raise(SIGTERM).unwrap();
+        }
+    );
+    served.unwrap().unwrap();
+    assert!(shared.shutdown.is_shutting_down());
+}
+
+#[tokio::test]
+async fn shared_values_accept_loop_keeps_serving_after_shutdown_starts() {
+    let config = empty_config();
+    let shared = shared_for(&config);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new().route("/", get(|| async { "ok" }));
+    let serving_shared = Arc::clone(&shared);
+    let background = Background {
+        outbound: shared.http.clone(),
+        tasks: TaskTracker::new(),
+    };
+    let (_folder, path, _guard) = log_file();
+    let (served, ()) = tokio::join!(
+        timeout(
+            Duration::from_secs(30),
+            serve(router, serving_shared, background, "127.0.0.1", listener),
+        ),
+        async {
+            wait_until_listening(&path).await;
+            shared.shutdown.start_shutdown();
+            assert!(shared.shutdown.is_shutting_down());
+            for _ in 0_i32..2_i32 {
+                let mut client = TcpStream::connect(address).await.unwrap();
+                client
+                    .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                let mut raw = String::new();
+                timeout(Duration::from_secs(5), client.read_to_string(&mut raw))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "{raw}");
+                assert!(raw.ends_with("\r\n\r\nok"), "{raw}");
+            }
+            raise(SIGTERM).unwrap();
+        }
+    );
+    served.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn shared_values_success_handler_uses_the_shared_assembler() {
+    let config = empty_config();
+    let environment = BTreeMap::new();
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    let tasks = TaskTracker::new();
+    let (_router, state) = application(&config, chat, Arc::clone(&shared), &tasks)
+        .await
+        .unwrap();
+    let installed_clones = Arc::strong_count(&shared.stream_assembler);
+    assert!(installed_clones > 1);
+    let wiring = logging_wiring::Slot::wiring(&state).unwrap();
+    assert!(Arc::ptr_eq(
+        &wiring.success.stream_assembler,
+        &shared.stream_assembler,
+    ));
+    assert_eq!(
+        Arc::strong_count(&shared.stream_assembler),
+        installed_clones
+    );
+    wiring.pipeline.stop().await;
+    tasks.close();
+    tasks.wait().await;
 }

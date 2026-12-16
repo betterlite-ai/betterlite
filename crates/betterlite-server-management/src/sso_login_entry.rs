@@ -8,9 +8,9 @@ pub mod verifier;
 
 mod tests;
 
+use crate::cli_login_flow::{Login, SOURCE, cli_state};
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse as _, Response};
 use axum::routing::get;
 
@@ -23,17 +23,18 @@ use self::state::SsoLoginEntryState;
 
 pub const LOGIN_PATH: &str = "/sso/key/generate";
 const SSO_CALLBACK_ROUTE: &str = "sso/callback";
-const CLI_SOURCE_IDENTIFIER: &str = "litellm-cli";
-const CLI_NOT_INSTALLED_DETAIL: &str = "the CLI SSO login is not installed";
 
-pub fn routes(state: SsoLoginEntryState) -> Router {
+pub fn routes(state: SsoLoginEntryState, cli: Login) -> Router {
     Router::new()
         .route(LOGIN_PATH, get(login))
-        .with_state(state)
+        .with_state((state, cli))
 }
 
 // google_login: the UI and env gates, then the CLI and hook answers, then a provider, SAML, or the password form
-async fn login(State(state): State<SsoLoginEntryState>, request: Request) -> Response {
+async fn login(
+    State((state, cli)): State<(SsoLoginEntryState, Login)>,
+    request: Request,
+) -> Response {
     if state.settings.disable_admin_ui {
         return admin_ui_disabled();
     }
@@ -41,15 +42,27 @@ async fn login(State(state): State<SsoLoginEntryState>, request: Request) -> Res
         return page;
     }
     let query = decode_sso_login_query(request.uri().query().unwrap_or_default().as_bytes());
-    // B1613 puts the CLI flow check and the CLI state here in place of this answer
-    if query.source.as_deref() == Some(CLI_SOURCE_IDENTIFIER) {
-        return response::detail(StatusCode::NOT_IMPLEMENTED, CLI_NOT_INSTALLED_DETAIL);
+    if query.source.as_deref() == Some(SOURCE)
+        && let Err(error) = cli
+            .stores
+            .load(query.key.as_deref().unwrap_or_default())
+            .await
+    {
+        return error.into_response();
     }
     if state.settings.custom_ui_sso_sign_in_handler {
         return internal_error();
     }
     if let Some(provider) = oauth::select_provider(&state.settings.providers) {
-        return oauth::login(&state, request, provider, query.return_to.as_deref()).await;
+        let code = query
+            .user_code
+            .as_deref()
+            .filter(|_| cli.settings.complete_uri);
+        let params = oauth::LoginParams {
+            cli_state: cli_state(query.source.as_deref(), query.key.as_deref(), code),
+            return_to: query.return_to.as_deref(),
+        };
+        return oauth::login_with_params(&state, request, provider, params).await;
     }
     if state.settings.saml.is_configured() {
         return saml::login(&state, request, query.return_to.as_deref()).await;

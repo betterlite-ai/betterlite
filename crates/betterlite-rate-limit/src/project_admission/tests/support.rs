@@ -237,13 +237,13 @@ pub(crate) struct Fixture {
 
 fn adjustments_over(recorder: &Arc<Recorder>) -> TokenAdjustments {
     TokenAdjustments {
-        windows: WindowStore {
+        windows: Arc::new(WindowStore {
             cache: Arc::<Recorder>::clone(recorder),
             rate_limiter_script: None,
             counter_read_script: None,
             request_batch: None,
             check_and_increment_lock: AsyncMutex::new(()),
-        },
+        }),
         usage: Arc::<Recorder>::clone(recorder),
         post_call_batch: None,
         token_increment_script: None,

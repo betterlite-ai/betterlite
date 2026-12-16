@@ -1,0 +1,80 @@
+id: B10344
+title: The proxy failure hook gets production ports so the hooks service can carry it
+description: >-
+  B10341 installs ProxyLogging's hooks service, and its HookParts needs one FailureHook (betterlite-server-guardrails
+  failure_hook/hook.rs L18-L26), the port of LiteLLM's post_call_failure_hook with its proxy-only failure logging
+  (_handle_logging_proxy_only_error). Four of its ports have no production impl: FailureTokenCounter, DeploymentCatalog,
+  RouteCallTypes and LoggingFactory (failure_hook/ports.rs L128-L151 and L244-L252), and the factory answers a
+  FailureLogging (L255-L268) that has none either. This task builds them and one FailureHook. Paths without a crate
+  are under crates/betterlite-server/src/.
+
+
+  In proxy_logging/failure_ports.rs and failure_ports/, one file per port:
+
+  - FailureTokenCounter over the server's TokenizerCounter (spend/estimates/counter.rs): count_text and count_messages
+    convert its usize counts and map its CountError to TokenCountError.
+
+  - DeploymentCatalog over the one router handle in Shared (B8610), read on every call, answering an empty list while
+    no router is installed; each ListedDeployment takes the deployment's provider, model_info and model name.
+
+  - RouteCallTypes over the RouteCatalog parsed from betterlite-core's pinned `routes::catalog::CATALOG` bytes, as
+    state/auth_policy_support.rs parses it, answering None for a route the catalog does not know.
+
+  - LoggingFactory and FailureLogging. create_logging builds a LoggingState the way function_setup does, with the route
+    (or IGNORE_THIS) as call type and the given call id, and wraps it in a FailureLogging that holds it as `Arc<std::sync::Mutex<LoggingState>>`, the type B10282 gives a
+    request's pre-call state. The type also gets a public constructor over an existing Arc, so B10353 hands the hook
+    the request's own state instead of a fresh one.
+    Each method maps to betterlite-logging's own function: pre_call (logging_pre_post/pre_call.rs),
+    failure_handler and async_failure_handler (logging_failure/handlers.rs) over the CallbackRegistry B8742's
+    callback_loggers slot holds, langfuse_trace_url (alert_settings/trace.rs), and the baseline calls over
+    logging_failure.rs's BaselineInvalidator when one is installed and a no-op answer otherwise. FailureDeps takes the
+    payload builder, the service-event clock and the blocking executor betterlite-logging already ships.
+
+  - `pub fn failure_hook(inputs: FailureHookInputs<'_>) -> Result<Arc<FailureHook>, FailurePortsError>`.
+    FailureHookInputs borrows the ServerState. alerts is the ProxyAlerts B8891's alerting::bindings::fill_failure_alerts last wrote (the lifespan fills it, install refills it) into
+    the central checks slot (state/central_auth_checks.rs PortsInstall.alerts), read through one crate-visible method that answers the
+    installed Arc, added there if B8891 leaves none; an empty slot is an error, since the lifespan fills it
+    before the server state exists. new_call_id draws a uuid4 string, and log_client_error_tracebacks
+    comes from general_settings.
+
+
+  Tests in proxy_logging/failure_ports/tests.rs (names start with `failure_ports_`): the catalog lists a model group's
+  deployments once a router is installed and nothing before; route_call_types answers chat call types for
+  /v1/chat/completions and None for an unknown route; the factory's logging object reports the route as its call type
+  and runs a registered failure logger once on async_failure_handler, and one built over an existing state logs
+  with that state's call id; failure_hook over an in-memory state answers the
+  same ProxyAlerts Arc the central checks slot holds, and errors while the slot is empty.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/failure_ports.rs
+    - crates/betterlite-server/src/proxy_logging/failure_ports/**
+    - crates/betterlite-server/src/proxy_logging.rs
+    - crates/betterlite-server/src/state/central_auth_checks.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1194-L1232
+    why: The ProxyLogging values the failure alerts read.
+dod:
+  - text: failure_hook builds one FailureHook over B8891's ProxyAlerts, the router handle, the tokenizer counter, the pinned route catalog and the live callback registry, with no test double in production.
+    proof: [failure-port-tests]
+  - text: The proxy-only failure logging object carries the route as its call type and runs the registered failure loggers.
+    proof: [failure-port-tests]
+checks:
+  optional: []
+  commands:
+    - id: failure-port-tests
+      why: a failure hook port has no production impl, reads a router captured at startup, or builds a second ProxyAlerts
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::failure_ports::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Putting the FailureHook in HookParts and installing the hooks service: B10341."
+  - "Building ProxyAlerts and its Slack, usage cache and service logging ports: B8891."
+  - "Handing each route's request state to the hook: B10353, B10354 and B10355."
+pitfalls:
+  - "Take the ProxyAlerts from the central checks slot; a second one over a new SlackAlerting runtime would double the daily reports."
+  - "Read the router handle per call, since the router is replaced on a config reload."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -62,7 +62,6 @@ general_settings:
 fn application(config: &Config) -> Router {
     routes::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(CHAT_ROUTE, post(downstream)),
         Router::new(),
     )

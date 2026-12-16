@@ -1,0 +1,13 @@
+id: B10325
+milestone: M8 platform
+title: Public MCP servers, agent groups, hub settings, MCP tool search and budget rollover read the override store per call
+status: todo
+depends_on: [B10322, B10289, B10324, B9997, B8627, B8647, B077, B8626, B8728, B10291, B10299]
+file: tasks/B10325-override-late-readers.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

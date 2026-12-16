@@ -1,0 +1,13 @@
+id: B10315
+milestone: M8 platform
+title: The overlay's live config sits behind one shared lock, the LiteLLM_Config row read exists once, and the config database gets an owned form
+status: todo
+depends_on: [B10299, B10289, B8379, B8612]
+file: tasks/B10315-overlay-live-config-rows.yaml
+covers: []
+parent: B8610
+split_from: B8610
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

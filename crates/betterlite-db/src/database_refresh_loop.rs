@@ -5,5 +5,7 @@ pub mod lifecycle;
 pub mod minting;
 pub mod port;
 pub mod schedule;
+pub mod serving;
+pub mod target;
 
 mod tests;

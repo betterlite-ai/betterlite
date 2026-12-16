@@ -61,6 +61,15 @@ description: >-
   responses is POST /v1/responses, /responses and /openai/v1/responses. Change nothing else in those files.
 
 
+  The skills hook. LiteLLM's success deployment seam also reaches SkillsInjectionHook, a proxy hook in litellm.callbacks
+  after the configured callbacks (litellm_skills/main.py L371-L438). In sdk_hooks/skills.rs, `SkillsDeployment` wraps
+  the `Arc<SkillsHook>` that `state.shared.proxy_logging.skills_hook()` (B10336, over B10338's object) answers. It
+  implements CallbackLogger with callback_name "litellm_skills" and betterlite-sdk's DeploymentHook, whose
+  success_deployment_hook calls post_call_success_deployment and answers what it returns; every other method keeps its
+  default. Each attempt's success hooks are the list's deployment views followed by that wrapper when the hook is
+  installed, so an execute_code tool call runs B3395's continuation after the configured callbacks.
+
+
   Tests in sdk_hooks/tests.rs boot B8610's application with a config of one `openai/gpt-4o-mini` deployment and one
   `anthropic/claude-sonnet-4-20250514` deployment against a local tokio TcpListener upstream that records each request
   and answers from a script, and install test callbacks with `state.sdk_callbacks.replace`. Names start with `chat_`,
@@ -72,6 +81,10 @@ description: >-
   `stream_`: a deployment hook that sets stream false and `_code_interpreter_interception_converted_stream` true makes the
   upstream call non-stream and the client still gets text/event-stream chunks ending in `data: [DONE]`. `empty_`: with no
   callbacks every family sends the request unchanged and makes one upstream call.
+
+  The skills cases: after application() boots, the success hooks of a messages attempt end with one hook whose
+  callback_name is litellm_skills; on a ProxyLogging with no skills hook installed they hold only the list's views; a
+  response with no skills state passes through the wrapper unchanged.
 scope:
   paths:
     - crates/betterlite-server/src/app/inference/sdk_hooks.rs
@@ -109,6 +122,8 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L193-L212
     why: The three Responses create paths.
 dod:
+  - text: The success deployment seam runs the installed skills hook last, through a DeploymentHook named litellm_skills, and leaves a response with no skills state unchanged.
+    proof: [sdk-hooks-tests]
   - text: Each chat, messages and responses attempt runs the pre-call deployment hooks before the send, the failure hooks on a send error without changing that error, and the success hooks on the result, over one snapshot of the list per request.
     proof: [sdk-hooks-tests]
   - text: A chat response goes through B8294's loop with the list's agentic callbacks, and a follow-up runs through the same attempt pipeline against the same deployment.

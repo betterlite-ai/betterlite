@@ -1,0 +1,114 @@
+id: B10364
+title: One database failure alert handle for the key read hook and the database health check
+description: >-
+  B8396's db_lifecycle (crates/betterlite-db/src/db_lifecycle.rs) reports a failed health check through a
+  `HealthFailureReporter`, and its task text left the implementation to B8399, over ProxyLogging's failure_handler with
+  call_type health_check. B8399 merged without one: only test fakes implement the trait, so B10292's `LifecycleInputs`
+  (crates/betterlite/src/startup_checks/database_steps/lifecycle.rs) has no reporter to take in production. LiteLLM's
+  PrismaClient.health_check warns "LiteLLM Prisma Client Exception health_check(): {e}", starts its traceback string
+  with that line, schedules _report_health_check_failure and raises. Unless a planned engine replacement absorbed the
+  failure, that task calls proxy_logging_obj.failure_handler(original_exception=e, duration=...,
+  call_type="health_check", traceback_str=...) (utils.py L6788-L6843), and failure_handler sends the db_exceptions
+  alert, the DB service failure event and the Sentry capture (L3156-L3195).
+
+
+  betterlite-server already does this for the key read. `AlertsKeyFailureHook` (state/auth_key_lookup/failure_hook.rs)
+  reads the central checks' alerts slot, `PortsInstall.alerts: Arc<Mutex<Option<Arc<ProxyAlerts>>>>`
+  (state/central_auth_checks.rs), on every call and calls `ProxyAlerts::failure_handler` (betterlite-server-guardrails
+  failure_hook/alerts.rs L189). It sends nothing while the slot is empty. This task turns that hook into the one handle
+  both callers use.
+
+
+  betterlite-server, in state/auth_key_lookup/failure_hook.rs:
+
+  - AlertsKeyFailureHook becomes `pub struct DbFailureAlerts { pub(crate) alerts: Arc<Mutex<Option<Arc<ProxyAlerts>>>> }`
+  with `#[derive(Default)]`, so `DbFailureAlerts::default()` is a handle over a new empty slot. state/auth_key_lookup.rs
+  declares the module `pub mod failure_hook` so the betterlite crate can name the type: its lifespan makes the one
+  instance before the database opens (B10294, B10298), and it cannot name ProxyAlerts itself.
+
+  - One private method reads the slot, clones the `Option<Arc<ProxyAlerts>>` out under the lock, and returns the boxed
+  failure_handler call, or a ready future when the slot is empty. `KeyFailureHook::schedule` calls it with what it
+  passes today. A new `impl HealthFailureReporter for DbFailureAlerts` calls it with
+  `ProxyHookError::Other(failure.message)`, `failure.duration`, the call type "health_check" and `failure.traceback`.
+
+  - compose.rs builds the key read's hook as a DbFailureAlerts over `state.virtual_key_auth.central_ports.alerts`, the
+  slot it reads today. Once B8610 seeds that slot from the lifespan's DbFailureAlerts, both handles read one slot.
+
+
+  betterlite-db. `HealthFailure` (db_lifecycle/health.rs) gains `pub traceback: String`. run_health_check formats
+  LiteLLM's error_msg, "LiteLLM Prisma Client Exception health_check(): {failure}", once and warns with it as it does
+  now. The traceback is that line with each source of the failure on its own "Caused by:" line, built by the key
+  read's `failure_traceback` (combined_key_read/report.rs). That function moves to a new database_failures/traceback.rs
+  as `pub(crate) fn failure_traceback(error: &dyn Error, message: &str) -> String`, since it reads only `source()`, and
+  report.rs calls it there. B10292's LifecycleDatabaseError keeps the driver error as its source, so the alert names
+  the cause: failure_handler appends up to 1000 characters of the traceback to the message, and the alert starts "DB
+  read/write call failed: {message}LiteLLM Prisma Client Exception health_check(): {message}" as LiteLLM's does.
+  Python's traceback.format_exc frames have no Rust counterpart.
+
+
+  Tests in state/auth_key_lookup/failure_hook/tests.rs (names start with `db_failure_alerts_`), over a ProxyAlerts with
+  db_exceptions in alert_types and a ServiceLogging fake that records each call: a reported health failure reaches the
+  ServiceLogging once with FailureService::Db, call type "health_check", the failure's duration and the message
+  followed by the traceback; a report while the slot is empty completes and sends nothing; a ProxyAlerts without
+  db_exceptions records nothing; and a key read failure and a health failure, sent through two handles that share one
+  slot filled after both were made, both reach the same ProxyAlerts. db_lifecycle/tests/health.rs:
+  `health_check_failure_carries_the_litellm_traceback_heading` (the FakeReporter's failure has a traceback that starts
+  with "LiteLLM Prisma Client Exception health_check(): " and holds the probe's error).
+scope:
+  paths:
+    - crates/betterlite-server/src/state/auth_key_lookup.rs
+    - crates/betterlite-server/src/state/auth_key_lookup/failure_hook.rs
+    - crates/betterlite-server/src/state/auth_key_lookup/failure_hook/**
+    - crates/betterlite-server/src/state/auth_key_lookup/compose.rs
+    - crates/betterlite-db/src/db_lifecycle/health.rs
+    - crates/betterlite-db/src/db_lifecycle/tests/health.rs
+    - crates/betterlite-db/src/database_failures.rs
+    - crates/betterlite-db/src/database_failures/traceback.rs
+    - crates/betterlite-db/src/combined_key_read/report.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L6788-L6843
+    why: health_check's error_msg and error_traceback, and the scheduled report that calls failure_handler with call_type health_check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3156-L3195
+    why: failure_handler, with the db_exceptions gate, str(e) plus traceback_str[:1000] redacted, the alert, the DB service failure hook and the Sentry capture.
+dod:
+  - text: DbFailureAlerts reports a database health failure through the ProxyAlerts its slot holds, with call type health_check, the failure's duration and LiteLLM's traceback line, and sends nothing while the slot is empty.
+    proof: [failure-alerts, health-traceback]
+  - text: The key read hook and the health reporter are one type that reads its slot on every call, so a ProxyAlerts installed after both handles were made reaches both.
+    proof: [failure-alerts]
+  - text: The rename, the moved failure_traceback and the new HealthFailure field keep B10265's key lookup composition, B2320's key read and B8396's lifecycle tests passing.
+    proof: [key-lookup-regression, db-regression]
+checks:
+  optional: []
+  commands:
+    - id: failure-alerts
+      why: the health reporter is missing, passes another call type or traceback, copies the slot at construction, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_key_lookup::failure_hook::tests::db_failure_alerts_/)'
+    - id: health-traceback
+      why: the health failure carries no LiteLLM traceback line, or the named test is missing
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^db_lifecycle::tests::health::health_check_failure_carries_the_litellm_traceback_heading$/)'
+    - id: db-regression
+      why: the new HealthFailure field or the moved failure_traceback broke the lifecycle or key read tests
+      run: grep -q 'pub traceback' crates/betterlite-db/src/db_lifecycle/health.rs && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^db_lifecycle::/) | test(/^combined_key_read::/)'
+    - id: key-lookup-regression
+      why: the renamed hook broke B10265's key lookup composition tests
+      run: grep -q 'pub struct DbFailureAlerts' crates/betterlite-server/src/state/auth_key_lookup/failure_hook.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_key_lookup::/)'
+oracle_cases: []
+deviations:
+  - what: A failed startup health check sends its db_exceptions alert but no DB service failure event to the service loggers.
+    why: LiteLLM's failure_handler also logs a service failure (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3156-L3195), but betterlite starts its logging pipeline with the server state in application() (B10313), after database_setup, and starting it earlier would split that start. The alert and the warning log still carry the failure.
+out_of_scope:
+  - "Making the one DbFailureAlerts before the database step and building LifecycleInputs with it: B10294. Keeping it in Started from the start of the lifespan: B10298. Handing it to Shared and seeding PortsInstall's alerts slot from it: B8610."
+  - "Building the ProxyAlerts and filling the slot right after B10295's apply_alerting, before database_setup: B8891."
+  - "The planned engine replacement check before the report (_planned_engine_replacement_absorbed, utils.py L6748-L6786): B8396's HealthChecker runs it before it calls the reporter."
+pitfalls:
+  - "Read the slot on every call and never copy its value at construction: the lifespan makes the handle first with an empty slot, and B8891 fills it after apply_alerting and refills it in install."
+  - "Clone the Option<Arc<ProxyAlerts>> out and drop the std MutexGuard before building the future; a guard held across failure_handler's await makes the boxed future not Send."
+  - "Derive Default and write no constructor: the rules refuse a function that only builds the struct, and the betterlite crate cannot write the pub(crate) field."
+  - "Keep the type in betterlite-server. deny.toml's wrappers for betterlite-server-guardrails leave out betterlite, so a type beside ProxyAlerts could not be named by the lifespan."
+  - "failure_handler spawns the Slack alert on ProxyAlerts.tasks and awaits only the service failure hook, so the tests assert on the recorded ServiceLogging call, then close and wait that tracker."
+  - "Move failure_traceback, never write a second loop: report.rs keeps FAILURE_HEADING and calls the moved function with the KeyReadError as a &dyn Error."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,15 @@
+task: B1068
+deviations:
+  - what: Missing and invalid bearer keys receive 401 authentication_error with a null param on all eight aliases.
+    why: B1068 requires B1067's uniform vector authentication failure, including when there is no database for virtual keys.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L286-L292
+  - what: Update rejects caller api_base, base_url, extra_headers and mock_response if they reach the handler.
+    why: B1067's destination policy prevents callers from redirecting server credentials, replacing authorization headers or faking provider responses. Registry and server settings can still supply them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L448-L454
+  - what: Update rejects a null vector_store_id with a field-specific 400 before provider HTTP.
+    why: The SDK requires a string for the URL segment. Substituting the path id would modify the wrong store and an unhandled type error would give a 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L449-L450
+  - what: Provider exceptions retain Retry-After alongside the projected llm_provider-retry-after header.
+    why: B1068 requires the standard retry header so clients can honor the provider's delay. LiteLLM's projection prefixes it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/get_headers.py#L29-L47
+kept_bugs: []
