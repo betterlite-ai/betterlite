@@ -99,7 +99,7 @@ async fn finish_shutdown(
 ) -> Result<(), RetireWorkerError> {
     let joined = joins.join_next().await;
     let outcome = joined.ok_or(RetireWorkerError::Closed)?;
-    outcome.map_err(RetireWorkerError::Join)
+    outcome.map_err(RetireWorkerError::Join)?
 }
 
 #[derive(Clone)]
@@ -139,7 +139,7 @@ impl RetireWorker {
         joins.spawn_blocking(move || {
             // The control may own the last blocking Vault client as well as a sender.
             drop(control);
-            let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             slots.clear();
             drop(slots);
             drop(self.sender.take());
