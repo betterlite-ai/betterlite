@@ -120,10 +120,7 @@ impl<Files: BatchFileSource, Access: BatchModelAccess> BatchPrecallStages
                 custom_llm_provider: provider_kind,
                 caller: Some(principal.clone()),
                 data: request.data.clone(),
-                descriptors: request
-                    .descriptors
-                    .map(<[BatchLimitDescriptor]>::to_vec)
-                    .unwrap_or_default(),
+                descriptors: request.descriptors.map(Vec::from).unwrap_or_default(),
             };
             let result = accounting
                 .run(&input)

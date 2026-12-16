@@ -15,8 +15,7 @@ use betterlite_core::api::batch_input_accounting::ports::{
     BatchModelAccess, BatchTeamLookup,
 };
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::FileContentRequest;
 use betterlite_openai::files::{ClientArgs, FilesApi, get_openai_client, select_client};
@@ -42,9 +41,12 @@ pub struct ProviderFileSource {
 impl ProviderFileSource {
     #[must_use]
     pub fn outbound() -> Self {
-        let client = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
-            .and_then(|policy| ProxiedClient::outbound(&Arc::new(policy)))
-            .map_err(|error| error.to_string());
+        let resolved = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new());
+        let client = resolved
+            .map_err(|error| error.to_string())
+            .and_then(|policy| {
+                ProxiedClient::outbound(&Arc::new(policy)).map_err(|error| error.to_string())
+            });
         Self { client }
     }
 }
