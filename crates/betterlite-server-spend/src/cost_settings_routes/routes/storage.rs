@@ -12,11 +12,11 @@ use super::errors::configuration_failure;
 use super::errors::save_failure;
 
 // Some is the 500 to answer with, None means both guards allow the write.
-pub(super) fn require_writable(port: &dyn ConfigOverlayPort) -> Option<Response> {
+pub(super) async fn require_writable(port: &dyn ConfigOverlayPort) -> Option<Response> {
     if !port.database_connected() {
         return Some(configuration_failure(NO_DATABASE));
     }
-    if !port.store_model_in_db() {
+    if !port.store_model_in_db().await {
         return Some(configuration_failure(STORE_MODEL_IN_DB_REQUIRED));
     }
     None
