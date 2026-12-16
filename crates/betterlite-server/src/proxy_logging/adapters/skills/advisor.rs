@@ -37,7 +37,7 @@ enum TransportField {
     Timeout,
 }
 
-const FIELD_CHECKS: [(&'static str, TransportField); 3] = [
+const FIELD_CHECKS: [(&str, TransportField); 3] = [
     ("api_base", TransportField::ApiBase),
     ("api_key", TransportField::ApiKey),
     ("timeout", TransportField::Timeout),
@@ -71,11 +71,11 @@ impl AdvisorPorts {
     }
 }
 
-fn matching_deployments<'a>(
-    deployments: &'a [ChatDeployment],
+fn matching_deployments<'deployment>(
+    deployments: &'deployment [ChatDeployment],
     model: &str,
     specific_deployment: bool,
-) -> Vec<&'a ChatDeployment> {
+) -> Vec<&'deployment ChatDeployment> {
     deployments
         .iter()
         .filter(|deployment| matches_model(deployment, model, specific_deployment))
