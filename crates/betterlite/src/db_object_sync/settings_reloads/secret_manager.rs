@@ -90,6 +90,7 @@ impl RetireWorker {
             fresh.push(sender.clone().try_reserve_owned()?);
         }
         *reserved = fresh;
+        drop(reserved);
         Ok(())
     }
 
