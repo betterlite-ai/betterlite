@@ -252,7 +252,7 @@ fn authenticated(
         validated
     } else {
         let entries: Vec<(String, String)> = if call.entries.is_empty() {
-            call.headers.clone().into_iter().collect()
+            call.headers.into_iter().collect()
         } else {
             call.entries
         };

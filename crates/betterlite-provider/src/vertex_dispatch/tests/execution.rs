@@ -157,7 +157,7 @@ impl StreamTransport for FakeTransport {
             .unwrap_or_else(PoisonError::into_inner)
             .push(Sent {
                 authorization,
-                headers: request.headers.clone(),
+                headers: request.headers,
                 url: request.url.to_string(),
                 deadline: request.deadline,
             });
