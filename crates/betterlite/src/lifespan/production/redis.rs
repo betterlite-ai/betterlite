@@ -1,5 +1,5 @@
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::lifespan::ports::{Db, Env, StepError, StepFuture, StepResult};
+use crate::lifespan::ports::{Db, Env, StepError, StepResult};
 use crate::startup_checks::database_steps::{
     self, DatabaseStepError, RedisWiringInputs, build_redis_wiring,
 };
@@ -25,15 +25,7 @@ impl UsageCacheTarget for DetachedCaches {
 impl ConfigCacheTarget for DetachedCaches {
     fn replace_redis(&self, _redis: Arc<RedisCache>) {}
 }
-pub(super) fn select_usage_redis<'a>(
-    db: Option<Db<'a>>,
-    cfg: &'a Config,
-    env: &'a Env,
-    lookup: &'a SecretLookup,
-) -> StepFuture<'a, Option<Arc<RedisCache>>> {
-    Box::pin(attach_usage_redis(db, cfg, env, lookup))
-}
-async fn attach_usage_redis<'a>(
+pub(super) async fn attach_usage_redis<'a>(
     db: Option<Db<'a>>,
     cfg: &'a Config,
     env: &'a Env,
@@ -58,14 +50,7 @@ async fn attach_usage_redis<'a>(
         .await
         .map_err(|error| StepError::new("select_usage_redis", error))
 }
-pub(super) fn build_buffer_redis<'a>(
-    usage_redis: Option<&'a Arc<RedisCache>>,
-    cfg: &'a Config,
-    env: &'a Env,
-) -> StepFuture<'a, Option<Arc<RedisCache>>> {
-    Box::pin(build_buffer(usage_redis, cfg, env))
-}
-async fn build_buffer<'a>(
+pub(super) async fn build_buffer<'a>(
     usage_redis: Option<&'a Arc<RedisCache>>,
     cfg: &'a Config,
     env: &'a Env,

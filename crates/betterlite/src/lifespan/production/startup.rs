@@ -125,11 +125,11 @@ impl StartupSteps for ProductionStartup {
     }
     #[rustfmt::skip]
     fn select_usage_redis<'a>(&'a self, db: Option<Db<'a>>, cfg: &'a Config, env: &'a Env, lookup: &'a SecretLookup) -> StepFuture<'a, Option<Arc<RedisCache>>> {
-        super::redis::select_usage_redis(db, cfg, env, lookup)
+        Box::pin(super::redis::attach_usage_redis(db, cfg, env, lookup))
     }
     #[rustfmt::skip]
     fn build_buffer_redis<'a>(&'a self, usage_redis: Option<&'a Arc<RedisCache>>, cfg: &'a Config, env: &'a Env) -> StepFuture<'a, Option<Arc<RedisCache>>> {
-        super::redis::build_buffer_redis(usage_redis, cfg, env)
+        Box::pin(super::redis::build_buffer(usage_redis, cfg, env))
     }
     fn jwt_auth<'a>(
         &'a self,
