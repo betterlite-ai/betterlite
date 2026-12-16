@@ -29,8 +29,7 @@ use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::vertex_gemini_transcription::{
-    error::VertexGeminiTranscriptionError, request as gemini,
-    response::decode_vertex_gemini_transcription,
+    error::VertexGeminiTranscriptionError, request as gemini, response as gemini_response,
 };
 use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
 use betterlite_vertex::vertex_lyria::error::VertexLyriaError;
@@ -261,7 +260,9 @@ impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
 }
 fn decode(reply: &UpstreamResponse, use_gemini: bool) -> Result<TranscriptionAnswer, AudioError> {
     let response = if use_gemini {
-        convert(decode_vertex_gemini_transcription(reply)?)?
+        // ast-grep-ignore: no-long-names
+        let decoded = gemini_response::decode_vertex_gemini_transcription(reply)?;
+        convert(decoded)?
     } else {
         convert(decode_vertex_recognition(reply)?)?
     };

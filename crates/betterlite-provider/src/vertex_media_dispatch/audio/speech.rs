@@ -23,6 +23,7 @@ use betterlite_vertex::vertex_speech::{
 };
 use futures_util::stream;
 use http::HeaderMap;
+use serde::Serialize;
 use std::collections::BTreeMap;
 
 struct Outgoing {
@@ -47,18 +48,7 @@ impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
         };
         let music = overlay.model_info(call.model).is_some();
         let tag = select_text_to_speech(call.model, call.provider, music);
-        let outgoing = if tag == Some(TextToSpeechConfigTag::VertexAILyria) {
-            self.lyria(&call, &overlay).await?
-        } else if tag == Some(TextToSpeechConfigTag::VertexAI) {
-            self.synthesize(&call).await?
-        } else {
-            return Err(AudioError::Operation(
-                OperationError::UnsupportedOperation {
-                    provider: "vertex_ai".to_owned(),
-                    operation: "speech".to_owned(),
-                },
-            ));
-        };
+        let outgoing = self.prepare_audio(tag, &call, &overlay).await?;
         let reply = handler::execute(self.transport, &call, &outgoing, log).await?;
         let audio = if music {
             let decode = LyriaDecode {
@@ -73,70 +63,93 @@ impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
         Ok(binary_response(audio))
     }
 
-    async fn synthesize(&self, call: &Call<'_>) -> Result<Outgoing, AudioError> {
-        let options = mapping::SpeechOptionalParams {
-            response_format: call
-                .options
-                .response_format
-                .map(|format| format.wire_name().to_owned()),
-            speed: call.options.speed,
-        };
-        let voice = call
-            .voice
-            .map(|name| mapping::SpeechVoice::Name(name.to_owned()));
-        let mapped =
-            mapping::map_openai_params(voice.as_ref(), &options, &mapping::SpeechKwargs::default());
-        let params = call.litellm_params;
-        let request = synthesis::SpeechCall {
-            input: call.input,
-            voice: call.voice,
-            mapping: &mapped,
-            voice_dict: None,
-            credentials: params.credentials.as_ref(),
-            project: params.project.as_deref(),
-            location: params.location.as_deref(),
-        };
-        let prepared =
-            synthesis::prepare_request(self.mint, &request, &call.options.extra_headers).await?;
-        Ok(Outgoing {
-            url: synthesis::complete_url(params.api_base.as_deref()),
-            headers: prepared.headers,
-            body: convert(prepared.body)?,
-            music: false,
-        })
-    }
-
-    async fn lyria(
+    async fn prepare_audio(
         &self,
+        tag: Option<TextToSpeechConfigTag>,
         call: &Call<'_>,
         overlay: &LyriaOverlay<'_>,
     ) -> Result<Outgoing, AudioError> {
-        let drop = music::DropParams {
-            call: self.drop.request,
-            global: self.drop.global,
-        };
-        let mapped =
-            music::map_openai_params(overlay, call.model, &convert(call.options)?, None, drop)?;
-        let params = call.litellm_params;
-        let request = lyria::LyriaCall {
-            model: call.model,
-            input: call.input,
-            optional_params: &mapped.params,
-            api_base: params.api_base.as_deref(),
-            credentials: params.credentials.as_ref(),
-            project: params.project.as_deref(),
-            location: params.location.as_deref(),
-        };
-        let prepared =
-            lyria::prepare_request(self.mint, overlay, &request, &call.options.extra_headers)
-                .await?;
-        Ok(Outgoing {
-            url: prepared.url,
-            headers: prepared.headers,
-            body: convert(prepared.body)?,
-            music: true,
-        })
+        if tag == Some(TextToSpeechConfigTag::VertexAILyria) {
+            let mapped = music::map_openai_params(
+                overlay,
+                call.model,
+                &convert(call.options)?,
+                None,
+                music::DropParams {
+                    call: self.drop.request,
+                    global: self.drop.global,
+                },
+            )?;
+            let request = lyria::LyriaCall {
+                model: call.model,
+                input: call.input,
+                optional_params: &mapped.params,
+                api_base: call.litellm_params.api_base.as_deref(),
+                credentials: call.litellm_params.credentials.as_ref(),
+                project: call.litellm_params.project.as_deref(),
+                location: call.litellm_params.location.as_deref(),
+            };
+            let prepared =
+                lyria::prepare_request(self.mint, overlay, &request, &call.options.extra_headers)
+                    .await?;
+            prepared_outgoing(prepared.url, prepared.headers, prepared.body, true)
+        } else if tag == Some(TextToSpeechConfigTag::VertexAI) {
+            let mapped = speech_mapping(call);
+            let request = synthesis::SpeechCall {
+                input: call.input,
+                voice: call.voice,
+                mapping: &mapped,
+                voice_dict: None,
+                credentials: call.litellm_params.credentials.as_ref(),
+                project: call.litellm_params.project.as_deref(),
+                location: call.litellm_params.location.as_deref(),
+            };
+            let prepared =
+                synthesis::prepare_request(self.mint, &request, &call.options.extra_headers)
+                    .await?;
+            prepared_outgoing(
+                synthesis::complete_url(call.litellm_params.api_base.as_deref()),
+                prepared.headers,
+                prepared.body,
+                false,
+            )
+        } else {
+            Err(AudioError::Operation(
+                OperationError::UnsupportedOperation {
+                    provider: "vertex_ai".to_owned(),
+                    operation: "speech".to_owned(),
+                },
+            ))
+        }
     }
+}
+
+fn speech_mapping(call: &Call<'_>) -> mapping::SpeechMapping {
+    let options = mapping::SpeechOptionalParams {
+        response_format: call
+            .options
+            .response_format
+            .map(|format| format.wire_name().to_owned()),
+        speed: call.options.speed,
+    };
+    let voice = call
+        .voice
+        .map(|name| mapping::SpeechVoice::Name(name.to_owned()));
+    mapping::map_openai_params(voice.as_ref(), &options, &mapping::SpeechKwargs::default())
+}
+
+fn prepared_outgoing<T: Serialize>(
+    url: String,
+    headers: RequestHeaders,
+    body: T,
+    music: bool,
+) -> Result<Outgoing, AudioError> {
+    Ok(Outgoing {
+        url,
+        headers,
+        body: convert(body)?,
+        music,
+    })
 }
 
 fn binary_response(audio: BinaryAudio) -> SpeechResponse {

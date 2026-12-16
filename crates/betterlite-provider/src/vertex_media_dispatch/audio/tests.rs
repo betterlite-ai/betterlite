@@ -271,7 +271,10 @@ model_list:
     let catalog = BundledCatalog::default().get();
     let settings = VertexSettings {
         project: Some(String::from("fallback")),
-        ..VertexSettings::default()
+        location: None,
+        credentials: None,
+        adc: AdcEnvironment::default(),
+        default_video_duration_seconds: 8,
     };
     let audio = Audio::bind(&deployment, &settings, &fixture, &catalog, &fixture);
     assert_eq!(
@@ -295,16 +298,13 @@ model_list:
     assert_eq!(fallback.target.project.as_deref(), Some("fallback"));
 }
 
-#[test]
-fn handler_parameters() {
+#[rstest]
+#[case::credentials("vertex_credentials", "configured")]
+#[case::project("vertex_project", "demo-project")]
+#[case::location("vertex_location", "us-east1")]
+#[case::api_base("api_base", "https://vertex.test")]
+fn handler_parameters(#[case] field: &str, #[case] expected: &str) {
     let params = target().handler_params().unwrap();
-    for (field, expected) in [
-        ("vertex_credentials", "configured"),
-        ("vertex_project", "demo-project"),
-        ("vertex_location", "us-east1"),
-        ("api_base", "https://vertex.test"),
-    ] {
-        assert_eq!(params.get(field).unwrap().as_str(), Some(expected));
-    }
+    assert_eq!(params.get(field).unwrap().as_str(), Some(expected));
     assert_eq!(params.len(), 4);
 }

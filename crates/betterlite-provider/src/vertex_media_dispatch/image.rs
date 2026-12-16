@@ -18,6 +18,14 @@ use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::vertex_gemini_edit::{
     self as gemini_edit, error::GeminiEditError, request::GeminiEditFile,
 };
+use betterlite_vertex::vertex_gemini_images::request::{
+    // ast-grep-ignore: no-long-names
+    transform_image_generation_request as gemini_generation_request,
+};
+use betterlite_vertex::vertex_gemini_images::response::{
+    // ast-grep-ignore: no-long-names
+    transform_image_generation_response as gemini_generation_response,
+};
 use betterlite_vertex::vertex_gemini_images::{self as gemini, error::GeminiImageError};
 use betterlite_vertex::vertex_image_identity::{
     error::ImageIdentityError,
@@ -29,6 +37,14 @@ use betterlite_vertex::vertex_image_policy::config::{
 };
 use betterlite_vertex::vertex_imagen_edit::{
     self as imagen_edit, error::ImagenEditError, input::ImagenFileInput,
+};
+use betterlite_vertex::vertex_imagen_generation::request::{
+    // ast-grep-ignore: no-long-names
+    transform_image_generation_request as imagen_generation_request,
+};
+use betterlite_vertex::vertex_imagen_generation::response::{
+    // ast-grep-ignore: no-long-names
+    transform_image_generation_response as imagen_generation_response,
 };
 use betterlite_vertex::vertex_imagen_generation::{
     self as imagen, error::ImagenGenerationError, response::ImagenGenerationResponse,
@@ -121,100 +137,61 @@ impl Image<'_> {
     }
 
     fn prepare(&self, action: Action<'_>, options: &ImageParams) -> Result<Prepared, ImageError> {
-        match action {
+        let (dialect, body) = match action {
             Action::Generate {
                 prompt,
                 litellm_params,
-            } => self.generate(prompt, litellm_params, options),
+            } => {
+                let selected = generation_config(self.target.model);
+                let body = match selected {
+                    GenerationConfig::Gemini => {
+                        let mapped = gemini::options::map_openai_params(
+                            &convert(options)?,
+                            &Object::new(),
+                            self.shaping,
+                        )?;
+                        let request = gemini_generation_request(prompt, &mapped.params)?;
+                        serde_json::to_vec(&request)?
+                    }
+                    GenerationConfig::Imagen => {
+                        let mapped =
+                            imagen::options::map_openai_params(options, &ImageParams::new())?;
+                        let request = imagen_generation_request(prompt, &mapped, litellm_params);
+                        serde_json::to_vec(&request)?
+                    }
+                };
+                (Dialect::Generate(selected), body)
+            }
             Action::Edit {
                 prompt,
                 images,
                 mask,
-            } => self.edit(prompt, images, mask, options),
-        }
-    }
-
-    fn generate(
-        &self,
-        prompt: &str,
-        litellm_params: Option<&Json>,
-        options: &ImageParams,
-    ) -> Result<Prepared, ImageError> {
-        let selected = generation_config(self.target.model);
-        let (url, body) = match selected {
-            GenerationConfig::Gemini => {
-                let mapped = gemini::options::map_openai_params(
-                    &convert(options)?,
-                    &Object::new(),
-                    self.shaping,
-                )?;
-                let request =
-                    gemini::request::transform_image_generation_request(prompt, &mapped.params)?;
-                (
-                    complete_url(self.identity, &self.target)?,
-                    serde_json::to_vec(&request)?,
-                )
-            }
-            GenerationConfig::Imagen => {
-                let mapped = imagen::options::map_openai_params(options, &ImageParams::new())?;
-                let request = imagen::request::transform_image_generation_request(
-                    prompt,
-                    &mapped,
-                    litellm_params,
-                );
-                (
-                    imagen::target::predict_url(self.identity, &self.target)?,
-                    serde_json::to_vec(&request)?,
-                )
+            } => {
+                let selected = edit_config(self.target.model);
+                let body = match selected {
+                    EditConfig::Gemini => {
+                        let mapped = gemini_edit::options::map_openai_params(options)?;
+                        let mut records: Vec<_> = images
+                            .iter()
+                            .map(|file| Some(GeminiEditFile::Bytes(&file.content)))
+                            .collect();
+                        let (payload, _files) = gemini_edit::request::transform_image_edit_request(
+                            prompt,
+                            &mut records,
+                            &mapped,
+                            &IMAGE_MIME,
+                        )?;
+                        serde_json::to_vec(&payload)?
+                    }
+                    EditConfig::Imagen => self.imagen_body(prompt, images, mask, options)?,
+                };
+                (Dialect::Edit(selected), body)
             }
         };
-        Ok(Prepared {
-            url,
-            body,
-            dialect: Dialect::Generate(selected),
-        })
+        let url = dialect.target_url(self.identity, &self.target)?;
+        Ok(Prepared { url, body, dialect })
     }
 
-    fn edit(
-        &self,
-        prompt: Option<&str>,
-        images: &[ImageEditFile],
-        mask: Option<&ImageEditFile>,
-        options: &ImageParams,
-    ) -> Result<Prepared, ImageError> {
-        let selected = edit_config(self.target.model);
-        let (url, body) = match selected {
-            EditConfig::Gemini => {
-                let mapped = gemini_edit::options::map_openai_params(options)?;
-                let mut records: Vec<_> = images
-                    .iter()
-                    .map(|file| Some(GeminiEditFile::Bytes(&file.content)))
-                    .collect();
-                let (payload, _files) = gemini_edit::request::transform_image_edit_request(
-                    prompt,
-                    &mut records,
-                    &mapped,
-                    &IMAGE_MIME,
-                )?;
-                (
-                    complete_url(self.identity, &self.target)?,
-                    serde_json::to_vec(&payload)?,
-                )
-            }
-            EditConfig::Imagen => {
-                let payload = self.imagen_body(prompt, images, mask, options)?;
-                (
-                    imagen_edit::target::predict_url(self.identity, &self.target)?,
-                    payload,
-                )
-            }
-        };
-        Ok(Prepared {
-            url,
-            body,
-            dialect: Dialect::Edit(selected),
-        })
-    }
     fn imagen_body(
         &self,
         prompt: Option<&str>,
@@ -237,18 +214,37 @@ impl Image<'_> {
     }
 }
 impl Dialect {
+    fn target_url(
+        &self,
+        identity: &ImageIdentitySettings,
+        target: &ImageTarget<'_>,
+    ) -> Result<String, ImageError> {
+        match self {
+            Self::Generate(GenerationConfig::Gemini) | Self::Edit(EditConfig::Gemini) => {
+                complete_url(identity, target).map_err(ImageError::from)
+            }
+            Self::Generate(GenerationConfig::Imagen) => {
+                imagen::target::predict_url(identity, target).map_err(ImageError::from)
+            }
+            Self::Edit(EditConfig::Imagen) => {
+                imagen_edit::target::predict_url(identity, target).map_err(ImageError::from)
+            }
+        }
+    }
+
     fn decode(
         &self,
         reply: &UpstreamResponse,
         created: i64,
     ) -> Result<(ImageGenerationReply, Json), ImageError> {
         let normalized = match self {
-            Self::Generate(GenerationConfig::Gemini) => serde_json::to_vec(
-                &gemini::response::transform_image_generation_response(reply)?,
-            )?,
+            Self::Generate(GenerationConfig::Gemini) => {
+                let response = gemini_generation_response(reply)?;
+                serde_json::to_vec(&response)?
+            }
             Self::Generate(GenerationConfig::Imagen) => {
                 let mut images = ImagenGenerationResponse::default();
-                imagen::response::transform_image_generation_response(reply, &mut images)?;
+                imagen_generation_response(reply, &mut images)?;
                 serde_json::to_vec(&images)?
             }
             Self::Edit(EditConfig::Gemini) => serde_json::to_vec(

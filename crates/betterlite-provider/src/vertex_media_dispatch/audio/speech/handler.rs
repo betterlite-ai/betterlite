@@ -27,8 +27,7 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use std::time::Duration;
 
-// Minting is asynchronous and decoding can fail, so the infallible config callbacks
-// pass the mapped request and raw reply between those two Vertex operations.
+// Async mint and decode bracket the infallible config callbacks that pass the mapped request and reply.
 impl TextToSpeechConfig for Outgoing {
     fn class_attributes(&self) -> IndexMap<String, ClassAttribute> {
         let mut attributes = IndexMap::new();

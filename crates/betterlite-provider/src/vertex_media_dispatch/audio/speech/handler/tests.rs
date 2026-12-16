@@ -39,7 +39,8 @@ fn synthesis_contract() {
     let optional: Object = serde_json::from_str(r#"{"response_format":"wav"}"#).unwrap();
     let options = SpeechMappingOptions {
         voice: Some(SpeechVoice::Name(String::from("alloy"))),
-        ..SpeechMappingOptions::default()
+        drop_params: false,
+        kwargs: Object::new(),
     };
     let mapped = config.map_openai_params("tts", optional.clone(), &options);
     assert_eq!(mapped, (Some(String::from("alloy")), optional));

@@ -28,23 +28,22 @@ const GEMINI: &str = r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data
 
 struct NoAuth;
 
+type AuthFuture<'borrow, Value> =
+    Pin<Box<dyn Future<Output = Result<Value, CredentialCacheError>> + Send + 'borrow>>;
+
 impl CredentialExecutor for NoAuth {
     fn load<'borrow>(
         &'borrow self,
         _credentials: Option<&'borrow ConfiguredCredentials>,
         _project: Option<&'borrow str>,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
-    > {
+    ) -> AuthFuture<'borrow, LoadedCredential> {
         panic!("a custom image endpoint needs no credential lookup");
     }
 
     fn refresh<'borrow>(
         &'borrow self,
         _credential: &'borrow CredentialSnapshot,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<CredentialSnapshot, CredentialCacheError>> + Send + 'borrow>,
-    > {
+    ) -> AuthFuture<'borrow, CredentialSnapshot> {
         panic!("a custom image endpoint needs no credential refresh");
     }
 }
