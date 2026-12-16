@@ -12,6 +12,8 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::sensitive_data_routing::Settings as SensitiveRoutingSettings;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::sensitive_data_routing::SensitiveDataRoutingHandler;
+use sha2::{Digest as _, Sha256};
+use tokio::sync::Mutex as AsyncMutex;
 
 mod budget_cache;
 mod budget_hook;
@@ -29,11 +31,15 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::proxy_router::handle::RouterHandle;
 
+const LOCAL_CACHE_KEY_LIMIT: usize = 1_024_usize;
+const LOCAL_CACHE_KEY_PREFIX: &str = "session-hook-local:";
+
 // _PROXY_MaxBudgetPerSessionHandler: one object serves the pre-call check and the success logger, so both reach the same counter.
 pub struct SessionBudgetHook {
     handler: SessionBudgetHandler<UsageSessionBudgetCache>,
     agents: Arc<AgentRegistry>,
     deployments: HandleDeploymentSnapshot,
+    charge_lock: AsyncMutex<()>,
 }
 
 // _PROXY_SensitiveDataRoutingHandler: pre-call reads the override that set_session_routing writes.
@@ -69,10 +75,12 @@ pub fn session_hooks(inputs: SessionHookInputs) -> SessionHooks {
         agents,
         environment.as_ref(),
     ));
-    let sensitive_routing = Arc::new(routing_hook(
-        usage_cache,
-        sensitive_data_routing.ttl_seconds,
-    ));
+    let sensitive_routing = Arc::new(SensitiveRoutingHook {
+        handler: SensitiveDataRoutingHandler {
+            internal_usage_cache: UsageSensitiveRoutingCache { cache: usage_cache },
+            ttl_seconds: sensitive_data_routing.ttl_seconds,
+        },
+    });
     SessionHooks {
         session_budget,
         sensitive_routing,
@@ -98,18 +106,7 @@ fn budget_hook(
         handler,
         agents,
         deployments: HandleDeploymentSnapshot { router },
-    }
-}
-
-const fn routing_hook(
-    usage_cache: Arc<DualCache<LocalMemoryOps>>,
-    ttl_seconds: u64,
-) -> SensitiveRoutingHook {
-    SensitiveRoutingHook {
-        handler: SensitiveDataRoutingHandler {
-            internal_usage_cache: UsageSensitiveRoutingCache { cache: usage_cache },
-            ttl_seconds,
-        },
+        charge_lock: AsyncMutex::new(()),
     }
 }
 
@@ -127,34 +124,42 @@ fn budget_ttl(raw: Option<&str>) -> Duration {
     }
 }
 
-const fn pre_call_overrides() -> HookOverrides {
-    HookOverrides {
-        apply_guardrail: false,
-        filter_listed_models: false,
-        request: RequestHooks {
-            pre_call: true,
-            moderation: false,
-        },
-        post_call: PostCallHooks {
-            success: false,
-            failure: false,
-        },
-        headers: HeaderHooks {
-            response_headers: false,
-            accepts_call_info: false,
-        },
-        streaming: StreamingHooks {
-            chunk: false,
-            iterator: false,
-        },
-    }
-}
+const PRE_CALL_OVERRIDES: HookOverrides = HookOverrides {
+    apply_guardrail: false,
+    filter_listed_models: false,
+    request: RequestHooks {
+        pre_call: true,
+        moderation: false,
+    },
+    post_call: PostCallHooks {
+        success: false,
+        failure: false,
+    },
+    headers: HeaderHooks {
+        response_headers: false,
+        accepts_call_info: false,
+    },
+    streaming: StreamingHooks {
+        chunk: false,
+        iterator: false,
+    },
+};
 
 fn redis_tier(cache: &DualCache<LocalMemoryOps>) -> Option<Arc<RedisCache>> {
     match cache.redis_cache.read() {
         Ok(guard) => guard.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),
     }
+}
+
+// LocalTtlCache silently drops keys longer than 1024 bytes, so the local tier hashes oversized keys while Redis keeps the original.
+pub(super) fn local_cache_key(key: &str) -> String {
+    if key.len() <= LOCAL_CACHE_KEY_LIMIT {
+        return key.to_owned();
+    }
+    let digest = Sha256::digest(key.as_bytes());
+    let encoded = hex::encode(digest);
+    format!("{LOCAL_CACHE_KEY_PREFIX}{encoded}")
 }
 
 // the in-memory tier decodes stored text through JSON, so a bare string is written as a JSON string and reads back verbatim

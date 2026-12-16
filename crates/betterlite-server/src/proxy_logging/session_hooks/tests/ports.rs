@@ -30,8 +30,8 @@ use super::super::budget_cache::{
     NUMBER_KEY, UsageSessionBudgetCache, increment_amount, spend_cache_json,
     spend_from_cached_value, spend_from_json,
 };
-use super::super::budget_hook::budget_error;
-use super::super::fields::{SessionPrincipal, key_read_error, routing_session_id};
+use super::super::budget_hook::{budget_error, budget_request};
+use super::super::fields::{SessionPrincipal, routing_session_id};
 use super::super::router_ports::{HandleDeploymentSnapshot, HandleProviderResolution};
 use super::super::routing_cache::{RoutingCacheError, UsageSensitiveRoutingCache};
 use super::support::{
@@ -50,13 +50,13 @@ fn session_hooks_principal_reads_auth_fields() {
         ("org_id", "org-1"),
         ("agent_id", "agent-1"),
     ]);
-    let principal = SessionPrincipal::try_from(&auth).expect("the principal fields");
+    let principal = SessionPrincipal::from(&auth);
     assert_eq!(principal.hashed_api_key, Some(safe_hash_api_key("sk-test")));
     assert_eq!(principal.user_id.as_deref(), Some("user-1"));
     assert_eq!(principal.team_id.as_deref(), Some("team-1"));
     assert_eq!(principal.org_id.as_deref(), Some("org-1"));
     assert_eq!(principal.agent_id.as_deref(), Some("agent-1"));
-    let anonymous = SessionPrincipal::try_from(&auth_fields(&[])).expect("the empty principal");
+    let anonymous = SessionPrincipal::from(&auth_fields(&[]));
     assert_eq!(anonymous.hashed_api_key, None);
     assert_eq!(anonymous.user_id, None);
     assert_eq!(anonymous.team_id, None);
@@ -64,20 +64,24 @@ fn session_hooks_principal_reads_auth_fields() {
     assert_eq!(anonymous.agent_id, None);
 }
 
-#[test]
-fn session_hooks_principal_read_error_names_the_key() {
-    let source = serde_json::from_str::<Json>("{").expect_err("the invalid JSON");
-    let error = key_read_error(&source);
-    assert!(!is_client_error(&error));
-    let ProxyHookError::Http { status, detail } = error else {
-        panic!("a 500 error");
-    };
-    assert_eq!(status, 500_u16);
-    assert!(detail.starts_with("the authenticated key could not be read: "));
-}
-
 fn session_of(text: &str) -> Option<String> {
     routing_session_id(&request(text))
+}
+
+#[test]
+fn session_hooks_budget_request_projects_model_and_session_ids() {
+    let data = request(
+        r#"{"model":"gpt-4o","messages":[{"role":"user","content":"large media"}],"metadata":{"session_id":"s1","other":"dropped"},"litellm_metadata":{"session_id":"s2","agent_id":"dropped"},"litellm_session_id":"ignored"}"#,
+    );
+    let expected = serde_json::from_str::<Json>(
+        r#"{"model":"gpt-4o","metadata":{"session_id":"s1"},"litellm_metadata":{"session_id":"s2"}}"#,
+    )
+    .expect("the projected JSON");
+    assert_eq!(budget_request(&data), expected);
+    let ignored = request(
+        r#"{"model":5,"messages":[],"metadata":{"session_id":5},"litellm_metadata":"none","litellm_session_id":"ignored"}"#,
+    );
+    assert_eq!(budget_request(&ignored), Json::Object(IndexMap::new()));
 }
 
 #[test]
@@ -148,7 +152,7 @@ fn session_hooks_budget_error_maps_exceeded_to_429() {
         panic!("a proxy exception");
     };
     assert_eq!(exception.message, "limit reached");
-    assert_eq!(exception.error_type, "rate_limit_error");
+    assert_eq!(exception.error_type, "throttling_error");
     assert_eq!(exception.code, "429");
     assert_eq!(exception.openai_code.as_deref(), Some("429"));
     assert_eq!(exception.param, None);

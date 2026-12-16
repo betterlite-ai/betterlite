@@ -1,15 +1,14 @@
 use std::collections::BTreeMap;
 
+use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::source_auth::source_identity;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_guardrails::guardrail_base::session::session_id_from_request;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::guardrails::callback_caps::errors::ProxyHookError;
-
-// the auth fields the two hooks read, all taken off the key's serialized form
+// typed accessors skip opaque spans and naive reset timestamps that serializing the whole auth rejects
 #[derive(Debug, Default)]
 pub(super) struct SessionPrincipal {
     pub(super) hashed_api_key: Option<String>,
@@ -19,25 +18,17 @@ pub(super) struct SessionPrincipal {
     pub(super) agent_id: Option<String>,
 }
 
-impl TryFrom<&UserAPIKeyAuth> for SessionPrincipal {
-    type Error = serde_json::Error;
-
-    fn try_from(auth: &UserAPIKeyAuth) -> Result<Self, Self::Error> {
-        let facts: PrincipalFacts = serde_json::from_value(serde_json::to_value(auth)?)?;
-        Ok(Self {
-            hashed_api_key: facts.api_key_hash,
-            user_id: facts.user_id,
-            team_id: facts.team_id,
-            org_id: facts.org_id,
-            agent_id: facts.agent_id,
-        })
-    }
-}
-
-pub(super) fn key_read_error(error: &serde_json::Error) -> ProxyHookError {
-    ProxyHookError::Http {
-        status: 500_u16,
-        detail: format!("the authenticated key could not be read: {error}"),
+impl From<&UserAPIKeyAuth> for SessionPrincipal {
+    fn from(auth: &UserAPIKeyAuth) -> Self {
+        let key = key_identity(auth);
+        let source = source_identity(auth);
+        Self {
+            hashed_api_key: key.token_hash.map(str::to_owned),
+            user_id: source.user_id.map(str::to_owned),
+            team_id: source.team_id.map(str::to_owned),
+            org_id: source.org_id.map(str::to_owned),
+            agent_id: source.agent_id.map(str::to_owned),
+        }
     }
 }
 

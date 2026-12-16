@@ -5,7 +5,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::sensitive_data_routing::identity::PrincipalIdentity;
 
 use super::SensitiveRoutingHook;
-use super::fields::{SessionPrincipal, key_read_error, routing_session_id};
+use super::fields::{SessionPrincipal, routing_session_id};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
@@ -17,7 +17,7 @@ const CALLBACK_NAME: &str = "_PROXY_SensitiveDataRoutingHandler";
 #[async_trait]
 impl ProxyCallback for SensitiveRoutingHook {
     fn overrides(&self) -> HookOverrides {
-        super::pre_call_overrides()
+        super::PRE_CALL_OVERRIDES
     }
 
     fn class_name(&self) -> &'static str {
@@ -46,7 +46,7 @@ impl ProxyCallback for SensitiveRoutingHook {
         data: &mut JsonMap,
         _call_type: CallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
-        let principal = SessionPrincipal::try_from(auth).map_err(|error| key_read_error(&error))?;
+        let principal = SessionPrincipal::from(auth);
         let session_id = routing_session_id(data);
         let identity = PrincipalIdentity {
             hashed_api_key: principal.hashed_api_key.as_deref(),
@@ -76,16 +76,7 @@ impl SensitiveRouting for SensitiveRoutingHook {
     ) {
         let principal = match user_api_key_dict {
             None => SessionPrincipal::default(),
-            Some(auth) => match SessionPrincipal::try_from(auth) {
-                Ok(parsed) => parsed,
-                Err(error) => {
-                    tracing::warn!(
-                        error = %error,
-                        "SensitiveDataRoutingHandler: the authenticated key could not be read, not storing the session routing"
-                    );
-                    return;
-                }
-            },
+            Some(auth) => SessionPrincipal::from(auth),
         };
         let identity = PrincipalIdentity {
             hashed_api_key: principal.hashed_api_key.as_deref(),

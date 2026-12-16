@@ -18,7 +18,6 @@ pub(super) enum RoutingCacheError {
     Set(#[from] RedisCacheValuesError),
 }
 
-// InternalUsageCache over the internal usage DualCache, one method per tier call the routing handler stands for
 pub(super) struct UsageSensitiveRoutingCache {
     pub(super) cache: Arc<DualCache<LocalMemoryOps>>,
 }
@@ -60,7 +59,8 @@ impl SensitiveRoutingCache for UsageSensitiveRoutingCache {
     }
 
     async fn memory_get(&self, key: &str) -> Option<String> {
-        match self.cache.async_get_cache(key, true).await {
+        let local_key = super::local_cache_key(key);
+        match self.cache.async_get_cache(local_key.as_str(), true).await {
             Some(Json::Text(text)) => Some(text),
             Some(
                 Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
@@ -76,7 +76,10 @@ impl SensitiveRoutingCache for UsageSensitiveRoutingCache {
             local_only: true,
             refresh_ttl: false,
         };
-        self.cache.async_set_cache(key, &stored, options).await;
+        let local_key = super::local_cache_key(key);
+        self.cache
+            .async_set_cache(local_key.as_str(), &stored, options)
+            .await;
     }
 }
 

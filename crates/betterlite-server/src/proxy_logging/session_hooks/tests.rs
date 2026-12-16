@@ -20,7 +20,10 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis_fixture::server::RedisFixture;
 use rust_decimal::Decimal;
 
+mod concurrency;
+mod keys;
 mod ports;
+mod principal;
 mod support;
 
 use self::support::{
@@ -103,7 +106,7 @@ fn assert_rate_limited(error: &ProxyHookError, expected_message: &str) {
         panic!("a 429 proxy exception");
     };
     assert_eq!(exception.message, expected_message);
-    assert_eq!(exception.error_type, "rate_limit_error");
+    assert_eq!(exception.error_type, "throttling_error");
     assert_eq!(exception.code, "429");
     assert_eq!(exception.openai_code.as_deref(), Some("429"));
     assert_eq!(exception.param, None);

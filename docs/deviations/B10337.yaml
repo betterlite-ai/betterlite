@@ -24,6 +24,15 @@ deviations:
       the operator which agent is misconfigured. LiteLLM lets the ValueError from float(max_budget) escape and has no
       typed rejection for an invalid rate-limit header.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_budget_per_session_limiter.py#L190-L206
+  - what: >-
+      Concurrent successful charges to the same session serialize the in-memory spend read and write, including when
+      the Redis increment script fails and the handler falls back to memory, so every charge is added to the previous
+      total.
+    why: >-
+      LiteLLM's _in_memory_increment_spend reads the local cache and writes the new total in separate awaits, so
+      overlapping charges can both read the same spend and one overwrites the other. A session counter that drops
+      charges lets requests past max_budget_per_session, so betterlite serializes the whole charge update on the hook.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_budget_per_session_limiter.py#L255-L268
 kept_bugs:
   - what: >-
       With a Redis cache configured, a missing spend key reads as zero and the local fallback counter is not

@@ -23,7 +23,6 @@ use crate::health_shared::cached::json_from_cached;
 pub(super) const NUMBER_KEY: &str = "$serde_json::private::Number";
 const INCREMENT_OPERATION: &str = "session budget increment";
 
-// InternalUsageCache over the internal usage DualCache, one method per tier call the handler stands for
 pub(super) struct UsageSessionBudgetCache {
     pub(super) cache: Arc<DualCache<LocalMemoryOps>>,
 }
@@ -69,7 +68,8 @@ impl SessionBudgetCache for UsageSessionBudgetCache {
     }
 
     async fn memory_spend(&self, key: &str) -> Option<CachedSpend> {
-        let stored = self.cache.async_get_cache(key, true).await?;
+        let local_key = super::local_cache_key(key);
+        let stored = self.cache.async_get_cache(local_key.as_str(), true).await?;
         spend_from_json(&stored)
     }
 
@@ -80,7 +80,10 @@ impl SessionBudgetCache for UsageSessionBudgetCache {
             local_only: true,
             refresh_ttl: false,
         };
-        self.cache.async_set_cache(key, &stored, options).await;
+        let local_key = super::local_cache_key(key);
+        self.cache
+            .async_set_cache(local_key.as_str(), &stored, options)
+            .await;
     }
 }
 
