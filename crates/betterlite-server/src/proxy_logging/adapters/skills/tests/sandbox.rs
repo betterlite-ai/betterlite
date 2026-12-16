@@ -255,6 +255,8 @@ fn wait_for_start_gate(gate: &StartGate) {
             .unwrap_or_else(PoisonError::into_inner);
         released = guard;
     }
+    // significant_drop_tightening cannot see that the loop needs the guard
+    drop(released);
 }
 
 fn release_start_gate(gate: &StartGate) {

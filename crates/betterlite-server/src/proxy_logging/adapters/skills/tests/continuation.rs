@@ -134,7 +134,7 @@ fn accept_scripted(
         match listener.accept() {
             Ok((stream, _peer)) => return Some(stream),
             Err(error) if error.kind() == WouldBlock => thread::park_timeout(POLL_INTERVAL),
-            Err(error) if error.kind() == Interrupted => continue,
+            Err(error) if error.kind() == Interrupted => {}
             Err(_) => return None,
         }
     }
@@ -147,7 +147,7 @@ struct BoundedStream<'socket> {
 }
 
 impl Read for BoundedStream<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             if self.stop.load(Ordering::SeqCst) || Instant::now() >= self.deadline {
                 return Err(io::Error::new(
@@ -155,10 +155,10 @@ impl Read for BoundedStream<'_> {
                     "the scripted server stopped before the request arrived",
                 ));
             }
-            match self.stream.read(buffer) {
+            match self.stream.read(buf) {
                 Ok(count) => return Ok(count),
                 Err(error) if error.kind() == WouldBlock => thread::park_timeout(POLL_INTERVAL),
-                Err(error) if error.kind() == Interrupted => continue,
+                Err(error) if error.kind() == Interrupted => {}
                 Err(error) => return Err(error),
             }
         }
@@ -180,7 +180,7 @@ fn write_response(
             Ok(0) => return false,
             Ok(count) => written = written.saturating_add(count),
             Err(error) if error.kind() == WouldBlock => thread::park_timeout(POLL_INTERVAL),
-            Err(error) if error.kind() == Interrupted => continue,
+            Err(error) if error.kind() == Interrupted => {}
             Err(_) => return false,
         }
     }
