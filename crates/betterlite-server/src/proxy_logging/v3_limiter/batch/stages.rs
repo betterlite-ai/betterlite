@@ -73,14 +73,10 @@ where
     }
 }
 fn counter_http(error: &CounterFailure) -> Option<BatchHttpError> {
-    match error {
-        BatchLimitCountersError::Limits(limiter) => limiter.unverifiable().map(unverifiable_http),
-        BatchLimitCountersError::Principal(_)
-        | BatchLimitCountersError::Boundary(_)
-        | BatchLimitCountersError::Rejection(_)
-        | BatchLimitCountersError::Store(_)
-        | BatchLimitCountersError::Window(_) => None,
-    }
+    let BatchLimitCountersError::Limits(limiter) = error else {
+        return None;
+    };
+    limiter.unverifiable().map(unverifiable_http)
 }
 fn unverifiable_http(error: &RateLimitUnverifiableError) -> BatchHttpError {
     let detail = error

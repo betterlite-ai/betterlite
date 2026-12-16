@@ -92,17 +92,16 @@ fn text_input_to_json(text: &TextInput) -> Json {
     }
 }
 fn tool_choice_to_json(choice: &ToolChoice) -> Json {
-    match choice {
-        ToolChoice::Mode(mode) => Json::Text(mode.clone()),
-        ToolChoice::Named(named) => {
-            let name = Json::Text(named.function.name.clone());
-            let function = JsonObject::from([("name".to_owned(), name)]);
-            Json::Object(JsonObject::from([
-                ("type".to_owned(), Json::Text("function".to_owned())),
-                ("function".to_owned(), Json::Object(function)),
-            ]))
-        }
-    }
+    let named = match choice {
+        ToolChoice::Mode(mode) => return Json::Text(mode.clone()),
+        ToolChoice::Named(named) => named,
+    };
+    let name = Json::Text(named.function.name.clone());
+    let function = JsonObject::from([("name".to_owned(), name)]);
+    let mut fields = JsonObject::new();
+    fields.insert("type".to_owned(), Json::Text(String::from("function")));
+    fields.insert("function".to_owned(), Json::Object(function));
+    Json::Object(fields)
 }
 #[derive(Clone)]
 pub struct RouterCredentials(pub Option<Arc<dyn DeploymentSnapshot>>);
