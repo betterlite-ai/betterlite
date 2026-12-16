@@ -21,7 +21,7 @@ use super::super::advisor::{AdvisorPorts, AdvisorTransport};
 use super::super::messages::MessagesDispatchAdapter;
 use super::super::routing::SkillsRouting;
 use super::super::routing::attempt::{class_for_status, named_class};
-use super::support::{dispatch_input, load, object};
+use super::support::{dispatch_input, load, load_with_environment, object};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::routes::tests::state_for;
@@ -806,9 +806,17 @@ async fn skills_routing_answers_the_latest_fallback_failure() {
 
 const RETRY_CONFIG: &str = "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: http://127.0.0.1:2\n      api_key: sk-retry\n    model_info:\n      id: advisor-deployment\nrouter_settings:\n  num_retries: 2\n";
 
+fn retry_state() -> Arc<ServerState> {
+    let environment = BTreeMap::from([
+        (String::from("INITIAL_RETRY_DELAY"), String::from("0")),
+        (String::from("JITTER"), String::from("0")),
+    ]);
+    state_for(&load_with_environment(RETRY_CONFIG, environment))
+}
+
 #[tokio::test]
 async fn skills_routing_retries_failed_advisor_call_then_succeeds() {
-    let state = state_for(&load(RETRY_CONFIG));
+    let state = retry_state();
     let dispatch = Arc::new(EndpointDispatch::new(
         &["sk-retry"],
         500,
@@ -846,7 +854,7 @@ async fn skills_routing_retries_failed_advisor_call_then_succeeds() {
 
 #[tokio::test]
 async fn skills_routing_retries_up_to_the_router_count_on_retryable_failures() {
-    let state = state_for(&load(RETRY_CONFIG));
+    let state = retry_state();
     let dispatch = Arc::new(EndpointDispatch::new(
         &["sk-retry"],
         500,
@@ -867,7 +875,7 @@ async fn skills_routing_retries_up_to_the_router_count_on_retryable_failures() {
 
 #[tokio::test]
 async fn skills_routing_stops_retrying_when_a_retry_is_not_retryable() {
-    let state = state_for(&load(RETRY_CONFIG));
+    let state = retry_state();
     let dispatch = Arc::new(
         EndpointDispatch::new(
             &["sk-retry"],
@@ -891,7 +899,7 @@ async fn skills_routing_stops_retrying_when_a_retry_is_not_retryable() {
 
 #[tokio::test]
 async fn skills_routing_does_not_retry_a_non_retryable_first_failure() {
-    let state = state_for(&load(RETRY_CONFIG));
+    let state = retry_state();
     let dispatch = Arc::new(EndpointDispatch::new(
         &["sk-retry"],
         404,
