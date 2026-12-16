@@ -1,8 +1,11 @@
-use std::io::Write as _;
+use std::io::ErrorKind::{Interrupted, WouldBlock};
+use std::io::{self, ErrorKind, Read, Write as _};
 use std::mem::take;
-use std::net::{Shutdown, SocketAddr, TcpListener};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
@@ -23,6 +26,8 @@ use super::support;
 use crate::routes::tests::state_for;
 
 const SERVING_TIMEOUT: Duration = Duration::from_secs(10);
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(2);
 
 const GREETING_HISTORY: &str = r#"[{"role":"user","content":"hello"}]"#;
 
@@ -43,22 +48,33 @@ const EXECUTOR_FINAL: &str = r#"{"id":"msg_exec_2","type":"message","role":"assi
 struct ScriptedServer {
     address: SocketAddr,
     requests: Arc<Mutex<Vec<Request>>>,
+    stop: Arc<AtomicBool>,
     workers: JoinSet<()>,
+}
+
+impl Drop for ScriptedServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 impl ScriptedServer {
     fn start(responses: Vec<Vec<u8>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&requests);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
         let mut workers = JoinSet::new();
         workers.spawn_blocking(move || {
-            serve_script(&listener, responses, &recorded);
+            serve_script(&listener, responses, &recorded, &worker_stop);
         });
         Self {
             address,
             requests,
+            stop,
             workers,
         }
     }
@@ -75,17 +91,101 @@ impl ScriptedServer {
     }
 }
 
-fn serve_script(listener: &TcpListener, responses: Vec<Vec<u8>>, requests: &Mutex<Vec<Request>>) {
+fn serve_script(
+    listener: &TcpListener,
+    responses: Vec<Vec<u8>>,
+    requests: &Mutex<Vec<Request>>,
+    stop: &AtomicBool,
+) {
     for response in responses {
-        let (mut stream, _peer) = listener.accept().unwrap();
-        let request = read_request(&mut stream).unwrap();
+        let accept_deadline = Instant::now().checked_add(SOCKET_TIMEOUT).unwrap();
+        let Some(mut stream) = accept_scripted(listener, stop, accept_deadline) else {
+            return;
+        };
+        stream.set_nonblocking(true).unwrap();
+        let io_deadline = Instant::now().checked_add(SOCKET_TIMEOUT).unwrap();
+        let mut reader = BoundedStream {
+            stream: &mut stream,
+            stop,
+            deadline: io_deadline,
+        };
+        let Ok(request) = read_request(&mut reader) else {
+            return;
+        };
         requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(request);
-        stream.write_all(&response).unwrap();
-        stream.shutdown(Shutdown::Write).unwrap();
+        if !write_response(&mut stream, &response, stop, io_deadline) {
+            return;
+        }
     }
+}
+
+fn accept_scripted(
+    listener: &TcpListener,
+    stop: &AtomicBool,
+    deadline: Instant,
+) -> Option<TcpStream> {
+    loop {
+        if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            return None;
+        }
+        match listener.accept() {
+            Ok((stream, _peer)) => return Some(stream),
+            Err(error) if error.kind() == WouldBlock => thread::park_timeout(POLL_INTERVAL),
+            Err(error) if error.kind() == Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+struct BoundedStream<'socket> {
+    stream: &'socket mut TcpStream,
+    stop: &'socket AtomicBool,
+    deadline: Instant,
+}
+
+impl Read for BoundedStream<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.stop.load(Ordering::SeqCst) || Instant::now() >= self.deadline {
+                return Err(io::Error::new(
+                    ErrorKind::TimedOut,
+                    "the scripted server stopped before the request arrived",
+                ));
+            }
+            match self.stream.read(buffer) {
+                Ok(count) => return Ok(count),
+                Err(error) if error.kind() == WouldBlock => thread::park_timeout(POLL_INTERVAL),
+                Err(error) if error.kind() == Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+fn write_response(
+    stream: &mut TcpStream,
+    response: &[u8],
+    stop: &AtomicBool,
+    deadline: Instant,
+) -> bool {
+    let mut written = 0_usize;
+    while written < response.len() {
+        if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            return false;
+        }
+        match stream.write(&response[written..]) {
+            Ok(0) => return false,
+            Ok(count) => written = written.saturating_add(count),
+            Err(error) if error.kind() == WouldBlock => thread::park_timeout(POLL_INTERVAL),
+            Err(error) if error.kind() == Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    let _shutdown = stream.shutdown(Shutdown::Write);
+    true
 }
 
 fn continuation_request(
