@@ -7,10 +7,8 @@ use axum::http::{Extensions, HeaderMap, HeaderValue, Method, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALLER_KEY_HEADER;
-use betterlite_core::api::deepgram::listen_metadata::query::decode_listen_query;
 use betterlite_server_passthrough::passthrough_openai_routes::helpers::is_websocket_upgrade;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::Serialize;
 
 use crate::auth::auth_route_patterns::{self, AuthDenial, AuthSettings, empty_forbidden};
 use crate::auth::route_match::{self, decoded_route_path};
@@ -27,16 +25,14 @@ const WEBSOCKET_PATHS: [&str; 8] = [
     "/deepgram/listen",
 ];
 
-const DEEPGRAM_LISTEN_PATHS: [&str; 2] = ["/deepgram/v1/listen", "/deepgram/listen"];
 const KEY_PROTOCOL_PREFIX: &str = "openai-insecure-api-key.";
 const LITELLM_API_KEY_HEADER: &str = "x-litellm-api-key";
 const FORM_MEDIA_TYPES: [&[u8]; 2] = [b"application/x-www-form-urlencoded", b"multipart/form-data"];
 
-// Both auth readers decode this JSON independently of the client's handshake headers.
-#[derive(Clone, Serialize)]
-pub(crate) struct WebSocketBody {
-    model: String,
-}
+#[path = "key_auth/websocket_body.rs"]
+mod websocket_body;
+
+pub(crate) use websocket_body::WebSocketBody;
 
 pub fn with_key_auth(router: Router, state: &Arc<ServerState>) -> Router {
     let auth = AuthSettings {
@@ -57,15 +53,22 @@ pub(crate) async fn http_auth_stage(
     let Some(route) = websocket_route(&request) else {
         return auth_route_patterns::stage(State(settings), request, next).await;
     };
-    if has_form_content_type(request.headers()) {
-        return empty_forbidden();
-    }
-    let Some(key) = websocket_key(request.headers()) else {
+    let Some((socket, content)) = handshake(request, route) else {
         return empty_forbidden();
     };
-    let Some(authorization) = authorization_header(&key) else {
-        return empty_forbidden();
-    };
+    auth_route_patterns::run_auth_stage(
+        settings,
+        socket,
+        next,
+        |_failure| empty_forbidden(),
+        AuthDenial::WebSocket(content),
+    )
+    .await
+}
+
+fn handshake(request: Request, route: String) -> Option<(Request, HeaderMap)> {
+    let key = websocket_key(request.headers())?;
+    let authorization = authorization_header(&key)?;
     let (mut parts, _body) = request.into_parts();
     let custom_header = configured_key_header(&parts.extensions);
     let keep_litellm_header =
@@ -73,24 +76,32 @@ pub(crate) async fn http_auth_stage(
     if !keep_litellm_header {
         parts.headers.remove(LITELLM_API_KEY_HEADER);
     }
-    let synthetic = WebSocketBody {
-        model: query_model(route.as_str(), parts.uri.query()),
-    };
-    let Ok(bytes) = serde_json::to_vec(&synthetic) else {
-        return empty_forbidden();
-    };
     parts.headers.insert(header::AUTHORIZATION, authorization);
     mark_sensitive_headers(&mut parts.headers, custom_header);
-    parts.extensions.insert(synthetic);
-    let websocket_request = Request::from_parts(parts, Body::from(bytes));
-    auth_route_patterns::run_auth_stage(
-        settings,
-        websocket_request,
-        next,
-        |_failure| empty_forbidden(),
-        AuthDenial::WebSocket,
-    )
-    .await
+    let content = take_content_headers(&mut parts.headers);
+    let (socket, input) = WebSocketBody::from_query(route, parts.uri.query(), &content)?;
+    // Dispatched credentials can reach admission without the rewrite stage.
+    let bytes = input.body.clone();
+    parts.extensions.insert(input);
+    parts.extensions.insert(socket);
+    Some((Request::from_parts(parts, Body::from(bytes)), content))
+}
+
+fn take_content_headers(headers: &mut HeaderMap) -> HeaderMap {
+    let mut content = HeaderMap::new();
+    for name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::CONTENT_ENCODING,
+    ] {
+        if let header::Entry::Occupied(entry) = headers.entry(name) {
+            let (field, values) = entry.remove_entry_mult();
+            for value in values {
+                content.append(field.clone(), value);
+            }
+        }
+    }
+    content
 }
 
 fn websocket_route(request: &Request) -> Option<String> {
@@ -109,12 +120,6 @@ fn configured_key_header(extensions: &Extensions) -> Option<&str> {
         .as_deref()
 }
 
-fn has_form_content_type(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .is_some_and(|value| is_form_content_type(value.as_bytes()))
-}
-
 #[must_use]
 pub fn is_form_content_type(content_type: &[u8]) -> bool {
     let mut pieces = content_type.split(|byte| *byte == b';');
@@ -126,19 +131,6 @@ pub fn is_form_content_type(content_type: &[u8]) -> bool {
             .iter()
             .any(|expected| name.eq_ignore_ascii_case(expected))
     }
-}
-
-fn query_model(route: &str, query: Option<&str>) -> String {
-    let search = query.unwrap_or_default();
-    if DEEPGRAM_LISTEN_PATHS.contains(&route) {
-        return decode_listen_query(search.as_bytes())
-            .requested_model()
-            .to_owned();
-    }
-    form_urlencoded::parse(search.as_bytes())
-        .filter(|(name, _value)| name == "model")
-        .last()
-        .map_or_else(String::new, |(_name, value)| value.into_owned())
 }
 
 #[must_use]

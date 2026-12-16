@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_route_patterns::canonical::{
@@ -45,10 +45,9 @@ pub(crate) struct AuthSettings {
     pub routes: Settings,
 }
 
-#[derive(Clone, Copy, Debug)]
 pub(crate) enum AuthDenial {
     Http,
-    WebSocket,
+    WebSocket(HeaderMap),
 }
 
 pub(crate) async fn stage(
@@ -89,7 +88,7 @@ pub(crate) async fn run_auth_stage(
     mode: AuthDenial,
 ) -> Response {
     let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() else {
-        if matches!(mode, AuthDenial::WebSocket) {
+        if matches!(mode, AuthDenial::WebSocket(_)) {
             key_auth::remove_key_protocols(request.headers_mut());
         }
         return Box::pin(super::authenticate(
@@ -111,8 +110,8 @@ pub(crate) async fn run_auth_stage(
             ))
             .await
         }
-        AuthDenial::WebSocket => {
-            websocket_authorized(state, settings.master_key, request, next, failure_response).await
+        AuthDenial::WebSocket(content) => {
+            websocket_authorized(state, settings.master_key, request, next, content).await
         }
     }
 }
@@ -120,19 +119,30 @@ pub(crate) async fn run_auth_stage(
 async fn websocket_authorized(
     state: Arc<ServerState>,
     master_key: Option<SecretString>,
-    request: Request,
+    mut request: Request,
     next: Next,
-    failure_response: fn(&StageFailure) -> Response,
+    content: HeaderMap,
 ) -> Response {
+    // The custom hook and configured credential header read the handshake, before the JSON stages run.
+    if state.virtual_key_auth.custom.is_some()
+        || state.auth_headers.settings.custom_key_header_name.is_some()
+    {
+        request.headers_mut().extend(content.clone());
+    } else if let Some(length) = content.get(header::CONTENT_LENGTH) {
+        request
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, length.clone());
+    }
     match Box::pin(virtual_key_authorize(
         state,
         master_key,
         request,
-        failure_response,
+        |_failure| empty_forbidden(),
     ))
     .await
     {
         Ok(mut authenticated) => {
+            authenticated.headers_mut().extend(content);
             key_auth::remove_key_protocols(authenticated.headers_mut());
             next.run(authenticated).await
         }

@@ -75,7 +75,11 @@ pub(crate) async fn prepare(
     master_key: &SecretString,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<Request<Body>, Box<Response>> {
-    if !is_llm_api_route(&RouteValue::Text(request.uri().path())) {
+    if request.extensions().get::<WebSocketBody>().is_some() {
+        // Credential lookup is finished, so the handshake no longer describes the body the stages read.
+        request.headers_mut().remove(header::CONTENT_TYPE);
+        request.headers_mut().remove(header::CONTENT_ENCODING);
+    } else if !is_llm_api_route(&RouteValue::Text(request.uri().path())) {
         return Ok(request);
     }
     let jwt = jwt_keys::stage_input_for(request.headers(), request.extensions());
@@ -127,29 +131,30 @@ async fn buffered(
             BufferError::Unreadable(_reason) => unreadable_body_response(),
         })
     })?;
-    let mut input = RequestBodyInput {
+    let seeded = if request.extensions().get::<WebSocketBody>().is_some() {
+        request.extensions_mut().remove::<RequestBodyInput>()
+    } else {
+        None
+    };
+    let mut input = seeded.unwrap_or_else(|| RequestBodyInput {
         route_path: request.uri().path().to_owned(),
         method: request.method().to_string(),
-        headers: if request.extensions().get::<WebSocketBody>().is_some() {
-            BTreeMap::new()
-        } else {
-            request
-                .headers()
-                .iter()
-                .filter_map(|(name, value)| {
-                    value
-                        .to_str()
-                        .ok()
-                        .map(|text| (name.to_string(), text.to_owned()))
-                })
-                .collect()
-        },
+        headers: request
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|text| (name.to_string(), text.to_owned()))
+            })
+            .collect(),
         body: bytes.to_vec(),
         query_params: BTreeMap::new(),
         client_requested_model: None,
         cached_body: None,
         form_fields: None,
-    };
+    });
     let rewritten = rewrite(request, state, &mut input)
         .await
         .map_err(|failure| Box::new(failure_response(&failure)))?;
@@ -184,7 +189,10 @@ async fn rewrite(
     let mut markers = extensions.get::<Markers>().cloned().unwrap_or_default();
     let headers = headers_json(request.headers());
     let query = query_json(request.uri().query());
-    let raw_available = decoded.raw_json_body(input).is_some();
+    let raw = extensions.get::<WebSocketBody>().map_or_else(
+        || decoded.raw_json_body(input).is_some(),
+        |socket| socket.raw_available,
+    );
     let body: JsonObject = serde_json::to_vec(&decoded.body)
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .unwrap_or_default();
@@ -197,15 +205,13 @@ async fn rewrite(
             body: &body,
             headers: &headers,
             query: &query,
-            raw_available,
+            raw_available: raw,
         },
     )
     .await
     .map_err(|error| StageFailure::AuthContextSources(Box::new(context_failure(&error))))?;
     request.extensions_mut().insert(markers);
-    request
-        .extensions_mut()
-        .insert(RawBodyAvailable(raw_available));
+    request.extensions_mut().insert(RawBodyAvailable(raw));
     Ok(cache_rewrite(request, input, decoded, target))
 }
 

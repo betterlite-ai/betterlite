@@ -13,6 +13,7 @@ use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{RequestBodyError, RequestBodyInput};
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
@@ -49,14 +50,16 @@ impl BodySource for Source<'_> {
     }
     fn cache_parsed_body(&mut self, _body: JsonObject) {}
     async fn read_body(&mut self) -> Result<JsonObject, BodyReadError> {
+        if let Some(socket) = self.parts.extensions.get::<WebSocketBody>() {
+            return Ok(JsonObject::from([(
+                "model".to_owned(),
+                Json::Text(socket.model.clone()),
+            )]));
+        }
         let input = RequestBodyInput {
             method: self.parts.method.to_string(),
             route_path: self.parts.uri.path().to_owned(),
-            headers: if self.parts.extensions.get::<WebSocketBody>().is_some() {
-                BTreeMap::new()
-            } else {
-                lowercased_headers(&self.parts.headers)
-            },
+            headers: lowercased_headers(&self.parts.headers),
             query_params: BTreeMap::new(),
             body: self.bytes.to_vec(),
             client_requested_model: None,
