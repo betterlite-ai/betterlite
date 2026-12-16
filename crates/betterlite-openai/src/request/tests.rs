@@ -2,6 +2,7 @@
 
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
+use serde_json::Value;
 
 use crate::chat::{ChatRequest, RequestError};
 
@@ -259,6 +260,26 @@ fn header_values_never_print_in_debug_but_stay_serialized_and_readable() {
     let roundtrip = serde_json::to_string(&prepared).unwrap();
     assert!(!roundtrip.contains("caller-sentinel"));
     assert!(roundtrip.contains("extra-sentinel"));
+}
+
+#[test]
+fn multi_entry_headers_serialize_as_ordered_objects() {
+    let request = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-trace":"body","X-Trace":"extra"},"extra_headers":{"x-extra":"first","X-Extra":"second"}}"#,
+    )
+    .unwrap();
+    let text = serde_json::to_string(&request).unwrap();
+    assert!(
+        text.contains(r#""headers":{"x-trace":"body","X-Trace":"extra"}"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""extra_headers":{"x-extra":"first","X-Extra":"second"}"#),
+        "{text}"
+    );
+    let value = serde_json::to_value(&request).unwrap();
+    assert!(value.get("headers").is_some_and(Value::is_object));
+    assert!(value.get("extra_headers").is_some_and(Value::is_object));
 }
 
 #[test]

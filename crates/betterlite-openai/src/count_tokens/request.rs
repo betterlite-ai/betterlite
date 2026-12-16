@@ -64,7 +64,7 @@ pub struct ResponsesFunction {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ResponsesTool {
-    Function(Box<ResponsesFunction>),
+    Function(ResponsesFunction),
     Other(Map<String, Value>),
 }
 
@@ -102,7 +102,7 @@ pub fn flatten_tools(tools: &[Map<String, Value>]) -> Result<Vec<ResponsesTool>,
         .iter()
         .map(|tool| match (tool.get("type"), tool.get("function")) {
             (Some(Value::String(kind)), Some(function)) if kind == "function" => {
-                flatten_function(function).map(|parsed| ResponsesTool::Function(Box::new(parsed)))
+                flatten_function(function).map(ResponsesTool::Function)
             }
             _ => Ok(ResponsesTool::Other(tool.clone())),
         })

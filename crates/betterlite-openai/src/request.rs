@@ -4,6 +4,7 @@ use std::io::Error as IoError;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize as _;
+use serde::ser::{SerializeMap as _, Serializer};
 use serde_json::Value;
 
 use crate::chat::{ChatRequest, RequestError};
@@ -17,11 +18,26 @@ pub type HeaderEntries = IndexMap<String, String>;
 const LITELLM_REQUEST_KEYS: &str = "api_base api_key api_version base_url caching context_window_fallback_dict max_retries mock_delay mock_timeout num_retries stream_timeout timeout";
 const MAX_SUPPLIED_HEADERS: usize = 1024;
 const MAX_SUPPLIED_HEADER_BYTES: usize = 0x0000_F000;
+const CREDENTIAL_HEADERS: &str = "authorization proxy-authorization cookie set-cookie ocp-apim-subscription-key x-auth-token x-id-token x-refresh-token x-amz-security-token";
+
+#[derive(serde::Deserialize)]
+struct HeaderFields {
+    headers: Option<HeaderEntries>,
+    extra_headers: Option<HeaderEntries>,
+}
+
+impl From<serde_json::Error> for RequestError {
+    fn from(source: serde_json::Error) -> Self {
+        Self::Body { source }
+    }
+}
+
 impl fmt::Debug for ChatRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChatRequest").finish_non_exhaustive()
     }
 }
+
 fn validate_supplied(headers: &HeaderEntries) -> Result<(), serde_json::Error> {
     let bytes = headers.iter().fold(0_usize, |total, (name, value)| {
         total.saturating_add(name.len()).saturating_add(value.len())
@@ -34,13 +50,40 @@ fn validate_supplied(headers: &HeaderEntries) -> Result<(), serde_json::Error> {
     Ok(())
 }
 
+// A multi-entry header map keeps its JSON text in the passthrough value so the order read from the source survives without serde_json's preserve_order feature; serializing writes it back as a map.
+pub(crate) fn serialize_passthrough<S: Serializer>(
+    passthrough: &IndexMap<String, Value>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut map = serializer.serialize_map(Some(passthrough.len()))?;
+    for (name, value) in passthrough {
+        if matches!(name.as_str(), "headers" | "extra_headers")
+            && let Value::String(text) = value
+            && let Ok(entries) = serde_json::from_str::<HeaderEntries>(text)
+        {
+            map.serialize_entry(name, &entries)?;
+        } else {
+            map.serialize_entry(name, value)?;
+        }
+    }
+    map.end()
+}
+
 impl ChatRequest {
     fn parse_body(bytes: &[u8]) -> Result<Self, RequestError> {
-        let request: Self =
-            serde_json::from_slice(bytes).map_err(|source| RequestError::Body { source })?;
-        request
-            .supplied_headers()
-            .map_err(|source| RequestError::Body { source })?;
+        let mut request: Self = serde_json::from_slice(bytes)?;
+        let raw: HeaderFields = serde_json::from_slice(bytes)?;
+        let passthrough = &mut request.passthrough;
+        for (name, entries) in [
+            ("headers", raw.headers),
+            ("extra_headers", raw.extra_headers),
+        ] {
+            if let Some(entries) = entries.as_ref().filter(|entries| entries.len() > 1) {
+                let text = serde_json::to_string(entries)?;
+                passthrough.insert(name.to_owned(), Value::String(text));
+            }
+        }
+        request.supplied_headers()?;
         Ok(request)
     }
 
@@ -54,6 +97,7 @@ impl ChatRequest {
     fn header_entries(&self, name: &str) -> Result<Option<HeaderEntries>, serde_json::Error> {
         match self.passthrough.get(name) {
             None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => serde_json::from_str(text).map(Some),
             Some(given) => HeaderEntries::deserialize(given).map(Some),
         }
     }
@@ -66,22 +110,19 @@ impl ChatRequest {
 
     pub fn supplied_header_entries(&self) -> Result<HeaderEntries, serde_json::Error> {
         let mut merged = self.header_entries("headers")?.unwrap_or_default();
-        if let Some(extra) = self.header_entries("extra_headers")? {
-            merged.extend(extra);
-        }
+        merged.extend(self.header_entries("extra_headers")?);
         validate_supplied(&merged)?;
         Ok(merged)
     }
 
     pub fn supplied_headers(&self) -> Result<Option<Headers>, serde_json::Error> {
-        let entries = self.supplied_header_entries()?;
         if ["headers", "extra_headers"]
             .iter()
             .all(|key| self.passthrough.get(*key).is_none_or(Value::is_null))
         {
             return Ok(None);
         }
-        Ok(Some(entries.into_iter().collect()))
+        Ok(Some(self.supplied_header_entries()?.into_iter().collect()))
     }
 
     // the key leaves the request here, so no body, log or Debug print of the request can carry it
@@ -124,17 +165,7 @@ impl ChatRequest {
 
 #[must_use]
 pub fn is_credential_header(name: &str) -> bool {
-    matches!(
-        name,
-        "authorization"
-            | "proxy-authorization"
-            | "cookie"
-            | "set-cookie"
-            | "ocp-apim-subscription-key"
-            | "x-auth-token"
-            | "x-id-token"
-            | "x-refresh-token"
-            | "x-amz-security-token"
-    ) || name.contains("api-key")
+    CREDENTIAL_HEADERS.split(' ').any(|known| known == name)
+        || name.contains("api-key")
         || name.contains("access-token")
 }

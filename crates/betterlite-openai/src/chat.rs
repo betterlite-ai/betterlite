@@ -113,7 +113,7 @@ pub struct ChatRequest {
     #[serde(default, skip_serializing)]
     pub disable_fallbacks: Option<bool>,
     // parameters betterlite does not model: LiteLLM forwards unknown ones and filters the OpenAI ones it knows
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "crate::request::serialize_passthrough")]
     pub passthrough: IndexMap<String, Value>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
