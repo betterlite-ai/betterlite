@@ -253,7 +253,10 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             return Some(cached);
         }
         let raw = self.resolved(model, provider)?;
-        self.full_cache.remember(model, provider, &raw);
+        // Only a completed full fetch may populate the Hugging Face entry, never a synchronous fallback.
+        if !inferred_hf(model, provider, &self.resolution()) {
+            self.full_cache.remember(model, provider, &raw);
+        }
         Some(raw)
     }
 }

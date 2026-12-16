@@ -550,18 +550,13 @@ async fn segment_at_limit_fetches() {
     );
 }
 
+#[rstest]
+#[case::punctuated("org_1/model.v2-beta")]
+#[case::eight_segments("a/b/c/d/e/f/g/h")]
 #[tokio::test]
-async fn punctuated_repository_name_fetches() {
-    let model = "org_1/model.v2-beta";
-    let config = "https://huggingface.co/org_1/model.v2-beta/raw/main/config.json";
-    let urls = Arc::new(Mutex::new(Vec::new()));
-    let catalog = configured(MapHf {
-        replies: BTreeMap::from([(
-            config.to_owned(),
-            br#"{"max_position_embeddings":4096}"#.to_vec(),
-        )]),
-        urls: Arc::clone(&urls),
-    });
+async fn punctuated_repository_name_fetches(#[case] model: &str) {
+    let (catalog, urls) = mapped();
+    let config = format!("https://huggingface.co/{model}/raw/main/config.json");
     catalog.prefetch_model_info(model, HF, None).await;
     assert_eq!(urls.lock().unwrap().as_slice(), [config]);
 }
@@ -966,4 +961,33 @@ fn tool_billing_reads_model_info_for_builtin_tools() {
     assert!(tool_billing_reads_model_info(&inputs, "huggingface"));
     inputs.response = file;
     assert!(tool_billing_reads_model_info(&inputs, "openai"));
+}
+
+#[tokio::test]
+async fn a_soft_sync_read_cannot_mask_a_later_download() {
+    let (catalog, urls) = mapped();
+    let lookup = lookup().with_cache(ModelInfoCache::new(1));
+    let soft = lookup.effective_priced_model(MODEL, HF).unwrap();
+    assert!(matches!(soft.record.get("max_tokens"), Some(Scalar::Null)));
+    assert!(lookup.full_cache.find(MODEL, HF, None).is_none());
+    lookup
+        .prefetch_with(MetadataCacheKind::Full, &catalog.hf, MODEL, "huggingface")
+        .await;
+    assert_eq!(urls.lock().unwrap().as_slice(), [CONFIG]);
+    assert_hf(&lookup, Some(4096));
+}
+
+#[test]
+fn priced_catalog_reads_populate_the_full_cache() {
+    let catalog = lookup().with_cache(ModelInfoCache::new(1));
+    catalog
+        .effective_priced_model("gpt-4o", Some("openai"))
+        .unwrap();
+    assert!(
+        catalog
+            .full_cache
+            .find("gpt-4o", Some("openai"), None)
+            .is_some()
+    );
+    assert!(catalog.cache.find("gpt-4o", Some("openai"), None).is_none());
 }
