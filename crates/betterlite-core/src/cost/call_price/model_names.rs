@@ -1,9 +1,9 @@
+use crate::cost::completion::resolver::TogetherTiers;
+use betterlite_logging::fields::usage::Usage;
 use betterlite_models::price_lookup::PriceLookup;
 use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
-use betterlite_openai::together_ai_cost::{
-    CostMap, PricingCallType, TogetherPricingTiers, model_has_registry_pricing, pricing_category,
-};
+use betterlite_openai::together_ai_cost::{CostMap, model_has_registry_pricing};
 
 use super::error::CallPriceError;
 use super::{CallPriceEnv, CallPriceInput};
@@ -124,14 +124,14 @@ pub fn select_prefetch_target(
     replicate_models: &ProviderModelSets,
     mut target: PrefetchTarget,
     call_type: CallType,
-    tiers: &TogetherPricingTiers,
+    tiers: &TogetherTiers,
 ) -> Option<PrefetchTarget> {
     if matches!(call_type, CallType::Search | CallType::Asearch) {
         target.model = search_model(&target);
         return Some(target);
     }
     if selects_together_category(lookup, &target) {
-        target.model = pricing_category(&target.model, pricing_type(call_type), tiers);
+        target.model = tiers.category(&target.model, call_type);
         return Some(target);
     }
     if unmapped_replicate(lookup, replicate_models, &target.model) {
@@ -165,16 +165,6 @@ fn unmapped_replicate(
         .get(&ProviderModelSet::Replicate)
         .is_some_and(|models| models.contains(model));
     (listed || model.contains("replicate")) && lookup.raw_cost_map_entry(model).is_none()
-}
-
-const fn pricing_type(call_type: CallType) -> PricingCallType {
-    if matches!(call_type, CallType::Embedding) {
-        PricingCallType::Embedding
-    } else if matches!(call_type, CallType::Aembedding) {
-        PricingCallType::Aembedding
-    } else {
-        PricingCallType::Other
-    }
 }
 
 struct RegistryCostMap<'lookup> {
@@ -222,15 +212,15 @@ pub fn video_fetches_metadata(lookup: &dyn PriceLookup, args: &CompletionArgs<'_
 
 // Logged charges compute a token-type breakdown only when the normalized cost usage exists.
 #[must_use]
-pub fn response_usage_present(args: &CompletionArgs<'_>) -> bool {
+pub fn normalized_usage(args: &CompletionArgs<'_>) -> Option<Usage> {
     let (kind, supplied) = match args.billing.response {
         Some(ResponseView::Typed(typed)) => (typed.kind, &typed.usage),
         Some(ResponseView::Dictionary(dictionary)) => (ResponseKind::Other, &dictionary.usage),
-        Some(ResponseView::Realtime { .. }) => return true,
-        Some(ResponseView::Other) | None => return false,
+        Some(ResponseView::Realtime { usage, .. }) => return Some((*usage).clone()),
+        Some(ResponseView::Other) | None => return None,
     };
     let usage = match supplied {
-        BillingUsage::Absent | BillingUsage::Null => return false,
+        BillingUsage::Absent | BillingUsage::Null => return None,
         BillingUsage::Chat(found) => BillingUsage::Chat(found),
         BillingUsage::Response(found) => BillingUsage::Response(found),
         BillingUsage::Transcription(found) => BillingUsage::Transcription(found),
@@ -246,7 +236,7 @@ pub fn response_usage_present(args: &CompletionArgs<'_>) -> bool {
         service_tier: None,
         hidden_params: None,
     };
-    matches!(get_usage_object(&billing), Ok(Some(_)))
+    get_usage_object(&billing).ok().flatten()
 }
 
 // Ports completion_cost branches that return before get_token_type_cost_breakdown runs.

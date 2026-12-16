@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_env::{EnvError, number};
 use betterlite_models::decisions::Json;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::off_peak::schema::OffPeakBlockEntry;
@@ -9,7 +10,6 @@ use betterlite_models::resolution::{
     ProviderIdentity, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
 use betterlite_models::tiered_pricing::Tier;
-use betterlite_openai::together_ai_cost::TogetherPricingTiers;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -54,49 +54,58 @@ pub(super) fn priced_model(raw: &str) -> Option<PricedModel> {
     })
 }
 
-// constants.py reads these limits from the environment with these defaults; the caller resolves them once.
-#[must_use]
-pub fn together_tiers(environment: &BTreeMap<String, String>) -> TogetherPricingTiers {
-    let defaults = TogetherPricingTiers::default();
-    TogetherPricingTiers {
-        up_to_4b: tier_limit(environment, "TOGETHER_AI_4_B", defaults.up_to_4b),
-        up_to_8b: tier_limit(environment, "TOGETHER_AI_8_B", defaults.up_to_8b),
-        up_to_21b: tier_limit(environment, "TOGETHER_AI_21_B", defaults.up_to_21b),
-        up_to_41b: tier_limit(environment, "TOGETHER_AI_41_B", defaults.up_to_41b),
-        up_to_80b: tier_limit(environment, "TOGETHER_AI_80_B", defaults.up_to_80b),
-        up_to_110b: tier_limit(environment, "TOGETHER_AI_110_B", defaults.up_to_110b),
-        embedding_150m: tier_limit(
-            environment,
-            "TOGETHER_AI_EMBEDDING_150_M",
-            defaults.embedding_150m,
-        ),
-        embedding_350m: tier_limit(
-            environment,
-            "TOGETHER_AI_EMBEDDING_350_M",
-            defaults.embedding_350m,
-        ),
-    }
+// Together's environment limits are signed, so even a zero-parameter model can skip a negative limit.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TogetherTiers {
+    pub(super) chat: [(i64, &'static str); 6],
+    pub(super) embedding: [(i64, &'static str); 2],
 }
 
-fn tier_limit(environment: &BTreeMap<String, String>, name: &str, fallback: u32) -> u32 {
-    environment
-        .get(name)
-        .and_then(|text| text.trim().parse::<u32>().ok())
-        .unwrap_or(fallback)
+pub fn together_tiers(environment: &BTreeMap<String, String>) -> Result<TogetherTiers, EnvError> {
+    let limit = |name: &str, fallback| {
+        let value = environment.get(name).map_or("", String::as_str);
+        number::<i64>(name, value).map(|parsed| parsed.unwrap_or(fallback))
+    };
+    Ok(TogetherTiers {
+        chat: [
+            (limit("TOGETHER_AI_4_B", 4)?, "together-ai-up-to-4b"),
+            (limit("TOGETHER_AI_8_B", 8)?, "together-ai-4.1b-8b"),
+            (limit("TOGETHER_AI_21_B", 21)?, "together-ai-8.1b-21b"),
+            (limit("TOGETHER_AI_41_B", 41)?, "together-ai-21.1b-41b"),
+            (limit("TOGETHER_AI_80_B", 80)?, "together-ai-41.1b-80b"),
+            (limit("TOGETHER_AI_110_B", 110)?, "together-ai-81.1b-110b"),
+        ],
+        embedding: [
+            (
+                limit("TOGETHER_AI_EMBEDDING_150_M", 150)?,
+                "together-ai-embedding-up-to-150m",
+            ),
+            (
+                limit("TOGETHER_AI_EMBEDDING_350_M", 350)?,
+                "together-ai-embedding-151m-to-350m",
+            ),
+        ],
+    })
 }
 
-#[derive(Default)]
-pub struct PrefetchPlan {
-    pub helper: Option<(String, String)>,
-    pub full: Vec<(String, String)>,
-}
-
-impl PrefetchPlan {
-    pub fn add_full(&mut self, model: &str, provider: &str) {
-        let entry = (model.to_owned(), provider.to_owned());
-        if !self.full.contains(&entry) {
-            self.full.push(entry);
-        }
+impl TogetherTiers {
+    pub(crate) fn category(&self, model: &str, call_type: CallType) -> String {
+        let (suffix, tiers) = if matches!(call_type, CallType::Embedding | CallType::Aembedding) {
+            ('m', self.embedding.as_slice())
+        } else {
+            ('b', self.chat.as_slice())
+        };
+        let name = model.to_lowercase();
+        let count = name.match_indices(suffix).find_map(|(end, _)| {
+            let prefix = name.get(..end)?;
+            let start = prefix
+                .trim_end_matches(|digit: char| digit.is_ascii_digit())
+                .len();
+            prefix.get(start..)?.parse::<i64>().ok()
+        });
+        count
+            .and_then(|size| tiers.iter().find(|(limit, _)| size <= *limit))
+            .map_or(name, |(_, category)| (*category).to_owned())
     }
 }
 
@@ -125,6 +134,7 @@ pub struct NoProvider;
 pub enum MetadataCacheKind {
     Helper,
     Full,
+    Tool,
 }
 
 impl<Client: ModelInfoClient> ModelResolver for CatalogLookup<Client> {

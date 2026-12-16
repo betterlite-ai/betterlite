@@ -30,7 +30,7 @@ use futures_util::FutureExt as _;
 use serde_json::value::{RawValue, to_raw_value};
 
 use crate::cost::call_price::model_names::{bounded_repo_path, names_for};
-use crate::cost::completion::resolver::{MetadataCacheKind, priced_model};
+use crate::cost::completion::resolver::{MetadataCacheKind as Cache, priced_model};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LookupError {
@@ -170,18 +170,13 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         else {
             return;
         };
-        self.prefetch_with(
-            MetadataCacheKind::Helper,
-            &self.hf,
-            &names.model,
-            &names.provider,
-        )
-        .await;
+        self.prefetch_with(Cache::Helper, &self.hf, &names.model, &names.provider)
+            .await;
     }
 
     pub async fn prefetch_with<Transport>(
         &self,
-        kind: MetadataCacheKind,
+        kind: Cache,
         hf: &HfConfigClient<Transport>,
         model: &str,
         provider: &str,
@@ -189,13 +184,13 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         Transport: ModelInfoClient,
     {
         let cache = match kind {
-            MetadataCacheKind::Helper => &self.cache,
-            MetadataCacheKind::Full => &self.full_cache,
+            Cache::Helper => &self.cache,
+            Cache::Full | Cache::Tool => &self.full_cache,
         };
         if provider == "huggingface" && !bounded_repo_path(model) {
             return;
         }
-        let query = HelperQuery {
+        let mut query = HelperQuery {
             model,
             custom_llm_provider: Some(provider),
             api_base: None,
@@ -208,16 +203,24 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             hf,
         };
         let mut keys = ModelCostKeys::default();
-        let _result = get_model_info_helper_cached(&query, &sources, &mut keys, cache).await;
+        let direct = get_model_info_helper_cached(&query, &sources, &mut keys, cache).await;
+        if direct.is_err()
+            && matches!(kind, Cache::Tool)
+            && model.contains('/')
+            && bounded_repo_path(model)
+        {
+            query.custom_llm_provider = None;
+            let _retry = get_model_info_helper_cached(&query, &sources, &mut keys, cache).await;
+        }
     }
 
     pub fn resolved(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
-        if let Some(cached) = cached(&self.cache, model, provider) {
-            return Some(cached);
-        }
-        if let Some(cached) = cached(&self.full_cache, model, provider) {
-            return Some(cached);
-        }
+        cached(&self.cache, model, provider)
+            .or_else(|| cached(&self.full_cache, model, provider))
+            .or_else(|| self.uncached(model, provider))
+    }
+
+    fn uncached(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
         let resolution = self.resolution();
         if !bounded_repo_path(model) && inferred_hf(model, provider, &resolution) {
             return huggingface_model_info(model, None).ok();
@@ -248,11 +251,11 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         }
     }
 
-    fn full_raw(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
+    pub(super) fn full_raw(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
         if let Some(cached) = cached(&self.full_cache, model, provider) {
             return Some(cached);
         }
-        let raw = self.resolved(model, provider)?;
+        let raw = self.uncached(model, provider)?;
         // Only a completed full fetch may populate the Hugging Face entry, never a synchronous fallback.
         if !inferred_hf(model, provider, &self.resolution()) {
             self.full_cache.remember(model, provider, &raw);

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
-use betterlite_core::cost::call_price::model_names::ModelNames;
+use betterlite_core::cost::call_price::model_names::ends_before_breakdown;
 use betterlite_core::cost::call_price::policy::ProviderPricePolicy;
 use betterlite_core::cost::completion::args::{
     CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
@@ -10,6 +10,7 @@ use betterlite_core::cost::completion::args::{
 use betterlite_core::cost::completion::completion_cost as completion_stage;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
 use betterlite_core::cost::completion::reading;
+use betterlite_core::cost::completion::resolver::{TogetherTiers, together_tiers, uses_full_cache};
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
 use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput, ResponseView};
@@ -43,6 +44,8 @@ const COST_HEADER: &str = "llm_provider-x-litellm-response-cost";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CostServiceError {
+    #[error(transparent)]
+    Threshold(#[from] betterlite_env::EnvError),
     #[error("the price lookup could not be built: {0}")]
     Lookup(#[from] LookupError),
     #[error("the image size pattern could not be built: {0}")]
@@ -71,6 +74,7 @@ impl Policies<ProviderFormulas> {
 pub struct CostService<Formulas, Client = ProxiedClient> {
     // The transport belongs to the async charge paths only. Other server users borrow the synchronous catalog.
     hf: Option<HfConfigClient<Client>>,
+    tiers: TogetherTiers,
     pub(crate) lookup: CatalogLookup,
     pub(crate) policies: Policies<Formulas>,
     pub(crate) pattern: SizePattern,
@@ -91,6 +95,7 @@ struct Bound<'bound, Formulas> {
     image: SyncImage<'bound, ProviderImagePricing<'bound>>,
     tools: GroundingPricing<'bound, Formulas>,
     resolution: ResolutionContext<'bound>,
+    full: response::FullPrices<'bound>,
 }
 
 impl<Formulas, Client> CostService<Formulas, Client>
@@ -108,6 +113,7 @@ where
         models.add_known_models(lookup.resolution().catalog);
         Ok(Self {
             hf: None,
+            tiers: together_tiers(lookup.resolution().environment)?,
             lookup,
             policies,
             pattern: SizePattern::new()?,
@@ -132,16 +138,21 @@ where
     fn calculator<'call>(
         &'call self,
         bound: &'call Bound<'call, Formulas>,
-        counter: &'call dyn BillingTokenCounter,
+        call: &'call Call<'_, '_>,
     ) -> CostCalculator<
         'call,
         CatalogLookup,
         SyncImage<'call, ProviderImagePricing<'call>>,
         CatalogLookup,
     > {
+        let kind = effective_call_type(&call.args.billing);
         CostCalculator {
             special: SpecialBorrows {
-                lookup: &self.lookup,
+                lookup: if uses_full_cache(kind) || ends_before_breakdown(call.args, kind) {
+                    &bound.full
+                } else {
+                    &self.lookup
+                },
                 resolver: &self.lookup,
                 image_policy: &bound.image,
                 special_policy: &*self.policies.special,
@@ -154,7 +165,7 @@ where
             },
             catalog: &self.lookup,
             inference: &self.lookup,
-            counter,
+            counter: call.counter,
             price_policy: &*self.policies.price,
             resolution: &bound.resolution,
             tools: ToolBorrows {
@@ -186,6 +197,7 @@ where
                 model_key,
             },
             resolution: self.lookup.resolution(),
+            full: response::FullPrices(&self.lookup),
         }
     }
 
@@ -205,7 +217,7 @@ where
         let breakdown = target.is_some();
         let pricing = Box::pin(async move {
             let bound = self.bound_at(call.args.billing.model, moment?);
-            let calculator = self.calculator(&bound, call.counter);
+            let calculator = self.calculator(&bound, call);
             completion_stage(&calculator, call.args, clock, target).await
         });
         response::CompletionCharge {
@@ -235,39 +247,4 @@ pub(super) fn effective_call_type(billing: &CompletionBillingInput<'_>) -> CallT
         | None => ResponseKind::Other,
     };
     infer_call_type(billing.call_type, kind).unwrap_or(CallType::Completion)
-}
-
-#[derive(Clone, Copy)]
-enum PrefetchKey {
-    Model,
-    WithoutPrefix,
-}
-
-impl PrefetchKey {
-    const fn model_key(self, names: &ModelNames) -> &str {
-        match self {
-            Self::Model => names.model.as_str(),
-            Self::WithoutPrefix => names.without_prefix.as_str(),
-        }
-    }
-}
-
-const fn prefetch_key(call_type: CallType) -> Option<PrefetchKey> {
-    if matches!(
-        call_type,
-        CallType::SendMessage
-            | CallType::AsendMessage
-            | CallType::CallMcpTool
-            | CallType::VectorStoreSearch
-            | CallType::AvectorStoreSearch
-    ) {
-        None
-    } else if matches!(
-        call_type,
-        CallType::Speech | CallType::Aspeech | CallType::Transcription | CallType::Atranscription
-    ) {
-        Some(PrefetchKey::WithoutPrefix)
-    } else {
-        Some(PrefetchKey::Model)
-    }
 }

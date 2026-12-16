@@ -27,17 +27,16 @@ use betterlite_models::tool_fees::model_info::Rate;
 use betterlite_models::tool_fees::ports::ToolPriceSource as _;
 use betterlite_models::tool_signals::response::ToolBillingResponse;
 use betterlite_models::usage_sum::Usage as SumUsage;
-use betterlite_openai::together_ai_cost::TogetherPricingTiers;
 
 use rstest::rstest;
 
-use super::rig::{args, chat_usage, chat_view, dec};
+use super::rig::{args, chat_usage, chat_view, dec, map};
 use crate::cost::call_price::model_names::{
-    PrefetchTarget, ends_before_breakdown, response_usage_present, select_prefetch_target,
+    PrefetchTarget, ends_before_breakdown, normalized_usage, select_prefetch_target,
 };
 use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
 use crate::cost::completion::resolver::{MetadataCacheKind, together_tiers, uses_full_cache};
-use crate::cost::completion::tool_source::tool_billing_reads_model_info;
+use crate::cost::completion::tool_source::tool_metadata;
 use crate::cost::context::ProviderInference as _;
 use crate::cost::image_dispatch::policy::ImageResponseView;
 use crate::cost::prepare::{DictionaryResponse, ResponseView, TypedResponse};
@@ -324,7 +323,7 @@ fn selected_target(target: PrefetchTarget, call_type: CallType) -> Option<Prefet
         &ProviderModelSets::default(),
         target,
         call_type,
-        &TogetherPricingTiers::default(),
+        &together_tiers(&BTreeMap::new()).unwrap(),
     )
 }
 
@@ -459,6 +458,9 @@ fn resolved_record_keeps_nested_values() {
 #[case::inner_parent("org/../model")]
 #[case::dot_segment("org/./model")]
 #[case::fragment("org/model#section")]
+#[case::query("org/model?revision=main")]
+#[case::empty_segment("org//model")]
+#[case::too_many_segments("a/b/c/d/e/f/g/h/i")]
 #[tokio::test]
 async fn unsafe_repository_path_skips_fetch(#[case] model: &str) {
     let (catalog, urls) = mapped();
@@ -472,42 +474,6 @@ async fn unsafe_repository_path_skips_fetch(#[case] model: &str) {
             .effective_model_info(model, Some("openai"))
             .is_none()
     );
-    assert!(urls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn url_delimiter_skips_fetch() {
-    let model = "org/model?revision=main";
-    let (catalog, urls) = mapped();
-    catalog.prefetch_model_info(model, HF, None).await;
-    let soft = catalog
-        .effective_model_info(model, HF)
-        .expect("the refused path answers the soft record");
-    assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
-    assert!(urls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn empty_repository_segment_skips_fetch() {
-    let model = "org//model";
-    let (catalog, urls) = mapped();
-    catalog.prefetch_model_info(model, HF, None).await;
-    let soft = catalog
-        .effective_model_info(model, HF)
-        .expect("the refused path answers the soft record");
-    assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
-    assert!(urls.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn too_many_repository_segments_skip_fetch() {
-    let model = "a/b/c/d/e/f/g/h/i";
-    let (catalog, urls) = mapped();
-    catalog.prefetch_model_info(model, HF, None).await;
-    let soft = catalog
-        .effective_model_info(model, HF)
-        .expect("the refused path answers the soft record");
-    assert!(matches!(soft.get("max_tokens"), Some(Scalar::Null)));
     assert!(urls.lock().unwrap().is_empty());
 }
 
@@ -708,13 +674,13 @@ fn response_usage_present_reads_each_response_shape() {
         record: &realtime_record,
         usage: &usage,
     };
-    assert!(!response_usage_present(&args(Some(&absent))));
-    assert!(!response_usage_present(&args(Some(&null))));
-    assert!(!response_usage_present(&args(Some(&ResponseView::Other))));
-    assert!(!response_usage_present(&args(None)));
-    assert!(response_usage_present(&args(Some(&dictionary))));
-    assert!(response_usage_present(&args(Some(&chat))));
-    assert!(response_usage_present(&args(Some(&realtime))));
+    assert!(normalized_usage(&args(Some(&absent))).is_none());
+    assert!(normalized_usage(&args(Some(&null))).is_none());
+    assert!(normalized_usage(&args(Some(&ResponseView::Other))).is_none());
+    assert!(normalized_usage(&args(None)).is_none());
+    assert!(normalized_usage(&args(Some(&dictionary))).is_some());
+    assert!(normalized_usage(&args(Some(&chat))).is_some());
+    assert!(normalized_usage(&args(Some(&realtime))).is_some());
 }
 
 #[test]
@@ -826,9 +792,9 @@ fn response_usage_present_normalizes_transcription_usage() {
         usage: BillingUsage::Transcription(&duration),
         service_tier: None,
     });
-    assert!(!response_usage_present(&args(Some(&duration_view))));
-    assert!(response_usage_present(&args(Some(&tokens_view))));
-    assert!(!response_usage_present(&args(Some(&dictionary))));
+    assert!(normalized_usage(&args(Some(&duration_view))).is_none());
+    assert!(normalized_usage(&args(Some(&tokens_view))).is_some());
+    assert!(normalized_usage(&args(Some(&dictionary))).is_none());
 }
 
 #[test]
@@ -847,16 +813,19 @@ fn response_usage_present_normalizes_decisions_usage() {
     );
     let absent = typed_usage(ResponseKind::DecisionsIr, BillingUsage::Absent);
     let mismatched = typed_usage(ResponseKind::Chat, BillingUsage::DecisionsIr(&ir));
-    assert!(response_usage_present(&args(Some(&ir_view))));
-    assert!(response_usage_present(&args(Some(&openai_view))));
-    assert!(!response_usage_present(&args(Some(&absent))));
-    assert!(!response_usage_present(&args(Some(&mismatched))));
+    assert!(normalized_usage(&args(Some(&ir_view))).is_some());
+    assert!(normalized_usage(&args(Some(&openai_view))).is_some());
+    assert!(normalized_usage(&args(Some(&absent))).is_none());
+    assert!(normalized_usage(&args(Some(&mismatched))).is_none());
 }
 
 #[test]
 fn together_tiers_read_the_environment_thresholds() {
-    let empty = together_tiers(&BTreeMap::new());
-    assert_eq!(empty, TogetherPricingTiers::default());
+    let empty = BTreeMap::from([("TOGETHER_AI_4_B".to_owned(), String::new())]);
+    assert_eq!(
+        together_tiers(&empty).unwrap(),
+        together_tiers(&BTreeMap::new()).unwrap()
+    );
     let environment = BTreeMap::from([
         ("TOGETHER_AI_4_B".to_owned(), " 7 ".to_owned()),
         ("TOGETHER_AI_8_B".to_owned(), "11".to_owned()),
@@ -867,22 +836,30 @@ fn together_tiers_read_the_environment_thresholds() {
         ("TOGETHER_AI_EMBEDDING_150_M".to_owned(), "155".to_owned()),
         ("TOGETHER_AI_EMBEDDING_350_M".to_owned(), "355".to_owned()),
     ]);
-    let tiers = together_tiers(&environment);
-    assert_eq!(tiers.up_to_4b, 7);
-    assert_eq!(tiers.up_to_8b, 11);
-    assert_eq!(tiers.up_to_21b, 22);
-    assert_eq!(tiers.up_to_41b, 43);
-    assert_eq!(tiers.up_to_80b, 84);
-    assert_eq!(tiers.up_to_110b, 111);
-    assert_eq!(tiers.embedding_150m, 155);
-    assert_eq!(tiers.embedding_350m, 355);
-    let invalid = BTreeMap::from([
-        ("TOGETHER_AI_4_B".to_owned(), "seven".to_owned()),
-        ("TOGETHER_AI_8_B".to_owned(), "-1".to_owned()),
-    ]);
-    let fallback = together_tiers(&invalid);
-    assert_eq!(fallback.up_to_4b, 4);
-    assert_eq!(fallback.up_to_8b, 8);
+    let tiers = together_tiers(&environment).unwrap();
+    assert_eq!(tiers.chat.map(|tier| tier.0), [7, 11, 22, 43, 84, 111]);
+    assert_eq!(tiers.embedding.map(|tier| tier.0), [155, 355]);
+    let invalid = BTreeMap::from([("TOGETHER_AI_4_B".to_owned(), "seven".to_owned())]);
+    let error = together_tiers(&invalid).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "environment variable TOGETHER_AI_4_B must be a number"
+    );
+    let negative = BTreeMap::from([("TOGETHER_AI_4_B".to_owned(), "-1".to_owned())]);
+    let disabled = together_tiers(&negative).unwrap();
+    assert_eq!(disabled.chat.first().unwrap().0, -1);
+    assert_eq!(
+        disabled.category("model-0B", CallType::Completion),
+        "together-ai-4.1b-8b"
+    );
+    assert_eq!(
+        tiers.category("mixtral-8x7B", CallType::Completion),
+        "together-ai-up-to-4b"
+    );
+    assert_eq!(
+        tiers.category("embed-356M", CallType::Aembedding),
+        "embed-356m"
+    );
 }
 
 #[test]
@@ -890,7 +867,8 @@ fn configured_tiers_change_the_prefetch_target() {
     let tiers = together_tiers(&BTreeMap::from([
         ("TOGETHER_AI_4_B".to_owned(), "7".to_owned()),
         ("TOGETHER_AI_EMBEDDING_150_M".to_owned(), "50".to_owned()),
-    ]));
+    ]))
+    .unwrap();
     let chat = select_prefetch_target(
         &lookup(),
         &ProviderModelSets::default(),
@@ -952,15 +930,39 @@ fn tool_billing_reads_model_info_for_builtin_tools() {
     .expect("parses");
     let args = args(None);
     let mut inputs = args.charge.tools;
-    assert!(!tool_billing_reads_model_info(&inputs, "huggingface"));
-    assert!(tool_billing_reads_model_info(&inputs, "azure"));
-    inputs.google_maps_requests = Some(1);
-    assert!(tool_billing_reads_model_info(&inputs, "huggingface"));
-    inputs.google_maps_requests = None;
+    assert!(tool_metadata(&inputs, "huggingface", None).is_none());
+    assert!(matches!(
+        tool_metadata(&inputs, "azure", None),
+        Some(MetadataCacheKind::Full)
+    ));
     inputs.response = web;
-    assert!(tool_billing_reads_model_info(&inputs, "huggingface"));
+    assert!(matches!(
+        tool_metadata(&inputs, "huggingface", None),
+        Some(MetadataCacheKind::Tool)
+    ));
     inputs.response = file;
-    assert!(tool_billing_reads_model_info(&inputs, "openai"));
+    assert!(matches!(
+        tool_metadata(&inputs, "openai", None),
+        Some(MetadataCacheKind::Full)
+    ));
+}
+
+#[rstest]
+#[case::positive(1, true)]
+#[case::zero(0, false)]
+#[case::negative(-1, false)]
+fn server_search_counts_need_positive_calls(#[case] count: i64, #[case] expected: bool) {
+    let inputs = args(None).charge.tools;
+    let mut usage = chat_usage(1, 0);
+    usage.extras = map(&format!(
+        r#"{{"server_side_tool_usage_details":{{"web_search_calls":{count}}}}}"#
+    ));
+    assert_eq!(
+        tool_metadata(&inputs, "openai", Some(&usage)).is_some(),
+        expected
+    );
+    usage.prompt_tokens_details = Some(map(r#"{"web_search_requests":0}"#));
+    assert!(tool_metadata(&inputs, "openai", Some(&usage)).is_some());
 }
 
 #[tokio::test]
