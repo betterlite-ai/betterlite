@@ -16,6 +16,7 @@ use tokio::sync::OnceCell;
 
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
+use crate::state::audit_sink::Slot;
 
 use self::advisor::build_ports;
 use self::lookup::SkillsLookup;
@@ -24,6 +25,21 @@ use self::sandbox::{HostInitializer, SdkSessions};
 
 pub type SkillsHook =
     SkillsProxyHook<SkillsLookup, (), SkillsSandboxAdapter<SdkSessions>, MessagesDispatchAdapter>;
+
+fn sandbox_sessions(
+    state: &Arc<ServerState>,
+    settings: &HookSettings,
+    initializer: HostInitializer,
+) -> SdkSessions {
+    let spawner = Arc::clone(&Slot::parts(state).spawner);
+    SdkSessions {
+        deadline: settings.sandbox_timeout,
+        spawner,
+        sessions: OnceCell::const_new(),
+        initialization: Mutex::new(None),
+        initializer,
+    }
+}
 
 // LiteLLM installs SkillsInjectionHook with no kwargs, so the default HookSettings apply.
 #[must_use]
@@ -35,16 +51,7 @@ pub fn skills_hook(state: &Arc<ServerState>) -> Arc<SkillsHook> {
             source: SdkFailure::from(error.to_string()),
         })
     });
-    let sandbox = sandbox_executor(
-        &settings,
-        SdkSessions {
-            deadline: settings.sandbox_timeout,
-            tasks: state.auth_key_lookup.tasks.clone(),
-            sessions: OnceCell::const_new(),
-            initialization: Mutex::new(None),
-            initializer,
-        },
-    );
+    let sandbox = sandbox_executor(&settings, sandbox_sessions(state, &settings, initializer));
     let messages = MessagesDispatchAdapter {
         ports: build_ports(state),
     };

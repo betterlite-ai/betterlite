@@ -1,21 +1,27 @@
 use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use betterlite_core::api::skills::hook::settings::{HookKwargs, HookSettings};
 use betterlite_core::skills::sandbox::programs::SESSION_LANG;
 use betterlite_core::skills::sandbox::session::{
     RunResult, SandboxSession, SdkFailure, SessionError, SessionOpener as _, SessionOptions,
 };
 use betterlite_pyhost::host::{HostConfig, PythonHost};
 use betterlite_pyhost::optional_library::LibraryError;
+use betterlite_server_base::audit_events::callbacks::{AuditTaskSpawner, TrackerSpawner};
 use pyo3::Python;
 use pyo3::types::{PyAnyMethods as _, PyModule};
 use tokio::sync::{Notify, OnceCell};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 
 use super::super::sandbox::{HostInitializer, SdkSessions, library_failure};
+use super::super::sandbox_sessions;
+use super::support::empty_config;
+use crate::routes::tests::state_for;
+use crate::state::audit_sink::Slot;
 
 const FAKE_SDK: &str = "
 class _Result:
@@ -65,10 +71,23 @@ fn session_options() -> SessionOptions {
     }
 }
 
-fn sessions(deadline: Duration, initializer: HostInitializer) -> SdkSessions {
+fn sessions(deadline: Duration, initializer: HostInitializer) -> (SdkSessions, TaskTracker) {
+    let tasks = TaskTracker::new();
+    let opener = sessions_on(&tasks, deadline, initializer);
+    (opener, tasks)
+}
+
+fn sessions_on(
+    tasks: &TaskTracker,
+    deadline: Duration,
+    initializer: HostInitializer,
+) -> SdkSessions {
+    let spawner: Arc<dyn AuditTaskSpawner> = Arc::new(TrackerSpawner {
+        tasks: tasks.clone(),
+    });
     SdkSessions {
         deadline,
-        tasks: TaskTracker::new(),
+        spawner,
         sessions: OnceCell::const_new(),
         initialization: Mutex::new(None),
         initializer,
@@ -83,7 +102,7 @@ async fn skills_sandbox_starts_python_once_and_opens_usable_sessions() {
         let _previous = counted.fetch_add(1, Ordering::SeqCst);
         start_host(true)
     });
-    let opener = sessions(Duration::from_secs(5), initializer);
+    let (opener, _tasks) = sessions(Duration::from_secs(5), initializer);
     assert!(Python::try_attach(|_| ()).is_none());
     assert_eq!(launches.load(Ordering::SeqCst), 0);
     let options = session_options();
@@ -126,7 +145,7 @@ async fn skills_sandbox_reports_a_missing_sdk() {
         });
         Ok(host)
     });
-    let opener = sessions(Duration::from_secs(5), initializer);
+    let (opener, _tasks) = sessions(Duration::from_secs(5), initializer);
     let Err(error) = opener.open(&session_options()).await else {
         panic!("the sandbox opened without the SDK");
     };
@@ -140,7 +159,7 @@ async fn skills_sandbox_propagates_host_start_failure() {
             source: SdkFailure::from(String::from("interpreter failed")),
         })
     });
-    let opener = sessions(Duration::from_secs(5), initializer);
+    let (opener, _tasks) = sessions(Duration::from_secs(5), initializer);
     let Err(error) = opener.open(&session_options()).await else {
         panic!("the sandbox opened after a failed host start");
     };
@@ -148,6 +167,114 @@ async fn skills_sandbox_propagates_host_start_failure() {
         error,
         SessionError::Start {
             source: SdkFailure::from(String::from("interpreter failed")),
+        }
+    );
+}
+
+#[tokio::test]
+async fn skills_sandbox_reports_a_panicking_host_start() {
+    let initializer: HostInitializer = Arc::new(|| -> Result<PythonHost, SessionError> {
+        panic!("the test initializer panicked");
+    });
+    let (opener, _tasks) = sessions(Duration::from_secs(5), initializer);
+    let Err(error) = opener.open(&session_options()).await else {
+        panic!("the sandbox opened after a panicking host start");
+    };
+    assert!(matches!(
+        error,
+        SessionError::Start { source } if source.message.contains("the Python host task failed")
+    ));
+}
+
+#[tokio::test]
+async fn skills_sandbox_times_out_a_stalled_host_start() {
+    let gate = StartGateGuard {
+        gate: Arc::new((Mutex::new(false), Condvar::new())),
+    };
+    let entered = Arc::new(Notify::new());
+    let launches = Arc::new(AtomicUsize::new(0));
+    let initializer = stalled_initializer(&gate.gate, &entered, &launches, false);
+    let (opener, tasks) = sessions(Duration::from_millis(50), initializer);
+    let result = opener.open(&session_options()).await;
+    release_start_gate(&gate.gate);
+    let Err(error) = result else {
+        panic!("the sandbox opened after a stalled host start");
+    };
+    assert!(matches!(
+        error,
+        SessionError::Start { source } if source.message.contains("did not start within")
+    ));
+    wait_for_tasks(&tasks).await;
+}
+
+type StartGate = Arc<(Mutex<bool>, Condvar)>;
+
+struct StartGateGuard {
+    gate: StartGate,
+}
+
+impl Drop for StartGateGuard {
+    fn drop(&mut self) {
+        release_start_gate(&self.gate);
+    }
+}
+
+fn stalled_initializer(
+    gate: &StartGate,
+    entered: &Arc<Notify>,
+    launches: &Arc<AtomicUsize>,
+    succeed: bool,
+) -> HostInitializer {
+    let waiting = Arc::clone(gate);
+    let signal = Arc::clone(entered);
+    let counted = Arc::clone(launches);
+    Arc::new(move || {
+        let _previous = counted.fetch_add(1, Ordering::SeqCst);
+        signal.notify_one();
+        wait_for_start_gate(&waiting);
+        if succeed {
+            start_host(true)
+        } else {
+            Err(SessionError::Start {
+                source: SdkFailure::from(String::from("released")),
+            })
+        }
+    })
+}
+
+fn wait_for_start_gate(gate: &StartGate) {
+    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+    let (lock, wake) = gate.as_ref();
+    let mut released = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    while !*released {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let (guard, _waited) = wake
+            .wait_timeout(released, remaining)
+            .unwrap_or_else(PoisonError::into_inner);
+        released = guard;
+    }
+}
+
+fn release_start_gate(gate: &StartGate) {
+    let (lock, wake) = gate.as_ref();
+    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    wake.notify_all();
+}
+
+async fn wait_for_tasks(tasks: &TaskTracker) {
+    tasks.close();
+    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+}
+
+async fn assert_run(session: &dyn SandboxSession, code: &str, output: &str) {
+    assert_eq!(
+        session.run(code).await.unwrap(),
+        RunResult {
+            exit_code: 0,
+            stdout: Some(String::from(output)),
+            stderr: None,
         }
     );
 }
@@ -164,7 +291,7 @@ async fn skills_sandbox_retries_after_a_failed_start() {
         }
         start_host(true)
     });
-    let opener = sessions(Duration::from_secs(5), initializer);
+    let (opener, tasks) = sessions(Duration::from_secs(5), initializer);
     let options = session_options();
     let Err(error) = opener.open(&options).await else {
         panic!("the sandbox opened after a failed host start");
@@ -187,119 +314,18 @@ async fn skills_sandbox_retries_after_a_failed_start() {
         }
     );
     session.close().await.unwrap();
-    opener.tasks.close();
-    timeout(Duration::from_secs(5), opener.tasks.wait())
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn skills_sandbox_reports_a_panicking_host_start() {
-    let initializer: HostInitializer = Arc::new(|| -> Result<PythonHost, SessionError> {
-        panic!("the test initializer panicked");
-    });
-    let opener = sessions(Duration::from_secs(5), initializer);
-    let Err(error) = opener.open(&session_options()).await else {
-        panic!("the sandbox opened after a panicking host start");
-    };
-    assert!(matches!(
-        error,
-        SessionError::Start { source } if source.message.contains("the Python host task failed")
-    ));
-}
-
-#[tokio::test]
-async fn skills_sandbox_times_out_a_stalled_host_start() {
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let waiting = Arc::clone(&gate);
-    let initializer: HostInitializer = Arc::new(move || {
-        let (lock, signal) = &*waiting;
-        let mut released = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        while !*released {
-            released = signal
-                .wait(released)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        drop(released);
-        Err(SessionError::Start {
-            source: SdkFailure::from(String::from("released")),
-        })
-    });
-    let opener = sessions(Duration::from_millis(50), initializer);
-    let result = opener.open(&session_options()).await;
-    let (lock, signal) = &*gate;
-    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    signal.notify_all();
-    let Err(error) = result else {
-        panic!("the sandbox opened after a stalled host start");
-    };
-    assert!(matches!(
-        error,
-        SessionError::Start { source } if source.message.contains("did not start within")
-    ));
-}
-
-type StartGate = Arc<(Mutex<bool>, Condvar)>;
-
-fn stalled_initializer(
-    gate: &StartGate,
-    entered: &Arc<Notify>,
-    launches: &Arc<AtomicUsize>,
-    succeed: bool,
-) -> HostInitializer {
-    let waiting = Arc::clone(gate);
-    let signal = Arc::clone(entered);
-    let counted = Arc::clone(launches);
-    Arc::new(move || {
-        let _previous = counted.fetch_add(1, Ordering::SeqCst);
-        signal.notify_one();
-        let (lock, wake) = &*waiting;
-        let mut released = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        while !*released {
-            released = wake.wait(released).unwrap_or_else(PoisonError::into_inner);
-        }
-        drop(released);
-        if succeed {
-            start_host(true)
-        } else {
-            Err(SessionError::Start {
-                source: SdkFailure::from(String::from("released")),
-            })
-        }
-    })
-}
-
-fn release_gate(gate: &StartGate) {
-    let (lock, wake) = gate.as_ref();
-    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    wake.notify_all();
-}
-
-async fn wait_for_tasks(opener: &SdkSessions) {
-    opener.tasks.close();
-    timeout(Duration::from_secs(5), opener.tasks.wait())
-        .await
-        .unwrap();
-}
-
-async fn assert_run(session: &dyn SandboxSession, code: &str, output: &str) {
-    assert_eq!(
-        session.run(code).await.unwrap(),
-        RunResult {
-            exit_code: 0,
-            stdout: Some(String::from(output)),
-            stderr: None,
-        }
-    );
+    wait_for_tasks(&tasks).await;
 }
 
 #[tokio::test]
 async fn skills_sandbox_prevents_duplicate_initializers_after_timeout() {
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let gate = StartGateGuard {
+        gate: Arc::new((Mutex::new(false), Condvar::new())),
+    };
     let entered = Arc::new(Notify::new());
     let launches = Arc::new(AtomicUsize::new(0));
-    let initializer = stalled_initializer(&gate, &entered, &launches, false);
-    let opener = sessions(Duration::from_millis(50), initializer);
+    let initializer = stalled_initializer(&gate.gate, &entered, &launches, false);
+    let (opener, tasks) = sessions(Duration::from_millis(50), initializer);
     let options = session_options();
     let Err(first) = opener.open(&options).await else {
         panic!("the sandbox opened after a stalled host start");
@@ -319,8 +345,8 @@ async fn skills_sandbox_prevents_duplicate_initializers_after_timeout() {
         second,
         SessionError::Start { source } if source.message.contains("did not start within")
     ));
-    release_gate(&gate);
-    wait_for_tasks(&opener).await;
+    release_start_gate(&gate.gate);
+    wait_for_tasks(&tasks).await;
     assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
 }
 
@@ -348,11 +374,13 @@ async fn wait_for_initialized(opener: &SdkSessions) {
 
 #[tokio::test]
 async fn skills_sandbox_retains_in_flight_start_across_caller_cancellation() {
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let gate = StartGateGuard {
+        gate: Arc::new((Mutex::new(false), Condvar::new())),
+    };
     let entered = Arc::new(Notify::new());
     let launches = Arc::new(AtomicUsize::new(0));
-    let initializer = stalled_initializer(&gate, &entered, &launches, true);
-    let opener = sessions(Duration::from_secs(5), initializer);
+    let initializer = stalled_initializer(&gate.gate, &entered, &launches, true);
+    let (opener, _tasks) = sessions(Duration::from_secs(5), initializer);
     let options = session_options();
     let Err(_first_elapsed) = timeout(Duration::from_millis(50), opener.open(&options)).await
     else {
@@ -366,7 +394,7 @@ async fn skills_sandbox_retains_in_flight_start_across_caller_cancellation() {
         panic!("the sandbox opened while the host start was still stalled");
     };
     assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
-    release_gate(&gate);
+    release_start_gate(&gate.gate);
     timeout(Duration::from_secs(5), wait_for_initialized(&opener))
         .await
         .unwrap();
@@ -374,6 +402,35 @@ async fn skills_sandbox_retains_in_flight_start_across_caller_cancellation() {
     assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
     assert_run(session.as_ref(), "print(1)", "out:print(1)").await;
     session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn skills_sandbox_initialization_is_drained_by_server_tracker() {
+    let state = state_for(&empty_config());
+    let tasks = TaskTracker::new();
+    let _parts = Slot::parts_with_tracker(&state, &tasks);
+    let gate = StartGateGuard {
+        gate: Arc::new((Mutex::new(false), Condvar::new())),
+    };
+    let entered = Arc::new(Notify::new());
+    let launches = Arc::new(AtomicUsize::new(0));
+    let initializer = stalled_initializer(&gate.gate, &entered, &launches, true);
+    let settings = HookSettings::from(HookKwargs::default());
+    let opener = sandbox_sessions(&state, &settings, initializer);
+    let options = session_options();
+    let Err(_opening) = timeout(Duration::from_millis(50), opener.open(&options)).await else {
+        panic!("the sandbox opened before the stalled host start was released");
+    };
+    timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    tasks.close();
+    let _elapsed = timeout(Duration::from_millis(50), tasks.wait())
+        .await
+        .expect_err("the server tracker must wait for an in-flight host start");
+    release_start_gate(&gate.gate);
+    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
 }
 
 #[test]

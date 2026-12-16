@@ -9,9 +9,10 @@ use betterlite_core::skills::sandbox::session::{
 use betterlite_pyhost::blocking_work::WorkTracker;
 use betterlite_pyhost::host::PythonHost;
 use betterlite_pyhost::optional_library::{LibraryError, OptionalLibrary};
+use betterlite_server_base::audit_events::callbacks::{AuditCallbackFuture, AuditTaskSpawner};
 use tokio::sync::{OnceCell, watch};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tokio_util::task::TaskTracker;
 
 const SDK_MODULE: &str = "llm_sandbox";
 const SDK_INSTALL_HINT: &str = "llm-sandbox";
@@ -24,7 +25,7 @@ pub(super) type InitializationReceiver = watch::Receiver<Option<SessionResult>>;
 
 pub struct SdkSessions {
     pub(super) deadline: Duration,
-    pub(super) tasks: TaskTracker,
+    pub(super) spawner: Arc<dyn AuditTaskSpawner>,
     pub(super) sessions: OnceCell<Arc<CoreSdkSessions>>,
     pub(super) initialization: Mutex<Option<InitializationReceiver>>,
     pub(super) initializer: HostInitializer,
@@ -78,12 +79,12 @@ impl SdkSessions {
         let (sender, receiver) = watch::channel(None);
         let initializer = Arc::clone(&self.initializer);
         let deadline = self.deadline;
-        let tasks = self.tasks.clone();
-        let watcher = self.tasks.spawn(async move {
-            let outcome = start_sdk_sessions(&tasks, initializer, deadline).await;
+        let spawner = Arc::clone(&self.spawner);
+        let task: AuditCallbackFuture = Box::pin(async move {
+            let outcome = start_sdk_sessions(initializer, deadline).await;
             drop(sender.send(Some(outcome)));
         });
-        drop(watcher);
+        spawner.spawn(task);
         *slot = Some(receiver.clone());
         drop(slot);
         receiver
@@ -106,22 +107,22 @@ async fn wait_for_attempt(mut receiver: watch::Receiver<Option<SessionResult>>) 
     }
 }
 
-async fn start_sdk_sessions(
-    tasks: &TaskTracker,
-    initializer: HostInitializer,
-    deadline: Duration,
-) -> SessionResult {
-    let handle = tasks.spawn_blocking(move || initialize_host(&initializer));
-    match handle.await {
-        Ok(Ok((host, library))) => Ok(Arc::new(CoreSdkSessions {
+async fn start_sdk_sessions(initializer: HostInitializer, deadline: Duration) -> SessionResult {
+    let mut blocking = JoinSet::new();
+    blocking.spawn_blocking(move || initialize_host(&initializer));
+    match blocking.join_next().await {
+        Some(Ok(Ok((host, library)))) => Ok(Arc::new(CoreSdkSessions {
             host,
             tracker: Arc::new(WorkTracker::default()),
             library,
             deadline,
         })),
-        Ok(Err(error)) => Err(error),
-        Err(error) => Err(start_failure(format!(
+        Some(Ok(Err(error))) => Err(error),
+        Some(Err(error)) => Err(start_failure(format!(
             "the Python host task failed: {error}"
+        ))),
+        None => Err(start_failure(String::from(
+            "the Python host task ended without a result",
         ))),
     }
 }

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::io::{Cursor, Write as _};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -20,8 +19,6 @@ use betterlite_pyhost::host::PythonHost;
 use betterlite_server_ops::hooks::litellm_skills::SkillsProxyHook;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use tokio::sync::OnceCell;
-use tokio_util::task::TaskTracker;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing::{Event, Level, Subscriber};
@@ -33,6 +30,7 @@ use zip::{CompressionMethod, ZipWriter};
 use super::super::advisor::build_ports;
 use super::super::messages::MessagesDispatchAdapter;
 use super::super::sandbox::{HostInitializer, SdkSessions};
+use super::super::sandbox_sessions;
 use crate::state::ServerState;
 
 pub(super) const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
@@ -131,16 +129,7 @@ where
     let settings = HookSettings::from(HookKwargs::default());
     let initializer: HostInitializer =
         Arc::new(|| -> Result<PythonHost, SessionError> { Err(SessionError::SdkMissing) });
-    let sandbox = sandbox_executor(
-        &settings,
-        SdkSessions {
-            deadline: Duration::from_secs(1),
-            tasks: TaskTracker::new(),
-            sessions: OnceCell::const_new(),
-            initialization: Mutex::new(None),
-            initializer,
-        },
-    );
+    let sandbox = sandbox_executor(&settings, sandbox_sessions(state, &settings, initializer));
     SkillsProxyHook::new(
         lookup,
         (),
