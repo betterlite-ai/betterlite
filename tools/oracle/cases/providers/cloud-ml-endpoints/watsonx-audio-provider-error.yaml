@@ -1,0 +1,46 @@
+kind: http_scenario
+name: watsonx-audio-provider-error
+config: |-
+  model_list:
+    - model_name: cloud-audio
+      litellm_params:
+        model: watsonx/whisper-large-v3-turbo
+        api_base: "{{upstream}}"
+  environment_variables:
+    CLOUD_API_BASE: "{{upstream}}"
+  general_settings:
+    master_key: sk-cloud-test
+  router_settings:
+    num_retries: 0
+env:
+  WATSONX_TOKEN: watsonx-fixture-token
+setup: {}
+steps:
+  - name: upstream-400-keeps-audio-error-mapping
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-cloud-test
+        x-litellm-call-id: call-audio-error
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: cloud-audio}
+          - {name: file, filename: sample.wav, content_type: audio/wav, fixture: cloud-ml/sample.wav}
+    upstream:
+      - status: 400
+        headers:
+          content-type: application/json
+        body:
+          errors:
+            - code: bad_request
+              message: model is required
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, accept, content-type]
+      ignore:
+        - pointer: /error/message
+          why: Error wording differs between implementations.
