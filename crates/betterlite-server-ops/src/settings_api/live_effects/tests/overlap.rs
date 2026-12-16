@@ -15,8 +15,9 @@ use betterlite_server_spend::cost_settings_routes::port::{
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use rstest::rstest;
-use tokio::sync::{Mutex, OwnedSemaphorePermit};
-use tokio::time::timeout;
+use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit};
+use tokio::task::yield_now;
+use tokio::time::{advance, timeout};
 
 use super::{
     LiveCostSettings, MARGIN_PATH, OverlapScenario, OverlayFailure, SWITCH_KEY, SWITCH_PATH,
@@ -27,12 +28,16 @@ use crate::settings_api::fixtures::ports::Ports;
 struct SnapshotOverlay {
     config: Arc<Mutex<ProxyConfigState>>,
     reloads: AtomicUsize,
+    resume: Option<Notify>,
 }
 
 #[async_trait]
 impl SharedOverlayPort for SnapshotOverlay {
     async fn reload_config(&self) -> Result<ConfigWithBaseline, OverlayFailure> {
         self.reloads.fetch_add(1, Ordering::SeqCst);
+        if let Some(resume) = &self.resume {
+            resume.notified().await;
+        }
         let values = self.config.lock().await.snapshot();
         Ok(ConfigWithBaseline::with_baseline(values.clone(), values))
     }
@@ -79,6 +84,7 @@ async fn live_effects_queued_switch_patch_reloads_the_committed_value() {
     let overlay = Arc::new(SnapshotOverlay {
         config: Arc::clone(&scenario.setup.config),
         reloads: AtomicUsize::new(0),
+        resume: None,
     });
     let first = patch_router(&scenario, &overlay, Arc::new(scenario.setup.cost()));
     let other = patch_router(&scenario, &overlay, Arc::new(scenario.setup.cost()));
@@ -100,6 +106,44 @@ async fn live_effects_queued_switch_patch_reloads_the_committed_value() {
     assert_eq!(body, parse_json(r#"{"enabled":false}"#));
     assert_eq!(overlay.reloads.load(Ordering::SeqCst), 2);
     assert_switch(&scenario, &other, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_effects_queued_patch_times_out_during_reload() {
+    let scenario = overlap_scenario(false).await;
+    let overlay = Arc::new(SnapshotOverlay {
+        config: Arc::clone(&scenario.setup.config),
+        reloads: AtomicUsize::new(0),
+        resume: Some(Notify::new()),
+    });
+    let router = patch_router(&scenario, &overlay, Arc::new(scenario.setup.cost()));
+    let margin = route_request("PATCH", MARGIN_PATH, Body::from(r#"{"openai":0.5}"#));
+    let mut first = Box::pin(send_request(&router, margin));
+    assert!(first.as_mut().now_or_never().is_none());
+    assert_eq!(overlay.reloads.load(Ordering::SeqCst), 1);
+    let enable = route_request("PATCH", SWITCH_PATH, Body::from(r#"{"enabled":true}"#));
+    let mut queued = Box::pin(send_request(&router, enable));
+    assert!(queued.as_mut().now_or_never().is_none());
+    yield_now().await;
+    advance(Duration::from_millis(9_999)).await;
+    assert!(queued.as_mut().now_or_never().is_none());
+    advance(Duration::from_millis(2)).await;
+    let (status, body) = timeout(Duration::from_millis(1), queued).await.unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body,
+        parse_json(
+            r#"{"detail":{"error":"Failed to update setting: the config could not be saved"}}"#
+        )
+    );
+    assert_eq!(overlay.reloads.load(Ordering::SeqCst), 1);
+    assert!(scenario.reached.notified().now_or_never().is_none());
+    assert_eq!(scenario.setup.overrides.get(SWITCH_KEY), None);
+    assert_switch(&scenario, &router, false).await;
+    scenario.release.notify_one();
+    overlay.resume.as_ref().unwrap().notify_one();
+    assert_eq!(first.await.0, StatusCode::OK);
+    assert_switch(&scenario, &router, false).await;
 }
 
 type PendingPatch = BoxFuture<'static, (StatusCode, JsonValue)>;
@@ -151,6 +195,7 @@ async fn live_effects_later_patch_waits_for_earlier_publication() {
     let overlay = Arc::new(SnapshotOverlay {
         config: Arc::clone(&scenario.setup.config),
         reloads: AtomicUsize::new(0),
+        resume: None,
     });
     let other = patch_router(&scenario, &overlay, Arc::new(scenario.setup.cost()));
     let later = async move {
@@ -197,6 +242,7 @@ async fn live_effects_writer_failure_prevents_reload_and_publication(
     let overlay = Arc::new(SnapshotOverlay {
         config: Arc::clone(&scenario.setup.config),
         reloads: AtomicUsize::new(0),
+        resume: None,
     });
     let ports = Arc::new(Ports::default());
     ports.database.store(true, Ordering::SeqCst);

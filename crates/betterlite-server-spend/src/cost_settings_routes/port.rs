@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::table_ops::DEFAULT_ACQUIRE_TIMEOUT;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::timeout;
 
 // LiteLLM's config as the persisted rows hold it: the values a save writes and the baseline it diffs against.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,9 +42,10 @@ impl Default for CostWriter {
 
 impl CostWriter {
     pub async fn acquire(&self) -> Result<OwnedSemaphorePermit, ConfigOverlayPortError> {
-        Arc::clone(&self.0)
-            .acquire_owned()
+        let permit = Arc::clone(&self.0).acquire_owned();
+        timeout(DEFAULT_ACQUIRE_TIMEOUT, permit)
             .await
+            .map_err(|_elapsed| ConfigOverlayPortError::Save)?
             .map_err(|_error| ConfigOverlayPortError::Save)
     }
 }
