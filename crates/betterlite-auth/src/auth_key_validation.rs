@@ -54,9 +54,8 @@ pub struct ValidationFailure {
 }
 
 impl fmt::Debug for ValidationFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ValidationFailure")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValidationFailure")
             .field("source", &self.source)
             .field("identity", &self.identity)
             .field("request_data", &JsonKeys(&self.request_data))

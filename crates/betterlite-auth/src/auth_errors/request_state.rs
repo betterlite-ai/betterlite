@@ -91,15 +91,14 @@ pub struct DeferredBody {
 pub(crate) struct JsonKeys<'body>(pub(crate) &'body JsonObject);
 
 impl fmt::Debug for JsonKeys<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_list().entries(self.0.keys()).finish()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.0.keys()).finish()
     }
 }
 
 impl fmt::Debug for DeferredBody {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("DeferredBody")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeferredBody")
             .field("body", &JsonKeys(&self.body))
             .field("parse_failure", &self.parse_failure)
             .finish()
