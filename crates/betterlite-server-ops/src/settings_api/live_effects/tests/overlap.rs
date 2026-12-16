@@ -61,8 +61,11 @@ async fn assert_switch(scenario: &OverlapScenario, router: &Router, enabled: boo
     assert_eq!(stored.get(SWITCH_KEY), Some(&expected));
     let state = scenario.setup.config.lock().await;
     assert_eq!(state.litellm_settings.get(SWITCH_KEY), Some(&expected));
-    let section = state.snapshot.get("litellm_settings").unwrap();
-    assert_eq!(section.get(SWITCH_KEY), Some(&expected));
+    let switch = state
+        .snapshot
+        .get("litellm_settings")
+        .and_then(|section| section.get(SWITCH_KEY));
+    assert_eq!(switch, Some(&expected));
     drop(state);
     let get = route_request("GET", SWITCH_PATH, Body::empty());
     let (status, body) = send_request(router, get).await;
