@@ -246,11 +246,11 @@ async fn route_for_team(
     data.insert(String::from("messages"), JsonValue::Array(Vec::new()));
     data.insert(String::from("stream"), JsonValue::Bool(false));
     data.insert(String::from("max_tokens"), JsonValue::from(16_i64));
-    if let Some(team) = team {
+    if let Some(team_id) = team {
         let mut metadata = JsonMap::new();
         metadata.insert(
             String::from("user_api_key_team_id"),
-            JsonValue::String(team.to_owned()),
+            JsonValue::String(team_id.to_owned()),
         );
         data.insert(String::from("metadata"), JsonValue::Object(metadata));
     }
@@ -518,8 +518,14 @@ async fn skills_routing_recognizes_and_resolves_alias_and_group_ahead_of_wildcar
 
 fn reservation_config(team: &str) -> String {
     let now = chrono::Utc::now();
-    let start = (now - chrono::Duration::minutes(1)).format("%H:%M");
-    let end = (now + chrono::Duration::minutes(1)).format("%H:%M");
+    let before = now
+        .checked_sub_signed(chrono::Duration::minutes(1))
+        .expect("the reservation start is representable");
+    let start = before.format("%H:%M");
+    let after = chrono::Utc::now()
+        .checked_add_signed(chrono::Duration::minutes(1))
+        .expect("the reservation end is representable");
+    let end = after.format("%H:%M");
     format!(
         "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: http://127.0.0.1:2\n      api_key: sk-reserved\n    model_info:\n      id: advisor-deployment\n      access_windows:\n        - {{start: \"{start}\", end: \"{end}\", timezone: UTC, team_ids: [{team}]}}\n  - model_name: \"advisor-*\"\n    litellm_params:\n      model: minimax/MiniMax-M2-*\n      api_base: http://127.0.0.1:3\n      api_key: sk-wildcard\n    model_info:\n      id: wildcard-deployment\n      access_windows:\n        - {{start: \"{start}\", end: \"{end}\", timezone: UTC, team_ids: [{team}]}}\n"
     )

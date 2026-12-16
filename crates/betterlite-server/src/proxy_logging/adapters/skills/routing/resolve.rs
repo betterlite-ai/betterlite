@@ -82,8 +82,8 @@ impl SkillsRouting {
     ) -> Result<Resolved<'route>, MessagesCallError> {
         let deployments: Vec<&ChatDeployment> = pool.iter().map(|item| item.1).collect();
         let subject = "the skills advisor";
-        let chosen = pick_matching(&self.executor, model, &deployments, subject);
-        let chosen = chosen.map_err(|_| no_deployments(model))?;
+        let chosen = pick_matching(&self.executor, model, &deployments, subject)
+            .map_err(|_error| no_deployments(model))?;
         let id = &chosen.model_id;
         let found = pool.into_iter().find(|item| item.1.model_id == *id);
         found.ok_or_else(|| no_deployments(model))
@@ -223,11 +223,11 @@ fn prioritize<'route>(
     let Some(priorities) = group.model_priorities.as_ref() else {
         return pool;
     };
-    let min = pool
+    let floor = pool
         .iter()
         .filter_map(|item| priorities.get(&item.1.model_group))
         .min();
-    let Some(min) = min else { return pool };
+    let Some(min) = floor else { return pool };
     pool.retain(|item| priorities.get(&item.1.model_group) == Some(min));
     pool
 }

@@ -163,8 +163,8 @@ pub(super) fn write_deployment(
     provider: Option<&str>,
 ) {
     data.insert(String::from("model"), JsonValue::String(model.to_owned()));
-    if let Some(provider) = provider {
-        let name = JsonValue::String(provider.to_owned());
+    if let Some(declared_provider) = provider {
+        let name = JsonValue::String(declared_provider.to_owned());
         data.insert(String::from("custom_llm_provider"), name);
     }
     if !deployment.api_base.is_empty() {

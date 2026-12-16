@@ -111,9 +111,9 @@ impl SkillsRouting {
         let found = self.resolve(model, request_team_id(data));
         let resolved = found.map_err(|error| AttemptFailure(error, None))?;
         let mut call = data.clone();
-        let declared = self.declared.get(resolved.index).and_then(Option::as_deref);
+        let declared = self.declared.get(resolved.0).and_then(Option::as_deref);
         let catalog = self.executor.bundled_catalog.as_ref();
-        let deployment_model = &resolved.deployment.litellm_model;
+        let deployment_model = &resolved.1.litellm_model;
         let provider = provider_for(
             declared,
             deployment_model,
@@ -121,22 +121,17 @@ impl SkillsRouting {
             &self.environment,
             &self.registry,
         );
-        write_deployment(
-            &mut call,
-            resolved.deployment,
-            &resolved.model,
-            provider.as_deref(),
-        );
+        write_deployment(&mut call, resolved.1, &resolved.2, provider.as_deref());
         match self.dispatch.dispatch(call).await {
             Ok(mut outcome) => {
                 let hidden = outcome.hidden_mut();
-                let id = resolved.deployment.model_id.clone();
+                let id = resolved.1.model_id.clone();
                 hidden.insert(String::from("model_id"), JsonValue::String(id));
-                let base = resolved.deployment.api_base.clone();
+                let base = resolved.1.api_base.clone();
                 hidden.insert(String::from("api_base"), JsonValue::String(base));
                 Ok(outcome)
             }
-            Err(error) => Err(AttemptFailure(error, Some(resolved.index))),
+            Err(error) => Err(AttemptFailure(error, Some(resolved.0))),
         }
     }
     async fn try_fallbacks<'route>(

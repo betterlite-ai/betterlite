@@ -630,12 +630,12 @@ fn message_server() -> ScriptedServer {
 }
 
 async fn assert_environment_continuation(
-    config: Config,
+    config: &Config,
     model: &str,
     environment_server: ScriptedServer,
     deployment_server: ScriptedServer,
 ) {
-    let state = state_for(&config);
+    let state = state_for(config);
     let continuation = MessagesDispatchContinuation {
         dispatch: MessagesDispatchAdapter {
             ports: build_ports(&state),
@@ -673,7 +673,7 @@ async fn skills_continuation_uses_environment_credentials_for_provider_model() {
     );
     let config = support::load_with_environment(&model_list, environment);
     assert_environment_continuation(
-        config,
+        &config,
         PROVIDER_MODEL,
         environment_server,
         deployment_server,
@@ -692,7 +692,7 @@ async fn skills_continuation_uses_environment_credentials_for_deployment_id_mode
     );
     let config = support::load_with_environment(&model_list, environment);
     assert_environment_continuation(
-        config,
+        &config,
         PROVIDER_MODEL,
         environment_server,
         deployment_server,
@@ -710,6 +710,11 @@ async fn skills_continuation_uses_environment_credentials_for_bare_catalog_model
         "model_list:\n  - model_name: \"claude-*\"\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: wildcard-decoy\n"
     );
     let config = support::load_with_environment(&model_list, environment);
-    assert_environment_continuation(config, CATALOG_MODEL, environment_server, deployment_server)
-        .await;
+    assert_environment_continuation(
+        &config,
+        CATALOG_MODEL,
+        environment_server,
+        deployment_server,
+    )
+    .await;
 }
