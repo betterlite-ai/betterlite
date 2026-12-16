@@ -3,7 +3,7 @@ deviations:
   - what: LegacyRateLimitHandler::new takes one LegacyHandlerFields value holding the six fields in their order, where the task text asks for six positional arguments.
     why: clippy.toml sets too-many-arguments-threshold to 5 and the workspace denies clippy::too_many_arguments while this task has max_new_expects 0, so the grouped fields name each dependency at the call site without an expect.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L54-L58
-  - what: Limiter rejections answer with the CommonProxyErrors::MaxParallelRequestLimitReached marker text instead of LiteLLM's internal detail string containing "LiteLLM Rate Limit Handler".
+  - what: Limiter rejections answer with the CommonProxyErrors::MaxParallelRequestLimitReached marker text instead of LiteLLM's detailed 429 string, whose internal handler detail contains "LiteLLM Rate Limit Handler" and whose global-limit detail starts with "Max parallel request limit reached".
     why: Client-facing 429 errors should not expose the legacy Python handler's implementation wording; the betterlite message keeps the marker, status, error fields and retry-after headers.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L133
   - what: Failure logging classifies a rejected legacy limiter call as a limiter rejection even when error_str is null or excluded from the logging payload, using the rejected call id recorded during pre-call and the error_information message.
