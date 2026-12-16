@@ -332,12 +332,8 @@ async fn configure_timezones_reports_a_missing_directory() {
 #[tokio::test]
 async fn configure_timezones_loads_the_configured_directory() {
     let startup = detached_startup();
-    drop(
-        startup
-            .zone_database()
-            .get("Test/Olympus")
-            .expect_err("the custom zone is not bundled"),
-    );
+    let bundled = startup.zone_database().get("Test/Olympus");
+    assert!(bundled.err().is_some());
     let root = tempfile::tempdir().unwrap();
     let zone_file = root.path().join("Test").join("Olympus");
     create_dir_all(zone_file.parent().unwrap()).unwrap();
