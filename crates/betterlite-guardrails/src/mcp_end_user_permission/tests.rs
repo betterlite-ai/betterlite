@@ -319,3 +319,28 @@ async fn no_removals_skip_summary() {
     assert!(!logs.contains("removed"));
     assert!(!logs.contains("WARN"));
 }
+
+#[tokio::test]
+async fn direct_grant_only_keeps_exact_server_prefixes() {
+    let (guard, users, _) = fixture(row(DIRECT));
+    let inputs = serde_json::from_str(
+        r#"{"tools":[
+            {"type":"custom","name":"github-run","function":{"name":""}},
+            {"type":"custom","name":"git-run"},
+            {"type":"function","function":{"name":"GIT-run"}},
+            {"type":"custom","name":"git-run"}
+        ]}"#,
+    )
+    .unwrap();
+    let mut request = serde_json::from_str(REQUEST).unwrap();
+    let result = guard
+        .apply_guardrail(inputs, &mut request, GuardrailInputType::Request, None)
+        .await
+        .unwrap();
+    let expected = serde_json::from_str::<GuardrailApiInputs>(
+        r#"{"tools":[{"type":"custom","name":"git-run"},{"type":"custom","name":"git-run"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(result, expected);
+    assert_eq!(users.calls.lock().unwrap().as_slice(), ["sam"]);
+}

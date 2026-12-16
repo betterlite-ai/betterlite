@@ -111,7 +111,7 @@ impl McpEndUserPermission {
         if direct.is_empty() && groups.is_empty() {
             return;
         }
-        let mut allowed = BTreeSet::from_iter(direct);
+        let mut allowed: BTreeSet<_> = direct.into_iter().collect();
         allowed.extend(self.groups.servers(&groups).await);
         tracing::debug!(
             ?allowed,
