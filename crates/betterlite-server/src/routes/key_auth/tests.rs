@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,7 +25,9 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::with_key_auth;
-use crate::auth::auth_route_patterns::key_auth::{is_websocket_path, websocket_key_from_sources};
+use crate::auth::auth_route_patterns::key_auth::{
+    is_form_content_type, is_websocket_path, websocket_key_from_sources,
+};
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -499,6 +502,7 @@ async fn websocket_configured_key_header_is_sensitive(#[case] header_name: &str)
 #[case::urlencoded("application/x-www-form-urlencoded")]
 #[case::urlencoded_charset("application/x-www-form-urlencoded; charset=UTF-8")]
 #[case::multipart("multipart/form-data; boundary=test")]
+#[case::bare_mixed_case("Application/X-WWW-Form-Urlencoded")]
 #[tokio::test]
 async fn websocket_form_content_type_handshake_is_rejected(#[case] content_type: &str) {
     let state = state_with_master_key();
@@ -570,6 +574,26 @@ async fn websocket_form_content_type_with_latin1_parameter_is_rejected() {
     assert_empty_forbidden(response).await;
 }
 
+#[tokio::test]
+async fn websocket_mixed_case_form_content_type_with_latin1_parameter_reaches_handler() {
+    let state = state_with_master_key();
+    let content_type =
+        HeaderValue::from_bytes(b"Application/x-www-form-urlencoded; charset=\"\xff\"")
+            .expect("opaque bytes are a valid header value");
+    let request = Request::get("/v1/realtime")
+        .header("connection", "Upgrade")
+        .header("upgrade", "WebSocket")
+        .header("sec-websocket-protocol", PROTOCOL_KEY)
+        .header("content-type", content_type)
+        .body(Body::empty())
+        .unwrap();
+    let response = keyed_router(&state, "/v1/realtime")
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_master_key_reached(response).await;
+}
+
 #[rstest]
 fn websocket_replays_the_key_auth_corpus(#[files("fuzz/corpus/websocket_key/*")] path: PathBuf) {
     let bytes = fs::read(path).expect("a corpus seed is readable");
@@ -583,6 +607,24 @@ fn websocket_replays_the_key_auth_corpus(#[files("fuzz/corpus/websocket_key/*")]
         Some(seed),
     ));
     drop(websocket_key_from_sources(Some(b""), Some(b""), Some(seed)));
+}
+
+#[rstest]
+fn websocket_replays_the_content_type_corpus(
+    #[files("fuzz/corpus/websocket_content_type/*")] path: PathBuf,
+) {
+    let bytes = fs::read(&path).expect("a corpus seed is readable");
+    let stem = path
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .expect("the corpus seed has a UTF-8 name");
+    let form = is_form_content_type(bytes.as_slice());
+    if stem.starts_with("form-") {
+        assert!(form, "{stem} is a form media type");
+    }
+    if stem.starts_with("not-form-") {
+        assert!(!form, "{stem} is not a form media type");
+    }
 }
 
 #[tokio::test]

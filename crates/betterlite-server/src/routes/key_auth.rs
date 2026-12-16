@@ -32,6 +32,7 @@ const WEBSOCKET_PATHS: [&str; 8] = [
 const DEEPGRAM_LISTEN_PATHS: [&str; 2] = ["/deepgram/v1/listen", "/deepgram/listen"];
 const KEY_PROTOCOL_PREFIX: &str = "openai-insecure-api-key.";
 const LITELLM_API_KEY_HEADER: &str = "x-litellm-api-key";
+const FORM_MEDIA_TYPES: [&[u8]; 2] = [b"application/x-www-form-urlencoded", b"multipart/form-data"];
 
 pub fn with_key_auth(router: Router, state: &Arc<ServerState>) -> Router {
     let auth = AuthSettings {
@@ -100,18 +101,27 @@ fn configured_key_header(extensions: &Extensions) -> Option<&str> {
 }
 
 fn has_form_content_type(headers: &HeaderMap) -> bool {
-    headers.get(header::CONTENT_TYPE).is_some_and(|value| {
-        let media_type = value
-            .as_bytes()
-            .split(|byte| *byte == b';')
-            .next()
-            .unwrap_or_default();
-        let text = latin1_trim(media_type)
+    headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| is_form_content_type(value.as_bytes()))
+}
+
+pub fn is_form_content_type(content_type: &[u8]) -> bool {
+    let parameterized = content_type.contains(&b';');
+    let media_type = content_type
+        .split(|byte| *byte == b';')
+        .next()
+        .unwrap_or_default();
+    let trimmed = latin1_trim(media_type);
+    if parameterized {
+        FORM_MEDIA_TYPES.contains(&trimmed)
+    } else {
+        let text = trimmed
             .iter()
             .map(|byte| char::from(*byte))
             .collect::<String>();
         classify_media_type(&text) == MediaTypeKind::Form
-    })
+    }
 }
 
 fn query_model(route: &str, query: Option<&str>) -> Option<String> {
