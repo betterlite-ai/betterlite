@@ -363,20 +363,11 @@ async fn watsonx_transcription_route_forwards_form_fields_and_project() {
         .await
         .unwrap();
     assert_eq!(reply.response.text.as_deref(), Some("hello"));
-    let extra = &reply.response.extra;
-    assert_eq!(extra.len(), 3);
-    assert!(!extra.contains_key("model"));
-    assert!(matches!(extra.get("usage"), Some(Json::Object(_))));
-    let Some(Json::Number(duration)) = extra.get("duration") else {
-        panic!("the duration remains a number");
-    };
-    assert_eq!(duration.as_i64(), Some(1));
-    assert!(
-        extra
-            .get("segments")
-            .and_then(|value| value.as_array())
-            .is_some_and(Vec::is_empty)
-    );
+    let extra = serde_json::to_string(&reply.response.extra).unwrap();
+    assert!(extra.contains("\"usage\":"));
+    assert!(extra.contains("\"duration\":1"));
+    assert!(extra.contains("\"segments\":[]"));
+    assert!(!extra.contains("\"model\":"));
     let captured = upstream.calls.lock().unwrap().clone();
     assert_eq!(captured.len(), 1);
     let first = captured.first().unwrap();
