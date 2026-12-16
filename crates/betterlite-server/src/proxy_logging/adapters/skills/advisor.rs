@@ -30,6 +30,14 @@ pub(super) struct AdvisorPorts {
     pub(super) deployments: Arc<[ChatDeployment]>,
 }
 
+type FieldCheck = (&'static str, fn(&ChatDeployment, &JsonValue) -> bool);
+
+const FIELD_CHECKS: [FieldCheck; 3] = [
+    ("api_base", api_base_differs),
+    ("api_key", api_key_differs),
+    ("timeout", timeout_differs),
+];
+
 impl AdvisorPorts {
     pub(super) fn transport_conflicts(
         &self,
@@ -37,52 +45,55 @@ impl AdvisorPorts {
         model: &str,
         specific_deployment: bool,
     ) -> Vec<&'static str> {
-        let matching: Vec<&ChatDeployment> = self
-            .deployments
-            .iter()
-            .filter(|deployment| {
-                if specific_deployment {
-                    deployment.litellm_model == model
-                } else {
-                    deployment.model_group == model
-                }
-            })
-            .collect();
+        let matching = matching_deployments(self.deployments.as_ref(), model, specific_deployment);
         if matching.is_empty() {
             return Vec::new();
         }
         let mut conflicts = Vec::new();
-        let api_base_conflict = data.get("api_base").is_some_and(|value| {
-            !value.is_null()
-                && matching
-                    .iter()
-                    .any(|deployment| value.as_str() != Some(deployment.api_base.as_str()))
-        });
-        if api_base_conflict {
-            conflicts.push("api_base");
-        }
-        let api_key_conflict = data.get("api_key").is_some_and(|value| {
-            !value.is_null()
-                && matching.iter().any(|deployment| {
-                    deployment.api_key.as_ref().is_some_and(|configured| {
-                        value.as_str() != Some(configured.expose_secret())
-                    })
-                })
-        });
-        if api_key_conflict {
-            conflicts.push("api_key");
-        }
-        let timeout_conflict = data.get("timeout").is_some_and(|value| {
-            !value.is_null()
-                && matching
-                    .iter()
-                    .any(|deployment| value.as_f64() != Some(deployment.timeout_seconds))
-        });
-        if timeout_conflict {
-            conflicts.push("timeout");
+        for (field, differs) in FIELD_CHECKS {
+            let Some(value) = data.get(field) else {
+                continue;
+            };
+            if !value.is_null() && matching.iter().any(|deployment| differs(deployment, value)) {
+                conflicts.push(field);
+            }
         }
         conflicts
     }
+}
+
+fn matching_deployments<'a>(
+    deployments: &'a [ChatDeployment],
+    model: &str,
+    specific_deployment: bool,
+) -> Vec<&'a ChatDeployment> {
+    deployments
+        .iter()
+        .filter(|deployment| matches_model(deployment, model, specific_deployment))
+        .collect()
+}
+
+fn matches_model(deployment: &ChatDeployment, model: &str, specific_deployment: bool) -> bool {
+    if specific_deployment {
+        deployment.litellm_model == model
+    } else {
+        deployment.model_group == model
+    }
+}
+
+fn api_base_differs(deployment: &ChatDeployment, value: &JsonValue) -> bool {
+    value.as_str() != Some(deployment.api_base.as_str())
+}
+
+fn api_key_differs(deployment: &ChatDeployment, value: &JsonValue) -> bool {
+    deployment
+        .api_key
+        .as_ref()
+        .is_some_and(|configured| value.as_str() != Some(configured.expose_secret()))
+}
+
+fn timeout_differs(deployment: &ChatDeployment, value: &JsonValue) -> bool {
+    value.as_f64() != Some(deployment.timeout_seconds)
 }
 
 pub(super) struct AdvisorTransport {

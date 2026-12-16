@@ -84,10 +84,7 @@ async fn query_skill(
         .transaction()
         .await
         .map_err(|source| TableError::Database(backend(source)))?;
-    let milliseconds = lookup_timeout
-        .as_millis()
-        .clamp(1, u128::from(i32::MAX.unsigned_abs()));
-    let setting = format!("{milliseconds}ms");
+    let setting = statement_timeout_setting(lookup_timeout);
     transaction
         .query_one(
             "SELECT set_config('statement_timeout', $1, true)",
@@ -119,6 +116,13 @@ async fn query_skill(
             Err(error)
         }
     }
+}
+
+pub(super) fn statement_timeout_setting(lookup_timeout: Duration) -> String {
+    let milliseconds = lookup_timeout
+        .as_millis()
+        .clamp(1_u128, u128::from(i32::MAX.unsigned_abs()));
+    format!("{milliseconds}ms")
 }
 
 fn decode_skill_row(row: &Row) -> Result<SkillTable, TableError> {

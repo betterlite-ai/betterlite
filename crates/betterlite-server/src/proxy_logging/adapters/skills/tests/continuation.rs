@@ -54,7 +54,7 @@ impl ScriptedServer {
         let recorded = Arc::clone(&requests);
         let mut workers = JoinSet::new();
         workers.spawn_blocking(move || {
-            serve_script(listener, responses, recorded);
+            serve_script(&listener, responses, &recorded);
         });
         Self {
             address,
@@ -75,11 +75,7 @@ impl ScriptedServer {
     }
 }
 
-fn serve_script(
-    listener: TcpListener,
-    responses: Vec<Vec<u8>>,
-    requests: Arc<Mutex<Vec<Request>>>,
-) {
+fn serve_script(listener: &TcpListener, responses: Vec<Vec<u8>>, requests: &Mutex<Vec<Request>>) {
     for response in responses {
         let (mut stream, _peer) = listener.accept().unwrap();
         let request = read_request(&mut stream).unwrap();
@@ -174,7 +170,7 @@ const ADVISOR_FIELDS: &[(&str, &str)] = &[
 
 fn assert_fields(body: &JsonValue, fields: &[(&str, &str)]) {
     for (pointer, expected) in fields {
-        assert_eq!(text_at(body, *pointer), Some(*expected));
+        assert_eq!(text_at(body, pointer), Some(*expected));
     }
 }
 

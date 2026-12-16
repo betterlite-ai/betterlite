@@ -47,10 +47,10 @@ use self::support::{
     MESSAGE, STREAM, anthropic_config, caller, capture, dispatch_input, no_database_config, object,
     principal,
 };
-use super::advisor::{AdvisorTransport, build_ports};
+use super::advisor::{AdvisorPorts, AdvisorTransport, build_ports};
 use super::lookup::SkillsLookup;
 use super::messages::{MessagesDispatchAdapter, MessagesDispatchAdapterError, request_map};
-use super::repository::{OwnedSkillRepository, SKILL_LOOKUP_TIMEOUT};
+use super::repository::{OwnedSkillRepository, SKILL_LOOKUP_TIMEOUT, statement_timeout_setting};
 use super::skills_hook;
 
 struct CountingLookup {
@@ -373,6 +373,25 @@ fn skills_request_map_refuses_client_handle() {
 }
 
 #[test]
+fn skills_statement_timeout_setting_clamps_lookup_deadline() {
+    assert_eq!(statement_timeout_setting(Duration::from_millis(50)), "50ms");
+    assert_eq!(statement_timeout_setting(Duration::ZERO), "1ms");
+    let huge = Duration::from_millis(u64::MAX);
+    assert_eq!(statement_timeout_setting(huge), "2147483647ms");
+}
+
+fn assert_transport_conflicts(
+    ports: &AdvisorPorts,
+    data: &JsonMap,
+    model: &str,
+    specific_deployment: bool,
+    expected: &[&str],
+) {
+    let conflicts = ports.transport_conflicts(data, model, specific_deployment);
+    assert_eq!(conflicts.as_slice(), expected);
+}
+
+#[test]
 fn skills_transport_conflicts_accept_matching_and_absent_fields() {
     let state = state_for(&anthropic_config("http://127.0.0.1:1"));
     let ports = build_ports(&state);
@@ -393,38 +412,18 @@ fn skills_transport_conflicts_accept_matching_and_absent_fields() {
         String::from("timeout"),
         JsonValue::from(deployment.timeout_seconds),
     );
-    assert!(
-        ports
-            .transport_conflicts(&matching, "messages-test", false)
-            .is_empty()
-    );
-    assert!(
-        ports
-            .transport_conflicts(&matching, &deployment.litellm_model, true)
-            .is_empty()
-    );
+    assert_transport_conflicts(&ports, &matching, "messages-test", false, &[]);
+    assert_transport_conflicts(&ports, &matching, &deployment.litellm_model, true, &[]);
     let conflicting =
         object(r#"{"api_base":"http://127.0.0.1:9","api_key":"sk-other","timeout":1}"#);
-    assert_eq!(
-        ports.transport_conflicts(&conflicting, &deployment.litellm_model, true),
-        vec!["api_base", "api_key", "timeout"]
-    );
-    assert_eq!(
-        ports.transport_conflicts(&conflicting, "messages-test", false),
-        vec!["api_base", "api_key", "timeout"]
-    );
+    let all = ["api_base", "api_key", "timeout"];
+    assert_transport_conflicts(&ports, &conflicting, "messages-test", false, &all);
+    assert_transport_conflicts(&ports, &conflicting, &deployment.litellm_model, true, &all);
     let nulls = object(r#"{"api_base":null,"api_key":null,"timeout":null}"#);
-    assert!(
-        ports
-            .transport_conflicts(&nulls, "messages-test", false)
-            .is_empty()
-    );
-    let unknown = object(r#"{"api_base":"http://127.0.0.1:9","api_key":"sk-other","timeout":1}"#);
-    assert!(
-        ports
-            .transport_conflicts(&unknown, "unlisted", false)
-            .is_empty()
-    );
+    assert_transport_conflicts(&ports, &nulls, "messages-test", false, &[]);
+    let without_transport = object(r#"{"model":"messages-test"}"#);
+    assert_transport_conflicts(&ports, &without_transport, "messages-test", false, &[]);
+    assert_transport_conflicts(&ports, &conflicting, "unlisted", false, &[]);
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use betterlite_core::skills::sandbox::programs::SESSION_LANG;
 use betterlite_core::skills::sandbox::session::{
-    RunResult, SdkFailure, SessionError, SessionOpener as _, SessionOptions,
+    RunResult, SandboxSession, SdkFailure, SessionError, SessionOpener as _, SessionOptions,
 };
 use betterlite_pyhost::host::{HostConfig, PythonHost};
 use betterlite_pyhost::optional_library::LibraryError;
@@ -239,15 +239,18 @@ async fn skills_sandbox_times_out_a_stalled_host_start() {
     ));
 }
 
-#[tokio::test]
-async fn skills_sandbox_prevents_duplicate_initializers_after_timeout() {
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let waiting = Arc::clone(&gate);
-    let entered = Arc::new(Notify::new());
-    let signal = Arc::clone(&entered);
-    let launches = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&launches);
-    let initializer: HostInitializer = Arc::new(move || {
+type StartGate = Arc<(Mutex<bool>, Condvar)>;
+
+fn stalled_initializer(
+    gate: &StartGate,
+    entered: &Arc<Notify>,
+    launches: &Arc<AtomicUsize>,
+    succeed: bool,
+) -> HostInitializer {
+    let waiting = Arc::clone(gate);
+    let signal = Arc::clone(entered);
+    let counted = Arc::clone(launches);
+    Arc::new(move || {
         let _previous = counted.fetch_add(1, Ordering::SeqCst);
         signal.notify_one();
         let (lock, wake) = &*waiting;
@@ -256,10 +259,46 @@ async fn skills_sandbox_prevents_duplicate_initializers_after_timeout() {
             released = wake.wait(released).unwrap_or_else(PoisonError::into_inner);
         }
         drop(released);
-        Err(SessionError::Start {
-            source: SdkFailure::from(String::from("released")),
-        })
-    });
+        if succeed {
+            start_host(true)
+        } else {
+            Err(SessionError::Start {
+                source: SdkFailure::from(String::from("released")),
+            })
+        }
+    })
+}
+
+fn release_gate(gate: &StartGate) {
+    let (lock, wake) = gate.as_ref();
+    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    wake.notify_all();
+}
+
+async fn wait_for_tasks(opener: &SdkSessions) {
+    opener.tasks.close();
+    timeout(Duration::from_secs(5), opener.tasks.wait())
+        .await
+        .unwrap();
+}
+
+async fn assert_run(session: &dyn SandboxSession, code: &str, output: &str) {
+    assert_eq!(
+        session.run(code).await.unwrap(),
+        RunResult {
+            exit_code: 0,
+            stdout: Some(String::from(output)),
+            stderr: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn skills_sandbox_prevents_duplicate_initializers_after_timeout() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let entered = Arc::new(Notify::new());
+    let launches = Arc::new(AtomicUsize::new(0));
+    let initializer = stalled_initializer(&gate, &entered, &launches, false);
     let opener = sessions(Duration::from_millis(50), initializer);
     let options = session_options();
     let Err(first) = opener.open(&options).await else {
@@ -280,18 +319,13 @@ async fn skills_sandbox_prevents_duplicate_initializers_after_timeout() {
         second,
         SessionError::Start { source } if source.message.contains("did not start within")
     ));
-    let (lock, wake) = &*gate;
-    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    wake.notify_all();
-    opener.tasks.close();
-    timeout(Duration::from_secs(5), opener.tasks.wait())
-        .await
-        .unwrap();
+    release_gate(&gate);
+    wait_for_tasks(&opener).await;
     assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
 }
 
 async fn wait_for_initialized(opener: &SdkSessions) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
     loop {
         let done = {
             let slot = opener
@@ -315,50 +349,30 @@ async fn wait_for_initialized(opener: &SdkSessions) {
 #[tokio::test]
 async fn skills_sandbox_retains_in_flight_start_across_caller_cancellation() {
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let waiting = Arc::clone(&gate);
     let entered = Arc::new(Notify::new());
-    let signal = Arc::clone(&entered);
     let launches = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&launches);
-    let initializer: HostInitializer = Arc::new(move || {
-        let _previous = counted.fetch_add(1, Ordering::SeqCst);
-        signal.notify_one();
-        let (lock, wake) = &*waiting;
-        let mut released = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        while !*released {
-            released = wake.wait(released).unwrap_or_else(PoisonError::into_inner);
-        }
-        drop(released);
-        start_host(true)
-    });
+    let initializer = stalled_initializer(&gate, &entered, &launches, true);
     let opener = sessions(Duration::from_secs(5), initializer);
     let options = session_options();
-    let Err(_elapsed) = timeout(Duration::from_millis(50), opener.open(&options)).await else {
+    let Err(_first_elapsed) = timeout(Duration::from_millis(50), opener.open(&options)).await
+    else {
         panic!("the sandbox opened before the stalled host start was released");
     };
     timeout(Duration::from_secs(5), entered.notified())
         .await
         .unwrap();
-    let Err(_elapsed) = timeout(Duration::from_millis(50), opener.open(&options)).await else {
+    let Err(_second_elapsed) = timeout(Duration::from_millis(50), opener.open(&options)).await
+    else {
         panic!("the sandbox opened while the host start was still stalled");
     };
     assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
-    let (lock, wake) = &*gate;
-    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    wake.notify_all();
+    release_gate(&gate);
     timeout(Duration::from_secs(5), wait_for_initialized(&opener))
         .await
         .unwrap();
     let session = opener.open(&options).await.unwrap();
     assert_eq!(launches.load(Ordering::SeqCst), 1_usize);
-    assert_eq!(
-        session.run("print(1)").await.unwrap(),
-        RunResult {
-            exit_code: 0,
-            stdout: Some(String::from("out:print(1)")),
-            stderr: None,
-        }
-    );
+    assert_run(session.as_ref(), "print(1)", "out:print(1)").await;
     session.close().await.unwrap();
 }
 

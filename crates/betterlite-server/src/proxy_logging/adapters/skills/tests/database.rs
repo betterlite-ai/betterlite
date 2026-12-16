@@ -59,11 +59,11 @@ async fn database_with_wait(max_size: usize, wait_millis: Option<u64>) -> (Postg
     let config = fixture.options.url.expose_secret().parse().unwrap();
     let manager = Manager::new(config, NoTls);
     let builder = Pool::builder(manager).max_size(max_size);
-    let builder = match wait_millis {
+    let configured = match wait_millis {
         Some(millis) => builder.timeouts(Timeouts::wait_millis(millis)),
         None => builder,
     };
-    let pool = builder.build().unwrap();
+    let pool = configured.build().unwrap();
     (fixture, pool)
 }
 
@@ -351,9 +351,9 @@ async fn skills_lookup_timeout_retains_elapsed_cause() {
     let held = pool.get().await.unwrap();
     let repository = owned_repository(&pool, Duration::from_secs(5));
     let ids: SkillIdSource = Arc::new(|| "00000000-0000-4000-8000-000000000000".to_owned());
-    let store = HostedSkillStore::new(repository, ids, media_clock()).unwrap();
+    let hosted = HostedSkillStore::new(repository, ids, media_clock()).unwrap();
     let lookup = SkillsLookup {
-        store: Some(store),
+        store: Some(hosted),
         lookup_timeout: Duration::from_millis(50),
     };
     let Some(store) = lookup.store.as_ref() else {
