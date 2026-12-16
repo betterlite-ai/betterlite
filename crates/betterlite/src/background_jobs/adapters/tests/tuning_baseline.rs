@@ -28,6 +28,7 @@ use clap::Parser;
 use deadpool_postgres::{Client as PooledClient, Manager, Pool};
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
@@ -193,6 +194,7 @@ fn router_handle(specs: Vec<DeploymentSpec>) -> Arc<RouterHandle> {
         search_tools: Vec::new(),
         cache_responses: false,
         construction: ConstructionSettings::default(),
+        timezones: TimeZoneDatabase::from_env(),
     })
     .expect("an empty router builds");
     let mut catalog = DeploymentCatalog::default();
