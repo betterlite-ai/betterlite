@@ -16,13 +16,14 @@ use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
 use betterlite_logging::logging_privacy::request::Decision;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Extra;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::reasoning_models::DropParams;
 use betterlite_openai::speech::request::SpeechOptions;
+use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_redact::secret::Redactor;
 use betterlite_vertex::credential_sources::getters::VertexParams;
@@ -34,6 +35,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::future::ready;
+use std::sync::Arc;
 use std::time::Duration;
 
 struct Fixture {
@@ -105,6 +107,93 @@ fn target() -> Target {
     Target::resolve(params, &defaults, Some("https://vertex.test"))
 }
 
+fn speech_env(redactor: &Redactor) -> PrePostEnv<'_> {
+    PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor,
+        log: &TracingSink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now: Utc::now().fixed_offset(),
+    }
+}
+
+async fn speech_reply(model: &str, voice: &str, fixture: &Fixture) -> SpeechResponse {
+    let catalog = BundledCatalog::default().get();
+    let audio = Audio {
+        mint: fixture,
+        transport: fixture,
+        catalog: &catalog,
+        target: target(),
+        drop: DropParams::default(),
+    };
+    let selected: SpeechVoice = serde_json::from_str(voice).unwrap();
+    let redactor = Redactor::new(4).unwrap();
+    let env = speech_env(&redactor);
+    let mut state = logging_state(&redactor, "speech", model, "test", &Extra::new()).unwrap();
+    let mut log = LogContext {
+        state: &mut state,
+        env: &env,
+    };
+    audio
+        .speech(
+            SpeechInput {
+                model,
+                input: "hello",
+                voice: Some(&selected),
+                options: &SpeechOptions::default(),
+                api_key: Some(&SecretString::from("ignored")),
+                client: None,
+                timeout: Duration::from_secs(8),
+                aspeech: model != "lyria-002",
+            },
+            &mut log,
+        )
+        .await
+        .unwrap()
+}
+
+fn deployment_case() -> (ChatDeployment, Fixture, VertexSettings, Arc<ModelCatalog>) {
+    let source = "
+model_list:
+  - model_name: speaker
+    litellm_params: {model: vertex_ai/test, api_base: https://vertex.test}
+";
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .unwrap();
+    let mut deployment = ChatDeployment::resolve(
+        config.model_list.first().unwrap(),
+        &OpenAiDefaults::default(),
+    )
+    .unwrap();
+    deployment.vertex_location = Some(String::from("us-east1"));
+    deployment.vertex_project = Some(String::from("deployment"));
+    deployment.vertex_credentials = Some(SecretString::from("trusted"));
+    let fixture = Fixture {
+        path: "/",
+        fragment: "",
+        reply: "",
+    };
+    let catalog = BundledCatalog::default().get();
+    let settings = VertexSettings {
+        project: Some(String::from("fallback")),
+        location: None,
+        credentials: None,
+        adc: AdcEnvironment::default(),
+        default_video_duration_seconds: 8,
+    };
+    (deployment, fixture, settings, catalog)
+}
+
 #[rstest]
 #[case::object_voice_name(
     "tts",
@@ -134,51 +223,7 @@ async fn credential_propagation(
         fragment,
         reply,
     };
-    let catalog = BundledCatalog::default().get();
-    let audio = Audio {
-        mint: &fixture,
-        transport: &fixture,
-        catalog: &catalog,
-        target: target(),
-        drop: DropParams::default(),
-    };
-    let selected: SpeechVoice = serde_json::from_str(voice).unwrap();
-    let redactor = Redactor::new(4).unwrap();
-    let env = PrePostEnv {
-        debug: DebugSettings::default(),
-        globals: GlobalFlags::default(),
-        decision: Decision {
-            content: false,
-            key_info: false,
-        },
-        redactor: &redactor,
-        log: &TracingSink,
-        input_callbacks: &[],
-        sentry: None,
-        logger_fn: None,
-        now: Utc::now().fixed_offset(),
-    };
-    let mut state = logging_state(&redactor, "speech", model, "test", &Extra::new()).unwrap();
-    let mut log = LogContext {
-        state: &mut state,
-        env: &env,
-    };
-    let response = audio
-        .speech(
-            SpeechInput {
-                model,
-                input: "hello",
-                voice: Some(&selected),
-                options: &SpeechOptions::default(),
-                api_key: Some(&SecretString::from("ignored")),
-                client: None,
-                timeout: Duration::from_secs(8),
-                aspeech: model != "lyria-002",
-            },
-            &mut log,
-        )
-        .await
-        .unwrap();
+    let response = speech_reply(model, voice, &fixture).await;
     assert_eq!(response.content_type.as_deref(), Some("audio/mpeg"));
     assert_eq!(response.content(20).await.unwrap(), b"ID3");
 }
@@ -245,37 +290,7 @@ fn refusal_keeps_status() {
 
 #[test]
 fn deployment_overrides_settings() {
-    let source = "
-model_list:
-  - model_name: speaker
-    litellm_params: {model: vertex_ai/test, api_base: https://vertex.test}
-";
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(source)
-    .unwrap();
-    let mut deployment = ChatDeployment::resolve(
-        config.model_list.first().unwrap(),
-        &OpenAiDefaults::default(),
-    )
-    .unwrap();
-    deployment.vertex_location = Some(String::from("us-east1"));
-    deployment.vertex_project = Some(String::from("deployment"));
-    deployment.vertex_credentials = Some(SecretString::from("trusted"));
-    let fixture = Fixture {
-        path: "/",
-        fragment: "",
-        reply: "",
-    };
-    let catalog = BundledCatalog::default().get();
-    let settings = VertexSettings {
-        project: Some(String::from("fallback")),
-        location: None,
-        credentials: None,
-        adc: AdcEnvironment::default(),
-        default_video_duration_seconds: 8,
-    };
+    let (mut deployment, fixture, settings, catalog) = deployment_case();
     let audio = Audio::bind(&deployment, &settings, &fixture, &catalog, &fixture);
     assert_eq!(
         audio.target.api_base.as_deref(),

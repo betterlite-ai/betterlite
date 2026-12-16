@@ -18,6 +18,7 @@ use betterlite_vertex::vertex_image_identity::settings::ImageIdentitySettings;
 use betterlite_vertex::vertex_image_identity::target::ImageTarget;
 use http::HeaderMap;
 use rstest::rstest;
+use std::future::Future;
 use std::pin::Pin;
 use std::str;
 use std::sync::Arc;
@@ -76,6 +77,32 @@ impl TranscriptionTransport for Endpoint<'_> {
     }
 }
 
+fn dialect_image<'call>(
+    model: &'call str,
+    identity: &'call ImageIdentitySettings,
+    shaping: &'call Settings,
+) -> Image<'call> {
+    let params = VertexParams {
+        project: Some("demo-project"),
+        location: Some("us-east1"),
+        credentials: None,
+        ai_project: None,
+        ai_location: None,
+        ai_credentials: None,
+    };
+    Image {
+        target: ImageTarget {
+            model,
+            api_base: Some("https://vertex.test"),
+            params,
+        },
+        identity,
+        shaping,
+        timeout: Duration::from_secs(8),
+        created: 41,
+    }
+}
+
 #[rstest]
 #[case::imagen_generation("imagen-3.0-generate-002", false, "sampleCount", IMAGEN)]
 #[case::gemini_generation("gemini-2.5-flash-image", false, "candidateCount", GEMINI)]
@@ -90,25 +117,7 @@ async fn image_dialects(
 ) {
     let identity = ImageIdentitySettings::default();
     let shaping = Settings::default();
-    let params = VertexParams {
-        project: Some("demo-project"),
-        location: Some("us-east1"),
-        credentials: None,
-        ai_project: None,
-        ai_location: None,
-        ai_credentials: None,
-    };
-    let image = Image {
-        target: ImageTarget {
-            model,
-            api_base: Some("https://vertex.test"),
-            params,
-        },
-        identity: &identity,
-        shaping: &shaping,
-        timeout: Duration::from_secs(8),
-        created: 41,
-    };
+    let image = dialect_image(model, &identity, &shaping);
     let files = [ImageEditFile {
         content: b"GIF89a".to_vec(),
         name: None,

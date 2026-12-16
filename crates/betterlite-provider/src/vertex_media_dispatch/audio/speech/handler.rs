@@ -6,6 +6,7 @@ use crate::api::speech_provider_contract::{
 };
 use crate::prepared::body::convert;
 use crate::vertex_media_dispatch::audio::AudioError;
+use betterlite_core::api::studio_bindings::error::StudioBindingError;
 use betterlite_core::api::studio_bindings::headers::header_map;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::{
@@ -21,6 +22,7 @@ use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_prompts::arguments::json::Json;
+use betterlite_vertex::studio_interactions::credentials::RequestHeaders;
 use betterlite_vertex::vertex_lyria::mapping::SUPPORTED_OPENAI_PARAMS;
 use betterlite_vertex::vertex_speech::{mapping, request::TTS_API_URL};
 use http::HeaderMap;
@@ -134,21 +136,29 @@ impl<Transport: TranscriptionTransport> WriteTransport for Source<'_, Transport>
     }
 }
 
+fn build_source<'call, Transport: TranscriptionTransport>(
+    transport: &'call Transport,
+    headers: &RequestHeaders,
+    timeout: Duration,
+) -> Result<Source<'call, Transport>, StudioBindingError> {
+    let mut mapped = header_map(headers)?;
+    if let Some(value) = mapped.get_mut("authorization") {
+        value.set_sensitive(true);
+    }
+    Ok(Source {
+        transport,
+        headers: mapped,
+        timeout,
+    })
+}
+
 pub(super) async fn execute<Transport: TranscriptionTransport>(
     transport: &Transport,
-    call: &Call<'_>,
+    call: &Call<'_, '_>,
     outgoing: &Outgoing,
     log: &mut LogContext<'_, '_>,
 ) -> Result<BinaryContent, AudioError> {
-    let mut headers = header_map(&outgoing.headers)?;
-    if let Some(value) = headers.get_mut("authorization") {
-        value.set_sensitive(true);
-    }
-    let source = Source {
-        transport,
-        headers,
-        timeout: call.timeout,
-    };
+    let source = build_source(transport, &outgoing.headers, call.timeout)?;
     let deps = SpeechDeps {
         config: outgoing,
         source: &source,
@@ -159,12 +169,14 @@ pub(super) async fn execute<Transport: TranscriptionTransport>(
         api_base: Some(outgoing.url.clone()),
         ssl_verify: None,
     };
+    let optional_params = convert(call.options)?;
+    let litellm_params = call.litellm_params.handler_params()?;
     let request = speech_http::SpeechCall {
         model: call.model,
         input: call.input,
         voice: call.voice,
-        optional_params: &convert(call.options)?,
-        litellm_params: &call.litellm_params.handler_params()?,
+        optional_params: &optional_params,
+        litellm_params: &litellm_params,
         extra_headers: Some(&call.options.extra_headers),
         params: &params,
         timeout: Some(call.timeout),

@@ -6,6 +6,7 @@ use betterlite_context::media_config_selection::text_to_speech::{
     TextToSpeechConfigTag, select_text_to_speech,
 };
 use betterlite_core::api::vertex_media_bindings::{SNIFF_AUDIO, SpeechCall, SpeechInput};
+use betterlite_http::error::HttpError;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::files::transport::StreamReply;
 use betterlite_openai::openai_base_config::Object;
@@ -21,7 +22,7 @@ use betterlite_vertex::vertex_speech::{
     audio::{BinaryAudio, decode_vertex_speech_audio},
     mapping, request as synthesis,
 };
-use futures_util::stream;
+use futures_util::stream::{self, StreamExt as _};
 use http::HeaderMap;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -33,7 +34,7 @@ struct Outgoing {
     music: bool,
 }
 
-type Call<'call> = SpeechCall<'call, &'call Target>;
+type Call<'call, 'params> = SpeechCall<'call, &'params Target>;
 
 impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
     pub async fn speech(
@@ -66,65 +67,76 @@ impl<Transport: TranscriptionTransport> Audio<'_, Transport> {
     async fn prepare_audio(
         &self,
         tag: Option<TextToSpeechConfigTag>,
-        call: &Call<'_>,
+        call: &Call<'_, '_>,
         overlay: &LyriaOverlay<'_>,
     ) -> Result<Outgoing, AudioError> {
         if tag == Some(TextToSpeechConfigTag::VertexAILyria) {
-            let mapped = music::map_openai_params(
-                overlay,
-                call.model,
-                &convert(call.options)?,
-                None,
-                music::DropParams {
-                    call: self.drop.request,
-                    global: self.drop.global,
-                },
-            )?;
-            let request = lyria::LyriaCall {
-                model: call.model,
-                input: call.input,
-                optional_params: &mapped.params,
-                api_base: call.litellm_params.api_base.as_deref(),
-                credentials: call.litellm_params.credentials.as_ref(),
-                project: call.litellm_params.project.as_deref(),
-                location: call.litellm_params.location.as_deref(),
-            };
-            let prepared =
-                lyria::prepare_request(self.mint, overlay, &request, &call.options.extra_headers)
-                    .await?;
-            prepared_outgoing(prepared.url, prepared.headers, prepared.body, true)
-        } else if tag == Some(TextToSpeechConfigTag::VertexAI) {
-            let mapped = speech_mapping(call);
-            let request = synthesis::SpeechCall {
-                input: call.input,
-                voice: call.voice,
-                mapping: &mapped,
-                voice_dict: None,
-                credentials: call.litellm_params.credentials.as_ref(),
-                project: call.litellm_params.project.as_deref(),
-                location: call.litellm_params.location.as_deref(),
-            };
-            let prepared =
-                synthesis::prepare_request(self.mint, &request, &call.options.extra_headers)
-                    .await?;
-            prepared_outgoing(
-                synthesis::complete_url(call.litellm_params.api_base.as_deref()),
-                prepared.headers,
-                prepared.body,
-                false,
-            )
-        } else {
-            Err(AudioError::Operation(
-                OperationError::UnsupportedOperation {
-                    provider: "vertex_ai".to_owned(),
-                    operation: "speech".to_owned(),
-                },
-            ))
+            return self.prepare_lyria(call, overlay).await;
         }
+        if tag == Some(TextToSpeechConfigTag::VertexAI) {
+            return self.prepare_synthesis(call).await;
+        }
+        Err(AudioError::Operation(
+            OperationError::UnsupportedOperation {
+                provider: "vertex_ai".to_owned(),
+                operation: "speech".to_owned(),
+            },
+        ))
+    }
+
+    async fn prepare_lyria(
+        &self,
+        call: &Call<'_, '_>,
+        overlay: &LyriaOverlay<'_>,
+    ) -> Result<Outgoing, AudioError> {
+        let mapped = music::map_openai_params(
+            overlay,
+            call.model,
+            &convert(call.options)?,
+            None,
+            music::DropParams {
+                call: self.drop.request,
+                global: self.drop.global,
+            },
+        )?;
+        let request = lyria::LyriaCall {
+            model: call.model,
+            input: call.input,
+            optional_params: &mapped.params,
+            api_base: call.litellm_params.api_base.as_deref(),
+            credentials: call.litellm_params.credentials.as_ref(),
+            project: call.litellm_params.project.as_deref(),
+            location: call.litellm_params.location.as_deref(),
+        };
+        let prepared =
+            lyria::prepare_request(self.mint, overlay, &request, &call.options.extra_headers)
+                .await?;
+        prepared_outgoing(prepared.url, prepared.headers, prepared.body, true)
+    }
+
+    async fn prepare_synthesis(&self, call: &Call<'_, '_>) -> Result<Outgoing, AudioError> {
+        let mapped = speech_mapping(call);
+        let request = synthesis::SpeechCall {
+            input: call.input,
+            voice: call.voice,
+            mapping: &mapped,
+            voice_dict: None,
+            credentials: call.litellm_params.credentials.as_ref(),
+            project: call.litellm_params.project.as_deref(),
+            location: call.litellm_params.location.as_deref(),
+        };
+        let prepared =
+            synthesis::prepare_request(self.mint, &request, &call.options.extra_headers).await?;
+        prepared_outgoing(
+            synthesis::complete_url(call.litellm_params.api_base.as_deref()),
+            prepared.headers,
+            prepared.body,
+            false,
+        )
     }
 }
 
-fn speech_mapping(call: &Call<'_>) -> mapping::SpeechMapping {
+fn speech_mapping(call: &Call<'_, '_>) -> mapping::SpeechMapping {
     let options = mapping::SpeechOptionalParams {
         response_format: call
             .options
@@ -156,7 +168,7 @@ fn binary_response(audio: BinaryAudio) -> SpeechResponse {
     let mut response = SpeechResponse::from(StreamReply {
         status: audio.status,
         headers: HeaderMap::new(),
-        body: Box::pin(stream::iter([Ok(audio.bytes)])),
+        body: stream::iter([Ok::<Vec<u8>, HttpError>(audio.bytes)]).boxed(),
     });
     response.content_type = audio.content_type;
     response

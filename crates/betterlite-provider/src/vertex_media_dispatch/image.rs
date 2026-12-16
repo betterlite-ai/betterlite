@@ -51,6 +51,7 @@ use betterlite_vertex::vertex_imagen_generation::{
 };
 use std::time::Duration;
 use url::Url;
+mod error;
 mod tests;
 
 pub struct Image<'call> {
@@ -141,55 +142,69 @@ impl Image<'_> {
             Action::Generate {
                 prompt,
                 litellm_params,
-            } => {
-                let selected = generation_config(self.target.model);
-                let body = match selected {
-                    GenerationConfig::Gemini => {
-                        let mapped = gemini::options::map_openai_params(
-                            &convert(options)?,
-                            &Object::new(),
-                            self.shaping,
-                        )?;
-                        let request = gemini_generation_request(prompt, &mapped.params)?;
-                        serde_json::to_vec(&request)?
-                    }
-                    GenerationConfig::Imagen => {
-                        let mapped =
-                            imagen::options::map_openai_params(options, &ImageParams::new())?;
-                        let request = imagen_generation_request(prompt, &mapped, litellm_params);
-                        serde_json::to_vec(&request)?
-                    }
-                };
-                (Dialect::Generate(selected), body)
-            }
+            } => self.prepare_generate(prompt, litellm_params, options)?,
             Action::Edit {
                 prompt,
                 images,
                 mask,
-            } => {
-                let selected = edit_config(self.target.model);
-                let body = match selected {
-                    EditConfig::Gemini => {
-                        let mapped = gemini_edit::options::map_openai_params(options)?;
-                        let mut records: Vec<_> = images
-                            .iter()
-                            .map(|file| Some(GeminiEditFile::Bytes(&file.content)))
-                            .collect();
-                        let (payload, _files) = gemini_edit::request::transform_image_edit_request(
-                            prompt,
-                            &mut records,
-                            &mapped,
-                            &IMAGE_MIME,
-                        )?;
-                        serde_json::to_vec(&payload)?
-                    }
-                    EditConfig::Imagen => self.imagen_body(prompt, images, mask, options)?,
-                };
-                (Dialect::Edit(selected), body)
-            }
+            } => self.prepare_edit(prompt, images, mask, options)?,
         };
         let url = dialect.target_url(self.identity, &self.target)?;
         Ok(Prepared { url, body, dialect })
+    }
+
+    fn prepare_generate(
+        &self,
+        prompt: &str,
+        litellm_params: Option<&Json>,
+        options: &ImageParams,
+    ) -> Result<(Dialect, Vec<u8>), ImageError> {
+        let selected = generation_config(self.target.model);
+        let body = match selected {
+            GenerationConfig::Gemini => {
+                let mapped = gemini::options::map_openai_params(
+                    &convert(options)?,
+                    &Object::new(),
+                    self.shaping,
+                )?;
+                let request = gemini_generation_request(prompt, &mapped.params)?;
+                serde_json::to_vec(&request)?
+            }
+            GenerationConfig::Imagen => {
+                let mapped = imagen::options::map_openai_params(options, &ImageParams::new())?;
+                let request = imagen_generation_request(prompt, &mapped, litellm_params);
+                serde_json::to_vec(&request)?
+            }
+        };
+        Ok((Dialect::Generate(selected), body))
+    }
+
+    fn prepare_edit(
+        &self,
+        prompt: Option<&str>,
+        images: &[ImageEditFile],
+        mask: Option<&ImageEditFile>,
+        options: &ImageParams,
+    ) -> Result<(Dialect, Vec<u8>), ImageError> {
+        let selected = edit_config(self.target.model);
+        let body = match selected {
+            EditConfig::Gemini => {
+                let mapped = gemini_edit::options::map_openai_params(options)?;
+                let mut records: Vec<_> = images
+                    .iter()
+                    .map(|file| Some(GeminiEditFile::Bytes(file.content.as_slice())))
+                    .collect();
+                let (payload, _files) = gemini_edit::request::transform_image_edit_request(
+                    prompt,
+                    &mut records,
+                    &mapped,
+                    &IMAGE_MIME,
+                )?;
+                serde_json::to_vec(&payload)?
+            }
+            EditConfig::Imagen => self.imagen_body(prompt, images, mask, options)?,
+        };
+        Ok((Dialect::Edit(selected), body))
     }
 
     fn imagen_body(
@@ -202,10 +217,11 @@ impl Image<'_> {
         let mapped = imagen_edit::options::map_openai_params(options)?;
         let bytes = |file: &ImageEditFile| ImagenFileInput::Bytes(file.content.clone());
         let mut records: Vec<_> = images.iter().map(|file| Some(bytes(file))).collect();
+        let uploads = Some(records.as_mut_slice());
         let mut stencil = mask.map(bytes);
         let (payload, _files) = imagen_edit::request::transform_image_edit_request(
             prompt,
-            Some(&mut records),
+            uploads,
             stencil.as_mut(),
             &mapped,
             self.shaping.max_recurse_depth,
@@ -255,7 +271,19 @@ impl Dialect {
             )?,
         };
         let response = decode_image_reply(&normalized, created)?;
-        let body = convert(&response)?;
+        let mut body = convert(&response)?;
+        if let Json::Object(fields) = &mut body
+            && let Some(Json::Object(usage)) = fields.get_mut("usage")
+        {
+            for alias in [
+                "prompt_tokens",
+                "prompt_tokens_details",
+                "completion_tokens",
+                "completion_tokens_details",
+            ] {
+                usage.shift_remove(alias);
+            }
+        }
         Ok((response, body))
     }
 }

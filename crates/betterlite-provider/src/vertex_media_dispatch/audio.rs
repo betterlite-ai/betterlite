@@ -180,13 +180,8 @@ impl AudioError {
         let status = mapped
             .as_ref()
             .map_or_else(|| facts.status_code.unwrap_or(500), |meta| meta.status_code);
-        let field = |value| match value {
-            WireField::Missing(_) => Some(String::from("None")),
-            WireField::Text(text) => Some(text),
-            WireField::Null => None,
-        };
         let (error_type, param) = mapped.map_or((None, None), |meta| {
-            (field(meta.error_type), field(meta.param))
+            (wire_text(meta.error_type), wire_text(meta.param))
         });
         Box::new(ProxyException::new(ProxyExceptionInit {
             message: format!("Vertex audio request failed with status {status}"),
@@ -200,7 +195,7 @@ impl AudioError {
     }
 
     #[must_use]
-    const fn status(&self) -> Option<u16> {
+    fn status(&self) -> Option<u16> {
         match self {
             Self::Operation(OperationError::Provider { response }) => Some(response.status),
             Self::Recognition(error) => error.status_code(),
@@ -215,6 +210,14 @@ impl AudioError {
             | Self::Speech(_)
             | Self::Encode(_) => None,
         }
+    }
+}
+
+fn wire_text(value: WireField) -> Option<String> {
+    match value {
+        WireField::Missing(_) => Some(String::from("None")),
+        WireField::Text(text) => Some(text),
+        WireField::Null => None,
     }
 }
 

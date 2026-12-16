@@ -23,6 +23,7 @@ use url::Url;
 
 pub mod audio;
 pub mod image;
+pub mod image_media;
 pub mod rerank;
 mod tests;
 

@@ -5,12 +5,13 @@ use crate::api::rerank_operations::logging::logging_state;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::api::rerank_provider_plan::call::ReturnDocuments;
 use betterlite_core::api::rerank_provider_plan::dispatch::{
-    OptionsRequest, Params, RerankOperations, SendRequest,
+    OptionsRequest, Params, RerankOperations as _, SendRequest,
 };
 use betterlite_core::api::rerank_provider_plan::selection::SelectedConfig;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Extra;
 use betterlite_openai::api::rerank_contracts::records::RerankDocument;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
@@ -51,56 +52,76 @@ impl TranscriptionTransport for Discovery {
         })
     }
 }
-#[tokio::test]
-async fn rerank_uses_global_target() {
-    let settings = VertexSettings::default();
-    let mint = ProjectOnlyMint {
-        project: "project-id".to_owned(),
-    };
-    let rank = Ranking {
-        settings: &settings,
-        params: VertexParams::default(),
-        mint: &mint,
-        transport: &Discovery,
-        timeout: Duration::from_secs(4),
-    };
-    let documents = [RerankDocument::Text("garden flowers".to_owned())];
-    let model = "semantic-ranker-default@latest";
-    let config = SelectedConfig::VertexAi;
-    let provider = "vertex_ai";
-    let query = "plants";
-    let top_n = Some(1);
-    let return_documents = ReturnDocuments::Value(false);
-    let mapped = rank
-        .map_options(OptionsRequest {
-            model,
-            config,
-            query,
-            documents: &documents,
-            top_n,
-            return_documents,
-            drop_params: false,
-            custom_llm_provider: Some(provider),
-            rank_fields: None,
-            max_chunks_per_doc: None,
-            max_tokens_per_doc: None,
-            instruction: None,
-            non_default_params: &mut Params::new(),
-        })
-        .unwrap();
-    let mut log = logging_state(
+struct RankFixture {
+    settings: VertexSettings,
+    mint: ProjectOnlyMint,
+    transport: Discovery,
+}
+
+fn rank_fixture() -> RankFixture {
+    RankFixture {
+        settings: VertexSettings::default(),
+        mint: ProjectOnlyMint {
+            project: "project-id".to_owned(),
+        },
+        transport: Discovery,
+    }
+}
+
+impl RankFixture {
+    fn rank(&self) -> Ranking<'_, Discovery> {
+        Ranking {
+            settings: &self.settings,
+            params: VertexParams::default(),
+            mint: &self.mint,
+            transport: &self.transport,
+            timeout: Duration::from_secs(4),
+        }
+    }
+}
+
+fn mapped_options(rank: &Ranking<'_, Discovery>, documents: &[RerankDocument]) -> Params {
+    rank.map_options(OptionsRequest {
+        model: "semantic-ranker-default@latest",
+        config: SelectedConfig::VertexAi,
+        query: "plants",
+        documents,
+        top_n: Some(1),
+        return_documents: ReturnDocuments::Value(false),
+        drop_params: false,
+        custom_llm_provider: Some("vertex_ai"),
+        rank_fields: None,
+        max_chunks_per_doc: None,
+        max_tokens_per_doc: None,
+        instruction: None,
+        non_default_params: &mut Params::new(),
+    })
+    .unwrap()
+}
+
+fn rank_log() -> LoggingState {
+    logging_state(
         &Redactor::new(4).unwrap(),
         "arerank",
-        model,
+        "semantic-ranker-default@latest",
         "call",
         &Extra::new(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn rerank_uses_global_target() {
+    let fixture = rank_fixture();
+    let rank = fixture.rank();
+    let documents = [RerankDocument::Text("garden flowers".to_owned())];
+    let mapped = mapped_options(&rank, &documents);
+    let mut log = rank_log();
     let request = SendRequest {
-        model,
-        config,
-        provider,
-        query,
+        config: SelectedConfig::VertexAi,
+        provider: "vertex_ai",
+        model: "semantic-ranker-default@latest",
+        query: "plants",
         documents: &documents,
         optional_params: &mapped,
         litellm_params: &Params::new(),
@@ -113,8 +134,8 @@ async fn rerank_uses_global_target() {
         )]),
         timeout_seconds: Some(2.0_f64),
         is_async: true,
-        top_n,
-        return_documents,
+        top_n: Some(1),
+        return_documents: ReturnDocuments::Value(false),
         rank_fields: None,
         max_chunks_per_doc: None,
         max_tokens_per_doc: None,

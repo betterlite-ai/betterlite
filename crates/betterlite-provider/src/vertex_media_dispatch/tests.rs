@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{Fetch, VertexMediaRequest, VertexMediaResult, Video};
+use super::{Fetch, VertexMediaPrepared, VertexMediaRequest, VertexMediaResult, Video};
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
@@ -20,9 +20,7 @@ const UTC: LocalTimeContext = LocalTimeContext {
     zone: TimeZone::UTC,
 };
 
-#[test]
-fn create_uses_image_reader() {
-    let mut image = Cursor::new(b"GIF89a".to_vec());
+fn created_prepared(image: &mut Cursor<Vec<u8>>) -> VertexMediaPrepared {
     let extra = Object::new();
     let request = Video::Create {
         model: "chosen",
@@ -31,7 +29,7 @@ fn create_uses_image_reader() {
             api_base: "https://vertex.test/models/chosen",
             extra: &extra,
             mapped: MappedParams {
-                image: Some(ImageInput::File(&mut image)),
+                image: Some(ImageInput::File(image)),
                 parameters: None,
                 resolution: None,
                 aspect_ratio: None,
@@ -39,7 +37,13 @@ fn create_uses_image_reader() {
             },
         },
     };
-    let prepared = VertexMediaRequest.prepare_video(request).unwrap();
+    VertexMediaRequest.prepare_video(request).unwrap()
+}
+
+#[test]
+fn create_uses_image_reader() {
+    let mut image = Cursor::new(b"GIF89a".to_vec());
+    let prepared = created_prepared(&mut image);
     assert_eq!(
         prepared.url,
         "https://vertex.test/models/chosen:predictLongRunning"
@@ -49,6 +53,12 @@ fn create_uses_image_reader() {
             .unwrap()
             .contains("image/gif")
     );
+}
+
+#[test]
+fn create_decodes_operation() {
+    let mut image = Cursor::new(b"GIF89a".to_vec());
+    let prepared = created_prepared(&mut image);
     let result = prepared
         .decode(REPLY, &VertexSettings::default(), 10, &UTC)
         .unwrap();

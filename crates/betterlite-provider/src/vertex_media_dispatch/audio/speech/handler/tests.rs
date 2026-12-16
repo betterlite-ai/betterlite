@@ -2,7 +2,7 @@
 
 use super::{Outgoing, Source};
 use crate::api::speech_provider_contract::{
-    ClassAttribute, SpeechMappingOptions, TextToSpeechConfig,
+    ClassAttribute, SpeechMappingOptions, TextToSpeechConfig as _,
 };
 use betterlite_core::api::vector_store_http_write::service::{
     ClientSource as _, WriteTransport as _,
@@ -34,7 +34,7 @@ fn synthesis_contract() {
     );
     assert_eq!(
         config.supported_openai_params("tts"),
-        ["voice", "response_format", "speed"]
+        ["voice", "response_format", "speed"].as_slice()
     );
     let optional: Object = serde_json::from_str(r#"{"response_format":"wav"}"#).unwrap();
     let options = SpeechMappingOptions {
@@ -48,7 +48,7 @@ fn synthesis_contract() {
     assert!(config.get_config().is_empty());
     assert_eq!(
         config.supported_openai_params("lyria-002"),
-        ["response_format"]
+        ["response_format"].as_slice()
     );
 }
 
