@@ -340,10 +340,10 @@ fn full_prices_preserve_all_catalog_views() {
     };
     let raw = prices.raw_cost_map_entry(model).unwrap();
     let info = prices.effective_model_info(model, provider).unwrap();
-    let priced = prices.effective_priced_model(model, provider).unwrap();
+    let resolved = prices.effective_priced_model(model, provider).unwrap();
     assert!(has_rate(&raw));
     assert!(has_rate(&info));
-    assert!(has_rate(&priced.record));
+    assert!(has_rate(&resolved.record));
     assert_eq!(service.lookup.cache.cache_info().misses, 0);
 }
 fn assert_soft(service: &HfService) {
