@@ -16,6 +16,7 @@ use betterlite_error::rate_limit::{
     InvalidRateLimitHeader, ProxyRateLimitError, ProxyRateLimitErrorInit,
 };
 use betterlite_models::decisions::Json;
+use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::structured::Payload;
 use betterlite_redis::cache_primitives::decode::CachedValue;
@@ -60,11 +61,15 @@ fn session_hooks_principal_reads_auth_fields() {
         ("agent_id", "agent-1"),
     ]);
     let principal = SessionPrincipal::from(&auth);
-    let digest = safe_hash_api_key("sk-test");
-    assert_eq!(principal.hashed_api_key.as_deref(), Some(digest.as_str()));
-    assert_eq!(principal.user_id.as_deref(), Some("user-1"));
-    assert_eq!(principal.team_id.as_deref(), Some("team-1"));
-    assert_eq!(principal.org_id.as_deref(), Some("org-1"));
+    let normalized = safe_hash_api_key("sk-test");
+    let digest = format!(
+        "~key:{}",
+        hash_token(&format!("sensitive-routing-key:{normalized}"))
+    );
+    assert_eq!(principal.tenant.as_deref(), Some(digest.as_str()));
+    assert_eq!(principal.user_id, Some("user-1"));
+    assert_eq!(principal.team_id, Some("team-1"));
+    assert_eq!(principal.org_id, Some("org-1"));
     let token_only = auth_fields(&[
         ("token", "shared-token"),
         ("user_id", "user-1"),
@@ -73,16 +78,16 @@ fn session_hooks_principal_reads_auth_fields() {
         ("agent_id", "agent-1"),
     ]);
     let unkeyed = SessionPrincipal::from(&token_only);
-    assert_eq!(unkeyed.hashed_api_key.as_deref(), None);
-    assert_eq!(unkeyed.user_id.as_deref(), Some("user-1"));
-    assert_eq!(unkeyed.team_id.as_deref(), Some("team-1"));
-    assert_eq!(unkeyed.org_id.as_deref(), Some("org-1"));
+    assert_eq!(unkeyed.tenant.as_deref(), None);
+    assert_eq!(unkeyed.user_id, Some("user-1"));
+    assert_eq!(unkeyed.team_id, Some("team-1"));
+    assert_eq!(unkeyed.org_id, Some("org-1"));
     let anonymous_auth = auth_fields(&[]);
     let anonymous = SessionPrincipal::from(&anonymous_auth);
-    assert_eq!(anonymous.hashed_api_key.as_deref(), None);
-    assert_eq!(anonymous.user_id.as_deref(), None);
-    assert_eq!(anonymous.team_id.as_deref(), None);
-    assert_eq!(anonymous.org_id.as_deref(), None);
+    assert_eq!(anonymous.tenant.as_deref(), None);
+    assert_eq!(anonymous.user_id, None);
+    assert_eq!(anonymous.team_id, None);
+    assert_eq!(anonymous.org_id, None);
 }
 
 fn session_of(text: &str) -> Option<String> {

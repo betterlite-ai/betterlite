@@ -14,6 +14,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_models::decisions::Json;
+use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis::redis_cache::RedisCache;
@@ -72,7 +73,9 @@ fn routing_key(tenant: &str, session_id: &str) -> String {
 }
 
 fn keyed_routing_key(api_key: &str, session_id: &str) -> String {
-    routing_key(&safe_hash_api_key(api_key), session_id)
+    let normalized = safe_hash_api_key(api_key);
+    let digest = hash_token(&format!("sensitive-routing-key:{normalized}"));
+    format!("{{sensitive_route_v2:key:{digest}:{session_id}}}:model")
 }
 
 fn model_of(data: &JsonMap) -> Option<&str> {
