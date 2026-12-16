@@ -23,7 +23,7 @@ fn opaque_naive_auth() -> UserAPIKeyAuth {
         ("budget_reset_at", "2026-06-01T12:00:00"),
     ]);
     {
-        let mut identity = request_identity(&mut auth);
+        let identity = request_identity(&mut auth);
         let _previous_span = identity.parent_span.replace(ParentOtelSpan::Opaque);
     }
     auth

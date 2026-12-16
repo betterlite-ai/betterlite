@@ -74,10 +74,8 @@ impl SensitiveRouting for SensitiveRoutingHook {
         user_api_key_dict: Option<&UserAPIKeyAuth>,
         guardrail_name: Option<&str>,
     ) {
-        let principal = match user_api_key_dict {
-            None => SessionPrincipal::default(),
-            Some(auth) => SessionPrincipal::from(auth),
-        };
+        let principal =
+            user_api_key_dict.map_or_else(SessionPrincipal::default, SessionPrincipal::from);
         let identity = PrincipalIdentity {
             hashed_api_key: principal.hashed_api_key.as_deref(),
             user_id: principal.user_id.as_deref(),
