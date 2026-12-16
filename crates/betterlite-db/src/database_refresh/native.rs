@@ -173,18 +173,16 @@ impl NativePool {
         })
     }
     #[must_use]
-    pub const fn pool(&self) -> &Pool {
-        &self.pool
-    }
-    #[must_use]
     pub fn store(&self) -> PostgresStore {
         PostgresStore {
             pool: Some(self.pool.clone()),
         }
     }
     pub async fn session(&self) -> Result<Client, NativePoolError> {
-        let checkout = self.pool.get().await;
-        checkout.map_err(|source| NativePoolError::Open { source })
+        self.pool
+            .get()
+            .await
+            .map_err(|source| NativePoolError::Open { source })
     }
 }
 

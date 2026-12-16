@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant as StdInstant};
 
-use deadpool_postgres::{Hook, HookError};
+use deadpool_postgres::{Hook, HookError, Pool};
 use tokio::sync::OwnedSemaphorePermit;
 use tracing::info;
 
@@ -43,6 +43,9 @@ pub trait NativePoolRecreate: Send + Sync {
     #[must_use]
     fn observe(&self) -> NativePoolState;
 
+    #[must_use]
+    fn pool(&self) -> &Pool;
+
     fn acquire_recreate_gate(&self, wait: Option<Duration>) -> RecreateGateFuture<'_>;
 
     fn recreate_locked(
@@ -59,6 +62,10 @@ impl NativePoolRecreate for NativePool {
             generation,
             connected,
         }
+    }
+
+    fn pool(&self) -> &Pool {
+        &self.pool
     }
 
     fn acquire_recreate_gate(&self, wait: Option<Duration>) -> RecreateGateFuture<'_> {
