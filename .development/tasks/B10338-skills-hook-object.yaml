@@ -62,6 +62,8 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "Placing the hook in the builtin map: B10336; calling skills_hook in application(): B8742; calling post_call_success_deployment from the deployment loop: B9825."
+  - "Routing the advisor call. It goes through GatewayMessagesDispatch, and deployment choice, routing strategy, priority, retries, fallbacks, access windows, timeouts and mock_response are the router's behavior behind that call; this task builds no routing of its own (architect, 12-17)."
+  - "Stopping a Python import that never returns. betterlite-pyhost has no terminate API and pyo3 cannot cancel a thread, so a stalled SDK import keeps its blocking thread and shutdown leaves it, as the WorkTracker abandons a timed-out job (architect, 12-17)."
 pitfalls:
   - "Start Python only on the first sandbox open; PythonHost::start at boot would load Python in every proxy."
 review_level: standard
