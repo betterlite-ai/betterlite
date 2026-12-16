@@ -1,0 +1,70 @@
+kind: http_scenario
+name: vertex-media-image-generation
+config: |-
+  model_list:
+    - model_name: vertex-imagen
+      litellm_params:
+        model: vertex_ai/imagen-3.0-generate-002
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+    - model_name: vertex-flash
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash-image
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: generation-v1
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: vertex-generation-v1}
+      body: {model: vertex-imagen, prompt: a red bike}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {predictions: [{bytesBase64Encoded: YWJj}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: Each proxy timestamps its image reply independently.}
+  - name: generation-short
+    request:
+      method: POST
+      path: /images/generations
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: vertex-generation-short}
+      body: {model: vertex-flash, prompt: a red bike}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {candidates: [{content: {parts: [{inlineData: {mimeType: image/gif, data: YWJj}}]}}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: Each proxy timestamps its image reply independently.}
+  - name: generation-deployment
+    request:
+      method: POST
+      path: /openai/deployments/vertex-imagen/images/generations
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: vertex-generation-deployment}
+      body: {model: vertex-imagen, prompt: a red bike}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {predictions: [{bytesBase64Encoded: YWJj}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: Each proxy timestamps its image reply independently.}

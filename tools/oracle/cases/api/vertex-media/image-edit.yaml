@@ -1,0 +1,85 @@
+kind: http_scenario
+name: vertex-media-image-edit
+config: |-
+  model_list:
+    - model_name: vertex-imagen
+      litellm_params:
+        model: vertex_ai/imagen-3.0-capability-001
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+    - model_name: vertex-flash
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash-image
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: edit-v1
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: vertex-edit-v1}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: vertex-imagen}
+          - {name: prompt, text: add a basket}
+          - {name: image, filename: a.gif, content_type: image/gif, text: GIF89a-pixels}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {predictions: [{bytesBase64Encoded: YWJj}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: Each proxy timestamps its image reply independently.}
+  - name: edit-short
+    request:
+      method: POST
+      path: /images/edits
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: vertex-edit-short}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: vertex-flash}
+          - {name: prompt, text: add a basket}
+          - {name: image, filename: a.gif, content_type: image/gif, text: GIF89a-pixels}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {candidates: [{content: {parts: [{inlineData: {mimeType: image/gif, data: YWJj}}]}}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: Each proxy timestamps its image reply independently.}
+  - name: edit-deployment
+    request:
+      method: POST
+      path: /openai/deployments/vertex-imagen/images/edits
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: vertex-edit-deployment}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: vertex-imagen}
+          - {name: prompt, text: add a basket}
+          - {name: image, filename: a.gif, content_type: image/gif, text: GIF89a-pixels}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {predictions: [{bytesBase64Encoded: YWJj}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [content-type]
+      body: whole
+      ignore:
+        - {pointer: /created, why: Each proxy timestamps its image reply independently.}
