@@ -31,6 +31,18 @@ fn global_request(call_id: &str) -> JsonMap {
     data
 }
 
+fn remember_rejected_calls(fixture: &LegacyFixture, count: u32) {
+    let handler = &fixture.limiter.handler;
+    for index in 0..count {
+        let mut data = request("{}");
+        data.insert(
+            String::from("litellm_call_id"),
+            JsonValue::String(format!("call-{index}")),
+        );
+        handler.remember_rejection(&data);
+    }
+}
+
 #[tokio::test]
 async fn legacy_failure_logger_keeps_slot_for_rejected_call_without_error_text() {
     let fixture = fixture();
@@ -108,12 +120,7 @@ fn legacy_rejection_ledger_keeps_most_recent_calls() {
     numeric.insert(String::from("litellm_call_id"), JsonValue::from(7_i64));
     handler.remember_rejection(&numeric);
     handler.remember_rejection(&request("{}"));
-    for index in 0..1025_u32 {
-        let call_id = format!("call-{index}");
-        let mut data = request("{}");
-        data.insert(String::from("litellm_call_id"), JsonValue::String(call_id));
-        handler.remember_rejection(&data);
-    }
+    remember_rejected_calls(&fixture, 1025_u32);
     assert!(!handler.take_rejected_call(Some("call-0")));
     assert!(handler.take_rejected_call(Some("call-1024")));
     assert!(!handler.take_rejected_call(Some("call-1024")));
@@ -125,9 +132,8 @@ async fn legacy_global_rejection_failure_keeps_global_and_key_counts() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1"}"#);
     let hash = hashed_key(&auth);
-    for call_id in ["global-1", "global-2"] {
-        admit_global(&fixture, &auth, call_id).await;
-    }
+    admit_global(&fixture, &auth, "global-1").await;
+    admit_global(&fixture, &auth, "global-2").await;
     let mut refused_data = global_request("global-3");
     let refused = admit(&fixture.limiter, &auth, &mut refused_data)
         .await
