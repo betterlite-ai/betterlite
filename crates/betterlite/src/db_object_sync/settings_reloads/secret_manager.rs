@@ -124,16 +124,14 @@ impl RetireWorker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop();
-        match reserved {
-            Some(permit) => Ok(permit),
-            None => {
-                let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
-                sender
-                    .clone()
-                    .try_reserve_owned()
-                    .map_err(RetireWorkerError::from)
-            }
-        }
+        let Some(permit) = reserved else {
+            let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
+            return sender
+                .clone()
+                .try_reserve_owned()
+                .map_err(RetireWorkerError::from);
+        };
+        Ok(permit)
     }
 }
 

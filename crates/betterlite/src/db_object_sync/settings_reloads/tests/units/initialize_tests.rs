@@ -7,7 +7,7 @@ use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
-use betterlite_server_ops::db_settings_reload::ports::SecretManagerSelection;
+use betterlite_server_ops::db_settings_reload::ports::SecretManagerSelection as _;
 
 use crate::db_object_sync::settings_reloads::secret_manager::SelectingSecretManager;
 
