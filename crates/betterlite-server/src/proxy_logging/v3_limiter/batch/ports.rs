@@ -44,7 +44,8 @@ impl LimiterPortError {
 #[must_use]
 pub fn principal_from_auth(auth: &UserAPIKeyAuth) -> Result<BatchLimitPrincipal, LimiterPortError> {
     let text = serde_json::to_string(auth).map_err(LimiterPortError::Principal)?;
-    let fields: BTreeMap<String, JsonData> =
+    let mut fields: BTreeMap<String, JsonData> =
         serde_json::from_str(&text).map_err(LimiterPortError::Principal)?;
+    fields.retain(|_, value| !matches!(value, JsonData::Null));
     Ok(BatchLimitPrincipal(fields))
 }
