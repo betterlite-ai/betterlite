@@ -2,10 +2,9 @@ use super::ports::files::{KeyModelAccess, ProviderFileRuntime, ProviderFileSourc
 use super::ports::inputs::InputTokenCounterPort;
 use super::{BatchRateLimiter, BatchShared};
 use crate::proxy_logging::v3_limiter::build_batch_store;
-use betterlite_core::api::batch_enqueued_reserve::BatchEnqueuedTokenStore;
 use betterlite_core::api::batch_input_accounting::ports::{BatchFileSource, BatchModelAccess};
 use betterlite_core::api::batch_output_usage::tokens::BatchTokenCounter;
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use std::{convert::Infallible, sync::Arc};
 pub struct BatchPorts<Files, Access> {
@@ -18,10 +17,7 @@ pub(crate) fn install_batch_limiter(
     shared: BatchShared,
     runtime: Option<ProviderFileRuntime>,
 ) -> Arc<dyn BatchEnqueuedTokenStore> {
-    let files = match runtime {
-        Some(runtime) => ProviderFileSource::new(runtime),
-        None => ProviderFileSource::<ProxiedClient>::default(),
-    };
+    let files = runtime.map_or_else(ProviderFileSource::default, ProviderFileSource::new);
     install_batch_with_ports(
         hook,
         shared,
@@ -43,7 +39,7 @@ where
 {
     let store = build_batch_store(&mut shared);
     let counter = match ports.counter {
-        Some(counter) => counter,
+        Some(configured) => configured,
         None => Arc::new(InputTokenCounterPort {
             counter: Arc::clone(&hook.input_tokens),
         }),

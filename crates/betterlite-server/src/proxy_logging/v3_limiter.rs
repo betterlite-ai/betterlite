@@ -40,9 +40,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::proxy_logging::v3_limiter::batch::install::install_batch_limiter;
 use crate::proxy_logging::v3_limiter::batch::ports::files::ProviderFileRuntime;
-use crate::proxy_logging::v3_limiter::caches::{
-    UsageBatchTokenStore, UsageCachePorts, UsageLocalStore,
-};
+use crate::proxy_logging::v3_limiter::caches::{UsageBatchTokenStore, UsageCachePorts};
 use crate::proxy_logging::v3_limiter::scripts::{
     BatchScripts, POP_RESERVATION_SCRIPT, REFUND_ENQUEUED_TOKENS_SCRIPT,
     RESERVE_ENQUEUED_TOKENS_SCRIPT, SAVE_RESERVATION_SCRIPT, SystemLimiterClock, script_registrar,
