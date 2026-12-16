@@ -19,6 +19,7 @@ use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::passthrough::caller_headers::header_sets::MAPPED_ROUTE_CALLER_KEY_HEADER;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json as DecisionJson;
 use rstest::rstest;
@@ -26,9 +27,6 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::with_key_auth;
-use crate::auth::auth_route_patterns::key_auth::websocket_body::{
-    seeded_request_body, websocket_synthetic_body,
-};
 use crate::auth::auth_route_patterns::key_auth::{
     is_form_content_type, is_websocket_path, websocket_key_from_sources,
 };
@@ -67,7 +65,10 @@ async fn sensitivity_handler(
     let every_credential_sensitive = CREDENTIAL_HEADERS
         .iter()
         .all(|name| headers.get_all(*name).iter().all(HeaderValue::is_sensitive));
-    if headers.contains_key("authorization") && every_credential_sensitive {
+    if headers.contains_key("authorization")
+        && every_credential_sensitive
+        && !headers.contains_key("sec-websocket-protocol")
+    {
         StatusCode::OK
     } else {
         StatusCode::INTERNAL_SERVER_ERROR
@@ -347,66 +348,41 @@ async fn websocket_handler_unauthorized_stays_unauthorized() {
     assert_eq!(&*body, b"handler unauthorized");
 }
 
-#[tokio::test]
-async fn websocket_upgrade_headers_are_case_insensitive() {
-    let state = state_with_master_key();
-    let request = Request::get("/v1/realtime")
-        .header("CoNnEcTiOn", "upGRADE")
-        .header("UpGrAdE", "WEBsocket")
-        .header("sec-websocket-protocol", PROTOCOL_KEY)
-        .body(Body::empty())
-        .unwrap();
-    let response = keyed_router(&state, "/v1/realtime")
+async fn connection_response(connection: &str, upgrade: Option<&str>) -> Response {
+    let mut builder = Request::get("/v1/realtime")
+        .header("CoNnEcTiOn", connection)
+        .header("sec-websocket-protocol", PROTOCOL_KEY);
+    if let Some(value) = upgrade {
+        builder = builder.header("UpGrAdE", value);
+    }
+    let request = builder.body(Body::empty()).unwrap();
+    keyed_router(&state_with_master_key(), "/v1/realtime")
         .oneshot(request)
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn websocket_upgrade_headers_are_case_insensitive() {
+    let response = connection_response("upGRADE", Some("WEBsocket")).await;
     assert_master_key_reached(response).await;
 }
 
 #[tokio::test]
 async fn websocket_mixed_connection_tokens_reach_handler() {
-    let state = state_with_master_key();
-    let request = Request::get("/v1/realtime")
-        .header("connection", "keep-alive, Upgrade")
-        .header("upgrade", "WebSocket")
-        .header("sec-websocket-protocol", PROTOCOL_KEY)
-        .body(Body::empty())
-        .unwrap();
-    let response = keyed_router(&state, "/v1/realtime")
-        .oneshot(request)
-        .await
-        .unwrap();
+    let response = connection_response("keep-alive, Upgrade", Some("WebSocket")).await;
     assert_master_key_reached(response).await;
 }
 
 #[tokio::test]
 async fn websocket_connection_lookalike_token_keeps_http_check() {
-    let state = state_with_master_key();
-    let request = Request::get("/v1/realtime")
-        .header("connection", "keep-alive, upgraded")
-        .header("upgrade", "websocket")
-        .header("sec-websocket-protocol", PROTOCOL_KEY)
-        .body(Body::empty())
-        .unwrap();
-    let response = keyed_router(&state, "/v1/realtime")
-        .oneshot(request)
-        .await
-        .unwrap();
+    let response = connection_response("keep-alive, upgraded", Some("websocket")).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn websocket_missing_upgrade_header_keeps_http_check() {
-    let state = state_with_master_key();
-    let request = Request::get("/v1/realtime")
-        .header("connection", "Upgrade")
-        .header("sec-websocket-protocol", PROTOCOL_KEY)
-        .body(Body::empty())
-        .unwrap();
-    let response = keyed_router(&state, "/v1/realtime")
-        .oneshot(request)
-        .await
-        .unwrap();
+    let response = connection_response("Upgrade", None).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -607,26 +583,48 @@ async fn websocket_json_content_type_before_form_reaches_handler() {
     assert_content_types("application/json", "application/x-www-form-urlencoded").await;
 }
 
-#[test]
-fn websocket_cached_body_excludes_credentials() {
-    let (parts, _body) = upgrade_request(
-        "/v1/realtime",
+async fn cached_body_handler(
+    Extension(input): Extension<RequestBodyInput>,
+    headers: HeaderMap,
+) -> StatusCode {
+    assert!(!format!("{input:?}").contains("sk-master"));
+    assert!(input.headers.is_empty());
+    assert_eq!(headers.get("content-length").unwrap(), "0");
+    let visible = input.cached_body.unwrap().visible();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible.get("model").unwrap(), "gpt-\"\\n");
+    assert_eq!(
+        headers.get("sec-websocket-protocol").unwrap(),
+        "chat,realtime"
+    );
+    StatusCode::OK
+}
+
+#[tokio::test]
+async fn websocket_cached_body_excludes_credentials() {
+    let router = with_key_auth(
+        Router::new().route("/v1/realtime", get(cached_body_handler)),
+        &state_with_master_key(),
+    );
+    let request = upgrade_request(
+        "/v1/realtime?model=gpt-%22%5Cn",
         &[
-            ("authorization", "Bearer sk-secret"),
-            ("api-key", "sk-secret"),
             (
                 "sec-websocket-protocol",
-                "openai-insecure-api-key.sk-secret",
+                "openai-insecure-api-key.sk-master, chat",
             ),
-            ("content-type", "Bearer sk-secret"),
-            ("x-custom-key", "sk-secret"),
+            (
+                "sec-websocket-protocol",
+                "realtime, openai-insecure-api-key.sk-master",
+            ),
+            ("content-type", "Multipart/Form-Data; charset=UTF-8"),
+            ("content-length", "0"),
         ],
-    )
-    .into_parts();
-    let input = seeded_request_body(&parts, b"model=gpt-test", Some("gpt-test"));
-    assert!(!format!("{input:?}").contains("sk-secret"));
-    assert!(input.headers.is_empty());
-    assert_eq!(input.client_requested_model.as_deref(), Some("gpt-test"));
+    );
+    assert_eq!(
+        router.oneshot(request).await.unwrap().status(),
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -635,13 +633,8 @@ async fn websocket_form_content_type_with_latin1_parameter_is_rejected() {
     let content_type =
         HeaderValue::from_bytes(b"application/x-www-form-urlencoded; charset=\"\xff\"")
             .expect("opaque bytes are a valid header value");
-    let request = Request::get("/v1/realtime")
-        .header("connection", "Upgrade")
-        .header("upgrade", "WebSocket")
-        .header("sec-websocket-protocol", PROTOCOL_KEY)
-        .header("content-type", content_type)
-        .body(Body::empty())
-        .unwrap();
+    let mut request = subprotocol_upgrade("/v1/realtime");
+    request.headers_mut().insert("content-type", content_type);
     let response = keyed_router(&state, "/v1/realtime")
         .oneshot(request)
         .await
@@ -655,13 +648,8 @@ async fn websocket_mixed_case_form_content_type_with_latin1_parameter_reaches_ha
     let content_type =
         HeaderValue::from_bytes(b"Application/x-www-form-urlencoded; charset=\"\xff\"")
             .expect("opaque bytes are a valid header value");
-    let request = Request::get("/v1/realtime")
-        .header("connection", "Upgrade")
-        .header("upgrade", "WebSocket")
-        .header("sec-websocket-protocol", PROTOCOL_KEY)
-        .header("content-type", content_type)
-        .body(Body::empty())
-        .unwrap();
+    let mut request = subprotocol_upgrade("/v1/realtime");
+    request.headers_mut().insert("content-type", content_type);
     let response = keyed_router(&state, "/v1/realtime")
         .oneshot(request)
         .await
@@ -808,11 +796,6 @@ fn websocket_replays_the_content_type_corpus(
     if stem.starts_with("not-form-") {
         assert!(!form, "{stem} is not a form media type");
     }
-    if let Ok(value) = HeaderValue::from_bytes(bytes.as_slice()) {
-        let mut headers = HeaderMap::new();
-        headers.insert("content-type", value);
-        drop(websocket_synthetic_body(&headers, Some("gpt-model")));
-    }
 }
 
 #[tokio::test]
@@ -934,6 +917,25 @@ async fn websocket_non_websocket_paths_ignore_subprotocol(#[case] path: &str) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn key_auth_unmodified_http_body_keeps_length() {
+    let route = get(|headers: HeaderMap| async move {
+        assert_eq!(headers.get("content-length").unwrap(), "0");
+        StatusCode::OK
+    });
+    let router = with_key_auth(
+        Router::new().route("/v1/realtime", route),
+        &state_with_master_key(),
+    );
+    let request = Request::get("/v1/realtime")
+        .header("authorization", "Bearer sk-master")
+        .header("content-length", "0")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]
