@@ -1,0 +1,16 @@
+kind: helper
+name: stream-log-assembly-logged-generate-content-body-not-json-fails
+call:
+  b9840:
+    step: logged_result
+    stream: false
+    call_type: agenerate_content
+    result: {}
+    httpx_response:
+      status_code: 200
+      headers:
+        content-length: '8'
+      body: bad json
+env: {}
+compare:
+  ignore: []
