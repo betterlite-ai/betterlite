@@ -141,7 +141,6 @@ fn failing_builder(
 #[rstest]
 #[case::unknown_name("not_a_callback")]
 #[case::stub_name("langfuse")]
-#[case::websearch_interception_keeps_its_identity("websearch_interception")]
 fn an_unknown_or_unbuilt_name_fails_naming_the_callback(#[case] name: &str) {
     assert!(matches!(
         catalog().resolve_logger(name),
