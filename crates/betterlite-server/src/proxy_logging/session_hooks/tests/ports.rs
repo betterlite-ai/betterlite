@@ -10,6 +10,8 @@ use betterlite_auth::session_budget::cache::SessionBudgetCache as _;
 use betterlite_auth::session_budget::error::SessionBudgetError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{CacheOptions, DualCache, Ttl};
+use betterlite_config::sections::sensitive_data_routing::Settings as SensitiveRoutingSettings;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::rate_limit::{
     InvalidRateLimitHeader, ProxyRateLimitError, ProxyRateLimitErrorInit,
 };
@@ -39,6 +41,10 @@ use super::super::routing_cache::{RoutingCacheError, UsageSensitiveRoutingCache}
 use super::support::{
     ClosedGate, TtlClosedGate, auth_fields, json, memory_usage, redis_cache, redis_spend,
     redis_with, request, router_handle,
+};
+use super::{
+    assert_memory_text, attach_hooks, metadata_of, model_of, pre_call_passes, route_session,
+    routing_key,
 };
 use crate::guardrails::callback_caps::errors::{ProxyHookError, is_client_error};
 use crate::proxy_router::handle::RouterHandle;
@@ -820,4 +826,36 @@ fn session_hooks_router_ports_resolution_mirrors_router() {
         missing,
         ResolutionError::MissingProvider { model } if model == "unknown-model"
     ));
+}
+
+#[tokio::test]
+async fn session_hooks_routing_ttl_error_keeps_local_override() {
+    let fixture = RedisFixture::start().await.expect("the redis fixture");
+    let selective = redis_with(&fixture, Arc::new(TtlClosedGate)).await;
+    let cache = memory_usage();
+    let hooks = attach_hooks(
+        &cache,
+        &selective,
+        None,
+        SensitiveRoutingSettings::default(),
+    );
+    let auth = auth_fields(&[]);
+    route_session(&hooks, "one", "local-model", Some(&auth)).await;
+    let key = routing_key("default", "one");
+    let port = &hooks.sensitive_routing.handler.internal_usage_cache;
+    port.redis_set(&key, "remote-model", Duration::from_secs(30))
+        .await
+        .expect("redis write");
+    assert_eq!(
+        port.redis_get(&key).await.expect("redis read").as_deref(),
+        Some("remote-model")
+    );
+    let mut data = request(r#"{"litellm_session_id":"one"}"#);
+    pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut data).await;
+    assert_eq!(model_of(&data), Some("local-model"));
+    assert_eq!(
+        metadata_of(&data).get("sensitive_data_routing_original_model"),
+        Some(&JsonValue::Null)
+    );
+    assert_memory_text(&cache, &key, "local-model").await;
 }

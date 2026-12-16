@@ -965,3 +965,20 @@ async fn session_hooks_sensitive_routing_falls_back_to_memory_when_redis_fails()
     pre_call_passes(hooks.sensitive_routing.as_ref(), &auth, &mut other).await;
     assert_eq!(model_of(&other), Some("gpt-4o"));
 }
+
+#[tokio::test]
+async fn session_hooks_budget_prefers_metadata_to_litellm_metadata() {
+    let (_cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
+    let auth = session_agent("agent-1");
+    charge(&hooks, "1.00", "spent", "agent-1").await;
+    let mut allowed =
+        request(r#"{"metadata":{"session_id":"open"},"litellm_metadata":{"session_id":"spent"}}"#);
+    pre_call_passes(hooks.session_budget.as_ref(), &auth, &mut allowed).await;
+    let mut denied =
+        request(r#"{"metadata":{"session_id":"spent"},"litellm_metadata":{"session_id":"open"}}"#);
+    let error = budget_rejection(&hooks, &auth, &mut denied).await;
+    assert_rate_limited(
+        &error,
+        "Session budget exceeded for session spent. Current spend: $1.0000, max_budget_per_session: $1.00.",
+    );
+}
