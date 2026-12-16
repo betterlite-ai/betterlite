@@ -120,7 +120,7 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
 
     pub async fn shutdown(self) -> Result<(), RetireWorkerError> {
         self.retirement
-            .shutdown(self.reloader.into_inner().control)
+            .shutdown(Some(self.reloader.into_inner().control))
             .await
     }
 

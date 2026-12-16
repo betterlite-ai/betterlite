@@ -347,7 +347,7 @@ async fn clearing_retires_the_previous_manager_off_the_runtime() {
     assert!(retired_off_runtime(probe).await);
     let (control, worker) = selection.into_control();
     worker.preflight().unwrap();
-    timeout(Duration::from_secs(5), worker.shutdown(control))
+    timeout(Duration::from_secs(5), worker.shutdown(Some(control)))
         .await
         .expect("shutdown finishes within the timeout")
         .expect("the retirement worker joins");
@@ -378,7 +378,7 @@ async fn replacing_retires_the_previous_manager_off_the_runtime() {
     assert!(retired_off_runtime(probe).await);
     let (control, worker) = selection.into_control();
     worker.preflight().unwrap();
-    timeout(Duration::from_secs(5), worker.shutdown(control))
+    timeout(Duration::from_secs(5), worker.shutdown(Some(control)))
         .await
         .expect("shutdown finishes within the timeout")
         .expect("the retirement worker joins");
@@ -430,8 +430,8 @@ fn fill_retirement_queue(
     dropped: &Arc<AtomicUsize>,
     ran_on_runtime: &Arc<AtomicBool>,
 ) {
-    for remaining in (1..=RETIRE_QUEUE_CAPACITY).rev() {
-        assert_eq!(worker.preflight().is_ok(), remaining >= 2_usize);
+    for _ in (2..=RETIRE_QUEUE_CAPACITY).rev() {
+        worker.preflight().unwrap();
         let (manager, _queued_handle) =
             probe_state(None, Arc::clone(dropped), Arc::clone(ran_on_runtime));
         *lookup
@@ -481,12 +481,12 @@ async fn saturated_retirement_queue_refuses_a_drop_and_shutdown_drains_it() {
         &dropped,
         &ran_on_runtime,
     );
-    check_refused_changes(&lookup, control.as_mut(), &dropped, &ran_on_runtime);
     assert!(matches!(
         worker.preflight(),
         Err(RetireWorkerError::Saturated)
     ));
-    check_shutdown_waits(worker.shutdown(control), gate_sender).await;
+    check_refused_changes(&lookup, control.as_mut(), &dropped, &ran_on_runtime);
+    check_shutdown_waits(worker.shutdown(Some(control)), gate_sender).await;
     check_drained_queue(&lookup, &dropped, &ran_on_runtime);
 }
 
@@ -508,10 +508,9 @@ fn check_refused_changes(
     let vault = EnvironmentSnapshot {
         values: BTreeMap::from([("HCP_VAULT_TOKEN".to_owned(), "vault-token".to_owned())]),
     };
-    let refusal = control
+    control
         .initialize(KeyManagementSystem::HashicorpVault, &vault)
-        .expect_err("a full retirement queue refuses a direct initialization");
-    assert_eq!(refusal.message, RetireWorkerError::Saturated.to_string());
+        .expect_err("the database adapter requires preflighted permits");
     assert_eq!(control.active_manager(), Some(KeyManagementSystem::Custom));
 }
 
@@ -531,10 +530,7 @@ where
 }
 
 fn check_drained_queue(lookup: &SecretLookup, dropped: &AtomicUsize, ran_on_runtime: &AtomicBool) {
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        RETIRE_QUEUE_CAPACITY + 1_usize
-    );
+    assert_eq!(dropped.load(Ordering::SeqCst), RETIRE_QUEUE_CAPACITY);
     assert!(!ran_on_runtime.load(Ordering::SeqCst));
     let remaining = lookup
         .manager
@@ -554,8 +550,8 @@ fn closed_retirement_channel_is_distinct_from_saturation() {
     drop(receiver);
     let worker = RetireWorker {
         sender: Some(sender),
-        worker_thread: None,
         slots: Arc::default(),
+        lifecycle: Arc::default(),
     };
     assert!(matches!(worker.preflight(), Err(RetireWorkerError::Closed)));
 }

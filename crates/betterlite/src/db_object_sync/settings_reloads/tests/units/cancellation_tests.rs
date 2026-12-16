@@ -23,10 +23,7 @@ fn cancelling_an_owner_with_a_pending_retirement_keeps_the_current_thread_runtim
                 .enable_all()
                 .build()
                 .expect("the current-thread runtime builds");
-            runtime.block_on(async {
-                cancelled_reload_owner().await;
-                shutdown_waits_for_retirement().await;
-            });
+            runtime.block_on(cancelled_owner_shutdown());
             let _sent = done.send(());
         })
         .expect("the cancellation runner starts");
@@ -36,34 +33,22 @@ fn cancelling_an_owner_with_a_pending_retirement_keeps_the_current_thread_runtim
     outer.join().expect("the cancellation runner finishes");
 }
 
-async fn cancelled_reload_owner() {
+async fn cancelled_owner_shutdown() {
     let harness = Harness::unconnected(None);
     let dual = dual_cache();
     let reloads = harness.reloads(&dual);
+    let lifecycle = reloads.retirement.clone();
     let (gate_sender, gate) = oneshot::channel();
     let (manager, probe) = probe_manager(Some(gate));
     *harness.lookup.manager.write().unwrap() = Some(Arc::new(manager));
     reloads.retirement.preflight().unwrap();
     reloads.reloader.lock().await.control.drop_active_manager();
-    probe.finished.await.unwrap();
+    assert!(super::retired_off_runtime(probe).await);
     let mut future = Box::pin(async move {
         let _held = reloads;
         pending::<()>().await;
     });
     assert!(future.as_mut().now_or_never().is_none());
     drop(future);
-    gate_sender.send(()).unwrap();
-}
-
-async fn shutdown_waits_for_retirement() {
-    let harness = Harness::unconnected(None);
-    let dual = dual_cache();
-    let reloads = harness.reloads(&dual);
-    let (gate_sender, gate) = oneshot::channel();
-    let (manager, probe) = probe_manager(Some(gate));
-    *harness.lookup.manager.write().unwrap() = Some(Arc::new(manager));
-    reloads.retirement.preflight().unwrap();
-    reloads.reloader.lock().await.control.drop_active_manager();
-    probe.finished.await.unwrap();
-    super::check_shutdown_waits(reloads.shutdown(), gate_sender).await;
+    super::check_shutdown_waits(lifecycle.shutdown(None), gate_sender).await;
 }

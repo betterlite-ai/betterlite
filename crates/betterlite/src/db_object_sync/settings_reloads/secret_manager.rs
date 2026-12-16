@@ -10,11 +10,11 @@ use betterlite_server_management::config_override_support::environment::Environm
 use betterlite_server_management::config_override_support::state::SecretManagerInitError;
 use betterlite_server_ops::db_settings_reload::ports::SecretManagerSelection;
 use thiserror::Error;
-use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::task::{JoinError, JoinSet};
 
+use crate::config_boot::error::ConfigBootError;
 use crate::config_boot::secret_manager::select_secret_manager;
 
 pub(super) const RETIRE_QUEUE_CAPACITY: usize = 16;
@@ -29,21 +29,25 @@ pub(super) type RetireSlots = Mutex<Vec<RetirePermit>>;
 #[derive(Debug, Error)]
 pub enum RetireWorkerError {
     #[error("could not start the secret manager retirement worker")]
-    Start {
-        #[source]
-        source: io::Error,
-    },
+    Start(#[source] io::Error),
     #[error("could not join the secret manager retirement worker")]
-    Join {
-        #[source]
-        source: JoinError,
-    },
+    Join(#[source] JoinError),
     #[error("the secret manager retirement worker panicked")]
     WorkerPanicked,
     #[error("the secret manager retirement queue is full")]
     Saturated,
     #[error("the secret manager retirement worker is closed")]
     Closed,
+    #[error("the secret manager retirement permits were not preflighted")]
+    NotPreflighted,
+}
+
+#[derive(Debug, Error)]
+pub enum DirectInitializeError {
+    #[error("could not reserve a retirement slot for the secret manager")]
+    Retire(#[source] RetireWorkerError),
+    #[error("could not select the secret manager")]
+    Select(#[source] ConfigBootError),
 }
 
 impl<T> From<TrySendError<T>> for RetireWorkerError {
@@ -55,10 +59,25 @@ impl<T> From<TrySendError<T>> for RetireWorkerError {
     }
 }
 
+#[derive(Default)]
+pub(super) struct RetireLifecycle(Mutex<Option<JoinHandle<()>>>);
+
+impl Drop for RetireLifecycle {
+    fn drop(&mut self) {
+        let worker_thread = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(worker_thread) = worker_thread
+            && worker_thread.join().is_err()
+        {
+            tracing::error!("the secret manager retirement worker panicked");
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct RetireWorker {
     pub(super) sender: Option<RetireSender>,
-    pub(super) worker_thread: Option<JoinHandle<()>>,
     pub(super) slots: Arc<RetireSlots>,
+    pub(super) lifecycle: Arc<RetireLifecycle>,
 }
 
 impl RetireWorker {
@@ -71,11 +90,11 @@ impl RetireWorker {
                     drop(manager);
                 }
             })
-            .map_err(|source| RetireWorkerError::Start { source })?;
+            .map_err(RetireWorkerError::Start)?;
         Ok(Self {
             sender: Some(sender),
-            worker_thread: Some(worker_thread),
             slots: Arc::default(),
+            lifecycle: Arc::new(RetireLifecycle(Mutex::new(Some(worker_thread)))),
         })
     }
 
@@ -95,7 +114,7 @@ impl RetireWorker {
 
     pub(super) async fn shutdown(
         mut self,
-        control: Box<dyn SecretManagerSelection>,
+        control: Option<Box<dyn SecretManagerSelection>>,
     ) -> Result<(), RetireWorkerError> {
         let mut joins = JoinSet::new();
         joins.spawn_blocking(move || {
@@ -106,7 +125,13 @@ impl RetireWorker {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
             drop(self.sender.take());
-            let worker = self.worker_thread.take().ok_or(RetireWorkerError::Closed)?;
+            let worker = self
+                .lifecycle
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+                .ok_or(RetireWorkerError::Closed)?;
             worker
                 .join()
                 .map_err(|_panic| RetireWorkerError::WorkerPanicked)
@@ -115,57 +140,29 @@ impl RetireWorker {
             .join_next()
             .await
             .ok_or(RetireWorkerError::Closed)?
-            .map_err(|source| RetireWorkerError::Join { source })?
+            .map_err(RetireWorkerError::Join)?
     }
 
-    fn acquire_permit(&self) -> Result<RetirePermit, RetireWorkerError> {
-        let reserved = self
-            .slots
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop();
-        let Some(permit) = reserved else {
-            let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
-            return sender
-                .clone()
-                .try_reserve_owned()
-                .map_err(RetireWorkerError::from);
-        };
-        Ok(permit)
+    fn reserve(&self) -> Result<RetirePermit, RetireWorkerError> {
+        let sender = self.sender.as_ref().ok_or(RetireWorkerError::Closed)?;
+        sender
+            .clone()
+            .try_reserve_owned()
+            .map_err(RetireWorkerError::from)
     }
-}
 
-fn join_retire_worker(worker_thread: JoinHandle<()>) {
-    if worker_thread.join().is_err() {
-        tracing::error!("the secret manager retirement worker panicked");
-    }
-}
-
-impl Drop for RetireWorker {
-    fn drop(&mut self) {
-        self.slots
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        drop(self.sender.take());
-        let Some(worker_thread) = self.worker_thread.take() else {
-            return;
-        };
-        if Handle::try_current().is_ok() && !worker_thread.is_finished() {
-            // Returning drops the handle, detaching the worker without blocking the executor.
-            tracing::warn!(
-                "the secret manager retirement worker was detached because its owner was dropped without shutdown"
-            );
-            return;
-        }
-        join_retire_worker(worker_thread);
+    pub(super) fn take_preflight(&self) -> Result<RetirePermit, RetireWorkerError> {
+        let mut reserved = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let permit = reserved.pop();
+        drop(reserved);
+        permit.ok_or(RetireWorkerError::NotPreflighted)
     }
 }
 
 pub struct SelectingSecretManager {
-    manager: SharedManager,
-    settings: Settings,
-    ssl_verify: Option<VerifySetting>,
+    pub(super) manager: SharedManager,
+    pub(super) settings: Settings,
+    pub(super) ssl_verify: Option<VerifySetting>,
     pub(super) worker: RetireWorker,
 }
 
@@ -183,14 +180,46 @@ impl SelectingSecretManager {
         })
     }
 
-    pub(super) fn into_control(mut self) -> (Box<dyn SecretManagerSelection>, RetireWorker) {
-        // The trait object can enqueue retirements, but its owner must be able to await shutdown.
-        let retirement = RetireWorker {
-            sender: self.worker.sender.clone(),
-            worker_thread: self.worker.worker_thread.take(),
-            slots: Arc::clone(&self.worker.slots),
-        };
+    pub(super) fn into_control(self) -> (Box<dyn SecretManagerSelection>, RetireWorker) {
+        // One clone enqueues retirements; the other owns the worker lifecycle across cancellation.
+        let retirement = self.worker.clone();
         (Box::new(self), retirement)
+    }
+
+    fn select_for(
+        &self,
+        kind: KeyManagementSystem,
+        environment: &EnvironmentSnapshot,
+    ) -> Result<ManagerState, ConfigBootError> {
+        select_secret_manager(
+            Some(system_name(kind)),
+            &self.settings,
+            None,
+            &environment.values,
+            self.ssl_verify.as_ref(),
+        )
+    }
+
+    fn install(&mut self, manager: ManagerState, permit: RetirePermit) {
+        let mut current = self.manager.write().unwrap_or_else(PoisonError::into_inner);
+        let previous = current.replace(Arc::new(manager));
+        drop(current);
+        if let Some(retired) = previous {
+            permit.send(retired);
+        }
+    }
+
+    pub fn initialize_direct(
+        &mut self,
+        kind: KeyManagementSystem,
+        environment: &EnvironmentSnapshot,
+    ) -> Result<(), DirectInitializeError> {
+        let reserved = self.worker.reserve();
+        let permit = reserved.map_err(DirectInitializeError::Retire)?;
+        let selected = self.select_for(kind, environment);
+        let manager = selected.map_err(DirectInitializeError::Select)?;
+        self.install(manager, permit);
+        Ok(())
     }
 }
 
@@ -201,8 +230,7 @@ impl SecretManagerSelection for SelectingSecretManager {
     }
 
     fn drop_active_manager(&mut self) {
-        // Preflight supplies the slot for an override; direct calls reserve one.
-        let permit = match self.worker.acquire_permit() {
+        let permit = match self.worker.take_preflight() {
             Ok(permit) => permit,
             Err(error) => {
                 tracing::error!("could not retire the active secret manager: {error}");
@@ -222,43 +250,27 @@ impl SecretManagerSelection for SelectingSecretManager {
         kind: KeyManagementSystem,
         environment: &EnvironmentSnapshot,
     ) -> Result<(), SecretManagerInitError> {
-        // Preflight supplies rollback slots for overrides; direct calls reserve one.
-        let permit = match self.worker.acquire_permit() {
-            Ok(permit) => permit,
-            Err(error) => {
-                return Err(SecretManagerInitError {
-                    message: error.to_string(),
-                });
-            }
-        };
-        let selected = select_secret_manager(
-            Some(system_name(kind)),
-            &self.settings,
-            None,
-            &environment.values,
-            self.ssl_verify.as_ref(),
-        );
-        match selected {
-            Ok(manager) => {
-                let mut current = self.manager.write().unwrap_or_else(PoisonError::into_inner);
-                let previous = current.replace(Arc::new(manager));
-                drop(current);
-                if let Some(retired) = previous {
-                    permit.send(retired);
-                }
-                Ok(())
-            }
+        let permit = self
+            .worker
+            .take_preflight()
+            .map_err(|error| SecretManagerInitError {
+                message: error.to_string(),
+            })?;
+        let manager = match self.select_for(kind, environment) {
+            Ok(manager) => manager,
             Err(error) => {
                 self.worker
                     .slots
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(permit);
-                Err(SecretManagerInitError {
+                return Err(SecretManagerInitError {
                     message: error.to_string(),
-                })
+                });
             }
-        }
+        };
+        self.install(manager, permit);
+        Ok(())
     }
 }
 
