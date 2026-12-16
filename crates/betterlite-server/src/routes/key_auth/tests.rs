@@ -29,6 +29,7 @@ use tower::ServiceExt as _;
 mod models;
 
 use super::with_key_auth;
+use crate::auth::auth_context_sources::rewrite::RawBodyAvailable;
 use crate::auth::auth_route_patterns::key_auth::{
     is_form_content_type, is_websocket_path, websocket_key_from_sources,
 };
@@ -559,6 +560,7 @@ async fn cached_body_handler(
     assert!(!format!("{input:?}").contains("sk-master"));
     assert!(input.headers.is_empty());
     assert_eq!(headers.get("content-length").unwrap(), "0");
+    assert_eq!(headers.get("content-encoding").unwrap(), "gzip");
     let visible = input.cached_body.unwrap().visible();
     let encoded = serde_json::to_vec(&visible).unwrap();
     assert_eq!(body.as_ref(), encoded.as_slice());
@@ -590,6 +592,7 @@ async fn websocket_cached_body_excludes_credentials() {
                 "realtime, openai-insecure-api-key.sk-master",
             ),
             ("content-type", "Multipart/Form-Data; charset=UTF-8"),
+            ("content-encoding", "gzip"),
             ("content-length", "0"),
         ],
     );
@@ -893,10 +896,12 @@ async fn websocket_non_websocket_paths_ignore_subprotocol(#[case] path: &str) {
 
 #[tokio::test]
 async fn key_auth_unmodified_http_body_keeps_length() {
-    let route = get(|headers: HeaderMap| async move {
-        assert_eq!(headers.get("content-length").unwrap(), "0");
-        StatusCode::OK
-    });
+    let route = get(
+        |Extension(_raw): Extension<RawBodyAvailable>, headers: HeaderMap| async move {
+            assert_eq!(headers.get("content-length").unwrap(), "0");
+            StatusCode::OK
+        },
+    );
     let router = with_key_auth(
         Router::new().route("/v1/realtime", route),
         &state_with_master_key(),

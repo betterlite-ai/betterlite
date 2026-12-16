@@ -12,6 +12,9 @@ use super::{
     state_from_yaml, state_with_master_key, upgrade_request, upgrade_response,
 };
 use crate::auth::auth_context_sources::rewrite::RewriteRule;
+use crate::proxy_router::handle::RouterHandle;
+use crate::proxy_router::tests::router_from_config;
+use crate::router_views::RouterViews;
 use crate::state::ServerState;
 
 const FORM: &str = "Application/x-www-form-urlencoded; charset=UTF-8";
@@ -73,6 +76,11 @@ async fn websocket_multipart_pricing(#[case] block: bool) {
     );
     let mut state = state_from_yaml(&config);
     install_key(&mut state, virtual_key_token(&["unpriced"], &[]));
+    let router = router_from_config(&state.config, false);
+    let views = RouterViews {
+        handle: Arc::new(RouterHandle::new(Some(router))),
+    };
+    *state.virtual_key_auth.central_ports.router.lock().unwrap() = Some(Arc::new(views));
     let response = upgrade_response(
         &state,
         "/v1/realtime?model=unpriced",
