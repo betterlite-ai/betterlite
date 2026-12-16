@@ -37,6 +37,31 @@ use crate::startup_checks::database_steps::{
 };
 use crate::verbose_levels::LevelPlan;
 
+fn register_job_inputs(inputs: BackgroundJobInputs) -> StepFuture<'static, RegisteredJobs> {
+    Box::pin(async move {
+        let mut rng = StdRng::try_from_rng(&mut SysRng)
+            .map_err(|source| StepError::new("register_jobs", RngSeedFailure { source }))?;
+        let jobs = register_background_jobs(inputs, &mut rng).await;
+        jobs.map_err(|error| StepError::new("register_jobs", error))
+    })
+}
+
+fn take_background_job_inputs(
+    startup: &ProductionStartup,
+) -> StepFuture<'_, Option<RegisteredJobs>> {
+    Box::pin(async move {
+        let pending = startup
+            .background_inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        match pending {
+            Some(inputs) => register_job_inputs(inputs).await.map(Some),
+            None => Ok(None),
+        }
+    })
+}
+
 impl StartupSteps for ProductionStartup {
     fn apply_verbose_levels(&self, plan: LevelPlan) {
         super::startup_helpers::apply_verbose_levels(self, plan);
@@ -164,33 +189,17 @@ impl StartupSteps for ProductionStartup {
         cfg: &'run Config,
         cache: &'run Arc<GatewayAuthCache>,
     ) -> StepUnit<'run> {
-        Box::pin(async move {
-            super::budget::warm_spend(self, db, cfg, cache);
-            Ok::<(), StepError>(())
-        })
+        Box::pin(std::future::ready(super::budget::warm_spend(
+            self, db, cfg, cache,
+        )))
     }
 
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
-        Box::pin(async move {
-            let mut rng = StdRng::try_from_rng(&mut SysRng)
-                .map_err(|source| StepError::new("register_jobs", RngSeedFailure { source }))?;
-            let jobs = register_background_jobs(inputs, &mut rng).await;
-            jobs.map_err(|error| StepError::new("register_jobs", error))
-        })
+        register_job_inputs(inputs)
     }
 
     fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
-        Box::pin(async move {
-            let pending = self
-                .background_inputs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            match pending {
-                Some(inputs) => self.register_jobs(inputs).await.map(Some),
-                None => Ok(None),
-            }
-        })
+        take_background_job_inputs(self)
     }
 
     fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run> {
@@ -202,10 +211,7 @@ impl StartupSteps for ProductionStartup {
         db: Db<'run>,
         cfg: &'run Config,
     ) -> StepFuture<'run, SettingsStore> {
-        Box::pin(async move {
-            let settings = super::startup_helpers::sync_ui_settings_step(db, cfg).await;
-            Ok::<SettingsStore, StepError>(settings)
-        })
+        Box::pin(super::startup_helpers::sync_ui_settings_step(db, cfg))
     }
 
     fn general_settings_store(&self, config: &Config) -> SettingsStore {
@@ -217,13 +223,7 @@ impl StartupSteps for ProductionStartup {
         db: Option<Db<'run>>,
         cfg: &'run Config,
     ) -> StepUnit<'run> {
-        Box::pin(async move {
-            if !cfg.sections.health_check_settings.background_health_checks {
-                return Ok(());
-            }
-            super::health::spawn(self, db, cfg);
-            Ok(())
-        })
+        Box::pin(super::health::background_health_checks(self, db, cfg))
     }
 
     fn adaptive_router_flusher(&self) -> StepUnit<'_> {

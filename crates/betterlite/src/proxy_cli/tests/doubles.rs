@@ -52,6 +52,17 @@ use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 use crate::startup_input::PortProber;
 use crate::verbose_levels::LevelPlan;
 
+macro_rules! no_redis_startup_method {
+    ($name:ident, $($argument:ident: $type:ty),*) => {
+        fn $name<'run>(
+            &'run self,
+            $($argument: $type),*
+        ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
+            self.no_redis(stringify!($name))
+        }
+    };
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Recorder {
     entries: Arc<Mutex<Vec<String>>>,
@@ -307,6 +318,11 @@ impl RecordingStartup {
         self.recorder.push(format!("startup {step}"));
         Box::pin(async { Ok(()) })
     }
+
+    fn no_redis<'run>(&'run self, step: &str) -> StepFuture<'run, Option<Arc<RedisCache>>> {
+        self.recorder.push(step.to_owned());
+        Box::pin(ready(Ok::<Option<Arc<RedisCache>>, StepError>(None)))
+    }
 }
 
 impl StartupSteps for RecordingStartup {
@@ -373,28 +389,22 @@ impl StartupSteps for RecordingStartup {
         })
     }
 
-    fn select_usage_redis<'run>(
-        &'run self,
+    no_redis_startup_method!(
+        select_usage_redis,
         _database: Option<&'run DatabaseHandle>,
         _config: &'run Config,
         _environment: &'run BTreeMap<String, String>,
         _lookup: &'run SecretLookup,
         _previous: Option<&'run Arc<RedisCache>>,
-        _targets: Option<&'run CacheAttachTargets>,
-    ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
-        self.recorder.push("select_usage_redis".to_owned());
-        Box::pin(ready(Ok::<Option<Arc<RedisCache>>, StepError>(None)))
-    }
+        _targets: Option<&'run CacheAttachTargets>
+    );
 
-    fn build_buffer_redis<'run>(
-        &'run self,
+    no_redis_startup_method!(
+        build_buffer_redis,
         _usage_redis: Option<&'run Arc<RedisCache>>,
         _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>,
-    ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
-        self.recorder.push("build_buffer_redis".to_owned());
-        Box::pin(async { Ok(None) })
-    }
+        _environment: &'run BTreeMap<String, String>
+    );
 
     fn jwt_auth<'run>(
         &'run self,

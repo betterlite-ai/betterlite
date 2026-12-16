@@ -85,7 +85,7 @@ pub(super) fn warm_spend(
     db: &DatabaseHandle,
     cfg: &Config,
     cache: &Arc<GatewayAuthCache>,
-) {
+) -> StepResult<()> {
     let spend = build_global_spend(steps, db, cfg, cache);
     warm_global_spend(
         cfg.sections.auth_key_validation.max_budget,
@@ -93,6 +93,7 @@ pub(super) fn warm_spend(
         Arc::new(spend),
         &steps.tasks(),
     );
+    Ok(())
 }
 
 pub(super) fn shared_cache(
