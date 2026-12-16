@@ -30,12 +30,17 @@ pub(super) struct AdvisorPorts {
     pub(super) deployments: Arc<[ChatDeployment]>,
 }
 
-type FieldCheck = (&'static str, fn(&ChatDeployment, &JsonValue) -> bool);
+#[derive(Clone, Copy)]
+enum TransportField {
+    ApiBase,
+    ApiKey,
+    Timeout,
+}
 
-const FIELD_CHECKS: [FieldCheck; 3] = [
-    ("api_base", api_base_differs),
-    ("api_key", api_key_differs),
-    ("timeout", timeout_differs),
+const FIELD_CHECKS: [(&'static str, TransportField); 3] = [
+    ("api_base", TransportField::ApiBase),
+    ("api_key", TransportField::ApiKey),
+    ("timeout", TransportField::Timeout),
 ];
 
 impl AdvisorPorts {
@@ -50,12 +55,16 @@ impl AdvisorPorts {
             return Vec::new();
         }
         let mut conflicts = Vec::new();
-        for (field, differs) in FIELD_CHECKS {
-            let Some(value) = data.get(field) else {
+        for (field_name, field) in FIELD_CHECKS {
+            let Some(value) = data.get(field_name) else {
                 continue;
             };
-            if !value.is_null() && matching.iter().any(|deployment| differs(deployment, value)) {
-                conflicts.push(field);
+            if !value.is_null()
+                && matching
+                    .iter()
+                    .any(|deployment| field_differs(field, deployment, value))
+            {
+                conflicts.push(field_name);
             }
         }
         conflicts
@@ -81,19 +90,15 @@ fn matches_model(deployment: &ChatDeployment, model: &str, specific_deployment: 
     }
 }
 
-fn api_base_differs(deployment: &ChatDeployment, value: &JsonValue) -> bool {
-    value.as_str() != Some(deployment.api_base.as_str())
-}
-
-fn api_key_differs(deployment: &ChatDeployment, value: &JsonValue) -> bool {
-    deployment
-        .api_key
-        .as_ref()
-        .is_some_and(|configured| value.as_str() != Some(configured.expose_secret()))
-}
-
-fn timeout_differs(deployment: &ChatDeployment, value: &JsonValue) -> bool {
-    value.as_f64() != Some(deployment.timeout_seconds)
+fn field_differs(field: TransportField, deployment: &ChatDeployment, value: &JsonValue) -> bool {
+    match field {
+        TransportField::ApiBase => value.as_str() != Some(deployment.api_base.as_str()),
+        TransportField::ApiKey => deployment
+            .api_key
+            .as_ref()
+            .is_some_and(|configured| value.as_str() != Some(configured.expose_secret())),
+        TransportField::Timeout => value.as_f64() != Some(deployment.timeout_seconds),
+    }
 }
 
 pub(super) struct AdvisorTransport {
