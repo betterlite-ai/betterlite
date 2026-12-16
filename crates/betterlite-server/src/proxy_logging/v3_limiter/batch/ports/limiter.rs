@@ -116,10 +116,10 @@ fn rate_limit_to_batch_descriptor(descriptor: RateLimitDescriptor) -> BatchLimit
     BatchLimitDescriptor {
         key: descriptor.key,
         value: descriptor.value,
-        rate_limit: descriptor.rate_limit.map(batch_descriptor_limit),
+        rate_limit: descriptor.rate_limit.as_ref().map(batch_descriptor_limit),
     }
 }
-fn batch_descriptor_limit(limit: RateLimitDescriptorRateLimit) -> BatchDescriptorRateLimit {
+const fn batch_descriptor_limit(limit: &RateLimitDescriptorRateLimit) -> BatchDescriptorRateLimit {
     BatchDescriptorRateLimit {
         requests_per_unit: limit.requests_per_unit,
         tokens_per_unit: limit.tokens_per_unit,

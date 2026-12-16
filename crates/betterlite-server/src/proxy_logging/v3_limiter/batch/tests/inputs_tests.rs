@@ -32,9 +32,9 @@ impl InputTokenCounter for Captured {
     async fn count_tokens(&self, request: &TokenCounterRequest<'_>) -> Option<i64> {
         let query = CapturedQuery {
             model: request.model.to_owned(),
-            messages: request.messages.map(|items| items.to_vec()),
+            messages: request.messages.map(<[Json]>::to_vec),
             text: request.text.cloned(),
-            tools: request.tools.map(|items| items.to_vec()),
+            tools: request.tools.map(<[Json]>::to_vec),
             tool_choice: request.tool_choice.cloned(),
         };
         self.requests
@@ -108,6 +108,7 @@ async fn batch_limiter_token_counter_port_converts_message_fields() {
     )]));
     assert_eq!(fields.get("search_results"), Some(&results));
     assert_eq!(fields.get("extra"), Some(&number(7_i64)));
+    drop(queries);
 }
 
 #[tokio::test]
@@ -142,6 +143,7 @@ async fn batch_limiter_token_counter_port_converts_content_parts() {
     assert_eq!(block.get("type"), Some(&Json::Text("text".to_owned())));
     assert_eq!(block.get("text"), Some(&Json::Text("hello".to_owned())));
     assert_eq!(parts[1], Json::Text("plain".to_owned()));
+    drop(queries);
 }
 
 #[tokio::test]
@@ -178,6 +180,7 @@ async fn batch_limiter_token_counter_port_converts_image_part_blocks() {
         panic!("expected image_url data");
     };
     assert_eq!(data.get("url"), Some(&Json::Text("u".to_owned())));
+    drop(queries);
 }
 
 #[tokio::test]
@@ -211,6 +214,7 @@ async fn batch_limiter_token_counter_port_converts_tool_calls() {
     let function_arguments = Json::Text(r#"{"b":2}"#.to_owned());
     let function = JsonObject::from([("arguments".to_owned(), function_arguments)]);
     assert_eq!(fields.get("function_call"), Some(&Json::Object(function)));
+    drop(queries);
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@ pub enum LimiterPortError {
     #[error(transparent)]
     Settlement(#[from] SettlementError),
     #[error("the batch limit descriptor service failed")]
-    Descriptors(#[source] Box<BatchLimitError<LimiterPortError, Infallible>>),
+    Descriptors(#[source] Box<BatchLimitError<Self, Infallible>>),
     #[error("the batch counter limiter returned an unexpected answer")]
     UnexpectedAnswer,
     #[error("the batch counter limiter returned the unknown code `{0}`")]
@@ -41,7 +41,6 @@ impl LimiterPortError {
         None
     }
 }
-#[must_use]
 pub fn principal_from_auth(auth: &UserAPIKeyAuth) -> Result<BatchLimitPrincipal, LimiterPortError> {
     let text = serde_json::to_string(auth).map_err(LimiterPortError::Principal)?;
     let mut fields: BTreeMap<String, JsonData> =

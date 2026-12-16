@@ -389,21 +389,23 @@ fn batch_limiter_stash_converts_and_takes_refund_operations() {
         &stash,
         vec![local.clone(), redis.clone()],
     );
-    {
-        let created = stash.0.get_or_create();
-        let state = created.state.lock().unwrap();
-        assert_eq!(state.batch_tpd_refund_ops.len(), 2_usize);
-        let first = &state.batch_tpd_refund_ops[0];
-        assert_eq!(first.operation.key, "local");
-        assert_eq!(first.operation.increment_value, 7.0_f64);
-        assert_eq!(first.operation.ttl, Some(60_i64));
-        assert_eq!(first.window_key.as_deref(), Some("local-window"));
-        assert_eq!(first.expected_window_start.as_deref(), Some("100"));
-        assert_eq!(first.reservation_backend, Some(ReservationBackend::Local));
-        let second = &state.batch_tpd_refund_ops[1];
-        assert_eq!(second.operation.increment_value, 5.0_f64);
-        assert_eq!(second.reservation_backend, Some(ReservationBackend::Redis));
-    }
+    let created = stash.0.get_or_create();
+    let state = created.state.lock().unwrap();
+    assert_eq!(state.batch_tpd_refund_ops.len(), 2_usize);
+    let first = &state.batch_tpd_refund_ops[0];
+    assert_eq!(first.operation.key, "local");
+    assert_eq!(first.operation.increment_value.to_bits(), 7.0_f64.to_bits());
+    assert_eq!(first.operation.ttl, Some(60_i64));
+    assert_eq!(first.window_key.as_deref(), Some("local-window"));
+    assert_eq!(first.expected_window_start.as_deref(), Some("100"));
+    assert_eq!(first.reservation_backend, Some(ReservationBackend::Local));
+    let second = &state.batch_tpd_refund_ops[1];
+    assert_eq!(
+        second.operation.increment_value.to_bits(),
+        5.0_f64.to_bits()
+    );
+    assert_eq!(second.reservation_backend, Some(ReservationBackend::Redis));
+    drop(state);
     let taken = <SlotBatchStash as BatchPrecallStash>::take_refund_operations(&stash);
     assert_eq!(taken, vec![local, redis]);
     assert!(<SlotBatchStash as BatchPrecallStash>::take_refund_operations(&stash).is_empty());

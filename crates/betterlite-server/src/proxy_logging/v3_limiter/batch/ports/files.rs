@@ -123,15 +123,15 @@ impl BatchModelAccess for KeyModelAccess {
     async fn team(&self, _team_id: &str) -> TeamResult {
         Ok(BatchTeamLookup::Failed)
     }
-    async fn team_can_access(&self, _: &str, _: &Caller, _: &Self::Team) -> AccessResult {
+    async fn team_can_access(&self, _: &str, _: &Caller, (): &Self::Team) -> AccessResult {
         Ok(BatchAccessCheck::Failed {
             message: "team model access is unavailable without a database".to_owned(),
         })
     }
-    async fn key_group_grants(&self, _: &str, _: &Caller, _: &Self::Team) -> GrantResult {
+    async fn key_group_grants(&self, _: &str, _: &Caller, (): &Self::Team) -> GrantResult {
         Ok(BatchKeyGrant::Denied)
     }
-    async fn member_can_access(&self, _: &str, _: &Caller, _: &Self::Team) -> AccessResult {
+    async fn member_can_access(&self, _: &str, _: &Caller, (): &Self::Team) -> AccessResult {
         Ok(BatchAccessCheck::Allowed)
     }
     async fn key_can_call(&self, model: &str, caller: &Caller) -> AccessResult {

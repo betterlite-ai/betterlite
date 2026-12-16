@@ -122,42 +122,40 @@ where
         };
         Ok(BatchPrecallSkip { skip, descriptors })
     }
-    fn account(
+    async fn account(
         &self,
         principal: &BatchLimitPrincipal,
         request: &BatchAccountRequest<'_>,
-    ) -> impl Future<Output = Result<BatchFileUsage, Self::Error>> + Send {
-        async move {
-            let provider = request.custom_llm_provider;
-            let provider_kind = match provider {
-                "openai" => BatchInputProvider::Openai,
-                "azure" => BatchInputProvider::Azure,
-                "vertex_ai" => BatchInputProvider::VertexAi,
-                _ => {
-                    return Err(StageError::UnsupportedProvider(
-                        provider.to_owned().into_boxed_str(),
-                    ));
-                }
-            };
-            let accounting = BatchInputAccounting {
-                calls: self.0.limiter.1.as_ref(),
-                files: &self.0.files,
-                access: &self.0.access,
-                counter: self.0.counter.as_ref(),
-                limits: ApiLimits::default(),
-            };
-            let input = BatchInputAccountingInput {
-                file_id: request.file_id.to_owned(),
-                custom_llm_provider: provider_kind,
-                caller: Some(principal.clone()),
-                data: request.data.clone(),
-                descriptors: request.descriptors.map(Vec::from).unwrap_or_default(),
-            };
-            let result = Box::pin(accounting.run(&input))
-                .await
-                .map_err(|error| StageError::Accounting(Box::new(error)))?;
-            Ok(file_usage(result))
-        }
+    ) -> Result<BatchFileUsage, Self::Error> {
+        let provider = request.custom_llm_provider;
+        let provider_kind = match provider {
+            "openai" => BatchInputProvider::Openai,
+            "azure" => BatchInputProvider::Azure,
+            "vertex_ai" => BatchInputProvider::VertexAi,
+            _ => {
+                return Err(StageError::UnsupportedProvider(
+                    provider.to_owned().into_boxed_str(),
+                ));
+            }
+        };
+        let accounting = BatchInputAccounting {
+            calls: self.0.limiter.1.as_ref(),
+            files: &self.0.files,
+            access: &self.0.access,
+            counter: self.0.counter.as_ref(),
+            limits: ApiLimits::default(),
+        };
+        let input = BatchInputAccountingInput {
+            file_id: request.file_id.to_owned(),
+            custom_llm_provider: provider_kind,
+            caller: Some(principal.clone()),
+            data: request.data.clone(),
+            descriptors: request.descriptors.map(Vec::from).unwrap_or_default(),
+        };
+        let result = Box::pin(accounting.run(&input))
+            .await
+            .map_err(|error| StageError::Accounting(Box::new(error)))?;
+        Ok(file_usage(result))
     }
     fn reserve(
         &self,

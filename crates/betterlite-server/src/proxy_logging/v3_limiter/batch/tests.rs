@@ -13,6 +13,7 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::sections::dynamic_rate_limit_health;
 use betterlite_config::sections::rate_limiter_settings::Settings;
 use betterlite_core::api::batch_enqueued_reserve::{BatchEnqueuedTokenScope, ScopeKey};
+use betterlite_core::api::batch_input_accounting::error::BatchManagedFileError;
 use betterlite_core::api::batch_input_accounting::ports::{
     BatchAccessCheck, BatchFileFetch, BatchFileRequest, BatchFileSource, BatchKeyGrant,
     BatchModelAccess, BatchTeamLookup,
@@ -184,7 +185,7 @@ impl BatchModelAccess for AllowAccess {
         Ok(BatchTeamLookup::Failed)
     }
 
-    async fn team_can_access(&self, _: &str, _: &UserAPIKeyAuth, _: &()) -> AccessResult {
+    async fn team_can_access(&self, _: &str, _: &UserAPIKeyAuth, (): &()) -> AccessResult {
         Ok(BatchAccessCheck::Allowed)
     }
 
@@ -197,7 +198,7 @@ impl BatchModelAccess for AllowAccess {
         Ok(BatchKeyGrant::Denied)
     }
 
-    async fn member_can_access(&self, _: &str, _: &UserAPIKeyAuth, _: &()) -> AccessResult {
+    async fn member_can_access(&self, _: &str, _: &UserAPIKeyAuth, (): &()) -> AccessResult {
         Ok(BatchAccessCheck::Allowed)
     }
 
@@ -496,9 +497,7 @@ async fn batch_limiter_file_source_answers_managed_and_unsupported_provider_requ
             })
             .await
             .unwrap(),
-        BatchFileFetch::ManagedUnavailable(
-            betterlite_core::api::batch_input_accounting::error::BatchManagedFileError::HookMissing
-        )
+        BatchFileFetch::ManagedUnavailable(BatchManagedFileError::HookMissing)
     );
     let params = JsonObject::from([
         (

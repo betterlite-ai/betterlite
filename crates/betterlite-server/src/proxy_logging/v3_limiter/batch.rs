@@ -107,16 +107,18 @@ impl<Files, Access> BatchRateLimiter<Files, Access> {
             owner: shared.owner.clone(),
             settings: BatchEnqueuedTokenSettings::default(),
         }));
+        let applier = TokenApplier(Arc::clone(&hook.assembly.adjustments));
+        let clock = epoch_clock(&hook);
         Self {
-            limiter: PreCallBatchLimiter::new(Arc::clone(&hook)),
+            limiter: PreCallBatchLimiter::new(hook),
             files,
             access,
             counter,
             refunds,
             reserve,
-            applier: TokenApplier(Arc::clone(&hook.assembly.adjustments)),
+            applier,
             cache,
-            clock: epoch_clock(&hook),
+            clock,
         }
     }
 }
@@ -184,22 +186,22 @@ where
             clock: Arc::clone(&self.clock),
             limits: ApiLimits::default(),
         };
-        precall_result(precall.run(&input).await)
+        precall_result(precall.run(&input).await).map_err(|error| *error)
     }
 }
 fn precall_result(
     result: Result<BatchPrecallResult, BatchPrecallError>,
-) -> Result<(), CallTypeRateLimitError> {
+) -> Result<(), Box<CallTypeRateLimitError>> {
     match result {
         Ok(BatchPrecallResult::Create(created)) => {
             log_diagnostics(&created.diagnostics);
             match created.outcome {
                 BatchCreateOutcome::Passed => Ok(()),
                 BatchCreateOutcome::Rejected(error) => {
-                    Err(CallTypeRateLimitError::RateLimited(*error))
+                    Err(Box::new(CallTypeRateLimitError::RateLimited(*error)))
                 }
-                BatchCreateOutcome::Raised(http) => Err(CallTypeRateLimitError::Unverifiable(
-                    http_to_unverifiable(http),
+                BatchCreateOutcome::Raised(http) => Err(Box::new(
+                    CallTypeRateLimitError::Unverifiable(http_to_unverifiable(http)),
                 )),
             }
         }
@@ -207,8 +209,11 @@ fn precall_result(
             BatchPrecallResult::CreateFailure(_)
             | BatchPrecallResult::Retrieve(_)
             | BatchPrecallResult::TerminalRetrieve(_),
-        ) => Err(unverifiable(500_u16, "unexpected batch hook result")),
-        Err(error) => Err(unverifiable(400_u16, &error.to_string())),
+        ) => Err(Box::new(unverifiable(
+            500_u16,
+            "unexpected batch hook result",
+        ))),
+        Err(error) => Err(Box::new(unverifiable(400_u16, &error.to_string()))),
     }
 }
 fn log_diagnostics(diagnostics: &[BatchDiagnostic]) {
@@ -231,7 +236,13 @@ fn http_to_unverifiable(http: BatchHttpError) -> RateLimitUnverifiableError {
             .into_iter()
             .map(|(key, value)| (key, json_scalar_text(&value)))
             .collect(),
-        other => BTreeMap::from([(String::from("error"), json_scalar_text(&other))]),
+        other @ Json::Null
+        | other @ Json::Bool(_)
+        | other @ Json::Number(_)
+        | other @ Json::Text(_)
+        | other @ Json::List(_) => {
+            BTreeMap::from([(String::from("error"), json_scalar_text(&other))])
+        }
     };
     RateLimitUnverifiableError {
         status_code: http.status,

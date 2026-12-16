@@ -28,10 +28,10 @@ impl BatchTokenCounter for InputTokenCounterPort {
             tool_choice: tool_choice.as_ref(),
         };
         let counted = self.counter.count_tokens(&query).await;
-        match counted {
-            Some(count) => usize::try_from(count).map_err(|_overflow| CountError::Overflow),
-            None => Err(CountError::MissingInput),
-        }
+        counted.map_or_else(
+            || Err(CountError::MissingInput),
+            |count| usize::try_from(count).map_err(|_overflow| CountError::Overflow),
+        )
     }
 }
 fn message_to_json(message: &Message) -> Json {
@@ -87,7 +87,7 @@ fn tool_call_to_json(call: &ToolCall) -> Json {
 }
 fn text_input_to_json(text: &TextInput) -> Json {
     match text {
-        TextInput::One(text) => Json::Text(text.clone()),
+        TextInput::One(single) => Json::Text(single.clone()),
         TextInput::Many(parts) => Json::List(parts.iter().cloned().map(Json::Text).collect()),
     }
 }
@@ -112,9 +112,9 @@ impl CredentialSource for RouterCredentials {
         model_id: &str,
         _team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Infallible> {
-        let router = self.0.as_ref();
-        let rows = router.and_then(|router| router.model_list().ok().flatten());
-        Ok(rows.and_then(|rows| credentials_for(&rows, model_id)))
+        let snapshot = self.0.as_ref();
+        let rows = snapshot.and_then(|source| source.model_list().ok().flatten());
+        Ok(rows.and_then(|entries| credentials_for(&entries, model_id)))
     }
 }
 fn text_of(object: Option<&JsonObject>, name: &str) -> Option<String> {

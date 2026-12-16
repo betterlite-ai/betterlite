@@ -75,13 +75,21 @@ impl BatchPrecallRemote for UsageCachePorts {
         pattern: &str,
         count: usize,
     ) -> impl Future<Output = Result<Vec<String>, BatchCacheError>> + Send {
-        let read = self.cache.redis_cache.read();
-        let redis = read.unwrap_or_else(PoisonError::into_inner).clone();
+        let redis = {
+            let guard = self
+                .cache
+                .redis_cache
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let cloned = guard.clone();
+            drop(guard);
+            cloned
+        };
         async move {
-            let Some(redis) = redis else {
+            let Some(remote) = redis else {
                 return Ok(Vec::new());
             };
-            let scanned = redis.counters.async_scan_iter(pattern, count).await;
+            let scanned = remote.counters.async_scan_iter(pattern, count).await;
             let keys = scanned.map_err(|error| BatchCacheError::Failed {
                 message: error.to_string(),
             })?;
