@@ -98,7 +98,7 @@ impl RerankRouter for DirectRerank {
             &self.environment,
             &self.cohere,
             &self.host,
-            self.server.shared.client.clone(),
+            self.server.as_ref(),
             redactor,
         );
         let plan = RerankPlan {

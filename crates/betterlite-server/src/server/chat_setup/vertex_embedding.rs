@@ -231,7 +231,7 @@ fn credential_text(credentials: &ConfiguredCredentials) -> String {
 }
 
 // The credential clock and executor every vertex cache in this process shares the shape of.
-fn credential_parts(
+pub(crate) fn credential_parts(
     config: &Config,
     chat: &ChatExecutor,
     aws: &AwsCredentialChain,

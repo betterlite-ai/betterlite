@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::time::Duration;
 
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::{cohere_rerank_settings, jina_infinity_rerank};
 use betterlite_core::api::rerank_provider_plan::dispatch::{
     OptionsRequest, Params, RerankOperations, SendRequest,
@@ -10,6 +12,7 @@ use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_operations::choice::{
     FamilyChoice, family_choice, map_with, optional_params, refusal, watsonx,
@@ -17,7 +20,12 @@ use betterlite_provider::api::rerank_operations::choice::{
 use betterlite_provider::api::rerank_operations::send::send_via;
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
 use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_rerank_config};
+use betterlite_provider::vertex_media_dispatch::rerank::Ranking;
 use betterlite_redact::secret::Redactor;
+use betterlite_vertex::credential_sources::getters::VertexParams;
+use secrecy::SecretString;
+
+use crate::state::ServerState;
 
 use self::hosted::{HostedVllmConfig, map_hosted};
 
@@ -28,23 +36,25 @@ pub(crate) struct ProxyOperations<'call> {
     environment: &'call BTreeMap<String, String>,
     cohere: &'call cohere_rerank_settings::Settings,
     host: &'call jina_infinity_rerank::Settings,
+    server: &'call ServerState,
     client: ProxiedClient,
     redactor: &'call Redactor,
 }
 
 impl<'call> ProxyOperations<'call> {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         environment: &'call BTreeMap<String, String>,
         cohere: &'call cohere_rerank_settings::Settings,
         host: &'call jina_infinity_rerank::Settings,
-        client: ProxiedClient,
+        server: &'call ServerState,
         redactor: &'call Redactor,
     ) -> Self {
         Self {
             environment,
             cohere,
             host,
-            client,
+            server,
+            client: server.shared.client.clone(),
             redactor,
         }
     }
@@ -64,11 +74,52 @@ impl<'call> ProxyOperations<'call> {
         }
     }
 
+    fn vertex_ranking<'rank>(
+        &'rank self,
+        params: VertexParams<'rank>,
+    ) -> Ranking<'rank, ProxiedClient> {
+        let sections = &self.server.config.sections;
+        Ranking {
+            settings: &sections.vertex_credential_sources,
+            params,
+            mint: self.server,
+            transport: &self.client,
+            timeout: Duration::try_from_secs_f64(sections.routing_timeouts.global.seconds)
+                .unwrap_or(Duration::from_secs(6000)),
+        }
+    }
+
+    async fn send_vertex(
+        &self,
+        request: SendRequest<'_>,
+        logging: &mut LoggingState,
+    ) -> Result<RerankResponse, Box<RawException>> {
+        let project = param_text(request.litellm_params, "vertex_project");
+        let ai_project = param_text(request.litellm_params, "vertex_ai_project");
+        let location = param_text(request.litellm_params, "vertex_location");
+        let ai_location = param_text(request.litellm_params, "vertex_ai_location");
+        let credentials = configured(param_text(request.litellm_params, "vertex_credentials"));
+        let ai_credentials =
+            configured(param_text(request.litellm_params, "vertex_ai_credentials"));
+        let params = VertexParams {
+            project: project.as_deref(),
+            ai_project: ai_project.as_deref(),
+            location: location.as_deref(),
+            ai_location: ai_location.as_deref(),
+            credentials: credentials.as_ref(),
+            ai_credentials: ai_credentials.as_ref(),
+        };
+        self.vertex_ranking(params).send(request, logging).await
+    }
+
     async fn send_config(
         &self,
         request: SendRequest<'_>,
         logging: &mut LoggingState,
     ) -> Result<RerankResponse, Box<RawException>> {
+        if request.config == SelectedConfig::VertexAi {
+            return self.send_vertex(request, logging).await;
+        }
         if request.config == SelectedConfig::Watsonx {
             return watsonx::send(
                 self.environment,
@@ -105,6 +156,11 @@ impl<'call> ProxyOperations<'call> {
 
 impl RerankOperations for ProxyOperations<'_> {
     fn map_options(&self, request: OptionsRequest<'_>) -> Result<Params, Box<RawException>> {
+        if request.config == SelectedConfig::VertexAi {
+            return self
+                .vertex_ranking(VertexParams::default())
+                .map_options(request);
+        }
         let (params, config, model, provider) = optional_params(request);
         if config == SelectedConfig::Watsonx {
             return watsonx::map_options(
@@ -136,6 +192,24 @@ impl RerankOperations for ProxyOperations<'_> {
         logging: &mut LoggingState,
     ) -> impl Future<Output = Result<RerankResponse, Box<RawException>>> + Send {
         self.send_config(request, logging)
+    }
+}
+
+fn param_text(params: &BTreeMap<String, Json>, name: &str) -> Option<String> {
+    match params.get(name) {
+        Some(Json::Text(text)) => Some(text.clone()),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            None
+        }
+    }
+}
+
+fn configured(text: Option<String>) -> Option<ConfiguredCredentials> {
+    let value = text?;
+    match ConfiguredCredentials::from_text(value.clone()) {
+        Ok(credentials) => Some(credentials),
+        Err(_error) => Some(ConfiguredCredentials::Text(SecretString::from(value))),
     }
 }
 

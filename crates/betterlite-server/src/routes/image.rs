@@ -1,15 +1,35 @@
 use std::sync::Arc;
 
 use axum::Router;
+use betterlite_config::loader::EnvironmentLookup;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_provider::vertex_media_dispatch::image_media::{VertexImages, identity_settings};
+use betterlite_vertex::token_cache::CredentialCache;
+use secrecy::ExposeSecret as _;
 
 use crate::api::image_routes;
 use crate::api::image_routes::success::PassthroughHooks;
 use crate::api::image_routes::{ImageCalls, ImageState};
+use crate::server::chat_setup::vertex_embedding::credential_parts;
 use crate::state::ServerState;
+
+struct ImageEnvironment<'state> {
+    state: &'state ServerState,
+}
+
+impl EnvironmentLookup for ImageEnvironment<'_> {
+    fn lookup(&self, name: &str) -> Option<String> {
+        match self.state.config.environment_variables.get(name) {
+            Some(Some(secret)) => Some(secret.expose_secret().to_owned()),
+            Some(None) => None,
+            None => self.state.shared.environment.get(name).cloned(),
+        }
+    }
+}
 
 // the six image paths are registered once, by the api module that owns their handlers
 #[cfg_attr(test, mutants::skip)]
@@ -21,15 +41,19 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         image_generation_model: moderation.image_generation_model.clone(),
         moderation_model: moderation.moderation_model.clone(),
     };
+    let images = vertex_images(state);
     let image_state = ImageState {
         calls: Arc::new(ImageCalls {
             executor: Arc::clone(&state.executor),
         }),
-        dispatch: Arc::new(Dispatch::new(
-            state.executor.deployments.clone(),
-            Arc::new(NoRules),
-            Arc::new(TracingCallLog),
-        )),
+        dispatch: Arc::new(
+            Dispatch::new(
+                state.executor.deployments.clone(),
+                Arc::new(NoRules),
+                Arc::new(TracingCallLog),
+            )
+            .with_image_media(Arc::new(images)),
+        ),
         // generation resolves with B1102's image_generation kind before the step, so the step must not rewrite it again
         pre_call_generation: image_routes::standalone_step(config, ModelDefaults::default()),
         pre_call_edit: image_routes::standalone_step(config, model_defaults.clone()),
@@ -43,4 +67,23 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         limits: ApiLimits::default(),
     };
     image_routes::mount(Arc::new(image_state))
+}
+
+fn vertex_images(state: &ServerState) -> VertexImages<ProxiedClient> {
+    let config = &state.config;
+    let identity = config
+        .sections
+        .vertex_image_identity_settings(&ImageEnvironment { state })
+        .map(|settings| identity_settings(&settings));
+    let (clock, executor) = credential_parts(
+        config,
+        state.executor.as_ref(),
+        &state.shared.aws_credentials,
+    );
+    VertexImages {
+        identity,
+        shaping: config.sections.vertex_schema_shaping.clone(),
+        cache: CredentialCache::new(clock, executor),
+        transport: state.executor.client.clone(),
+    }
 }
