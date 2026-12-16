@@ -33,6 +33,7 @@ use betterlite_test_ports::refused_port::RefusedPort;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_postgres::NoTls;
@@ -537,6 +538,7 @@ pub(crate) fn router_handle(with_router: bool) -> Arc<RouterHandle> {
             search_tools: Vec::new(),
             cache_responses: false,
             construction: ConstructionSettings::default(),
+            timezones: TimeZoneDatabase::from_env(),
         })
         .expect("the empty router builds")
     });
