@@ -113,12 +113,15 @@ pub(crate) type OrderedHeaders<'text> = IndexMap<String, HeaderSource<'text>>;
     let mut headers = HeaderMap::new(); insert_sources(&mut headers, ordered)?; Ok(headers)
 }
 
+#[rustfmt::skip] fn compatible_experimental_headers(api_key: Option<&SecretString>, entries: &HeaderEntries, stream: bool) -> Result<HeaderMap, OperationError> {
+    let validated = validated_sources(api_key, merged_sources(Headers::new(), entries)); let mut ordered: OrderedHeaders<'_> = OrderedHeaders::new();
+    if stream { ordered.insert(String::from("Accept"), HeaderSource::Text(Cow::Borrowed("text/event-stream"))); }
+    ordered.extend(validated); let mut mapped = HeaderMap::new(); insert_sources(&mut mapped, ordered)?; Ok(mapped)
+}
+
 #[rustfmt::skip] pub(crate) fn compatible_headers(api_key: Option<&SecretString>, entries: &HeaderEntries, stream: bool, deployment: &Deployment) -> Result<HeaderMap, OperationError> {
     let mut headers = if deployment.regional.as_deref().is_some_and(|runtime| runtime.hosted.experimental_handler) {
-        let validated = validated_sources(api_key, merged_sources(Headers::new(), entries)); let mut ordered: OrderedHeaders<'_> = OrderedHeaders::new();
-        if stream { ordered.insert(String::from("Accept"), HeaderSource::Text(Cow::Borrowed("text/event-stream"))); }
-        ordered.extend(validated);
-        let mut mapped = HeaderMap::new(); insert_sources(&mut mapped, ordered)?; mapped
+        compatible_experimental_headers(api_key, entries, stream)?
     } else { sdk_headers_from_entries(api_key, entries, stream)? };
     url_authorization(&mut headers, deployment)?; Ok(headers)
 }
