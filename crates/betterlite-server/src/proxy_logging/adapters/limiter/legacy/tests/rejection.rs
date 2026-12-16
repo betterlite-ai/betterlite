@@ -49,6 +49,18 @@ async fn shared_call_pair() -> (LegacyFixture, String, JsonMap, JsonMap) {
     (fixture, hash, admitted, rejected)
 }
 
+fn assert_rejection_metadata(data: &JsonMap, bucket: &str, kept_key: &str, marker: &str) {
+    let Some(JsonValue::Object(metadata)) = data.get(bucket) else {
+        panic!("the rejected request keeps {bucket}");
+    };
+    let marker_value = metadata
+        .get(REJECTION_METADATA_KEY)
+        .and_then(JsonValue::as_str);
+    assert_eq!(marker_value, Some(marker));
+    let kept_value = metadata.get(kept_key).and_then(JsonValue::as_str);
+    assert_eq!(kept_value, Some("kept"));
+}
+
 #[tokio::test]
 async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payload_fields() {
     let fixture = fixture();
@@ -66,13 +78,13 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payloa
     assert_rate_limit_rejection(refused);
     let metadata = failure_metadata_for(&second, &hash);
     let key = key_for(&fixture.limiter, &hash);
-    let mut all_absent = payload(None, None);
+    let all_absent = payload(None, None);
     assert!(all_absent.error_str.is_none());
     assert!(all_absent.error_information.is_none());
     assert!(all_absent.litellm_call_id.is_none());
     log_failure(&fixture, all_absent, metadata.clone()).await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    let mut error_str_only = payload(Some("upstream failed"), None);
+    let error_str_only = payload(Some("upstream failed"), None);
     assert!(error_str_only.error_information.is_none());
     assert!(error_str_only.litellm_call_id.is_none());
     log_failure(&fixture, error_str_only, metadata.clone()).await;
@@ -313,32 +325,8 @@ async fn legacy_rejection_marks_request_metadata_and_existing_litellm_metadata()
         .expect_err("the second call is refused");
     assert_rate_limit_rejection(refused);
     let marker = fixture.limiter.handler.rejection_marker.as_str();
-    let Some(JsonValue::Object(metadata)) = refused_data.get("metadata") else {
-        panic!("the rejected request keeps metadata");
-    };
-    assert_eq!(
-        metadata
-            .get(REJECTION_METADATA_KEY)
-            .and_then(JsonValue::as_str),
-        Some(marker)
-    );
-    assert_eq!(
-        metadata.get("trace").and_then(JsonValue::as_str),
-        Some("kept")
-    );
-    let Some(JsonValue::Object(litellm)) = refused_data.get("litellm_metadata") else {
-        panic!("the rejected request keeps litellm metadata");
-    };
-    assert_eq!(
-        litellm
-            .get(REJECTION_METADATA_KEY)
-            .and_then(JsonValue::as_str),
-        Some(marker)
-    );
-    assert_eq!(
-        litellm.get("team").and_then(JsonValue::as_str),
-        Some("kept")
-    );
+    assert_rejection_metadata(&refused_data, "metadata", "trace", marker);
+    assert_rejection_metadata(&refused_data, "litellm_metadata", "team", marker);
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
 }
