@@ -4,8 +4,6 @@ mod construction;
 mod facts;
 mod rejection;
 mod support;
-#[path = "../tests/support_guardrails.rs"]
-mod support_guardrails;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,6 +31,7 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cach
 use indexmap::IndexMap;
 use serde_json::Number;
 
+use super::super::support_guardrails::stub_builtins;
 use super::CLASS_NAME;
 use super::cache::{LegacyDualCache, value_from_json, value_to_json};
 use super::events;
@@ -48,7 +47,7 @@ use support::{
     details, entries, exception, expect_success_counters, fixture, fixture_with, flush_tasks,
     hashed_key, install_default_router, key_for, memory_cache, minute_counter, payload,
     payload_for_call, plain_delivery, read_counter, read_entry, request, requests_for, response,
-    stub_builtins, success_call, text, v3_set,
+    success_call, text, v3_set,
 };
 
 #[tokio::test]

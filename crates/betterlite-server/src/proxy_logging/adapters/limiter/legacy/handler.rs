@@ -12,7 +12,6 @@ use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
-use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::legacy_admission::error::LegacyAdmissionError;
 use betterlite_rate_limit::legacy_admission::{AdmissionRequest, LegacyAdmission};
@@ -172,11 +171,11 @@ impl CallbackLogger for LegacyHandler {
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         let (user_api_key, global_max_parallel_requests) =
             events::failure_metadata(&event.litellm_metadata);
-        let exception = events::failure_message(&event.payload).unwrap_or_default();
-        let exception = if exception.contains(RATE_LIMIT_REJECTION_MESSAGE) {
+        let message = events::failure_message(&event.payload).unwrap_or_default();
+        let exception = if message.contains(RATE_LIMIT_REJECTION_MESSAGE) {
             CommonProxyErrors::MaxParallelRequestLimitReached.as_str()
         } else {
-            exception
+            message
         };
         let failure = FailureEvent {
             user_api_key,

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::slice;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -51,13 +52,12 @@ use super::super::{
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
-use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
 use crate::proxy_logging::adapters::limiter::error::proxy_error;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
+use crate::proxy_logging::adapters::limiter::support_guardrails::guardrail_pre_call;
 use crate::proxy_logging::adapters::limiter::testing_support::fake_limiter;
-use crate::proxy_logging::startup::PROXY_HOOKS;
 use crate::proxy_router::handle::RouterHandle;
 use crate::request_error_span::exception_facts;
 
@@ -465,61 +465,13 @@ pub(super) fn v3_set() -> LimiterHookSet<RateLimitPreCallHook> {
     LimiterHookSet::assemble(&factory, fake.hook, Arc::new(RequestStashes::default()))
 }
 
-struct NamedCallback {
-    name: String,
-}
-
-#[async_trait]
-impl ProxyCallback for NamedCallback {
-    fn overrides(&self) -> HookOverrides {
-        HookOverrides::default()
-    }
-
-    fn class_name(&self) -> &str {
-        &self.name
-    }
-
-    fn is_base_logger(&self) -> bool {
-        false
-    }
-
-    fn enforces_request_content(&self) -> bool {
-        false
-    }
-
-    fn use_native_lifecycle_hooks(&self) -> bool {
-        false
-    }
-
-    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
-        None
-    }
-}
-
-pub(super) fn stub_builtins() -> BTreeMap<String, BuiltinProxyHook> {
-    PROXY_HOOKS
-        .iter()
-        .map(|(name, _requires_database)| {
-            let label = *name;
-            let hook: BuiltinProxyHook = Arc::new(
-                move |_cache: &Arc<DualCache<LocalMemoryOps>>| -> Arc<dyn ProxyCallback> {
-                    Arc::new(NamedCallback {
-                        name: String::from(label),
-                    })
-                },
-            );
-            (String::from(*name), hook)
-        })
-        .collect()
-}
-
 pub(super) async fn run_pre_call(
     limiter: &LegacyLimiter,
     caller_auth: &UserAPIKeyAuth,
     data: &JsonMap,
 ) -> Result<JsonMap, ProxyHookError> {
-    let pre_call = super::support_guardrails::guardrail_pre_call();
-    let callbacks = std::slice::from_ref(&limiter.proxy_hook);
+    let pre_call = guardrail_pre_call();
+    let callbacks = slice::from_ref(&limiter.proxy_hook);
     let returned = pre_call
         .run(
             Some(caller_auth),

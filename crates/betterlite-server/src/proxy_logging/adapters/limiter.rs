@@ -15,6 +15,10 @@ pub(crate) mod testing_fakes;
 #[path = "limiter/tests/testing_support.rs"]
 pub(crate) mod testing_support;
 
+#[cfg(test)]
+#[path = "limiter/tests/support_guardrails.rs"]
+mod support_guardrails;
+
 mod tests;
 
 use std::sync::Arc;

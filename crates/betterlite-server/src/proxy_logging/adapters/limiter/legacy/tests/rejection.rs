@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::logging_failure::request_redaction::RequestRedaction;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -150,7 +149,7 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_message_redacti
         excluded_fields: &[],
         redaction: RequestRedaction::Redact,
     };
-    let event = deliver_failure(&fixture, &refused, metadata, &options).await;
+    let _event = deliver_failure(&fixture, &refused, metadata, &options).await;
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
 }
@@ -478,7 +477,7 @@ async fn legacy_global_rejection_failure_keeps_global_and_key_counts() {
         .expect_err("the third call exceeds the global cap");
     assert_rate_limit_rejection(refused.clone());
     let metadata = failure_metadata_for(&refused_data, &hash);
-    let event = deliver_failure(
+    let _event = deliver_failure(
         &fixture,
         &refused,
         metadata,
