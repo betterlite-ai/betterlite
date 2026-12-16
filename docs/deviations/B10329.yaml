@@ -1,0 +1,6 @@
+task: B10329
+deviations:
+  - what: A cost settings PATCH fails with a save error if database storage is disabled between the route guard and the save.
+    why: Falling back to a file write could expose resolved secrets in the YAML file and report success without updating the database.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5542-L5588
+kept_bugs: []

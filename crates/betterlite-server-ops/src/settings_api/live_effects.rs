@@ -28,8 +28,6 @@ const BLOCK_UNPRICED: &str = "block_requests_for_models_without_pricing";
 pub struct LiveCostInputs {
     pub overrides: Arc<RuntimeOverrides>,
     pub config: Arc<Mutex<ProxyConfigState>>,
-    // Keep database commit and live-state reconciliation order consistent for this shared port.
-    pub save_lock: Arc<Mutex<()>>,
     pub database: Option<Arc<dyn ConfigStateDatabase>>,
     pub overlay: Arc<dyn SharedOverlayPort>,
     pub environment: BTreeMap<String, String>,
@@ -139,40 +137,43 @@ impl ConfigOverlayPort for LiveCostSettings {
     }
 
     async fn save_config(&self, config: &mut ConfigSnapshot) -> Result<(), ConfigOverlayPortError> {
-        let _save_guard = self.inputs.save_lock.lock().await;
+        let Some(inner) = self.inputs.database.as_deref() else {
+            return Err(ConfigOverlayPortError::Save);
+        };
+        let _permit = self
+            .inputs
+            .overrides
+            .cost_writer
+            .acquire()
+            .await
+            .map_err(|_error| ConfigOverlayPortError::Save)?;
+        let (mut staged, before_rows) = self.stage().await;
+        // Storage can change during reload. A cost PATCH must never write resolved settings to YAML.
+        if !staged.store_model_in_db_enabled() {
+            return Err(ConfigOverlayPortError::Save);
+        }
         let ConfigSnapshot { values, baseline } = config.clone();
         let mut next = ConfigWithBaseline { values, baseline };
-        let (mut staged, before_rows) = self.stage().await;
         let before_snapshot = config
             .baseline
             .as_ref()
             .map_or_else(|| Cow::Owned(staged.snapshot()), Cow::Borrowed);
-        let capture = self
-            .inputs
-            .database
-            .as_deref()
-            .map(|backing| CapturingDatabase {
-                inner: backing,
-                persisted: SyncMutex::new(Vec::new()),
-            });
-        let saved = match &capture {
-            Some(database) => {
-                let backing: &dyn ConfigStateDatabase = database;
-                save_proxy_config(&mut staged, &mut next, false, Some(backing)).await
-            }
-            None => save_proxy_config(&mut staged, &mut next, false, None).await,
+        let capture = CapturingDatabase {
+            inner,
+            persisted: SyncMutex::new(Vec::new()),
         };
-        saved.map_err(|_error| ConfigOverlayPortError::Save)?;
-        if let Some(database) = &capture {
-            let mut state = self.inputs.config.lock().await;
-            replay_persisted(
-                &mut state,
-                &before_rows,
-                database.take_persisted(),
-                &before_snapshot,
-                staged.snapshot,
-            );
-        }
+        save_proxy_config(&mut staged, &mut next, false, Some(&capture))
+            .await
+            .map_err(|_error| ConfigOverlayPortError::Save)?;
+        let mut state = self.inputs.config.lock().await;
+        replay_persisted(
+            &mut state,
+            &before_rows,
+            capture.take_persisted(),
+            &before_snapshot,
+            staged.snapshot,
+        );
+        drop(state);
         config.baseline = next.baseline;
         Ok(())
     }

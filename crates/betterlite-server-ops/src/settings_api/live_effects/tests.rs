@@ -21,6 +21,8 @@ use betterlite_server_spend::cost_settings_routes::port::{
 };
 use futures_util::FutureExt as _;
 use rstest::rstest;
+use tempfile::tempdir;
+use tokio::fs::try_exists;
 use tokio::sync::{Mutex, Notify};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
@@ -45,7 +47,6 @@ const SWITCH_PATH: &str = "/config/block_requests_for_models_without_pricing";
 struct Setup {
     overrides: Arc<RuntimeOverrides>,
     config: Arc<Mutex<ProxyConfigState>>,
-    save_lock: Arc<Mutex<()>>,
     database: Option<Arc<dyn ConfigStateDatabase>>,
     overlay: Arc<Fixture>,
     environment: BTreeMap<String, String>,
@@ -60,7 +61,6 @@ impl Setup {
                 PathBuf::from("unused"),
                 true,
             ))),
-            save_lock: Arc::new(Mutex::new(())),
             database: None,
             overlay: Arc::new(Fixture::default()),
             environment: BTreeMap::new(),
@@ -74,7 +74,6 @@ impl Setup {
             inputs: LiveCostInputs {
                 overrides: Arc::clone(&self.overrides),
                 config: Arc::clone(&self.config),
-                save_lock: Arc::clone(&self.save_lock),
                 database: self.database.clone(),
                 overlay,
                 environment: self.environment.clone(),
@@ -321,6 +320,45 @@ async fn live_effects_store_model_in_db_follows_live_state() {
 }
 
 #[tokio::test]
+async fn live_effects_save_config_refuses_file_fallback() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("config.yaml");
+    let mut setup = Setup::new();
+    setup.config.lock().await.config_file_path.clone_from(&path);
+    let mut snapshot = ConfigSnapshot {
+        values: entries(r#"{"litellm_settings":{"cost_margin_config":{"openai":0.5}}}"#),
+        baseline: Some(BTreeMap::new()),
+    };
+    let original = snapshot.clone();
+    let missing = setup.cost().save_config(&mut snapshot).await.unwrap_err();
+    assert_eq!(missing, ConfigOverlayPortError::Save);
+    let recorded_events = events();
+    setup.database = Some(Arc::new(RecordingDatabase::new(&recorded_events)));
+    let live = setup.cost();
+    assert!(live.store_model_in_db().await);
+    setup.config.lock().await.store_model_in_db = false;
+    let disabled = live.save_config(&mut snapshot).await.unwrap_err();
+    assert_eq!(disabled, ConfigOverlayPortError::Save);
+    assert_eq!(snapshot, original);
+    assert!(recording(&recorded_events).is_empty());
+    assert!(!try_exists(path).await.unwrap());
+}
+
+#[tokio::test]
+async fn live_effects_save_config_excludes_environment_variables() {
+    let mut setup = Setup::new();
+    let probe = Arc::new(ProbeDatabase::default());
+    setup.database = Some(Arc::<ProbeDatabase>::clone(&probe));
+    let mut snapshot = ConfigSnapshot {
+        values: entries(r#"{"environment_variables":{"KEY":"value"}}"#),
+        baseline: Some(BTreeMap::new()),
+    };
+    setup.cost().save_config(&mut snapshot).await.unwrap();
+    assert!(probe.inserted.lock().unwrap().is_empty());
+    assert!(probe.environment.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn live_effects_save_config_writes_section_and_returns_new_baseline() {
     let recorded_events = events();
     let recorded = Arc::new(RecordingDatabase::new(&recorded_events));
@@ -423,6 +461,11 @@ async fn apply_concurrent_updates(setup: &Setup) {
         .general_settings
         .insert("concurrent_general", JsonValue::Bool(true))
         .unwrap();
+    state.apply_section_row(
+        Section::LitellmSettings,
+        DbRow::LitellmSettings,
+        entries(r#"{"mcp_tool_search":{"enabled":true}}"#),
+    );
     state
         .litellm_settings
         .insert("concurrent_setting", JsonValue::Bool(true))
@@ -446,6 +489,10 @@ fn assert_saved_state(state: &ProxyConfigState) {
     assert_eq!(
         state.litellm_settings.get("concurrent_setting"),
         Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(
+        state.litellm_settings.get("mcp_tool_search"),
+        Some(&parse_json(r#"{"enabled":true}"#))
     );
     assert_eq!(
         state.litellm_settings.get("cost_margin_config"),
@@ -543,8 +590,8 @@ async fn run_overlapping_saves(scenario: &mut OverlapScenario) {
     timeout(Duration::from_secs(5), scenario.reached.notified())
         .await
         .expect("the database save reaches the gate");
-    let mut switch = scenario.switch.clone();
-    let mut switch_save = Box::pin(saving.save_config(&mut switch));
+    let other = scenario.setup.cost();
+    let mut switch_save = other.save_config(&mut scenario.switch);
     assert!(switch_save.as_mut().now_or_never().is_none());
     scenario.release.notify_one();
     save.await.unwrap();
@@ -619,7 +666,7 @@ async fn live_effects_save_config_merges_overlapping_saves_without_a_baseline_se
     timeout(Duration::from_secs(5), reached.notified())
         .await
         .expect("the margin database save reaches the gate");
-    let mut switch_save = Box::pin(live.save_config(&mut switch));
+    let mut switch_save = live.save_config(&mut switch);
     assert!(switch_save.as_mut().now_or_never().is_none());
     release.notify_one();
     margin_save.await.unwrap();
@@ -840,6 +887,12 @@ fn live_effects_publisher_leaves_reload_only_settings_alone() {
     assert_eq!(overrides.get("websearch_interception_params"), None);
 }
 
+fn cost_router(setup: &Setup) -> Router {
+    let mut state = settings(&setup.overlay);
+    state.cost = Arc::new(setup.cost());
+    routes(state, Arc::<Fixture>::clone(&setup.overlay)).keyed
+}
+
 #[tokio::test]
 async fn live_effects_cost_margin_patch_saves_and_publishes() {
     let recorded_events = events();
@@ -847,14 +900,9 @@ async fn live_effects_cost_margin_patch_saves_and_publishes() {
     let database: Arc<dyn ConfigStateDatabase> = Arc::<RecordingDatabase>::clone(&recorded);
     let mut setup = Setup::new();
     setup.database = Some(database);
-    let fake = Arc::clone(&setup.overlay);
-    let live = setup.cost();
-    let cost: Arc<dyn ConfigOverlayPort> = Arc::new(live);
-    let mut state = settings(&fake);
-    state.cost = cost;
-    let bundled = routes(state, Arc::<Fixture>::clone(&fake));
+    let router = cost_router(&setup);
     let request = route_request("PATCH", MARGIN_PATH, Body::from(r#"{"openai": 0.5}"#));
-    let (status, body) = send_request(&bundled.keyed, request).await;
+    let (status, body) = send_request(&router, request).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
@@ -872,21 +920,44 @@ async fn live_effects_cost_margin_patch_saves_and_publishes() {
 }
 
 #[tokio::test]
+async fn live_effects_switch_patch_publishes_only_after_a_successful_save() {
+    let recorded_events = events();
+    let recorded = Arc::new(RecordingDatabase::failing(
+        &recorded_events,
+        DbError::NoDbConnected,
+    ));
+    let mut setup = Setup::new();
+    setup.database = Some(Arc::<RecordingDatabase>::clone(&recorded));
+    let router = cost_router(&setup);
+    let enable = || route_request("PATCH", SWITCH_PATH, Body::from(r#"{"enabled":true}"#));
+    let (failed, _) = send_request(&router, enable()).await;
+    assert_eq!(failed, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(recorded.stored(Section::LitellmSettings), None);
+    assert_eq!(setup.overrides.get(SWITCH_KEY), None);
+    let (status, body) = send_request(&router, enable()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, parse_json(r#"{"enabled":true}"#));
+    assert_eq!(
+        recorded.stored(Section::LitellmSettings),
+        Some(BTreeMap::from([(
+            SWITCH_KEY.to_owned(),
+            JsonValue::Bool(true)
+        )]))
+    );
+    assert_eq!(setup.overrides.get(SWITCH_KEY), Some(JsonValue::Bool(true)));
+}
+
+#[tokio::test]
 async fn live_effects_unpriced_switch_get_reads_runtime_overrides() {
     let setup = Setup::new();
-    let fake = Arc::clone(&setup.overlay);
-    let live = setup.cost();
-    let cost: Arc<dyn ConfigOverlayPort> = Arc::new(live);
-    let mut state = settings(&fake);
-    state.cost = cost;
-    let bundled = routes(state, Arc::<Fixture>::clone(&fake));
+    let router = cost_router(&setup);
     let request = route_request("GET", SWITCH_PATH, Body::empty());
-    let (status, body) = send_request(&bundled.keyed, request).await;
+    let (status, body) = send_request(&router, request).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, parse_json(r#"{"enabled": false}"#));
     setup.overrides.set(SWITCH_KEY, JsonValue::Bool(true));
     let next_request = route_request("GET", SWITCH_PATH, Body::empty());
-    let (next_status, next_body) = send_request(&bundled.keyed, next_request).await;
+    let (next_status, next_body) = send_request(&router, next_request).await;
     assert_eq!(next_status, StatusCode::OK);
     assert_eq!(next_body, parse_json(r#"{"enabled": true}"#));
 }

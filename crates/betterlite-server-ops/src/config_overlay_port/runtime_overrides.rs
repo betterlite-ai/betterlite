@@ -6,6 +6,7 @@ use betterlite_config::sections::provider_url_destination::Settings as ProviderU
 use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
+use tokio::sync::Semaphore;
 
 // LITELLM_SETTINGS_SAFE_DB_OVERRIDES: the litellm_settings keys a stored row also sets on the running proxy
 const SAFE_KEYS: [&str; 23] = [
@@ -51,13 +52,27 @@ impl fmt::Debug for UrlHostListError {
     }
 }
 
-#[derive(Default)]
 pub struct RuntimeOverrides {
     values: RwLock<BTreeMap<&'static str, JsonValue>>,
     warned: Mutex<BTreeMap<&'static str, JsonValue>>,
+    // Ports using the same runtime must replay cost updates in database commit order.
+    pub(crate) cost_writer: Semaphore,
     user_url_allowed_hosts: RwLock<Option<Vec<String>>>,
     user_url_validation: RwLock<Option<bool>>,
     provider_url_allowed_hosts: RwLock<Option<Vec<AllowedDestination>>>,
+}
+
+impl Default for RuntimeOverrides {
+    fn default() -> Self {
+        Self {
+            values: RwLock::default(),
+            warned: Mutex::default(),
+            cost_writer: Semaphore::new(1),
+            user_url_allowed_hosts: RwLock::default(),
+            user_url_validation: RwLock::default(),
+            provider_url_allowed_hosts: RwLock::default(),
+        }
+    }
 }
 
 impl RuntimeOverrides {
