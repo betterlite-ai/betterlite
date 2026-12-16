@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use crate::server::application;
+use crate::server::shared_state::shared_from_process;
 use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
@@ -23,7 +24,7 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -896,15 +897,11 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
         "http://{}/v1/chat/completions",
         listener.local_addr().unwrap()
     );
-    let application = application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .unwrap();
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let application = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .unwrap()
+        .0;
     tasks.spawn(async move {
         axum::serve(listener, application).await.unwrap();
     });

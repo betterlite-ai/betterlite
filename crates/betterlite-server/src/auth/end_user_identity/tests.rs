@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -45,6 +44,7 @@ use crate::routes;
 use crate::routes::tests::state_for;
 use crate::server::application as server_application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared_from_process;
 
 // a recognized route, so the auth chain runs before the marking handler
 const MODEL_ROUTE: &str = "/v1/files";
@@ -393,7 +393,6 @@ async fn run_request(
     request.extensions_mut().insert(seen.clone());
     let mut application = routes::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )
@@ -538,16 +537,11 @@ async fn application_tracks_validation() {
     let tasks = TaskTracker::new();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let lookup = Arc::new(ScriptedEndUserLookup::default());
-    let app = server_application(
-        &config,
-        chat,
-        Arc::new(AtomicBool::new(false)),
-        &tasks,
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .unwrap()
-    .layer(Extension(end_user_rule(&lookup, None)));
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    let (router, _state) = server_application(&config, chat, shared, &tasks)
+        .await
+        .unwrap();
+    let app = router.layer(Extension(end_user_rule(&lookup, None)));
     let mut known = inference_request();
     let (identity, _existence) = resolver(true, &ScriptedCache::new(false));
     known.extensions_mut().insert(Arc::new(EndUserIdentityRule {

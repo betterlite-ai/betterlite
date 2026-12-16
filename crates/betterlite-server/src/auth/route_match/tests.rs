@@ -12,7 +12,7 @@ use secrecy::SecretString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tower::ServiceExt as _;
 
 use super::{RouteMatchAdmitted, admit};
@@ -32,12 +32,7 @@ fn production_router(calls: Arc<AtomicUsize>) -> Router {
         .route("/v1/a2a/{agent_id}/message/send", get(downstream))
         .with_state(calls);
     let config = empty_config();
-    routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    )
+    routes::router(state_for(&config), chat, Router::new())
 }
 
 fn request_to(path: &str) -> Request<Body> {
@@ -247,12 +242,7 @@ fn team_filter_ui_route_admission(#[case] path: &str, #[case] expected: bool) {
 async fn team_filter_ui_passes_the_route_match_stage() {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-b813-route-admission"));
-    let router = routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let router = routes::router(state_for(&config), Router::new(), Router::new());
     let request = Request::builder()
         .uri("/team/filter/ui")
         .header(header::AUTHORIZATION, "Bearer sk-b813-route-admission")

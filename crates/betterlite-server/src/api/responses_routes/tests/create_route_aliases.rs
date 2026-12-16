@@ -19,12 +19,7 @@ use betterlite_http_fixture::{
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::value::RawValue;
-use std::{
-    collections::BTreeMap,
-    net::SocketAddr,
-    sync::{Arc, atomic::AtomicBool},
-    time::Duration,
-};
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 use tower::ServiceExt as _;
 #[rstest]
 #[case::versioned("/v1/responses")]
@@ -44,12 +39,7 @@ async fn chat_bridge_reaches_the_provider(#[case] streaming: bool) {
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     assert_chat_exchange(app, streaming).await;
     let captured = upstream.finish().unwrap();
     assert_eq!(captured.line, "POST /v1/chat/completions HTTP/1.1");
@@ -68,12 +58,7 @@ async fn interceptions_refuse_before_http(#[case] fields: &str, #[case] entry: &
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n"
     ).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let response = app
         .oneshot(
             Request::post("/v1/responses")
@@ -132,12 +117,7 @@ async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status:
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: {allowed}\n"
     )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = router(state_for(&config), Router::new(), Router::new());
     let response = app
         .oneshot(
             Request::post("/v1/responses")

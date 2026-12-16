@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -46,6 +45,7 @@ use super::{StreamRoute, StreamUsage, provider_stream, render};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::error::{STREAM_FAILURE_MESSAGE, stream_error_envelope};
+use crate::server::shared_state::shared_from_process;
 
 fn deployment() -> ChatDeployment {
     let listed = ModelDeployment {
@@ -508,15 +508,12 @@ async fn provider_application(
     .expect("config");
     let executor =
         chat_executor(&config, &environment, StdRng::seed_from_u64(3)).expect("executor");
-    application(
-        &config,
-        executor,
-        Arc::new(AtomicBool::new(false)),
-        &TaskTracker::new(),
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .expect("application")
+    let shared =
+        shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).expect("shared");
+    let (app, _state) = application(&config, executor, shared, &TaskTracker::new())
+        .await
+        .expect("application");
+    app
 }
 
 // the provider's one answer, written as sent, and the body it was sent

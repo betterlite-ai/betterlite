@@ -18,6 +18,7 @@ use betterlite_bedrock::{
     legacy_models::{family::Family, mapping as classic},
     mantle_settings::chat::MantleChatConfig,
     model_routes::{ParamMap, ParamValue},
+    moonshot,
     openai_invoke::params::{self, Mapping},
     pegasus::options as pegasus,
     qwen_deepseek::options,
@@ -111,8 +112,9 @@ pub(super) async fn parameters<'env>( input: &'env Inputs<'_>, shared: &'env Ant
             claude::map_openai_params(&request,&convert(selected)?,&mut options,env).await.map_err(|error|classified(error.status_code(),error))?;
             convert(options)?
         }
+        Tag::Moonshot=>moonshot_options(input,shared,selected,existing)?,
         Tag::OpenAi=>map_compatible(parent.replace_max_completion_tokens,selected,existing),
-        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot|Tag::AgentCore)=>map_family(tag,model,selected,existing,drop_flags)?,
+        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::AgentCore)=>map_family(tag,model,selected,existing,drop_flags)?,
     };
     finish(input.call, mapped, extra_body, &policy)
 }
@@ -161,9 +163,10 @@ async fn supported(input: &Inputs<'_>, parent: &ChatParams<'_>, env: &mut Enviro
         Tag::Converse|Tag::Nova=>supported_openai_params(model,env,catalogs).await,
         Tag::Mantle if input.call.target.is_none()=>MantleChatConfig::new(None).supported_params(model,parent.catalog,env).await,
         Tag::AnthropicClaude|Tag::ClaudePlatform|Tag::Mantle=>return claude::get_supported_openai_params(model,env,catalogs).await,
+        Tag::Moonshot=>return moonshot::Config::default().supported_params(model,parent.catalog),
         Tag::OpenAi=>return parent.config.supported_params(model,parent.catalog),
         Tag::RuntimeChatCompletions=>return params::supported_params(parent.config,parent.catalog,model,env).await,
-        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::Moonshot|Tag::AgentCore)=>return family_names(tag).to_vec(),
+        tag @ (Tag::Titan|Tag::Anthropic|Tag::Llama|Tag::Ai21|Tag::Cohere|Tag::Mistral|Tag::TwelveLabs|Tag::Qwen3|Tag::Qwen2|Tag::Invoke|Tag::InvokeAgent|Tag::DeepSeekR1|Tag::AgentCore)=>return family_names(tag).to_vec(),
     };
     CHAT_STANDARD_PARAMETER_NAMES
         .iter()
@@ -176,7 +179,7 @@ async fn supported(input: &Inputs<'_>, parent: &ChatParams<'_>, env: &mut Enviro
 const fn family(tag: Tag) -> Option<Family> {
     match tag {
         Tag::Titan => Some(Family::Titan),
-        Tag::Llama => Some(Family::Llama),
+        Tag::Llama | Tag::DeepSeekR1 => Some(Family::Llama),
         Tag::Anthropic => Some(Family::Anthropic),
         Tag::Cohere => Some(Family::Cohere),
         Tag::Ai21 => Some(Family::Ai21),
@@ -190,7 +193,6 @@ const fn family(tag: Tag) -> Option<Family> {
         | Tag::AgentCore
         | Tag::InvokeAgent
         | Tag::Moonshot
-        | Tag::DeepSeekR1
         | Tag::TwelveLabs
         | Tag::Qwen3
         | Tag::Qwen2
@@ -250,4 +252,24 @@ pub(super) fn qwen(input: &Inputs<'_>) -> Result<IndexMap<String, Json>, Operati
     let messages: Vec<_> = convert(&input.chat.request.messages)?;
     let params = options::map_openai_params(&convert(&input.call.optional)?, Params::new());
     convert(options::transform_request(&messages, &params).map_err(rejected)?)
+}
+
+fn moonshot_options(
+    input: &Inputs<'_>,
+    shared: &AnthropicRuntime,
+    selected: ParamMap,
+    existing: ParamMap,
+) -> Result<ParamMap, OperationError> {
+    let catalog = moonshot::Catalog {
+        openai: &input.runtime.catalog,
+        models: &shared.catalog,
+    };
+    let mut options = convert(existing)?;
+    moonshot::Config::default().map_params(
+        &input.call.model,
+        &convert(selected)?,
+        &mut options,
+        &catalog,
+    );
+    convert(options)
 }

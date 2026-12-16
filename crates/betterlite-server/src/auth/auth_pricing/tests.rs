@@ -147,7 +147,6 @@ async fn run_rule_with(
     let reached = Arc::new(AtomicBool::new(false));
     let application = routes::router(
         state_for(config),
-        Arc::new(AtomicBool::new(false)),
         Router::new()
             .route(MODEL_ROUTE, post(mark_called))
             .route(CHAT_ROUTE, post(mark_called)),

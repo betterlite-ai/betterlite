@@ -5,8 +5,6 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use rstest::rstest;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use tower::ServiceExt as _;
 
 #[rstest]
@@ -17,7 +15,6 @@ async fn unserved_scim_path_answers_not_found(#[case] path: &str) {
     let config = routes::tests::empty_config();
     let application = routes::router(
         routes::tests::state_for(&config),
-        Arc::new(AtomicBool::new(false)),
         Router::new(),
         Router::new(),
     );

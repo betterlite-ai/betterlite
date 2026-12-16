@@ -19,7 +19,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use tokio_util::task::TaskTracker;
 
 use super::error::InstallError;
-use super::failure_hook::AlertsKeyFailureHook;
+use super::failure_hook::DbFailureAlerts;
 use super::master_sink::CachedMasterKey;
 use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
@@ -88,7 +88,7 @@ fn key_reader(
     Ok(KeyReader {
         source: Arc::new(DatabaseKeySource {
             store: store.as_ref().clone(),
-            hook: Arc::new(AlertsKeyFailureHook {
+            hook: Arc::new(DbFailureAlerts {
                 alerts: Arc::clone(&state.virtual_key_auth.central_ports.alerts),
             }),
             jitter: SystemJitter::try_new()?,

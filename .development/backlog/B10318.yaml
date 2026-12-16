@@ -1,13 +1,13 @@
 id: B10318
 milestone: M8 platform
 title: Production request-side ports of the v3 limiter over the router handle, the database and the agent registry
-status: todo
+status: done
 depends_on: [B10316, B2327, B3038, B3039, B3040, B3041, B4776, B5660]
 file: tasks/B10318-limiter-hook-ports.yaml
 covers: []
 parent: B8666
 split_from: B8666
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4104

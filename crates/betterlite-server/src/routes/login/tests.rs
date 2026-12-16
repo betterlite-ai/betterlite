@@ -16,7 +16,7 @@ use axum::{
 };
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_redis_fixture::server::RedisFixture;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::sync::Arc;
 use tokio::task::JoinSet;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -41,12 +41,7 @@ async fn admin_shares_audit_spawner() {
 #[tokio::test]
 async fn public_login_paths(#[case] path: &str, #[case] status: u16, #[case] param: &str) {
     let config = empty_config();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = router(state_for(&config), Router::new(), Router::new());
     let response = application
         .clone()
         .oneshot(
@@ -127,12 +122,7 @@ async fn login_database() -> (PostgresFixture, Router) {
     }
     .load(&yaml)
     .unwrap();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = router(state_for(&config), Router::new(), Router::new());
     (fixture, application)
 }
 
@@ -253,12 +243,7 @@ async fn enabled_v3_authenticates() {
     }
     .load("general_settings: {control_plane_url: 'https://cp.example'}")
     .unwrap();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = router(state_for(&config), Router::new(), Router::new());
     let response = application
         .oneshot(
             Request::post("/v3/login")
@@ -292,12 +277,7 @@ async fn redis_env_does_not_block_login(
     }
     .load("general_settings: {control_plane_url: 'https://cp.example'}")
     .unwrap();
-    let application = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = router(state_for(&config), Router::new(), Router::new());
     let response = application
         .oneshot(
             Request::post(path)

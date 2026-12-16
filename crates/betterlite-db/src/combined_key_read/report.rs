@@ -1,7 +1,7 @@
-use std::error::Error as _;
 use std::time::Instant;
 
 use crate::database_failures::metrics::DbServiceEventSink;
+use crate::database_failures::traceback::failure_traceback;
 
 use super::error::{KeyReadError, READ_CALL_TYPE};
 use super::ports::{Diagnostic, FailureHook, KeyReadDatabase, PlanReconnect};
@@ -47,15 +47,4 @@ where
         };
         drop(self.services.tasks.spawn(self.services.hook.schedule(hook)));
     }
-}
-
-fn failure_traceback(error: &KeyReadError, message: &str) -> String {
-    let mut rendered = message.to_owned();
-    let mut cause = error.source();
-    while let Some(source) = cause {
-        rendered.push_str("\nCaused by: ");
-        rendered.push_str(&source.to_string());
-        cause = source.source();
-    }
-    rendered
 }

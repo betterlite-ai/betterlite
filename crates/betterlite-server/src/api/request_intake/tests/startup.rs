@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -16,6 +15,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared_from_process;
 use crate::server::{ServerError, application, run_with_listener};
 
 #[tokio::test]
@@ -50,15 +50,10 @@ async fn intake_application_keeps_server_routes() {
     let chat =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let tasks = TaskTracker::new();
-    let app = application(
-        &config,
-        chat,
-        Arc::new(AtomicBool::new(false)),
-        &tasks,
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .expect("application");
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    let (app, _state) = application(&config, chat, shared, &tasks)
+        .await
+        .expect("application");
     let request = Request::get("/health/liveliness")
         .body(Body::empty())
         .expect("request");

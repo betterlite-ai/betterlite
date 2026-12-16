@@ -45,7 +45,7 @@ description: >-
   B10292's adapters in crates/betterlite/src/startup_checks/database_steps/:
 
   - `lifecycle::start` also takes the serving `Arc<NativePool>` (`Running.pool`, the pool whose `NativePool::store`
-  built the DatabaseHandle's store; open.rs passes it). `LifecycleInputs.clock` becomes `Arc<dyn ReconnectClock>`,
+  built the DatabaseHandle's store; database_steps.rs's `finish` already passes `running.pool` to start as its `writer` since B10292). `LifecycleInputs.clock` becomes `Arc<dyn ReconnectClock>`,
   and the ReadOnlyWriter and the Watchdog both run on it.
 
   - `PostgresReconnect` (B10292: AuthReconnect over PostgresLifecycle, which implements ReconnectEngine) holds the serving pool and recovers under its recreate gate instead of a TokioLock of its
@@ -105,7 +105,7 @@ scope:
     - crates/betterlite-db/src/db_lifecycle/tests/watchdog.rs
     - crates/betterlite/src/startup_checks/database_steps/lifecycle.rs
     - crates/betterlite/src/startup_checks/database_steps/lifecycle/**
-    - crates/betterlite/src/startup_checks/database_steps/open.rs
+    - crates/betterlite/src/startup_checks/database_steps.rs
     - crates/betterlite/src/startup_checks/database_steps/tests.rs
     - crates/betterlite/src/startup_checks/database_steps/tests/lifecycle_tests.rs
     - crates/betterlite-server-ops/src/database_startup/heartbeat.rs

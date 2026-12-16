@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::str;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
@@ -158,20 +157,15 @@ fn configured_deployments(api_base: &str, deployments: &[(&str, &str)]) -> Confi
     ))
 }
 async fn run_list_request(state: Arc<ServerState>, uri: &str, body: Body) -> Response {
-    routes::router(
-        state,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
-    .oneshot(
-        Request::get(uri)
-            .header("authorization", "Bearer batch-list-test-key")
-            .body(body)
-            .expect("the request builds"),
-    )
-    .await
-    .expect("the route answers")
+    routes::router(state, Router::new(), Router::new())
+        .oneshot(
+            Request::get(uri)
+                .header("authorization", "Bearer batch-list-test-key")
+                .body(body)
+                .expect("the request builds"),
+        )
+        .await
+        .expect("the route answers")
 }
 #[tokio::test]
 async fn batch_list_provider_page() {
@@ -617,12 +611,7 @@ async fn target_model_names_merge_all_deployments_without_encoding_ids() {
 }
 
 fn configured_route(state: Arc<ServerState>) -> Router {
-    routes::router(
-        state,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    routes::router(state, Router::new(), Router::new())
 }
 
 async fn assert_target_pages(application: Router, requests: Arc<AtomicUsize>) {

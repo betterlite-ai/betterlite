@@ -5,7 +5,6 @@
 )]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -245,12 +244,7 @@ fn tag_info_is_admitted() {
 
 #[tokio::test]
 async fn tag_info_passes_the_route_match_stage() {
-    let router = routes::router(
-        state_for(&empty_config()),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let router = routes::router(state_for(&empty_config()), Router::new(), Router::new());
     let response = router
         .oneshot(request(Method::POST, "/tag/info", None, Body::empty()))
         .await

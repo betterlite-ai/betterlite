@@ -1,6 +1,3 @@
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
 use axum::Router;
 use axum::http::{Method, StatusCode};
 
@@ -100,12 +97,7 @@ async fn query_parameters_are_not_read() {
 #[tokio::test]
 async fn messages_is_not_an_alias() {
     let state = state_for(&auth_config());
-    let router = application(
-        state,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let router = application(state, Router::new(), Router::new());
     let answer = send(
         &router,
         request(Method::POST, "/messages", Some(&messages_body(None)), false),
