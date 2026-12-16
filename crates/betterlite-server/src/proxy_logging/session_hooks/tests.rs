@@ -35,7 +35,7 @@ use crate::guardrails::callback_caps::traits::{
     HeaderHooks, HookOverrides, PostCallHooks, PreCallReturn, ProxyCallback, RequestHooks,
     StreamingHooks,
 };
-use crate::guardrails::hook_execution::sensitive_route::SensitiveRouting;
+use crate::guardrails::hook_execution::sensitive_route::SensitiveRouting as _;
 
 fn pre_call_only_overrides() -> HookOverrides {
     HookOverrides {
@@ -215,18 +215,18 @@ fn attach_hooks(
     settings: SensitiveRoutingSettings,
 ) -> SessionHooks {
     cache.attach_redis_cache(Some(Arc::clone(redis)), None);
-    let env = match ttl {
-        Some(value) => environment(&[(TTL_VARIABLE, value)]),
-        None => environment(&[]),
-    };
+    let env = ttl.map_or_else(
+        || environment(&[]),
+        |value| environment(&[(TTL_VARIABLE, value)]),
+    );
     hooks_for(cache, &registry(&[BUDGET_AGENT]), env, settings)
 }
 
 fn ttl_for(raw: Option<&str>) -> Duration {
-    let env = match raw {
-        Some(value) => environment(&[(TTL_VARIABLE, value)]),
-        None => environment(&[]),
-    };
+    let env = raw.map_or_else(
+        || environment(&[]),
+        |value| environment(&[(TTL_VARIABLE, value)]),
+    );
     let (_cache, hooks) = agent_hooks(&[BUDGET_AGENT], env);
     hooks.session_budget.handler.ttl
 }
@@ -234,9 +234,9 @@ fn ttl_for(raw: Option<&str>) -> Duration {
 #[test]
 fn session_hooks_callbacks_declare_names_and_overrides() {
     let (_cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
-    let budget: Arc<dyn ProxyCallback> = hooks.session_budget.clone();
-    let logger: Arc<dyn CallbackLogger> = hooks.session_budget.clone();
-    let routing: Arc<dyn ProxyCallback> = hooks.sensitive_routing.clone();
+    let budget: &dyn ProxyCallback = hooks.session_budget.as_ref();
+    let logger: &dyn CallbackLogger = hooks.session_budget.as_ref();
+    let routing: &dyn ProxyCallback = hooks.sensitive_routing.as_ref();
     let expected = pre_call_only_overrides();
     assert_eq!(budget.class_name(), "_PROXY_MaxBudgetPerSessionHandler");
     assert_eq!(routing.class_name(), "_PROXY_SensitiveDataRoutingHandler");
@@ -720,6 +720,7 @@ async fn session_hooks_sensitive_routing_without_session_changes_nothing() {
 #[tokio::test]
 async fn session_hooks_sensitive_routing_scopes_sessions_by_principal() {
     let (_cache, hooks) = agent_hooks(&[BUDGET_AGENT], environment(&[]));
+    let routing: &dyn ProxyCallback = hooks.sensitive_routing.as_ref();
     let claims = auth_fields(&[
         ("user_id", "user-1"),
         ("team_id", "team-1"),
@@ -727,38 +728,23 @@ async fn session_hooks_sensitive_routing_scopes_sessions_by_principal() {
     ]);
     route_session(&hooks, "session-1", "claim-model", Some(&claims)).await;
     let mut same = session_request("session-1");
-    pre_call_passes(hooks.sensitive_routing.as_ref(), &claims, &mut same).await;
+    pre_call_passes(routing, &claims, &mut same).await;
     assert_eq!(model_of(&same), Some("claim-model"));
     let partial = auth_fields(&[("user_id", "user-1")]);
     let mut partial_call = session_request("session-1");
-    pre_call_passes(
-        hooks.sensitive_routing.as_ref(),
-        &partial,
-        &mut partial_call,
-    )
-    .await;
+    pre_call_passes(routing, &partial, &mut partial_call).await;
     assert_eq!(model_of(&partial_call), Some("gpt-4o"));
     let keyed = key_auth("sk-first");
     let mut keyed_call = session_request("session-1");
-    pre_call_passes(hooks.sensitive_routing.as_ref(), &keyed, &mut keyed_call).await;
+    pre_call_passes(routing, &keyed, &mut keyed_call).await;
     assert_eq!(model_of(&keyed_call), Some("gpt-4o"));
     route_session(&hooks, "session-2", "default-model", None).await;
     let anonymous = auth_fields(&[]);
     let mut default_call = session_request("session-2");
-    pre_call_passes(
-        hooks.sensitive_routing.as_ref(),
-        &anonymous,
-        &mut default_call,
-    )
-    .await;
+    pre_call_passes(routing, &anonymous, &mut default_call).await;
     assert_eq!(model_of(&default_call), Some("default-model"));
     let mut claim_on_default = session_request("session-2");
-    pre_call_passes(
-        hooks.sensitive_routing.as_ref(),
-        &claims,
-        &mut claim_on_default,
-    )
-    .await;
+    pre_call_passes(routing, &claims, &mut claim_on_default).await;
     assert_eq!(model_of(&claim_on_default), Some("gpt-4o"));
 }
 
