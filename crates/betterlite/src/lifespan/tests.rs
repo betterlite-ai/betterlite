@@ -342,7 +342,8 @@ impl Harness {
     async fn run(self) -> Outcome {
         let (handle, stderr_handle) = (self.output.clone(), self.stderr.clone());
         let recording = Arc::new(self.startup);
-        let startup: Arc<dyn StartupSteps> = Arc::clone(&recording);
+        let shared = Arc::clone(&recording);
+        let startup: Arc<dyn StartupSteps> = shared;
         let shutdown: Arc<dyn ShutdownSteps> = Arc::new(self.shutdown);
         let serve: Arc<dyn ProxyServe> = Arc::new(self.serve);
         let startup_hooks = self

@@ -277,6 +277,36 @@ fn assert_persisted_usage_redis(selected: &RedisCache, port: u16) {
     assert_eq!(selected.redis_major_version, 6);
 }
 
+async fn select_persisted_usage_redis(case: UsageRedisCase<'_>) {
+    let refused = refused_port();
+    let port = refused.address.port();
+    let row = format!(r#"{{"coordination_redis":{{"host":"127.0.0.1","port":{port}}}}}"#);
+    set_general_settings(&case.handle.store, &row).await;
+    let (targets, log) = recording_targets();
+    let selected = case
+        .startup
+        .select_usage_redis(UsageRedisInputs {
+            db: Some(case.handle),
+            config: case.config,
+            env: case.env,
+            lookup: case.lookup,
+            previous: None,
+            targets: Some(targets.as_ref()),
+        })
+        .await
+        .unwrap()
+        .expect("the saved target builds a cache");
+    assert_persisted_usage_redis(&selected, port);
+    assert_eq!(
+        log.entries(),
+        vec![
+            String::from("spend_counter"),
+            String::from("cli_sso"),
+            String::from("config"),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn select_usage_redis_uses_a_persisted_target() {
     let (fixture, opened) = open_fixture().await;
@@ -294,32 +324,7 @@ async fn select_usage_redis_uses_a_persisted_target() {
     };
     select_usage_redis_ignores_bad_documents(case).await;
     select_usage_redis_rejects_malformed_config(case).await;
-    let refused = refused_port();
-    let port = refused.address.port();
-    let row = format!(r#"{{"coordination_redis":{{"host":"127.0.0.1","port":{port}}}}}"#);
-    set_general_settings(&handle.store, &row).await;
-    let (targets, log) = recording_targets();
-    let selected = startup
-        .select_usage_redis(UsageRedisInputs {
-            db: Some(handle),
-            config: &config,
-            env: &env,
-            lookup: &lookup,
-            previous: None,
-            targets: Some(targets.as_ref()),
-        })
-        .await
-        .unwrap()
-        .expect("the saved target builds a cache");
-    assert_persisted_usage_redis(&selected, port);
-    assert_eq!(
-        log.entries(),
-        vec![
-            String::from("spend_counter"),
-            String::from("cli_sso"),
-            String::from("config"),
-        ]
-    );
+    select_persisted_usage_redis(case).await;
     select_usage_redis_ignores_unreadable_config(case).await;
     close_opened(opened, fixture).await;
 }
