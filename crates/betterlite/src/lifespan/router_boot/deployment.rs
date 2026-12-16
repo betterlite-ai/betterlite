@@ -44,7 +44,7 @@ impl fmt::Debug for Deployment {
             .field("entry", &self.entry.render(Secrets::Redacted))
             .field("pinned_id", &self.pinned_id)
             .field("implicit_id", &self.implicit_id)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -87,24 +87,20 @@ pub(super) struct Resolver<'secrets> {
 }
 
 impl Resolver<'_> {
-    pub(super) fn implicit_id(
-        &self,
-        source: &ConfigObject,
-        resolved: &ResolvedValue,
-    ) -> Result<Option<String>, RouterBootError> {
+    fn implicit_id(source: &ConfigObject, resolved: &ResolvedValue) -> Option<String> {
         if matches!(source.get(MODEL_INFO), Some(ConfigValue::Object(info))
             if matches!(info.get("id"), Some(value) if !matches!(value, ConfigValue::Null)))
         {
-            return Ok(None);
+            return None;
         }
         let fields = resolved.render_object(Secrets::Visible);
         let Some(Json::Text(model_name)) = fields.get(MODEL_NAME) else {
-            return Ok(None);
+            return None;
         };
         let Some(Json::Object(params)) = fields.get(LITELLM_PARAMS) else {
-            return Ok(None);
+            return None;
         };
-        Ok(Some(generate_model_id(model_name, params)))
+        Some(generate_model_id(model_name, params))
     }
 
     pub(super) fn resolve_deployment(
@@ -112,9 +108,9 @@ impl Resolver<'_> {
         source: &ConfigObject,
     ) -> Result<Deployment, RouterBootError> {
         let identity_entry = self.resolve_object(source, Context::Root)?;
-        let implicit_id = self.implicit_id(source, &identity_entry)?;
+        let implicit_id = Self::implicit_id(source, &identity_entry);
         let mut entry = identity_entry.clone();
-        self.convert_numeric_params(source, &mut entry)?;
+        Self::convert_numeric_params(source, &mut entry)?;
         Ok(Deployment {
             entry,
             identity_entry,
@@ -124,7 +120,6 @@ impl Resolver<'_> {
     }
 
     fn convert_numeric_params(
-        &self,
         source: &ConfigObject,
         resolved: &mut ResolvedValue,
     ) -> Result<(), RouterBootError> {
