@@ -1,0 +1,6 @@
+task: B10283
+deviations:
+  - what: Chat requests reject more than 1024 merged caller headers or more than 60 KiB of header names and values. LiteLLM merges the maps without checking their size.
+    why: The limits bound the work of building upstream headers and leave room for provider defaults within the HTTP header map's capacity.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5342-L5349
+kept_bugs: []
