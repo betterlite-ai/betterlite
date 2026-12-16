@@ -166,8 +166,9 @@ fn recording_ports(
     state: &Arc<ServerState>,
     recording: &Arc<RecordingDispatch>,
 ) -> Arc<AdvisorPorts> {
-    let dispatch: Arc<dyn MessagesDispatch> = Arc::clone(recording);
-    let routing = SkillsRouting::new(Arc::clone(&state.executor), Arc::clone(recording));
+    let concrete: Arc<RecordingDispatch> = Arc::clone(recording);
+    let dispatch: Arc<dyn MessagesDispatch> = concrete;
+    let routing = SkillsRouting::new(Arc::clone(&state.executor), Arc::clone(&dispatch));
     Arc::new(AdvisorPorts {
         dispatch,
         routing: Some(routing),
