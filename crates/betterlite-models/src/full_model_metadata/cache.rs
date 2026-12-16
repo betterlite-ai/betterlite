@@ -83,7 +83,6 @@ impl ModelInfoCache {
             api_key: None,
         }))
     }
-
     pub(crate) fn get(&self, key: &CacheKey) -> Option<ModelInfoHandle> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let cached = state
@@ -122,7 +121,6 @@ impl ModelInfoCache {
             Arc::new(Mutex::new(info)),
         );
     }
-
     // functools.lru_cache.cache_clear resets the statistics along with the entries
     pub fn cache_clear(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

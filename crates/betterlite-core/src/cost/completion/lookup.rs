@@ -111,7 +111,6 @@ impl CatalogLookup<NoHfConfig> {
         self
     }
 }
-
 impl<Client: ModelInfoClient> CatalogLookup<Client> {
     pub fn with_model_info(
         model_cost: &[u8],
@@ -131,7 +130,6 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             keys: Mutex::new(ModelCostKeys::default()),
         })
     }
-
     #[must_use]
     pub fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
@@ -157,7 +155,6 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             normalizers: self.settings.normalizers,
         }
     }
-
     pub async fn prefetch_model_info(
         &self,
         model: &str,
@@ -172,7 +169,6 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         self.prefetch_with(Cache::Helper, &self.hf, &names.model, &names.provider)
             .await;
     }
-
     pub async fn prefetch_with<Transport>(
         &self,
         kind: Cache,
@@ -212,13 +208,11 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             let _retry = get_model_info_helper_cached(&query, &sources, &mut keys, cache).await;
         }
     }
-
     pub fn resolved(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
         cached(&self.cache, model, provider)
             .or_else(|| cached(&self.full_cache, model, provider))
             .or_else(|| self.uncached(model, provider))
     }
-
     fn uncached(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
         let resolution = self.resolution();
         if !bounded_repo_path(model) && inferred_hf(model, provider, &resolution) {
@@ -249,7 +243,6 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
             None => None,
         }
     }
-
     pub(super) fn full_raw(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
         if let Some(cached) = cached(&self.full_cache, model, provider) {
             return Some(cached);
@@ -261,7 +254,6 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
         }
         Some(raw)
     }
-
     pub fn priced(&self, kind: Cache, model: &str, provider: Option<&str>) -> Option<PricedModel> {
         let raw = match kind {
             Cache::Helper if provider == Some("huggingface") => self.resolved(model, provider),
@@ -276,7 +268,6 @@ fn cached(cache: &ModelInfoCache, model: &str, provider: Option<&str>) -> Option
     let info = handle.lock().unwrap_or_else(PoisonError::into_inner);
     to_raw_value(&*info).ok()
 }
-
 impl<Client: ModelInfoClient> PriceLookup for CatalogLookup<Client> {
     fn effective_model_info(
         &self,

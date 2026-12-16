@@ -1,7 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::future::{Future, ready};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_core::cost::call_price::model_names::names_for;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
@@ -19,6 +15,9 @@ use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::runtime::Builder;
 
 pub(crate) struct Op;
@@ -31,21 +30,17 @@ pub(crate) struct Input {
     lookups: u8,
     answers: Vec<Answer>,
 }
-
 #[derive(Deserialize)]
 struct Answer {
     status: u16,
     body: Option<String>,
 }
-
 struct Script<'case> {
     answers: &'case [Answer],
     fetches: &'case AtomicUsize,
 }
-
 impl ModelInfoClient for Script<'_> {
     type Error = NoHfConfig;
-
     fn get(
         &self,
         _request: &ModelInfoRequest,
@@ -67,13 +62,11 @@ impl ModelInfoClient for Script<'_> {
         )
     }
 }
-
 #[derive(Serialize)]
 struct Output {
     record: Option<BTreeMap<String, Json>>,
     fetches: usize,
 }
-
 fn lookup_settings() -> LookupSettings {
     LookupSettings {
         known_model_names: BTreeSet::new(),
@@ -85,7 +78,6 @@ fn lookup_settings() -> LookupSettings {
         normalizers: name_normalizers(),
     }
 }
-
 fn json_scalar(value: Scalar) -> Json {
     match value {
         Scalar::Null => Json::Null,
@@ -96,14 +88,12 @@ fn json_scalar(value: Scalar) -> Json {
         Scalar::Object(_) => Json::Object(IndexMap::new()),
     }
 }
-
 fn record_json(record: PriceRecord) -> BTreeMap<String, Json> {
     record
         .into_iter()
         .map(|(name, value)| (name, json_scalar(value)))
         .collect()
 }
-
 impl Helper for Op {
     type Input = Input;
 

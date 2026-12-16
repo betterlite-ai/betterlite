@@ -14,7 +14,6 @@ pub struct TogetherLimits {
     pub chat: [i64; 6],
     pub embedding: [i64; 2],
 }
-
 impl Default for TogetherLimits {
     fn default() -> Self {
         Self {
@@ -23,7 +22,6 @@ impl Default for TogetherLimits {
         }
     }
 }
-
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]

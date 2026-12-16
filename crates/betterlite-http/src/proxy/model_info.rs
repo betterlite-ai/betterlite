@@ -1,15 +1,13 @@
 use std::str;
 
+use super::ProxiedClient;
+use super::outbound::{OutboundRequest, RequestBody};
+use super::transport_error::TransportError;
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName};
 use reqwest::{Method, Url};
 use secrecy::ExposeSecret as _;
-
-use super::ProxiedClient;
-use super::outbound::{OutboundRequest, RequestBody};
-use super::transport_error::TransportError;
-
 #[derive(Debug, thiserror::Error)]
 pub enum ModelInfoFetchError {
     #[error("invalid model metadata URL")]
@@ -23,7 +21,6 @@ pub enum ModelInfoFetchError {
     #[error(transparent)]
     Transport(#[from] TransportError),
 }
-
 fn request_headers(request: &ModelInfoRequest) -> Result<HeaderMap, ModelInfoFetchError> {
     let mut headers = HeaderMap::new();
     for (name, secret) in &request.headers {
@@ -45,10 +42,8 @@ fn request_headers(request: &ModelInfoRequest) -> Result<HeaderMap, ModelInfoFet
     }
     Ok(headers)
 }
-
 impl ModelInfoClient for ProxiedClient {
     type Error = ModelInfoFetchError;
-
     async fn get(&self, request: &ModelInfoRequest) -> Result<FetchResponse, Self::Error> {
         let outbound = OutboundRequest {
             method: Method::GET,
@@ -74,5 +69,4 @@ impl ModelInfoClient for ProxiedClient {
         Ok(FetchResponse::new(response.status, pairs, response.body))
     }
 }
-
 mod tests;
