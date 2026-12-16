@@ -81,8 +81,8 @@ impl ChatRequest {
             ("headers", raw.headers),
             ("extra_headers", raw.extra_headers),
         ] {
-            if let Some(entries) = entries.as_ref().filter(|entries| entries.len() > 1) {
-                let text = serde_json::to_string(entries)?;
+            if let Some(multiple) = entries.as_ref().filter(|map| map.len() > 1) {
+                let text = serde_json::to_string(multiple)?;
                 passthrough.insert(name.to_owned(), Value::String(text));
             }
         }
