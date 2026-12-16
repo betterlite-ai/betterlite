@@ -1,3 +1,4 @@
+mod tests;
 use super::{Call, Outgoing};
 use crate::api::speech_http::{self, SpeechDeps, SpeechParams};
 use crate::api::speech_provider_contract::{
@@ -19,7 +20,9 @@ use betterlite_openai::api::speech_provider_contract::{SpeechVoice, TextToSpeech
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
+use betterlite_prompts::arguments::json::Json;
 use betterlite_vertex::vertex_lyria::mapping::SUPPORTED_OPENAI_PARAMS;
+use betterlite_vertex::vertex_speech::{mapping, request::TTS_API_URL};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use std::time::Duration;
@@ -28,7 +31,33 @@ use std::time::Duration;
 // pass the mapped request and raw reply between those two Vertex operations.
 impl TextToSpeechConfig for Outgoing {
     fn class_attributes(&self) -> IndexMap<String, ClassAttribute> {
-        IndexMap::new()
+        let mut attributes = IndexMap::new();
+        if self.music {
+            return attributes;
+        }
+        for (name, value) in [
+            ("DEFAULT_LANGUAGE_CODE", mapping::DEFAULT_LANGUAGE_CODE),
+            ("DEFAULT_VOICE_NAME", mapping::DEFAULT_VOICE_NAME),
+            ("DEFAULT_AUDIO_ENCODING", mapping::DEFAULT_AUDIO_ENCODING),
+            ("DEFAULT_SPEAKING_RATE", mapping::DEFAULT_SPEAKING_RATE),
+            ("TTS_API_URL", TTS_API_URL),
+        ] {
+            attributes.insert(
+                name.to_owned(),
+                ClassAttribute::Value(Json::Text(value.to_owned())),
+            );
+        }
+        for (name, entries) in [
+            ("VOICE_MAPPINGS", mapping::VOICE_MAPPINGS),
+            ("FORMAT_MAPPINGS", mapping::FORMAT_MAPPINGS),
+        ] {
+            let values = entries
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), Json::Text(value.to_owned())))
+                .collect();
+            attributes.insert(name.to_owned(), ClassAttribute::Value(Json::Object(values)));
+        }
+        attributes
     }
 
     fn supported_openai_params(&self, _model: &str) -> Vec<String> {

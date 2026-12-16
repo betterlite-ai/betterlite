@@ -201,7 +201,7 @@ impl AudioError {
     }
 
     #[must_use]
-    fn status(&self) -> Option<u16> {
+    const fn status(&self) -> Option<u16> {
         match self {
             Self::Operation(OperationError::Provider { response }) => Some(response.status),
             Self::Recognition(error) => error.status_code(),
