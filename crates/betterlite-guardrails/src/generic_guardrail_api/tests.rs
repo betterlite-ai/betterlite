@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::IntoFuture as _;
+use std::io;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -219,15 +220,7 @@ struct CapturedProviderParams {
     provider_params: BTreeMap<String, GuardrailExtraValue>,
 }
 
-#[tokio::test]
-async fn generic_guardrail_apply_guardrail_merges_configured_provider_params() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}{}", listener.local_addr().unwrap(), DEFAULT_PATH);
-    let mut instance = api(GenericGuardrailAPISettings::from_optional(None), &base);
-    instance.provider_params = BTreeMap::from([(
-        "custom_threshold".to_owned(),
-        GuardrailExtraValue::Text("strict".to_owned()),
-    )]);
+fn serve_capturing(listener: TcpListener) -> (Arc<Mutex<Vec<u8>>>, JoinSet<io::Result<()>>) {
     let captured = Arc::new(Mutex::new(Vec::new()));
     let captured_for_handler = Arc::clone(&captured);
     let answer = move |body: Bytes| {
@@ -240,6 +233,19 @@ async fn generic_guardrail_apply_guardrail_merges_configured_provider_params() {
     let router = Router::new().route(DEFAULT_PATH, post(answer));
     let mut server = JoinSet::new();
     server.spawn(axum::serve(listener, router).into_future());
+    (captured, server)
+}
+
+#[tokio::test]
+async fn generic_guardrail_apply_guardrail_merges_configured_provider_params() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}{}", listener.local_addr().unwrap(), DEFAULT_PATH);
+    let mut instance = api(GenericGuardrailAPISettings::from_optional(None), &base);
+    instance.provider_params = BTreeMap::from([(
+        "custom_threshold".to_owned(),
+        GuardrailExtraValue::Text("strict".to_owned()),
+    )]);
+    let (captured, _server) = serve_capturing(listener);
     instance
         .apply_guardrail(base_request())
         .await
@@ -265,18 +271,7 @@ async fn generic_guardrail_contract_sends_the_extra_body_named_for_this_guardrai
         extra_headers: Vec::new(),
         guardrail_name: Some("named-guard".to_owned()),
     };
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let captured_for_handler = Arc::clone(&captured);
-    let answer = move |body: Bytes| {
-        let captured_for_body = Arc::clone(&captured_for_handler);
-        async move {
-            *captured_for_body.lock().unwrap() = body.to_vec();
-            "{}".to_owned()
-        }
-    };
-    let router = Router::new().route(DEFAULT_PATH, post(answer));
-    let mut server = JoinSet::new();
-    server.spawn(axum::serve(listener, router).into_future());
+    let (captured, _server) = serve_capturing(listener);
     let mut data: Object = serde_json::from_str(
         r#"{"body":{"guardrails":[{"other-guard":{"extra_body":{"region":"other"}}},{"named-guard":{"extra_body":{"region":"dynamic"}}}]}}"#,
     )
