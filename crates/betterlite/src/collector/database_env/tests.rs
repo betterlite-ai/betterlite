@@ -137,6 +137,17 @@ fn an_empty_read_replica_is_not_written() {
 }
 
 #[test]
+fn an_empty_read_replica_leaves_no_reader_url() {
+    let pairs: &[(&str, &str)] = &[("DATABASE_URL", PINNED), ("DATABASE_URL_READ_REPLICA", "")];
+    let environment: BTreeMap<String, String> = pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    let bootstrap = CollectorBootstrap::load(&environment, Some("unix:///run/c.sock")).unwrap();
+    assert!(bootstrap.reader_url.is_none());
+}
+
+#[test]
 fn an_unsupported_scheme_is_refused() {
     let (_, result) = applied(&[("DATABASE_URL", "mysql://pinned@db/litellm")]);
     let error = result.unwrap_err();
