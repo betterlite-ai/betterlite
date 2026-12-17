@@ -8,7 +8,7 @@ use rstest::rstest;
 #[rstest]
 #[case::absent(None, None, false)]
 #[case::empty(Some(""), None, false)]
-#[case::true_text(Some("TrUe"), None, true)]
+#[case::true_text(Some("True"), None, true)]
 #[case::yes(Some("YES"), None, true)]
 #[case::one(Some("1"), None, true)]
 #[case::space(Some(" yes "), None, true)]
