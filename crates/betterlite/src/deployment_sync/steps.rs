@@ -31,7 +31,9 @@ pub(super) async fn reconcile(
     sync.ports.config_params.prefetch(&PREFETCHED).await;
     let load_models = {
         let state = sync.ports.overlay.lock().await;
-        should_load_db_object(&state.config.general_settings, LOAD_MODELS)
+        let live = state.live_config();
+        let config = live.lock().await;
+        should_load_db_object(&config.general_settings, LOAD_MODELS)
     };
     let rows = if load_models {
         sync.ports.rows.read_model_rows(db).await

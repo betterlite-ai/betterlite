@@ -29,13 +29,16 @@ pub fn endpoints_beside_db(
 }
 
 // _publish_pass_through_endpoints: the store serves the database list beside the startup config list
-pub fn publish_pass_through(
-    state: &mut OverlayState,
+pub async fn publish_pass_through(
+    state: &OverlayState,
     db_endpoints: &[JsonValue],
 ) -> Result<(), OverlayError> {
     let published = endpoints_beside_db(db_endpoints, &state.startup_pass_through);
-    let general_settings = &mut state.config.general_settings;
-    general_settings.insert(PASS_THROUGH_ENDPOINTS, JsonValue::Array(published))?;
+    let live = state.live_config();
+    let mut config = live.lock().await;
+    config
+        .general_settings
+        .insert(PASS_THROUGH_ENDPOINTS, JsonValue::Array(published))?;
     Ok(())
 }
 
@@ -61,11 +64,11 @@ pub async fn install_pass_through_endpoints(
 
 // _serve_pass_through_endpoints: the new list is published before it is checked, so a refused list still shows in the store
 pub async fn serve_pass_through_endpoints(
-    state: &mut OverlayState,
+    state: &OverlayState,
     db_endpoints: &[JsonValue],
     installer: &dyn PassThroughInstaller,
 ) -> Result<(), OverlayError> {
-    publish_pass_through(state, db_endpoints)?;
+    publish_pass_through(state, db_endpoints).await?;
     validate_db_endpoints(db_endpoints)?;
     install_pass_through_endpoints(db_endpoints, installer).await
 }

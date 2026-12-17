@@ -56,12 +56,14 @@ async fn general_row_applies_its_values_to_the_store() {
         )
         .await
         .unwrap();
+    let live = state.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        state.config.general_settings.get("master_key"),
+        config.general_settings.get("master_key"),
         Some(&json!("sk-db"))
     );
     assert_eq!(
-        state.config.general_settings.get("max_parallel_requests"),
+        config.general_settings.get("max_parallel_requests"),
         Some(&json!(3))
     );
 }
@@ -72,21 +74,26 @@ async fn general_row_refuses_remote_modules() {
     let mut state = fixture.state();
     let row = json!({"custom_auth": "s3://bucket/auth.py", "pass_through_endpoints": [{"path": "/m", "target": "gcs://bucket/m.handler"}]});
     fixture.apply(&mut state, &row).await.unwrap();
-    assert_eq!(state.config.general_settings.get("custom_auth"), None);
     assert_eq!(
         fixture.installer.calls(),
         [vec![json!({"path": "/m", "target": null})]]
     );
+    let live = state.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.general_settings.get("custom_auth"), None);
 }
 
 #[tokio::test]
 async fn general_row_sends_alerting_settings_only_from_the_database() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state
-        .config
-        .general_settings
-        .load_yaml(values(&[("alert_types", json!(["budget_alerts"]))]));
+    {
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config
+            .general_settings
+            .load_yaml(values(&[("alert_types", json!(["budget_alerts"]))]));
+    }
     let row = json!({
         "alerting": "slack",
         "alert_types": ["llm_exceptions"],
@@ -107,10 +114,13 @@ async fn general_row_sends_alerting_settings_only_from_the_database() {
 async fn general_row_without_alerting_keys_sends_nothing() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state
-        .config
-        .general_settings
-        .load_yaml(values(&[("alerting", json!(["slack"]))]));
+    {
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config
+            .general_settings
+            .load_yaml(values(&[("alerting", json!(["slack"]))]));
+    }
     fixture
         .apply(&mut state, &json!({"alerting_args": null}))
         .await
@@ -136,10 +146,13 @@ async fn general_row_replaces_the_plugins_from_the_database() {
 async fn general_row_leaves_file_plugins_alone() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state
-        .config
-        .general_settings
-        .load_yaml(values(&[("plugins", json!([]))]));
+    {
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config
+            .general_settings
+            .load_yaml(values(&[("plugins", json!([]))]));
+    }
     let row = json!({"plugins": [{"name": "audit", "url": "https://plugin.test"}]});
     fixture.apply(&mut state, &row).await.unwrap();
     assert!(
@@ -171,7 +184,9 @@ async fn general_row_coerces_its_flags(#[case] stored: JsonValue, #[case] coerce
         .apply(&mut state, &JsonValue::Object(row.into_iter().collect()))
         .await
         .unwrap();
-    let store = &state.config.general_settings;
+    let live = state.live_config();
+    let config = live.lock().await;
+    let store = &config.general_settings;
     assert_eq!(store.get("store_prompts_in_spend_logs"), Some(&coerced));
     assert_eq!(
         store.get("disable_auto_add_proxy_admin_to_teams"),
@@ -184,13 +199,18 @@ async fn general_row_coerces_its_flags(#[case] stored: JsonValue, #[case] coerce
 async fn general_row_leaves_file_owned_and_null_flags_alone() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state
-        .config
-        .general_settings
-        .load_yaml(values(&[("store_prompts_in_spend_logs", json!("yes"))]));
+    {
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config
+            .general_settings
+            .load_yaml(values(&[("store_prompts_in_spend_logs", json!("yes"))]));
+    }
     let row = json!({"store_prompts_in_spend_logs": true, "apply_user_budget_to_team_keys": null});
     fixture.apply(&mut state, &row).await.unwrap();
-    let store = &state.config.general_settings;
+    let live = state.live_config();
+    let config = live.lock().await;
+    let store = &config.general_settings;
     assert_eq!(
         store.get("store_prompts_in_spend_logs"),
         Some(&json!("yes"))
@@ -203,17 +223,19 @@ async fn general_row_leaves_file_owned_and_null_flags_alone() {
 async fn general_row_skips_a_flag_the_row_does_not_set() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state
-        .config
-        .general_settings
-        .insert("store_prompts_in_spend_logs", json!("true"))
-        .unwrap();
-    fixture.apply(&mut state, &json!({})).await.unwrap();
-    assert_eq!(
-        state
-            .config
+    {
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config
             .general_settings
-            .get("store_prompts_in_spend_logs"),
+            .insert("store_prompts_in_spend_logs", json!("true"))
+            .unwrap();
+    }
+    fixture.apply(&mut state, &json!({})).await.unwrap();
+    let live = state.live_config();
+    let config = live.lock().await;
+    assert_eq!(
+        config.general_settings.get("store_prompts_in_spend_logs"),
         Some(&json!("true"))
     );
 }
@@ -226,13 +248,19 @@ async fn general_row_skips_a_flag_the_row_does_not_set() {
 async fn general_row_sets_store_model_in_db(#[case] stored: JsonValue, #[case] enabled: bool) {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state.config.store_model_in_db = !enabled;
+    {
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config.store_model_in_db = !enabled;
+    }
     let mut row = json!({});
     row["store_model_in_db"] = stored;
     fixture.apply(&mut state, &row).await.unwrap();
-    assert_eq!(state.config.store_model_in_db, enabled);
+    let live = state.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.store_model_in_db, enabled);
     assert_eq!(
-        state.config.general_settings.get("store_model_in_db"),
+        config.general_settings.get("store_model_in_db"),
         Some(&JsonValue::Bool(enabled))
     );
 }
@@ -241,17 +269,22 @@ async fn general_row_sets_store_model_in_db(#[case] stored: JsonValue, #[case] e
 async fn general_row_keeps_a_file_owned_store_model_in_db_in_the_store() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state
-        .config
-        .general_settings
-        .load_yaml(values(&[("store_model_in_db", json!("false"))]));
+    {
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config
+            .general_settings
+            .load_yaml(values(&[("store_model_in_db", json!("false"))]));
+    }
     fixture
         .apply(&mut state, &json!({"store_model_in_db": true}))
         .await
         .unwrap();
-    assert!(!state.config.store_model_in_db);
+    let live = state.live_config();
+    let config = live.lock().await;
+    assert!(!config.store_model_in_db);
     assert_eq!(
-        state.config.general_settings.get("store_model_in_db"),
+        config.general_settings.get("store_model_in_db"),
         Some(&json!("false"))
     );
 }
@@ -263,13 +296,18 @@ async fn general_row_keeps_a_file_owned_store_model_in_db_in_the_store() {
 async fn general_row_without_store_model_in_db_keeps_the_flag(#[case] row: JsonValue) {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state
-        .config
-        .general_settings
-        .insert("store_model_in_db", json!(false))
-        .unwrap();
+    {
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config
+            .general_settings
+            .insert("store_model_in_db", json!(false))
+            .unwrap();
+    }
     fixture.apply(&mut state, &row).await.unwrap();
-    assert!(state.config.store_model_in_db);
+    let live = state.live_config();
+    let config = live.lock().await;
+    assert!(config.store_model_in_db);
 }
 
 #[tokio::test]
@@ -356,18 +394,23 @@ async fn general_row_applies_the_ssrf_host_lists() {
 async fn general_row_that_is_not_a_mapping_applies_an_empty_row() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state.config.general_settings.apply_db_row(
-        DbRow::GeneralSettings,
-        values(&[("master_key", json!("old"))]),
-    );
+    {
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config.general_settings.apply_db_row(
+            DbRow::GeneralSettings,
+            values(&[("master_key", json!("old"))]),
+        );
+    }
     fixture
         .apply(&mut state, &json!(["not", "a", "mapping"]))
         .await
         .unwrap();
-    assert_eq!(state.config.general_settings.get("master_key"), None);
+    let live = state.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.general_settings.get("master_key"), None);
     assert_eq!(
-        state
-            .config
+        config
             .general_settings
             .resolved()
             .keys()

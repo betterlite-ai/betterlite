@@ -597,13 +597,10 @@ fn job_parts(base: &Base, slack_alerting: Option<SlackAlertingArgs>) -> JobParts
 }
 
 async fn reloaded(state: &Arc<AsyncMutex<OverlayState>>) -> Option<JsonValue> {
-    state
-        .lock()
-        .await
-        .config
-        .general_settings
-        .get(RELOADED_KEY)
-        .cloned()
+    let held = state.lock().await;
+    let live = held.live_config();
+    let config = live.lock().await;
+    config.general_settings.get(RELOADED_KEY).cloned()
 }
 
 #[tokio::test]

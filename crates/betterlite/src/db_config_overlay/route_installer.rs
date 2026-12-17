@@ -86,9 +86,12 @@ impl PassThroughLoad {
     pub async fn initialize_pass_through(&self) -> Result<(), DbObjectStoreError> {
         let (settings, startup, secrets) = {
             let held = self.overlay.lock().await;
-            let settings = StoreGeneralSettings {
-                store: held.config.general_settings.clone(),
+            let live = held.live_config();
+            let store = {
+                let config = live.lock().await;
+                config.general_settings.clone()
             };
+            let settings = StoreGeneralSettings { store };
             let startup = held.startup_pass_through.clone();
             (settings, startup, held.secrets.lookup.clone())
         };

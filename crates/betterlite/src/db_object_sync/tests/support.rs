@@ -273,12 +273,10 @@ impl Fixture {
     }
 
     pub(crate) async fn set_snapshot(&self, config: BTreeMap<String, JsonValue>) {
-        self.sync
-            .overlay
-            .lock()
-            .await
-            .config
-            .replace_snapshot(&config);
+        let state = self.sync.overlay.lock().await;
+        let live = state.live_config();
+        let mut held = live.lock().await;
+        held.replace_snapshot(&config);
     }
 
     pub(crate) async fn set_environment(&self, environment: BTreeMap<String, String>) {
@@ -286,21 +284,17 @@ impl Fixture {
     }
 
     pub(crate) async fn litellm_setting(&self, key: &str) -> Option<JsonValue> {
-        self.sync
-            .overlay
-            .lock()
-            .await
-            .config
-            .litellm_settings
-            .get(key)
-            .cloned()
+        let state = self.sync.overlay.lock().await;
+        let live = state.live_config();
+        let held = live.lock().await;
+        held.litellm_settings.get(key).cloned()
     }
 
     pub(crate) async fn seed_litellm_row(&self, values: BTreeMap<String, JsonValue>) {
-        let mut state = self.sync.overlay.lock().await;
-        state
-            .config
-            .litellm_settings
+        let state = self.sync.overlay.lock().await;
+        let live = state.live_config();
+        let mut held = live.lock().await;
+        held.litellm_settings
             .apply_db_row(DbRow::LitellmSettings, values);
     }
 
@@ -354,7 +348,7 @@ fn build_overlay(general: &JsonValue, runtime: Arc<dyn RuntimeSink>) -> OverlayS
         .general_settings
         .apply_db_row(DbRow::GeneralSettings, settings_mapping(Some(general)));
     OverlayState {
-        config,
+        config: Arc::new(Mutex::new(config)),
         secrets: RawSecretManager::new(secret_lookup(None)),
         runtime,
         startup_pass_through: Vec::new(),

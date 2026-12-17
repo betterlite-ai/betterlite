@@ -525,8 +525,9 @@ fn noop_job() -> JobFn {
 
 fn overlay_state() -> OverlayState {
     let runtime: Arc<dyn RuntimeSink> = Arc::new(NoopRuntime);
+    let config = ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), true);
     OverlayState {
-        config: ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), true),
+        config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(secret_lookup(None)),
         runtime,
         startup_pass_through: Vec::new(),

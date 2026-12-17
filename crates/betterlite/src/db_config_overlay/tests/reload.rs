@@ -54,9 +54,11 @@ async fn reload_returns_the_file_config_as_its_own_baseline() {
         json!({"model_list": [{"model_name": "gpt"}], "general_settings": {"master_key": "sk-file"}})
     );
     assert_eq!(reloaded.baseline, Some(reloaded.values.clone()));
-    assert_eq!(overlay.config.snapshot(), reloaded.values);
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.snapshot(), reloaded.values);
     assert_eq!(
-        overlay.config.general_settings.get("master_key"),
+        config.general_settings.get("master_key"),
         Some(&json!("sk-file"))
     );
 }
@@ -259,10 +261,9 @@ async fn reload_drops_the_rows_of_the_previous_reload() {
         reloaded.values.into_iter().collect::<JsonValue>(),
         json!({"general_settings": {}})
     );
-    assert_eq!(
-        overlay.config.general_settings.get("max_parallel_requests"),
-        None
-    );
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.general_settings.get("max_parallel_requests"), None);
 }
 
 #[tokio::test]
@@ -359,11 +360,14 @@ async fn reload_publishes_only_the_file_and_database_pass_through_lists() {
     let directory = TempDir::new().unwrap();
     let path = write_config(directory.path(), "router_settings: {}\n");
     let mut overlay = state(false, &Arc::new(RecordingRuntime::default()));
-    overlay
-        .config
-        .general_settings
-        .insert("pass_through_endpoints", json!([{"path": "/served"}]))
-        .unwrap();
+    {
+        let live = overlay.live_config();
+        let mut config = live.lock().await;
+        config
+            .general_settings
+            .insert("pass_through_endpoints", json!([{"path": "/served"}]))
+            .unwrap();
+    }
     let reloaded = reload_config(
         &mut overlay,
         &file_source(&path),
@@ -376,11 +380,10 @@ async fn reload_publishes_only_the_file_and_database_pass_through_lists() {
         reloaded.values.into_iter().collect::<JsonValue>(),
         json!({"router_settings": {}, "general_settings": {"pass_through_endpoints": []}})
     );
+    let live = overlay.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        overlay
-            .config
-            .general_settings
-            .get("pass_through_endpoints"),
+        config.general_settings.get("pass_through_endpoints"),
         Some(&json!([]))
     );
 }
@@ -466,8 +469,10 @@ async fn reload_stores_the_resolved_values_as_runtime_values() {
     reload_config(&mut overlay, &file_source(&path), None, &mut env)
         .await
         .unwrap();
+    let live = overlay.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        overlay.config.litellm_settings.get("api_base"),
+        config.litellm_settings.get("api_base"),
         Some(&json!("https://base.test"))
     );
 }
@@ -515,7 +520,9 @@ async fn reload_reads_an_uncached_vault_secret_off_the_runtime() {
         "master_key": "sk-vault-secret"
     });
     assert_eq!(reloaded.values["general_settings"], expected);
-    assert_eq!(overlay.config.snapshot()["general_settings"], expected);
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.snapshot()["general_settings"], expected);
     assert!(
         vault
             .requests()
@@ -592,10 +599,14 @@ async fn db_reference_remote_module_from_environment_variables_row() {
         reloaded.values["general_settings"],
         json!({"custom_auth": null})
     );
-    assert_eq!(
-        overlay.config.snapshot()["general_settings"],
-        json!({"custom_auth": null})
-    );
+    {
+        let live = overlay.live_config();
+        let config = live.lock().await;
+        assert_eq!(
+            config.snapshot()["general_settings"],
+            json!({"custom_auth": null})
+        );
+    }
     assert!(logs.contents().contains(REFUSED_CUSTOM_AUTH));
 }
 

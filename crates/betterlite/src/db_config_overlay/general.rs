@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::{
 };
 use betterlite_pyhost::json_values::JsonObject;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 
 use super::error::OverlayError;
@@ -18,7 +19,7 @@ use super::state::{
     OverlayState, PASS_THROUGH_ENDPOINTS, RuntimeEffect, RuntimeSink, settings_mapping,
 };
 use crate::cleanup_schedule::cache_size::on_cache_size_changed;
-use crate::cleanup_schedule::changes::{ScheduleChange, on_settings_changed};
+use crate::cleanup_schedule::changes::{CleanupScheduleState, ScheduleChange, on_settings_changed};
 use crate::cleanup_schedule::ports::{CacheMaxSize, CleanupScheduler, GeneralSettingsView as _};
 use crate::cleanup_schedule::schedule::{CleanupSchedule, cleanup_schedule_of};
 use crate::cleanup_schedule::trigger::ScheduleContext;
@@ -54,59 +55,75 @@ pub async fn apply_general_settings_row(
     ports: &EffectPorts<'_>,
     installer: &dyn PassThroughInstaller,
 ) -> Result<(), OverlayError> {
-    let current = &state.config.general_settings;
-    let cache_size_was_db = current.resolution(CACHE_MAX_SIZE).source() == FieldSource::Db;
-    let previous = cleanup_schedule_of(current);
     let values = settings_mapping(Some(&scrub_remote_modules(Section::GeneralSettings, row)));
-    let store = &mut state.config.general_settings;
-    store.apply_db_row(DbRow::GeneralSettings, values.clone());
-    apply_alerting(
-        &state.config.general_settings,
-        &values,
-        state.runtime.as_ref(),
-        ports.plugins,
-    )?;
+    let live = state.live_config();
+    let (cache_size_was_db, previous) = {
+        let mut held = live.lock().await;
+        let current = &held.general_settings;
+        let cache_size_was_db = current.resolution(CACHE_MAX_SIZE).source() == FieldSource::Db;
+        let previous = cleanup_schedule_of(current);
+        held.general_settings
+            .apply_db_row(DbRow::GeneralSettings, values.clone());
+        apply_alerting(
+            &held.general_settings,
+            &values,
+            state.runtime.as_ref(),
+            ports.plugins,
+        )?;
+        (cache_size_was_db, previous)
+    };
     apply_pass_through_setting(state, &values, installer).await?;
-    coerce_flags(&mut state.config.general_settings, &values)?;
+    let mut config = live.lock().await;
+    coerce_flags(&mut config.general_settings, &values)?;
     on_cache_size_changed(
         &values,
         cache_size_was_db,
-        &mut state.config.general_settings,
+        &mut config.general_settings,
         ports.cache,
     )?;
-    apply_store_model_in_db(state, &values)?;
-    apply_retention(state, cleanup, &previous);
+    apply_store_model_in_db(&mut config, &values)?;
+    apply_retention(
+        &config.general_settings,
+        cleanup,
+        &previous,
+        &mut state.cleanup,
+    );
     apply_ssrf(&values, state.runtime.as_ref());
     Ok(())
 }
 
 // _update_general_settings pass_through_endpoints: a list is served, and any other value keeps the empty list published
 async fn apply_pass_through_setting(
-    state: &mut OverlayState,
+    state: &OverlayState,
     values: &BTreeMap<String, JsonValue>,
     installer: &dyn PassThroughInstaller,
 ) -> Result<(), OverlayError> {
     if let Some(JsonValue::Array(endpoints)) = values.get(PASS_THROUGH_ENDPOINTS) {
         return serve_pass_through_endpoints(state, endpoints, installer).await;
     }
-    let served = state.config.general_settings.get(PASS_THROUGH_ENDPOINTS);
-    if served.is_none() {
-        publish_pass_through(state, &[])?;
+    let live = state.live_config();
+    let missing = live
+        .lock()
+        .await
+        .general_settings
+        .get(PASS_THROUGH_ENDPOINTS)
+        .is_none();
+    if missing {
+        publish_pass_through(state, &[]).await?;
     }
     Ok(())
 }
 
 fn apply_retention(
-    state: &mut OverlayState,
+    settings: &SettingsStore,
     cleanup: CleanupInputs<'_>,
     previous: &CleanupSchedule,
+    memory: &mut CleanupScheduleState,
 ) {
     let change = ScheduleChange {
         previous,
         context: cleanup.context,
     };
-    let settings = &state.config.general_settings;
-    let memory = &mut state.cleanup;
     match cleanup.scheduler {
         Some(live) => on_settings_changed(Some(live), &change, settings, cleanup.job, memory),
         None => on_settings_changed(None, &change, settings, cleanup.job, memory),
@@ -161,19 +178,19 @@ fn coerce_flags(
 
 // _apply_store_model_in_db_setting: the running flag follows the row, and the store keeps it as a bool unless the file owns it
 fn apply_store_model_in_db(
-    state: &mut OverlayState,
+    config: &mut ProxyConfigState,
     values: &BTreeMap<String, JsonValue>,
 ) -> Result<(), OverlayError> {
-    let store = &mut state.config.general_settings;
     if !values.contains_key(STORE_MODEL_IN_DB) {
         return Ok(());
     }
-    let stored = store.get(STORE_MODEL_IN_DB);
+    let stored = config.general_settings.get(STORE_MODEL_IN_DB);
     let Some(value) = stored.filter(|value| !value.is_null()).cloned() else {
         return Ok(());
     };
     let enabled = coerce_bool(value) == JsonValue::Bool(true);
-    state.config.store_model_in_db = enabled;
+    config.store_model_in_db = enabled;
+    let store = &mut config.general_settings;
     if !store.owned_by_config(STORE_MODEL_IN_DB) {
         store.insert(STORE_MODEL_IN_DB, JsonValue::Bool(enabled))?;
     }

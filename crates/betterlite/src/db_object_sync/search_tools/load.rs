@@ -20,7 +20,9 @@ pub(crate) async fn load_search_tools(sync: &DbObjectSync, db: &dyn DbObjectStor
     };
     let (config, secrets) = {
         let state = sync.overlay.lock().await;
-        (state.config.snapshot(), state.secrets.lookup.clone())
+        let live = state.live_config();
+        let held = live.lock().await;
+        (held.snapshot(), state.secrets.lookup.clone())
     };
     let environment = sync.environment.lock().await.clone();
     let tools = match parse_search_tools(&config, &secrets, &environment) {

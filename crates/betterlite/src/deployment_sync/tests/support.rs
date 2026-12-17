@@ -715,8 +715,9 @@ pub(crate) fn sealed(text: &str) -> String {
 
 fn overlay_state() -> OverlayState {
     let runtime: Arc<dyn RuntimeSink> = Arc::new(NoopRuntime);
+    let config = ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), false);
     OverlayState {
-        config: ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), false),
+        config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(secret_lookup(None)),
         runtime,
         startup_pass_through: Vec::new(),
@@ -886,21 +887,23 @@ impl Harness {
     }
 
     pub(crate) async fn set_general(&self, name: &str, value: JsonValue) {
-        let mut state = self.state.lock().await;
-        let _inserted = state.config.general_settings.insert(name, value);
+        let state = self.state.lock().await;
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        let _inserted = config.general_settings.insert(name, value);
     }
 
     pub(crate) async fn general(&self, name: &str) -> Option<JsonValue> {
-        self.state
-            .lock()
-            .await
-            .config
-            .general_settings
-            .get(name)
-            .cloned()
+        let state = self.state.lock().await;
+        let live = state.live_config();
+        let config = live.lock().await;
+        config.general_settings.get(name).cloned()
     }
 
     pub(crate) async fn store_model_in_db(&self) -> bool {
-        self.state.lock().await.config.store_model_in_db
+        let state = self.state.lock().await;
+        let live = state.live_config();
+        let config = live.lock().await;
+        config.store_model_in_db
     }
 }

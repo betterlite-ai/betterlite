@@ -1,7 +1,9 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
+use betterlite_config::sections::settings::DbRow;
+use betterlite_config::ui_settings::UiSettingsDict;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::errors::DbError;
@@ -9,8 +11,11 @@ use betterlite_db::resource_repository::credential::{CredentialError, Credential
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_management::db_row_decrypt::rows::read_model_rows as read_rows_from_db;
+use betterlite_server_management::ui_settings_state::decode::decode_stored_ui_settings;
 use betterlite_server_management::ui_settings_state::projection::GeneralSettingsTarget;
-use betterlite_server_management::ui_settings_state::repository::DatabaseUiSettingsRepository;
+use betterlite_server_management::ui_settings_state::repository::{
+    DatabaseUiSettingsRepository, UiSettingsRepository,
+};
 
 use super::ports::{CredentialRows, ModelRows, NonLlmSync, UiSettingsSync};
 use crate::db_config_overlay::state::OverlayState;
@@ -27,15 +32,43 @@ impl UiSettingsSync for DatabaseUiSettings {
         let Some(client) = db else {
             return;
         };
-        let repository = DatabaseUiSettingsRepository {
-            store: client.writer,
-            availability: client.availability,
+        let repository = RecordingUiSettingsRepository {
+            inner: DatabaseUiSettingsRepository {
+                store: client.writer,
+                availability: client.availability,
+            },
+            applied: AtomicBool::new(false),
         };
-        apply_ui_settings(
-            Some(&repository),
-            GeneralSettingsTarget::Store(&mut state.config.general_settings),
-        )
-        .await;
+        let mut flags = UiSettingsDict::new();
+        apply_ui_settings(Some(&repository), GeneralSettingsTarget::Map(&mut flags)).await;
+        if !repository.applied.load(Ordering::SeqCst) {
+            return;
+        }
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config
+            .general_settings
+            .apply_db_row(DbRow::UiSettings, flags);
+    }
+}
+
+struct RecordingUiSettingsRepository<'db> {
+    inner: DatabaseUiSettingsRepository<'db>,
+    applied: AtomicBool,
+}
+
+#[async_trait]
+impl UiSettingsRepository for RecordingUiSettingsRepository<'_> {
+    async fn stored_ui_settings(&self) -> Result<Option<String>, TableError> {
+        let stored = self.inner.stored_ui_settings().await;
+        // sync_ui_settings applies the flags only when the row decodes, so a failed read or decode leaves the store untouched.
+        let applied = match &stored {
+            Ok(None) => true,
+            Ok(Some(text)) => decode_stored_ui_settings(text.as_bytes()).is_ok(),
+            Err(_) => false,
+        };
+        self.applied.store(applied, Ordering::SeqCst);
+        stored
     }
 }
 

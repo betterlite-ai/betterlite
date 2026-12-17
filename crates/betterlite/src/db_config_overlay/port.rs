@@ -10,7 +10,7 @@ use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverla
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::task::TaskTracker;
 
-use super::environ::Workers;
+use super::environ::{Workers, restore_oidc_tokens};
 use super::error::OverlayError;
 use super::pass_through::{
     PassThroughInstaller, install_pass_through_endpoints, publish_pass_through,
@@ -88,33 +88,39 @@ impl ConfigOverlayPort for OverlayPortAdapter {
 async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayError> {
     let initial = parts.environment.lock().await.clone();
     let file_config = read_config(&parts.source, &initial, &parts.workers).await?;
-    let mut locked = parts.state.lock().await;
-    reload_stores(&mut locked, &file_config)?;
-    let store_model_in_db = locked.config.store_model_in_db;
-    drop(locked);
+    let store_model_in_db = {
+        let locked = parts.state.lock().await;
+        let live = locked.live_config();
+        let mut config = live.lock().await;
+        reload_stores(&mut config, &file_config)?;
+        config.store_model_in_db
+    };
     let stored = match parts.database.as_ref().filter(|_| store_model_in_db) {
         Some(backed) => Some((backed, fetch_db_rows(backed).await?)),
         None => None,
     };
     let mut shared = parts.environment.lock().await.clone();
     let mut state = parts.state.lock().await;
-    let written = apply_stored_rows(&mut state, stored, &mut shared);
-    let pending = prepare_reload(&mut state, &file_config, &parts.source, &shared);
+    let written = apply_stored_rows(&mut state, stored, &mut shared).await;
+    let pending = prepare_reload(&mut state, &file_config, &parts.source, &shared).await;
     drop(state);
     let merged = {
         let mut current = parts.environment.lock().await;
         current.extend(written);
         current.clone()
     };
-    let resolved = resolve_reload(pending?, merged, &parts.workers).await?;
-    let mut settled = parts.state.lock().await;
-    Ok(finish_reload(&mut settled, resolved))
+    let (resolved_config, oidc_cache) = resolve_reload(pending?, merged, &parts.workers).await?;
+    let settled = parts.state.lock().await;
+    restore_oidc_tokens(&settled.secrets.lookup, oidc_cache);
+    let live = settled.live_config();
+    let mut config = live.lock().await;
+    Ok(finish_reload(&mut config, resolved_config))
 }
 
 // _serve_pass_through_endpoints, with the state guard gone before the installer runs
 async fn run_serve(parts: &OverlayParts, endpoints: &[JsonValue]) -> Result<(), OverlayError> {
-    let mut state = parts.state.lock().await;
-    publish_pass_through(&mut state, endpoints)?;
+    let state = parts.state.lock().await;
+    publish_pass_through(&state, endpoints).await?;
     drop(state);
     validate_db_endpoints(endpoints)?;
     install_pass_through_endpoints(endpoints, parts.installer.as_ref()).await
