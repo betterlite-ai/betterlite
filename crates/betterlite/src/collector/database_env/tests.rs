@@ -83,24 +83,48 @@ fn an_empty_direct_url_is_left_alone() {
     assert_eq!(value(&environment, "DIRECT_URL"), Some(""));
 }
 
-#[test]
-fn the_read_replica_shares_the_writer_connection_params() {
-    let (environment, result) = applied(&[
-        (
-            "DATABASE_URL",
-            "postgresql://pinned@db/litellm?connection_limit=5",
-        ),
-        (
-            "DATABASE_URL_READ_REPLICA",
-            "postgresql://reader@replica/litellm",
-        ),
-    ]);
+const READER_PINNED: &[(&str, &str)] = &[(
+    "DATABASE_URL_READ_REPLICA",
+    "postgresql://reader@replica/litellm",
+)];
+const READER_VERIFYING: &[(&str, &str)] = &[(
+    "DATABASE_URL_READ_REPLICA",
+    "postgresql://reader@replica/litellm?sslmode=verify-full",
+)];
+const READER_FIELDS: &[(&str, &str)] = &[
+    ("DATABASE_HOST_READ_REPLICA", "replica.internal"),
+    ("DATABASE_USER_READ_REPLICA", "reader"),
+    ("DATABASE_PASSWORD_READ_REPLICA", "rsecret"),
+    ("DATABASE_NAME", "litellm"),
+];
+
+#[rstest]
+#[case::pinned(
+    READER_PINNED,
+    "postgresql://reader@replica/litellm?connection_limit=5&max_idle_connection_lifetime=60"
+)]
+#[case::verifying_ssl(
+    READER_VERIFYING,
+    "postgresql://reader@replica/litellm?sslmode=require&sslaccept=strict&connection_limit=5&max_idle_connection_lifetime=60"
+)]
+#[case::discrete_password_fields(
+    READER_FIELDS,
+    "postgresql://reader:rsecret@replica.internal:5432/litellm?connection_limit=5&max_idle_connection_lifetime=60"
+)]
+fn the_read_replica_shares_the_writer_connection_params(
+    #[case] reader: &[(&str, &str)],
+    #[case] expected: &str,
+) {
+    let mut pairs = vec![(
+        "DATABASE_URL",
+        "postgresql://pinned@db/litellm?connection_limit=5",
+    )];
+    pairs.extend_from_slice(reader);
+    let (environment, result) = applied(&pairs);
     result.unwrap();
     assert_eq!(
         value(&environment, "DATABASE_URL_READ_REPLICA"),
-        Some(
-            "postgresql://reader@replica/litellm?connection_limit=5&max_idle_connection_lifetime=60"
-        )
+        Some(expected)
     );
 }
 

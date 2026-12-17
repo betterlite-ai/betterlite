@@ -71,6 +71,8 @@ fn collector_reaches_run_collector_with_the_address() {
     assert!(collected.outcome.stderr.contains(&bind_failure));
     let entries = &collected.entries;
     assert!(entries.iter().any(|entry| entry == "jwt_auth"));
+    // startup skips database_setup when its own environment has no DATABASE_URL, so the entry proves the URL reached it
+    assert!(!entries.iter().any(|entry| entry == "database_setup"));
     assert!(
         !entries
             .iter()
@@ -103,6 +105,7 @@ fn collector_writes_discrete_database_fields_into_database_url_before_startup() 
             .map(String::as_str),
         Some("postgresql://proxy:secret@db.internal:5432/litellm?max_idle_connection_lifetime=60")
     );
+    // the input environment has no DATABASE_URL, so this entry exists only if the URL was written before LifespanInputs
     assert!(
         collected
             .entries
