@@ -140,5 +140,5 @@ pitfalls:
   - "Hiddenlayer's new_id is a fn() -> Uuid; pass Uuid::new_v4 so each request id is fresh."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1700
   max_new_expects: 0
