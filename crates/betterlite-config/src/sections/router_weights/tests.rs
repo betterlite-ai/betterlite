@@ -35,8 +35,10 @@ fn configured_weights(#[case] router: &str, #[case] expected: Option<f64>) {
 #[case::nonfinite("{g: {a: os.environ/BAD}}")]
 #[case::wrong_shape("os.environ/BAD")]
 #[case::not_env("'{}'")]
-fn invalid_config_weights(#[case] weights: &str) {
+fn invalid_config_weights_drop_with_warning(#[case] weights: &str) {
     let lookup = BTreeMap::from([("BAD".to_owned(), "1e999".to_owned())]);
-    let result = ConfigLoader { lookup }.load(&format!("router_settings: {{weights: {weights}}}"));
-    result.unwrap_err();
+    let config = ConfigLoader { lookup }
+        .load(&format!("router_settings: {{weights: {weights}}}"))
+        .unwrap();
+    assert!(config.sections.router_weights.is_none());
 }

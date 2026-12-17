@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::routing::router_weights;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, OriginalUri, State};
@@ -16,6 +17,7 @@ use betterlite_db::team_repository::repository::{
 };
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_management::caller::{CallerFlag, KeyCaller};
+use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
 use betterlite_server_management::key_management::flow::{
     KeyManagementSettings, RouteCall, generate_key, generate_service_account_key,
 };
@@ -65,11 +67,23 @@ pub(super) async fn generate(
     let Ok(auth) = default_management_auth(principal.source_key.0.as_ref()) else {
         return internal_response();
     };
+    let service = uri.path() == SERVICE_ACCOUNT_GENERATE_PATH;
+    if let Err(error) = router_weights::parse_request_settings(body.as_ref()) {
+        let failure = CaughtFailure::Http {
+            status: StatusCode::BAD_REQUEST.as_u16(),
+            detail: DetailValue::Text(error.to_string()),
+        };
+        let route = if service {
+            RouteError::Service(failure)
+        } else {
+            RouteError::Normal(caught_proxy(&state.server, &failure))
+        };
+        return render(route);
+    }
     let data = match decode(&body) {
         Ok(data) => data,
         Err(response) => return *response,
     };
-    let service = uri.path() == SERVICE_ACCOUNT_GENERATE_PATH;
     let settings = route_settings(&state);
     let call = Call {
         state: &state,

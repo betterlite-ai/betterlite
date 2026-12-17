@@ -12,6 +12,7 @@ use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_router::simple_shuffle::Candidate;
 use betterlite_server_inference::router_weights::{Invalid, decode, select};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::spend::cli_writer_store;
@@ -27,6 +28,25 @@ pub fn parse(body: &[u8]) -> Result<Option<Weights>, Invalid> {
     }
     let settings = serde_json::from_slice(body)?;
     Ok(decode(&settings)?)
+}
+
+#[derive(Deserialize)]
+struct RawSettings {
+    router_settings: Option<Box<RawValue>>,
+}
+
+// The request bodies the key and team writes read, so the byte bound applies before their router_settings decode.
+pub fn parse_request_settings(body: &[u8]) -> Result<(), Invalid> {
+    let Ok(request) = serde_json::from_slice::<RawSettings>(body) else {
+        return Ok(());
+    };
+    let Some(settings) = request.router_settings else {
+        return Ok(());
+    };
+    match parse(settings.get().as_bytes()) {
+        Err(Invalid::TooLarge) => Err(Invalid::TooLarge),
+        Ok(_) | Err(Invalid::Json(_) | Invalid::Settings(_)) => Ok(()),
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -84,18 +104,13 @@ fn resolve(
         .and_then(|all| all.deployment_catalog.model_group_alias.get(name))
         .filter(|alias| !alias.model.is_empty())
         .map_or(name, |alias| alias.model.as_str());
-    let weights = settings.map_or_else(
-        || sections?.router_weights.as_ref()?.get(model).cloned(),
-        |object| {
-            let mut groups = decode(&Json::Object(object))
-                .inspect_err(
-                    |error| tracing::warn!(%error, "ignoring invalid saved router weights"),
-                )
-                .ok()
-                .flatten()?;
-            groups.remove(model)
-        },
-    );
+    let weights = settings.and_then(|object| {
+        let mut groups = decode(&Json::Object(object))
+            .inspect_err(|error| tracing::warn!(%error, "ignoring invalid saved router weights"))
+            .ok()
+            .flatten()?;
+        groups.remove(model)
+    });
     let internal = team.zip(config).and_then(|(owner, loaded)| {
         let info = &loaded.sections.model_info_v1.deployments;
         let mut rows = loaded.model_list.iter().zip(info);

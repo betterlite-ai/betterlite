@@ -29,6 +29,7 @@ use chrono::Utc;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
+use crate::routing::router_weights;
 use crate::state::ServerState;
 
 use self::effects::UpdateEffects;
@@ -103,6 +104,9 @@ async fn update_team_handler(
     let Some(Extension(context)) = authenticated else {
         return unauthenticated();
     };
+    if let Err(error) = router_weights::parse_request_settings(body.as_ref()) {
+        return error::failure(&TeamUpdateError::http(400, &error.to_string()));
+    }
     let request = match request::decode(body.as_ref()) {
         Ok(request) => request,
         Err(response) => return *response,

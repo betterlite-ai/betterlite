@@ -16,6 +16,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::error_body::denial_response;
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_management::key_create_caller::CreateCaller;
+use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
 use betterlite_server_management::key_patch_fields::Row;
 use betterlite_server_management::key_update::error::caught;
 use betterlite_server_management::key_update::run;
@@ -34,6 +35,7 @@ use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper,
 };
+use crate::routing::router_weights;
 use betterlite_server_management::management_effects::data::ManagementData;
 use secrecy::ExposeSecret;
 
@@ -57,6 +59,13 @@ pub(super) async fn update(
     let Some((auth, principal)) = authenticate(context) else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
+    if let Err(error) = router_weights::parse_request_settings(body.as_ref()) {
+        let failure = CaughtFailure::Http {
+            status: StatusCode::BAD_REQUEST.as_u16(),
+            detail: DetailValue::Text(error.to_string()),
+        };
+        return proxy_response(&caught(failure));
+    }
     let data = match request_from_body(&body) {
         Ok(data) => data,
         Err(response) => return *response,

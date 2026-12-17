@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use super::http::update as update_handler;
+use super::wiring::UpdateState;
 use super::wrapper::UpdateCache;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
@@ -8,14 +10,19 @@ use crate::server::{ServerError, application, run};
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::{Composed, Slot};
 use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::{Extension, State};
+use axum::http::{HeaderMap, Request, StatusCode};
+use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
+use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::auth_key_lookup::cache::KeyCache as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
+use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::management_effects::eviction::ManagementCacheEviction as _;
 use betterlite_server_management::python_hooks::PythonHooks;
 use clap::Parser;
@@ -95,6 +102,42 @@ async fn assert_wrapper_eviction(composed: &Composed, hash: &str, auth: &mut Use
     .unwrap();
     assert!(composed.cache.read_key(hash).await.is_none());
     UpdateCache { composed: None }.delete_cache(hash).unwrap();
+}
+
+fn admin_context() -> AuthContext {
+    let fields: BTreeMap<String, JsonData> =
+        serde_json::from_str(r#"{"user_id":"admin","user_role":"proxy_admin"}"#).unwrap();
+    let auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("auth constructs");
+    let mut principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"user","auth_method":"api_key"}"#,
+    )
+    .unwrap();
+    principal.source_key = SourceKey(Some(auth));
+    AuthContext { principal }
+}
+
+#[tokio::test]
+async fn oversized_router_settings_are_rejected_before_decode() {
+    let (fixture, state) = provision().await;
+    let oversized = format!(
+        r#"{{"key":"sk-target","router_settings":{{"weights":{{"g":{{"d":1}}}},"pad":"{}"}}}}"#,
+        "x".repeat(MAX_ROUTER_SETTINGS_BYTES)
+    );
+    let response = update_handler(
+        State(Arc::new(UpdateState::build(&state))),
+        (
+            Some(Extension(admin_context())),
+            Extension(TaskTracker::new()),
+            Extension(Arc::new(PythonHooks::new(None))),
+            HeaderMap::new(),
+        ),
+        Bytes::from(oversized.into_bytes()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("router settings exceed one MiB"));
+    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]

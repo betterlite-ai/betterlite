@@ -8,6 +8,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
+use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_invalidation::registry::MembershipInflight;
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator as _, key_identity};
@@ -298,6 +299,66 @@ async fn member_key_generates_a_key() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("\"key\":\"sk-"), "{body}");
     fixture.close_async().await.expect("the fixture closes");
+}
+
+// Key generation reads the configured team deployment by its public name for its own team and hides it from another.
+#[tokio::test]
+async fn key_generation_reads_configured_team_deployments_for_weights() {
+    let fixture = database().await;
+    seed(
+        &fixture,
+        &[SeedKey {
+            token: "sk-admin-token",
+            user_id: "admin-owner",
+            role: "proxy_admin",
+            blocked: false,
+            expired: false,
+            team_id: None,
+        }],
+    )
+    .await;
+    seed_team(&fixture, "team-a", "{}").await;
+    seed_team(&fixture, "team-b", "{}").await;
+    let state = state_for(&config_with_team_deployment(Some(&fixture.options.url)));
+    let app = application(&state);
+    let own = post(
+        &app,
+        "/key/generate",
+        "sk-admin-token",
+        r#"{"user_id":"admin-owner","team_id":"team-a","router_settings":{"weights":{"public":{"dep-team-a":1}}}}"#,
+    )
+    .await;
+    assert_eq!(own.0, StatusCode::OK, "{}", own.1);
+    let foreign = post(
+        &app,
+        "/key/generate",
+        "sk-admin-token",
+        r#"{"user_id":"admin-owner","team_id":"team-b","router_settings":{"weights":{"public":{"dep-team-a":1}}}}"#,
+    )
+    .await;
+    assert_eq!(foreign.0, StatusCode::BAD_REQUEST, "{}", foreign.1);
+    let oversized = format!(
+        r#"{{"router_settings":{{"weights":{{"public":{{"dep-team-a":1}}}},"pad":"{}"}}}}"#,
+        "x".repeat(MAX_ROUTER_SETTINGS_BYTES)
+    );
+    let (status, body) = post(&app, "/key/generate", "sk-admin-token", &oversized).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("router settings exceed one MiB"), "{body}");
+    fixture.close_async().await.expect("the fixture closes");
+}
+
+fn config_with_team_deployment(database: Option<&SecretString>) -> Config {
+    let database_line = database.map_or_else(String::new, |url| {
+        format!("  database_url: {}\n", url.expose_secret())
+    });
+    let text = format!(
+        "general_settings:\n  master_key: {MASTER_KEY}\n{database_line}model_list:\n  - model_name: public\n    litellm_params: {{model: openai/public-upstream, api_key: k}}\n    model_info: {{id: dep-team-a, team_id: team-a, team_public_model_name: public}}\n"
+    );
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&text)
+    .expect("the test config loads")
 }
 
 // LiteLLM's admin-viewer branch refuses key management before any role fallback (route_checks.py L321-L323).

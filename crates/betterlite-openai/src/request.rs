@@ -14,6 +14,10 @@ mod tests;
 
 pub type HeaderEntries = IndexMap<String, String>;
 
+// The internal routing controls LiteLLM strips before provider dispatch.
+pub const ROUTER_CONTROL_FIELDS: [&str; 3] =
+    ["weights", "_router_weights", "router_settings_override"];
+
 // LiteLLM reads these request keys itself and never forwards them; a request destination stays B052's 400
 const LITELLM_REQUEST_KEYS: &str = "api_base api_key api_version base_url caching context_window_fallback_dict max_retries mock_delay mock_timeout num_retries stream_timeout timeout";
 const MAX_SUPPLIED_HEADERS: usize = 1024;
@@ -77,9 +81,9 @@ impl ChatRequest {
         let mut request: Self = serde_json::from_slice(bytes)?;
         let raw: HeaderFields = serde_json::from_slice(bytes)?;
         let passthrough = &mut request.passthrough;
-        passthrough.shift_remove("weights");
-        passthrough.shift_remove("_router_weights");
-        passthrough.shift_remove("router_settings_override");
+        for name in ROUTER_CONTROL_FIELDS {
+            passthrough.shift_remove(name);
+        }
         for (name, entries) in [
             ("headers", raw.headers),
             ("extra_headers", raw.extra_headers),

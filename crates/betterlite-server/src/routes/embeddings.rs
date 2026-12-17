@@ -21,6 +21,7 @@ use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
+use betterlite_openai::request::ROUTER_CONTROL_FIELDS;
 use betterlite_redact::secret::Redactor;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
@@ -106,9 +107,9 @@ async fn embeddings(
             );
         }
     };
-    request.passthrough.shift_remove("weights");
-    request.passthrough.shift_remove("_router_weights");
-    request.passthrough.shift_remove("router_settings_override");
+    for name in ROUTER_CONTROL_FIELDS {
+        request.passthrough.shift_remove(name);
+    }
     let model = path_model
         .map(|Path(model)| model)
         .or_else(|| request.model.clone());

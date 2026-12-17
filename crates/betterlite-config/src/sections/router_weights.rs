@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
 use crate::raw::RawNumber;
@@ -30,6 +31,7 @@ struct Router {
 enum Source {
     Inline(Input),
     Environment(String),
+    Other(IgnoredAny),
 }
 
 impl Section for Raw {
@@ -39,31 +41,51 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let invalid = ConfigError::InvalidScalar {
-            path: PATH.to_owned(),
-            value: false,
+        let Some(source) = self.router_settings.and_then(|router| router.weights) else {
+            return Ok(None);
         };
-        let groups = match self.router_settings.and_then(|router| router.weights) {
-            None => return Ok(None),
-            Some(Source::Inline(groups)) => groups,
-            Some(Source::Environment(reference)) => {
-                if !reference.starts_with("os.environ/") {
-                    return Err(invalid);
-                }
-                let text = resolve_string(reference, PATH, lookup)?;
-                if text.is_empty() {
-                    return Ok(None);
-                }
-                parse_view::<Input>(&text)?.0
+        tracing::warn!(
+            "Key 'weights' is not a valid argument for Router.__init__(). Ignoring this key."
+        );
+        match convert_source(source, lookup) {
+            Ok(weights) => Ok(weights),
+            Err(error) => {
+                tracing::warn!(%error, "ignoring invalid router_settings.weights");
+                Ok(None)
             }
-        };
-        let mut weights = Weights::new();
-        for (name, members) in groups {
-            let group = resolve_group(&name, members, lookup)?;
-            weights.insert(name, group);
         }
-        Ok(Some(Box::new(weights)))
     }
+}
+
+// Router.__init__ ignores the key, so the boundary still resolves environment and numbers once here but never rejects startup.
+fn convert_source<L>(source: Source, lookup: &L) -> Result<Settings, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let invalid = ConfigError::InvalidScalar {
+        path: PATH.to_owned(),
+        value: false,
+    };
+    let groups = match source {
+        Source::Inline(groups) => groups,
+        Source::Environment(reference) => {
+            if !reference.starts_with("os.environ/") {
+                return Err(invalid);
+            }
+            let text = resolve_string(reference, PATH, lookup)?;
+            if text.is_empty() {
+                return Ok(None);
+            }
+            parse_view::<Input>(&text)?.0
+        }
+        Source::Other(_) => return Err(invalid),
+    };
+    let mut weights = Weights::new();
+    for (name, members) in groups {
+        let group = resolve_group(&name, members, lookup)?;
+        weights.insert(name, group);
+    }
+    Ok(Some(Box::new(weights)))
 }
 
 fn resolve_group(

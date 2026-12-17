@@ -15,7 +15,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
-use betterlite_server_management::key_management::error::CaughtFailure;
+use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
 use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
@@ -30,6 +30,7 @@ use crate::management_effects::wrapper::{
     default_management_auth, management_endpoint_wrapper,
 };
 use crate::management_payload::otel_span::ManagementSpanDeps;
+use crate::routing::router_weights;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::SharedCacheEviction;
 
@@ -137,6 +138,13 @@ async fn respond(
     let Some((auth, principal)) = authenticate(context) else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
+    if let Err(error) = router_weights::parse_request_settings(call.body.as_ref()) {
+        let failure = CaughtFailure::Http {
+            status: StatusCode::BAD_REQUEST.as_u16(),
+            detail: DetailValue::Text(error.to_string()),
+        };
+        return errors::failure_response(state.server.as_ref(), "Error regenerating key", &failure);
+    }
     let mut data = match request_from_body(call.body) {
         Ok(data) => data,
         Err(response) => return *response,
