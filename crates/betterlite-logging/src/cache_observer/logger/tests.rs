@@ -1,11 +1,13 @@
 #![cfg(test)]
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
+use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset};
 use http::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
@@ -25,7 +27,7 @@ use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
-use crate::logging_state::types::{DynamicCallbacks, RequestLoggingFlags};
+use crate::logging_state::types::{CallbackPolicy, DynamicCallbacks, RequestLoggingFlags};
 use crate::logging_state::{LoggingInit, LoggingState};
 use crate::logging_success::delivery::upstream_exchange;
 use crate::logging_success::dispatch::dispatch_success_handlers;
@@ -638,7 +640,7 @@ fn dispatch_state() -> LoggingState {
         dynamic_callbacks: DynamicCallbacks::default(),
         applied_guardrails: None,
         request_logging: RequestLoggingFlags::default(),
-        callback_policy: Default::default(),
+        callback_policy: CallbackPolicy::default(),
     };
     let mut context = CorrelationContext::default();
     LoggingState::new(
@@ -647,9 +649,9 @@ fn dispatch_state() -> LoggingState {
             context: &mut context,
             settings: CorrelationSettings::default(),
         },
-        &betterlite_redact::secret::Redactor::new(16).unwrap(),
+        &Redactor::new(16).unwrap(),
         || "trace-generated".to_owned(),
-        || std::time::Duration::ZERO,
+        || Duration::ZERO,
     )
     .unwrap()
 }
@@ -716,7 +718,7 @@ async fn prompt_cache_success_delivery_carries_only_paired_exchange(
         &event_request,
     )
     .await;
-    let recorded = calls.0.lock().unwrap();
+    let recorded = calls.0.lock().unwrap().clone();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].is_some(), expects_exchange);
     if expects_exchange {
