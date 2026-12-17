@@ -1,4 +1,6 @@
 use betterlite_config::loader::ConfigError;
+use betterlite_env::EnvError;
+use betterlite_http::error::HttpError;
 use betterlite_models::catalog::CatalogError;
 use betterlite_models::error::ModelsError;
 use betterlite_models::model_metadata_resolution::error::{ADD_MODEL_URL, ModelMetadataError};
@@ -23,8 +25,16 @@ pub(crate) enum ModelInfoError {
     Catalog(#[from] CatalogError),
     #[error("fallback generalizations: {0}")]
     Generalizations(#[from] ModelsError),
-    #[error(transparent)]
-    Fetch(#[from] betterlite_core::model_catalog_fetch::FetchError),
+    #[error("the proxy environment could not be read: {source}")]
+    Proxy {
+        #[source]
+        source: EnvError,
+    },
+    #[error("the outbound http client could not be built: {source}")]
+    Client {
+        #[source]
+        source: HttpError,
+    },
     #[error("the model cost map settings could not be read: {source}")]
     Settings {
         #[source]
@@ -50,7 +60,8 @@ impl From<ModelInfoError> for PyErr {
             | ModelInfoError::Map(_)
             | ModelInfoError::Catalog(_)
             | ModelInfoError::Generalizations(_)
-            | ModelInfoError::Fetch(_)
+            | ModelInfoError::Proxy { .. }
+            | ModelInfoError::Client { .. }
             | ModelInfoError::Settings { .. }
             | ModelInfoError::Timeout { .. }
             | ModelInfoError::Result(_) => PyValueError::new_err(message),
