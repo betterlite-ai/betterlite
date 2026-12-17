@@ -29,6 +29,7 @@ pub mod messages_host_binding;
 pub mod messages_selector_chain;
 pub mod meta_muse_realtime;
 pub mod mock;
+pub mod model_catalog_fetch;
 pub mod native_messages_hosts;
 pub mod openai_classification;
 pub mod openai_pricing;
