@@ -47,7 +47,7 @@ use support::{
     delivered_event, details, entries, exception, expect_success_counters, failure_metadata_for,
     failure_metadata_only, fixture, fixture_with, flush_tasks, hashed_key, install_default_router,
     key_for, memory_cache, minute_counter, payload, payload_for_call, plain_delivery, read_counter,
-    read_entry, request, requests_for, response, success_call, text, v3_set,
+    read_entry, request, requests_for, response, success_call, text, unnamed_admissions, v3_set,
 };
 
 #[tokio::test]
@@ -564,37 +564,51 @@ async fn legacy_success_logger_ignores_an_event_without_user_api_key() {
 }
 
 #[tokio::test]
-async fn legacy_failure_logger_without_key_retires_the_call_and_releases_nothing() {
+async fn legacy_keyless_failures_retire_their_calls_and_release_nothing() {
     let fixture = fixture();
-    let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
-    let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
-    admit(&mut data, &auth, &fixture.limiter)
+    let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
+    let mut first = request(r#"{"model":"gpt-test","litellm_call_id":"call-first"}"#);
+    admit(&mut first, &auth, &fixture.limiter)
         .await
-        .expect("the call admits");
+        .expect("the first call admits");
+    let mut second = request(r#"{"model":"gpt-test","litellm_call_id":"call-second"}"#);
+    admit(&mut second, &auth, &fixture.limiter)
+        .await
+        .expect("the second call admits");
     flush_tasks(&fixture.tasks).await;
-    let key = key_for(&fixture.limiter, &hashed_key(&auth));
-    let missing = Arc::new(delivered_event(
-        payload_for_call("call-admitted", Some("other")),
-        failure_metadata_only(&data),
+    let hash = hashed_key(&auth);
+    let key = key_for(&fixture.limiter, &hash);
+    let first_failed = Arc::new(delivered_event(
+        payload_for_call("call-first", Some("other")),
+        failure_metadata_only(&first),
         &plain_delivery(),
         &fixture,
     ));
     fixture
         .limiter
         .failure
-        .async_log_failure_event(Arc::clone(&missing))
+        .async_log_failure_event(first_failed)
         .await
-        .expect("the failure logs");
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 0_usize);
+        .expect("the first failure logs");
+    let second_failed = Arc::new(delivered_event(
+        payload_for_call("call-second", Some("other")),
+        failure_metadata_only(&second),
+        &plain_delivery(),
+        &fixture,
+    ));
     fixture
         .limiter
         .failure
-        .async_log_failure_event(missing)
+        .async_log_failure_event(second_failed)
         .await
-        .expect("the repeated failure logs");
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 0_usize);
+        .expect("the second failure logs");
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
+    assert_eq!(admitted_count(&fixture.limiter, "call-first"), 0_usize);
+    assert_eq!(admitted_count(&fixture.limiter, "call-second"), 0_usize);
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (0_usize, 0_usize)
+    );
 }
 
 #[tokio::test]
