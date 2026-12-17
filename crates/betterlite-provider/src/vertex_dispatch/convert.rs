@@ -6,7 +6,9 @@ use betterlite_openai::chat::deployment::vertex::VertexChatRequest;
 use secrecy::ExposeSecret as _;
 
 // LiteLLM reads these kwargs itself, so they never reach the provider's optional params
-const REMOVED_KEYS: [&str; 6] = [
+const REMOVED_KEYS: [&str; 8] = [
+    "extra_headers",
+    "headers",
     "messages",
     "model",
     "mock_response",

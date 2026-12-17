@@ -22,7 +22,8 @@ impl RealtimeRequestBodyCache {
         if let Some(body) = entries.get(&key) {
             return body.clone();
         }
-        let body = format!("{{\"model\": \"{}\"}}", model.unwrap_or_default()).into_bytes();
+        let quoted = serde_json::Value::String(model.unwrap_or_default().to_owned());
+        let body = format!("{{\"model\": {quoted}}}").into_bytes();
         entries.put(key, body.clone());
         body
     }

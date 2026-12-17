@@ -2,7 +2,7 @@ id: B10299
 milestone: M8 platform
 title: Wire the object sync, config overlay, deployment sync and background job inputs over one set of shared values
 status: todo
-depends_on: [B10365, B10286, B10287, B10288, B10289, B10290, B10291, B8381, B8384, B8379, B8380, B10136, B9948, B9949, B10132, B10021, B1601]
+depends_on: [B10365, B10286, B10287, B10288, B10289, B10290, B10291, B8381, B8384, B8379, B8380, B10136, B9948, B9949, B10132, B10021, B1601, B8656]
 file: tasks/B10299-database-sync-wiring.yaml
 covers: []
 parent: B8613

@@ -2,7 +2,7 @@ id: B10352
 milestone: M8 platform
 title: Bridged /v1/messages calls log the inner chat reply on the request's state, and the compaction summary call logs its own success
 status: todo
-depends_on: [B10351, B10347, B8633]
+depends_on: [B10347, B8633, B10334]
 file: tasks/B10352-bridged-messages-logging.yaml
 covers: []
 parent: B8666

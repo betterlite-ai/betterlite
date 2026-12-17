@@ -68,7 +68,7 @@ description: >-
   no serving pool, as the tests build, has None, and every retry helper already reads None as no reconnect. Every
   `DatabaseHandle` literal in scope gets the field.
 
-  - startup_checks/database_steps/open.rs's finish builds the one ServingReconnect from `running.pool`, the handle's
+  - finish moves from startup_checks/database_steps.rs (294 of 300 lines on main) into database_steps/open.rs, B10358's new file, and builds the one ServingReconnect from `running.pool`, the handle's
   availability, `Running.reader`'s refresh (B10358) as the engine's reader, `config.sections.auth_reconnect`,
   LifecycleInputs.clock and StartupSettings.database_url, sets it on the handle it returns, and gives the same Arc to
   `lifecycle::start` in place of the writer pool, URL and reader refresh arguments B10292 and B10358 pass.
@@ -130,6 +130,7 @@ scope:
     - crates/betterlite-db/src/auth_reconnect/tests/postgres.rs
     - crates/betterlite/src/deployment_sync/ports.rs
     - crates/betterlite/src/deployment_sync/config_params/tests.rs
+    - crates/betterlite/src/startup_checks/database_steps.rs
     - crates/betterlite/src/startup_checks/database_steps/open.rs
     - crates/betterlite/src/startup_checks/database_steps/lifecycle.rs
     - crates/betterlite/src/startup_checks/database_steps/lifecycle/**

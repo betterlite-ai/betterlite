@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -18,15 +19,21 @@ use betterlite_openai::copilot::headers::copilot_default_headers;
 use betterlite_openai::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers, OpenAiConfig, OpenAiSettings,
 };
+use betterlite_openai::request::HeaderEntries;
 use http::HeaderMap;
 use http::header::AUTHORIZATION;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use crate::openai_dispatch::error::OpenAiProviderError;
-use crate::openai_dispatch::headers::{chat_headers, present_text};
+use crate::openai_dispatch::headers::present_text;
 use crate::operation::{ChatOperation, OperationError};
-use crate::prepared::body::convert;
+use crate::prepared::body::{
+    convert,
+    headers::{
+        HeaderSource, OrderedHeaders, deployment_source_headers, insert_sources, merged_sources,
+        supplied_error,
+    },
+};
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 
@@ -44,8 +51,9 @@ pub(super) async fn chat(
     runtime: &SubscriptionRuntime,
     deployment: &Deployment,
     operation: &ChatOperation,
-    extra: Option<&Headers>,
 ) -> Result<Authenticated, OperationError> {
+    let request = &operation.request;
+    let extra = request.supplied_header_entries().map_err(supplied_error)?;
     match member {
         Subscription::Chatgpt => {
             let login = chatgpt_login_parts(runtime)?;
@@ -56,36 +64,38 @@ pub(super) async fn chat(
                 .map_err(|source: ChatGptError| provider_error(source.status(), &source))?;
             // only the experimental handler calls validate_environment in LiteLLM, so the defaults ride its headers alone
             let supplied = if runtime.experimental_handler {
-                chatgpt_defaults(&mut config, provider.api_key.clone(), extra)
+                chatgpt_defaults(&mut config, provider.api_key.clone(), &extra)
             } else {
-                extra.cloned().unwrap_or_default()
+                merged_sources(Headers::new(), &extra)
             };
             let token = provider.api_key;
-            authenticated(deployment, runtime, token, &supplied, &provider.api_base)
+            authenticated(deployment, runtime, token, supplied, &provider.api_base)
         }
         Subscription::GithubCopilot => {
-            let authenticator = copilot_authenticator_parts(runtime)?;
-            let mut config = copilot_config(runtime, authenticator);
-            let supplied_base = present_text(Some(deployment.api_base.as_str()));
-            let provider = config
-                .provider_info(&operation.model, supplied_base, None, "github_copilot")
-                .await
-                .map_err(|source| copilot_failure(&source))?;
-            // the authenticator's get_api_key never raises, and the "None" text is the credential it hands on
-            let token = provider
-                .api_key
-                .clone()
-                .unwrap_or_else(|| SecretString::from(String::from("None")));
-            let supplied = if runtime.experimental_handler {
-                // validate_environment reads the roles as the request sent them, before the body transform
-                let messages: Vec<CopilotMessage> = convert(operation.request.messages.clone())?;
-                copilot_validated(&mut config, &messages, extra).await?
-            } else {
-                overlaid(copilot_default_headers(&token, None), extra)
-            };
-            authenticated(deployment, runtime, token, &supplied, &provider.api_base)
+            copilot_authenticated(runtime, deployment, operation, &extra).await
         }
     }
+}
+
+async fn copilot_authenticated(
+    runtime: &SubscriptionRuntime,
+    deployment: &Deployment,
+    operation: &ChatOperation,
+    extra: &HeaderEntries,
+) -> Result<Authenticated, OperationError> {
+    let authenticator = copilot_authenticator_parts(runtime)?;
+    let mut config = copilot_config(runtime, authenticator);
+    let supplied_base = present_text(Some(deployment.api_base.as_str()));
+    let provider = config
+        .provider_info(&operation.model, supplied_base, None, "github_copilot")
+        .await
+        .map_err(|source| copilot_failure(&source))?;
+    let token = provider
+        .api_key
+        .unwrap_or_else(|| SecretString::from("None"));
+    let experimental = runtime.experimental_handler;
+    let supplied = copilot_validated(&mut config, operation, &token, extra, experimental).await?;
+    authenticated(deployment, runtime, token, supplied, &provider.api_base)
 }
 
 // Both token stores create their directory when opened, so a failure names the store
@@ -120,11 +130,11 @@ fn chatgpt_config(
 }
 
 // ChatGPTConfig.validate_environment: the defaults with the account id and session id, under the caller's headers.
-fn chatgpt_defaults<A>(
+fn chatgpt_defaults<'extra, A>(
     config: &mut ChatGptConfig<A>,
     token: SecretString,
-    extra: Option<&Headers>,
-) -> Headers
+    extra: &'extra HeaderEntries,
+) -> OrderedHeaders<'extra>
 where
     A: Authenticator,
 {
@@ -134,7 +144,7 @@ where
         &SystemPlatformEnvironment,
         &UuidSessionIdentity,
     );
-    overlaid(defaults, extra)
+    merged_sources(defaults, extra)
 }
 
 // provider_info reads neither the catalog nor the predicates; prepare mapped the body with the request's catalog.
@@ -158,16 +168,41 @@ fn copilot_config(
 }
 
 // the experimental handler calls validate_environment, which adds the initiator and vision headers
-async fn copilot_validated(
+async fn copilot_validated<'extra>(
     config: &mut GithubCopilotConfig<CopilotAuthenticatorParts, NoCapabilities>,
-    messages: &[CopilotMessage],
-    extra: Option<&Headers>,
-) -> Result<Headers, OperationError> {
-    config.base.headers = extra.cloned().unwrap_or_default();
-    config
-        .validate_environment(messages, Uuid::new_v4())
+    operation: &ChatOperation,
+    token: &SecretString,
+    extra: &'extra HeaderEntries,
+    experimental: bool,
+) -> Result<OrderedHeaders<'extra>, OperationError> {
+    if !experimental {
+        if extra.is_empty() {
+            return Ok(merged_sources(copilot_default_headers(token, None), extra));
+        }
+        return Ok(merged_sources(Headers::new(), extra));
+    }
+    let messages: Vec<CopilotMessage> = convert(&operation.request.messages)?;
+    config.base.api_key = Some(token.clone());
+    let mut defaults = config
+        .validate_environment(&messages, Uuid::new_v4())
         .await
-        .map_err(|source| copilot_failure(&source))
+        .map_err(|source| copilot_failure(&source))?;
+    let initiator = defaults.remove("X-Initiator");
+    let vision = defaults.remove("Copilot-Vision-Request");
+    let mut ordered = merged_sources(defaults, extra);
+    if let Some(value) = initiator {
+        ordered.insert(
+            String::from("X-Initiator"),
+            HeaderSource::Text(Cow::Owned(value)),
+        );
+    }
+    if let Some(value) = vision {
+        ordered.insert(
+            String::from("Copilot-Vision-Request"),
+            HeaderSource::Text(Cow::Owned(value)),
+        );
+    }
+    Ok(ordered)
 }
 
 // main.py's Copilot embedding branch: the stored key replaces the forwarded one, and the URL comes from the authenticator.
@@ -176,17 +211,14 @@ pub(super) async fn copilot_embedding(
     deployment: &Deployment,
     model: &str,
 ) -> Result<Authenticated, OperationError> {
-    let authenticator = runtime
-        .copilot_authenticator()
-        .map_err(|source| token_directory("GitHub Copilot", source))?;
     let mut config = EmbeddingConfig {
-        credentials: authenticator,
+        credentials: copilot_authenticator_parts(runtime)?,
         settings: runtime.copilot_chat.clone(),
     };
-    let supplied = config
-        .validate_environment(Headers::new(), model)
-        .await
-        .map_err(|source| copilot_embedding_failure(&source))?;
+    let supplied = match config.validate_environment(Headers::new(), model).await {
+        Ok(supplied) => supplied,
+        Err(source) => return Err(copilot_embedding_failure(&source)),
+    };
     let url = config
         .get_complete_url(present_text(Some(deployment.api_base.as_str())))
         .await;
@@ -216,18 +248,19 @@ fn authenticated(
     deployment: &Deployment,
     runtime: &SubscriptionRuntime,
     token: SecretString,
-    supplied: &Headers,
+    supplied: OrderedHeaders<'_>,
     base: &str,
 ) -> Result<Authenticated, OperationError> {
     let mut resolved = deployment.clone();
     resolved.api_key = Some(token);
     resolved.authorization = None;
-    let mut headers = chat_headers(&resolved, Some(supplied), runtime.experimental_handler)
-        .map_err(openai_failure)?;
-    // the supplied map may carry its own plain Authorization over chat_headers' sensitive one
-    if let Some(value) = headers.get_mut(AUTHORIZATION) {
-        value.set_sensitive(true);
-    }
+    let headers = if runtime.experimental_handler {
+        let mut validated = HeaderMap::new();
+        insert_sources(&mut validated, supplied)?;
+        validated
+    } else {
+        deployment_source_headers(&resolved, supplied, false, None)?
+    };
     Ok(Authenticated {
         url: complete_url(runtime, base),
         headers,
@@ -242,13 +275,6 @@ fn complete_url(runtime: &SubscriptionRuntime, base: &str) -> String {
     gpt_complete_url(Some(base))
 }
 
-fn overlaid(mut base: Headers, extra: Option<&Headers>) -> Headers {
-    if let Some(overrides) = extra {
-        base.extend(overrides.clone());
-    }
-    base
-}
-
 pub(super) fn copilot_failure(error: &CopilotChatError) -> OperationError {
     if let Some(status) = error.status() {
         return provider_error(status, error);
@@ -261,17 +287,4 @@ pub(super) fn copilot_embedding_failure(error: &CopilotEmbeddingError) -> Operat
         return provider_error(status, error);
     }
     failure(error.to_string())
-}
-
-fn openai_failure(error: OpenAiProviderError) -> OperationError {
-    let message = error.to_string();
-    match error {
-        OpenAiProviderError::Operation(source) => source,
-        OpenAiProviderError::UnsupportedOperation
-        | OpenAiProviderError::Deployment(_)
-        | OpenAiProviderError::Text(_)
-        | OpenAiProviderError::Reply { .. }
-        | OpenAiProviderError::FieldType { .. }
-        | OpenAiProviderError::HeaderName { .. } => failure(message),
-    }
 }

@@ -4,8 +4,8 @@ description: >-
   This is the last part of the lifespan handoff. B10286 to B10299 build the production startup and shutdown steps,
   the config load, router and guardrail boot, the sync wiring and the start and stop halves with every shared value in
   `Started`, and B8610 hands those values to the server and runs every binary through the lifespan. One thing is left:
-  the live guardrail classes, which need B8666. This task builds them once in the lifespan and hands them to the server
-  as `Shared.guardrails.classes`.
+  the live guardrail classes, which need B8666's dispatch and the ClassPorts fields B10300 adds. This task builds them
+  once in the lifespan and hands them to the server as `Shared.guardrails.classes`.
 
 
   Started contract. `Started` is a struct in lifespan/started.rs; each public field below is the only instance, and
@@ -41,7 +41,7 @@ description: >-
   Arc<PluginRegistry>` (betterlite-server-ops plugin_routes); `pass_through: Arc<PassThroughState>` (betterlite-server
   server_registries); `credentials: Arc<CredentialRegistry>` (betterlite-server credentials, the same Arc as
   DeploymentSyncPorts.registry); `jwt_signer: Arc<JwtSignerSlot>` (betterlite-guardrails, empty; B8461's MCP
-  upstream client reads it and B10300's signer initializer fills it); `python_hooks: Arc<PythonHooks>` (Arc::ptr_eq
+  upstream client reads it and B8254's initialize_mcp_jwt_signer fills it through B8521's HookPorts slot); `python_hooks: Arc<PythonHooks>` (Arc::ptr_eq
   with LifespanInputs.python_hooks; start makes none); `audit: Arc<AuditService>` (betterlite-server-management, B10295);
   `periodic_reloads: Arc<PeriodicReloads>`; `deployment_sync: Arc<dyn DeploymentSyncPort>`; `auto_router_catalog:
   Arc<dyn AutoRouterCatalog>` (betterlite-server-inference router_preview_validation::catalog, the same
@@ -60,15 +60,50 @@ description: >-
 
 
   Guardrail classes. crates/betterlite/src/lifespan/guardrail_classes.rs (the skeleton declares the module) is the one
-  place B8666's `ClassPorts` is built; B10300 later adds its vendor hook fields to the same struct literal in this file,
-  so keep the construction in one function, `build_classes`. ClassPorts gets exactly B8666's fields: `client` is
-  `chat.client.clone()` (the ProxiedClient of the executor start built), `secrets` an `Arc<dyn SecretLookup + Send +
+  place `ClassPorts` is built. B10300 builds `ClassPorts` (betterlite-server-guardrails guardrail_dispatch/ports.rs)
+  and its vendor fields; this task fills every field in `build_classes`. It returns the ClassPorts, not the store:
+  ClassStore keeps its ports private, and the handoff tests read the pub fields. B8666's ten fields: `client` is
+  `chat.client.clone()` (the ProxiedClient of the executor start built), `tls` is `TlsPolicy::resolve(&config,
+  &environment, None)` (betterlite-config tls.rs), the default policy chat_setup.rs resolves for the shared client,
+  `token` one `PreCallToken(Uuid::new_v4().simple().to_string())` for the process, as guardrail_deployment/markers.rs
+  says startup makes it, `secrets` an `Arc<dyn SecretLookup + Send +
   Sync>` (betterlite-guardrails hook_initializers::secret_lookup) written here as `StartedSecrets` over
   `Started.secrets` and `Started.environment`, `embedder` an empty `EmbedderSlot` (B8790 fills it), `tool_cache` one
-  `Arc<DualLocalCache>` (betterlite-context local_ttl_cache) with LiteLLM's tool permission cache TTLs, and `presidio`
-  and `xecguard` from `config.sections.presidio_runtime` and `config.sections.xecguard_runtime`. Plan no port for the
-  kinds B8666 answers NotBuilt for (Bedrock, Lakera, LakeraV2, Model Armor, the other vendors): B10300 to B10303 own
-  them. `build_classes` returns B8666's `Arc<ClassStore>` over the ports, built before B10296's boot_guardrails, which
+  `Arc<DualLocalCache>` (betterlite-context local_ttl_cache) with LiteLLM's tool permission cache TTLs, `presidio`
+  and `xecguard` from `config.sections.presidio_runtime` and `config.sections.xecguard_runtime`, `clock`
+  `Arc::new(SystemClock)` (crate::job_scheduler) with an `impl InvocationClock for SystemClock` (unified_guardrail::apply_record)
+  in guardrail_classes.rs returning `SystemTime::now()`, since main has no production InvocationClock, and `sink`
+  `Arc::new(NoSpans)` (catalog_apply::ports), the sink catalog_apply already uses, since no OTEL-backed sink exists yet.
+
+
+  B10300's fields: `environment` is `Arc::new(environment.clone())` of the resolved map boot_guardrails hands B8521's
+  HookPorts; `strict_modes` is `config.sections.guardrail_modes.strict` (LITELLM_STRICT_GUARDRAIL_MODES, default
+  true); `aws` is `AwsCredentialChain::from_environment(environment.clone(),
+  &chat.client, Arc::clone(&Started.secrets))`, built here because B8610 builds the server's chain over the same secrets
+  only at hand-off, after ClassPorts exists; `vertex` is `VertexCredentials { clock, executor }` from
+  `credential_parts(&config, &chat.client, &aws)` (betterlite-server chat_setup::vertex_embedding, public since
+  B10300), the executor coercing to `Arc<dyn CredentialExecutor>` at the field; `usage_cache` is
+  `internal_usage_cache()` of Started.proxy_logging, which start makes before the config load; `catalog` is
+  `Arc::clone(&chat.bundled_catalog)`; `routes` is `RouteCatalog::parse(CATALOG)` (betterlite_core::routes::catalog)
+  in an Arc, as guardrail_ports/tool_policy.rs parses it; `legacy_guardrails` is a clone of
+  `config.sections.legacy_guardrails`; `add_function_to_prompt` is true when a worker config object ran initialize::run
+  with its flag on (`CliModelConfig.general.add_function_to_prompt`, lifespan/initialize.rs, default true as in
+  LiteLLM's initialize, proxy_server.py L9269-L9271), and otherwise litellm_settings.add_function_to_prompt, which
+  load_config sets through its generic setattr branch (L6620-L6628), false when absent. initialize::run only hands that
+  CliModelConfig to install_cli_model today, so this task makes it return the CliModelConfig beside the loaded path and
+  keeps the flag from start's configuration step for build_classes. No section reads the litellm_settings key on main,
+  so add `pub add_function_to_prompt: bool` to `legacy_guardrails::Settings`
+  (crates/betterlite-config/src/sections/legacy_guardrails.rs; ClassPorts already carries those settings for the legacy
+  Lakera callback), read from `litellm_settings.add_function_to_prompt` with serde default false, LiteLLM's default
+  (litellm/__init__.py L420-L422), and load it in that section's tests.rs as `legacy_config_function_prompt`.
+  The chain, the TLS policy and the route catalog can fail, so build_classes returns `Result<ClassPorts,
+  ClassPortsError>`, an enum in guardrail_classes/error.rs with `#[from]` variants over `ChainError`
+  (betterlite_bedrock credentials::chain), `TlsPolicyError` (betterlite_config::tls) and `RouteMetadataError`
+  (betterlite_core::routes), and LifespanError (lifespan/error.rs) gains `#[error(transparent)]
+  GuardrailClasses(#[from] ClassPortsError)`, so a failure stops startup.
+
+
+  `Arc::new(ClassStore::new(ports))` is B8666's store, built before B10296's boot_guardrails, which
   hands it to the factories' `with_classes`; the registry then builds each class inside initialize_guardrail, so a
   NotBuilt kind stops startup there with the guardrail name. Right after B10296's start_configured (init_guardrails_v2,
   L7008-L7018), call `GuardrailClasses::new(Arc::clone(&started.guardrail_runtime), Arc::clone(&store))` once; it cannot
@@ -80,7 +115,9 @@ description: >-
   Shared. Add `guardrail_classes` to B8610's StartupOutputs (server/inputs.rs) and to `Started::outputs` (lifespan/handoff.rs),
   and `classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>` to SharedGuardrails (state/shared.rs), cloned from it,
   so B8790 fills its embedder slot and the policy routes reuse it. `StartupOutputs::in_memory` builds the classes over
-  its own runtime with in-memory ports.
+  its own runtime with offline ports: an empty environment, an AwsCredentialChain over it and
+  `SecretLookup::environment_only()`, credential_parts over that chain, its own ProxyLogging's internal_usage_cache(),
+  `BundledCatalog::default().get()`, NoSpans for sink, and the config's defaults for the rest.
 
 
   Policy runtime. After B9320 the config load step holds one PolicyRuntime (crates/betterlite-server-ops/src/policy_runtime.rs)
@@ -90,19 +127,31 @@ description: >-
   `StartupOutputs::in_memory` builds one over empty registries and no database.
 
 
-  Add betterlite-context to the [dependencies] of crates/betterlite/Cargo.toml for DualLocalCache.
+  crates/betterlite/Cargo.toml already lists betterlite-context, betterlite-bedrock, betterlite-core and uuid, so
+  neither it nor Cargo.lock changes.
 
 
   Tests in lifespan/guardrail_classes/tests.rs (names start with `handoff_`): build_classes passes the executor's
   client and the Started secret lookup; a guardrail added to the runtime after start is answered by the callback
-  source ProxyLogging holds; a config naming a NotBuilt guardrail kind stops startup with its name; and
-  Started.guardrail_classes is the Arc ProxyLogging's source reads. In state/shared/tests.rs (names start with
+  source ProxyLogging holds; a config naming a custom_code guardrail, the kind no task builds yet, stops startup with
+  its name; Started.guardrail_classes is the Arc ProxyLogging's source reads; and `handoff_vendor_ports_filled`: with
+  LITELLM_STRICT_GUARDRAIL_MODES set to false and a legacy prompt_injection guardrail in the config, build_classes gives
+  strict_modes false, that legacy_guardrails item, a usage_cache Arc::ptr_eq with ProxyLogging's
+  internal_usage_cache(), a catalog Arc::ptr_eq with the executor's bundled_catalog and an
+  environment that looks up the resolved variables; a worker config object with add_function_to_prompt true reaches
+  build_classes as true, and so does a config file setting litellm_settings.add_function_to_prompt. In state/shared/tests.rs (names start with
   `shared_classes_`): Shared.guardrails.classes is Arc::ptr_eq with the StartupOutputs value. Names starting with `shared_policies_`: Shared.policies is Arc::ptr_eq with the StartupOutputs value, and a policy added through it is visible through Started.policies. No oracle case: the order is not visible to a client.
 scope:
   paths:
     - crates/betterlite/Cargo.toml
     - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/error.rs
+    - crates/betterlite/src/lifespan/initialize.rs
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
     - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite-config/src/sections/legacy_guardrails.rs
+    - crates/betterlite-config/src/sections/legacy_guardrails/tests.rs
     - crates/betterlite/src/lifespan/guardrail_classes.rs
     - crates/betterlite/src/lifespan/guardrail_classes/**
     - crates/betterlite/src/lifespan/handoff.rs
@@ -116,19 +165,32 @@ references:
     why: init_guardrails_v2, where the guardrail classes are instantiated.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
     why: The module globals Started replaces.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6620-L6628
+    why: load_config's setattr branch, which sets litellm.add_function_to_prompt from litellm_settings.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9269-L9271
+    why: initialize turns litellm.add_function_to_prompt on from the worker config's flag.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L420-L422
+    why: litellm.add_function_to_prompt defaults to False.
 dod:
-  - text: GuardrailClasses is built once over the Started runtime with B8666's ClassPorts in lifespan/guardrail_classes.rs, its callbacks reach ProxyLogging, and Started carries it.
+  - text: GuardrailClasses is built once over the Started runtime with the ClassPorts build_classes fills in lifespan/guardrail_classes.rs, its callbacks reach ProxyLogging, and Started carries it.
     proof: [handoff-tests]
+  - text: build_classes fills B10300's ClassPorts fields from the lifespan's own values (guardrail_modes.strict, legacy_guardrails, ProxyLogging's usage cache, the executor's catalog, the resolved environment, the worker object's add_function_to_prompt flag).
+    proof: [handoff-tests]
+  - text: The legacy_guardrails section reads litellm_settings.add_function_to_prompt, false when absent.
+    proof: [function-prompt-config]
   - text: Shared.guardrails.classes is the one GuardrailClasses Started holds.
     proof: [shared-classes]
   - text: Shared.policies is the one PolicyRuntime the config load built, so B10345 reads the live policy registry.
     proof: [shared-policies]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
     - id: handoff-tests
-      why: the classes are built twice or before the guardrails load, a NotBuilt kind starts anyway, or ProxyLogging reads a stale source
-      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::guardrail_classes::.*handoff_/)'
+      why: the classes are built twice or before the guardrails load, a NotBuilt kind starts anyway, ProxyLogging reads a stale source, or a vendor port gets the wrong value
+      run: grep -q 'fn handoff_vendor_ports_filled' crates/betterlite/src/lifespan/guardrail_classes/tests.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::guardrail_classes::.*handoff_/)'
+    - id: function-prompt-config
+      why: the config ignores litellm_settings.add_function_to_prompt or gets its default wrong
+      run: grep -q 'fn legacy_config_function_prompt' crates/betterlite-config/src/sections/legacy_guardrails/tests.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::legacy_guardrails::/)'
     - id: shared-classes
       why: Shared builds its own GuardrailClasses or lacks the field
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_classes_/)'
@@ -139,7 +201,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "Every startup and shutdown step, the shared values and their order: B10286 to B10299. The other Shared fields, the hand-off and running the binaries through the lifespan: B8610."
-  - "The vendor guardrail kinds, their hook ports and the MCP JWT signer initializer that fills Started.jwt_signer: B10300 to B10303. Filling the embedder slot: B8790."
+  - "The vendor hook seam and the ClassPorts struct with its vendor fields: B10300. The vendor kinds that read those fields: B10301 to B10308 and B9460. Filling the embedder slot: B8790."
   - "Routing plugin resolution in place of B10296's refusal: B363. The policy runtime in place of B10295's refusal: B9320; this task only carries it into Started and Shared. McpRegistry and VectorStores: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot, from app::callbacks::start."
 pitfalls:

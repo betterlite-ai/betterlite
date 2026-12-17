@@ -43,7 +43,7 @@ impl OidcClock for FixedClock {
 // Only the process environment backs the lookup, so a reference the call does not reach can never fail.
 pub(super) fn secrets() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidcHttp),
         azure_tokens: Arc::new(NoAzureTokens),
         clock: Arc::new(FixedClock(Instant::now())),
