@@ -265,7 +265,7 @@ impl<H: AzureIo> AzureGrants for SdkAzureGrants<H> {
                     &self.chain_environment,
                     scope,
                     Some(AzureCredentialType::DefaultAzureCredential),
-                    // AzureTokenProvider::token is not general over the grants lifetimes, so this stays a typed closure
+                    // the method path is not general over the grants lifetimes
                     |provider: &AzureTokenProvider<'_, NativeGrants<'_, ProductionHost>>| {
                         provider.token()
                     },
