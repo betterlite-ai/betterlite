@@ -49,6 +49,7 @@ scope:
   - tools/oracle/helpers/b023/**
   - tools/oracle/src/helpers/server/b023.rs
   - tools/oracle/src/helpers/server/b023/**
+    - tools/oracle/src/routing_component_oracle/tests/routing_component_oracle_boundaries.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/router_weights.py#L67-L129
