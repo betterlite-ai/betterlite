@@ -9,6 +9,8 @@ use std::sync::Arc;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::rate_limit::ProxyRateLimitError;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -17,6 +19,7 @@ use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use crate::alerting::runtime::AlertRuntime;
+use crate::auth::auth_headers::lowercased_headers;
 use crate::failure_hook::alerts::ProxyAlerts;
 use crate::failure_hook::hook::{FailureHook, FailureHookInput};
 use crate::failure_hook::ports::RequestStatus;
@@ -80,6 +83,25 @@ impl<Limiter> LimiterHookSet<Limiter> {
 
 pub type BuiltinProxyHook =
     Arc<dyn Fn(&Arc<DualCache<LocalMemoryOps>>) -> Arc<dyn ProxyCallback> + Send + Sync>;
+
+const RATE_LIMITED_ERROR_TYPE: &str = "throttling_error";
+
+#[must_use]
+pub(crate) fn rate_limited_exception(limited: &ProxyRateLimitError) -> ProxyException {
+    let headers: BTreeMap<String, String> = limited
+        .headers
+        .as_ref()
+        .map_or_else(BTreeMap::new, lowercased_headers);
+    ProxyException::new(ProxyExceptionInit {
+        message: limited.message.clone(),
+        error_type: String::from(RATE_LIMITED_ERROR_TYPE),
+        param: None,
+        code: ExceptionCode::Status(429_i64),
+        headers,
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
 
 pub struct RuntimeAlertHooks {
     pub runtime: Arc<AlertRuntime>,
@@ -146,6 +168,32 @@ pub fn assemble_hooks(
         execution: parts.execution,
         post_call: Arc::new(post_call),
         failure: parts.failure,
+    }
+}
+
+pub struct LiveHooks {
+    pub hooks: Option<Arc<dyn ProxyHooks>>,
+    pub pre_call: Option<Arc<PreCallHook>>,
+}
+
+#[must_use]
+pub fn live_hooks(
+    parts: Option<HookParts>,
+    cache: Arc<CallbackCache>,
+    alerts: Arc<dyn AlertHooks>,
+) -> LiveHooks {
+    let Some(hook_set) = parts else {
+        return LiveHooks {
+            hooks: None,
+            pre_call: None,
+        };
+    };
+    let live = assemble_hooks(hook_set, cache, alerts);
+    let pre_call = Some(Arc::clone(&live.pre_call));
+    let hooks: Arc<dyn ProxyHooks> = Arc::new(live);
+    LiveHooks {
+        hooks: Some(hooks),
+        pre_call,
     }
 }
 

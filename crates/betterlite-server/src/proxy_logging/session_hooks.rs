@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 mod budget_cache;
 mod budget_hook;
 mod fields;
-mod router_ports;
+pub(crate) mod router_ports;
 mod routing_cache;
 mod routing_hook;
 mod tests;

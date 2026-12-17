@@ -33,6 +33,7 @@ use crate::guardrails::pre_call_hook::walk::ports::AlertHooks;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use crate::proxy_logging::adapters::BuiltinProxyHook;
+use crate::proxy_logging::adapters::builtin::BuiltinHooks;
 use crate::proxy_logging::adapters::limiter::error::proxy_error;
 use crate::proxy_logging::startup::PROXY_HOOKS;
 
@@ -236,8 +237,8 @@ pub(super) fn rejecting_guardrail() -> Arc<dyn ProxyCallback> {
     Arc::new(RejectingGuardrail)
 }
 
-pub(super) fn stub_builtins() -> BTreeMap<String, BuiltinProxyHook> {
-    PROXY_HOOKS
+pub(super) fn stub_builtins() -> BuiltinHooks {
+    let entries: BTreeMap<String, BuiltinProxyHook> = PROXY_HOOKS
         .iter()
         .map(|(name, _requires_database)| {
             let label = *name;
@@ -250,5 +251,11 @@ pub(super) fn stub_builtins() -> BTreeMap<String, BuiltinProxyHook> {
             );
             (String::from(*name), hook)
         })
-        .collect()
+        .collect();
+    BuiltinHooks {
+        entries,
+        loggers: Vec::new(),
+        skills: None,
+        routing: None,
+    }
 }
