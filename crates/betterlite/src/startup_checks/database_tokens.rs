@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
-use std::error::Error;
+use std::error::Error as _;
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_db::database_tokens::urls::apply_writer_url_to_env;
 use betterlite_db::database_urls::update::ConfigurationUpdate;
 use betterlite_server_ops::database_startup::tokens::{
-    ProductionTokenError, production_token_providers,
+    ProductionTokenError, ProductionUrlError, production_token_providers,
 };
 use secrecy::ExposeSecret as _;
 use tokio::runtime::Handle;
@@ -24,7 +24,7 @@ enum TokenApplyError {
     #[error("the database token providers could not be built")]
     Providers(#[from] ProductionTokenError),
     #[error("the writer URL could not be built")]
-    Url(#[source] Box<dyn Error + Send + Sync>),
+    Url(#[from] ProductionUrlError),
 }
 
 // PortError carries text only, so its message joins every cause the typed error holds
@@ -55,8 +55,7 @@ fn minted_updates(
         toggles,
         config.sections.database_tokens.pooled_database_url,
         &providers,
-    )
-    .map_err(|source| TokenApplyError::Url(Box::new(source)))?;
+    )?;
     Ok(result.updates)
 }
 

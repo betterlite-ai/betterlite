@@ -19,6 +19,7 @@ use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_db::database_tokens::strategy::{
     CONFLICTING_TOKEN_AUTH_MESSAGE, DatabaseTokenAuth, DatabaseTokenError, TokenProviders, resolve,
 };
+use betterlite_db::database_tokens::urls::UrlAssemblyError;
 use betterlite_db::rds_credentials::error::RdsCredentialsError;
 use betterlite_db::rds_credentials::secrets::EnvironmentSecrets;
 use betterlite_db::rds_credentials::{
@@ -60,6 +61,8 @@ pub enum ProductionTokenError {
         source: DatabaseTokenError<DefaultChainError>,
     },
 }
+
+pub type ProductionUrlError = UrlAssemblyError<DefaultChainError>;
 
 // the filesystem, HTTP client, clock and sleep every RDS mint hands to the AWS credential chain
 pub struct AwsSources {
