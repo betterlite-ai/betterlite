@@ -165,7 +165,7 @@ where
     async fn mint_and_publish_blocking(
         &self,
     ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
-        let endpoint = self.endpoint_for_mint()?;
+        let endpoint = self.auth_kind.map(|_| self.endpoint()).transpose()?;
         let minted = self.mint_blocking(endpoint.as_ref()).await;
         self.publish_minted(endpoint, minted)
     }
@@ -183,12 +183,6 @@ where
                 BlockingMintError::Join(source) => RefreshError::MintJoin { source },
                 BlockingMintError::Mint(source) => RefreshError::Mint { source },
             })
-    }
-
-    fn endpoint_for_mint(
-        &self,
-    ) -> Result<Option<IAMEndpoint>, RefreshError<P::Error, C, M::Error>> {
-        self.auth_kind.map(|_| self.endpoint()).transpose()
     }
 
     fn publish_minted(
