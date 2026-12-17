@@ -13,6 +13,7 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_message_scope::Object;
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,7 +44,7 @@ impl InvocationClock for FixedInvocationClock {
 fn frames_text(frames: &[Vec<u8>]) -> String {
     frames
         .iter()
-        .map(|frame| std::str::from_utf8(frame).unwrap())
+        .map(|frame| from_utf8(frame).unwrap())
         .collect()
 }
 
@@ -300,11 +301,7 @@ async fn builtin_bedrock_stream_helpers_assemble_and_replay_chat_and_anthropic_s
     let Some(StreamChunk::Bytes(bytes)) = frames.first() else {
         panic!("the error frame is raw bytes");
     };
-    assert!(
-        std::str::from_utf8(bytes)
-            .unwrap()
-            .contains("blocked after headers")
-    );
+    assert!(from_utf8(bytes).unwrap().contains("blocked after headers"));
 }
 
 fn assert_blocked_chat() {
