@@ -4,6 +4,7 @@ use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::callback_logger::event::UpstreamRequest;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::parked_stream::ParkedStream;
 use betterlite_logging::passthrough_logging_state::usage::UpstreamReportedUsage;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 
@@ -29,6 +30,7 @@ macro_rules! copied_state {
                 headers: request.headers.clone(),
                 body: request.body.clone(),
             }),
+            parked: ParkedStream::default(),
         }
     };
 }
