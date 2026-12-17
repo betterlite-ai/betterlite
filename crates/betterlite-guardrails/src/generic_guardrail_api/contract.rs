@@ -47,11 +47,7 @@ impl GuardrailContract for GenericApiGuardrail {
         kind: GuardrailInputType,
         log_target: Option<&mut GuardrailLogTarget>,
     ) -> Result<GuardrailApiInputs, GuardrailFailure> {
-        let log = log_target.as_deref();
-        let empty = Object::new();
-        let dynamic = dynamic_selector(self.guardrail_name.clone())
-            .dynamic_request_body_params(object_at(data, "body").unwrap_or(&empty))?;
-        let req = request(self, &inputs, data, kind, log, dynamic);
+        let req = request(self, &inputs, data, kind, log_target.as_deref())?;
         match self.generic.apply_guardrail(req).await {
             Ok(response) => Ok(inputs_from_response(response)),
             Err(GenericGuardrailAPIError::Blocked { reason }) => {
@@ -97,13 +93,15 @@ fn request(
     data: &Object,
     kind: GuardrailInputType,
     log: Option<&GuardrailLogTarget>,
-    provider_params: Object,
-) -> GenericGuardrailAPIRequest {
+) -> Result<GenericGuardrailAPIRequest, GuardrailFailure> {
+    let empty = Object::new();
+    let provider_params = dynamic_selector(guard.guardrail_name.clone())
+        .dynamic_request_body_params(object_at(data, "body").unwrap_or(&empty))?;
     let (litellm_call_id, litellm_trace_id) = call_and_trace_ids(log);
     // metadata values are strings in LiteLLM's TypedDict, so a value of another type names no field it reads
     let litellm_metadata = metadata_strings(data.get("litellm_metadata"));
     let metadata = metadata_strings(data.get("metadata"));
-    GenericGuardrailAPIRequest {
+    Ok(GenericGuardrailAPIRequest {
         input_type: kind,
         litellm_call_id,
         litellm_trace_id,
@@ -120,7 +118,7 @@ fn request(
         provider_params: Some(provider_params),
         tool_calls: inputs.tool_calls.clone(),
         model: inputs.model.clone(),
-    }
+    })
 }
 
 fn object_at<'data>(data: &'data Object, name: &str) -> Option<&'data Object> {
