@@ -22,7 +22,7 @@ use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
-use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
+use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
@@ -48,7 +48,8 @@ use super::contract_hook::ContractHook;
 use super::{HookFuture, SharedEnvironment, VendorHook};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback as _, GuardrailEvent, HookOverrides, PreCallReturn, ProxyCallback as _,
+    GuardrailCallback as _, GuardrailEvent, HeaderHooks, HookOverrides, PostCallHooks,
+    PreCallReturn, ProxyCallback as _, RequestHooks, StreamingHooks,
 };
 use crate::guardrails::pipeline_executor::hooks::{
     OwnGuardrailHooks as _, OwnPostCall, OwnPreCall, PipelineGuardrail,
@@ -218,9 +219,24 @@ fn vendor_callback(hook: Box<dyn VendorHook>) -> LiveCallback {
 
 fn pre_call_only_base() -> GuardrailBase {
     let settings = GuardrailSettings {
-        default_on: true,
+        guardrail_name: None,
+        supported_event_hooks: None,
         event_hook: Some(LitellmParamsMode::One("pre_call".to_owned())),
-        ..GuardrailSettings::default()
+        default_on: true,
+        mask_request_content: false,
+        mask_response_content: false,
+        violation_message_template: None,
+        end_session_after_n_fails: None,
+        on_violation: None,
+        realtime_violation_message: None,
+        on_sensitive_data: None,
+        sensitive_data_route_to_model: None,
+        sticky_session_routing: true,
+        run_in_parallel: false,
+        scan_raw_request: false,
+        only_scan_new_messages: false,
+        timeout: None,
+        switches: GuardrailSwitches::default(),
     };
     GuardrailBase::new(settings, false).unwrap()
 }
@@ -228,7 +244,12 @@ fn pre_call_only_base() -> GuardrailBase {
 fn texts(text: &str) -> GuardrailApiInputs {
     GuardrailApiInputs {
         texts: Some(vec![text.to_owned()]),
-        ..GuardrailApiInputs::default()
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages: None,
+        model: None,
+        stream_holdback_chars: None,
     }
 }
 
@@ -618,7 +639,11 @@ impl GuardrailContract for Plain {}
 async fn seam_contract_hook_forwards_apply_guardrail() {
     let overrides = HookOverrides {
         apply_guardrail: true,
-        ..HookOverrides::default()
+        filter_listed_models: false,
+        request: RequestHooks::default(),
+        post_call: PostCallHooks::default(),
+        headers: HeaderHooks::default(),
+        streaming: StreamingHooks::default(),
     };
     let hook = ContractHook {
         guard: Checked,

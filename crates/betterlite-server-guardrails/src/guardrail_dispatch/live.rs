@@ -227,17 +227,11 @@ impl LiveGuardrail {
         key: &UserAPIKeyAuth,
         response: &str,
     ) -> Result<Option<String>, GuardrailFailure> {
-        match self {
-            Self::Vendor(hook) => hook.streaming_chunk(key, response).await,
-            Self::ToolPermission(_)
-            | Self::ToolPolicy(_)
-            | Self::Compression
-            | Self::Presidio(_)
-            | Self::SemanticGuard(_)
-            | Self::VigilGuard(_)
-            | Self::Typesafe(_)
-            | Self::Xecguard(_) => Ok(None),
-        }
+        // no built class overrides async_post_call_streaming_hook, so only a vendor answers
+        let Self::Vendor(hook) = self else {
+            return Ok(None);
+        };
+        hook.streaming_chunk(key, response).await
     }
 
     pub fn should_run_guardrail(
