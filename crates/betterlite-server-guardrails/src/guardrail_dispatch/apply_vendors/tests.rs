@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::super::live::LiveGuardrail;
@@ -15,7 +16,21 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 async fn held_vendor(params: &str) -> Arc<LiveGuardrail> {
-    let (held, store) = runtime(ports());
+    held_vendor_with_environment(params, &[]).await
+}
+
+async fn held_vendor_with_environment(
+    params: &str,
+    variables: &[(&str, &str)],
+) -> Arc<LiveGuardrail> {
+    let mut settings = ports();
+    settings.environment = Arc::new(
+        variables
+            .iter()
+            .map(|(key, value)| (String::from(*key), String::from(*value)))
+            .collect::<BTreeMap<_, _>>(),
+    );
+    let (held, store) = runtime(settings);
     install(&held, "apply-test", params).await;
     super::super::classes::GuardrailClasses::new(held, store)
         .live("apply-test")
@@ -96,8 +111,13 @@ held_builder_test!(
 );
 held_builder_test!(
     apply_hiddenlayer_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+    r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","version":1}"#,
     "HiddenlayerGuardrail"
+);
+held_builder_test!(
+    apply_hiddenlayer_v2_held_guardrail_builds_with_its_class,
+    r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","version":2}"#,
+    "HiddenlayerGuardrailV2"
 );
 held_builder_test!(
     apply_promptguard_held_guardrail_builds_with_its_class,
@@ -124,6 +144,39 @@ held_builder_test!(
     r#"{"guardrail":"zscaler_ai_guard","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
     "ZscalerAIGuard"
 );
+
+#[tokio::test]
+async fn apply_akto_uses_environment_fallbacks_for_held_args() {
+    let live = held_vendor_with_environment(
+        r#"{"guardrail":"akto","mode":"pre_call"}"#,
+        &[
+            ("AKTO_GUARDRAIL_API_BASE", "http://127.0.0.1:1"),
+            ("AKTO_API_KEY", "environment-key"),
+        ],
+    )
+    .await;
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("expected a vendor guardrail");
+    };
+    assert_eq!(hook.class_name(), "AktoGuardrail");
+}
+
+#[tokio::test]
+async fn apply_deepkeep_uses_environment_fallbacks_for_held_args() {
+    let live = held_vendor_with_environment(
+        r#"{"guardrail":"deepkeep","mode":"pre_call"}"#,
+        &[
+            ("DEEPKEEP_API_BASE", "http://127.0.0.1:1"),
+            ("DEEPKEEP_API_KEY", "environment-key"),
+            ("DEEPKEEP_FIREWALL_ID", "environment-firewall"),
+        ],
+    )
+    .await;
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("expected a vendor guardrail");
+    };
+    assert_eq!(hook.class_name(), "DeepKeepGuardrail");
+}
 
 async fn generic_response(
     State((response, calls)): State<(&'static str, Arc<Mutex<Vec<HeaderMap>>>)>,
