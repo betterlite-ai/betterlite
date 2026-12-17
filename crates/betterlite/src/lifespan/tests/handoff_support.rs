@@ -6,6 +6,7 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_server::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 
+use super::fakes::StartupStep;
 use super::{Answer, BASE_CONFIG, Harness, Prepared, finish_run};
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::shutdown::{self, ShutdownInputs};
@@ -46,6 +47,7 @@ pub(crate) enum Extra {
     Database,
     Tracked,
     LegacyLimiter,
+    LateFailure,
 }
 
 pub(crate) struct HandoffSetup<'setup> {
@@ -86,6 +88,10 @@ pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
             .environment
             .insert("DATABASE_URL".to_owned(), "postgres://fixture".to_owned());
     }
+    if setup.extras.contains(&Extra::LateFailure) {
+        let mut failing = harness.startup.steps_that_fail.lock().unwrap();
+        failing.push(StartupStep::PromptInjection);
+    }
     harness.startup.track_worker_task = setup.extras.contains(&Extra::Tracked);
     let legacy = setup.extras.contains(&Extra::LegacyLimiter);
     harness
@@ -115,6 +121,13 @@ impl Handoff {
             .find_map(|entry| entry.strip_prefix(prefix.as_str()))
             .unwrap();
         found.parse().unwrap()
+    }
+
+    pub(crate) fn opened_pool_closed(&self) -> bool {
+        let held = self.prepared.recording.opened_store.lock().unwrap();
+        let store = held.clone().unwrap();
+        drop(held);
+        store.pool.as_ref().unwrap().is_closed()
     }
 
     pub(crate) fn input_hooks(&self) -> usize {

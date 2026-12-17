@@ -212,6 +212,18 @@ async fn handoff_prometheus_file_stops() {
 }
 
 #[tokio::test]
+async fn handoff_failure_closes_database() {
+    let failing = HandoffSetup {
+        extras: &[Extra::Database, Extra::LateFailure],
+        ..PLAIN
+    };
+    let handoff = start_handoff(failing).await;
+    assert!(handoff.startup.is_err());
+    assert!(handoff.opened_pool_closed());
+    handoff.close().await;
+}
+
+#[tokio::test]
 async fn handoff_tracker_drains_early() {
     let tracked = HandoffSetup {
         extras: &[Extra::Tracked],

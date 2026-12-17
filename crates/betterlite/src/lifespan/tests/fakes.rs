@@ -12,6 +12,7 @@ use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
@@ -135,6 +136,7 @@ pub(super) struct RecordingStartup {
     pub(super) password_error: Mutex<Option<&'static str>>,
     pub(super) grants: Mutex<VecDeque<GrantAnswer>>,
     pub(super) track_worker_task: bool,
+    pub(super) opened_store: Mutex<Option<Arc<PostgresStore>>>,
     fixtures: Mutex<Vec<PostgresFixture>>,
 }
 
@@ -155,6 +157,7 @@ impl RecordingStartup {
             password_error: Mutex::new(None),
             grants: Mutex::new(VecDeque::new()),
             track_worker_task: false,
+            opened_store: Mutex::new(None),
             fixtures: Mutex::new(Vec::new()),
         }
     }
@@ -286,9 +289,14 @@ impl StartupSteps for RecordingStartup {
 
     fn migrations<'run>(
         &'run self,
-        _database: &'run DatabaseHandle,
+        database: &'run DatabaseHandle,
         _config: &'run Config,
     ) -> BoxFuture<'run, Result<(), StepError>> {
+        let store = Some(Arc::clone(&database.store));
+        *self
+            .opened_store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = store;
         self.log_step(StartupStep::Migrations)
     }
 
