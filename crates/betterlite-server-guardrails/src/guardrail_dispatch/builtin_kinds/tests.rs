@@ -1,7 +1,17 @@
 use super::super::tests::{install, ports, runtime};
 use super::super::vendor_hook::VendorHook as _;
 use super::super::{classes::GuardrailClasses, live::LiveGuardrail};
+use axum::Router;
+use axum::http::StatusCode;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
+use betterlite_guardrails::guardrail_message_scope::Object;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 
 async fn live(id: &str, params: &str) -> Arc<LiveGuardrail> {
     let (held, store) = runtime(ports());
@@ -70,4 +80,92 @@ async fn builtin_lakera_v2_builds_with_its_three_hooks() {
         false,
         false,
     );
+}
+
+struct LakeraServer {
+    base: String,
+    task: JoinHandle<()>,
+}
+
+impl Drop for LakeraServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn lakera_server() -> LakeraServer {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router =
+        Router::new().fallback(|| async { (StatusCode::OK, r#"{"results":[{"flagged":true}]}"#) });
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    LakeraServer {
+        base: format!("http://{address}"),
+        task,
+    }
+}
+
+fn lakera_data() -> Object {
+    let mut message = BTreeMap::new();
+    message.insert("role".to_owned(), GuardrailValue::Text("user".to_owned()));
+    message.insert(
+        "content".to_owned(),
+        GuardrailValue::Text("malicious prompt".to_owned()),
+    );
+    BTreeMap::from([(
+        "messages".to_owned(),
+        GuardrailValue::Array(vec![GuardrailValue::Object(message)]),
+    )])
+}
+
+#[tokio::test]
+async fn builtin_lakera_blocks_only_the_moderation_hook_selected_by_its_default() {
+    let server = lakera_server().await;
+    let guardrail = live(
+        "lakera-http",
+        &format!(
+            r#"{{"guardrail":"lakera","mode":["pre_call","during_call"],"api_base":"{}","api_key":"test-key"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut data = lakera_data();
+    assert!(matches!(
+        guardrail.pre_call(&caller, &mut data, "completion").await,
+        Ok(PreCallOutcome::Unchanged)
+    ));
+    let failure = guardrail
+        .moderation(None, &mut data, "completion")
+        .await
+        .expect_err("the selected moderation hook rejects a flagged prompt");
+    assert!(matches!(
+        failure,
+        GuardrailFailure::HttpObject { status: 400, .. }
+    ));
+}
+
+#[tokio::test]
+async fn builtin_lakera_v2_blocks_a_flagged_prompt_in_pre_call() {
+    let server = lakera_server().await;
+    let guardrail = live(
+        "lakera-v2-http",
+        &format!(
+            r#"{{"guardrail":"lakera_v2","mode":"pre_call","api_base":"{}","api_key":"test-key"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut data = lakera_data();
+    let failure = guardrail
+        .pre_call(&caller, &mut data, "completion")
+        .await
+        .expect_err("the v2 pre-call hook rejects a flagged prompt");
+    assert!(matches!(
+        failure,
+        GuardrailFailure::HttpObject { status: 400, .. }
+    ));
 }
