@@ -126,6 +126,16 @@ impl ModelArmorVendor {
         };
         outcome.map_err(hook_failure)
     }
+
+    async fn pre_call_phase(
+        &self,
+        data: &mut Object,
+        call_type: &str,
+    ) -> Result<PreCallOutcome, GuardrailFailure> {
+        self.run_request_hook(data, call_type, RequestPhase::PreCall)
+            .await?;
+        Ok(PreCallOutcome::Data(data.clone()))
+    }
 }
 
 impl VendorHook for ModelArmorVendor {
@@ -162,11 +172,7 @@ impl VendorHook for ModelArmorVendor {
         data: &'call mut Object,
         call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
-        Box::pin(async move {
-            self.run_request_hook(data, call_type, RequestPhase::PreCall)
-                .await?;
-            Ok(PreCallOutcome::Data(data.clone()))
-        })
+        Box::pin(self.pre_call_phase(data, call_type))
     }
 
     fn moderation<'call>(
