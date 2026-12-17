@@ -120,7 +120,10 @@ async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime(
         .pre_call(&caller(), &mut data, "completion")
         .await
         .expect_err("Bedrock blocks a flagged prompt");
-    assert!(matches!(failure, GuardrailFailure::ModifyResponse(_)));
+    assert!(matches!(
+        failure,
+        GuardrailFailure::HttpObject { status: 400, .. }
+    ));
 }
 
 async fn bedrock_authorization(region_variable: &str, region: &str) -> String {
@@ -145,7 +148,10 @@ async fn bedrock_authorization(region_variable: &str, region: &str) -> String {
         .pre_call(&caller(), &mut data, "completion")
         .await
         .expect_err("Bedrock blocks a flagged prompt");
-    assert!(matches!(failure, GuardrailFailure::ModifyResponse(_)));
+    assert!(matches!(
+        failure,
+        GuardrailFailure::HttpObject { status: 400, .. }
+    ));
     assert_eq!(server.requests(), 1);
     server.authorizations().join("\n")
 }
@@ -163,10 +169,11 @@ async fn builtin_bedrock_skips_a_disabled_guardrail_before_transport() {
     let (guardrail, server) =
         bedrock_guardrail("bedrock-disabled", "pre_call", "", BEDROCK_BLOCK_RESPONSE).await;
     let mut data = prompt_request("malicious prompt");
-    assert!(matches!(
-        guardrail.pre_call(&caller(), &mut data, "completion").await,
-        Ok(PreCallOutcome::Unchanged)
-    ));
+    let outcome = guardrail.pre_call(&caller(), &mut data, "completion").await;
+    let Ok(PreCallOutcome::Data(returned)) = outcome else {
+        panic!("a guardrail that does not run returns the request as it came");
+    };
+    assert_eq!(returned, prompt_request("malicious prompt"));
     assert_eq!(server.requests(), 0);
 }
 
@@ -184,7 +191,10 @@ async fn builtin_bedrock_blocks_a_flagged_prompt_in_moderation() {
         .moderation(None, &mut data, "completion")
         .await
         .expect_err("Bedrock moderation blocks a flagged prompt");
-    assert!(matches!(failure, GuardrailFailure::ModifyResponse(_)));
+    assert!(matches!(
+        failure,
+        GuardrailFailure::HttpObject { status: 400, .. }
+    ));
 }
 
 #[tokio::test]

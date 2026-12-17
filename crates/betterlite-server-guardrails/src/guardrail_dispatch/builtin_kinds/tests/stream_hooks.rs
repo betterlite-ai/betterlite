@@ -1,4 +1,4 @@
-use super::{BEDROCK_BLOCK_RESPONSE, bedrock_guardrail, choice_content};
+use super::{BEDROCK_BLOCK_RESPONSE, bedrock_guardrail};
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::stream::VendorStream;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -51,17 +51,37 @@ async fn stream_through(extra: &str) -> (Result<bool, GuardrailFailure>, Vec<Str
 
 #[tokio::test]
 async fn builtin_bedrock_refuses_a_flagged_buffered_stream() {
-    let (handed, emitted, requests) = stream_through("").await;
+    let (handed, emitted, requests) = stream_through(r#""disable_exception_on_block":true,"#).await;
     assert!(handed.expect("the buffered stream is replaced with the block reply"));
     assert_eq!(requests, 1);
     assert_eq!(emitted.len(), 1);
-    let Some(StreamItem::Json(reply)) = emitted.first() else {
+    let Some(StreamItem::Json(GuardrailValue::Object(reply))) = emitted.first() else {
         panic!("the buffered stream is replaced with a chat chunk");
     };
+    let Some(GuardrailValue::Array(choices)) = reply.get("choices") else {
+        panic!("the block chunk has choices");
+    };
+    let Some(GuardrailValue::Object(choice)) = choices.first() else {
+        panic!("the block chunk has a choice");
+    };
+    let Some(GuardrailValue::Object(delta)) = choice.get("delta") else {
+        panic!("the block choice has a delta");
+    };
     assert_eq!(
-        choice_content(reply),
+        delta.get("content"),
         Some(&GuardrailValue::Text("blocked text".to_owned()))
     );
+}
+
+#[tokio::test]
+async fn builtin_bedrock_raises_a_block_on_a_buffered_chat_stream() {
+    let (handed, emitted, requests) = stream_through("").await;
+    assert!(matches!(
+        handed,
+        Err(GuardrailFailure::HttpObject { status: 400, .. })
+    ));
+    assert_eq!(requests, 1);
+    assert!(emitted.is_empty());
 }
 
 #[tokio::test]

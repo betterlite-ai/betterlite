@@ -22,7 +22,7 @@ async fn lakera_guardrail(
 ) -> (Arc<LiveGuardrail>, LakeraServer) {
     let server = fixture_server(response).await;
     let params = format!(
-        r#"{{"guardrail":"{kind}","mode":{mode},"api_base":"{base}","api_key":"test-key"}}"#,
+        r#"{{"guardrail":"{kind}","mode":{mode},"default_on":true,"api_base":"{base}","api_key":"test-key"}}"#,
         base = server.base
     );
     (live(id, &params).await, server)
@@ -89,7 +89,7 @@ async fn builtin_lakera_blocks_only_the_moderation_hook_selected_by_its_default(
     let (guardrail, _server) = lakera_guardrail(
         "lakera",
         "lakera-http",
-        r#"["pre_call","during_call"]"#,
+        r#""during_call""#,
         r#"{"results":[{"flagged":true}]}"#,
     )
     .await;
