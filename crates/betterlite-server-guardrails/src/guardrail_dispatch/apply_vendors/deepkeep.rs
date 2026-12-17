@@ -1,4 +1,4 @@
-use betterlite_config::sections::deepkeep_firewall::resolve::{required_value, resolve_timeout};
+use betterlite_config::sections::deepkeep_firewall::resolve::required_value;
 use betterlite_config::sections::deepkeep_firewall::{
     Configured, UnreachableFallback, normalize_endpoint,
 };
@@ -17,6 +17,7 @@ use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::third_party_init_a::deepkeep::DeepKeepArgs;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
@@ -24,6 +25,8 @@ use super::super::vendor_hook::SharedEnvironment;
 
 const PREFIX: &str = "guardrails.0.litellm_params";
 const LITELLM_VERSION: &str = "1.105.1";
+// the deepkeep_firewall section reads an unset timeout as 600 seconds
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(super) fn build(
     ports: &ClassPorts,
@@ -59,12 +62,22 @@ pub(super) fn build(
                     ArgsFallback::FailClosed => UnreachableFallback::FailClosed,
                     ArgsFallback::FailOpen => UnreachableFallback::FailOpen,
                 },
-                timeout: resolve_timeout(args.timeout, PREFIX, &environment)?,
+                timeout: request_timeout(args.timeout)?,
             },
             client: ports.client.client.clone(),
         },
         base: base.clone(),
     })))
+}
+
+pub(super) fn request_timeout(seconds: Option<f64>) -> Result<Duration, ApplyVendorError> {
+    let Some(configured) = seconds else {
+        return Ok(DEFAULT_TIMEOUT);
+    };
+    Duration::try_from_secs_f64(configured).map_err(|source| ApplyVendorError::InvalidTimeout {
+        path: format!("{PREFIX}.timeout"),
+        source,
+    })
 }
 
 vendor_hook!(DeepKeepHook { guard: DeepKeepGuardrail, base: GuardrailBase }; "DeepKeepGuardrail";

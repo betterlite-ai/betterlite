@@ -1,3 +1,5 @@
+use std::time::TryFromFloatSecsError;
+
 use betterlite_config::loader::ConfigError;
 use thiserror::Error;
 
@@ -8,6 +10,7 @@ use crate::generic_guardrail_api::contract::GenericApiBuildError;
 use crate::grayswan::construction::GraySwanGuardrailSetupError;
 use crate::hiddenlayer::evaluation::error::EvaluationError;
 use crate::hiddenlayer::hiddenlayer_authentication::error::HiddenlayerError;
+use crate::hiddenlayer::hiddenlayer_authentication::token::JwtError;
 use crate::promptguard::error::PromptGuardError;
 use crate::qohash::QostodianNexusError;
 use crate::qualifire::error::QualifireError;
@@ -45,10 +48,17 @@ pub enum ApplyVendorError {
     Zscaler(#[from] ZscalerAiGuardError),
     #[error("{path} must be a nonnegative number of seconds")]
     NegativeTimeout { path: String },
+    #[error("{path} must be a finite nonnegative number of seconds")]
+    InvalidTimeout {
+        path: String,
+        #[source]
+        source: TryFromFloatSecsError,
+    },
 }
 
 impl ApplyVendorError {
     // LiteLLM skips a guardrail whose constructor raises ValueError or TypeError; these raise a plain Exception or RuntimeError
+    // JwtError::Decode skips: _get_jwt's resp.json() raises requests' JSONDecodeError, a ValueError (hiddenlayer.py L205)
     #[must_use]
     pub const fn skips_startup(&self) -> bool {
         match self {
@@ -58,7 +68,13 @@ impl ApplyVendorError {
             | Self::Hiddenlayer(EvaluationError::Auth(
                 HiddenlayerError::MissingApiId
                 | HiddenlayerError::MissingApiKey
-                | HiddenlayerError::Jwt(_),
+                | HiddenlayerError::Jwt(
+                    JwtError::Transport { .. }
+                    | JwtError::Status { .. }
+                    | JwtError::InvalidResponse { .. }
+                    | JwtError::Body { .. }
+                    | JwtError::TooLarge { .. },
+                ),
             ))
             | Self::PromptGuard(PromptGuardError::MissingCredentials) => false,
             Self::Akto(_)
@@ -73,7 +89,8 @@ impl ApplyVendorError {
             | Self::Qualifire(_)
             | Self::Singulr(_)
             | Self::Zscaler(_)
-            | Self::NegativeTimeout { .. } => true,
+            | Self::NegativeTimeout { .. }
+            | Self::InvalidTimeout { .. } => true,
         }
     }
 }

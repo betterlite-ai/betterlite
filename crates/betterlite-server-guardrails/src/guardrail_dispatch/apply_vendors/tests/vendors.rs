@@ -177,21 +177,59 @@ async fn apply_grayswan_sends_the_dynamic_policy_id() {
     );
 }
 
+#[rstest]
+#[case::policy_id(r#"{"policy_id":7}"#, "extra_body.policy_id: invalid type")]
+#[case::categories(
+    r#"{"categories":{"hate":1}}"#,
+    "extra_body.categories.hate: invalid type"
+)]
+#[case::reasoning_mode(
+    r#"{"reasoning_mode":"turbo"}"#,
+    "extra_body.reasoning_mode: unknown variant"
+)]
 #[tokio::test]
-async fn apply_grayswan_rejects_a_dynamic_value_of_the_wrong_type_naming_the_field() {
+async fn apply_grayswan_rejects_a_dynamic_value_of_the_wrong_type_naming_the_field(
+    #[case] extra_body: &str,
+    #[case] prefix: &str,
+) {
     let live = held_vendor(
         r#"{"guardrail":"grayswan","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
     )
     .await;
-    let mut data: Object = serde_json::from_str(
-        r#"{"guardrails":[{"guard-apply-test":{"extra_body":{"policy_id":7}}}]}"#,
-    )
+    let mut data: Object = serde_json::from_str(&format!(
+        r#"{{"guardrails":[{{"guard-apply-test":{{"extra_body":{extra_body}}}}}]}}"#
+    ))
     .unwrap();
     let Err(GuardrailFailure::Http { status, detail }) = apply_text(&live, &mut data).await else {
         panic!("expected a 400 naming the extra_body field");
     };
     assert_eq!(status, 400);
-    assert!(detail.starts_with("extra_body.policy_id: invalid type"));
+    assert!(detail.starts_with(prefix), "{detail}");
+}
+
+#[rstest]
+#[case::object(r#"{"metadata":{"team":"a"}}"#, true)]
+#[case::null(r#"{"metadata":null}"#, false)]
+#[tokio::test]
+async fn apply_grayswan_sends_dynamic_metadata_and_drops_a_null_one(
+    #[case] extra_body: &str,
+    #[case] sent: bool,
+) {
+    let fixture = Fixture::serve(r#"{"violation":0.1}"#).await;
+    let base = &fixture.base;
+    let live = held_vendor(&format!(
+        r#"{{"guardrail":"grayswan","mode":"pre_call","api_base":"{base}","api_key":"test-key"}}"#
+    ))
+    .await;
+    let mut data: Object = serde_json::from_str(&format!(
+        r#"{{"guardrails":[{{"guard-apply-test":{{"extra_body":{extra_body}}}}}]}}"#
+    ))
+    .unwrap();
+    assert_eq!(apply_text(&live, &mut data).await, Ok(text_inputs()));
+    let GuardrailValue::Object(fields) = fixture.first().body else {
+        panic!("the request body is not a JSON object");
+    };
+    assert_eq!(fields.contains_key("metadata"), sent);
 }
 
 #[tokio::test]

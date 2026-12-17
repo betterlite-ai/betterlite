@@ -6,4 +6,13 @@ deviations:
   - what: A held GraySwan guardrail sends no request_history and no tools on a response scan, where LiteLLM's _post_call_context sends the scoped, translated conversation and the request tools.
     why: The VendorHook seam gives the hook no skip flags, no global skip defaults and no translation registry, so post_call_context can't run here, and copying the raw messages and tools would skip LiteLLM's scope and translation rules.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/grayswan/grayswan.py#L613-L667
+  - what: A DeepKeep guardrail added through the API with a negative timeout fails to build with an error naming litellm_params.timeout, where LiteLLM keeps the value on the guardrail and passes it to every request.
+    why: This matches the deepkeep_firewall config section, which rejects the same value while loading, because Duration cannot hold a negative number of seconds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/deepkeep/deepkeep.py#L396
+  - what: A GraySwan dynamic extra_body with a policy_id that isn't a string, categories that aren't a map of strings, or a reasoning_mode other than off, hybrid or thinking gets a 400 naming the extra_body field, where LiteLLM copies any value into the monitor payload.
+    why: The held hook decodes extra_body into the shared GraySwanDynamicParams type in grayswan/wire.rs, which this task can't change, and GraySwan's API rejects those shapes anyway.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/grayswan/grayswan.py#L682-L697
+  - what: A GraySwan dynamic extra_body with metadata set to null sends no metadata key, where LiteLLM sends "metadata" as null whenever the key is present.
+    why: GraySwanDynamicParams and GraySwanPayload in grayswan/wire.rs hold metadata as an Option, so a null and a missing key look the same, and that file is outside this task's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/grayswan/grayswan.py#L695-L697
 kept_bugs: []

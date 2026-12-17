@@ -4,6 +4,7 @@ mod fixture;
 mod vendors;
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +17,6 @@ use crate::guardrails::callback_caps::traits::{
 };
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::akto_mirroring::DEFAULT_GUARDRAIL_TIMEOUT;
-use betterlite_config::sections::deepkeep_firewall::resolve::resolve_timeout;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::akto::error::AktoError;
 use betterlite_guardrails::block_code_execution::initializer::InitializerError;
@@ -35,6 +35,7 @@ use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
 use betterlite_guardrails::hiddenlayer::evaluation::error::EvaluationError;
 use betterlite_guardrails::hiddenlayer::hiddenlayer_authentication::error::HiddenlayerError;
+use betterlite_guardrails::hiddenlayer::hiddenlayer_authentication::token::JwtError;
 use betterlite_guardrails::promptguard::error::PromptGuardError;
 use betterlite_guardrails::qohash::QostodianNexusError;
 use betterlite_guardrails::qualifire::error::QualifireError;
@@ -228,14 +229,25 @@ fn apply_akto_negative_timeout_is_an_error_naming_the_field() {
     assert!(matches!(error, ApplyVendorError::NegativeTimeout { .. }));
 }
 
+#[rstest]
+#[case::configured(Some(2.5_f64), Duration::from_millis(2500))]
+#[case::zero(Some(0.0_f64), Duration::ZERO)]
+#[case::unset(None, Duration::from_secs(600))]
+fn apply_deepkeep_timeout_keeps_a_configured_value_and_rejects_a_negative_one(
+    #[case] seconds: Option<f64>,
+    #[case] expected: Duration,
+) {
+    assert_eq!(super::deepkeep::request_timeout(seconds).unwrap(), expected);
+}
+
 #[test]
-fn apply_deepkeep_timeout_keeps_a_configured_value_and_rejects_a_negative_one() {
-    let environment = BTreeMap::<String, String>::new();
+fn apply_deepkeep_negative_timeout_is_an_error_naming_the_field() {
+    let error = super::deepkeep::request_timeout(Some(-1.0_f64)).unwrap_err();
     assert_eq!(
-        resolve_timeout(Some(2.5_f64), "guardrails.0.litellm_params", &environment).unwrap(),
-        Duration::from_secs_f64(2.5_f64)
+        error.to_string(),
+        "guardrails.0.litellm_params.timeout must be a finite nonnegative number of seconds"
     );
-    assert!(resolve_timeout(Some(-1.0_f64), "guardrails.0.litellm_params", &environment).is_err());
+    assert!(matches!(error, ApplyVendorError::InvalidTimeout { .. }));
 }
 
 async fn generic_apply(reply: &'static str, suffix: &str) -> (ApplyOutcome, Fixture) {
@@ -371,6 +383,43 @@ async fn apply_generic_api_appends_the_endpoint_like_litellm(
     })),
     true
 )]
+#[case::hiddenlayer_jwt_transport(
+    ApplyVendorError::Hiddenlayer(EvaluationError::Auth(HiddenlayerError::Jwt(JwtError::Transport {
+        source: ports().client.client.get("not a url").build().unwrap_err(),
+    }))),
+    false
+)]
+#[case::hiddenlayer_jwt_status(
+    ApplyVendorError::Hiddenlayer(EvaluationError::Auth(HiddenlayerError::Jwt(JwtError::Status {
+        status: 401,
+        body: String::new(),
+    }))),
+    false
+)]
+#[case::hiddenlayer_jwt_invalid_response(
+    ApplyVendorError::Hiddenlayer(EvaluationError::Auth(HiddenlayerError::Jwt(JwtError::InvalidResponse {
+        body: "{}".to_owned(),
+    }))),
+    false
+)]
+#[case::hiddenlayer_jwt_decode(
+    ApplyVendorError::Hiddenlayer(EvaluationError::Auth(HiddenlayerError::Jwt(JwtError::Decode {
+        source: serde_json::from_str::<GuardrailValue>("not json").unwrap_err(),
+    }))),
+    true
+)]
+#[case::hiddenlayer_jwt_body(
+    ApplyVendorError::Hiddenlayer(EvaluationError::Auth(HiddenlayerError::Jwt(JwtError::Body {
+        source: io::Error::other("closed"),
+    }))),
+    false
+)]
+#[case::hiddenlayer_jwt_too_large(
+    ApplyVendorError::Hiddenlayer(EvaluationError::Auth(HiddenlayerError::Jwt(JwtError::TooLarge {
+        limit: 1,
+    }))),
+    false
+)]
 #[case::hiddenlayer_shape(
     ApplyVendorError::Hiddenlayer(EvaluationError::Shape { field: "evaluation" }),
     true
@@ -408,7 +457,9 @@ async fn apply_generic_api_appends_the_endpoint_like_litellm(
     },
     true
 )]
-fn apply_vendor_constructor_errors_skip_startup_only_for_value_and_type_errors(
+#[case::invalid_timeout(super::deepkeep::request_timeout(Some(-1.0_f64)).unwrap_err(), true)]
+#[tokio::test]
+async fn apply_vendor_constructor_errors_skip_startup_only_for_value_and_type_errors(
     #[case] error: ApplyVendorError,
     #[case] skips: bool,
 ) {

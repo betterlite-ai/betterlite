@@ -197,7 +197,7 @@ where
     Ok(resolved)
 }
 
-pub fn resolve_fallback<L>(
+fn resolve_fallback<L>(
     configured: Option<&str>,
     path: &str,
     lookup: &L,
