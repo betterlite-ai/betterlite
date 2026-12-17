@@ -20,6 +20,14 @@ deviations:
       docs/compatibility.md makes a value of the wrong type an error that names the field, and the hook maps the typed
       session iteration error to a ProxyHookError instead of letting an exception escape through the ASGI stack.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_iterations_limiter.py#L151-L171
+  - what: >-
+      The ResponsesIDSecurity hook registers under LiteLLM's name but its pre-call hook leaves the request unchanged,
+      without authorizing, decrypting or encrypting response ids.
+    why: >-
+      The responses routes already run B929's inline policy before the callback walk, and a second pass would
+      re-encrypt an already encrypted id; the entry keeps the callback list and proxy_hook_mapping name LiteLLM
+      exposes while B929 owns the policy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/responses_id_security.py#L107-L143
 kept_bugs:
   - what: A Redis failure during the increment falls back to the in-process counter, so while Redis is unhealthy a session's counts land only in memory, and once Redis answers again its older count decides, which lets a session exceed its limit by the calls made during the outage.
     why: the fallback keeps agentic loops running through a Redis outage, and a working setup that pairs betterlite with LiteLLM instances on the same Redis relies on both sides counting the same way.
