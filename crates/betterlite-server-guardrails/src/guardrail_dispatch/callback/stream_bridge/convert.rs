@@ -33,21 +33,12 @@ fn is_chat_chunk(value: &GuardrailValue) -> bool {
     )
 }
 
-fn raw_event(value: &GuardrailValue) -> Result<Box<RawValue>, GuardrailFailure> {
-    let json = serde_json::to_string(value).map_err(json_failure)?;
-    RawValue::from_string(json).map_err(json_failure)
-}
-
-fn json_stream_item(raw: &RawValue) -> Result<StreamItem, GuardrailFailure> {
-    let parsed: JsonValue = serde_json::from_str(raw.get()).map_err(json_failure)?;
-    Ok(StreamItem::Json(to_guardrail(&parsed)))
-}
-
 fn into_stream_event(item: StreamItem) -> Result<StreamEvent, GuardrailFailure> {
     match item {
         StreamItem::Bytes(bytes) => Ok(StreamEvent::Bytes(bytes)),
         StreamItem::Json(value) => {
-            let raw = raw_event(&value)?;
+            let json = serde_json::to_string(&value).map_err(json_failure)?;
+            let raw = RawValue::from_string(json).map_err(json_failure)?;
             if is_chat_chunk(&value) {
                 Ok(StreamEvent::Chat(raw))
             } else {
@@ -65,10 +56,12 @@ impl OutputItem for StreamItem {
 
 impl OutputItem for StreamEvent {
     fn into_stream_item(self) -> Result<StreamItem, GuardrailFailure> {
-        match self {
-            Self::Bytes(bytes) => Ok(StreamItem::Bytes(bytes)),
-            Self::Chat(raw) | Self::Other(raw) => json_stream_item(&raw),
-        }
+        let raw = match self {
+            Self::Bytes(bytes) => return Ok(StreamItem::Bytes(bytes)),
+            Self::Chat(raw) | Self::Other(raw) => raw,
+        };
+        let parsed: JsonValue = serde_json::from_str(raw.get()).map_err(json_failure)?;
+        Ok(StreamItem::Json(to_guardrail(&parsed)))
     }
 }
 
