@@ -1,6 +1,7 @@
 use std::ptr;
 use std::sync::Arc;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_server::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
@@ -75,12 +76,15 @@ pub(crate) async fn run_proxy_entries() -> Vec<String> {
 }
 
 pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
-    let mut harness = Harness::new(setup.config);
+    let mut harness = Harness::new(BASE_CONFIG);
     for (key, value) in setup.environment {
         harness
             .environment
             .insert((*key).to_owned(), (*value).to_owned());
     }
+    // os.environ references resolve at load, so the load sees the setup's environment
+    let lookup = harness.environment.clone();
+    harness.config = ConfigLoader { lookup }.load(setup.config).unwrap();
     if setup.extras.contains(&Extra::Buffer) {
         harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
         harness.startup.buffer_redis = Answer::Yes;

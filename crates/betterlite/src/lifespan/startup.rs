@@ -195,11 +195,16 @@ fn prometheus_directory(environment: &BTreeMap<String, String>) -> Option<PathBu
         .map(PathBuf::from)
 }
 
-fn prometheus_registry(directory: Option<&Path>) -> Result<Arc<CollectorRegistry>, LifespanError> {
+fn prometheus_registry(directory: Option<&Path>) -> Arc<CollectorRegistry> {
     let Some(folder) = directory else {
-        return Ok(Arc::new(CollectorRegistry::default()));
+        return Arc::new(CollectorRegistry::default());
     };
-    let writer = MultiProcessWriter::new(folder.to_path_buf(), process::id())
-        .map_err(|source| LifespanError::Multiprocess { source })?;
-    Ok(Arc::new(CollectorRegistry::multiprocess(writer)))
+    match MultiProcessWriter::new(folder.to_path_buf(), process::id()) {
+        Ok(writer) => Arc::new(CollectorRegistry::multiprocess(writer)),
+        // LiteLLM keeps starting and drops the in-flight gauge it cannot build in that folder
+        Err(error) => {
+            tracing::warn!("Prometheus metrics stay in this process: {error}");
+            Arc::new(CollectorRegistry::default())
+        }
+    }
 }

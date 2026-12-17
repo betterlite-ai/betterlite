@@ -195,7 +195,7 @@ async fn handoff_no_prometheus_folder() {
 }
 
 #[tokio::test]
-async fn handoff_prometheus_file_stops() {
+async fn handoff_prometheus_file_plain() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("metrics");
     fs::write(&file, "").unwrap();
@@ -206,9 +206,9 @@ async fn handoff_prometheus_file_stops() {
         ..PLAIN
     };
     let handoff = start_handoff(with_file).await;
-    let error = handoff.startup.as_ref().err();
-    assert!(matches!(error, Some(LifespanError::Multiprocess { .. })));
-    handoff.close().await;
+    let registry = &handoff.started().prometheus_registry;
+    assert_eq!(registry.multiprocess_dir(), None);
+    handoff.stop().await;
 }
 
 #[tokio::test]

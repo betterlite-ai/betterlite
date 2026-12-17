@@ -123,7 +123,7 @@ pub(super) fn shared(
     let proxy_logging = ProxyLogging::new(Arc::clone(&auth_cache.cache), false, parts)
         .map_err(|error| StepError::new("proxy_logging", error))?;
     let max_callbacks = sections.callback_settings.max_callbacks;
-    let prometheus_registry = prometheus_registry(prometheus_directory)?;
+    let prometheus_registry = prometheus_registry(prometheus_directory);
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let drain = sections.health_readiness.graceful_shutdown_timeout;
     let counter = Arc::clone(&in_flight);

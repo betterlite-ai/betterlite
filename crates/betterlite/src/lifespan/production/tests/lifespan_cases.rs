@@ -233,9 +233,11 @@ async fn buffer_borrows_cache_redis() {
     let port = refused_port().address.port();
     let startup = Arc::new(detached_startup());
     let source = format!(
-        "general_settings:\n  master_key: sk-test\n  disable_model_info_refresh: true\n  use_redis_transaction_buffer: true\nlitellm_settings:\n  cache: true\n  cache_params:\n    type: redis\n    url: redis://127.0.0.1:{port}\n"
+        "general_settings:\n  master_key: sk-test\n  disable_model_info_refresh: true\nlitellm_settings:\n  cache: true\n  cache_params:\n    type: redis\n    url: redis://127.0.0.1:{port}\n"
     );
-    let config = load_config(&source, &[]);
+    let mut config = load_config(&source, &[]);
+    let flag = ("use_redis_transaction_buffer", ConfigValue::Bool(true));
+    set_general_values(&mut config, &[flag]);
     let mut inputs = lifespan_inputs(config, environment_map(&[]), Arc::clone(&startup));
     let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
     let usage = started
