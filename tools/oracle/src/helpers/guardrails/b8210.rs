@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::io;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -43,9 +44,12 @@ pub(crate) struct Case {
 
 #[derive(Serialize)]
 struct Record {
-    guardrail_provider: Option<String>,
-    guardrail_status: GuardrailStatus,
-    guardrail_response: GuardrailValue,
+    #[serde(rename = "guardrail_provider")]
+    provider: Option<String>,
+    #[serde(rename = "guardrail_status")]
+    status: GuardrailStatus,
+    #[serde(rename = "guardrail_response")]
+    response: GuardrailValue,
 }
 
 #[derive(Serialize)]
@@ -55,7 +59,7 @@ struct Call {
     questions: Vec<DecisionQuestion>,
     num_retries: u32,
     timeout: Option<f64>,
-    fallbacks: [String; 0],
+    fallbacks: Vec<String>,
 }
 
 #[derive(Default, Serialize)]
@@ -70,9 +74,9 @@ impl GuardrailSpanSink for Trace {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Record {
-                guardrail_provider: record.guardrail_provider.clone(),
-                guardrail_status: record.guardrail_status,
-                guardrail_response: record.guardrail_response.clone(),
+                provider: record.guardrail_provider.clone(),
+                status: record.guardrail_status,
+                response: record.guardrail_response.clone(),
             });
         Ok(())
     }
@@ -90,9 +94,12 @@ impl Decisions for Router<'_> {
         JudgeVia::Router
     }
 
-    async fn decide(&self, call: DecisionCall<'_>) -> Result<DecisionsOutput, Self::Error> {
+    fn decide(
+        &self,
+        call: DecisionCall<'_>,
+    ) -> impl Future<Output = Result<DecisionsOutput, Self::Error>> + Send {
         let Route::Router { fallbacks } = call.route else {
-            return Err(io::Error::other("expected a router call"));
+            return ready(Err(io::Error::other("expected a router call")));
         };
         self.trace
             .calls
@@ -104,10 +111,10 @@ impl Decisions for Router<'_> {
                 questions: call.questions.to_vec(),
                 num_retries: call.num_retries,
                 timeout: call.timeout,
-                fallbacks,
+                fallbacks: Vec::from(fallbacks),
             });
         let Some(Some(reply)) = self.case.replies.get(call.input) else {
-            return Err(io::Error::other("offline"));
+            return ready(Err(io::Error::other("offline")));
         };
         let answers = reply
             .iter()
@@ -116,14 +123,18 @@ impl Decisions for Router<'_> {
                 probability: probability.clone(),
             })
             .collect();
-        Ok(DecisionsOutput::OpenAi(DecisionResponse {
-            model: call.model.to_owned(),
-            answers,
-            usage: serde_json::from_value(
-                json!({"input_tokens":1_u8,"output_tokens":1_u8,"total_tokens":2_u8}),
-            )?,
-            hidden_params: HiddenParams::new(),
-            extra: Extra::new(),
+        let usage = serde_json::from_value(
+            json!({"input_tokens":1_u8,"output_tokens":1_u8,"total_tokens":2_u8}),
+        )
+        .map_err(io::Error::from);
+        ready(usage.map(|counts| {
+            DecisionsOutput::OpenAi(DecisionResponse {
+                model: call.model.to_owned(),
+                answers,
+                usage: counts,
+                hidden_params: HiddenParams::new(),
+                extra: Extra::new(),
+            })
         }))
     }
 }
