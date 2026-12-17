@@ -13,6 +13,7 @@ use crate::hook_initializers::purview::PurviewArgs;
 use crate::mcp_end_user_permission::init::McpEndUserPermissionArgs;
 use crate::mcp_jwt_signer::JwtSigner;
 use crate::mcp_security::init::McpSecurityArgs;
+use crate::prompt_security_conversation::initialize::PromptSecurityArgs;
 use crate::promptguard::init::PromptGuardArgs;
 use crate::qohash::init::QohashArgs;
 use crate::qualifire::init::QualifireArgs;
@@ -71,6 +72,7 @@ pub enum HookKind {
     McpEndUserPermission(Box<McpEndUserPermissionArgs>),
     McpJwtSigner(Arc<JwtSigner>),
     McpSecurity(Box<McpSecurityArgs>),
+    PromptSecurity(Box<PromptSecurityArgs>),
     Promptguard(Box<PromptGuardArgs>),
     QostodianNexus(Box<QohashArgs>),
     Qualifire(Box<QualifireArgs>),

@@ -154,6 +154,7 @@ const SUPPORTED: &[(&str, &[GuardrailEventHooks])] = &[
     (wire::PANGEA, PRE_POST),
     (wire::PANW_PRISMA_AIRS, PANW_HOOKS),
     (wire::PILLAR, MCP_LIFECYCLE),
+    (wire::PROMPT_SECURITY, PRE_DURING_POST),
     (wire::PROMPTGUARD, PRE_POST),
     (wire::QOSTODIAN_NEXUS, PRE_POST_DURING),
     (wire::QUALIFIRE, PRE_DURING_POST),

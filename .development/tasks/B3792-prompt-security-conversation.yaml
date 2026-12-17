@@ -50,6 +50,8 @@ description: >-
   skips_startup arm from hook_registry/error.rs, the NotBuilt half of `hook_errors_at_startup` and the row as well.
 scope:
   paths:
+    - "crates/betterlite-guardrails/src/hook_registry/kind.rs"
+    - "crates/betterlite-guardrails/src/guardrail_registry/classes.rs"
     - crates/betterlite-guardrails/src/prompt_security_conversation.rs
     - crates/betterlite-guardrails/src/prompt_security_conversation/**
     - crates/betterlite-guardrails/src/hook_registry/kinds.rs
