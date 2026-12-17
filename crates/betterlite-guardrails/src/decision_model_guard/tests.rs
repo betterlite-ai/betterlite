@@ -441,17 +441,13 @@ async fn successful_response() {
     let records = trace.records.lock().unwrap().clone();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].guardrail_status, GuardrailStatus::Success);
-    let expected: GuardrailValue = serde_json::from_str(
-        r#"{
-            "model":"judge",
-            "checks":[
-                {"name":"risk","probability":0.0,"threshold":0.7,"flagged":false,"action":"block"},
-                {"name":"note","probability":0.0,"threshold":0.7,"flagged":false,"action":"log"}
-            ]
-        }"#,
-    )
-    .unwrap();
-    assert_eq!(records[0].guardrail_response, expected);
+    assert_eq!(
+        serde_json::to_string(&records[0].guardrail_response).unwrap(),
+        concat!(
+            r#"{"checks":[{"action":"block","flagged":false,"name":"risk","probability":0.0,"threshold":0.7},"#,
+            r#"{"action":"log","flagged":false,"name":"note","probability":0.0,"threshold":0.7}],"model":"judge"}"#
+        )
+    );
 }
 
 #[derive(Default, Clone)]
