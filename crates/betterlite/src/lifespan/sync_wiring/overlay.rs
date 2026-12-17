@@ -42,7 +42,7 @@ pub struct OverlayBuild {
     pub installer: Arc<RouteInstaller>,
 }
 
-// load_config's settings stores and config_passthrough_endpoints, then the one worker every reload and serve goes through
+// load_config's settings stores and resolved runtime values, config_passthrough_endpoints, then the one worker every reload and serve goes through
 pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiringError> {
     let startup = startup_endpoints(inputs.file_config);
     let config_path = inputs.source.config_file_path.clone().unwrap_or_default();
@@ -56,11 +56,8 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
     };
     reload_stores(&mut state, inputs.file_config)
         .map_err(|source| SyncWiringError::Overlay { source })?;
-    // get_config's resolved runtime values and snapshot: the startup answer has no freshly fetched OIDC tokens
-    let _startup = finish_reload(
-        &mut state,
-        (inputs.file_config.clone(), OidcTokenCache::default()),
-    );
+    let resolved_startup = (inputs.file_config.clone(), OidcTokenCache::default());
+    let _startup = finish_reload(&mut state, resolved_startup);
     let shared = Arc::new(AsyncMutex::new(state));
     let installer = Arc::new(RouteInstaller::new(
         Arc::clone(inputs.pass_through),
