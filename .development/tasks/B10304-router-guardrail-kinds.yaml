@@ -71,7 +71,7 @@ scope:
     - crates/betterlite-guardrails/src/guardrail_registry/classes.rs
     - crates/betterlite-guardrails/src/guardrail_registry/classes/router_kind_error.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
-    - crates/betterlite-server-guardrails/src/guardrail_dispatch/test_ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/test_ports.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
     - crates/betterlite/src/lifespan/guardrail_classes.rs
   lint_tables: false

@@ -68,7 +68,7 @@ use super::{
     AWS_REFRESH_AFTER, AZURE_REFRESH_AFTER, CloudRedisAuthDeps, GCP_REFRESH_AFTER, cloud_redis_auth,
 };
 
-mod support;
+pub(crate) mod support;
 
 use support::{
     FakeIo, FixedAdc, GrantCall, RecordingGrants, Reply, aws_provider, aws_settings,
