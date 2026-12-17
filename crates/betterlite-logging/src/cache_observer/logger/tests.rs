@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
@@ -18,9 +19,25 @@ use super::super::{
 };
 use super::PromptCacheLogger;
 use crate::callback_logger::CallbackLogger as _;
+use crate::callback_logger::CallbackLogger as CallbackLoggerTrait;
+use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamExchange, UpstreamRequest};
 use crate::fields::payload::StandardLoggingPayload;
+use crate::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use crate::logging_state::{LoggingInit, LoggingState};
 use crate::logging_success::delivery::upstream_exchange;
+use crate::logging_success::dispatch::dispatch_success_handlers;
+use crate::logging_success::handler::SuccessHandler;
+use crate::logging_success::owned::OwnedSuccessHandler;
+use crate::logging_success::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock};
+use crate::logging_success::types::{SuccessMode, SuccessRequest, SuccessResult};
+use crate::registry::CallbackRegistry;
+use crate::registry::Registration;
+use crate::registry::identity::CallbackIdentity;
+use crate::registry::phases::CallbackList;
+use crate::registry::sink::CallbackSink;
 
 const FINGERPRINT: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const SCOPE: &str = "scope-a";
@@ -539,4 +556,174 @@ fn prompt_cache_logger_upstream_exchange_requires_request_and_response() {
     assert!(upstream_exchange(Some(&request), None).is_none());
     assert!(upstream_exchange(None, Some(&response)).is_none());
     assert!(upstream_exchange(None, None).is_none());
+}
+
+#[derive(Default)]
+struct RecordedExchanges(Mutex<Vec<Option<Arc<UpstreamExchange>>>>);
+
+struct ExchangeLogger {
+    calls: Arc<RecordedExchanges>,
+}
+
+#[async_trait]
+impl CallbackLoggerTrait for ExchangeLogger {
+    fn callback_name(&self) -> &str {
+        "exchange-test"
+    }
+
+    fn reads_call_details(&self) -> bool {
+        true
+    }
+
+    async fn async_log_success_call(
+        &self,
+        _event: Arc<LoggerEvent>,
+        call: Arc<SuccessCall>,
+    ) -> Result<(), LoggerError> {
+        self.calls.lock().unwrap().push(call.upstream.clone());
+        Ok(())
+    }
+}
+
+struct NoPayload;
+
+impl StandardPayloadBuilder for NoPayload {
+    fn build(
+        &self,
+        _state: &LoggingState,
+        _response: &Json,
+        _start_time: DateTime<FixedOffset>,
+        _end_time: DateTime<FixedOffset>,
+    ) -> Option<StandardLoggingPayload> {
+        None
+    }
+}
+
+struct NoStreamAssembly;
+
+impl StreamAssembler for NoStreamAssembly {
+    fn assemble(
+        &self,
+        _state: &LoggingState,
+        _result: &SuccessResult,
+        _mode: SuccessMode,
+    ) -> Option<Json> {
+        None
+    }
+}
+
+struct TestClock;
+
+impl SuccessClock for TestClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        starts_at(STARTED + 2)
+    }
+}
+
+fn dispatch_state() -> LoggingState {
+    let init = LoggingInit {
+        model: "claude-3-5-sonnet".to_owned(),
+        call_type: "anthropic_messages".to_owned(),
+        start_time: starts_at(STARTED),
+        litellm_call_id: "call-1".to_owned(),
+        function_id: "function-1".to_owned(),
+        messages: None,
+        stream: Some(false),
+        litellm_trace_id: Some("trace-1".to_owned()),
+        kwargs: IndexMap::new(),
+        litellm_params: IndexMap::new(),
+        callback_dynamic_params: IndexMap::new(),
+        trusted_callback_vars: Vec::new(),
+        standard_built_in_tools_params: IndexMap::new(),
+        dynamic_callbacks: Default::default(),
+        applied_guardrails: None,
+        request_logging: Default::default(),
+        callback_policy: Default::default(),
+    };
+    let mut context = CorrelationContext::default();
+    LoggingState::new(
+        init,
+        CorrelationSetup {
+            context: &mut context,
+            settings: CorrelationSettings::default(),
+        },
+        &betterlite_redact::secret::Redactor::new(16).unwrap(),
+        || "trace-generated".to_owned(),
+        || std::time::Duration::ZERO,
+    )
+    .unwrap()
+}
+
+#[rstest]
+#[case::paired(true, true, true)]
+#[case::request_only(true, false, false)]
+#[case::response_only(false, true, false)]
+#[tokio::test]
+async fn prompt_cache_success_delivery_carries_only_paired_exchange(
+    #[case] has_request: bool,
+    #[case] has_response: bool,
+    #[case] expects_exchange: bool,
+) {
+    let calls = Arc::new(RecordedExchanges::default());
+    let logger = Arc::new(ExchangeLogger {
+        calls: Arc::clone(&calls),
+    });
+    let mut registry = CallbackRegistry::new(1);
+    let registration = registry.register(
+        CallbackIdentity {
+            class_name: logger.callback_name().to_owned(),
+            attributes: IndexMap::new(),
+        },
+        CallbackSink::Logger(logger),
+        CallbackList::Success,
+    );
+    assert_eq!(registration, Registration::Registered);
+    let handler = OwnedSuccessHandler {
+        registry: Arc::new(registry),
+        payload_builder: Arc::new(NoPayload),
+        stream_assembler: Arc::new(NoStreamAssembly),
+        clock: Arc::new(TestClock),
+        excluded_fields: Vec::new(),
+        known_callback: Arc::new(|_name: &str| false),
+        privacy: Settings::default(),
+    };
+    let mut state = dispatch_state();
+    let request = upstream(200).request.clone();
+    if has_request {
+        state.upstream_request = Some(request.clone());
+    }
+    if has_response {
+        state.httpx_response = Some(UpstreamResponse {
+            status: 201,
+            headers: HeaderMap::new(),
+            body: b"response-body".to_vec(),
+        });
+    }
+    let event_request = SuccessRequest {
+        result: SuccessResult::Chat(json(r#"{"id":"response-1"}"#)),
+        start_time: Some(starts_at(STARTED)),
+        end_time: Some(starts_at(STARTED + 2)),
+        cache_hit: Some(false),
+        prefer_async_handlers: true,
+        standard_logging_object: Some(payload()),
+        guardrail_snapshot: None,
+    };
+    let mut correlation = CorrelationContext::default();
+    dispatch_success_handlers(
+        &SuccessHandler::from(&handler),
+        &mut state,
+        &mut correlation,
+        &event_request,
+    )
+    .await;
+    let recorded = calls.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].is_some(), expects_exchange);
+    if expects_exchange {
+        let exchange = recorded[0].as_ref().expect("the request and response pair");
+        assert_eq!(exchange.request.url, request.url);
+        assert_eq!(exchange.request.headers, request.headers);
+        assert_eq!(exchange.request.body, request.body);
+        assert_eq!(exchange.status_code, 201);
+    }
 }

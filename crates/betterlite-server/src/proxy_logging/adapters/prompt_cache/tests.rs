@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use betterlite_anthropic::cache_plan::parse_prompt;
 use betterlite_anthropic::cache_prediction_targets::scope::cache_scope;
@@ -17,6 +18,13 @@ use betterlite_logging::callback_logger::event::{
     LoggerEvent, SuccessCall, UpstreamExchange, UpstreamRequest,
 };
 use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+use betterlite_logging::passthrough_stream_logging::object::{
+    StreamLoggingObject, StreamLoggingState, StreamSuccessCall, StreamSuccessDispatch,
+};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redis::redis_cache::RedisCache;
@@ -32,7 +40,10 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_redis_fixture::server::RedisFixture;
 use http::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
+use rstest::rstest;
 use url::Url;
+
+use crate::pass_through_lifecycle::handler::logging::call_log_snapshot;
 
 use super::{PromptCacheHook, UsageObservationCache, prompt_cache_hook};
 use crate::guardrails::callback_caps::traits::{
@@ -329,4 +340,87 @@ async fn prompt_cache_hook_logger_without_exchange_stores_nothing() {
         .expect("the logged success");
     let key = observation_key();
     assert!(usage.async_get_cache(&key, true).await.is_none());
+}
+
+struct NoStreamDispatch;
+
+#[async_trait]
+impl StreamSuccessDispatch for NoStreamDispatch {
+    async fn dispatch_success(&self, _call: StreamSuccessCall<'_>) {}
+}
+
+fn snapshot_logging_state() -> LoggingState {
+    let init = LoggingInit {
+        model: "model".to_owned(),
+        call_type: "pass_through_endpoint".to_owned(),
+        start_time: chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00+00:00")
+            .expect("the start time"),
+        litellm_call_id: "call-1".to_owned(),
+        function_id: "function-1".to_owned(),
+        messages: None,
+        stream: Some(true),
+        litellm_trace_id: Some("trace-1".to_owned()),
+        kwargs: IndexMap::new(),
+        litellm_params: IndexMap::new(),
+        callback_dynamic_params: IndexMap::new(),
+        trusted_callback_vars: Vec::new(),
+        standard_built_in_tools_params: IndexMap::new(),
+        dynamic_callbacks: Default::default(),
+        applied_guardrails: None,
+        request_logging: Default::default(),
+        callback_policy: Default::default(),
+    };
+    let mut context = CorrelationContext::default();
+    LoggingState::new(
+        init,
+        CorrelationSetup {
+            context: &mut context,
+            settings: CorrelationSettings::default(),
+        },
+        &betterlite_redact::secret::Redactor::new(16).expect("the redactor"),
+        || "trace-generated".to_owned(),
+        || Duration::ZERO,
+    )
+    .expect("the logging state")
+}
+
+#[rstest]
+#[case::present(true)]
+#[case::absent(false)]
+#[test]
+fn prompt_cache_snapshot_keeps_optional_upstream_request(#[case] include_request: bool) {
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    let request = UpstreamRequest {
+        url: Url::parse(NATIVE_URL).expect("the native URL"),
+        headers,
+        body: b"upstream-body".to_vec(),
+    };
+    let mut state = snapshot_logging_state();
+    if include_request {
+        state.upstream_request = Some(request.clone());
+    }
+    state.httpx_response = Some(UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: Vec::new(),
+    });
+    let object = StreamLoggingObject {
+        slot: Mutex::new(Some(StreamLoggingState {
+            logging: state,
+            correlation: CorrelationContext::default(),
+        })),
+        dispatch: Arc::new(NoStreamDispatch),
+    };
+    let snapshot = call_log_snapshot(&object).expect("the logging snapshot");
+    assert_eq!(snapshot.upstream_request.is_some(), include_request);
+    if include_request {
+        let copied = snapshot
+            .upstream_request
+            .as_ref()
+            .expect("the upstream request");
+        assert_eq!(copied.url, request.url);
+        assert_eq!(copied.headers, request.headers);
+        assert_eq!(copied.body, request.body);
+    }
 }
