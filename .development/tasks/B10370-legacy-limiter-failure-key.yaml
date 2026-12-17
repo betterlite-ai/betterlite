@@ -17,6 +17,7 @@ description: >-
   the other key's counter as it was; a failure with no key hash releases no key counter.
 scope:
   paths:
+  - "crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/handler.rs"
   - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/events.rs
   - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests.rs
   - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests/**
