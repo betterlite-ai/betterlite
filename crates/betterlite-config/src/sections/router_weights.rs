@@ -47,38 +47,11 @@ impl Section for Raw {
         tracing::warn!(
             "Key 'weights' is not a valid argument for Router.__init__(). Ignoring this key."
         );
-        // Router.__init__ ignores the key, so resolve environment and numbers once here but never reject startup.
-        let invalid = ConfigError::InvalidScalar {
-            path: PATH.to_owned(),
-            value: false,
-        };
-        let groups = match source {
-            Source::Inline(groups) => groups,
-            Source::Environment(reference) => {
-                if !reference.starts_with("os.environ/") {
-                    tracing::warn!(%invalid, "ignoring invalid router_settings.weights");
-                    return Ok(None);
-                }
-                let text = match resolve_string(reference, PATH, lookup) {
-                    Ok(text) => text,
-                    Err(error) => {
-                        tracing::warn!(%error, "ignoring invalid router_settings.weights");
-                        return Ok(None);
-                    }
-                };
-                match text.as_str() {
-                    "" => return Ok(None),
-                    _ => match parse_view::<Input>(&text) {
-                        Ok(view) => view.0,
-                        Err(error) => {
-                            tracing::warn!(%error, "ignoring invalid router_settings.weights");
-                            return Ok(None);
-                        }
-                    },
-                }
-            }
-            Source::Other(_) => {
-                tracing::warn!(%invalid, "ignoring invalid router_settings.weights");
+        let groups = match source_groups(source, lookup) {
+            Ok(Some(groups)) => groups,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                tracing::warn!(%error, "ignoring invalid router_settings.weights");
                 return Ok(None);
             }
         };
@@ -95,6 +68,31 @@ impl Section for Raw {
             }
         }
         Ok(Some(Box::new(weights)))
+    }
+}
+
+// Router.__init__ ignores the key, so the boundary still resolves environment and numbers once here but never rejects startup.
+fn source_groups<L>(source: Source, lookup: &L) -> Result<Option<Input>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let invalid = ConfigError::InvalidScalar {
+        path: PATH.to_owned(),
+        value: false,
+    };
+    match source {
+        Source::Inline(groups) => Ok(Some(groups)),
+        Source::Environment(reference) => {
+            if !reference.starts_with("os.environ/") {
+                return Err(invalid);
+            }
+            let text = resolve_string(reference, PATH, lookup)?;
+            if text.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(parse_view::<Input>(&text)?.0))
+        }
+        Source::Other(_) => Err(invalid),
     }
 }
 
