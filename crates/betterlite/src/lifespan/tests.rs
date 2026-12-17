@@ -20,10 +20,10 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::error::{LifespanError, ServeError, StepError};
+use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::feedback;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ProxyServe, ServeAddress, ShutdownSteps, StartupSteps,
+    AgentGrantMigration, ProxyServe, ServeAddress, ServeError, ShutdownSteps, StartupSteps,
 };
 use crate::lifespan::startup::{filter, migrations};
 use crate::lifespan::{

@@ -37,11 +37,11 @@ use crate::diagnostic_commands::ProcessLauncher;
 use crate::job_scheduler::{BoxFuture, ProxyScheduler};
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::error::{LifespanError, ServeError, StepError};
+use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ModelInfoRefreshRequest, ProxyServe, ServeAddress, ShutdownSteps,
-    StartupSteps, StepFuture, TracingSession, UsageRedisInputs,
+    AgentGrantMigration, ModelInfoRefreshRequest, ProxyServe, ServeAddress, ServeError,
+    ShutdownSteps, StartupSteps, StepFuture, TracingSession, UsageRedisInputs,
 };
 use crate::proxy_cli::deps::ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,

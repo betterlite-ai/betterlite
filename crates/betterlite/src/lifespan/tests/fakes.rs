@@ -39,11 +39,25 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 
 use super::super::error::StepError;
 use super::super::ports::{
-    AgentGrantMigration, ModelInfoRefreshRequest, ShutdownStep, ShutdownSteps, StartupStep,
-    StartupSteps, StepFuture, StepUnit, TracingSession, UsageRedisInputs,
+    AgentGrantMigration, ModelInfoRefreshRequest, ShutdownStep, ShutdownSteps, StartupSteps,
+    StepFuture, StepUnit, TracingSession, UsageRedisInputs,
 };
 use super::support;
 use super::{Answer, GrantAnswer, Langfuse, Log};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartupStep {
+    Migrations,
+    BackgroundJobs,
+    ProxyBudget,
+    WarmSpend,
+    PromptInjection,
+    DefaultTeamBudgets,
+    UiSettings,
+    BackgroundHealthChecks,
+    AdaptiveRouterFlusher,
+    RoiScheduledSync,
+}
 
 fn recorded_step(failed: bool, owner: &'static str) -> Result<(), StepError> {
     if failed {
