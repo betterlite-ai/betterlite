@@ -40,7 +40,7 @@ use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::stream::{PresidioStream, StreamCall, ToolStream};
 use super::{
-    PERMISSION, POLICY, SEMANTIC, TestSecrets, compression_live, install, ports, runtime,
+    PERMISSION, POLICY, SEMANTIC, TestSecrets, caller, compression_live, install, ports, runtime,
     semantic_guard, vendor_classes,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -202,7 +202,7 @@ const fn stream_limits() -> StreamBufferLimits {
     }
 }
 
-struct NoAssembly;
+pub(in crate::guardrail_dispatch) struct NoAssembly;
 
 impl StreamAssembly for NoAssembly {
     type Error = IoError;
@@ -285,7 +285,9 @@ async fn live_compression_defaults() {
 async fn live_default_hooks() {
     let live = compression_live(ports()).await;
     let mut data = BTreeMap::new();
-    live.moderation(&mut data, "acompletion");
+    live.moderation(None, &mut data, "acompletion")
+        .await
+        .unwrap();
     assert!(data.is_empty());
     let error = ProxyHookError::Other("original".to_owned());
     assert!(live.post_call_failure(&mut data, &error, None).is_none());
@@ -307,12 +309,15 @@ async fn classes_presidio_hooks() {
     let live = classes.live("pii").await.unwrap();
     assert_eq!(live.overrides(), PRESIDIO_HOOKS);
     let mut data = BTreeMap::new();
-    let outcome = live.pre_call(&mut data, "acompletion").await.unwrap();
+    let outcome = live
+        .pre_call(&caller(), &mut data, "acompletion")
+        .await
+        .unwrap();
     assert_eq!(outcome, PreCallOutcome::Data(data.clone()));
     let expected = serde_json::from_str::<GuardrailValue>(r#"{"ok":true}"#).unwrap();
     let mut response = Some(expected.clone());
     let answered = live
-        .post_call_success(&mut data, response.as_mut())
+        .post_call_success(None, &mut data, response.as_mut())
         .await
         .unwrap();
     assert_eq!(answered, Some(expected));
@@ -335,7 +340,10 @@ async fn live_presidio_mixed_logging_only_masks() {
     let mut data: BTreeMap<String, GuardrailValue> =
         serde_json::from_str(r#"{"messages":[{"role":"user","content":"call me at 555-0100"}]}"#)
             .unwrap();
-    let outcome = live.pre_call(&mut data, "acompletion").await.unwrap();
+    let outcome = live
+        .pre_call(&caller(), &mut data, "acompletion")
+        .await
+        .unwrap();
     assert_eq!(outcome, PreCallOutcome::Data(data.clone()));
     let Some(GuardrailValue::Array(messages)) = data.get("messages") else {
         panic!("messages were dropped");
@@ -369,7 +377,10 @@ async fn classes_semantic_pre_call() {
         r#"{"messages":[{"role":"user","content":"hit"}]}"#,
     )
     .unwrap();
-    let refused = live.pre_call(&mut hit, "acompletion").await.unwrap_err();
+    let refused = live
+        .pre_call(&caller(), &mut hit, "acompletion")
+        .await
+        .unwrap_err();
     assert!(matches!(
         refused,
         GuardrailFailure::HttpObject { status: 400, .. }
@@ -380,7 +391,9 @@ async fn classes_semantic_pre_call() {
     )
     .unwrap();
     assert_eq!(
-        live.pre_call(&mut clean, "acompletion").await.unwrap(),
+        live.pre_call(&caller(), &mut clean, "acompletion")
+            .await
+            .unwrap(),
         PreCallOutcome::Unchanged
     );
 }
@@ -389,14 +402,17 @@ async fn classes_semantic_pre_call() {
 async fn classes_semantic_post_call_success() {
     let live = semantic_guard(SEMANTIC).await;
     let mut data = BTreeMap::new();
-    assert_eq!(live.post_call_success(&mut data, None).await.unwrap(), None);
+    assert_eq!(
+        live.post_call_success(None, &mut data, None).await.unwrap(),
+        None
+    );
     let clean = serde_json::from_str::<GuardrailValue>(
         r#"{"choices":[{"message":{"content":"orthogonal"}}]}"#,
     )
     .unwrap();
     let mut response = Some(clean.clone());
     let answered = live
-        .post_call_success(&mut data, response.as_mut())
+        .post_call_success(None, &mut data, response.as_mut())
         .await
         .unwrap();
     assert_eq!(answered, Some(clean));
@@ -405,7 +421,7 @@ async fn classes_semantic_post_call_success() {
             .unwrap();
     let mut blocked = Some(hit);
     let refused = live
-        .post_call_success(&mut data, blocked.as_mut())
+        .post_call_success(None, &mut data, blocked.as_mut())
         .await
         .unwrap_err();
     assert!(matches!(
@@ -425,14 +441,19 @@ async fn classes_xecguard_hooks() {
     assert_eq!(live.overrides(), APPLY_HOOKS);
     let mut data = BTreeMap::new();
     assert_eq!(
-        live.pre_call(&mut data, "acompletion").await.unwrap(),
+        live.pre_call(&caller(), &mut data, "acompletion")
+            .await
+            .unwrap(),
         PreCallOutcome::Unchanged
     );
-    assert_eq!(live.post_call_success(&mut data, None).await.unwrap(), None);
+    assert_eq!(
+        live.post_call_success(None, &mut data, None).await.unwrap(),
+        None
+    );
     let mut response: Option<GuardrailValue> =
         Some(serde_json::from_str(r#"{"ok":true}"#).unwrap());
     assert_eq!(
-        live.post_call_success(&mut data, response.as_mut())
+        live.post_call_success(None, &mut data, response.as_mut())
             .await
             .unwrap(),
         None
@@ -443,7 +464,9 @@ async fn classes_xecguard_hooks() {
 async fn live_xecguard_defaults() {
     let (_classes, live) = vendor_classes("xec", XEC).await;
     let mut data = BTreeMap::new();
-    live.moderation(&mut data, "acompletion");
+    live.moderation(None, &mut data, "acompletion")
+        .await
+        .unwrap();
     let error = ProxyHookError::Other("original".to_owned());
     assert!(live.post_call_failure(&mut data, &error, None).is_none());
     assert!(
@@ -467,15 +490,21 @@ async fn live_tool_permission_hooks() {
     let live = classes.live("tools").await.unwrap();
     assert_eq!(live.overrides(), PERMISSION_HOOKS);
     let mut data = BTreeMap::new();
-    let outcome = live.pre_call(&mut data, "acompletion").await.unwrap();
+    let outcome = live
+        .pre_call(&caller(), &mut data, "acompletion")
+        .await
+        .unwrap();
     assert_eq!(outcome, PreCallOutcome::Data(data.clone()));
-    assert_eq!(live.post_call_success(&mut data, None).await.unwrap(), None);
+    assert_eq!(
+        live.post_call_success(None, &mut data, None).await.unwrap(),
+        None
+    );
     let expected =
         serde_json::from_str::<GuardrailValue>(r#"{"choices":[{"message":{"content":"hello"}}]}"#)
             .unwrap();
     let mut response = Some(expected.clone());
     let answered = live
-        .post_call_success(&mut data, response.as_mut())
+        .post_call_success(None, &mut data, response.as_mut())
         .await
         .unwrap();
     assert_eq!(answered, Some(expected));
@@ -497,19 +526,26 @@ async fn live_policy_overrides_and_defaults() {
     assert_eq!(live.overrides(), APPLY_HOOKS);
     let mut data = BTreeMap::new();
     assert_eq!(
-        live.pre_call(&mut data, "acompletion").await.unwrap(),
+        live.pre_call(&caller(), &mut data, "acompletion")
+            .await
+            .unwrap(),
         PreCallOutcome::Unchanged
     );
-    assert_eq!(live.post_call_success(&mut data, None).await.unwrap(), None);
+    assert_eq!(
+        live.post_call_success(None, &mut data, None).await.unwrap(),
+        None
+    );
     let mut response: Option<GuardrailValue> =
         Some(serde_json::from_str(r#"{"ok":true}"#).unwrap());
     assert_eq!(
-        live.post_call_success(&mut data, response.as_mut())
+        live.post_call_success(None, &mut data, response.as_mut())
             .await
             .unwrap(),
         None
     );
-    live.moderation(&mut data, "acompletion");
+    live.moderation(None, &mut data, "acompletion")
+        .await
+        .unwrap();
     let error = ProxyHookError::Other("original".to_owned());
     assert!(
         live.post_call_failure(&mut data, &error, Some("trace"))
@@ -532,19 +568,26 @@ async fn live_vigil_overrides_and_defaults() {
     assert_eq!(live.overrides(), APPLY_HOOKS);
     let mut data = BTreeMap::new();
     assert_eq!(
-        live.pre_call(&mut data, "acompletion").await.unwrap(),
+        live.pre_call(&caller(), &mut data, "acompletion")
+            .await
+            .unwrap(),
         PreCallOutcome::Unchanged
     );
-    assert_eq!(live.post_call_success(&mut data, None).await.unwrap(), None);
+    assert_eq!(
+        live.post_call_success(None, &mut data, None).await.unwrap(),
+        None
+    );
     let mut response: Option<GuardrailValue> =
         Some(serde_json::from_str(r#"{"ok":true}"#).unwrap());
     assert_eq!(
-        live.post_call_success(&mut data, response.as_mut())
+        live.post_call_success(None, &mut data, response.as_mut())
             .await
             .unwrap(),
         None
     );
-    live.moderation(&mut data, "acompletion");
+    live.moderation(None, &mut data, "acompletion")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -572,19 +615,26 @@ async fn classes_typesafe_overrides_and_defaults() {
     assert_eq!(live.overrides(), APPLY_HOOKS);
     let mut data = BTreeMap::new();
     assert_eq!(
-        live.pre_call(&mut data, "acompletion").await.unwrap(),
+        live.pre_call(&caller(), &mut data, "acompletion")
+            .await
+            .unwrap(),
         PreCallOutcome::Unchanged
     );
-    assert_eq!(live.post_call_success(&mut data, None).await.unwrap(), None);
+    assert_eq!(
+        live.post_call_success(None, &mut data, None).await.unwrap(),
+        None
+    );
     let mut response: Option<GuardrailValue> =
         Some(serde_json::from_str(r#"{"ok":true}"#).unwrap());
     assert_eq!(
-        live.post_call_success(&mut data, response.as_mut())
+        live.post_call_success(None, &mut data, response.as_mut())
             .await
             .unwrap(),
         None
     );
-    live.moderation(&mut data, "acompletion");
+    live.moderation(None, &mut data, "acompletion")
+        .await
+        .unwrap();
     let error = ProxyHookError::Other("original".to_owned());
     assert!(live.post_call_failure(&mut data, &error, None).is_none());
     assert!(

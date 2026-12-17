@@ -19,8 +19,8 @@ use tokio::fs;
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::{
-    Embeddings, PERMISSION, POLICY, SEMANTIC, TestSecrets, install, install_named, ports, row,
-    row_named, runtime,
+    Embeddings, PERMISSION, POLICY, SEMANTIC, TestSecrets, caller, install, install_named, ports,
+    row, row_named, runtime,
 };
 use crate::guardrails::callback_caps::traits::GuardrailEvent;
 use crate::guardrails::pipeline_executor::hooks::PipelineGuardrailLookup as _;
@@ -177,18 +177,8 @@ async fn classes_startup_conduct() {
 }
 
 #[tokio::test]
-async fn classes_startup_pillar() {
-    classes_startup_failure("pillar", "pillar has no runtime").await;
-}
-
-#[tokio::test]
-async fn classes_not_built_model_armor() {
-    classes_startup_failure("model_armor", "model_armor has no runtime").await;
-}
-
-#[tokio::test]
-async fn classes_not_built_bedrock() {
-    classes_startup_failure("bedrock", "bedrock has no runtime").await;
+async fn classes_not_built_custom_code() {
+    classes_startup_failure("custom_code", "custom_code has no runtime").await;
 }
 
 #[tokio::test]
@@ -327,7 +317,7 @@ async fn classes_invalid_reinit_restores_previous() {
         serde_json::from_str(r#"{"tools":[{"type":"function","function":{"name":"denied"}}]}"#)
             .unwrap();
     let refused = restored
-        .pre_call(&mut data, "acompletion")
+        .pre_call(&caller(), &mut data, "acompletion")
         .await
         .unwrap_err();
     assert!(matches!(
