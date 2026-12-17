@@ -364,7 +364,7 @@ struct AnonymizedItem {
     entity_type: &'static str,
 }
 
-fn person() -> AnonymizedItem {
+const fn person() -> AnonymizedItem {
     AnonymizedItem {
         entity_type: "PERSON",
     }
@@ -640,6 +640,38 @@ async fn bridge_tool_permission_upstream_failure_is_the_source_error() {
 }
 
 #[tokio::test]
+async fn bridge_tool_permission_hook_failure_is_a_guardrail_error() {
+    let params = TOOL_RULES.replace("rewrite", "block");
+    let callback = installed_callback("tools", &params).await;
+    let outputs = run_hook(
+        &callback,
+        OPENAI_TOOL_CHUNKS
+            .into_iter()
+            .map(json_item)
+            .map(Ok)
+            .collect(),
+        &mut Object::new(),
+    )
+    .await;
+    assert_eq!(outputs.len(), 1);
+    let Some(Err(StreamHookError::Loop(StreamLoopError::Guardrail { source }))) = outputs.first()
+    else {
+        panic!("the hook failure did not reach the client: {outputs:?}");
+    };
+    assert!(
+        matches!(
+            source,
+            GuardrailFailure::GuardrailRaised {
+                blocked_content: true,
+                status_code: 400,
+                ..
+            }
+        ),
+        "unexpected failure: {source:?}"
+    );
+}
+
+#[tokio::test]
 async fn bridge_presidio_masks_entity_in_openai_stream() {
     let mut probe = probe_server().await;
     let params = presidio_params(probe.address);
@@ -674,10 +706,8 @@ async fn bridge_presidio_masks_entity_in_openai_stream() {
         mapping_value(delta, "content"),
         Some(&GuardrailValue::Text("Hello <PERSON>".to_owned()))
     );
-    assert_eq!(
-        chunk.get("choices").and_then(object_list).map(<[_]>::len),
-        Some(1_usize)
-    );
+    let choices = chunk.get("choices").and_then(object_list);
+    assert_eq!(choices.map(<[_]>::len), Some(1_usize));
     assert_eq!(analyzed(&probe), vec!["Hello Alice".to_owned()]);
     probe.server.shutdown().await;
 }
