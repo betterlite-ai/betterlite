@@ -1,5 +1,5 @@
 from litellm.proxy.policy_engine.attachment_registry import AttachmentRegistry
-from litellm.proxy.policy_engine.policy_registry import PolicyRegistry
+from litellm.proxy.policy_engine.policy_registry import get_policy_registry
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict
 
@@ -20,7 +20,7 @@ class Projection(TypedDict):
 
 def run(input_value: Input) -> Projection:
     config = input_value["config"]
-    policies = PolicyRegistry()
+    policies = get_policy_registry()
     policies.load_policies({name: dict(entry) for name, entry in config["policies"].items()})
     attachments = AttachmentRegistry()
     attachments.load_attachments(config["policy_attachments"])
