@@ -126,6 +126,7 @@ pub(super) fn shared(
     let prometheus_registry = prometheus_registry(prometheus_directory)?;
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let drain = sections.health_readiness.graceful_shutdown_timeout;
+    let counter = Arc::clone(&in_flight);
     Ok(Shared {
         secrets: Arc::clone(&resolved.secrets),
         environment: Arc::clone(&resolved.environment),
@@ -140,7 +141,7 @@ pub(super) fn shared(
         agents: Arc::new(AgentRegistry::default()),
         python_hooks: Arc::clone(&runner.inputs.python_hooks),
         prometheus_registry,
-        shutdown: Arc::new(ShutdownState::new(Arc::clone(&in_flight), drain)),
+        shutdown: Arc::new(ShutdownState::new(counter, drain)),
         in_flight,
         gateway_requests: Arc::new(GatewayRequestAccumulator::default()),
         model_reconcile_lock: ModelReconcileLock::default(),

@@ -326,18 +326,12 @@ async fn drain_spend_logs_drains_queued_rows_and_reports_failures() {
 async fn disconnect_response_cache_cancels_the_tracker() {
     let shutdown = test_shutdown();
     let tracker = cache_tracker();
+    let runtime = cache_runtime();
     shutdown
-        .disconnect_response_cache(&tracker, None)
+        .disconnect_response_cache(&tracker, &runtime)
         .await
         .unwrap();
     assert!(tracker.cancellation.is_cancelled());
-    let runtime = cache_runtime();
-    let second = cache_tracker();
-    shutdown
-        .disconnect_response_cache(&second, Some(&runtime))
-        .await
-        .unwrap();
-    assert!(second.cancellation.is_cancelled());
     assert!(runtime.slot.get().is_none());
 }
 
@@ -365,8 +359,9 @@ async fn shutdown_without_running_resources(shutdown: &ProductionShutdown, runni
     shutdown.disconnect_database(running).await.unwrap();
     shutdown.drain_post_call_redis_batches().await.unwrap();
     let tracker = cache_tracker();
+    let runtime = cache_runtime();
     shutdown
-        .disconnect_response_cache(&tracker, None)
+        .disconnect_response_cache(&tracker, &runtime)
         .await
         .unwrap();
     let handler = JwtHandler::default();

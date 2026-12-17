@@ -84,11 +84,11 @@ pub struct Started {
     pub in_flight: Arc<InFlightRequests>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
     pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
-    pub(crate) stop: StopParts,
+    pub stop: StopParts,
 }
 
 // what only stop reads
-pub(crate) struct StopParts {
+pub struct StopParts {
     pub(crate) running: Option<Running>,
     pub(crate) lifecycle: Option<DatabaseLifecycle>,
     pub(crate) scheduler: Option<ProxyScheduler>,

@@ -39,11 +39,12 @@ pub(super) async fn open(
     if !inputs.environment.contains_key(DATABASE_URL) {
         return Ok(());
     }
+    let reporter = Arc::clone(&first.failure_alerts);
     let setup = DatabaseSetupInputs {
         config: &inputs.config,
         env: &inputs.environment,
         lookup: shared.secrets.as_ref(),
-        reporter: Arc::clone(&first.failure_alerts),
+        reporter,
         state: Arc::clone(&first.proxy_state),
         availability: Arc::clone(&first.availability),
     };

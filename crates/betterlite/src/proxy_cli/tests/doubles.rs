@@ -20,6 +20,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
+use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
@@ -28,6 +29,8 @@ use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettin
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::database_startup::serving::{StartupDatabase, StartupFuture};
 use betterlite_server_ops::worker_options::LaunchPlan;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use rust_decimal::Decimal;
 
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
@@ -292,9 +295,12 @@ impl LifespanRunner for RecordingRunner {
         Box::pin(async move {
             startup.adaptive_router_flusher().await.unwrap();
             shutdown.stop_view_setup().await.unwrap();
+            let random = StdRng::seed_from_u64(0_u64);
+            let chat = chat_executor(&inputs.config, &inputs.environment, random).unwrap();
             serve
                 .run(
                     inputs.config,
+                    chat,
                     &inputs.environment,
                     ServeAddress {
                         host: &inputs.host,

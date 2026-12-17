@@ -93,16 +93,20 @@ fn caches(
     let config = &runner.inputs.config;
     let wiring = redis_wiring(config, Arc::clone(&shared.redis_factory))
         .map_err(|error| StepError::new("boot_cache", error))?;
+    let spend_counter = Arc::clone(&first.spend_counter_cache);
+    let cli_sso = Arc::clone(&first.cli_sso_cache);
+    let config_cache = Arc::clone(&values.config_cache);
+    let auth = Arc::clone(&shared.auth_cache.cache);
     let cache = boot_cache(CacheBootInputs {
         config,
         secrets: shared.secrets.as_ref(),
         environment: &runner.inputs.environment,
         usage_redis: None,
         attach: CacheAttachTargets {
-            spend_counter: Arc::clone(&first.spend_counter_cache),
-            cli_sso: Arc::clone(&first.cli_sso_cache),
-            config: Arc::clone(&values.config_cache),
-            auth: Arc::clone(&shared.auth_cache.cache),
+            spend_counter,
+            cli_sso,
+            config: config_cache,
+            auth,
         },
         wiring: Arc::new(wiring),
         router: Arc::clone(&shared.router),

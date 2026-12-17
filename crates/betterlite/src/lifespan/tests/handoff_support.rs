@@ -13,11 +13,17 @@ use crate::lifespan::shutdown::{self, ShutdownInputs};
 use crate::lifespan::started::Started;
 use crate::lifespan::startup::{self, Startup};
 
-pub(crate) fn address<T: ?Sized>(value: &Arc<T>) -> usize {
+pub(crate) fn address<T>(value: &Arc<T>) -> usize
+where
+    T: ?Sized,
+{
     Arc::as_ptr(value).cast::<()>().addr()
 }
 
-pub(crate) fn address_of<T: ?Sized>(value: &T) -> usize {
+pub(crate) fn address_of<T>(value: &T) -> usize
+where
+    T: ?Sized,
+{
     ptr::from_ref(value).cast::<()>().addr()
 }
 
