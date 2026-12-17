@@ -28,14 +28,14 @@ use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use chrono::DateTime;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, oneshot};
 
 use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::cleanup_schedule::ports::{CacheMaxSize, CleanupScheduler};
 use crate::cleanup_schedule::trigger::ScheduleContext;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
 use crate::config_boot::test_support::secret_lookup;
-use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers};
+use crate::db_config_overlay::environ::{WORKER_LIMIT, Workers, restore_oidc_tokens};
 use crate::db_config_overlay::error::{EndpointInstallError, OverlayError};
 use crate::db_config_overlay::general::{CleanupInputs, EffectPorts, apply_general_settings_row};
 use crate::db_config_overlay::pass_through::PassThroughInstaller;
@@ -328,10 +328,10 @@ pub(super) fn gated_database(
 pub(super) fn state(store_model_in_db: bool, runtime: &Arc<RecordingRuntime>) -> OverlayState {
     let runtime_sink: Arc<dyn RuntimeSink> = Arc::<RecordingRuntime>::clone(runtime);
     OverlayState {
-        config: ProxyConfigState::new(
+        config: Arc::new(AsyncMutex::new(ProxyConfigState::new(
             PathBuf::from("/etc/betterlite/config.yaml"),
             store_model_in_db,
-        ),
+        ))),
         secrets: RawSecretManager::new(secret_lookup(None)),
         runtime: runtime_sink,
         startup_pass_through: Vec::new(),
@@ -354,7 +354,7 @@ pub(super) async fn overlay_db_rows(
     env: &mut BTreeMap<String, String>,
 ) -> Result<(), OverlayError> {
     let stored = fetch_db_rows(database).await?;
-    let _written = apply_db_rows(overlay, stored, database, env);
+    let _written = apply_db_rows(overlay, stored, database, env).await;
     Ok(())
 }
 
@@ -371,16 +371,29 @@ pub(super) async fn reload_config(
         drain: Mutex::new(None),
     };
     let file_config = read_config(source, env, &workers).await?;
-    reload_stores(overlay, &file_config)?;
-    let stored = match db.filter(|_| overlay.config.store_model_in_db) {
+    let store_model_in_db = {
+        let live = overlay.live_config();
+        let mut config = live.lock().await;
+        reload_stores(&mut config, &file_config)?;
+        let stored_flag = config.store_model_in_db;
+        drop(config);
+        stored_flag
+    };
+    let stored = match db.filter(|_| store_model_in_db) {
         Some(backed) => Some((backed, fetch_db_rows(backed).await?)),
         None => None,
     };
-    let _written = apply_stored_rows(overlay, stored, env);
-    let pending = prepare_reload(overlay, &file_config, source, env)?;
+    let _written = apply_stored_rows(overlay, stored, env).await;
+    let pending = prepare_reload(overlay, &file_config, source, env).await?;
     let resolved = resolve_reload(pending, env.clone(), &workers).await?;
     workers.shutdown().await?;
-    Ok(finish_reload(overlay, resolved))
+    let (resolved_config, oidc_cache) = resolved;
+    restore_oidc_tokens(&overlay.secrets.lookup, oidc_cache);
+    let live = overlay.live_config();
+    let mut config = live.lock().await;
+    let finished = finish_reload(&mut config, resolved_config);
+    drop(config);
+    Ok(finished)
 }
 
 // a bucket holding one config object under the key the test names

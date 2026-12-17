@@ -4,6 +4,7 @@ use betterlite_config::sections::guardrail_params::params::LitellmParams;
 
 use super::kinds::{AliceArgs, CatoNetworksArgs, DynamoAiArgs, EnkryptaiArgs};
 use crate::content_filter_init::args::ContentFilterArgs;
+use crate::decision_model_guard::init::DecisionModelArgs;
 use crate::hook_initializers::agent_365::Agent365Args;
 use crate::hook_initializers::azure::AzureArgs;
 use crate::hook_initializers::ibm::IbmArgs;
@@ -48,6 +49,7 @@ pub enum HookKind {
     CiscoAiDefense(Box<CiscoArgs>),
     Conduct(Box<ConductArgs>),
     CrowdstrikeAidr(Box<CrowdStrikeArgs>),
+    DecisionModel(Box<DecisionModelArgs>),
     Deepkeep(Box<DeepKeepArgs>),
     GenericGuardrailApi(Box<GenericApiArgs>),
     Grayswan(Box<GraySwanArgs>),

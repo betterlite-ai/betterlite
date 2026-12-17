@@ -24,58 +24,65 @@ async fn rows_apply_each_section_to_its_store() {
     overlay_db_rows(&mut overlay, &rows, &mut BTreeMap::new())
         .await
         .unwrap();
+    let live = overlay.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        overlay.config.general_settings.get("master_key"),
+        config.general_settings.get("master_key"),
         Some(&json!("sk-db"))
     );
+    assert_eq!(config.router_settings.get("num_retries"), Some(&json!(3)));
     assert_eq!(
-        overlay.config.router_settings.get("num_retries"),
-        Some(&json!(3))
-    );
-    assert_eq!(
-        overlay.config.litellm_settings.get("drop_params"),
+        config.litellm_settings.get("drop_params"),
         Some(&json!(true))
     );
+    drop(config);
     assert!(runtime.effects().is_empty());
 }
 
 #[tokio::test]
 async fn rows_skip_missing_and_null_rows() {
     let mut overlay = state(true, &Arc::new(RecordingRuntime::default()));
-    overlay.config.general_settings.apply_db_row(
+    let seeded_live = overlay.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config.general_settings.apply_db_row(
         DbRow::GeneralSettings,
         values(&[("master_key", json!("sk-old"))]),
     );
-    overlay
-        .config
+    seeded_config
         .router_settings
         .apply_db_row(DbRow::RouterSettings, values(&[("num_retries", json!(1))]));
+    drop(seeded_config);
     let rows = database(&[("general_settings", json!(null))]);
     overlay_db_rows(&mut overlay, &rows, &mut BTreeMap::new())
         .await
         .unwrap();
+    let live = overlay.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        overlay.config.general_settings.get("master_key"),
+        config.general_settings.get("master_key"),
         Some(&json!("sk-old"))
     );
-    assert_eq!(
-        overlay.config.router_settings.get("num_retries"),
-        Some(&json!(1))
-    );
+    assert_eq!(config.router_settings.get("num_retries"), Some(&json!(1)));
+    drop(config);
 }
 
 #[tokio::test]
 async fn rows_apply_a_row_that_is_not_a_mapping_as_empty() {
     let mut overlay = state(true, &Arc::new(RecordingRuntime::default()));
-    overlay
-        .config
+    let seeded_live = overlay.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config
         .router_settings
         .apply_db_row(DbRow::RouterSettings, values(&[("num_retries", json!(1))]));
+    drop(seeded_config);
     let rows = database(&[("router_settings", json!(["num_retries"]))]);
     overlay_db_rows(&mut overlay, &rows, &mut BTreeMap::new())
         .await
         .unwrap();
-    assert_eq!(overlay.config.router_settings.get("num_retries"), None);
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.router_settings.get("num_retries"), None);
+    drop(config);
 }
 
 #[tokio::test]
@@ -96,37 +103,48 @@ async fn rows_export_decrypted_environment_values_under_both_names() {
             ("api_key".to_owned(), "sk-secret".to_owned()),
         ])
     );
-    let store = &overlay.config.environment_variables;
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    let store = &config.environment_variables;
     assert_eq!(store.get("api_key"), Some(&json!("sk-secret")));
     assert_eq!(store.get("API_KEY"), Some(&json!("sk-secret")));
     assert_eq!(store.get("PLAIN"), Some(&json!("kept")));
     assert_eq!(store.get("skipped"), None);
+    drop(config);
 }
 
 #[tokio::test]
 async fn rows_ignore_an_environment_row_that_is_not_a_mapping() {
     let mut overlay = state(true, &Arc::new(RecordingRuntime::default()));
-    overlay.config.environment_variables.apply_db_row(
+    let seeded_live = overlay.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config.environment_variables.apply_db_row(
         DbRow::EnvironmentVariables,
         values(&[("OLD", json!("old"))]),
     );
+    drop(seeded_config);
     let rows = database(&[("environment_variables", json!("OLD=new"))]);
     let mut env = BTreeMap::new();
     overlay_db_rows(&mut overlay, &rows, &mut env)
         .await
         .unwrap();
     assert!(env.is_empty());
-    assert_eq!(overlay.config.environment_variables.get("OLD"), None);
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.environment_variables.get("OLD"), None);
+    drop(config);
 }
 
 #[tokio::test]
 async fn rows_send_the_safe_litellm_overrides_with_the_store_value() {
     let runtime = Arc::new(RecordingRuntime::default());
     let mut overlay = state(true, &runtime);
-    overlay
-        .config
+    let live = overlay.live_config();
+    let mut config = live.lock().await;
+    config
         .litellm_settings
         .load_yaml(values(&[("budget_rollover", json!(false))]));
+    drop(config);
     let rows = database(&[(
         "litellm_settings",
         json!({
@@ -174,25 +192,30 @@ async fn rows_scrub_remote_modules_before_the_store() {
     overlay_db_rows(&mut overlay, &rows, &mut BTreeMap::new())
         .await
         .unwrap();
-    assert_eq!(overlay.config.general_settings.get("custom_auth"), None);
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    assert_eq!(config.general_settings.get("custom_auth"), None);
     assert_eq!(
-        overlay.config.litellm_settings.get("callbacks"),
+        config.litellm_settings.get("callbacks"),
         Some(&json!(["langfuse"]))
     );
     assert_eq!(
-        overlay.config.router_settings.get("custom_auth"),
+        config.router_settings.get("custom_auth"),
         Some(&json!("s3://bucket/auth.py"))
     );
+    drop(config);
 }
 
 #[tokio::test]
 async fn rows_warn_about_a_shadowed_key_once_per_shadowing() {
     let (logs, _guard) = capture_logs();
     let mut overlay = state(true, &Arc::new(RecordingRuntime::default()));
-    overlay
-        .config
+    let live = overlay.live_config();
+    let mut config = live.lock().await;
+    config
         .general_settings
         .load_yaml(values(&[("master_key", json!("sk-file"))]));
+    drop(config);
     let shadowing = database(&[("general_settings", json!({"master_key": "sk-db"}))]);
     let agreeing = database(&[("general_settings", json!({"master_key": "sk-file"}))]);
     let message = config_ownership_message(Section::GeneralSettings, "master_key", true);
@@ -216,14 +239,15 @@ async fn rows_warn_about_a_shadowed_key_once_per_shadowing() {
 async fn rows_warn_about_shadowed_keys_in_section_name_order() {
     let (logs, _guard) = capture_logs();
     let mut overlay = state(true, &Arc::new(RecordingRuntime::default()));
-    overlay
-        .config
+    let live = overlay.live_config();
+    let mut config = live.lock().await;
+    config
         .router_settings
         .load_yaml(values(&[("num_retries", json!(1))]));
-    overlay
-        .config
+    config
         .general_settings
         .load_yaml(values(&[("master_key", json!("sk-file"))]));
+    drop(config);
     let rows = database(&[
         ("router_settings", json!({"num_retries": 2})),
         ("general_settings", json!({"master_key": "sk-db"})),

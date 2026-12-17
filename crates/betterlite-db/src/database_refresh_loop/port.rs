@@ -2,6 +2,7 @@ use std::error::Error;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use secrecy::{ExposeSecret, SecretString};
+use tokio::task::JoinError;
 
 use crate::database_refresh::access::{RefreshFuture, RefreshTrigger};
 use crate::database_refresh::endpoint::DatabaseUrlSlot;
@@ -14,7 +15,7 @@ use crate::database_url_policy::url_codec::UrlSplitError;
 
 use super::clock::RefreshClock;
 use super::endpoint::{WriterEndpoint, WriterEndpointError};
-use super::minting::{TokenMinter, assemble_refresh_url};
+use super::minting::{BlockingMintError, TokenMinter, assemble_refresh_url, mint_blocking};
 use super::schedule::{
     self, RefreshQuery, RefreshSchedule, is_token_expired, token_refresh_not_needed,
 };
@@ -54,6 +55,13 @@ where
         #[source]
         source: MintError,
     },
+    #[error("the blocking database token mint task failed")]
+    MintJoin {
+        #[source]
+        source: JoinError,
+    },
+    #[error("the blocking database token mint task returned no result")]
+    MintMissing,
     #[error("the refreshed database URL could not be assembled")]
     Url {
         #[source]
@@ -79,7 +87,7 @@ where
     M: TokenMinter + 'static,
     C: Error + Send + Sync + 'static,
 {
-    minter: M,
+    minter: Arc<M>,
     auth_kind: Option<TokenAuthKind>,
     writer_endpoint: WriterEndpoint,
     iam_endpoint: Option<IAMEndpoint>,
@@ -112,7 +120,7 @@ where
     #[must_use]
     pub fn new(config: RefreshPortConfig<M>) -> Self {
         Self {
-            minter: config.minter,
+            minter: Arc::new(config.minter),
             auth_kind: config.auth_kind,
             writer_endpoint: config.writer_endpoint,
             iam_endpoint: config.iam_endpoint,
@@ -149,22 +157,70 @@ where
         if self.auth_kind.is_none() {
             return Ok(None);
         }
-        let endpoint = match &self.iam_endpoint {
-            Some(endpoint) => endpoint.clone(),
-            None => self
-                .writer_endpoint
-                .to_iam_endpoint()
-                .map_err(RefreshError::Endpoint)?,
-        };
-        let Some(token) = self
+        let endpoint = self.endpoint()?;
+        let token = self
             .minter
             .token(&endpoint)
-            .map_err(|source| RefreshError::Mint { source })?
-        else {
+            .map_err(|source| RefreshError::Mint { source })?;
+        self.publish_minted(Some(endpoint), Ok(token))
+    }
+
+    pub(super) async fn mint_and_publish_blocking(
+        &self,
+    ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
+        let endpoint = self.auth_kind.map(|_| self.endpoint()).transpose()?;
+        let minted = self.mint_blocking(endpoint.as_ref()).await;
+        self.publish_minted(endpoint, minted)
+    }
+
+    async fn mint_blocking(
+        &self,
+        endpoint: Option<&IAMEndpoint>,
+    ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
+        let Some(target) = endpoint else {
             return Ok(None);
         };
+        mint_blocking(Arc::clone(&self.minter), target.clone())
+            .await
+            .map_err(|error| match error {
+                BlockingMintError::Join(source) => RefreshError::MintJoin { source },
+                BlockingMintError::Missing => RefreshError::MintMissing,
+                BlockingMintError::Mint(source) => RefreshError::Mint { source },
+            })
+    }
+
+    fn publish_minted(
+        &self,
+        endpoint: Option<IAMEndpoint>,
+        minted: Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>>,
+    ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
+        let Some(target) = endpoint else {
+            return Ok(None);
+        };
+        let Some(token) = minted? else {
+            return Ok(None);
+        };
+        self.publish_token(&target, &token)
+    }
+
+    fn endpoint(&self) -> Result<IAMEndpoint, RefreshError<P::Error, C, M::Error>> {
+        self.iam_endpoint.as_ref().map_or_else(
+            || {
+                self.writer_endpoint
+                    .to_iam_endpoint()
+                    .map_err(RefreshError::Endpoint)
+            },
+            |configured| Ok(configured.clone()),
+        )
+    }
+
+    fn publish_token(
+        &self,
+        endpoint: &IAMEndpoint,
+        token: &SecretString,
+    ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
         let previous = self.url.snapshot();
-        let url = assemble_refresh_url(&endpoint, &token, previous.as_ref())
+        let url = assemble_refresh_url(endpoint, token, previous.as_ref())
             .map_err(|source| RefreshError::Url { source })?;
         drop(self.url.publish(Some(url.clone())));
         Ok(Some(url))
@@ -192,7 +248,7 @@ where
             previous: current,
             armed: true,
         };
-        match self.mint_and_publish()? {
+        match self.mint_and_publish_blocking().await? {
             Some(url) => {
                 target
                     .replace_held(&url)

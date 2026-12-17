@@ -1,0 +1,17 @@
+kind: helper
+name: decision-model-chunked
+call:
+  b8210:
+    input_type: request
+    texts: ["ab😀defgh"]
+    max_input_chars: 4
+    unreachable_fallback: fail_closed
+    checks:
+      - {name: risk, instructions: Check policy, action: block}
+      - {name: note, instructions: Check tone, action: log}
+    replies:
+      ab😀d: {risk: 0.2, note: 0.1}
+      defg: null
+      gh: {risk: 0.6, note: 0.8}
+env: {}
+compare: {ignore: []}

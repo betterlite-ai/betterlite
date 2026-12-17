@@ -14,6 +14,7 @@ use betterlite_db::tool_spend::RetryPause;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
 use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server_ops::config_fields::rows::{TableConfigFieldRows, TableRowPorts};
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use indexmap::IndexMap;
 
@@ -48,14 +49,15 @@ impl DatabaseConfigRows {
         &self,
         name: &str,
     ) -> Result<Option<JsonValue>, TableOpsError<Infallible>> {
-        rows::read_config_param(
-            self.store.as_ref(),
-            name,
-            self.clock.as_ref(),
-            self.pause.as_ref(),
-            self.failures.as_ref(),
-        )
-        .await
+        let rows = TableConfigFieldRows {
+            store: Arc::clone(&self.store),
+        };
+        let ports = TableRowPorts {
+            clock: self.clock.as_ref(),
+            pause: self.pause.as_ref(),
+            failures: self.failures.as_ref(),
+        };
+        rows.config_param_typed(name, &ports).await
     }
 }
 

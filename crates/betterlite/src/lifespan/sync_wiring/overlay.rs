@@ -4,7 +4,6 @@ use std::sync::Arc;
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use betterlite_server::server_registries::PassThroughState;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
@@ -46,18 +45,18 @@ pub struct OverlayBuild {
 pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiringError> {
     let startup = startup_endpoints(inputs.file_config);
     let config_path = inputs.source.config_file_path.clone().unwrap_or_default();
-    let mut state = OverlayState {
-        config: ProxyConfigState::new(config_path, inputs.store_model_in_db),
+    let mut config = ProxyConfigState::new(config_path, inputs.store_model_in_db);
+    reload_stores(&mut config, inputs.file_config)
+        .map_err(|source| SyncWiringError::Overlay { source })?;
+    let _startup = finish_reload(&mut config, inputs.file_config.clone());
+    let state = OverlayState {
+        config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(inputs.secrets.clone()),
         runtime: Arc::new(inputs.sink),
         startup_pass_through: startup.clone(),
         warned_shadowed: BTreeSet::new(),
         cleanup: CleanupScheduleState::default(),
     };
-    reload_stores(&mut state, inputs.file_config)
-        .map_err(|source| SyncWiringError::Overlay { source })?;
-    let resolved_startup = (inputs.file_config.clone(), OidcTokenCache::default());
-    let _startup = finish_reload(&mut state, resolved_startup);
     let shared = Arc::new(AsyncMutex::new(state));
     let installer = Arc::new(RouteInstaller::new(
         Arc::clone(inputs.pass_through),
