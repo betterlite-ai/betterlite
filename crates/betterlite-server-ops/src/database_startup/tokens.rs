@@ -165,24 +165,11 @@ pub fn production_token_providers(
     let toggles = config.sections.database_tokens.toggles;
     reject_conflicting_toggles(toggles)?;
     let client = production_client(config, environment, toggles)?;
-    let grants = match client.as_ref().filter(|_| toggles.azure_postgresql_auth) {
-        Some(http) => Some(
-            azure_grants(config, environment, http, &runtime)
-                .map_err(|source| ProductionTokenError::AzureSetup { source })?,
-        ),
-        None => None,
-    };
+    let azure = azure_tokens(config, environment, client.as_ref(), &runtime)?;
     let sources = client
         .as_ref()
         .filter(|_| toggles.iam_token_db_auth)
         .map(AwsSources::from_proxied);
-    let azure = Arc::new(SdkAzureTokens {
-        grants,
-        environment: ChainEnvironment::from_settings(
-            &config.sections.azure_default_chain,
-            environment,
-        ),
-    });
     let rds = Arc::new(SdkRdsTokens {
         inputs: config.sections.rds_credentials.credentials.clone(),
         environment: environment.clone(),
@@ -205,11 +192,8 @@ pub fn production_credentials(
     let auth = resolve(config.sections.database_tokens.toggles, &providers)
         .map_err(|source| ProductionTokenError::Strategy { source })?;
     let reader_token_auth = auth.as_ref().map(DatabaseTokenAuth::kind);
-    let writer_token_auth = if config.sections.database_tokens.pooled_database_url {
-        None
-    } else {
-        reader_token_auth
-    };
+    let pooled = config.sections.database_tokens.pooled_database_url;
+    let writer_token_auth = reader_token_auth.filter(|_| !pooled);
     Ok(MintedCredentials {
         minter: Arc::new(DatabaseTokenMinter { auth }),
         writer_token_auth,
@@ -228,6 +212,34 @@ fn writer_endpoint(config: &Config) -> WriterEndpoint {
         name: endpoints.database_name.clone(),
         schema: endpoints.database_schema.clone(),
     }
+}
+
+fn azure_tokens(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    client: Option<&ProxiedClient>,
+    runtime: &Handle,
+) -> Result<Arc<SdkAzureTokens<AzureHttp>>, ProductionTokenError> {
+    let grants = match client.filter(|_| {
+        config
+            .sections
+            .database_tokens
+            .toggles
+            .azure_postgresql_auth
+    }) {
+        Some(http) => Some(
+            azure_grants(config, environment, http, runtime)
+                .map_err(|source| ProductionTokenError::AzureSetup { source })?,
+        ),
+        None => None,
+    };
+    Ok(Arc::new(SdkAzureTokens {
+        grants,
+        environment: ChainEnvironment::from_settings(
+            &config.sections.azure_default_chain,
+            environment,
+        ),
+    }))
 }
 
 const fn reject_conflicting_toggles(toggles: TokenToggles) -> Result<(), ProductionTokenError> {
