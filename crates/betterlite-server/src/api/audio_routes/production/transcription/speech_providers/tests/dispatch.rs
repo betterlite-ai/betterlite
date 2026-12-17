@@ -36,6 +36,7 @@ use crate::api::audio_routes::calls::{
 use crate::api::audio_routes::production::ProductionCalls;
 use crate::api::audio_routes::{AudioState, router as audio_router};
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::vertex_embedding::tests::test_vertex_mint;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
@@ -129,6 +130,7 @@ async fn executor_only_rejects_unavailable_providers() {
     let state = server_state("https://upstream.invalid", "elevenlabs/scribe_v1");
     let calls = ProductionCalls {
         executor: Arc::clone(&state.executor),
+        vertex_mint: test_vertex_mint(),
     };
     let speech = calls
         .speech(SpeechCallInput {
@@ -160,6 +162,77 @@ async fn executor_only_rejects_unavailable_providers() {
     assert_eq!(transcription_error.code, "400");
 }
 
+#[tokio::test]
+async fn an_unknown_model_names_the_model_param() {
+    let calls = ProductionCalls {
+        executor: server_state("https://upstream.invalid", "openai/tts-1"),
+        vertex_mint: test_vertex_mint(),
+    };
+    let speech = calls
+        .speech(SpeechCallInput {
+            model: "missing",
+            input: "hello",
+            voice: "Joanna",
+            options: &SpeechOptions::default(),
+        })
+        .await;
+    let Err(AudioFailure::Other(error)) = speech else {
+        panic!("a model no model_list entry names fails the call");
+    };
+    assert!(
+        error
+            .message
+            .contains("no model_list entry is named missing")
+    );
+    assert_eq!(error.param.as_deref(), Some("model"));
+    assert_eq!(error.code, "400");
+}
+
+#[tokio::test]
+async fn vertex_speech_propagates_missing_credentials() {
+    let operations = ProductionCalls {
+        executor: server_state("https://upstream.invalid", "vertex_ai/text-to-speech"),
+        vertex_mint: test_vertex_mint(),
+    };
+    let options = SpeechOptions {
+        response_format: Some(SpeechFormat::Mp3),
+        speed: None,
+        instructions: None,
+        extra_headers: IndexMap::new(),
+    };
+    let result = operations
+        .speech(SpeechCallInput {
+            model: "model",
+            input: "hello",
+            voice: "Joanna",
+            options: &options,
+        })
+        .await;
+    assert!(matches!(result, Err(AudioFailure::Other(_))));
+}
+
+#[tokio::test]
+async fn vertex_transcription_propagates_missing_credentials() {
+    let operations = ProductionCalls {
+        executor: server_state("https://upstream.invalid", "vertex_ai/gemini-2.0-flash"),
+        vertex_mint: test_vertex_mint(),
+    };
+    let data: JsonObject = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+    let upload = ProcessedAudioFile {
+        filename: String::from("audio.wav"),
+        file_content: b"wave".to_vec(),
+        content_type: String::from("audio/wav"),
+    };
+    let result = operations
+        .transcription(TranscriptionCallInput {
+            model: "model",
+            data: &data,
+            upload: &upload,
+        })
+        .await;
+    assert!(matches!(result, Err(AudioFailure::Other(_))));
+}
+
 #[rstest]
 #[case::elevenlabs(
     "elevenlabs/eleven_multilingual_v2",
@@ -186,6 +259,7 @@ async fn speech_providers_live_speech(
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, model),
+        vertex_mint: test_vertex_mint(),
     };
     let options = SpeechOptions {
         response_format: Some(SpeechFormat::Mp3),
@@ -274,6 +348,7 @@ async fn speech_providers_live_transcription(
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, model),
+        vertex_mint: test_vertex_mint(),
     };
     let data: JsonObject =
         serde_json::from_str(r#"{"model":"model","language":"en","user":"default_user_id"}"#)
@@ -350,6 +425,7 @@ async fn watsonx_transcription_route_forwards_form_fields_and_project() {
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
+        vertex_mint: test_vertex_mint(),
     };
     let data: JsonObject = serde_json::from_str(
         r#"{"model":"model","language":"en","prompt":"hello","response_format":"verbose_json","timestamp_granularities":["word"],"temperature":1,"project_id":"project-fixture","space_id":"space-fixture","user":"default_user_id"}"#,
@@ -436,6 +512,7 @@ async fn watsonx_audio_redirect_is_not_followed() {
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
+        vertex_mint: test_vertex_mint(),
     };
     let data: JsonObject = serde_json::from_str(r#"{"model":"model","language":"en"}"#).unwrap();
     let upload = ProcessedAudioFile {
@@ -470,6 +547,7 @@ async fn watsonx_transcription_route_forwards_only_space() {
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
+        vertex_mint: test_vertex_mint(),
     };
     let data: JsonObject =
         serde_json::from_str(r#"{"model":"model","space_id":"space-fixture"}"#).unwrap();
@@ -512,6 +590,7 @@ async fn watsonx_transcription_route_preserves_provider_error_mapping() {
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
+        vertex_mint: test_vertex_mint(),
     };
     let data: JsonObject = serde_json::from_str(r#"{"model":"model"}"#).unwrap();
     let upload = ProcessedAudioFile {

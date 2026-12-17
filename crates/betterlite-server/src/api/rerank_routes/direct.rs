@@ -18,12 +18,14 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
+use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
 
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
 use super::RerankRouter;
-use super::operations::ProxyOperations;
+use super::operations::{ProxyOperations, RerankContext};
 
 // The no-router branch: litellm.arerank runs directly with the request's model string
 pub(crate) struct DirectRerank {
@@ -37,6 +39,7 @@ pub(crate) struct DirectRerank {
     custom_providers: BTreeSet<String>,
     registry: JSONProviderRegistry,
     globals: GlobalCredentials,
+    vertex_mint: CredentialCache,
 }
 
 impl DirectRerank {
@@ -69,6 +72,7 @@ impl DirectRerank {
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
             globals: GlobalCredentials::from(config),
+            vertex_mint: vertex_credential_cache(state),
         }
     }
 }
@@ -94,13 +98,14 @@ impl RerankRouter for DirectRerank {
             .unwrap_or_default();
         let mut logging = logging_state(redactor, "arerank", &args.model, &call_id, &args.kwargs)
             .map_err(|error| logging_failure(&args.model, &error))?;
-        let operations = ProxyOperations::new(
-            &self.environment,
-            &self.cohere,
-            &self.host,
-            self.server.shared.client.clone(),
+        let operations = ProxyOperations::new(RerankContext {
+            environment: &self.environment,
+            cohere: &self.cohere,
+            host: &self.host,
+            server: self.server.as_ref(),
             redactor,
-        );
+            vertex_mint: &self.vertex_mint,
+        });
         let plan = RerankPlan {
             identity: &identity,
             operations: &operations,
