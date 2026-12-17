@@ -75,11 +75,8 @@ impl VendorHook for BedrockVendor {
         call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async move {
-            let runtime = &self.runtime;
-            match scan_input(runtime, data, call_type, InputHook::PreCall).await {
-                Ok(()) => Ok(PreCallOutcome::Data(data.clone())),
-                Err(failure) => Err(hook_to_guardrail(failure, &runtime.base, &*data)),
-            }
+            run_input_hook(&self.runtime, data, call_type, InputHook::PreCall).await?;
+            Ok(PreCallOutcome::Data(data.clone()))
         })
     }
     fn moderation<'call>(
@@ -89,11 +86,7 @@ impl VendorHook for BedrockVendor {
         call_type: &'call str,
     ) -> HookFuture<'call, ()> {
         Box::pin(async move {
-            let runtime = &self.runtime;
-            match scan_input(runtime, data, call_type, InputHook::Moderation).await {
-                Ok(()) => Ok(()),
-                Err(failure) => Err(hook_to_guardrail(failure, &runtime.base, &*data)),
-            }
+            run_input_hook(&self.runtime, data, call_type, InputHook::Moderation).await
         })
     }
     fn post_call_success<'call>(
@@ -103,11 +96,8 @@ impl VendorHook for BedrockVendor {
         response: &'call mut GuardrailValue,
     ) -> HookFuture<'call, Option<GuardrailValue>> {
         Box::pin(async move {
-            let runtime = &self.runtime;
-            match post_call_success_hook(runtime, data, response).await {
-                Ok(()) => Ok(Some(response.clone())),
-                Err(failure) => Err(hook_to_guardrail(failure, &runtime.base, &*data)),
-            }
+            run_post_hook(&self.runtime, data, response).await?;
+            Ok(Some(response.clone()))
         })
     }
     fn streaming_iterator<'call>(
@@ -162,6 +152,30 @@ impl VendorHook for BedrockVendor {
         })
     }
 }
+
+async fn run_input_hook<'call>(
+    runtime: &'call ProductionHookRuntime,
+    data: &'call mut Object,
+    call_type: &'call str,
+    hook: InputHook,
+) -> Result<(), GuardrailFailure> {
+    match scan_input(runtime, data, call_type, hook).await {
+        Ok(()) => Ok(()),
+        Err(failure) => Err(hook_to_guardrail(failure, &runtime.base, data)),
+    }
+}
+
+async fn run_post_hook<'call>(
+    runtime: &'call ProductionHookRuntime,
+    data: &'call mut Object,
+    response: &'call mut GuardrailValue,
+) -> Result<(), GuardrailFailure> {
+    match post_call_success_hook(runtime, data, response).await {
+        Ok(()) => Ok(()),
+        Err(failure) => Err(hook_to_guardrail(failure, &runtime.base, data)),
+    }
+}
+
 pub(super) fn build(
     ports: &ClassPorts,
     args: &BedrockArgs,

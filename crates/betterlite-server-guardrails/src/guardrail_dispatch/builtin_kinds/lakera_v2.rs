@@ -9,6 +9,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_initializers::lakera_v2::LakeraV2Args;
 use betterlite_guardrails::guardrail_message_scope::Object;
@@ -30,6 +31,29 @@ struct LakeraV2Vendor {
     clock: Arc<dyn InvocationClock>,
 }
 impl LakeraV2Vendor {
+    async fn input_hook(
+        &self,
+        data: &mut Object,
+        event: LakeraV2InputHook,
+    ) -> Result<(), GuardrailFailure> {
+        let outcome = match event {
+            LakeraV2InputHook::PreCall => {
+                let suppressed = BTreeSet::new();
+                let mut invocation = self.invocation(GuardrailEventHooks::PreCall);
+                let mut context = self.context(&suppressed, &mut invocation);
+                lakera_pre_call(&self.guardrail, data, &mut context).await?
+            }
+            LakeraV2InputHook::Moderation => {
+                let suppressed = BTreeSet::new();
+                let mut invocation = self.invocation(GuardrailEventHooks::DuringCall);
+                let mut context = self.context(&suppressed, &mut invocation);
+                lakera_during_call(&self.guardrail, data, &mut context).await?
+            }
+        };
+        MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
+        Ok(())
+    }
+
     fn invocation(&self, event: GuardrailEventHooks) -> GuardrailInvocation {
         GuardrailInvocation {
             self_recorded: false,
@@ -52,6 +76,11 @@ impl LakeraV2Vendor {
         }
     }
 }
+
+enum LakeraV2InputHook {
+    PreCall,
+    Moderation,
+}
 impl VendorHook for LakeraV2Vendor {
     fn class_name(&self) -> &'static str {
         "LakeraAIGuardrail"
@@ -70,11 +99,7 @@ impl VendorHook for LakeraV2Vendor {
         _call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async move {
-            let suppressed = BTreeSet::new();
-            let mut invocation = self.invocation(GuardrailEventHooks::PreCall);
-            let mut context = self.context(&suppressed, &mut invocation);
-            let outcome: HookOutcome = lakera_pre_call(&self.guardrail, data, &mut context).await?;
-            MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
+            self.input_hook(data, LakeraV2InputHook::PreCall).await?;
             Ok(PreCallOutcome::Data(data.clone()))
         })
     }
@@ -84,15 +109,7 @@ impl VendorHook for LakeraV2Vendor {
         data: &'call mut Object,
         _call_type: &'call str,
     ) -> HookFuture<'call, ()> {
-        Box::pin(async move {
-            let suppressed = BTreeSet::new();
-            let mut invocation = self.invocation(GuardrailEventHooks::DuringCall);
-            let mut context = self.context(&suppressed, &mut invocation);
-            let outcome: HookOutcome =
-                lakera_during_call(&self.guardrail, data, &mut context).await?;
-            MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
-            Ok(())
-        })
+        Box::pin(async move { self.input_hook(data, LakeraV2InputHook::Moderation).await })
     }
     fn post_call_success<'call>(
         &'call self,

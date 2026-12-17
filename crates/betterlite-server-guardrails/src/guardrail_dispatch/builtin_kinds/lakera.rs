@@ -63,6 +63,15 @@ impl LegacyLakeraVendor {
             .await
             .map_err(third_party_failure)
     }
+
+    fn run_hook<'call>(
+        &'call self,
+        hook: LakeraHook,
+        data: &'call Object,
+        event: GuardrailEventHooks,
+    ) -> HookFuture<'call, ()> {
+        Box::pin(async move { self.check(hook, data, event).await })
+    }
 }
 impl VendorHook for LegacyLakeraVendor {
     fn class_name(&self) -> &'static str {
@@ -81,7 +90,7 @@ impl VendorHook for LegacyLakeraVendor {
         _call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async move {
-            self.check(LakeraHook::PreCall, data, GuardrailEventHooks::PreCall)
+            self.run_hook(LakeraHook::PreCall, data, GuardrailEventHooks::PreCall)
                 .await?;
             Ok(PreCallOutcome::Unchanged)
         })
@@ -92,14 +101,11 @@ impl VendorHook for LegacyLakeraVendor {
         data: &'call mut Object,
         _call_type: &'call str,
     ) -> HookFuture<'call, ()> {
-        Box::pin(async move {
-            self.check(
-                LakeraHook::Moderation,
-                data,
-                GuardrailEventHooks::DuringCall,
-            )
-            .await
-        })
+        self.run_hook(
+            LakeraHook::Moderation,
+            data,
+            GuardrailEventHooks::DuringCall,
+        )
     }
 }
 pub(super) fn build(

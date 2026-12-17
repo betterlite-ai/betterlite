@@ -17,24 +17,14 @@ use std::convert::Infallible;
 use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) fn guardrail_to_hook(failure: GuardrailFailure) -> HookFailure {
     match failure {
-        GuardrailFailure::ModifyResponse(modify) => {
-            HookFailure::ModifyResponse(Box::new(ModifyFailure {
-                message: modify.message,
-                model: Some(modify.model),
-                original_response: modify.original_response,
-            }))
+        GuardrailFailure::ModifyResponse(modify) => modify_to_hook(modify),
+        GuardrailFailure::HttpObject { status, detail } => {
+            rejected_hook(status, GuardrailValue::Object(detail.into_iter().collect()))
         }
-        GuardrailFailure::HttpObject { status, detail } => HookFailure::Rejected {
-            status,
-            detail: GuardrailValue::Object(detail.into_iter().collect()),
-        },
-        GuardrailFailure::Http { status, detail } => HookFailure::Rejected {
-            status,
-            detail: GuardrailValue::Text(detail),
-        },
-        other => HookFailure::Failed {
-            message: other.to_string(),
-        },
+        GuardrailFailure::Http { status, detail } => {
+            rejected_hook(status, GuardrailValue::Text(detail))
+        }
+        other => failed(&other.to_string()),
     }
 }
 pub(super) fn hook_to_guardrail(
@@ -43,30 +33,52 @@ pub(super) fn hook_to_guardrail(
     data: &Object,
 ) -> GuardrailFailure {
     match failure {
-        HookFailure::ModifyResponse(modify) => {
-            let model = modify.model.unwrap_or_else(|| model_of(data));
-            GuardrailFailure::ModifyResponse(Box::new(ModifyResponseFailure {
-                message: modify.message,
-                model,
-                request_data: data.clone(),
-                guardrail_name: base.settings.guardrail_name.clone(),
-                detection_info: BTreeMap::new(),
-                original_response: modify.original_response,
-            }))
-        }
-        HookFailure::Rejected { status, detail } => match detail {
-            GuardrailValue::Object(fields) => GuardrailFailure::HttpObject {
-                status,
-                detail: fields.into_iter().collect(),
-            },
-            other => GuardrailFailure::Http {
-                status,
-                detail: detail_message(&other),
-            },
-        },
+        HookFailure::ModifyResponse(modify) => modify_to_guardrail(modify, base, data),
+        HookFailure::Rejected { status, detail } => rejected_guardrail(status, detail),
         HookFailure::Failed { message } => GuardrailFailure::Http {
             status: 500,
             detail: message,
+        },
+    }
+}
+
+fn modify_to_hook(modify: Box<ModifyResponseFailure>) -> HookFailure {
+    HookFailure::ModifyResponse(Box::new(ModifyFailure {
+        message: modify.message,
+        model: Some(modify.model),
+        original_response: modify.original_response,
+    }))
+}
+
+fn rejected_hook(status: u16, detail: GuardrailValue) -> HookFailure {
+    HookFailure::Rejected { status, detail }
+}
+
+fn modify_to_guardrail(
+    modify: Box<ModifyFailure>,
+    base: &GuardrailBase,
+    data: &Object,
+) -> GuardrailFailure {
+    let model = modify.model.unwrap_or_else(|| model_of(data));
+    GuardrailFailure::ModifyResponse(Box::new(ModifyResponseFailure {
+        message: modify.message,
+        model,
+        request_data: data.clone(),
+        guardrail_name: base.settings.guardrail_name.clone(),
+        detection_info: BTreeMap::new(),
+        original_response: modify.original_response,
+    }))
+}
+
+fn rejected_guardrail(status: u16, detail: GuardrailValue) -> GuardrailFailure {
+    match detail {
+        GuardrailValue::Object(fields) => GuardrailFailure::HttpObject {
+            status,
+            detail: fields.into_iter().collect(),
+        },
+        other => GuardrailFailure::Http {
+            status,
+            detail: detail_message(&other),
         },
     }
 }

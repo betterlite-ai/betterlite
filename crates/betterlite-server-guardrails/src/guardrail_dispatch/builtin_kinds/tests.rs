@@ -1,11 +1,13 @@
+#![cfg(test)]
+
+use super::super::builtin_kinds::bedrock_assembly;
+use super::super::builtin_kinds::bedrock_blocks;
+use super::super::builtin_kinds::bedrock_convert;
+use super::super::builtin_kinds::bedrock_stream;
+use super::super::builtin_kinds::scan_cache::{SCAN_CACHE_TTL_SECONDS, UsageScanCache};
 use super::super::tests::{install, ports, runtime};
 use super::super::vendor_hook::VendorHook as _;
 use super::super::{classes::GuardrailClasses, live::LiveGuardrail};
-use super::bedrock_assembly;
-use super::bedrock_blocks;
-use super::bedrock_convert;
-use super::bedrock_stream;
-use super::scan_cache::{SCAN_CACHE_TTL_SECONDS, UsageScanCache};
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use axum::Router;
 use axum::http::StatusCode;
@@ -83,7 +85,7 @@ fn builtin_build_errors_skip_startup() {
 
 #[tokio::test]
 async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime() {
-    let server = bedrock_server().await;
+    let server = fixture_server(BEDROCK_BLOCK_RESPONSE).await;
     let guardrail = live(
         "bedrock-http",
         &format!(
@@ -103,7 +105,7 @@ async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime(
 
 #[tokio::test]
 async fn builtin_bedrock_skips_a_disabled_guardrail_before_transport() {
-    let server = bedrock_server().await;
+    let server = fixture_server(BEDROCK_BLOCK_RESPONSE).await;
     let guardrail = live(
         "bedrock-disabled",
         &format!(
@@ -123,7 +125,7 @@ async fn builtin_bedrock_skips_a_disabled_guardrail_before_transport() {
 
 #[tokio::test]
 async fn builtin_bedrock_blocks_a_flagged_prompt_in_moderation() {
-    let server = bedrock_server().await;
+    let server = fixture_server(BEDROCK_BLOCK_RESPONSE).await;
     let guardrail = live(
         "bedrock-moderation",
         &format!(
@@ -142,7 +144,7 @@ async fn builtin_bedrock_blocks_a_flagged_prompt_in_moderation() {
 
 #[tokio::test]
 async fn builtin_bedrock_masks_a_flagged_prompt_through_its_production_runtime() {
-    let server = bedrock_server_with_response(
+    let server = fixture_server(
         r#"{"action":"NONE","outputs":[{"text":"sanitized prompt"}],"usage":{"textUnits":1}}"#,
     )
     .await;
@@ -183,7 +185,7 @@ async fn builtin_bedrock_masks_a_flagged_prompt_through_its_production_runtime()
 
 #[tokio::test]
 async fn builtin_bedrock_masks_a_response_through_its_production_runtime() {
-    let server = bedrock_server_with_response(
+    let server = fixture_server(
         r#"{"action":"NONE","outputs":[{"text":"sanitized response"}],"usage":{"textUnits":1}}"#,
     )
     .await;
@@ -241,7 +243,7 @@ async fn builtin_bedrock_scan_cache_round_trips_hashes_with_litellm_ttl() {
 
 #[tokio::test]
 async fn builtin_bedrock_skips_a_session_text_already_scanned() {
-    let server = bedrock_server_with_response(r#"{"action":"NONE","usage":{"textUnits":1}}"#).await;
+    let server = fixture_server(r#"{"action":"NONE","usage":{"textUnits":1}}"#).await;
     let guardrail = live(
         "bedrock-cache-hit",
         &format!(
@@ -517,7 +519,7 @@ fn builtin_bedrock_block_helpers_preserve_block_message_usage_and_time() {
 
 #[tokio::test]
 async fn builtin_bedrock_refuses_a_flagged_buffered_stream() {
-    let server = bedrock_server().await;
+    let server = fixture_server(BEDROCK_BLOCK_RESPONSE).await;
     let guardrail = live(
         "bedrock-stream",
         &format!(
@@ -634,33 +636,9 @@ impl Drop for LakeraServer {
     }
 }
 
-async fn lakera_server(response: &'static str) -> LakeraServer {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let requests = Arc::new(AtomicUsize::new(0));
-    let seen = Arc::clone(&requests);
-    let router = Router::new().fallback(move || {
-        seen.fetch_add(1, Ordering::SeqCst);
-        async move { (StatusCode::OK, response) }
-    });
-    let task = tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
-    });
-    LakeraServer {
-        base: format!("http://{address}"),
-        task,
-        requests,
-    }
-}
+const BEDROCK_BLOCK_RESPONSE: &str = r#"{"action":"GUARDRAIL_INTERVENED","outputs":[{"text":"blocked text"}],"assessments":[{"topicPolicy":{"topics":[{"name":"denied","type":"DENY","action":"BLOCKED"}]}}],"usage":{"textUnits":7}}"#;
 
-async fn bedrock_server() -> LakeraServer {
-    bedrock_server_with_response(
-        r#"{"action":"GUARDRAIL_INTERVENED","outputs":[{"text":"blocked text"}],"assessments":[{"topicPolicy":{"topics":[{"name":"denied","type":"DENY","action":"BLOCKED"}]}}],"usage":{"textUnits":7}}"#,
-    )
-    .await
-}
-
-async fn bedrock_server_with_response(response: &'static str) -> LakeraServer {
+async fn fixture_server(response: &'static str) -> LakeraServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(AtomicUsize::new(0));
@@ -694,7 +672,7 @@ fn lakera_data() -> Object {
 
 #[tokio::test]
 async fn builtin_lakera_blocks_only_the_moderation_hook_selected_by_its_default() {
-    let server = lakera_server(r#"{"results":[{"flagged":true}]}"#).await;
+    let server = fixture_server(r#"{"results":[{"flagged":true}]}"#).await;
     let guardrail = live(
         "lakera-http",
         &format!(
@@ -721,7 +699,7 @@ async fn builtin_lakera_blocks_only_the_moderation_hook_selected_by_its_default(
 
 #[tokio::test]
 async fn builtin_lakera_v2_blocks_a_flagged_prompt_in_pre_call() {
-    let server = lakera_server(
+    let server = fixture_server(
         r#"{"flagged":true,"breakdown":[{"detected":true,"detector_type":"prompt_attack/jailbreak"}],"payload":[]}"#,
     )
     .await;
@@ -747,7 +725,7 @@ async fn builtin_lakera_v2_blocks_a_flagged_prompt_in_pre_call() {
 
 #[tokio::test]
 async fn builtin_lakera_v2_passes_a_clean_prompt() {
-    let server = lakera_server(r#"{"flagged":false,"breakdown":[],"payload":[]}"#).await;
+    let server = fixture_server(r#"{"flagged":false,"breakdown":[],"payload":[]}"#).await;
     let guardrail = live(
         "lakera-v2-clean",
         &format!(
@@ -766,7 +744,7 @@ async fn builtin_lakera_v2_passes_a_clean_prompt() {
 
 #[tokio::test]
 async fn builtin_lakera_v2_masks_pii_from_a_flagged_prompt() {
-    let server = lakera_server(
+    let server = fixture_server(
         r#"{"flagged":true,"breakdown":[{"detected":true,"detector_type":"pii/email"}],"payload":[{"message_id":0,"start":6,"end":19,"detector_type":"pii/email"}]}"#,
     )
     .await;
