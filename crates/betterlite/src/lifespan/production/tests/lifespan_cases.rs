@@ -38,6 +38,7 @@ use crate::lifespan::shutdown::{self as shutdown_lifespan, ShutdownInputs};
 use crate::lifespan::startup::{self as startup_lifespan, Started};
 use crate::startup_checks::database_steps::OpenDatabase;
 
+const CACHE_TARGETS: [&str; 3] = ["spend_counter", "cli_sso", "config"];
 const SQL_INSERT_UI_SETTINGS: &str = r#"INSERT INTO "LiteLLM_UISettings" (id, ui_settings, updated_at) VALUES ('ui_settings', $1::text::jsonb, now())"#;
 
 struct NoServe;
@@ -192,14 +193,7 @@ async fn lifespan_attaches_a_configured_coordination_redis() {
         .as_ref()
         .expect("the buffer borrows the usage Redis");
     assert!(Arc::ptr_eq(usage, buffer));
-    assert_eq!(
-        log.entries(),
-        vec![
-            String::from("spend_counter"),
-            String::from("cli_sso"),
-            String::from("config"),
-        ]
-    );
+    assert_eq!(log.entries(), CACHE_TARGETS);
     let live = startup.live_general_settings();
     assert_eq!(
         live.get("disable_model_info_refresh"),
@@ -267,14 +261,7 @@ async fn lifespan_borrows_the_previous_usage_redis_for_transaction_buffer() {
         .expect("the buffer borrows the kept usage Redis");
     assert!(Arc::ptr_eq(buffer, &previous));
     assert_redis_endpoint(usage, port);
-    assert_eq!(
-        log.entries(),
-        vec![
-            String::from("spend_counter"),
-            String::from("cli_sso"),
-            String::from("config"),
-        ]
-    );
+    assert_eq!(log.entries(), CACHE_TARGETS);
     run_shutdown(&inputs, started).await;
 }
 
@@ -306,14 +293,7 @@ async fn lifespan_attaches_a_persisted_coordination_redis() {
         .as_ref()
         .expect("the buffer borrows the usage Redis");
     assert!(Arc::ptr_eq(usage, buffer));
-    assert_eq!(
-        log.entries(),
-        vec![
-            String::from("spend_counter"),
-            String::from("cli_sso"),
-            String::from("config"),
-        ]
-    );
+    assert_eq!(log.entries(), CACHE_TARGETS);
     run_shutdown(&inputs, started).await;
     yield_now().await;
     fixture.close_async().await.unwrap();

@@ -45,24 +45,24 @@ impl Default for SharedModelListCache {
 impl ModelListCache for SharedModelListCache {
     fn get(&self, key: &str) -> Option<ModelList> {
         let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let CacheInner {
-            markers: marker_slot,
-            values,
-        } = &mut *inner;
-        let markers = marker_slot.as_mut()?;
-        lookup_marked(markers, values, key).ok()?.0
+        let CacheInner { markers, values } = &mut *inner;
+        let cache = markers.as_mut()?;
+        let result = lookup_marked(cache, values, key);
+        drop(inner);
+        result.ok()?.0
     }
+
     fn set(&self, key: &str, list: ModelList, ttl: Duration) {
+        let cache_key = key.to_owned();
+        let seconds = ttl.as_secs_f64();
         let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let CacheInner {
-            markers: marker_slot,
-            values,
-        } = &mut *inner;
-        let Some(markers) = marker_slot.as_mut() else {
+        let CacheInner { markers, values } = &mut *inner;
+        let Some(cache) = markers.as_mut() else {
             return;
         };
-        let seconds = ttl.as_secs_f64();
-        if let Err(error) = store_marked(markers, values, key.to_owned(), list, Some(seconds)) {
+        let result = store_marked(cache, values, cache_key, list, Some(seconds));
+        drop(inner);
+        if let Err(error) = result {
             tracing::debug!(%error, "the model list cache rejected an entry");
         }
     }
