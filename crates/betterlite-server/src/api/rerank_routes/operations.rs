@@ -146,7 +146,14 @@ impl<'call> ProxyOperations<'call> {
                 let config = self.hosted();
                 self.send_selected(&config, request, logging).await
             }
-            FamilyChoice::Nvidia => self.send_nvidia(request, logging).await,
+            FamilyChoice::Nvidia => match select_rerank_config(request.model) {
+                NvidiaNimRerankSelection::Retrieval(selected) => {
+                    self.send_selected(&selected, request, logging).await
+                }
+                NvidiaNimRerankSelection::Ranking(selected) => {
+                    self.send_selected(&selected, request, logging).await
+                }
+            },
             FamilyChoice::Refused(kind) => {
                 Err(Box::new(refusal(request.model, request.provider, kind)))
             }
@@ -170,21 +177,6 @@ impl<'call> ProxyOperations<'call> {
             self.context.redactor,
         )
         .await
-    }
-
-    async fn send_nvidia(
-        &self,
-        request: SendRequest<'_>,
-        logging: &mut LoggingState,
-    ) -> Result<RerankResponse, Box<RawException>> {
-        match select_rerank_config(request.model) {
-            NvidiaNimRerankSelection::Retrieval(selected) => {
-                self.send_selected(&selected, request, logging).await
-            }
-            NvidiaNimRerankSelection::Ranking(selected) => {
-                self.send_selected(&selected, request, logging).await
-            }
-        }
     }
 }
 
