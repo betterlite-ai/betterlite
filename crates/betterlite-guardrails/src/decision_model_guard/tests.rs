@@ -290,7 +290,7 @@ async fn block_wins_over_failed_chunk() {
         ["okay", "fail", "deny", "yabc"]
     );
     assert_eq!(log.litellm_params.unwrap(), data);
-    assert_block_record(&trace.records.lock().unwrap().clone());
+    assert_block_record(&trace.records.lock().unwrap());
 }
 
 fn assert_block_record(records: &[GuardrailInvocationRecord]) {
