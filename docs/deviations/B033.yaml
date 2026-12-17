@@ -3,4 +3,7 @@ deviations:
   - what: Vertex image edit requests to the upstream carry a content-type header of application/json.
     why: LiteLLM sends the JSON edit payload as a raw string body without a content-type header, while betterlite's shared JSON outbound request body always inserts application/json. The image edit oracle cases ignore the upstream content-type header.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L6888-L6896
+  - what: Vertex multimodal and Gemini embedding replies leave usage.prompt_tokens_details null, where LiteLLM fills character_count, image_count, video_length_seconds and the text, image and video token counts.
+    why: EmbeddingUsage in betterlite-openai carries only cached_tokens and audio_tokens, and the Vertex multimodal response transform sets the details to None. Rendering them needs changes in crates/betterlite-openai/src/embedding.rs and crates/betterlite-vertex/src/multimodal_embedding_records/response.rs, which are outside B033's scope. The embedding oracle cases ignore /usage/prompt_tokens_details on those two steps.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/multimodal_embeddings/transformation.py
 kept_bugs: []

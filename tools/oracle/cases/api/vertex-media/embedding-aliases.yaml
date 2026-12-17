@@ -53,6 +53,7 @@ steps:
       body: whole
       ignore:
         - {pointer: /upstream/0/headers/authorization, why: The signed JWT contains time-dependent issuance and expiry claims.}
+        - {pointer: /usage/prompt_tokens_details, why: betterlite's embedding usage type has no media token fields and LiteLLM's media detail counts are not rendered; see docs/deviations/B033.yaml.}
   - name: text-engine
     request:
       method: POST
