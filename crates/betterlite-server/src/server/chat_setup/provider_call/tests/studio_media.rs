@@ -31,6 +31,7 @@ use crate::api::image_routes::ImageCalls;
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::provider_call::vertex_operation;
+use crate::server::chat_setup::vertex_embedding::tests::test_vertex_mint;
 
 const BOUNDARY: &str = "studio-media-boundary";
 const GEMINI_IMAGE_REPLY: &str =
@@ -82,7 +83,7 @@ fn audio_application(source: &str) -> Router {
     let loaded = Arc::new(config(source));
     let calls = Arc::new(ProductionCalls {
         executor: executor(&loaded),
-        vertex_mint: crate::server::chat_setup::vertex_embedding::tests::test_vertex_mint(),
+        vertex_mint: test_vertex_mint(),
     });
     audio_router(AudioState {
         config: Arc::clone(&loaded),

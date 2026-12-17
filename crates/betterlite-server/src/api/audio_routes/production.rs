@@ -9,7 +9,9 @@ use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
 };
+use crate::routes::audio::{vertex_audio, vertex_speech as route_vertex_speech};
 use crate::routing::simple_shuffle::pick_deployment;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
@@ -62,39 +64,19 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         let vertex = deployment.litellm_model.strip_prefix("vertex_ai/");
+        if let Some(model) = vertex {
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            return vertex_speech(server, deployment, model, call, &self.vertex_mint).await;
+        }
         let voxtral = deployment.litellm_model.strip_prefix("mistral/");
-        if let Some(model) = vertex
-            .or(voxtral)
-            .or(openai_model(deployment, SPEECH_PROVIDERS)?)
-        {
+        if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
             let request = SpeechRequest {
                 model,
                 input: call.input,
                 voice: call.voice,
                 options: call.options,
             };
-            let response = if vertex.is_some() {
-                let server = state.ok_or_else(|| unsupported(deployment))?;
-                let mut logging =
-                    call_logging(server, "speech", request.model).map_err(|error| {
-                        AudioFailure::Other(generic_failure(
-                            error.to_string(),
-                            None,
-                            None,
-                            None,
-                            None,
-                        ))
-                    })?;
-                let env = pre_post_env(server);
-                let mut log = LogContext {
-                    state: &mut logging,
-                    env: &env,
-                };
-                server
-                    .vertex_speech(deployment, request, &mut log, &self.vertex_mint)
-                    .await
-                    .map_err(AudioFailure::Other)?
-            } else if voxtral.is_some() {
+            let response = if voxtral.is_some() {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
                 let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
                 let reply = audio.speak(request).await;
@@ -125,8 +107,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            let reply = server
-                .vertex_audio(deployment, &self.vertex_mint)
+            let reply = vertex_audio(server, deployment, &self.vertex_mint)
                 .transcribe(model, call.data, call.upload, deployment.timeout)
                 .await
                 .map_err(VertexAudioError::exception)
@@ -156,6 +137,38 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         transcription::transcription(server, call, deployment).await
     }
 }
+async fn vertex_speech(
+    server: &ServerState,
+    deployment: &ChatDeployment,
+    model: &str,
+    call: SpeechCallInput<'_>,
+    mint: &CredentialCache,
+) -> Result<ServedSpeech, AudioFailure> {
+    let request = SpeechRequest {
+        model,
+        input: call.input,
+        voice: call.voice,
+        options: call.options,
+    };
+    let mut logging = call_logging(server, "speech", request.model).map_err(|error| {
+        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
+    })?;
+    let env = pre_post_env(server);
+    let mut log = LogContext {
+        state: &mut logging,
+        env: &env,
+    };
+    let response = route_vertex_speech(server, deployment, request, &mut log, mint)
+        .await
+        .map_err(AudioFailure::Other)?;
+    Ok(ServedSpeech {
+        content_type: response.content_type,
+        body: response.body,
+        model_id: deployment.model_id.clone(),
+        api_base: deployment.api_base.clone(),
+    })
+}
+
 async fn openai_transcription(
     executor: &ChatExecutor,
     deployment: &ChatDeployment,

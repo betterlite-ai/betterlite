@@ -36,43 +36,42 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     .layer(map_response(nullable_type))
 }
 
-impl ServerState {
-    pub(crate) fn vertex_audio<'call>(
-        &'call self,
-        deployment: &'call ChatDeployment,
-        mint: &'call dyn MintAccessToken,
-    ) -> Audio<'call, ProxiedClient> {
-        Audio::bind(
-            deployment,
-            &self.config.sections.vertex_credential_sources,
-            &self.executor.client,
-            &self.executor.bundled_catalog,
-            mint,
+pub(crate) fn vertex_audio<'call>(
+    state: &'call ServerState,
+    deployment: &'call ChatDeployment,
+    mint: &'call dyn MintAccessToken,
+) -> Audio<'call, ProxiedClient> {
+    Audio::bind(
+        deployment,
+        &state.config.sections.vertex_credential_sources,
+        &state.executor.client,
+        &state.executor.bundled_catalog,
+        mint,
+    )
+}
+
+pub(crate) async fn vertex_speech(
+    state: &ServerState,
+    deployment: &ChatDeployment,
+    request: SpeechRequest<'_>,
+    log: &mut LogContext<'_, '_>,
+    mint: &dyn MintAccessToken,
+) -> Result<SpeechResponse, Box<ProxyException>> {
+    let voice = SpeechVoice::Name(request.voice.to_owned());
+    vertex_audio(state, deployment, mint)
+        .speech(
+            SpeechInput {
+                model: request.model,
+                input: request.input,
+                voice: Some(&voice),
+                options: request.options,
+                api_key: deployment.api_key.as_ref(),
+                client: None,
+                aspeech: true,
+                timeout: deployment.timeout,
+            },
+            log,
         )
-    }
-    pub(crate) async fn vertex_speech(
-        &self,
-        deployment: &ChatDeployment,
-        request: SpeechRequest<'_>,
-        log: &mut LogContext<'_, '_>,
-        mint: &dyn MintAccessToken,
-    ) -> Result<SpeechResponse, Box<ProxyException>> {
-        let voice = SpeechVoice::Name(request.voice.to_owned());
-        self.vertex_audio(deployment, mint)
-            .speech(
-                SpeechInput {
-                    model: request.model,
-                    input: request.input,
-                    voice: Some(&voice),
-                    options: request.options,
-                    api_key: deployment.api_key.as_ref(),
-                    client: None,
-                    aspeech: true,
-                    timeout: deployment.timeout,
-                },
-                log,
-            )
-            .await
-            .map_err(AudioError::exception)
-    }
+        .await
+        .map_err(AudioError::exception)
 }

@@ -82,7 +82,7 @@ impl<'call> ProxyOperations<'call> {
             mint: self.context.vertex_mint,
             transport: &self.client,
             timeout: Duration::try_from_secs_f64(sections.routing_timeouts.global.seconds)
-                .unwrap_or(Duration::from_secs(6000)),
+                .unwrap_or(Duration::from_mins(100)),
             new_id: Uuid::new_v4,
         }
     }
@@ -128,6 +128,14 @@ impl<'call> ProxyOperations<'call> {
             )
             .await;
         }
+        self.send_family(request, logging).await
+    }
+
+    async fn send_family(
+        &self,
+        request: SendRequest<'_>,
+        logging: &mut LoggingState,
+    ) -> Result<RerankResponse, Box<RawException>> {
         match family_choice(request.config, request.provider) {
             FamilyChoice::Family(kind) => {
                 let config = self.family(kind);
@@ -151,30 +159,38 @@ impl<'call> ProxyOperations<'call> {
                 )
                 .await
             }
-            FamilyChoice::Nvidia => match select_rerank_config(request.model) {
-                NvidiaNimRerankSelection::Retrieval(selected) => {
-                    send_via(
-                        &selected,
-                        request,
-                        logging,
-                        &self.client,
-                        self.context.redactor,
-                    )
-                    .await
-                }
-                NvidiaNimRerankSelection::Ranking(selected) => {
-                    send_via(
-                        &selected,
-                        request,
-                        logging,
-                        &self.client,
-                        self.context.redactor,
-                    )
-                    .await
-                }
-            },
+            FamilyChoice::Nvidia => self.send_nvidia(request, logging).await,
             FamilyChoice::Refused(kind) => {
                 Err(Box::new(refusal(request.model, request.provider, kind)))
+            }
+        }
+    }
+
+    async fn send_nvidia(
+        &self,
+        request: SendRequest<'_>,
+        logging: &mut LoggingState,
+    ) -> Result<RerankResponse, Box<RawException>> {
+        match select_rerank_config(request.model) {
+            NvidiaNimRerankSelection::Retrieval(selected) => {
+                send_via(
+                    &selected,
+                    request,
+                    logging,
+                    &self.client,
+                    self.context.redactor,
+                )
+                .await
+            }
+            NvidiaNimRerankSelection::Ranking(selected) => {
+                send_via(
+                    &selected,
+                    request,
+                    logging,
+                    &self.client,
+                    self.context.redactor,
+                )
+                .await
             }
         }
     }

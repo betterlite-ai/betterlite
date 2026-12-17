@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::state::ServerState;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as EmbeddingSettings;
@@ -204,7 +205,7 @@ pub(crate) fn credential_parts(
     (clock, executor)
 }
 
-pub(crate) fn vertex_credential_cache(state: &crate::state::ServerState) -> CredentialCache {
+pub(crate) fn vertex_credential_cache(state: &ServerState) -> CredentialCache {
     let (clock, executor) = credential_parts(
         &state.config,
         state.executor.as_ref(),
