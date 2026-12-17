@@ -1,18 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::{presidio_runtime, xecguard_runtime};
-use betterlite_config::tls::TlsPolicy;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
-use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_message_scope::Object;
-use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
+use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
+use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::presidio_runtime::PresidioGuard;
 use betterlite_guardrails::presidio_streams::assembly::StreamAssembly;
 use betterlite_guardrails::semantic_guard_hook::SemanticGuardrail;
@@ -26,27 +26,15 @@ use betterlite_guardrails::tool_policy::ToolPolicyGuardrail;
 use betterlite_guardrails::typesafe_runtime::TypeSafeGuard;
 use betterlite_guardrails::vigil_runtime::VigilGuard;
 use betterlite_guardrails::xecguard_runtime::XecGuardGuard;
-use betterlite_http::proxy::ProxiedClient;
 
+use super::builtin_kinds;
+use super::ports::ClassPorts;
 use super::responses::presidio_response;
-use super::semantic::{EmbedderSlot, LazyRouter};
+use super::semantic::LazyRouter;
 use super::stream::{StreamCall, tool_failure};
+use super::vendor_hook::VendorHook;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::HookOverrides;
-use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
-
-pub struct ClassPorts {
-    pub client: ProxiedClient,
-    pub tls: TlsPolicy,
-    pub token: PreCallToken,
-    pub secrets: Arc<dyn SecretLookup + Send + Sync>,
-    pub embedder: Arc<EmbedderSlot>,
-    pub tool_cache: Arc<DualLocalCache>,
-    pub presidio: presidio_runtime::Settings,
-    pub xecguard: xecguard_runtime::Settings,
-    pub clock: Arc<dyn InvocationClock>,
-    pub sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
-}
 
 pub enum LiveGuardrail {
     ToolPermission(Box<ToolPermissionGuardrail>),
@@ -57,6 +45,7 @@ pub enum LiveGuardrail {
     VigilGuard(Box<VigilGuard>),
     Typesafe(Box<TypeSafeGuard>),
     Xecguard(Box<XecGuardGuard>),
+    Vendor(Box<dyn VendorHook>),
 }
 
 impl LiveGuardrail {
@@ -79,14 +68,17 @@ impl LiveGuardrail {
             CallbackSpec::Compression(_) => Ok(Self::Compression),
             CallbackSpec::Presidio(args) => ports.presidio(args, callback.base.clone()),
             CallbackSpec::Hook(spec) => ports.vendor(&spec.kind, &callback.base),
-            CallbackSpec::Lakera(_) => Err(ClassBuildError::NotBuilt { kind: "lakera" }),
-            CallbackSpec::LakeraV2(_) => Err(ClassBuildError::NotBuilt { kind: "lakera_v2" }),
-            CallbackSpec::Bedrock(_) => Err(ClassBuildError::NotBuilt { kind: "bedrock" }),
+            CallbackSpec::Lakera(args) => builtin_kinds::lakera(ports, args, &callback.base),
+            CallbackSpec::LakeraV2(args) => builtin_kinds::lakera_v2(ports, args, &callback.base),
+            CallbackSpec::Bedrock(args) => builtin_kinds::bedrock(ports, args, &callback.base),
         }
     }
 
     #[must_use]
     pub fn overrides(&self) -> HookOverrides {
+        if let Self::Vendor(hook) = self {
+            return hook.overrides();
+        }
         let mut hooks = HookOverrides::default();
         let apply_guardrail = matches!(
             self,
@@ -108,10 +100,12 @@ impl LiveGuardrail {
 
     pub async fn pre_call(
         &self,
+        key: &UserAPIKeyAuth,
         data: &mut Object,
         call_type: &str,
     ) -> Result<PreCallOutcome, GuardrailFailure> {
         match self {
+            Self::Vendor(hook) => hook.pre_call(key, data, call_type).await,
             Self::ToolPermission(guard) => {
                 pre_call_hook(guard, data, &BTreeSet::new())?;
                 Ok(PreCallOutcome::Data(data.clone()))
@@ -137,6 +131,7 @@ impl LiveGuardrail {
 
     pub async fn post_call_success(
         &self,
+        key: Option<&UserAPIKeyAuth>,
         data: &mut Object,
         response: Option<&mut GuardrailValue>,
     ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
@@ -144,6 +139,7 @@ impl LiveGuardrail {
             return Ok(None);
         };
         match self {
+            Self::Vendor(hook) => return hook.post_call_success(key, data, &mut *body).await,
             Self::ToolPermission(guard) => {
                 let chat = matches!(&*body, GuardrailValue::Object(fields) if fields.contains_key("choices"));
                 let format = if chat {
@@ -172,13 +168,17 @@ impl LiveGuardrail {
     }
 
     pub async fn streaming_iterator<'call, A>(
-        &self,
+        &'call self,
         stream: StreamCall<'call, A>,
     ) -> Result<Option<StreamCall<'call, A>>, GuardrailFailure>
     where
         A: StreamAssembly,
     {
         match (self, stream) {
+            (Self::Vendor(hook), StreamCall::Vendor(vendor)) => {
+                let handed = hook.streaming_iterator(vendor).await?;
+                return Ok(handed.map(StreamCall::Vendor));
+            }
             (Self::ToolPermission(guard), StreamCall::ToolPermission(tool)) => {
                 streaming_iterator_hook(guard, tool.limits, tool.services, tool.input, tool.output)
                     .await
@@ -189,8 +189,9 @@ impl LiveGuardrail {
                     .streaming_iterator(pii.data, pii.assembly, &mut pii.input, &pii.output)
                     .await?;
             }
-            (Self::ToolPermission(_), StreamCall::Presidio(_))
-            | (Self::Presidio(_), StreamCall::ToolPermission(_)) => {
+            (Self::ToolPermission(_), StreamCall::Presidio(_) | StreamCall::Vendor(_))
+            | (Self::Presidio(_), StreamCall::ToolPermission(_) | StreamCall::Vendor(_))
+            | (Self::Vendor(_), StreamCall::ToolPermission(_) | StreamCall::Presidio(_)) => {
                 return Err(GuardrailFailure::Other(
                     "incompatible guardrail stream".to_owned(),
                 ));
@@ -208,7 +209,49 @@ impl LiveGuardrail {
         Ok(None)
     }
 
-    pub const fn moderation(&self, _data: &mut Object, _call_type: &str) {}
+    pub async fn moderation(
+        &self,
+        key: Option<&UserAPIKeyAuth>,
+        data: &mut Object,
+        call_type: &str,
+    ) -> Result<(), GuardrailFailure> {
+        // none of B8666's classes overrides async_moderation_hook, so only a vendor answers
+        if let Self::Vendor(hook) = self {
+            return hook.moderation(key, data, call_type).await;
+        }
+        Ok(())
+    }
+
+    pub async fn streaming_chunk(
+        &self,
+        key: &UserAPIKeyAuth,
+        response: &str,
+    ) -> Result<Option<String>, GuardrailFailure> {
+        // no built class overrides async_post_call_streaming_hook, so only a vendor answers
+        let Self::Vendor(hook) = self else {
+            return Ok(None);
+        };
+        hook.streaming_chunk(key, response).await
+    }
+
+    pub fn should_run_guardrail(
+        &self,
+        base: &GuardrailBase,
+        data: &Object,
+        event: GuardrailEventHooks,
+    ) -> Result<bool, GuardrailSelectionError> {
+        match self {
+            Self::Vendor(hook) => hook.should_run_guardrail(base, data, event),
+            Self::ToolPermission(_)
+            | Self::ToolPolicy(_)
+            | Self::Compression
+            | Self::Presidio(_)
+            | Self::SemanticGuard(_)
+            | Self::VigilGuard(_)
+            | Self::Typesafe(_)
+            | Self::Xecguard(_) => base.should_run_guardrail(data, event, &BTreeSet::new()),
+        }
+    }
 
     // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
     pub const fn post_call_failure(

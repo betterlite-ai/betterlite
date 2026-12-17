@@ -12,6 +12,7 @@ mod behavior;
 mod corpus;
 mod fixtures;
 mod lifecycle;
+mod serving;
 
 #[tokio::test]
 async fn postgres_pinned_rows() {

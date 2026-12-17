@@ -1,0 +1,61 @@
+id: B10370
+title: The legacy limiter's failure logger takes the counter key from the authenticated key hash
+description: >-
+  Fix a bug B10339 ports from LiteLLM. The legacy parallel request limiter's failure logger
+  (crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/events.rs) reads the counter key from the
+  request metadata's `user_api_key`. LiteLLM's log_failure_event reads the same key (parallel_request_limiter.py
+  L701-L705), and on a proxy-only failure the proxy merges its auth fields over the caller's metadata
+  (proxy/utils.py L3376-L3378) without writing `user_api_key`. A caller can then name another key there, so the failure
+  releases that key's counter and leaves the caller's own counter taken until its TTL.
+
+
+  The failure logger takes the key from the logging payload's `metadata.user_api_key_hash`
+  (betterlite-logging fields/payload/records.rs), which auth sets and the caller can't override, and falls back to
+  nothing when it is absent: a failure with no authenticated key releases no key counter, as LiteLLM returns early
+  when user_api_key is None. The success logger and pre_call keep their current reads. Tests in legacy/tests: a
+  proxy-only failure whose request metadata names another key releases the authenticated key's counter and leaves
+  the other key's counter as it was; a failure with no key hash releases no key counter.
+scope:
+  paths:
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/events.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests/**
+  - docs/deviations/B10370.yaml
+  lint_tables: false
+references:
+- why: LiteLLM's failure hook reads the counter key from the request metadata.
+  url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L697-L710
+- why: The proxy-only failure path merges auth fields over the caller's metadata but writes no user_api_key.
+  url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3376-L3378
+dod:
+- text: >-
+    The legacy limiter's failure logger releases the counter of the key in the payload's user_api_key_hash, never a
+    key the request metadata names, and tests cover a spoofed key and a missing hash.
+  proof: [limiter-tests]
+- text: >-
+    docs/deviations/B10370.yaml has one row: the failure logger keys the release by the authenticated key hash, where
+    LiteLLM reads the request metadata's user_api_key, linking the first reference.
+  proof: [limiter-tests]
+checks:
+  optional: []
+  commands:
+  - id: limiter-tests
+    why: The legacy limiter tests are missing or fail.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::adapters::limiter::legacy::/)'
+oracle_cases: []
+deviations:
+- what: >-
+    The legacy limiter's failure logger releases the counter of the authenticated key hash. LiteLLM reads the request
+    metadata's user_api_key, which a caller can set on a proxy-only failure.
+  why: >-
+    A caller could otherwise release another key's parallel-request slot and keep its own taken.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L697-L710
+out_of_scope:
+  - "The success logger and pre_call key reads, which run on auth-filled metadata."
+  - "Any admission state or ledger. The fix is the key's source, nothing else (architect, 12-17)."
+pitfalls:
+  - "Check the hash field's exact name and type in betterlite-logging fields/payload/records.rs before reading it."
+review_level: standard
+budget:
+  max_changed_lines: 150
+  max_new_expects: 0

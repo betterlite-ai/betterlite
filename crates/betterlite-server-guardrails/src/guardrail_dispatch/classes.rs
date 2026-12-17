@@ -13,7 +13,8 @@ use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::block_in_place;
 
 use super::callback::LiveCallback;
-use super::live::{ClassPorts, LiveGuardrail};
+use super::live::LiveGuardrail;
+use super::ports::ClassPorts;
 use super::semantic::EmbedderSlot;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};

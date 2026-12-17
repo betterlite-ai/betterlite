@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 mod support;
-mod support_guardrails;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
@@ -51,6 +50,7 @@ use super::error::{gate_error, proxy_error};
 use super::loggers::{logger_identity, merged_metadata, metadata_text};
 use super::shared::CLASS_NAME;
 use super::stashes::RequestStashes;
+use super::support_guardrails;
 use super::testing_support::fake_limiter;
 use crate::api::proxy_endpoint_support::{
     DisconnectRelease as _, ParallelLimiterHook, ParallelLimiterHooks as _,

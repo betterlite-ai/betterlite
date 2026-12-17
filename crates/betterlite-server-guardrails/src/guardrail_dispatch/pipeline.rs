@@ -1,12 +1,14 @@
 use super::callback::LiveCallback;
 use super::classes::GuardrailClasses;
-use super::live::{ClassPorts, LiveGuardrail};
+use super::live::LiveGuardrail;
+use super::ports::ClassPorts;
 use crate::guardrails::pipeline_executor::hooks::{
     HookFuture, OwnGuardrailHooks, OwnPostCall, OwnPreCall, PipelineGuardrail,
 };
+use betterlite_auth::resolved_key::auth::{AuthError, AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::traits::{
-    ApplySurface, HookSurface, PostCallSurface,
+    ApplySurface, HookSurface, PostCallSurface, UserApiKey,
 };
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -50,6 +52,18 @@ where
         None => classes.selected(name).await.map(SelectedCallback::Resolved),
     };
     callback.ok_or_else(|| GuardrailFailure::Other(format!("Guardrail '{name}' not found")))
+}
+
+// The pipeline carries the caller as user_key_dict's map, and a vendor hook reads it as LiteLLM's UserAPIKeyAuth
+fn caller_key(fields: &UserApiKey) -> Result<UserAPIKeyAuth, GuardrailFailure> {
+    serde_json::to_string(fields)
+        .and_then(|text| serde_json::from_str(&text).map(AuthInput::Dict))
+        .map_err(AuthError::Json)
+        .and_then(UserAPIKeyAuth::construct)
+        .map_err(|error| GuardrailFailure::Http {
+            status: 500,
+            detail: error.to_string(),
+        })
 }
 
 struct HookRecord<'call> {
@@ -123,7 +137,22 @@ impl GuardrailContract for LiveGuardrail {
             Self::VigilGuard(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
             Self::Xecguard(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
             Self::Typesafe(guard) => guard.apply_guardrail(inputs, data, kind, log).await,
+            Self::Vendor(hook) => hook.apply_guardrail(inputs, data, kind, log).await,
             Self::ToolPermission(_) | Self::Compression | Self::SemanticGuard(_) => Ok(inputs),
+        }
+    }
+
+    fn messages_cover_full_request(&self) -> bool {
+        match self {
+            Self::Vendor(hook) => hook.messages_cover_full_request(),
+            Self::ToolPermission(_)
+            | Self::ToolPolicy(_)
+            | Self::Compression
+            | Self::Presidio(_)
+            | Self::SemanticGuard(_)
+            | Self::VigilGuard(_)
+            | Self::Typesafe(_)
+            | Self::Xecguard(_) => false,
         }
     }
 }
@@ -136,13 +165,17 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         Box::pin(async move {
             let selected = selected_callback(self, call.callback, call.guardrail_name).await?;
             let callback = selected.callback();
+            let key = caller_key(call.user_api_key_dict)?;
             let record = HookRecord::begin(
                 &self.store.ports,
                 callback,
                 GuardrailHookName::PreCall,
                 call.data,
             );
-            let outcome = callback.live.pre_call(call.data, call.call_type).await;
+            let outcome = callback
+                .live
+                .pre_call(&key, call.data, call.call_type)
+                .await;
             let Some(started) = record else {
                 return outcome;
             };
@@ -174,6 +207,7 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
         Box::pin(async move {
             let selected = selected_callback(self, call.callback, call.guardrail_name).await?;
             let callback = selected.callback();
+            let key = caller_key(call.user_api_key_dict)?;
             let record = HookRecord::begin(
                 &self.store.ports,
                 callback,
@@ -182,7 +216,7 @@ impl<R: GuardrailRows + 'static> OwnGuardrailHooks for GuardrailClasses<R> {
             );
             let outcome = callback
                 .live
-                .post_call_success(call.data, call.response.as_mut())
+                .post_call_success(Some(&key), call.data, call.response.as_mut())
                 .await;
             if let Some(started) = record {
                 started.finish(call.data, outcome.as_ref().map(Option::as_ref));
