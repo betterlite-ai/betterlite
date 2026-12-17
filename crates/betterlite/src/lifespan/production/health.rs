@@ -15,6 +15,7 @@ use betterlite_server::health_shared::background::{
     BackgroundHealthLoop, DeploymentSource, SAVE_DEADLINE, background_loop,
 };
 use betterlite_server::health_shared::probe::SharedHealthProbe;
+use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::health_status_routes::state::{HealthCycleState, SystemRandom};
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server_management::health_cycle::ports::{
@@ -71,21 +72,22 @@ impl DeploymentSource for RouterDeployments {
             .map(|router| router.catalog_snapshot().models.clone())
     }
 }
-fn deployment_source(steps: &ProductionStartup) -> Arc<dyn DeploymentSource> {
+fn health_inputs(
+    steps: &ProductionStartup,
+) -> (Arc<dyn DeploymentSource>, Arc<HealthResultsCache>) {
     let slot = &steps.resources;
-    let resources = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let installed = resources.deployment_source.clone();
-    let router = resources
-        .router
-        .clone()
-        .unwrap_or_else(|| Arc::new(RouterHandle::default()));
-    drop(resources);
-    installed.unwrap_or_else(|| Arc::new(RouterDeployments { router }))
+    let held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let source = held.deployment_source.clone().unwrap_or_else(|| {
+        Arc::new(RouterDeployments {
+            router: Arc::clone(&held.router),
+        })
+    });
+    (source, Arc::clone(&held.health_results))
 }
 pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config) {
     let settings = &cfg.sections.health_check_settings;
     let (tasks, cancel) = (steps.tasks(), steps.health_cancel());
-    let deployments = Some(deployment_source(steps));
+    let (deployments, results) = health_inputs(steps);
     let probe: Arc<dyn SharedHealthProbe> = Arc::new(DatabaseHealthProbe {
         database: db.cloned().unwrap_or_else(unconnected_handle),
         cycle: HealthCycleState {
@@ -104,20 +106,13 @@ pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config)
             new_id: Arc::new(|| Uuid::new_v4().to_string()),
         })
     });
-    let results = {
-        let slot = &steps.resources;
-        let held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        held.health_results
-            .clone()
-            .unwrap_or_else(|| Arc::new(HealthResultsCache::default()))
-    };
     let cycle = BackgroundHealthLoop::<HealthCheckRows, RedisLockCache> {
         interval_seconds: settings.health_check_interval,
         details: settings.health_check_details,
         max_concurrency: settings.health_check_concurrency,
         manager: None,
         probe,
-        deployments,
+        deployments: Some(deployments),
         results,
         store,
         lock: None,

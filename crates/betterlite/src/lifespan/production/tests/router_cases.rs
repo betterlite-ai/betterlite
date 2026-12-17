@@ -95,7 +95,8 @@ async fn run_against_server<F>(
     work: F,
 ) -> (F::Output, Vec<String>)
 where
-    F: Future,
+    F: Future + Send,
+    F::Output: Send,
 {
     timeout(EXCHANGE_TIMEOUT, async {
         tokio::join!(
@@ -254,14 +255,14 @@ async fn runner_refreshes_discovered_limits_into_the_installed_router() {
     let handle = installed_router(&startup, &config, false);
     let env = environment_map(&[("LITELLM_MASTER_KEY", "sk-discovery-test")]);
     let mut inputs = lifespan_inputs(config, env, Arc::clone(&startup));
-    let (launch, requests) = run_against_server(
-        &listener,
-        1,
-        200,
-        ONE_MODEL,
-        startup_lifespan::run(&mut inputs),
-    )
-    .await;
+    let (launch, requests) = timeout(EXCHANGE_TIMEOUT, async {
+        tokio::join!(
+            startup_lifespan::run(&mut inputs),
+            serve(&listener, 1, 200, ONE_MODEL, ServeMode::Separate)
+        )
+    })
+    .await
+    .expect("the runner and its discovery request finish together");
     let started = launch.expect("the lifespan starts");
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /v1/models HTTP/1.1"));

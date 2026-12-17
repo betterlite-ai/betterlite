@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
@@ -22,6 +23,7 @@ use tokio_util::task::TaskTracker;
 use tracing_subscriber::{Registry, filter::Targets, reload};
 
 use crate::background_jobs::BackgroundJobInputs;
+use crate::lifespan::error::StepError;
 
 use self::router::SharedModelListCache;
 
@@ -29,7 +31,6 @@ mod budget;
 mod health;
 mod redis;
 mod router;
-mod serve;
 pub mod shutdown;
 mod shutdown_ports;
 mod startup;
@@ -60,7 +61,20 @@ pub(super) struct TimezoneFailure {
 
 pub type CredentialSource = Arc<dyn Fn() -> CredentialSnapshot + Send + Sync>;
 
-pub type SharedPromptDetectors = Arc<RwLock<Vec<PromptInjectionDetection>>>;
+#[derive(Default)]
+pub struct PromptDetectors {
+    pub entries: Vec<PromptInjectionDetection>,
+    pub ready: bool,
+}
+impl PromptDetectors {
+    fn edit(snapshot: &mut Arc<Self>) -> Result<&mut Self, StepError> {
+        let detectors = Arc::get_mut(snapshot).ok_or_else(|| {
+            StepError::new("prompt_injection", io::Error::other("detectors are in use"))
+        })?;
+        detectors.ready = false;
+        Ok(detectors)
+    }
+}
 #[derive(Default)]
 pub struct StartupResources {
     pub cache_targets: Option<Arc<CacheAttachTargets>>,
@@ -73,6 +87,17 @@ pub struct StartupResources {
     pub model_list_cache: Option<Arc<dyn ModelListCache>>,
     pub http_client: Option<Arc<ProxiedClient>>,
 }
+struct InstalledResources {
+    cache_targets: Option<Arc<CacheAttachTargets>>,
+    cache_usage: Option<Arc<RedisCache>>,
+    background_jobs: Option<BackgroundJobInputs>,
+    router: Arc<RouterHandle>,
+    credentials: CredentialSource,
+    health_results: Arc<HealthResultsCache>,
+    deployment_source: Option<Arc<dyn DeploymentSource>>,
+    model_list_cache: Arc<dyn ModelListCache>,
+    http_client: Option<Arc<ProxiedClient>>,
+}
 #[derive(Default)]
 struct RuntimeHandles {
     tasks: TaskTracker,
@@ -82,23 +107,23 @@ pub struct ProductionStartup {
     reload: reload::Handle<Targets, Registry>,
     runtime: Mutex<RuntimeHandles>,
     master_key: Mutex<Option<SecretString>>,
-    resources: Mutex<StartupResources>,
-    detectors: SharedPromptDetectors,
+    resources: Mutex<InstalledResources>,
+    detectors: RwLock<Arc<PromptDetectors>>,
     zones: Mutex<TimeZoneDatabase>,
     live: Mutex<SettingsStore>,
 }
 impl ProductionStartup {
     #[must_use]
     pub fn new(reload: reload::Handle<Targets, Registry>) -> Self {
-        let resources = StartupResources {
+        let resources = InstalledResources {
             cache_targets: None,
             cache_usage: None,
             background_jobs: None,
-            router: Some(Arc::new(RouterHandle::default())),
-            credentials: Some(Arc::new(CredentialSnapshot::default)),
-            health_results: Some(Arc::new(HealthResultsCache::default())),
+            router: Arc::new(RouterHandle::default()),
+            credentials: Arc::new(CredentialSnapshot::default),
+            health_results: Arc::new(HealthResultsCache::default()),
             deployment_source: None,
-            model_list_cache: Some(Arc::new(SharedModelListCache::default())),
+            model_list_cache: Arc::new(SharedModelListCache::default()),
             http_client: None,
         };
         Self {
@@ -106,7 +131,7 @@ impl ProductionStartup {
             runtime: Mutex::new(RuntimeHandles::default()),
             master_key: Mutex::new(None),
             resources: Mutex::new(resources),
-            detectors: Arc::new(RwLock::new(Vec::new())),
+            detectors: RwLock::default(),
             zones: Mutex::new(TimeZoneDatabase::bundled()),
             live: Mutex::new(SettingsStore::from(Section::GeneralSettings)),
         }
@@ -121,17 +146,21 @@ impl ProductionStartup {
         held.background_jobs = incoming
             .background_jobs
             .or_else(|| held.background_jobs.take());
-        held.router = incoming.router.or_else(|| held.router.take());
-        held.credentials = incoming.credentials.or_else(|| held.credentials.take());
-        held.health_results = incoming
-            .health_results
-            .or_else(|| held.health_results.take());
+        if let Some(router) = incoming.router {
+            held.router = router;
+        }
+        if let Some(credentials) = incoming.credentials {
+            held.credentials = credentials;
+        }
+        if let Some(results) = incoming.health_results {
+            held.health_results = results;
+        }
+        if let Some(cache) = incoming.model_list_cache {
+            held.model_list_cache = cache;
+        }
         held.deployment_source = incoming
             .deployment_source
             .or_else(|| held.deployment_source.take());
-        held.model_list_cache = incoming
-            .model_list_cache
-            .or_else(|| held.model_list_cache.take());
         held.http_client = incoming.http_client.or_else(|| held.http_client.take());
     }
     pub(super) fn retain_live_settings(&self, settings: SettingsStore) -> SettingsStore {
@@ -146,17 +175,22 @@ impl ProductionStartup {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-    pub async fn register_prompt_detector(&self, detector: PromptInjectionDetection) {
-        let mut detectors = self.detectors.write().await;
-        let count = detectors.len().saturating_add(1);
-        detectors.push(detector);
-        drop(detectors);
-        tracing::debug!(detectors = count, "registered a prompt injection detector");
+    pub async fn register_prompt_detector(
+        &self,
+        detector: PromptInjectionDetection,
+    ) -> Result<(), StepError> {
+        let mut held = self.detectors.write().await;
+        PromptDetectors::edit(&mut held)?.entries.push(detector);
+        drop(held);
+        Ok(())
     }
-    #[must_use]
-    pub fn prompt_detectors(&self) -> SharedPromptDetectors {
-        tracing::debug!("sharing the prompt injection detectors");
-        Arc::clone(&self.detectors)
+    pub async fn prompt_detectors(&self) -> Arc<PromptDetectors> {
+        let held = self.detectors.read().await;
+        if held.ready {
+            Arc::clone(&held)
+        } else {
+            Arc::default()
+        }
     }
     #[must_use]
     pub fn tasks(&self) -> TaskTracker {

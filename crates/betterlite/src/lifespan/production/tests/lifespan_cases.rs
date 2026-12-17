@@ -29,8 +29,9 @@ use super::support::{
 use crate::background_jobs::PROXY_WORKER_HEARTBEAT_JOB_ID;
 use crate::job_scheduler::{BoxFuture, SchedulerState};
 use crate::lifespan::LifespanInputs;
-use crate::lifespan::error::ServeError;
-use crate::lifespan::ports::{Env, ProxyServe, ServeAddress, ShutdownSteps, StartupSteps};
+use crate::lifespan::ports::{
+    Env, ProxyServe, ServeAddress, ServeError, ShutdownSteps, StartupSteps,
+};
 use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::shutdown::{self as shutdown_lifespan, ShutdownInputs};
 use crate::lifespan::startup::{self as startup_lifespan, Started};
@@ -431,7 +432,7 @@ async fn lifespan_updates_the_shared_prompt_detector_for_serving() {
         .register_prompt_detector(judge_detector())
         .await
         .unwrap();
-    assert!(startup.prompt_detectors().await.is_empty());
+    assert!(startup.prompt_detectors().await.entries.is_empty());
     let config = load_config(
         "model_list:\n  - model_name: judge\n    litellm_params:\n      model: openai/gpt-4o\ngeneral_settings:\n  master_key: sk-test\n  disable_model_info_refresh: true\nlitellm_settings:\n  prompt_injection_params:\n    llm_api_check: true\n    llm_api_name: judge\n    llm_api_system_prompt: system\n    llm_api_fail_call_string: UNSAFE\n",
         &[],
@@ -448,6 +449,7 @@ async fn lifespan_updates_the_shared_prompt_detector_for_serving() {
     };
     let detectors = startup.prompt_detectors().await;
     let detector = detectors
+        .entries
         .first()
         .expect("the registered detector is retained");
     let outcome = detector

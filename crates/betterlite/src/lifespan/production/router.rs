@@ -3,7 +3,6 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::Config;
 use betterlite_context::dynamic_logging_cache::{Clock, lookup_marked, store_marked};
@@ -14,7 +13,7 @@ use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_router::deployment_model_info::refresh::{RefreshContext, refresh_model_info};
 use tokio::task::JoinSet;
 
-use super::{CredentialSource, IN_MEMORY_CACHE_KIB, ProductionStartup};
+use super::{IN_MEMORY_CACHE_KIB, ProductionStartup};
 use crate::job_scheduler::{BoxFuture, JobFn};
 use crate::lifespan::error::StepError;
 use crate::lifespan::ports::{Env, StepResult};
@@ -82,7 +81,7 @@ async fn resolved_http_client(
         return Ok(client);
     }
     let trust = cfg.litellm_settings.proxy_trust;
-    let environment = env.clone();
+    let environment = proxy_environment(env);
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || -> StepResult<Arc<ProxiedClient>> {
         let policy = Arc::new(
@@ -110,11 +109,9 @@ pub(super) async fn router_refresh(
     let client = resolved_http_client(steps, cfg, env).await?;
     let slot = &steps.resources;
     let resources = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let router_handle = resources.router.clone().unwrap_or_default();
-    let default_credentials: CredentialSource = Arc::new(CredentialSnapshot::default);
-    let credential_source = resources.credentials.clone().unwrap_or(default_credentials);
-    let default_cache: Arc<dyn ModelListCache> = Arc::new(SharedModelListCache::default());
-    let model_cache = resources.model_list_cache.clone().unwrap_or(default_cache);
+    let router_handle = Arc::clone(&resources.router);
+    let credential_source = Arc::clone(&resources.credentials);
+    let model_cache = Arc::clone(&resources.model_list_cache);
     drop(resources);
     let refresh: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
         let active_router = Arc::clone(&router_handle);
@@ -141,4 +138,23 @@ pub(super) async fn router_refresh(
         })
     });
     Ok(Some(refresh))
+}
+
+pub(super) fn proxy_environment(env: &Env) -> Env {
+    env.iter()
+        .filter(|(name, _)| {
+            matches!(
+                name.as_str(),
+                "AIOHTTP_TRUST_ENV"
+                    | "DISABLE_AIOHTTP_TRUST_ENV"
+                    | "HOME"
+                    | "NETRC"
+                    | "REQUEST_METHOD"
+            ) || matches!(
+                name.to_ascii_lowercase().as_str(),
+                "http_proxy" | "https_proxy" | "all_proxy" | "no_proxy"
+            )
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }

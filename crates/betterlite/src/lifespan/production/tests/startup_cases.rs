@@ -685,12 +685,13 @@ async fn prompt_injection_validates_the_judge_model() {
     assert!(error.to_string().contains("Model List not set"));
     let valid = judge_model_config("judge", params);
     startup.prompt_injection(&valid).await.unwrap();
-    assert_eq!(startup.prompt_detectors().await.len(), 1);
+    assert_eq!(startup.prompt_detectors().await.entries.len(), 1);
     let judge_error = startup
         .prompt_injection(&missing)
         .await
         .expect_err("the judge model must be listed");
     assert_eq!(judge_error.step, "prompt_injection");
+    assert!(!startup.prompt_detectors().await.ready);
     let wrong = judge_model_config("other", params);
     let wrong_error = startup
         .prompt_injection(&wrong)
@@ -927,6 +928,7 @@ async fn serving_snapshots_prevent_mutating_live_detectors() {
     let config = judge_model_config("judge", "");
     startup.prompt_injection(&config).await.unwrap();
     let snapshot = startup.prompt_detectors().await;
+    assert!(snapshot.ready);
     let error = startup
         .register_prompt_detector(judge_detector())
         .await
@@ -934,13 +936,13 @@ async fn serving_snapshots_prevent_mutating_live_detectors() {
     assert_eq!(error.step, "prompt_injection");
     let busy = startup.prompt_injection(&config).await.unwrap_err();
     assert_eq!(busy.step, "prompt_injection");
-    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot.entries.len(), 1);
     drop(snapshot);
     startup
         .register_prompt_detector(judge_detector())
         .await
         .unwrap();
-    assert!(startup.prompt_detectors().await.is_empty());
+    assert!(startup.prompt_detectors().await.entries.is_empty());
     startup.prompt_injection(&config).await.unwrap();
-    assert_eq!(startup.prompt_detectors().await.len(), 2);
+    assert_eq!(startup.prompt_detectors().await.entries.len(), 2);
 }

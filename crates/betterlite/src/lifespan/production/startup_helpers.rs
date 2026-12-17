@@ -1,12 +1,11 @@
 use std::io;
 use std::sync::{Arc, PoisonError};
 
+use betterlite_config::sections::settings::settings_rules::UI_SETTINGS_FIELDS;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::{auth_reconnect::clock::SystemClock, db_lifecycle::HealthFailureReporter};
-use betterlite_redact::setting_redaction::is_secret_setting;
-use betterlite_reporting::safe_proxy_config::ConfigObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::ui_settings_state::projection::GeneralSettingsTarget;
 use betterlite_server_management::ui_settings_state::repository::{
@@ -16,9 +15,8 @@ use jiff::tz::TimeZoneDatabase;
 use tokio::task::JoinSet;
 use tracing_subscriber::filter::LevelFilter;
 
-use super::ProductionStartup;
-use super::{TimezoneFailure, VERBOSE_TARGETS, config_json};
-use crate::db_config_overlay::state::settings_mapping;
+use super::{ProductionStartup, PromptDetectors};
+use super::{TimezoneFailure, VERBOSE_TARGETS, config_json_value};
 use crate::lifespan::error::StepError;
 use crate::lifespan::ports::{Db, Env, StepResult};
 use crate::proxy_state::ProxyState;
@@ -127,21 +125,27 @@ pub(super) async fn attach_prompt_injection(
         .map(|item| item.model_name.clone())
         .collect();
     let model_names = (!names.is_empty()).then_some(names.as_slice());
-    let mut detectors = startup.detectors.write().await;
-    attach_router_to_detectors(detectors.as_mut_slice(), model_names)
-        .map_err(|error| StepError::new("prompt_injection", error))
+    let mut held = startup.detectors.write().await;
+    let detectors = PromptDetectors::edit(&mut held)?;
+    attach_router_to_detectors(&mut detectors.entries, model_names)
+        .map_err(|error| StepError::new("prompt_injection", error))?;
+    detectors.ready = true;
+    drop(held);
+    Ok(())
 }
 pub(super) fn general_settings_store(cfg: &Config) -> SettingsStore {
-    let public: ConfigObject = cfg
-        .document
-        .general_settings
-        .iter()
-        .filter(|entry| !is_secret_setting(entry.0.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
+    let general = &cfg.document.general_settings;
+    let values = UI_SETTINGS_FIELDS
+        .into_iter()
+        .chain(["disable_model_info_refresh"])
+        .filter_map(|key| {
+            general
+                .get(key)
+                .map(|value| (key.to_owned(), config_json_value(value)))
+        })
         .collect();
     let mut settings = SettingsStore::from(Section::GeneralSettings);
-    let general = config_json(&public);
-    settings.load_yaml(settings_mapping(Some(&general)));
+    settings.load_yaml(values);
     settings
 }
 

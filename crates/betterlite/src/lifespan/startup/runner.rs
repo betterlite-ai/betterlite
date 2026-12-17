@@ -5,7 +5,7 @@ use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::LifespanError;
-use crate::lifespan::ports::{ModelInfoRefreshRequest, StartupSteps, TracingSession};
+use crate::lifespan::ports::{Env, ModelInfoRefreshRequest, StartupSteps, TracingSession};
 use crate::startup_checks::database_steps::OpenDatabase;
 use crate::startup_checks::{transaction_buffer, warnings};
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -244,7 +244,17 @@ impl Upstream<'_, '_> {
             spend_producer: None,
             spend_runtime: None,
             billing_registry: None,
-            environment: self.runner.inputs.environment.clone(),
+            environment: shutdown_environment(&self.runner.inputs.environment),
         }
     }
+}
+
+fn shutdown_environment(env: &Env) -> Env {
+    [
+        "SCHEDULED_JOB_SHUTDOWN_FINISH_TIMEOUT_SECONDS",
+        "SCHEDULED_JOB_SHUTDOWN_CANCEL_TIMEOUT_SECONDS",
+    ]
+    .into_iter()
+    .filter_map(|key| env.get(key).map(|value| (key.to_owned(), value.clone())))
+    .collect()
 }
