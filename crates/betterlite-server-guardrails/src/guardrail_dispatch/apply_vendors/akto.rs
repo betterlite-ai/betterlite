@@ -69,7 +69,7 @@ pub(super) fn build(
     })))
 }
 
-pub(super) fn guardrail_timeout(seconds: Option<i64>) -> Duration {
+pub(super) const fn guardrail_timeout(seconds: Option<i64>) -> Duration {
     match seconds {
         Some(positive @ 1..) => Duration::from_secs(positive.unsigned_abs()),
         Some(_) | None => section::DEFAULT_GUARDRAIL_TIMEOUT,

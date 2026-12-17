@@ -31,46 +31,41 @@ pub(super) fn build(
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
     let environment = SharedEnvironment(Arc::clone(&ports.environment));
-    let api_key = SecretString::from(required_value(
-        args.api_key
-            .as_ref()
-            .map(|key| key.expose_secret().to_owned()),
-        "DEEPKEEP_API_KEY",
-        PREFIX,
-        "api_key",
-        &environment,
-    )?);
-    let api_base = normalize_endpoint(&required_value(
-        args.api_base.clone(),
-        "DEEPKEEP_API_BASE",
-        PREFIX,
-        "api_base",
-        &environment,
-    )?);
-    let deepkeep_firewall_id = required_value(
-        args.firewall_id.clone(),
-        "DEEPKEEP_FIREWALL_ID",
-        PREFIX,
-        "deepkeep_firewall_id",
-        &environment,
-    )?;
-    let timeout = resolve_timeout(args.timeout, PREFIX, &environment)?;
-    let guard = DeepKeepGuardrail {
-        settings: Configured {
-            guardrail_name: args.name.clone(),
-            api_key,
-            api_base,
-            deepkeep_firewall_id,
-            unreachable_fallback: match args.unreachable_fallback {
-                ArgsFallback::FailClosed => UnreachableFallback::FailClosed,
-                ArgsFallback::FailOpen => UnreachableFallback::FailOpen,
-            },
-            timeout,
-        },
-        client: ports.client.client.clone(),
-    };
     Ok(LiveGuardrail::Vendor(Box::new(DeepKeepHook {
-        guard,
+        guard: DeepKeepGuardrail {
+            settings: Configured {
+                guardrail_name: args.name.clone(),
+                api_key: SecretString::from(required_value(
+                    args.api_key
+                        .as_ref()
+                        .map(|key| key.expose_secret().to_owned()),
+                    "DEEPKEEP_API_KEY",
+                    PREFIX,
+                    "api_key",
+                    &environment,
+                )?),
+                api_base: normalize_endpoint(&required_value(
+                    args.api_base.clone(),
+                    "DEEPKEEP_API_BASE",
+                    PREFIX,
+                    "api_base",
+                    &environment,
+                )?),
+                deepkeep_firewall_id: required_value(
+                    args.firewall_id.clone(),
+                    "DEEPKEEP_FIREWALL_ID",
+                    PREFIX,
+                    "deepkeep_firewall_id",
+                    &environment,
+                )?,
+                unreachable_fallback: match args.unreachable_fallback {
+                    ArgsFallback::FailClosed => UnreachableFallback::FailClosed,
+                    ArgsFallback::FailOpen => UnreachableFallback::FailOpen,
+                },
+                timeout: resolve_timeout(args.timeout, PREFIX, &environment)?,
+            },
+            client: ports.client.client.clone(),
+        },
         base: base.clone(),
     })))
 }

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,6 +9,9 @@ use super::super::live::LiveGuardrail;
 use super::super::tests::test_ports::ports;
 use super::super::tests::{install, runtime};
 use super::APPLY_ONLY;
+use crate::guardrails::callback_caps::traits::{
+    HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
+};
 use axum::Router;
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -24,7 +28,7 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
 use betterlite_guardrails::qualifire::wire::{BlockDetail, QualifireResponse};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 
 async fn held_vendor(params: &str) -> Arc<LiveGuardrail> {
     held_vendor_with_environment(params, &[]).await
@@ -78,16 +82,29 @@ async fn assert_held_builder(params: &str, class: &str) {
 
 #[test]
 fn apply_only_overrides_enable_only_apply_guardrail() {
-    assert!(APPLY_ONLY.apply_guardrail);
-    assert!(!APPLY_ONLY.filter_listed_models);
-    assert!(!APPLY_ONLY.request.pre_call);
-    assert!(!APPLY_ONLY.request.moderation);
-    assert!(!APPLY_ONLY.post_call.success);
-    assert!(!APPLY_ONLY.post_call.failure);
-    assert!(!APPLY_ONLY.headers.response_headers);
-    assert!(!APPLY_ONLY.headers.accepts_call_info);
-    assert!(!APPLY_ONLY.streaming.chunk);
-    assert!(!APPLY_ONLY.streaming.iterator);
+    assert_eq!(
+        APPLY_ONLY,
+        HookOverrides {
+            apply_guardrail: true,
+            filter_listed_models: false,
+            request: RequestHooks {
+                pre_call: false,
+                moderation: false,
+            },
+            post_call: PostCallHooks {
+                success: false,
+                failure: false,
+            },
+            headers: HeaderHooks {
+                response_headers: false,
+                accepts_call_info: false,
+            },
+            streaming: StreamingHooks {
+                chunk: false,
+                iterator: false,
+            },
+        }
+    );
 }
 
 struct PassThroughContract;
@@ -296,16 +313,19 @@ type ApplyOutcome = Result<GuardrailApiInputs, GuardrailFailure>;
 
 async fn generic_apply(
     response: &'static str,
-) -> (ApplyOutcome, Arc<Mutex<Vec<HeaderMap>>>, JoinHandle<()>) {
+) -> (
+    ApplyOutcome,
+    Arc<Mutex<Vec<HeaderMap>>>,
+    JoinSet<io::Result<()>>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = Router::new()
         .route("/beta/litellm_basic_guardrail_api", post(generic_response))
         .with_state((response, Arc::clone(&calls)));
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    let mut server = JoinSet::new();
+    server.spawn(axum::serve(listener, app).into_future());
     let api_base = format!("http://{address}");
     let params = format!(
         r#"{{"guardrail":"generic_guardrail_api","mode":"pre_call","api_base":"{api_base}","headers":{{"x-static-test":"present"}}}}"#
@@ -336,22 +356,22 @@ async fn generic_apply(
 
 #[tokio::test]
 async fn apply_generic_api_forwards_an_allowed_verdict_and_static_headers() {
-    let (outcome, calls, server) =
+    let (outcome, calls, mut server) =
         generic_apply(r#"{"action":"NONE","texts":["test input"]}"#).await;
     assert_eq!(outcome.unwrap().texts, Some(vec!["test input".to_owned()]));
     assert_eq!(calls.lock().unwrap()[0]["x-static-test"], "present");
-    server.abort();
+    server.abort_all();
 }
 
 #[tokio::test]
 async fn apply_generic_api_forwards_a_blocked_verdict() {
-    let (outcome, _calls, server) =
+    let (outcome, _calls, mut server) =
         generic_apply(r#"{"action":"BLOCKED","blocked_reason":"blocked"}"#).await;
     assert!(matches!(
         outcome,
         Err(GuardrailFailure::GuardrailRaised { .. })
     ));
-    server.abort();
+    server.abort_all();
 }
 
 #[test]

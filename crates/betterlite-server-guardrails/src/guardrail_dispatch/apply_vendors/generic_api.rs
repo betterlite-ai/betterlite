@@ -1,7 +1,5 @@
-use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_config::loader::EnvironmentLookup as _;
 use betterlite_config::sections::guardrail_params::base::UnreachableFallback as ArgsFallback;
 use betterlite_guardrails::generic_guardrail_api::contract::{
     GenericApiBuildError, GenericApiGuardrail,
@@ -17,7 +15,6 @@ use betterlite_guardrails::third_party_init_a::generic_api::GenericApiArgs;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::super::vendor_hook::SharedEnvironment;
 use super::contract_live;
 
 const API_BASE_VARIABLE: &str = "GENERIC_GUARDRAIL_API_BASE";
@@ -27,53 +24,42 @@ pub(super) fn build(
     args: &GenericApiArgs,
     _base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let api_base = args
         .api_base
         .clone()
         .filter(|base| !base.is_empty())
-        .or_else(|| {
-            environment
-                .lookup(API_BASE_VARIABLE)
-                .filter(|base| !base.is_empty())
-        })
+        .or_else(|| ports.environment.lookup(API_BASE_VARIABLE))
+        .filter(|base| !base.is_empty())
         .ok_or(GenericApiBuildError::MissingApiBase)?;
-    let trimmed_base = api_base.trim_end_matches('/');
-    let normalized_base = if trimmed_base.ends_with(GUARDRAIL_PATH) {
-        trimmed_base.to_owned()
-    } else {
-        format!("{trimmed_base}{GUARDRAIL_PATH}")
-    };
+    let trimmed = api_base.trim_end_matches('/');
+    let root = trimmed.strip_suffix(GUARDRAIL_PATH).unwrap_or(trimmed);
     if args.streaming_sampling_rate == Some(0) {
-        return Err(ApplyVendorError::from(
+        return Err(ApplyVendorError::GenericApi(
             GenericApiBuildError::InvalidSamplingRate,
         ));
     }
-    let timeout = match args.timeout {
-        Some(seconds) => Duration::try_from_secs_f64(seconds)
-            .map_err(GenericApiBuildError::UnrepresentableTimeout)?,
-        None => DEFAULT_TIMEOUT,
-    };
-    let settings = GenericGuardrailAPISettings::from_optional(Some(GuardrailOptions {
-        provider_params: None,
-        unreachable_fallback: Some(match args.unreachable_fallback {
-            ArgsFallback::FailClosed => UnreachableFallback::FailClosed,
-            ArgsFallback::FailOpen => UnreachableFallback::FailOpen,
-        }),
-        fail_on_error: Some(args.fail_on_error),
-        streaming_end_of_stream_only: args.streaming_end_of_stream_only,
-        streaming_sampling_rate: args.streaming_sampling_rate,
-        streaming_transform_mode: args.streaming_transform_mode,
-    }));
     let guard = GenericApiGuardrail {
         generic: GenericGuardrailAPI {
             api_key: args.api_key.clone(),
-            api_base: normalized_base,
+            api_base: format!("{root}{GUARDRAIL_PATH}"),
             headers: args.headers.clone().unwrap_or_default(),
-            settings,
+            settings: GenericGuardrailAPISettings::from_optional(Some(GuardrailOptions {
+                provider_params: None,
+                unreachable_fallback: Some(match args.unreachable_fallback {
+                    ArgsFallback::FailClosed => UnreachableFallback::FailClosed,
+                    ArgsFallback::FailOpen => UnreachableFallback::FailOpen,
+                }),
+                fail_on_error: Some(args.fail_on_error),
+                streaming_end_of_stream_only: args.streaming_end_of_stream_only,
+                streaming_sampling_rate: args.streaming_sampling_rate,
+                streaming_transform_mode: args.streaming_transform_mode,
+            })),
             provider_params: args.provider_specific_params.0.clone(),
             client: ports.client.client.clone(),
-            timeout,
+            timeout: args
+                .timeout
+                .map_or(Ok(DEFAULT_TIMEOUT), Duration::try_from_secs_f64)
+                .map_err(GenericApiBuildError::UnrepresentableTimeout)?,
         },
         extra_headers: args.extra_headers.clone().unwrap_or_default(),
     };

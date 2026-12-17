@@ -18,10 +18,10 @@ pub(super) fn build(
     _base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
     let environment = SharedEnvironment(Arc::clone(&ports.environment));
-    let provider_params = match &args.provider_params {
-        Some(params) => params.0.clone(),
-        None => BTreeMap::new(),
-    };
+    let provider_params = args
+        .provider_params
+        .as_ref()
+        .map_or_else(BTreeMap::new, |params| params.0.clone());
     let nexus = QostodianNexus::new(
         QostodianNexusParams {
             api_key: None,
