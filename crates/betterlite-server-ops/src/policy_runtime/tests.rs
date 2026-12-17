@@ -341,6 +341,7 @@ async fn refresh_reuses_handles() {
     drop(startup);
     let sync = before.sync.as_ref().unwrap();
     sync.sync_policies().await.unwrap();
+    assert_eq!(policy_names(&before), ["db-only", "legacy", "strict"]);
     assert_eq!(attachments(&before), [attachment("strict", Some("*"))]);
     sync.sync_attachments().await.unwrap();
     assert_eq!(policy_names(&before), ["db-only", "legacy", "strict"]);

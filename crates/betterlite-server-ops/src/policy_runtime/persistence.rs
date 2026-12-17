@@ -49,28 +49,45 @@ pub(super) struct Persistence<Client> {
     pub(super) attachments: Arc<Mutex<AttachmentRegistry>>,
 }
 
+#[derive(Clone, Copy)]
+enum Refresh {
+    Policies,
+    Attachments,
+}
+
+impl<Client: PolicyStorage> Persistence<Client> {
+    async fn refresh(&self, target: Refresh) -> Result<(), PolicySyncError> {
+        let client = &self.database.tables();
+        match target {
+            Refresh::Policies => {
+                sync_policies_from_db(&PolicyStore {
+                    client,
+                    registry: &self.policies,
+                    now: Utc::now,
+                })
+                .await?;
+            }
+            Refresh::Attachments => {
+                sync_attachments_from_db(&AttachmentStore {
+                    client,
+                    registry: &self.attachments,
+                    now: Utc::now,
+                })
+                .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl<Client: PolicyStorage> PolicySync for Persistence<Client> {
     async fn sync_policies(&self) -> Result<(), PolicySyncError> {
-        let store = PolicyStore {
-            client: &self.database.tables(),
-            registry: &self.policies,
-            now: Utc::now,
-        };
-        sync_policies_from_db(&store)
-            .await
-            .map_err(PolicySyncError::from)
+        self.refresh(Refresh::Policies).await
     }
 
     async fn sync_attachments(&self) -> Result<(), PolicySyncError> {
-        let store = AttachmentStore {
-            client: &self.database.tables(),
-            registry: &self.attachments,
-            now: Utc::now,
-        };
-        sync_attachments_from_db(&store)
-            .await
-            .map_err(PolicySyncError::from)
+        self.refresh(Refresh::Attachments).await
     }
 }
 
