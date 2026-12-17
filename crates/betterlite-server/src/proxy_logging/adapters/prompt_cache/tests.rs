@@ -21,12 +21,16 @@ use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
+use betterlite_logging::logging_state::types::{
+    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
+};
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_logging::passthrough_stream_logging::object::{
     StreamLoggingObject, StreamLoggingState, StreamSuccessCall, StreamSuccessDispatch,
 };
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::Redactor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::connect::{RedisCacheOptions, connect};
 use betterlite_redis::redis_client_reuse::breaker::{BreakerAdmission, BreakerOpen};
@@ -365,10 +369,10 @@ fn snapshot_logging_state() -> LoggingState {
         callback_dynamic_params: IndexMap::new(),
         trusted_callback_vars: Vec::new(),
         standard_built_in_tools_params: IndexMap::new(),
-        dynamic_callbacks: Default::default(),
+        dynamic_callbacks: DynamicCallbacks::default(),
         applied_guardrails: None,
-        request_logging: Default::default(),
-        callback_policy: Default::default(),
+        request_logging: RequestLoggingFlags::default(),
+        callback_policy: CallbackPolicy::default(),
     };
     let mut context = CorrelationContext::default();
     LoggingState::new(
@@ -377,7 +381,7 @@ fn snapshot_logging_state() -> LoggingState {
             context: &mut context,
             settings: CorrelationSettings::default(),
         },
-        &betterlite_redact::secret::Redactor::new(16).expect("the redactor"),
+        &Redactor::new(16).expect("the redactor"),
         || "trace-generated".to_owned(),
         || Duration::ZERO,
     )
