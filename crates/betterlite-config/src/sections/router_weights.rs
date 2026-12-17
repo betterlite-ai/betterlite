@@ -47,45 +47,55 @@ impl Section for Raw {
         tracing::warn!(
             "Key 'weights' is not a valid argument for Router.__init__(). Ignoring this key."
         );
-        match convert_source(source, lookup) {
-            Ok(weights) => Ok(weights),
-            Err(error) => {
-                tracing::warn!(%error, "ignoring invalid router_settings.weights");
-                Ok(None)
+        // Router.__init__ ignores the key, so resolve environment and numbers once here but never reject startup.
+        let invalid = ConfigError::InvalidScalar {
+            path: PATH.to_owned(),
+            value: false,
+        };
+        let groups = match source {
+            Source::Inline(groups) => groups,
+            Source::Environment(reference) => {
+                if !reference.starts_with("os.environ/") {
+                    tracing::warn!(%invalid, "ignoring invalid router_settings.weights");
+                    return Ok(None);
+                }
+                let text = match resolve_string(reference, PATH, lookup) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        tracing::warn!(%error, "ignoring invalid router_settings.weights");
+                        return Ok(None);
+                    }
+                };
+                match text.as_str() {
+                    "" => return Ok(None),
+                    _ => match parse_view::<Input>(&text) {
+                        Ok(view) => view.0,
+                        Err(error) => {
+                            tracing::warn!(%error, "ignoring invalid router_settings.weights");
+                            return Ok(None);
+                        }
+                    },
+                }
             }
-        }
-    }
-}
-
-// Router.__init__ ignores the key, so the boundary still resolves environment and numbers once here but never rejects startup.
-fn convert_source<L>(source: Source, lookup: &L) -> Result<Settings, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let invalid = ConfigError::InvalidScalar {
-        path: PATH.to_owned(),
-        value: false,
-    };
-    let groups = match source {
-        Source::Inline(groups) => groups,
-        Source::Environment(reference) => {
-            if !reference.starts_with("os.environ/") {
-                return Err(invalid);
-            }
-            let text = resolve_string(reference, PATH, lookup)?;
-            if text.is_empty() {
+            Source::Other(_) => {
+                tracing::warn!(%invalid, "ignoring invalid router_settings.weights");
                 return Ok(None);
             }
-            parse_view::<Input>(&text)?.0
+        };
+        let mut weights = Weights::new();
+        for (name, members) in groups {
+            match resolve_group(&name, members, lookup) {
+                Ok(group) => {
+                    weights.insert(name, group);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "ignoring invalid router_settings.weights");
+                    return Ok(None);
+                }
+            }
         }
-        Source::Other(_) => return Err(invalid),
-    };
-    let mut weights = Weights::new();
-    for (name, members) in groups {
-        let group = resolve_group(&name, members, lookup)?;
-        weights.insert(name, group);
+        Ok(Some(Box::new(weights)))
     }
-    Ok(Some(Box::new(weights)))
 }
 
 fn resolve_group(

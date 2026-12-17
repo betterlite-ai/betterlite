@@ -319,7 +319,17 @@ async fn key_generation_reads_configured_team_deployments_for_weights() {
     .await;
     seed_team(&fixture, "team-a", "{}").await;
     seed_team(&fixture, "team-b", "{}").await;
-    let state = state_for(&config_with_team_deployment(Some(&fixture.options.url)));
+    let database_line = format!("  database_url: {}\n", fixture.options.url.expose_secret());
+    let text = format!(
+        "general_settings:\n  master_key: {MASTER_KEY}\n{database_line}model_list:\n  - model_name: public\n    litellm_params: {{model: openai/public-upstream, api_key: k}}\n    model_info: {{id: dep-team-a, team_id: team-a, team_public_model_name: public}}\n"
+    );
+    let state = state_for(
+        &ConfigLoader {
+            lookup: BTreeMap::<String, String>::new(),
+        }
+        .load(&text)
+        .expect("the test config loads"),
+    );
     let app = application(&state);
     let own = post(
         &app,
@@ -345,20 +355,6 @@ async fn key_generation_reads_configured_team_deployments_for_weights() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("router settings exceed one MiB"), "{body}");
     fixture.close_async().await.expect("the fixture closes");
-}
-
-fn config_with_team_deployment(database: Option<&SecretString>) -> Config {
-    let database_line = database.map_or_else(String::new, |url| {
-        format!("  database_url: {}\n", url.expose_secret())
-    });
-    let text = format!(
-        "general_settings:\n  master_key: {MASTER_KEY}\n{database_line}model_list:\n  - model_name: public\n    litellm_params: {{model: openai/public-upstream, api_key: k}}\n    model_info: {{id: dep-team-a, team_id: team-a, team_public_model_name: public}}\n"
-    );
-    ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&text)
-    .expect("the test config loads")
 }
 
 // LiteLLM's admin-viewer branch refuses key management before any role fallback (route_checks.py L321-L323).

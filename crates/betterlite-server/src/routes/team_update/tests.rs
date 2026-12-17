@@ -195,7 +195,17 @@ async fn team_router_weights_accept_own_config_deployment_and_reject_foreign_or_
             r#"INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias) VALUES ('team-b', 'Beta');"#,
         )
         .await;
-    let state = state_for(&config_with_team_deployment(database.url()));
+    let text = format!(
+        "model_list:\n  - model_name: public\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: k\n    model_info:\n      id: dep-team-a\n      team_id: team-a\n      team_public_model_name: public\ngeneral_settings:\n  database_url: \"{}\"\n",
+        database.url()
+    );
+    let state = state_for(
+        &ConfigLoader {
+            lookup: BTreeMap::<String, String>::new(),
+        }
+        .load(&text)
+        .unwrap(),
+    );
     assert!(Slot::install(&state).await.is_some(), "the slot installs");
     let own = br#"{"team_id":"team-a","router_settings":{"weights":{"public":{"dep-team-a":1}}}}"#;
     let response = Box::pin(update_team_handler(
@@ -243,16 +253,6 @@ async fn team_router_weights_accept_own_config_deployment_and_reject_foreign_or_
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(String::from_utf8_lossy(&body).contains("router settings exceed one MiB"));
     database.close().await;
-}
-
-fn config_with_team_deployment(url: &str) -> Config {
-    ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&format!(
-        "model_list:\n  - model_name: public\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: k\n    model_info:\n      id: dep-team-a\n      team_id: team-a\n      team_public_model_name: public\ngeneral_settings:\n  database_url: \"{url}\"\n"
-    ))
-    .unwrap()
 }
 
 // the installed router cell the org move's model check reads, built from the same config the server state was
