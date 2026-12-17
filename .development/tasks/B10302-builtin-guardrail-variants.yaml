@@ -136,5 +136,5 @@ pitfalls:
   - "make_bedrock_api_request switches to InvokeGuardrailChecks when the args carry a checks map; build the ChecksEnvironment from the args' runtime endpoint, region and bearer token so that path is reachable."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1700
   max_new_expects: 0
