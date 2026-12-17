@@ -9,10 +9,11 @@ description: >-
 
 
   Started contract. `Started` is a struct in lifespan/started.rs; each public field below is the only instance, and
-  later code clones the Arc. B10298 makes every field except `guardrail_classes`, which this task adds as
+  later code clones the Arc. B10298 and the tasks its 12-17 cut made (B10372, B10378 to B10380) make every field
+  except `guardrail_classes`, which this task adds as
   `guardrail_classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>` (betterlite-server-guardrails guardrail_dispatch),
   and the five the guardrail boot below fills (guardrail_runtime, router_guardrails, tool_policies, policy_registry,
-  attachment_registry).
+  attachment_registry). The audit service is not a Started field: B10373 keeps it as private stop data.
 
   `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime and the spend report jobs; the server keeps its own request tracker);
   `store_slot: Arc<std::sync::OnceLock<Arc<PostgresStore>>>` and `availability: Arc<Availability>` (betterlite-db, made
@@ -31,27 +32,26 @@ description: >-
   `spend_counter_cache` and `cli_sso_cache` (`Arc<DualCache<LocalMemoryOps>>`, LiteLLM's two process-wide caches the
   usage Redis attaches to, L2614-L2615);
   `secrets: Arc<SecretLookup>` (betterlite-secret-managers); `environment: Arc<tokio::sync::Mutex<BTreeMap<String,
-  String>>>`; `overlay: Arc<tokio::sync::Mutex<OverlayState>>` (db_config_overlay; the live ProxyConfigState lives inside it); `proxy_config:
+  String>>>`; `config_sync: ConfigSync` (B10372, lifespan/started/config_sync.rs: pass_through, overlay,
+  config_overlay, runtime_overrides, route_installer and object_sync, each the one instance; the live ProxyConfigState
+  lives inside the overlay); `proxy_config:
   Arc<ProxyConfigState>` (betterlite-server-mcp proxy_config_state, built once from the loaded config, read-only, for
   B9948's ProxyDbObjects and the merged holders that take an Arc; it does not see later database overlays, B8613 notes
-  decision 1); `config_overlay: Arc<dyn ConfigOverlayPort>` (betterlite-server-ops
-  config_overlay_port); `runtime_overrides: Arc<RuntimeOverrides>` (betterlite-server-ops config_overlay_port, B10289); `router:
+  decision 1); `router:
   Arc<RouterHandle>` (betterlite-server proxy_router::handle, `RouterHandle::new(None)` before the response cache);
-  `callbacks: Arc<tokio::sync::RwLock<CallbackRegistry>>` (betterlite-logging registry, with
+  `callbacks` (betterlite-logging's CallbackRegistry behind an Arc'd RwLock, std's once B10376 lands, with
   callback_settings.max_callbacks); `proxy_logging: Arc<ProxyLogging>`; `guardrail_runtime:
   Arc<GuardrailRuntime<DatabaseGuardrailRows>>`; `router_guardrails: Arc<Vec<RouterGuardrail>>`; `tool_policies:
   Arc<std::sync::Mutex<ToolPolicyRegistry>>` (betterlite-db); `policy_registry: Arc<std::sync::Mutex<PolicyRegistry>>`
   and `attachment_registry: Arc<std::sync::Mutex<AttachmentRegistry>>` (betterlite-policy); `prompts:
   Arc<tokio::sync::RwLock<InMemoryPromptRegistry>>`; `agents: Arc<AgentRegistry>` (betterlite-auth); `plugins:
-  Arc<PluginRegistry>` (betterlite-server-ops plugin_routes); `pass_through: Arc<PassThroughState>` (betterlite-server
-  server_registries); `credentials: Arc<CredentialRegistry>` (betterlite-server credentials, the same Arc as
+  Arc<PluginRegistry>` (betterlite-server-ops plugin_routes); `credentials: Arc<CredentialRegistry>` (betterlite-server credentials, the same Arc as
   DeploymentSyncPorts.registry); `jwt_signer: Arc<JwtSignerSlot>` (betterlite-guardrails, empty; B8461's MCP
   upstream client reads it and B8254's initialize_mcp_jwt_signer fills it through B8521's HookPorts slot); `python_hooks: Arc<PythonHooks>` (Arc::ptr_eq
-  with LifespanInputs.python_hooks; start makes none); `audit: Arc<AuditService>` (betterlite-server-management, B10295);
-  `periodic_reloads: Arc<PeriodicReloads>`; `deployment_sync: Arc<dyn DeploymentSyncPort>`; `auto_router_catalog:
-  Arc<dyn AutoRouterCatalog>` (betterlite-server-inference router_preview_validation::catalog, the same
-  DeploymentSync); `model_reconcile_lock: ModelReconcileLock`; `model_read_through: Option<Arc<dyn
-  ModelReadThrough>>`; `gateway_requests: Arc<GatewayRequestAccumulator>`; `vantage_loggers: Arc<VantageLoggers>`;
+  with LifespanInputs.python_hooks; start makes none);
+  `periodic_reloads: Arc<PeriodicReloads>`; `model_reconcile_lock: ModelReconcileLock`; the reload sources, cached
+  config params, deployment sync, auto router catalog and model read-through (B10375's parts B10378 to B10380 make
+  and group them); `gateway_requests: Arc<GatewayRequestAccumulator>`; `vantage_loggers: Arc<VantageLoggers>`;
   `prometheus_registry: Arc<CollectorRegistry>` (multiprocess over `MultiProcessWriter::new(folder,
   std::process::id())?` when PROMETHEUS_MULTIPROC_DIR is set and not empty, a folder the writer refuses stops startup,
   `CollectorRegistry::default()` otherwise, made before anything registers a collector); `shutdown:
@@ -83,11 +83,12 @@ description: >-
 
   B10300's fields: `environment` is `Arc::new(environment.clone())` of the resolved map boot_guardrails hands B8521's
   HookPorts; `strict_modes` is `config.sections.guardrail_modes.strict` (LITELLM_STRICT_GUARDRAIL_MODES, default
-  true); `aws` is `AwsCredentialChain::from_environment(environment.clone(),
-  &chat.client, Arc::clone(&Started.secrets))`, built here because B8610 builds the server's chain over the same secrets
-  only at hand-off, after ClassPorts exists; `vertex` is `VertexCredentials { clock, executor }` from
+  true); `aws` is a clone of the lifespan's one `AwsCredentialChain`, the chain B10372's resolve step makes right
+  after the chat executor over the resolved environment and Started.secrets and keeps with the resolved values, so
+  build_classes takes it as an argument and builds no chain of its own (B8610 builds the server's chain only at
+  hand-off, after ClassPorts exists); `vertex` is `VertexCredentials { clock, executor }` from
   `credential_parts(&config, &chat.client, &aws)` (betterlite-server chat_setup::vertex_embedding, public since
-  B10300), the executor coercing to `Arc<dyn CredentialExecutor>` at the field; `usage_cache` is
+  B10300) over that same chain, the executor coercing to `Arc<dyn CredentialExecutor>` at the field; `usage_cache` is
   `internal_usage_cache()` of Started.proxy_logging, which start makes before the config load; `catalog` is
   `Arc::clone(&chat.bundled_catalog)`; `routes` is `RouteCatalog::parse(CATALOG)` (betterlite_core::routes::catalog)
   in an Arc, as guardrail_ports/tool_policy.rs parses it; `legacy_guardrails` is a clone of
@@ -101,10 +102,10 @@ description: >-
   (crates/betterlite-config/src/sections/legacy_guardrails.rs; ClassPorts already carries those settings for the legacy
   Lakera callback), read from `litellm_settings.add_function_to_prompt` with serde default false, LiteLLM's default
   (litellm/__init__.py L420-L422), and load it in that section's tests.rs as `legacy_config_function_prompt`.
-  The chain, the TLS policy and the route catalog can fail, so build_classes returns `Result<ClassPorts,
-  ClassPortsError>`, an enum in guardrail_classes/error.rs with `#[from]` variants over `ChainError`
-  (betterlite_bedrock credentials::chain), `TlsPolicyError` (betterlite_config::tls) and `RouteMetadataError`
-  (betterlite_core::routes), and LifespanError (lifespan/error.rs) gains `#[error(transparent)]
+  The TLS policy and the route catalog can fail, so build_classes returns `Result<ClassPorts,
+  ClassPortsError>`, an enum in guardrail_classes/error.rs with `#[from]` variants over `TlsPolicyError`
+  (betterlite_config::tls) and `RouteMetadataError` (betterlite_core::routes); a ChainError already stopped startup
+  in B10372's resolve step. LifespanError (lifespan/error.rs) gains `#[error(transparent)]
   GuardrailClasses(#[from] ClassPortsError)`, so a failure stops startup.
 
 
@@ -117,18 +118,21 @@ description: >-
   `Started.guardrail_classes`. The lifespan never calls init_callbacks. This task also builds Started.guardrail_runtime, router_guardrails, tool_policies, policy_registry and attachment_registry: in start(), right after the ClassStore, it calls B10296's boot_guardrails with that store, then start_configured (L7008-L7018) and B10295's init_policies (L7027-L7031), the place B10298 leaves for them.
 
 
-  Object store. B10298 builds DbObjectSync with `store: None`, since B10299's `object_store`
-  (lifespan/sync_wiring/object_store.rs) takes B10286's `DatabaseObjectRows` over the runtime and registries this task
-  makes. At that call in start(), after the database and the router, pass Started.database mapped to
+  Object store. B10372's sync step (crates/betterlite/src/lifespan/startup/sync.rs) calls B10299's build_object_sync
+  with `store: None`, since B10299's `object_store` (lifespan/sync_wiring/object_store.rs) takes B10286's
+  `DatabaseObjectRows` over the runtime and registries this task makes. That call runs after the database and the
+  router; there, pass Started.database mapped to
   `object_store(StoreInputs { .. })`: `rows` is `DatabaseObjectRows::new(handle.clone(), guardrail_runtime,
   policy_registry, attachment_registry, tool_policies)` over the Started Arcs; `reloads` is a ReloadInputs over
-  Started.periodic_reloads, the ReloadSources start made for the job bodies, Started.cache's settings and reinit, a
+  Started.periodic_reloads, the `reload_sources` B10378 makes (taken from its local before it moves into
+  Started.model_sync), Started.cache's settings and reinit, a
   SelectingSecretManager over Started.secrets' manager cell, the key_management_settings section and
   litellm_settings.ssl_verify (as config_load/secrets.rs passes it), SystemWriteClock,
   TokioPause, a ProxyLoggingFailureSink, WebsearchCallbacks and SemanticFilterSlotReload over Started.proxy_logging,
-  and LifespanInputs.semantic_filter_router; the SyncValues, overlay, environment, pass-through state and
-  config_params are the ones B10298's builders already share. Without a database it stays None: LiteLLM runs these
-  loaders (proxy_server.py L8243-L8277) only from add_deployment (L8177), which needs a prisma_client.
+  and LifespanInputs.semantic_filter_router; the SyncValues, overlay, environment and pass-through state are the ones
+  B10372's step already shares, and config_params is B10378's local. Without a database it stays None: LiteLLM runs these
+  loaders (proxy_server.py L8243-L8277) only from add_deployment (L8177), which needs a prisma_client. The object
+  sync stays the one Started.config_sync.object_sync holds, so this task adds no Started field for it.
 
 
   Shared. B8610 leaves the guardrail fields out of Shared, since Started gets their values here. Add
@@ -164,8 +168,8 @@ description: >-
   internal_usage_cache(), a catalog Arc::ptr_eq with the executor's bundled_catalog and an
   environment that looks up the resolved variables; a worker config object with add_function_to_prompt true reaches
   build_classes as true, and so does a config file setting litellm_settings.add_function_to_prompt;
-  `handoff_object_store_`: with a database the DbObjectSync start builds holds a store, and without one it holds none;
-  the test reads it from a `pub(in crate::lifespan) object_sync: Arc<DbObjectSync>` field this task adds to Started.
+  `handoff_object_store_`: with a database Started.config_sync.object_sync holds a store, and without one it holds
+  none. A B10372 sync test in startup/sync/tests.rs that runs with a database and expects no store changes to expect it.
   In state/shared/tests.rs (names start with
   `shared_classes_`): Shared.guardrails.runtime, router_list and classes, Shared.policy_registry and
   Shared.attachment_registry are Arc::ptr_eq with the StartupOutputs values. Names starting with `shared_policies_`: Shared.policies is Arc::ptr_eq with the StartupOutputs value, and a policy added through it is visible through Started.policies. No oracle case: the order is not visible to a client.
@@ -206,7 +210,7 @@ dod:
     proof: [handoff-tests]
   - text: The legacy_guardrails section reads litellm_settings.add_function_to_prompt, false when absent.
     proof: [function-prompt-config]
-  - text: With a database, the object sync start builds carries the DatabaseObjectStore over Started's guardrail runtime and registries in place of B10298's None.
+  - text: With a database, Started.config_sync.object_sync carries the DatabaseObjectStore over Started's guardrail runtime and registries in place of the None B10372's sync step passes.
     proof: [object-store]
   - text: Shared.guardrails (runtime, router list, classes), policy_registry and attachment_registry are the ones Started holds.
     proof: [shared-classes]
@@ -223,7 +227,7 @@ checks:
       run: grep -q 'fn legacy_config_function_prompt' crates/betterlite-config/src/sections/legacy_guardrails/tests.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::legacy_guardrails::/)'
     - id: object-store
       why: start still passes no store with a database, so the guardrail, policy and other database loaders never run
-      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::guardrail_classes::.*handoff_object_store_/)'
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::guardrail_classes::.*handoff_object_store_/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::sync::/)'
     - id: shared-classes
       why: Shared builds its own GuardrailClasses, runtime or registries, or lacks a guardrail field
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_classes_/)'
@@ -234,6 +238,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "Every startup and shutdown step, the shared values and their order: B10286 to B10299. The other Shared fields, the hand-off and running the binaries through the lifespan: B8610."
+  - "The sync step, the lifespan's one AWS chain and Started.config_sync with its object sync: B10372. ReloadSources and the cached config params: B10378. The audit service and its drain: B10373."
   - "The vendor hook seam and the ClassPorts struct with its vendor fields: B10300. The vendor kinds that read those fields: B10301 to B10308 and B9460. Filling the embedder slot: B8790."
   - "Routing plugin resolution in place of B10296's refusal: B363. The policy runtime in place of B10295's refusal: B9320; this task only carries it into Started and Shared. McpRegistry and VectorStores: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot, from app::callbacks::start."

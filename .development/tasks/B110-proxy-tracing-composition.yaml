@@ -8,8 +8,8 @@ description: >-
   tests. The module takes explicit TelemetryInputs: B8742's live callback catalog, the single
   B8910 logger runtime (built below with B10007), B8911's optional started receiver, B198's request context and the
   resolved config. No additional logger registry, environment snapshot, provider or auth
-  lookup is created. This task adds its own call sites and fields: the lifespan step, the Started,
-  StartupOutputs and Shared fields and the registry hand-over below are all in its scope.
+  lookup is created. This task adds its own call sites and fields: the lifespan step and the Started,
+  StartupOutputs and Shared trace_receiver fields below are in its scope.
 
   Expose start, mount and the auth/management adapters. start runs after B8742 finishes
   init_callbacks, before the first request, and publishes B8910's selected provider only when
@@ -28,25 +28,25 @@ description: >-
   block last at shutdown. B8374's lifespan calls `StartupSteps::start_tracing` at that position (lifespan/startup.rs
   `tracing()`, only when config.sections.agent_tracing.enabled) and B10298's stop closes the session after every other
   step, but B10294's production impl answers None. Reshape it in crates/betterlite/src/lifespan/ports.rs to
-  `start_tracing(&self, config: &Config, callbacks: &Arc<tokio::sync::RwLock<CallbackRegistry>>)` answering
+  `start_tracing(&self, config: &Config, callbacks: &Arc<std::sync::RwLock<CallbackRegistry>>)` answering
   `Option<TraceStart>`, where `TraceStart { session: Box<dyn TracingSession>, receiver: Arc<dyn TraceRuntime> }`
   (B3867's tracing_routes::receiver::TraceRuntime), and update the recording fakes in lifespan/tests.rs (at its
-  1000-line cap, so the fake changes must not grow it) and proxy_cli/tests/doubles.rs. ProductionStartup's impl
+  1000-line cap, so the fake changes must not grow it) and proxy_cli/tests/doubles.rs. The std lock is the one B10376
+  puts around Started.callbacks, since request logging reads the registry from sync code. ProductionStartup's impl
   (production.rs) calls a new module, crates/betterlite/src/lifespan/production/tracing.rs (declared with `mod
   tracing;` in production.rs, tests in production/tracing/tests.rs): it builds this task's receiver and spend logger
-  factories from app::callbacks::telemetry over the config, takes the write lock on the one CallbackRegistry Started
-  carries, and runs B8911's `trace_lifecycle::start(true, &factory, &loggers, &mut registry)`. A missing native store
-  is the warned unavailable receiver below, so the step answers None and the routes answer 501. The TracingSession impl
-  holds B8911's TraceSession and the same callbacks Arc, and its close takes the write lock and calls
-  `TraceSession::close`, so the automatic spend logger leaves the registry once. The success handler reads
-  the CallbackRegistry that B10313's application() (server.rs, async) builds with `CallbackRegistry::new` and moves into
-  LoggingWiring, not Started's, and StartupOutputs does not carry Started's. Add `callbacks:
-  Arc<tokio::sync::RwLock<CallbackRegistry>>` to StartupOutputs (Started::outputs in lifespan/handoff.rs copies Started's Arc), and in application()
-  replace that `CallbackRegistry::new` with the registry taken out of it (a fresh one swapped in under the write
-  lock), before B8742 fills it; only this step writes Started.callbacks before application() runs. The spend logger
-  then reaches success events. At stop the close still flushes the spend batch, and its removal finds nothing, unseen
-  since it runs after the last request. server/tests.rs gets `startup_callbacks_reach_the_success_handler`: a logger
-  registered on StartupOutputs.callbacks before application() sees a success event sent through state.logging.success. Started (lifespan/started.rs) keeps the
+  factories from app::callbacks::telemetry over the config and runs B8911's `trace_lifecycle::start` over the one
+  CallbackRegistry Started carries. A missing native store is the warned unavailable receiver below, so the step
+  answers None and the routes answer 501. The TracingSession impl holds B8911's TraceSession and the same callbacks
+  Arc, and its close calls `TraceSession::close`, so the automatic spend logger leaves the registry once. Both B8911
+  functions hold `&mut CallbackRegistry` across their awaits today, so change them (betterlite-server-ops
+  trace_lifecycle.rs and trace_lifecycle/session.rs) to take the `&std::sync::RwLock<CallbackRegistry>` and to hold
+  `write().unwrap_or_else(PoisonError::into_inner)` only around their register and remove_from_list loops: start
+  takes the guard after the receiver has started, and close drops it before it awaits the spend batch shutdown.
+  Their tests in trace_lifecycle/tests.rs and tests/support.rs wrap the registry the same way.
+  B10376 hands that one registry to application() through StartupOutputs and Shared, and the success handler reads it,
+  so the spend logger this step registers reaches success events with no hand-over in this task. At stop the close
+  flushes the spend batch and takes the spend logger out of that same registry, after the last request. Started (lifespan/started.rs) keeps the
   receiver as `trace_receiver: Option<Arc<dyn TraceRuntime>>`; B8610's StartupOutputs (betterlite-server
   server/inputs.rs) and Shared (state/shared.rs) gain the same field, Started::outputs (crates/betterlite/src/lifespan/handoff.rs)
   copies it, every Shared and StartupOutputs literal in the files below gets it, and TelemetryInputs takes the
@@ -177,6 +177,10 @@ scope:
     - crates/betterlite/src/proxy_cli/tests/doubles.rs
     - tools/oracle/cases/http/otel-composition/**
     - tools/oracle/cases/http/trace-runtime/**
+    - crates/betterlite-server-ops/src/trace_lifecycle.rs
+    - crates/betterlite-server-ops/src/trace_lifecycle/session.rs
+    - crates/betterlite-server-ops/src/trace_lifecycle/tests.rs
+    - crates/betterlite-server-ops/src/trace_lifecycle/tests/support.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1423-L1451
@@ -220,16 +224,13 @@ dod:
     proof: [receiver-boot-tests]
   - text: The lifespan step at LiteLLM's tracing position starts B8911's receiver and spend logger over the one CallbackRegistry, Started, StartupOutputs and Shared carry the receiver, and the session close removes the spend logger once.
     proof: [tracing-step-tests, trace-receiver-handoff]
-  - text: A logger the tracing step registers on Started.callbacks receives the success events of the handler application() builds.
-    proof: [trace-registry-handover]
+  - text: B8911's trace_lifecycle start and close take the std lock and hold its write guard only around their registry loops, never across an await.
+    proof: [trace-lifecycle-lock]
   - text: The lifespan and proxy CLI tests still pass with the reshaped start_tracing.
     proof: [tracing-lifespan-regression]
 checks:
   optional: []
   commands:
-    - id: trace-registry-handover
-      why: the spend logger sits in a registry no success event reaches
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::tests::startup_callbacks_reach_the_success_handler/)'
     - id: tracing-boot-tests
       why: HTTP requests never reach the real callback graph or export an orphaned, duplicated or incorrectly timed span.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::telemetry::tests::tracing::/)'
@@ -242,6 +243,9 @@ checks:
     - id: tracing-step-tests
       why: the production start_tracing still answers None with a working factory, registers a second spend logger, or close leaves it registered
       run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tracing::/)'
+    - id: trace-lifecycle-lock
+      why: B8911's start or close still takes a bare registry, so the tracing step holds a std guard across an await or cannot reach Started.callbacks
+      run: grep -q 'RwLock<CallbackRegistry>' crates/betterlite-server-ops/src/trace_lifecycle.rs && grep -q 'RwLock<CallbackRegistry>' crates/betterlite-server-ops/src/trace_lifecycle/session.rs && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^trace_lifecycle::/)'
     - id: trace-receiver-handoff
       why: the receiver the step started never reaches Started and the trace routes
       run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_trace_receiver/)'
@@ -281,12 +285,14 @@ out_of_scope:
   - docker-compose.tracing.yml and tracing-config.yaml are B5075. No deployment file is changed here.
   - B8374/B8613 own the rest of proxy_server.py startup/shutdown, B8380-B8385/B8590 config operations, B8399 proxy logging, and B124's named route/config parts the remaining functions; this task owns only the two application handoffs referenced above.
   - B052/B757 own auth ordering, B1228 management payload construction, B3858 legacy service/management methods, and B8870 under B124 tenant destination resolution/delivery integration. Existing B8626/B8701/B8728 MCP mounts and B8720's missing MCP carrier integration are not rebuilt here.
+  - "Started.callbacks behind the std RwLock, its StartupOutputs member and Shared field, and the success handler reading it in application(): B10376."
 pitfalls:
   - Publishing before init_callbacks creates a second generic provider and separates HTTP roots from preset LLM spans.
   - Attaching identity inside the auth phase loses it when that phase restores its context; destinations intentionally attach earlier.
   - Trace query dependencies check the master key even when no receiver exists, so query-without-master-key must not be flattened to the ordinary unavailable response.
   - A client HTTP response comparison alone cannot prove OTel export; the boot tests must inspect the actual recorder's span graph.
   - The caller must merge the existing trace router once; registering its paths a second time panics during axum construction.
+  - "Passing a std write guard into trace_lifecycle::start or TraceSession::close as they are holds it across the receiver start and the batch shutdown awaits: clippy's await_holding_lock refuses that, and the step future loses Send."
 budget:
   max_changed_lines: 1500
   max_new_expects: 0
