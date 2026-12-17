@@ -31,17 +31,22 @@ async fn held(base: &str) -> LiveGuardrail {
         ("PILLAR_API_KEY".to_owned(), "env-key".to_owned()),
         ("PILLAR_API_BASE".to_owned(), base.to_owned()),
     ]));
-    let (registry, store) = runtime(settings);
-    install(&registry, "scan", PARAMS).await;
-    let handler = registry.handler().read().await;
-    let callback = handler.all_callbacks().next().unwrap();
+    let (installed, store) = runtime(settings);
+    install(&installed, "scan", PARAMS).await;
+    let callback = {
+        let handler = installed.handler().read().await;
+        installed
+            .registry()
+            .get_initialized_guardrail_callback(&handler, "guard-scan")
+            .unwrap()
+    };
 
     assert!(matches!(
-        LiveGuardrail::build(callback, &ports()),
+        LiveGuardrail::build(&callback, &ports()),
         Err(ClassBuildError::Pillar(PillarBuildError::Runtime(error)))
             if matches!(*error, PillarRuntimeError::MissingApiKey)
     ));
-    LiveGuardrail::build(callback, &store.ports).unwrap()
+    LiveGuardrail::build(&callback, &store.ports).unwrap()
 }
 
 #[tokio::test]
