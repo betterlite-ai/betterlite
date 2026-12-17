@@ -70,7 +70,7 @@ impl BedrockVendor {
         which: InputHook,
     ) -> BoxFuture<'call, Result<(), GuardrailFailure>> {
         Box::pin(async move {
-            scan_input(&self.runtime, body, route_kind, which)
+            Box::pin(scan_input(&self.runtime, body, route_kind, which))
                 .await
                 .map_err(|failure| hook_to_guardrail(failure, &self.runtime.base, body))
         })
@@ -102,7 +102,7 @@ impl BedrockVendor {
             chunks,
             started: Instant::now(),
         };
-        let streamed = streaming_iterator_hook(hook).await;
+        let streamed = Box::pin(streaming_iterator_hook(hook)).await;
         let yielded =
             streamed.map_err(|failure| hook_to_guardrail(failure, &self.runtime.base, &*data))?;
         for chunk in yielded {
@@ -153,7 +153,7 @@ impl VendorHook for BedrockVendor {
         reply: &'call mut GuardrailValue,
     ) -> BoxFuture<'call, Result<Option<GuardrailValue>, GuardrailFailure>> {
         Box::pin(async move {
-            post_call_success_hook(&self.runtime, request, reply)
+            Box::pin(post_call_success_hook(&self.runtime, request, reply))
                 .await
                 .map_err(|failure| hook_to_guardrail(failure, &self.runtime.base, request))
                 .map(|()| Some(reply.clone()))

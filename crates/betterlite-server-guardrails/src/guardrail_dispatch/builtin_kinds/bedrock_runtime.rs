@@ -106,13 +106,13 @@ pub(super) async fn apply_batch_guardrail(
         cache_ttl_seconds: SCAN_CACHE_TTL_SECONDS,
         tool_results_only: false,
     };
-    apply_batch(
+    Box::pin(apply_batch(
         &mut invocation,
         inputs,
         input_type,
         &runtime.aws,
         &runtime.client,
-    )
+    ))
     .await
 }
 async fn scan_call(runtime: &ProductionHookRuntime, call: ScanCall<'_>) -> ScanResult {
@@ -145,9 +145,14 @@ async fn scan_call(runtime: &ProductionHookRuntime, call: ScanCall<'_>) -> ScanR
         logging_event_type: Some(event),
     };
     let mut invocation = runtime.invocation(request_data, None);
-    let scanned = make_bedrock_api_request(&mut invocation, scan, &runtime.aws, &runtime.client)
-        .await
-        .map_err(guardrail_to_hook)?;
+    let scanned = Box::pin(make_bedrock_api_request(
+        &mut invocation,
+        scan,
+        &runtime.aws,
+        &runtime.client,
+    ))
+    .await
+    .map_err(guardrail_to_hook)?;
     convert(&scanned).ok_or_else(|| failed("the Bedrock guardrail response could not be encoded"))
 }
 impl GuardrailContract for ProductionHookRuntime {
