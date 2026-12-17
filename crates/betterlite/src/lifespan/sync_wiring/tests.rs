@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod database_ui;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::Future;

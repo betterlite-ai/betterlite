@@ -289,10 +289,14 @@ async fn rows_owned_database_delegates_environment_and_config_row_writes() {
     let sealed = owned
         .seal_environment(&plaintext)
         .expect("the environment values seal");
-    assert_ne!(
-        sealed.get("OPENAI_API_KEY"),
-        plaintext.get("OPENAI_API_KEY")
-    );
+    assert_eq!(sealed.len(), 1_usize);
+    let sealed_key = sealed
+        .get("OPENAI_API_KEY")
+        .expect("the sealed environment keeps its key");
+    let plain_key = plaintext
+        .get("OPENAI_API_KEY")
+        .expect("the plaintext environment holds its key");
+    assert_ne!(sealed_key, plain_key);
     let environment_key = format!("{CONFIG_CACHE_PREFIX}environment_variables");
     cache
         .async_set_cache(
