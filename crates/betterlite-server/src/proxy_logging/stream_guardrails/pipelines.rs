@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::future::Future;
 
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
@@ -114,25 +113,22 @@ impl<T> PipelineRunner<T> for StreamGuardrails
 where
     T: PipelineTranslation,
 {
-    fn execute_steps<'call>(
+    async fn execute_steps<'call>(
         &'call self,
         request: ExecuteSteps<'call, T>,
-    ) -> impl Future<Output = Result<PipelineExecutionResult, PipelineExecError>> + Send + 'call
-    {
-        async move {
-            let Some(parts) = &self.parts else {
-                // the source answers no pipelines without parts, and the result handler then stops the stream
-                return Ok(PipelineExecutionResult {
-                    terminal_action: PipelineAction::Block,
-                    step_results: Vec::new(),
-                    modified_data: None,
-                    error_message: Some(MISSING_PARTS.to_owned()),
-                    modify_response_message: None,
-                    original_exception: None,
-                });
-            };
-            parts.pipelines.executor.execute_steps(request).await
-        }
+    ) -> Result<PipelineExecutionResult, PipelineExecError> {
+        let Some(parts) = &self.parts else {
+            // the source answers no pipelines without parts, and the result handler then stops the stream
+            return Ok(PipelineExecutionResult {
+                terminal_action: PipelineAction::Block,
+                step_results: Vec::new(),
+                modified_data: None,
+                error_message: Some(MISSING_PARTS.to_owned()),
+                modify_response_message: None,
+                original_exception: None,
+            });
+        };
+        parts.pipelines.executor.execute_steps(request).await
     }
 }
 

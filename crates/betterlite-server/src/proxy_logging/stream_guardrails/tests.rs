@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_core::routes::catalog::RouteCatalog;
@@ -26,7 +25,6 @@ use betterlite_policy::pipeline::{
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
-use serde_json::json;
 
 use super::entry::CallbackStream;
 use super::error::StreamPartsError;
@@ -323,17 +321,13 @@ async fn stream_guardrails_default_apply_guardrail_answers_the_inputs_and_masks_
     assert!(!guardrail.mask_response_content());
 }
 
-fn pipeline_pair(policy: &str, mode: PipelineMode, guardrail: &str) -> JsonValue {
-    json!([policy, {"mode": mode, "steps": [{"guardrail": guardrail}]}])
-}
-
 fn pipeline_data() -> RequestData {
-    let stored = json!({"metadata": {"_guardrail_pipelines": [
-        pipeline_pair("streamed", PipelineMode::PostCall, "scan"),
-        pipeline_pair("assembled", PipelineMode::PostCall, "slow"),
-        pipeline_pair("early", PipelineMode::PreCall, "scan"),
-    ]}});
-    serde_json::from_value(stored).unwrap()
+    let stored = r#"{"metadata": {"_guardrail_pipelines": [
+        ["streamed", {"mode": "post_call", "steps": [{"guardrail": "scan"}]}],
+        ["assembled", {"mode": "post_call", "steps": [{"guardrail": "slow"}]}],
+        ["early", {"mode": "pre_call", "steps": [{"guardrail": "scan"}]}]
+    ]}}"#;
+    serde_json::from_str(stored).unwrap()
 }
 
 #[rstest]
@@ -359,27 +353,24 @@ async fn stream_guardrails_pipeline_source_answers_the_streamable_post_call_pipe
     assert_eq!(routes(&translations.asked), [Some(ROUTE.to_owned())]);
 }
 
-fn model_request(metadata: &JsonValue) -> RequestData {
-    serde_json::from_value(json!({"model": "gpt", "metadata": metadata})).unwrap()
+fn model_request(metadata: &str) -> RequestData {
+    serde_json::from_str(&format!(r#"{{"model": "gpt", "metadata": {metadata}}}"#)).unwrap()
 }
 
 #[tokio::test]
 async fn stream_guardrails_model_level_guardrails_merge_only_with_a_router() {
     let translations = Arc::new(FakeTranslations::new(StreamTranslation::Absent));
     let routed = guards(Vec::new(), Some(parts(Arc::clone(&translations), true))).await;
-    let mut merged = model_request(&json!({}));
+    let mut merged = model_request("{}");
     routed.merge_model_level_guardrails(&mut merged);
-    assert_eq!(
-        merged,
-        model_request(&json!({"guardrails": ["model-guard"]}))
-    );
-    let mut unreadable = model_request(&json!("not an object"));
+    assert_eq!(merged, model_request(r#"{"guardrails": ["model-guard"]}"#));
+    let mut unreadable = model_request(r#""not an object""#);
     routed.merge_model_level_guardrails(&mut unreadable);
-    assert_eq!(unreadable, model_request(&json!("not an object")));
+    assert_eq!(unreadable, model_request(r#""not an object""#));
     let unrouted = guards(Vec::new(), Some(parts(translations, false))).await;
-    let mut kept = model_request(&json!({}));
+    let mut kept = model_request("{}");
     unrouted.merge_model_level_guardrails(&mut kept);
-    assert_eq!(kept, model_request(&json!({})));
+    assert_eq!(kept, model_request("{}"));
 }
 
 fn pipeline_result(
@@ -401,7 +392,7 @@ fn pipeline_result(
 async fn stop_for(result: PipelineExecutionResult) -> (Option<PipelineStop>, RequestData) {
     let translations = Arc::new(FakeTranslations::new(StreamTranslation::Absent));
     let listed = guards(Vec::new(), Some(parts(translations, false))).await;
-    let mut data = model_request(&json!({}));
+    let mut data = model_request("{}");
     let stop = listed.handle_pipeline_result(result, &mut data, "policy", &[text("hello")]);
     (stop, data)
 }
@@ -410,11 +401,11 @@ async fn stop_for(result: PipelineExecutionResult) -> (Option<PipelineStop>, Req
 async fn stream_guardrails_allowed_result_does_not_stop_and_keeps_metadata_writes() {
     let mut result = pipeline_result(PipelineAction::Allow, None);
     let written: PolicyJsonValue =
-        serde_json::from_value(json!({"metadata": {"note": "kept"}})).unwrap();
+        serde_json::from_str(r#"{"metadata": {"note": "kept"}}"#).unwrap();
     result.modified_data = Some(written);
     let (stop, data) = stop_for(result).await;
     assert!(stop.is_none());
-    assert_eq!(data, model_request(&json!({"note": "kept"})));
+    assert_eq!(data, model_request(r#"{"note": "kept"}"#));
 }
 
 #[tokio::test]
@@ -476,7 +467,7 @@ async fn stream_guardrails_modify_response_carries_the_buffered_items_and_reques
 }
 
 fn missing_step() -> PipelineStep {
-    serde_json::from_value(json!({"guardrail": "missing"})).unwrap()
+    serde_json::from_str(r#"{"guardrail": "missing"}"#).unwrap()
 }
 
 // One post_call run of the given steps through the source's runner
@@ -526,7 +517,7 @@ async fn stream_guardrails_without_parts_no_pipeline_runs_and_a_result_fails_clo
     let result = run_steps(&listed, &[missing_step()]).await;
     assert_eq!(result.terminal_action, PipelineAction::Block);
     assert!(result.step_results.is_empty());
-    let mut data = model_request(&json!({}));
+    let mut data = model_request("{}");
     let stop = listed.handle_pipeline_result(result, &mut data, "policy", &[]);
     let Some(PipelineStop::Error(error)) = stop else {
         panic!("expected the missing parts error");
@@ -535,7 +526,7 @@ async fn stream_guardrails_without_parts_no_pipeline_runs_and_a_result_fails_clo
         error.to_string(),
         "the streaming guardrail pipelines cannot run before the stream parts are installed"
     );
-    let mut kept = model_request(&json!({}));
+    let mut kept = model_request("{}");
     listed.merge_model_level_guardrails(&mut kept);
-    assert_eq!(kept, model_request(&json!({})));
+    assert_eq!(kept, model_request("{}"));
 }

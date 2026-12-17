@@ -196,15 +196,14 @@ impl ProxyLogging {
         } else {
             None
         };
+        let callbacks = parts
+            .configured_callbacks
+            .into_iter()
+            .map(CallbackEntry::Named)
+            .collect();
         Ok(Self {
             core,
-            callbacks: RwLock::new(
-                parts
-                    .configured_callbacks
-                    .into_iter()
-                    .map(CallbackEntry::Named)
-                    .collect(),
-            ),
+            callbacks: RwLock::new(callbacks),
             guardrail_sources: RwLock::new(Vec::new()),
             proxy_callback_sources: RwLock::new(Vec::new()),
             proxy_hook_mapping: RwLock::new(BTreeMap::new()),

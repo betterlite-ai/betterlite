@@ -188,7 +188,7 @@ impl ProxyCallback for Quiet {
         HookOverrides::default()
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "quiet"
     }
 
@@ -421,11 +421,8 @@ fn pipeline_execution() -> PipelineExecution {
 }
 
 pub(super) fn parts(translations: Arc<FakeTranslations>, with_router: bool) -> StreamParts {
-    let deployments: Option<Arc<dyn DeploymentGuardrails + Send + Sync>> = if with_router {
-        Some(Arc::new(FakeDeployments))
-    } else {
-        None
-    };
+    let deployments = with_router
+        .then(|| -> Arc<dyn DeploymentGuardrails + Send + Sync> { Arc::new(FakeDeployments) });
     StreamParts {
         pipelines: Arc::new(pipeline_execution()),
         translations,

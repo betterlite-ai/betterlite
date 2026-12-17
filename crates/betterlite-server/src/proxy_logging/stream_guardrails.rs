@@ -5,7 +5,6 @@ mod pipelines;
 mod stops;
 mod tests;
 
-use std::future::Future;
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -59,19 +58,16 @@ pub trait StreamTranslations: Send + Sync {
 pub struct CallbackContract(pub Arc<dyn ProxyCallback>);
 
 impl GuardrailContract for CallbackContract {
-    fn apply_guardrail(
+    async fn apply_guardrail(
         &self,
         inputs: GuardrailApiInputs,
         request_data: &mut Object,
         input_type: GuardrailInputType,
         _logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        // The boxed future borrows self and request_data under one lifetime, so the async block holds both apart
-        async move {
-            self.0
-                .apply_guardrail(inputs, request_data, input_type)
-                .await
-        }
+    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
+        self.0
+            .apply_guardrail(inputs, request_data, input_type)
+            .await
     }
 }
 
