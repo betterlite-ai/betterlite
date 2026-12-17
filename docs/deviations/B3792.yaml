@@ -1,0 +1,9 @@
+task: B3792
+deviations:
+  - what: Protect response debug logs show the verdict action and HTTP status and omit the response body on both paths.
+    why: A result can contain private text and complete modified messages. Logging those values would expose conversation data.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/prompt_security/prompt_security.py#L298-L302
+  - what: Protect rejects oversized response headers and bodies.
+    why: The proxy caps header bytes and uses the same response body limit as Prompt Security file sanitization.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/prompt_security/prompt_security.py#L295-L296
+kept_bugs: []

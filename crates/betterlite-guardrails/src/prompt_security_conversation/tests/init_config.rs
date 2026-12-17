@@ -1,0 +1,69 @@
+#![cfg(test)]
+
+use super::support::{SLOTS, args, environment, guard};
+use super::{Options, PromptSecurity, SetupError};
+use crate::generic_guardrail_contracts::StreamingTransformMode;
+use crate::guardrail_registry::classes::ClassBuildError;
+use reqwest::Client;
+use std::time::Duration;
+
+#[test]
+fn defaults_and_polling() {
+    let built = guard();
+    assert_eq!(
+        built.streaming_transform_mode,
+        StreamingTransformMode::BlockOnly
+    );
+    let settings = built.files.settings;
+    assert_eq!(settings.max_poll_attempts, 30);
+    assert_eq!(settings.poll_interval, Duration::from_secs(2));
+    assert_eq!(settings.request_timeout, Duration::from_secs(600));
+    assert_eq!(settings.file_sanitization_timeout, Duration::from_secs(30));
+    assert!(settings.fail_open);
+    assert!(settings.block_on_file_modify);
+    assert_eq!(built.user, None);
+    assert_eq!(built.system_prompt, None);
+}
+
+#[test]
+fn independent_timeouts_and_flags() {
+    let mut config = args();
+    config.timeout = Some(0.5_f64);
+    config.streaming_transform_mode = Some(StreamingTransformMode::IncrementalDiff);
+    config.file_sanitization_fail_open = Some(false);
+    config.block_on_file_modify = Some(false);
+    let options = Options {
+        user: None,
+        system_prompt: None,
+        check_tool_results: None,
+        file_sanitization_timeout: Some(Duration::ZERO),
+    };
+    let built =
+        PromptSecurity::new(&config, options, &environment(), Client::default(), SLOTS).unwrap();
+    assert_eq!(
+        built.streaming_transform_mode,
+        StreamingTransformMode::IncrementalDiff
+    );
+    let settings = built.files.settings;
+    assert_eq!(settings.request_timeout, Duration::from_millis(500));
+    assert_eq!(settings.file_sanitization_timeout, Duration::ZERO);
+    assert!(!settings.fail_open);
+    assert!(!settings.block_on_file_modify);
+}
+
+#[test]
+fn negative_timeout_is_invalid() {
+    let mut config = args();
+    config.timeout = Some(-1.0_f64);
+    let Err(error) = PromptSecurity::new(
+        &config,
+        Options::default(),
+        &environment(),
+        Client::default(),
+        SLOTS,
+    ) else {
+        panic!("negative timeout accepted");
+    };
+    assert!(matches!(error, SetupError::Timeout(_)));
+    assert!(ClassBuildError::from(error).skips_startup());
+}
