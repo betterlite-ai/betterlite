@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
@@ -7,14 +9,17 @@ use betterlite_logging::logging_pre_post::env::{
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_provider::api::rerank_operations::logging;
+use betterlite_provider::vertex_media_dispatch::audio::AudioError;
 use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -154,4 +159,18 @@ impl AudioContext for ServerState {
     fn resources(&self) -> (&ChatExecutor, Option<&ServerState>) {
         (&self.executor, Some(self))
     }
+}
+pub(crate) async fn transcribe_vertex_audio(
+    server: &ServerState,
+    deployment: &ChatDeployment,
+    model: &str,
+    data: &JsonObject,
+    upload: &ProcessedAudioFile,
+    mint: &dyn MintAccessToken,
+) -> Result<TranscriptionAnswer, Box<ProxyException>> {
+    server
+        .vertex_audio(deployment, mint)
+        .transcribe(model, data, upload, deployment.timeout)
+        .await
+        .map_err(AudioError::exception)
 }

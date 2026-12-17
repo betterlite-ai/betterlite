@@ -9,13 +9,10 @@ use crate::api::audio_routes::production::provider_error::nullable_type;
 use crate::api::audio_routes::{AudioState, router};
 use crate::state::ServerState;
 
-use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
 use betterlite_core::api::vertex_media_bindings::SpeechInput;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::speech::request::SpeechRequest;
@@ -41,7 +38,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 }
 
 impl ServerState {
-    fn vertex_audio<'call>(
+    pub(crate) fn vertex_audio<'call>(
         &'call self,
         deployment: &'call ChatDeployment,
         mint: &'call dyn MintAccessToken,
@@ -79,29 +76,4 @@ impl ServerState {
             .await
             .map_err(AudioError::exception)
     }
-    pub(crate) async fn vertex_transcribe(
-        &self,
-        deployment: &ChatDeployment,
-        model: &str,
-        data: &JsonObject,
-        upload: &ProcessedAudioFile,
-        mint: &dyn MintAccessToken,
-    ) -> Result<TranscriptionAnswer, Box<ProxyException>> {
-        transcribe_vertex_audio(self, deployment, model, data, upload, mint).await
-    }
-}
-
-async fn transcribe_vertex_audio(
-    server: &ServerState,
-    deployment: &ChatDeployment,
-    model: &str,
-    data: &JsonObject,
-    upload: &ProcessedAudioFile,
-    mint: &dyn MintAccessToken,
-) -> Result<TranscriptionAnswer, Box<ProxyException>> {
-    server
-        .vertex_audio(deployment, mint)
-        .transcribe(model, data, upload, deployment.timeout)
-        .await
-        .map_err(AudioError::exception)
 }

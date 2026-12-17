@@ -113,10 +113,16 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 .vertex_mint
                 .as_ref()
                 .ok_or_else(|| unsupported(deployment))?;
-            let reply = server
-                .vertex_transcribe(deployment, model, call.data, call.upload, mint)
-                .await
-                .map_err(AudioFailure::Other)?;
+            let reply = support::transcribe_vertex_audio(
+                server,
+                deployment,
+                model,
+                call.data,
+                call.upload,
+                mint,
+            )
+            .await
+            .map_err(AudioFailure::Other)?;
             return transcription::served(reply, deployment);
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {

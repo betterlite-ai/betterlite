@@ -59,9 +59,9 @@ pub(crate) enum Decode {
 
 #[derive(Clone, Debug)]
 pub struct VertexMediaPrepared {
-    pub(crate) url: String,
-    pub(crate) body: Object,
-    pub(crate) decode: Decode,
+    url: String,
+    body: Object,
+    decode: Decode,
 }
 
 pub enum VertexMediaResult {
