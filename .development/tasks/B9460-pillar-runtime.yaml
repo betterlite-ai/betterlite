@@ -12,7 +12,7 @@ description: >-
   value with the pooled client and the section's Settings from `Raw::default().convert(&SharedEnvironment(...))` over
   `ports.environment` (LiteLLM reads the PILLAR_* variables when the guardrail is built), and wraps it in a `VendorHook` in pillar/hook.rs (class_name
   "PillarGuardrail", pre_call, moderation and post_call_success forwarding to the three hooks), with build failures in
-  B10300's empty `PillarBuildError` (pillar/error.rs). It registers nothing else and reads no process globals.
+  B10300's empty `PillarBuildError` (betterlite-guardrails guardrail_registry/classes/pillar_error.rs). It registers nothing else and reads no process globals.
 
 
   Config section pillar_runtime (crates/betterlite-config/src/sections/pillar_runtime.rs and its folder; the skeleton
@@ -75,6 +75,7 @@ scope:
     - crates/betterlite-config/src/sections/pillar_runtime/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/pillar.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/pillar/**
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/pillar_error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/pillar/pillar.py#L180-L306

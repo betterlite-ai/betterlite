@@ -2,7 +2,7 @@ id: B10362
 milestone: M8 platform
 title: The server's key reads and tool policy routes reconnect through the lifespan's one serving reconnect
 status: todo
-depends_on: [B10359, B8675, B10360, B8610, B10205]
+depends_on: [B10359, B8675, B8610, B10205]
 file: tasks/B10362-server-serving-reconnect.yaml
 covers: []
 parent: B8613

@@ -78,6 +78,7 @@ deviations: []
 out_of_scope:
   - "Calling legacy_limiter and install_legacy_limiter at startup: B10298. The HTTP case for the legacy pick: B9250."
   - "The v3 limiter: B10316 to B10319."
+  - "How the failure logger tells the handler's own rejections from admitted calls. The handler marks each call it admits in a RequestStashes entry keyed by litellm_call_id (adapters/limiter/stashes.rs, as the v3 adapter does), and the failure logger releases a slot only for a call it finds there. There is no shared rejection ledger and no message or header matching. A provider failure whose text holds the limit message still releases its slot, recorded as a deviation, and a call whose failure delivery is skipped keeps its entry, as the v3 limiter's does (architect, 12-16)."
 pitfalls:
   - "Read the router through the handle on each call; a router captured at startup misses a reload."
   - "The legacy minute counters keep their 60 second TTL whatever the v3 window setting says."
