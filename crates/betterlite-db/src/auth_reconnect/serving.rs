@@ -160,7 +160,7 @@ impl ServingReconnect {
 
     // every caller's request reaches the policy with the startup URL, so a cached-plan request without one still recreates
     #[must_use]
-    pub async fn attempt(
+    pub async fn attempt_with_url(
         &self,
         request: &ReconnectRequest<'_>,
         stale: Option<&StaleReadEngine<NativePool>>,

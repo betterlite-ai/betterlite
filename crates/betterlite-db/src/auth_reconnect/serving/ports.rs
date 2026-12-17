@@ -51,7 +51,7 @@ impl DbReconnect for Arc<ServingReconnect> {
                 lock_timeout: Some(retry_timeout(lock_timeout_seconds)?),
                 database_url: None,
             };
-            Ok(ServingReconnect::attempt(self, &request, None).await)
+            Ok(ServingReconnect::attempt_with_url(self, &request, None).await)
         })
     }
 }
@@ -68,7 +68,7 @@ impl PlanReconnect for ServingReconnect {
         request: &'reconnect ReconnectRequest<'_>,
         stale: Option<&'reconnect StaleReadEngine<NativePool>>,
     ) -> ReconnectFuture<'reconnect> {
-        Box::pin(async move { Ok(Self::attempt(self, request, stale).await) })
+        Box::pin(async move { Ok(Self::attempt_with_url(self, request, stale).await) })
     }
 }
 
@@ -87,7 +87,7 @@ async fn watchdog_attempt(
         lock_timeout: None,
         database_url: None,
     };
-    reconnect.attempt(&request, None).await
+    reconnect.attempt_with_url(&request, None).await
 }
 
 impl ReconnectControl for ServingReconnect {
