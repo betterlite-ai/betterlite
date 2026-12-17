@@ -95,16 +95,16 @@ fn write_back(
     completion
         .request_data
         .write_buckets(metadata_buckets(&request)?);
-    let mut changes = JsonMap::new();
-    merge_metadata(&mut changes, before, after);
-    let changed: IndexMap<String, Json> = serde_json::from_value(JsonValue::Object(changes))?;
+    let mut edited_fields = JsonMap::new();
+    merge_metadata(&mut edited_fields, before, after);
+    let edits: IndexMap<String, Json> = serde_json::from_value(JsonValue::Object(edited_fields))?;
     let mut state = completion
         .logging
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    merge_logged_buckets(&mut state.litellm_params, &changed);
+    merge_logged_buckets(&mut state.litellm_params, &edits);
     if let Some(Json::Object(call_params)) = state.model_call_details.get_mut("litellm_params") {
-        merge_logged_buckets(call_params, &changed);
+        merge_logged_buckets(call_params, &edits);
     }
     drop(state);
     Ok(())
