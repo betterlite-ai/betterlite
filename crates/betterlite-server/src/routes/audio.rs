@@ -23,7 +23,7 @@ use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_provider::vertex_media_dispatch::audio::{Audio, AudioError};
 use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
 
-use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
+use crate::server::chat_setup::vertex_embedding::credential_cache::vertex_credential_cache;
 
 // B083 owns the four speech and transcription aliases; the route table lives with the audio API
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -87,9 +87,21 @@ impl ServerState {
         upload: &ProcessedAudioFile,
         mint: &dyn MintAccessToken,
     ) -> Result<TranscriptionAnswer, Box<ProxyException>> {
-        self.vertex_audio(deployment, mint)
-            .transcribe(model, data, upload, deployment.timeout)
-            .await
-            .map_err(AudioError::exception)
+        transcribe_vertex_audio(self, deployment, model, data, upload, mint).await
     }
+}
+
+async fn transcribe_vertex_audio(
+    server: &ServerState,
+    deployment: &ChatDeployment,
+    model: &str,
+    data: &JsonObject,
+    upload: &ProcessedAudioFile,
+    mint: &dyn MintAccessToken,
+) -> Result<TranscriptionAnswer, Box<ProxyException>> {
+    server
+        .vertex_audio(deployment, mint)
+        .transcribe(model, data, upload, deployment.timeout)
+        .await
+        .map_err(AudioError::exception)
 }

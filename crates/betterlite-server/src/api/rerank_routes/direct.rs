@@ -21,7 +21,7 @@ use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
 
-use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
+use crate::server::chat_setup::vertex_embedding::credential_cache::vertex_credential_cache;
 use crate::state::ServerState;
 
 use super::RerankRouter;

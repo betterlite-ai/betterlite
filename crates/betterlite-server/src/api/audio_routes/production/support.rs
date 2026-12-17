@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
@@ -9,13 +10,37 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::speech::request::SpeechRequest;
+use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_provider::api::rerank_operations::logging;
+use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
+use super::super::calls::{AudioFailure, generic_failure};
 use crate::state::ServerState;
+
+pub(super) async fn vertex_speech(
+    server: &ServerState,
+    deployment: &ChatDeployment,
+    request: SpeechRequest<'_>,
+    mint: &dyn MintAccessToken,
+) -> Result<SpeechResponse, AudioFailure> {
+    let mut logging = call_logging(server, "speech", request.model).map_err(|error| {
+        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
+    })?;
+    let mut log = LogContext {
+        state: &mut logging,
+        env: &pre_post_env(server),
+    };
+    server
+        .vertex_speech(deployment, request, &mut log, mint)
+        .await
+        .map_err(AudioFailure::Other)
+}
 
 pub(super) struct Routing {
     pub(super) environment: BTreeMap<String, String>,

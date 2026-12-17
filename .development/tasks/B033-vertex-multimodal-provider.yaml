@@ -41,6 +41,7 @@ scope:
   paths:
     - crates/betterlite-server/src/routes/audio.rs
     - crates/betterlite-server/src/api/audio_routes/production.rs
+    - crates/betterlite-server/src/api/audio_routes/production/support.rs
     - crates/betterlite-server/src/api/audio_routes/production/transcription/speech_providers/tests/dispatch.rs
     - crates/betterlite-server/src/server/chat_setup/provider_call/tests/studio_media.rs
     - crates/betterlite-server/src/api/image_routes.rs
@@ -52,6 +53,7 @@ scope:
     - crates/betterlite-server/src/api/rerank_routes/direct.rs
     - crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs
     - crates/betterlite-server/src/server/chat_setup/vertex_embedding/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding/credential_cache.rs
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/vertex_media_dispatch.rs
     - crates/betterlite-provider/src/vertex_media_dispatch/**

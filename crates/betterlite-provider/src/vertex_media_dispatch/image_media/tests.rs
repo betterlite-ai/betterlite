@@ -134,7 +134,9 @@ struct FixedClock;
 
 impl CredentialClock for FixedClock {
     fn now(&self) -> SystemTime {
-        UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+        UNIX_EPOCH
+            .checked_add(Duration::from_secs(1_700_000_000))
+            .unwrap()
     }
 }
 
