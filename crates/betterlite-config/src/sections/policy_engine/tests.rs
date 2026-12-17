@@ -228,6 +228,10 @@ fn loads_competitor_environment(
     "policies:\n  strict:\n    pipeline: {steps: [{on_fail: block}]}\n",
     "missing field `guardrail`"
 )]
+#[case::priority_too_small(
+    "policy_attachments:\n  - {policy: strict, priority: -2147483649}\n",
+    "invalid i32"
+)]
 #[case::priority_too_large(
     "policy_attachments:\n  - {policy: strict, priority: 2147483648}\n",
     "invalid i32"
@@ -259,27 +263,48 @@ fn malformed_policy_settings_environment(#[case] variable: &str, #[case] value: 
     );
 }
 
-#[test]
-fn malformed_policy_settings_bytes() {
-    let error = decode_policy_settings(b"policies: \xff\n", &BTreeMap::<String, String>::new())
-        .err()
-        .expect("invalid UTF-8 is refused");
-    assert!(matches!(error, PolicyEngineError::Utf8 { .. }), "{error:?}");
-    let truncated = decode_policy_settings(
-        b"policies:\n  strict: {",
-        &BTreeMap::<String, String>::new(),
-    )
-    .err()
-    .expect("truncated YAML is refused");
+#[rstest]
+#[case::invalid_utf8(b"policies: \xff\n")]
+#[case::truncated(b"policies:\n  strict: {")]
+fn malformed_policy_settings_bytes(#[case] source: &[u8]) {
+    let error = decode_policy_settings(source, &BTreeMap::<String, String>::new()).unwrap_err();
     assert!(
         matches!(
-            truncated,
+            error,
             PolicyEngineError::Config {
                 source: ConfigError::Yaml { .. }
             }
         ),
-        "{truncated:?}"
+        "{error:?}"
     );
+}
+
+#[test]
+fn rejects_excessive_yaml_depth() {
+    let source = format!("other: {}value{}", "[".repeat(80), "]".repeat(80));
+    let error =
+        decode_policy_settings(source.as_bytes(), &BTreeMap::<String, String>::new()).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            PolicyEngineError::Config {
+                source: ConfigError::Yaml { .. }
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn accepts_both_priority_limits() {
+    let source = "policy_attachments:\n  - {priority: -2147483648}\n  - {priority: 2147483647}\n";
+    let loaded = settings(source, &[]);
+    let priorities: Vec<_> = loaded
+        .policy_attachments
+        .iter()
+        .map(|record| record.priority)
+        .collect();
+    assert_eq!(priorities, [Some(i32::MIN), Some(i32::MAX)]);
 }
 
 #[test]

@@ -3,7 +3,7 @@ pub mod records;
 
 mod tests;
 
-use std::str;
+use std::collections::BTreeSet;
 
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -20,7 +20,7 @@ pub const DEFAULT_MAX_COMPETITOR_NAMES: usize = 100;
 pub const DEFAULT_COMPETITOR_TEMPERATURE: f64 = 0.3_f64;
 
 // ProxyConfig reads the top-level policies mapping and policy_attachments list; null counts as absent
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Raw {
     #[serde(deserialize_with = "As::<DefaultOnNull>::deserialize")]
@@ -51,6 +51,10 @@ impl Default for Settings {
 impl Section for Raw {
     type Settings = Settings;
 
+    fn parse(source: &str) -> Result<(Self, BTreeSet<String>), ConfigError> {
+        decode_policy_settings(source.as_bytes(), Deferred)
+    }
+
     fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
     where
         L: EnvironmentLookup,
@@ -72,15 +76,45 @@ impl Section for Raw {
     }
 }
 
-// the loader runs this same parse and convert pair, so the fuzz target and the replay test reach the loader's code
-pub fn decode_policy_settings<L>(
+// The full loader checks ignored paths across all sections before it supplies the environment.
+struct Deferred;
+
+pub trait PolicyEnvironment {
+    type Output;
+    type Error: From<ConfigError>;
+
+    fn resolve(self, raw: Raw, ignored: BTreeSet<String>) -> Result<Self::Output, Self::Error>;
+}
+
+impl PolicyEnvironment for Deferred {
+    type Output = (Raw, BTreeSet<String>);
+    type Error = ConfigError;
+
+    fn resolve(self, raw: Raw, ignored: BTreeSet<String>) -> Result<Self::Output, ConfigError> {
+        Ok((raw, ignored))
+    }
+}
+
+impl<L: EnvironmentLookup> PolicyEnvironment for &L {
+    type Output = Settings;
+    type Error = PolicyEngineError;
+
+    fn resolve(self, raw: Raw, _ignored: BTreeSet<String>) -> Result<Settings, PolicyEngineError> {
+        Ok(raw.convert(self)?)
+    }
+}
+
+pub fn decode_policy_settings<E: PolicyEnvironment>(
     bytes: &[u8],
-    environment: &L,
-) -> Result<Settings, PolicyEngineError>
-where
-    L: EnvironmentLookup,
-{
-    let source = str::from_utf8(bytes).map_err(|source| PolicyEngineError::Utf8 { source })?;
-    let (raw, _ignored) = <Raw as Section>::parse(source)?;
-    Ok(Section::convert(raw, environment)?)
+    environment: E,
+) -> Result<E::Output, E::Error> {
+    let mut ignored = BTreeSet::new();
+    // The reader API enforces the YAML byte budget as well as the depth and alias limits.
+    let raw = serde_saphyr::with_deserializer_from_reader(bytes, |deserializer| {
+        serde_ignored::deserialize(deserializer, |path| {
+            ignored.insert(path.to_string());
+        })
+    })
+    .map_err(|source| ConfigError::Yaml { source })?;
+    environment.resolve(raw, ignored)
 }
