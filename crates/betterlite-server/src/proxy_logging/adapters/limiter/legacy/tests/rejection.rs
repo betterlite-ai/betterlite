@@ -297,13 +297,10 @@ async fn legacy_delayed_named_rejection_leaves_a_later_mcp_admission_counted() {
     let active_options = delivery_options("call-active", &[]);
     let active_metadata = failure_metadata_for(&active, &hash);
     let _active_failed = deliver_failure(&fixture, &error, active_metadata, &active_options).await;
-    let precheck = run_pre_call(
-        &fixture.limiter,
-        &caller_auth,
-        &request(r#"{"model":"gpt-test"}"#),
-    )
-    .await
-    .expect("the freed slot admits an MCP precheck without an id");
+    let idless = request(r#"{"model":"gpt-test"}"#);
+    let precheck = run_pre_call(&fixture.limiter, &caller_auth, &idless)
+        .await
+        .expect("the freed slot admits an MCP precheck without an id");
     flush_tasks(&fixture.tasks).await;
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
@@ -311,10 +308,8 @@ async fn legacy_delayed_named_rejection_leaves_a_later_mcp_admission_counted() {
     let refused_metadata = failure_metadata_for(&refused_data, &hash);
     let _late = deliver_failure(&fixture, &refused, refused_metadata, &refused_options).await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(
-        unnamed_admissions(&fixture.limiter, &hash),
-        (1_usize, 1_usize)
-    );
+    let still_held = unnamed_admissions(&fixture.limiter, &hash);
+    assert_eq!(still_held, (1_usize, 1_usize));
     let tool_options = FailureOptions {
         call_type: MCP_TOOL_CALL_TYPE,
         ..delivery_options("mcp-tool-call", &[])
@@ -322,10 +317,8 @@ async fn legacy_delayed_named_rejection_leaves_a_later_mcp_admission_counted() {
     let tool_metadata = failure_metadata_for(&precheck, &hash);
     let _tool_failed = deliver_failure(&fixture, &error, tool_metadata, &tool_options).await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert_eq!(
-        unnamed_admissions(&fixture.limiter, &hash),
-        (0_usize, 0_usize)
-    );
+    let released = unnamed_admissions(&fixture.limiter, &hash);
+    assert_eq!(released, (0_usize, 0_usize));
 }
 
 struct KeysSharingACallId {

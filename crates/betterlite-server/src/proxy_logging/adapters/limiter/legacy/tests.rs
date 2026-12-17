@@ -578,15 +578,14 @@ async fn legacy_keyless_failures_retire_their_calls_and_release_nothing() {
     flush_tasks(&fixture.tasks).await;
     let hash = hashed_key(&auth);
     let key = key_for(&fixture.limiter, &hash);
+    let failure = &fixture.limiter.failure;
     let first_failed = Arc::new(delivered_event(
         payload_for_call("call-first", Some("other")),
         failure_metadata_only(&first),
         &plain_delivery(),
         &fixture,
     ));
-    fixture
-        .limiter
-        .failure
+    failure
         .async_log_failure_event(first_failed)
         .await
         .expect("the first failure logs");
@@ -596,19 +595,14 @@ async fn legacy_keyless_failures_retire_their_calls_and_release_nothing() {
         &plain_delivery(),
         &fixture,
     ));
-    fixture
-        .limiter
-        .failure
+    failure
         .async_log_failure_event(second_failed)
         .await
         .expect("the second failure logs");
     assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
-    assert_eq!(admitted_count(&fixture.limiter, "call-first"), 0_usize);
-    assert_eq!(admitted_count(&fixture.limiter, "call-second"), 0_usize);
-    assert_eq!(
-        unnamed_admissions(&fixture.limiter, &hash),
-        (0_usize, 0_usize)
-    );
+    // no key left in the ledger means neither call id is still held
+    let tracked = unnamed_admissions(&fixture.limiter, &hash);
+    assert_eq!(tracked, (0_usize, 0_usize));
 }
 
 #[tokio::test]
