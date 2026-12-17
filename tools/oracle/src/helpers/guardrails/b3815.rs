@@ -33,7 +33,7 @@ pub(crate) struct Op;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Lookup {
+pub(crate) struct PermissionCall {
     row: LiteLLMEndUserTable,
     lookup_failure: bool,
     request_data: BTreeMap<String, GuardrailValue>,
@@ -52,7 +52,7 @@ pub(crate) struct References {
 #[derive(Deserialize)]
 #[serde(tag = "function", rename_all = "snake_case")]
 pub(crate) enum Input {
-    Permission(Box<Lookup>),
+    Permission(Box<PermissionCall>),
     Security(Box<References>),
 }
 
