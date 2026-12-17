@@ -10,6 +10,7 @@ use betterlite_db::auth_reconnect::request::ReconnectRequest;
 use betterlite_db::database_refresh::generation::Observation;
 use betterlite_db::database_refresh::handle::PoolFuture;
 use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
+use betterlite_db::database_replica::lifecycle::recreate_after_writer;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl;
 use betterlite_db::db_lifecycle::{LifecycleDatabase as _, LifecycleFuture, ProxyStateSink};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -74,6 +75,11 @@ impl ReconnectEngine for PostgresLifecycle {
                 return Ok(false);
             }
             self.mark_writer_recovered();
+            // recreate_prisma_client recreates the reader right after the writer
+            if let Some(refresh) = &self.reader_refresh {
+                recreate_after_writer(&self.availability, refresh.recreate()).await;
+                return Ok(true);
+            }
             let generation = self.reader_generation.as_deref();
             let reader = self.reader.as_deref();
             if let Some(error) = probe_reader(reader, generation, &self.availability).await {
