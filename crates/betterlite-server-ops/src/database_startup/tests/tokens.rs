@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::database_startup::tokens::SdkAzureTokens;
-use crate::database_startup::tokens::{ProductionTokenError, SdkRdsTokens, production_credentials};
+use crate::database_startup::tokens::{
+    ProductionTokenError, SdkRdsTokens, production_credentials, production_token_providers,
+};
 use betterlite_azure::azure_default_chain::error::DefaultChainError;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::database_refresh_loop::minting::{DatabaseTokenMinter, TokenMinter};
@@ -144,6 +146,32 @@ async fn azure_tokens_request_the_postgresql_scope() {
             .iter()
             .any(|(name, value)| { name == "scope" && value == AZURE_POSTGRESQL_SCOPE })
     );
+}
+
+#[tokio::test]
+async fn production_azure_tokens_prepare_the_configured_provider() {
+    let pairs = [
+        ("AZURE_POSTGRESQL_AUTH", "true"),
+        ("AZURE_CREDENTIAL", "ClientSecretCredential"),
+        ("AZURE_CLIENT_ID", "client"),
+        ("AZURE_TENANT_ID", "tenant"),
+        ("AZURE_CLIENT_SECRET", "secret"),
+    ];
+    let settings = config(&pairs);
+    let environment = environment(&pairs);
+    let providers = production_token_providers(&settings, &environment, Handle::current())
+        .expect("the Azure grants are prepared from production settings");
+    providers
+        .azure
+        .provider()
+        .expect("the production Azure provider builds");
+
+    let disabled = production_token_providers(&config(&[]), &environment(&[]), Handle::current())
+        .expect("disabled token providers need no Azure grants");
+    assert!(matches!(
+        disabled.azure.provider(),
+        Err(DefaultChainError::Construction { .. })
+    ));
 }
 
 #[tokio::test]
