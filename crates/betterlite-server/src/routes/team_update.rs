@@ -197,6 +197,7 @@ fn effects_of<'state>(
 ) -> UpdateEffects<'state> {
     UpdateEffects {
         store: state.store.as_ref(),
+        server: &state.server,
         access: state.access.as_ref(),
         view,
         global_model_aliases: &state.global_model_aliases,

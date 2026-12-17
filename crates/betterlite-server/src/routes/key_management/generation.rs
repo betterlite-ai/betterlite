@@ -1,3 +1,4 @@
+use crate::routing::router_weights;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -66,7 +67,7 @@ fn resolve_locals<'deps>(
     Ok(Locals {
         store,
         availability: Availability::default(),
-        deployments: DeploymentSet::from_config(&effects.state.config)
+        deployments: router_weights::deployments(effects.state)
             .inspect_err(|error| {
                 tracing::warn!(
                     error = %error,

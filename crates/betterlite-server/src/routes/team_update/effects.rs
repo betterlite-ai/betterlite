@@ -1,3 +1,4 @@
+use crate::state::ServerState;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -37,6 +38,7 @@ mod persist;
 
 // The collaborators every effect reads, all borrowed from the booted server for one request.
 pub(super) struct UpdateEffects<'state> {
+    pub(super) server: &'state ServerState,
     pub(super) store: Option<&'state Arc<PostgresStore>>,
     pub(super) access: Option<&'state TeamAccess>,
     pub(super) view: &'state dyn ModelAccessView,
@@ -93,7 +95,7 @@ impl TeamUpdateEffects for UpdateEffects<'_> {
         router_settings: &BTreeMap<String, JsonData>,
         team_id: &str,
     ) -> Result<(), TeamUpdateError> {
-        db::validate_router_weights(self.store, team_id, router_settings, self.cipher).await
+        db::validate_router_weights(self.store, team_id, router_settings, self.server).await
     }
 
     async fn validate_metadata(
