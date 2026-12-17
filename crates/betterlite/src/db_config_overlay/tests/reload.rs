@@ -362,15 +362,13 @@ async fn reload_publishes_only_the_file_and_database_pass_through_lists() {
     let directory = TempDir::new().unwrap();
     let path = write_config(directory.path(), "router_settings: {}\n");
     let mut overlay = state(false, &Arc::new(RecordingRuntime::default()));
-    {
-        let live = overlay.live_config();
-        let mut config = live.lock().await;
-        config
-            .general_settings
-            .insert("pass_through_endpoints", json!([{"path": "/served"}]))
-            .unwrap();
-        drop(config);
-    }
+    let seeded_live = overlay.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config
+        .general_settings
+        .insert("pass_through_endpoints", json!([{"path": "/served"}]))
+        .unwrap();
+    drop(seeded_config);
     let reloaded = reload_config(
         &mut overlay,
         &file_source(&path),
@@ -605,15 +603,13 @@ async fn db_reference_remote_module_from_environment_variables_row() {
         reloaded.values["general_settings"],
         json!({"custom_auth": null})
     );
-    {
-        let live = overlay.live_config();
-        let config = live.lock().await;
-        assert_eq!(
-            config.snapshot()["general_settings"],
-            json!({"custom_auth": null})
-        );
-        drop(config);
-    }
+    let live = overlay.live_config();
+    let config = live.lock().await;
+    assert_eq!(
+        config.snapshot()["general_settings"],
+        json!({"custom_auth": null})
+    );
+    drop(config);
     assert!(logs.contents().contains(REFUSED_CUSTOM_AUTH));
 }
 

@@ -112,15 +112,13 @@ async fn pass_through_effect_stores_a_value_that_is_not_a_list_without_serving_i
 async fn pass_through_effect_keeps_a_served_list_when_the_row_has_none() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    {
-        let live = state.live_config();
-        let mut config = live.lock().await;
-        config
-            .general_settings
-            .insert("pass_through_endpoints", json!([{"path": "/served"}]))
-            .unwrap();
-        drop(config);
-    }
+    let seeded_live = state.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config
+        .general_settings
+        .insert("pass_through_endpoints", json!([{"path": "/served"}]))
+        .unwrap();
+    drop(seeded_config);
     state.startup_pass_through = vec![json!({"path": "/file"})];
     fixture
         .apply(&mut state, &json!({"master_key": "sk-db"}))
@@ -140,12 +138,10 @@ async fn pass_through_effect_keeps_a_served_list_when_the_row_has_none() {
 async fn pass_through_effect_refuses_a_non_object_entry_and_stops_the_effects() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    {
-        let live = state.live_config();
-        let mut config = live.lock().await;
-        config.store_model_in_db = false;
-        drop(config);
-    }
+    let seeded_live = state.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config.store_model_in_db = false;
+    drop(seeded_config);
     let row = json!({
         "pass_through_endpoints": [{"path": "/a"}, "/b"],
         "store_prompts_in_spend_logs": "true",
@@ -157,15 +153,13 @@ async fn pass_through_effect_refuses_a_non_object_entry_and_stops_the_effects() 
     let error = fixture.apply(&mut state, &row).await.unwrap_err();
     assert!(matches!(error, OverlayError::PassThroughEntry { index: 1 }));
     assert!(fixture.installer.calls().is_empty());
-    {
-        let live = state.live_config();
-        let config = live.lock().await;
-        assert_eq!(
-            config.general_settings.get("pass_through_endpoints"),
-            Some(&json!([{"path": "/a"}, "/b"]))
-        );
-        drop(config);
-    }
+    let live = state.live_config();
+    let config = live.lock().await;
+    assert_eq!(
+        config.general_settings.get("pass_through_endpoints"),
+        Some(&json!([{"path": "/a"}, "/b"]))
+    );
+    drop(config);
     assert_stopped(&fixture, &state).await;
 }
 
@@ -174,12 +168,10 @@ async fn pass_through_effect_install_error_stops_the_effects() {
     let mut fixture = fixture();
     fixture.installer.fails = true;
     let mut state = fixture.state();
-    {
-        let live = state.live_config();
-        let mut config = live.lock().await;
-        config.store_model_in_db = false;
-        drop(config);
-    }
+    let seeded_live = state.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config.store_model_in_db = false;
+    drop(seeded_config);
     let row = json!({
         "pass_through_endpoints": [{"path": "/a"}],
         "store_prompts_in_spend_logs": "true",
@@ -191,15 +183,13 @@ async fn pass_through_effect_install_error_stops_the_effects() {
     let error = fixture.apply(&mut state, &row).await.unwrap_err();
     assert!(matches!(error, OverlayError::PassThroughInstall { .. }));
     assert_eq!(fixture.installer.calls(), [vec![json!({"path": "/a"})]]);
-    {
-        let live = state.live_config();
-        let config = live.lock().await;
-        assert_eq!(
-            config.general_settings.get("pass_through_endpoints"),
-            Some(&json!([{"path": "/a"}]))
-        );
-        drop(config);
-    }
+    let live = state.live_config();
+    let config = live.lock().await;
+    assert_eq!(
+        config.general_settings.get("pass_through_endpoints"),
+        Some(&json!([{"path": "/a"}]))
+    );
+    drop(config);
     assert_stopped(&fixture, &state).await;
 }
 
