@@ -1,13 +1,13 @@
 id: B10294
 milestone: M8 platform
 title: Production StartupSteps and ShutdownSteps, with step traits that pass the values they build
-status: todo
+status: done
 depends_on: [B10292, B10293, B10357, B10364, B8374, B8375, B8372, B4448, B3102, B4304]
 file: tasks/B10294-production-lifespan-steps.yaml
 covers: []
 parent: B8613
 split_from: B8613
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4127
