@@ -52,6 +52,17 @@ pub enum LifespanError {
     #[error("{feature} is configured but no implementation is installed for it")]
     NotBuilt { feature: &'static str },
     #[error(transparent)]
+    ConfigLoad(#[from] super::config_load::error::ConfigLoadError),
+    #[error(transparent)]
+    CloudRedisAuth(
+        #[from] betterlite_server_ops::redis_cloud_auth::production::CloudRedisAuthSetupError,
+    ),
+    #[error("the Prometheus multiprocess writer could not be built: {source}")]
+    Multiprocess {
+        #[source]
+        source: betterlite_prometheus::multiprocess::MultiprocessError,
+    },
+    #[error(transparent)]
     Serve(#[from] ServeError),
 }
 
