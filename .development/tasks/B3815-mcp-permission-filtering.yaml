@@ -14,6 +14,7 @@ description: >-
   B8521's hook registry answers mcp_end_user_permission and mcp_security with HookRegistryError::NotBuilt until this task lands. B8666's dispatcher has no arm for either, and live.rs cannot take two more variants. Put both new HookKind variants in the vendor_dispatch! NotBuilt list of crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs with their wire names: the end-user check reads B739's cached auth lookup and the security check reads the MCP server registry, and B10300's ClassPorts carries neither. B10335 adds those ports and runs both classes over B10300's vendor hook seam. Put both arms in place of those answers in hook_registry/kinds.rs, keep the args as `HookSpec::McpEndUserPermission` and `HookSpec::McpSecurity` in spec.rs with their settings arms, let the security initializer's error come back as HookRegistryError::Init, and give each name in hooks.rs the event hooks its class sets. B8521's `unbuilt_mcp_end_user_permission` and `unbuilt_mcp_security` tests become `mcp_end_user_permission_arm` and `mcp_security_arm`, and both names leave the not-built row in docs/deviations/B8521.yaml. Should these two be the last NotBuilt answers, the same change deletes the NotBuilt variant and its skips_startup arm in hook_registry/error.rs, the NotBuilt half of `hook_errors_at_startup` and that row.
 scope:
   paths:
+    - "crates/betterlite-guardrails/src/hook_registry/kind.rs"
     - crates/betterlite-guardrails/src/mcp_end_user_permission.rs
     - crates/betterlite-guardrails/src/mcp_end_user_permission/**
     - crates/betterlite-guardrails/src/mcp_security.rs
@@ -31,6 +32,9 @@ scope:
     - tools/oracle/src/helpers/guardrails/b3815.rs
     - tools/oracle/src/helpers/guardrails/b3815/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-config/src/sections/guardrail_params/params.rs
+    - crates/betterlite-config/src/sections/guardrail_params/tests.rs
+    - crates/betterlite-config/src/sections/guardrail_params/tests/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_end_user_permission/__init__.py
