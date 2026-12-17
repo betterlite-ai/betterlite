@@ -382,7 +382,8 @@ impl Harness {
 
     async fn run(self) -> Outcome {
         let prepared = self.prepare();
-        let finished = finish_run(&prepared.recording, run_proxy(prepared.inputs).await).await;
+        let proxied = Box::pin(run_proxy(prepared.inputs)).await;
+        let finished = finish_run(&prepared.recording, proxied).await;
         Outcome {
             result: finished,
             entries: prepared.log.entries(),
