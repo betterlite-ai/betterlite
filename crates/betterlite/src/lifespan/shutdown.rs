@@ -63,7 +63,7 @@ where
 
 impl Runner<'_> {
     async fn sequence(&mut self) -> Result<(), LifespanError> {
-        let database = self.started.database;
+        let database = self.started.database.is_some();
         let started = self.start_steps().await;
         self.stop_worker_tasks().await;
         started?;
@@ -82,8 +82,8 @@ impl Runner<'_> {
             step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.scheduler.as_mut()));
         }
         step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.scheduler.as_mut()));
-        step!(StartShutdown => steps.start_shutdown(&self.started.shutdown_state));
-        step!(WaitForDrain => steps.wait_for_drain(&self.started.shutdown_state));
+        step!(StartShutdown => steps.start_shutdown(&self.started.shutdown));
+        step!(WaitForDrain => steps.wait_for_drain(&self.started.shutdown));
         Ok(())
     }
 
@@ -95,7 +95,7 @@ impl Runner<'_> {
 
     async fn finish_steps(&mut self, database: bool) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
-        step!(DrainSpendProducer => steps.drain_spend_producer(self.started.spend_producer.as_deref()));
+        step!(DrainSpendProducer => steps.drain_spend_producer(self.started.spend_producer.get()));
         if database {
             self.database_spend_steps().await?;
         }
@@ -119,8 +119,9 @@ impl Runner<'_> {
     async fn database_spend_steps(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
         let scheduler = self.started.scheduler.as_mut();
-        step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, &self.started.environment));
-        let runtime = self.started.spend_runtime.as_ref();
+        let environment = self.started.shutdown_environment.clone();
+        step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, &environment));
+        let runtime = self.started.spend_runtime.get();
         step!(FlushSpendCounters => steps.flush_spend_counters(runtime));
         step!(DrainSpendLogs => steps.drain_spend_logs(runtime));
         Ok(())
@@ -131,7 +132,7 @@ impl Runner<'_> {
         if let Some(running) = self.started.running.as_mut() {
             step!(DeregisterHeartbeat => steps.deregister_heartbeat(running));
         }
-        if let Some(handle) = self.started.database_handle.as_ref() {
+        if let Some(handle) = self.started.database.as_ref() {
             step!(FlushGatewayRequests => steps.flush_gateway_requests(handle, &self.started.gateway_requests));
         }
         tracing::debug!("Disconnecting from Prisma");
@@ -149,7 +150,7 @@ impl Runner<'_> {
             self.shutdown_database().await?;
         }
         step!(DrainPostCallRedisBatches => steps.drain_post_call_redis_batches());
-        step!(DisconnectResponseCache => steps.disconnect_response_cache(&self.started.cache_writes, self.started.cache_runtime.as_ref()));
+        step!(DisconnectResponseCache => steps.disconnect_response_cache(&self.started.cache_writes, &self.started.cache));
         step!(CloseJwtHandler => steps.close_jwt_handler(&self.started.jwt_handler));
         step!(CloseWriterClient => steps.close_writer_client());
         step!(BillingMetricsShutdown => steps.billing_metrics_shutdown(self.started.billing_registry.as_ref()));

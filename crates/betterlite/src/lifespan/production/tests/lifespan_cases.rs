@@ -24,7 +24,7 @@ use super::doubles::{AttachLog, recording_targets, test_shutdown};
 use super::startup_cases::judge_detector;
 use super::support::{
     OkTuning, buffer_enabled_config, config_with_general, detached_startup, empty_resources,
-    environment_map, execute_sql, job_inputs, load_config, provision, refused_port,
+    environment_map, execute_sql, job_inputs, load_config, provision, redis_factory, refused_port,
     refused_redis_environment, reporter, secret_lookup, set_general_settings,
 };
 use crate::background_jobs::PROXY_WORKER_HEARTBEAT_JOB_ID;
@@ -236,6 +236,7 @@ async fn lifespan_borrows_the_previous_usage_redis_for_transaction_buffer() {
             None,
             &buffer_enabled_config(),
             &refused_redis_environment(port),
+            &redis_factory(),
         )
         .await
         .unwrap()
@@ -464,7 +465,7 @@ async fn lifespan_registers_supplied_background_jobs_and_retains_the_scheduler()
     startup.install_resources(resources);
     let mut inputs = lifespan_inputs(base_config(), env, Arc::clone(&startup));
     let started = startup_lifespan::run(&mut inputs).await.unwrap();
-    assert_eq!(started.environment, timeouts);
+    assert_eq!(started.shutdown_environment, timeouts);
     let scheduler = started
         .scheduler
         .as_ref()

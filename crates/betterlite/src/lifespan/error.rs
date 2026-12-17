@@ -54,6 +54,10 @@ pub enum LifespanError {
     #[error(transparent)]
     ConfigLoad(#[from] super::config_load::error::ConfigLoadError),
     #[error(transparent)]
+    SyncWiring(#[from] super::sync_wiring::error::SyncWiringError),
+    #[error(transparent)]
+    RouterBoot(#[from] super::router_boot::RouterBootError),
+    #[error(transparent)]
     CloudRedisAuth(
         #[from] betterlite_server_ops::redis_cloud_auth::production::CloudRedisAuthSetupError,
     ),

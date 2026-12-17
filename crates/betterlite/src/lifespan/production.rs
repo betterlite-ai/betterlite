@@ -29,7 +29,7 @@ use self::router::SharedModelListCache;
 
 mod budget;
 mod health;
-mod redis;
+pub(crate) mod redis;
 mod router;
 pub mod shutdown;
 mod shutdown_ports;

@@ -399,6 +399,15 @@ pub(super) async fn run_for_handoff() -> Vec<String> {
     outcome.entries
 }
 
+pub(super) async fn run_for_handoff_with_buffer() -> Vec<String> {
+    let mut harness = Harness::new(BASE_CONFIG);
+    harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
+    harness.startup.buffer_redis = Answer::Yes;
+    let outcome = harness.run().await;
+    outcome.result.unwrap();
+    outcome.entries
+}
+
 fn no_database_harness() -> Harness {
     base_harness()
 }

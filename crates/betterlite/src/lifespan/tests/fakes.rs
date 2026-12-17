@@ -227,6 +227,24 @@ impl StartupSteps for RecordingStartup {
         });
     }
 
+    fn install_cache_inputs(
+        &self,
+        _targets: Arc<betterlite_server::shared_ports::cache::CacheAttachTargets>,
+        _usage_redis: Option<Arc<RedisCache>>,
+    ) {
+        self.log.push("install_cache_inputs");
+    }
+
+    fn startup_event<'run>(
+        &'run self,
+        _logging: &'run betterlite_server::proxy_logging::state::ProxyLogging,
+        _router: Arc<betterlite_server::proxy_router::handle::RouterHandle>,
+        _usage_redis: Option<Arc<RedisCache>>,
+    ) -> StepUnit<'run> {
+        self.log.push("startup_event");
+        Box::pin(async { Ok(()) })
+    }
+
     fn coordination_settings(
         &self,
         _config: &Config,
@@ -247,6 +265,8 @@ impl StartupSteps for RecordingStartup {
         env: &'run BTreeMap<String, String>,
         _lookup: &'run SecretLookup,
         reporter: Arc<dyn HealthFailureReporter>,
+        _state: Arc<crate::proxy_state::ProxyState>,
+        _availability: Arc<betterlite_db::database_replica::availability::Availability>,
     ) -> StepFuture<'run, Option<OpenDatabase>> {
         self.log.push("database_setup");
         Box::pin(self.open_recording_database(config, env, reporter))
@@ -284,10 +304,13 @@ impl StartupSteps for RecordingStartup {
 
     fn select_usage_redis<'run>(
         &'run self,
-        _inputs: UsageRedisInputs<'run>,
+        inputs: UsageRedisInputs<'run>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         let usage = self.usage_redis;
-        self.log.push("select_usage_redis");
+        self.log.push(&format!(
+            "select_usage_redis factory={:p}",
+            Arc::as_ptr(inputs.factory)
+        ));
         Box::pin(redis_answer(usage))
     }
 
@@ -296,7 +319,10 @@ impl StartupSteps for RecordingStartup {
         _usage_redis: Option<&'run Arc<RedisCache>>,
         _config: &'run Config,
         _environment: &'run BTreeMap<String, String>,
+        factory: &'run Arc<betterlite_redis::redis_live_client::LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
+        self.log
+            .push(&format!("buffer_factory={:p}", Arc::as_ptr(factory)));
         self.redis_step("build_buffer_redis", self.buffer_redis)
     }
 
@@ -579,7 +605,7 @@ impl ShutdownSteps for RecordingShutdown {
     fn disconnect_response_cache<'run>(
         &'run self,
         _tracker: &'run CacheWriteTracker,
-        _runtime: Option<&'run Arc<CacheRuntime>>,
+        _runtime: &'run CacheRuntime,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::DisconnectResponseCache, async {})
     }

@@ -167,6 +167,10 @@ pub(super) fn secret_lookup() -> SecretLookup {
     SecretLookup::environment_only()
 }
 
+pub(super) fn redis_factory() -> Arc<LiveClientFactory> {
+    Arc::new(LiveClientFactory::new(None))
+}
+
 pub(super) async fn open_fixture() -> (PostgresFixture, OpenDatabase) {
     let fixture = provision().await;
     let environment = database_environment(&fixture);

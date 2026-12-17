@@ -5,6 +5,7 @@ use std::sync::{Arc, PoisonError};
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_config::sections::settings::SettingsStore;
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -32,6 +33,7 @@ use crate::lifespan::ports::{
     AgentGrantMigration, Db, Env, ModelInfoRefreshRequest, StartupSteps, StepFuture, StepResult,
     StepUnit, TracingSession, UsageRedisInputs,
 };
+use crate::proxy_state::ProxyState;
 use crate::startup_checks::database_steps::{
     OpenDatabase, migrate_agent_grants, migrate_passwords,
 };
@@ -71,6 +73,9 @@ impl StartupSteps for ProductionStartup {
     fn configure_timezones<'run>(&'run self, config: &'run Config) -> StepUnit<'run> {
         Box::pin(super::startup_helpers::configure_timezones(self, config))
     }
+    fn timezones(&self) -> jiff::tz::TimeZoneDatabase {
+        self.zone_database()
+    }
     fn configure_runtime(&self, tasks: TaskTracker, health_cancel: CancellationToken) {
         let mut runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
         runtime.tasks = tasks;
@@ -83,6 +88,17 @@ impl StartupSteps for ProductionStartup {
             resources.cache_targets.clone(),
             resources.cache_usage.clone(),
         )
+    }
+    fn install_cache_inputs(
+        &self,
+        targets: Arc<CacheAttachTargets>,
+        usage_redis: Option<Arc<RedisCache>>,
+    ) {
+        self.install_resources(StartupResources {
+            cache_targets: Some(targets),
+            cache_usage: usage_redis,
+            ..StartupResources::default()
+        });
     }
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings> {
         CoordinationRedisSettings::from_config(&config_json(&config.document.values))
@@ -98,9 +114,20 @@ impl StartupSteps for ProductionStartup {
         env: &'run Env,
         lookup: &'run SecretLookup,
         reporter: Arc<dyn HealthFailureReporter>,
+        state: Arc<ProxyState>,
+        availability: Arc<Availability>,
     ) -> StepFuture<'run, Option<OpenDatabase>> {
         Box::pin(async move {
-            super::startup_helpers::database_setup(self, config, env, lookup, reporter).await
+            super::startup_helpers::database_setup(
+                self,
+                config,
+                env,
+                lookup,
+                reporter,
+                state,
+                availability,
+            )
+            .await
         })
     }
     fn migrations<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run> {
@@ -135,8 +162,14 @@ impl StartupSteps for ProductionStartup {
         usage_redis: Option<&'run Arc<RedisCache>>,
         cfg: &'run Config,
         env: &'run Env,
+        factory: &'run Arc<betterlite_redis::redis_live_client::LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
-        Box::pin(super::redis::build_buffer(usage_redis, cfg, env))
+        Box::pin(super::redis::build_buffer(
+            usage_redis,
+            cfg,
+            env,
+            Arc::clone(factory),
+        ))
     }
     fn jwt_auth<'run>(
         &'run self,

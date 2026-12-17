@@ -77,6 +77,8 @@ pub(super) async fn database_setup(
     env: &Env,
     lookup: &SecretLookup,
     reporter: Arc<dyn HealthFailureReporter>,
+    state: Arc<ProxyState>,
+    availability: Arc<Availability>,
 ) -> StepResult<Option<OpenDatabase>> {
     let secrets = settings::startup_secrets(config, env, lookup)
         .map_err(|error| StepError::new("database_setup", error))?;
@@ -91,9 +93,9 @@ pub(super) async fn database_setup(
         clock: Arc::new(SystemClock),
         health_check_disabled: secrets.health_check_disabled,
         reader: None,
-        state: Arc::new(ProxyState::default()),
+        state,
     };
-    open_database(config, env, None, Arc::new(Availability::default()), inputs)
+    open_database(config, env, None, availability, inputs)
         .await
         .map_err(|error| StepError::new("database_setup", error))
 }

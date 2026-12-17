@@ -6,7 +6,6 @@ use betterlite_config::types::Config;
 use betterlite_logging::logging_service_events::clock::SystemClock as EventSystemClock;
 use betterlite_logging::logging_service_events::sink::TracingSink;
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server_ops::coord_redis_boot::attach::{
     ConfigCacheTarget, UsageAttach, UsageCacheTarget, UsageCaches,
@@ -53,8 +52,8 @@ pub(super) async fn attach_usage_redis(
     let settings =
         CoordinationRedisSettings::from_config(&config_json(&inputs.config.document.values))
             .map_err(|error| StepError::new("select_usage_redis", error))?;
-    let wiring =
-        redis_wiring(inputs.config).map_err(|error| StepError::new("select_usage_redis", error))?;
+    let wiring = redis_wiring(inputs.config, Arc::clone(inputs.factory))
+        .map_err(|error| StepError::new("select_usage_redis", error))?;
     let owned = Arc::new(inputs.lookup.clone());
     let secrets: &dyn CoordSecretLookup = &owned;
     let context = ResolveContext {
@@ -147,15 +146,20 @@ pub(super) async fn build_buffer(
     usage_redis: Option<&Arc<RedisCache>>,
     cfg: &Config,
     env: &Env,
+    factory: Arc<betterlite_redis::redis_live_client::LiveClientFactory>,
 ) -> StepResult<Option<Arc<RedisCache>>> {
-    let wiring = redis_wiring(cfg).map_err(|error| StepError::new("build_buffer_redis", error))?;
+    let wiring =
+        redis_wiring(cfg, factory).map_err(|error| StepError::new("build_buffer_redis", error))?;
     let built = database_steps::build_buffer_redis(cfg, usage_redis, env, &wiring).await;
     built.map_err(|error| StepError::new("build_buffer_redis", error))
 }
-fn redis_wiring(cfg: &Config) -> Result<RedisCacheWiring, DatabaseStepError> {
+pub(crate) fn redis_wiring(
+    cfg: &Config,
+    factory: Arc<betterlite_redis::redis_live_client::LiveClientFactory>,
+) -> Result<RedisCacheWiring, DatabaseStepError> {
     let anchor = Instant::now();
     let inputs = RedisWiringInputs {
-        factory: Arc::new(LiveClientFactory::new(None)),
+        factory,
         sink: Arc::new(TracingSink),
         success_clock: Arc::new(EventSystemClock),
         call_ids: Arc::new(|| Uuid::new_v4().to_string()),

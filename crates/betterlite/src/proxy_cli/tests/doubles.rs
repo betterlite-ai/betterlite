@@ -355,6 +355,8 @@ impl StartupSteps for RecordingStartup {
         _environment: &'run BTreeMap<String, String>,
         _lookup: &'run SecretLookup,
         _reporter: Arc<dyn HealthFailureReporter>,
+        _state: Arc<crate::proxy_state::ProxyState>,
+        _availability: Arc<betterlite_db::database_replica::availability::Availability>,
     ) -> StepFuture<'run, Option<OpenDatabase>> {
         self.recorder.push("database_setup".to_owned());
         Box::pin(async { Ok(None) })
@@ -619,7 +621,7 @@ impl ShutdownSteps for RecordingShutdown {
     fn disconnect_response_cache<'run>(
         &'run self,
         _tracker: &'run CacheWriteTracker,
-        _runtime: Option<&'run Arc<CacheRuntime>>,
+        _runtime: &'run CacheRuntime,
     ) -> StepFuture<'run, ()> {
         self.record_step("DisconnectResponseCache")
     }

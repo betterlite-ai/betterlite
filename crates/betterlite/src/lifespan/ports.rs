@@ -1,16 +1,21 @@
 use std::{collections::BTreeMap, sync::Arc};
 
+use crate::proxy_state::ProxyState;
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
+use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::server::error::ChatSetupError;
 use betterlite_server::server::{self, ServerError};
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
@@ -18,6 +23,7 @@ use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHand
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use thiserror::Error;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -120,6 +126,7 @@ pub struct UsageRedisInputs<'run> {
     pub lookup: &'run SecretLookup,
     pub previous: Option<&'run Arc<RedisCache>>,
     pub targets: Option<&'run CacheAttachTargets>,
+    pub factory: &'run Arc<LiveClientFactory>,
 }
 
 pub struct ModelInfoRefreshRequest<'run> {
@@ -174,9 +181,35 @@ pub trait StartupSteps: Send + Sync {
     fn configure_timezones<'run>(&'run self, _config: &'run Config) -> StepUnit<'run> {
         Box::pin(async { Ok(()) })
     }
+    fn timezones(&self) -> TimeZoneDatabase {
+        TimeZoneDatabase::bundled()
+    }
     fn configure_runtime(&self, _tasks: TaskTracker, _health_cancel: CancellationToken) {}
     fn cache_inputs(&self) -> (Option<Arc<CacheAttachTargets>>, Option<Arc<RedisCache>>) {
         (None, None)
+    }
+    fn install_cache_inputs(
+        &self,
+        _targets: Arc<CacheAttachTargets>,
+        _usage_redis: Option<Arc<RedisCache>>,
+    ) {
+    }
+    fn startup_event<'run>(
+        &'run self,
+        logging: &'run ProxyLogging,
+        router: Arc<RouterHandle>,
+        usage_redis: Option<Arc<RedisCache>>,
+    ) -> StepUnit<'run> {
+        Box::pin(async move {
+            betterlite_server::proxy_logging::startup::startup_event(
+                logging,
+                Some(Arc::new(betterlite_server::router_views::RouterViews {
+                    handle: router,
+                })),
+                usage_redis,
+            )
+            .map_err(|error| StepError::new("startup_event", error))
+        })
     }
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings>;
     fn max_budget(&self, config: &Config) -> Decimal;
@@ -186,6 +219,8 @@ pub trait StartupSteps: Send + Sync {
         env: &'run Env,
         lookup: &'run SecretLookup,
         reporter: Arc<dyn HealthFailureReporter>,
+        state: Arc<ProxyState>,
+        availability: Arc<Availability>,
     ) -> StepFuture<'run, Option<OpenDatabase>>;
     fn migrations<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
     fn password_migration<'run>(&'run self, db: Db<'run>) -> StepFuture<'run, String>;
@@ -203,6 +238,7 @@ pub trait StartupSteps: Send + Sync {
         usage_redis: Option<&'run Arc<RedisCache>>,
         cfg: &'run Config,
         env: &'run Env,
+        factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>>;
     fn jwt_auth<'run>(
         &'run self,
@@ -286,7 +322,7 @@ pub trait ShutdownSteps: Send + Sync {
     fn disconnect_response_cache<'run>(
         &'run self,
         tracker: &'run CacheWriteTracker,
-        runtime: Option<&'run Arc<CacheRuntime>>,
+        runtime: &'run CacheRuntime,
     ) -> StepUnit<'run>;
     fn close_jwt_handler(&self, handler: &JwtHandler) -> StepUnit<'_>;
     fn close_writer_client(&self) -> StepUnit<'_>;
