@@ -1,0 +1,13 @@
+id: B10380
+milestone: M8 platform
+title: The spend log cleanup job, the deployment sync, the model read-through and the auto-router catalog, made once in start
+status: todo
+depends_on: [B10378, B10379, B10372, B10298, B10299, B10291, B1739, B9948, B10136, B4172, B10021]
+file: tasks/B10380-deployment-sync-in-start.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
