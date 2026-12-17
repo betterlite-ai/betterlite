@@ -77,6 +77,7 @@ pub fn config_params(
     let handle = database.cloned().unwrap_or_else(|| DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     });
     Arc::new(CachedConfigParams::new(
         Arc::clone(&values.config_cache),

@@ -9,6 +9,8 @@ use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::{ReconnectClock, SystemClock};
+use betterlite_db::auth_reconnect::serving::{ReaderRecreate, ServingEngine, ServingReconnect};
+use betterlite_db::auth_reconnect::settings::ReconnectSettings;
 use betterlite_db::database_reencryption::outcome::{MigrationOutcome, NothingToMigrate};
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
 use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
@@ -135,6 +137,7 @@ impl ConfigDatabase {
         let handle = DatabaseHandle {
             store: Arc::new(serving.store()),
             availability: Arc::new(Availability::default()),
+            reconnect: None,
         };
         Self {
             url: native_url(fixture.options.url.expose_secret()),
@@ -226,7 +229,25 @@ pub(super) fn stalled_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: Some(pool) }),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     }
+}
+
+// the URL only has to be set: a serving pool recreate keeps its own connection settings
+pub(super) fn serving_reconnect(
+    pool: &Arc<NativePool>,
+    availability: &Arc<Availability>,
+    settings: ReconnectSettings,
+    clock: Arc<dyn ReconnectClock>,
+    reader: Option<Arc<dyn ReaderRecreate>>,
+) -> Arc<ServingReconnect> {
+    let engine = ServingEngine {
+        pool: Arc::clone(pool),
+        availability: Arc::clone(availability),
+        reader,
+    };
+    let url = SecretString::from("postgres://localhost/writer");
+    Arc::new(ServingReconnect::new(engine, settings, clock, Some(url)))
 }
 
 pub(super) fn lifecycle_inputs() -> LifecycleInputs {
@@ -539,6 +560,7 @@ async fn migrations_are_skipped_without_both_keys() {
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     };
     let empty = load_config("", &[]);
     let skipped = run_migrations(&handle, &empty, None).await.unwrap();
@@ -558,6 +580,7 @@ async fn run_migrations_needs_a_session() {
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     };
     let config = load_config(
         "general_settings:\n  master_key: current\n",
@@ -578,6 +601,7 @@ async fn run_migrations_returns_the_runner_outcome() {
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     };
     let config = load_config(
         "general_settings:\n  master_key: current\n",
@@ -606,6 +630,7 @@ async fn identical_master_keys_skip_storage() {
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     };
     let same_key = load_config(
         "general_settings:\n  master_key: previous\n",

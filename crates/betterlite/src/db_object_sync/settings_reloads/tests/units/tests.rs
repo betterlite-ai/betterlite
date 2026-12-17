@@ -18,7 +18,6 @@ use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchP
 use betterlite_core::api::messages_native_execute::seams::PreRequestHook as _;
 use betterlite_core::routes::CallType;
 use betterlite_db::database_faults::ErrorType;
-use betterlite_db::database_faults::reconnect::DbReconnect as _;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::reload_schedule::evictor::ConfigParamEvictor as _;
@@ -45,7 +44,7 @@ use rstest::rstest;
 use super::support::{FakeRuntime, Harness, dual_cache};
 use crate::config_boot::test_support::capture_logs;
 use crate::db_object_sync::settings_reloads::evictor::CacheEvictor;
-use crate::db_object_sync::settings_reloads::rows::{availability_snapshot, native_fault};
+use crate::db_object_sync::settings_reloads::rows::availability_snapshot;
 use crate::db_object_sync::settings_reloads::secret_manager::{
     SelectingSecretManager, system_name,
 };
@@ -64,21 +63,6 @@ async fn retains_the_deployment_cipher_and_warning_memory() {
     drop(reloader);
     assert!(harness.warnings.first_stdio_flag());
     assert!(!warnings.first_stdio_flag());
-}
-
-#[tokio::test]
-async fn reconnect_uses_policy_defaults_and_checks_the_pool() {
-    let harness = Harness::unconnected(None);
-    let dual = dual_cache();
-    let reloads = harness.reloads(&dual);
-    let mut reconnect = reloads.reloader.lock().await.reconnect.take().unwrap();
-    assert_eq!(reconnect.reconnect_timeout_seconds(), None);
-    assert_eq!(reconnect.reconnect_lock_timeout_seconds(), None);
-    let error = reconnect
-        .attempt_db_reconnect("settings", 2.0_f64, 0.1_f64)
-        .await
-        .unwrap_err();
-    assert_eq!(error.error_type, ErrorType::Connect);
 }
 
 #[tokio::test]
@@ -110,18 +94,6 @@ fn availability_snapshot_copies_both_flags() {
     assert!(!original.writer_unavailable.load(Ordering::SeqCst));
     original.reader_unavailable.store(false, Ordering::SeqCst);
     assert!(snapshot.reader_unavailable.load(Ordering::SeqCst));
-}
-
-#[test]
-fn native_fault_maps_transport_errors_to_connect() {
-    let transport: NativeDbError = NativeDbError::NoDbConnected;
-    let fault = native_fault(&transport);
-    assert_eq!(fault.error_type, ErrorType::Connect);
-    assert!(fault.message.contains("No DB Connected"));
-    let other: NativeDbError = NativeDbError::CreateNull;
-    let other_fault = native_fault(&other);
-    assert_eq!(other_fault.error_type, ErrorType::Other);
-    assert_eq!(other_fault.message, "create returned no model");
 }
 
 #[rstest]

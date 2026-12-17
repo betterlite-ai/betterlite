@@ -1,0 +1,6 @@
+task: B10359
+deviations:
+  - what: Every serving reconnect recreates the writer pool from the DATABASE_URL read once at startup, where LiteLLM's reconnect cycle reads os.getenv("DATABASE_URL") again on each attempt, so a URL changed in the process environment after startup is not picked up.
+    why: betterlite reads its settings once at startup, and B10358 keeps the serving pools' connection settings and minted credentials current across a recreate.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L6201
+kept_bugs: []
