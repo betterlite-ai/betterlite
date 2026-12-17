@@ -6,13 +6,18 @@ use axum::Router;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_scan_cache::ScanCacheStore as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 async fn live(id: &str, params: &str) -> Arc<LiveGuardrail> {
@@ -182,6 +187,106 @@ async fn builtin_bedrock_scan_cache_round_trips_hashes_with_litellm_ttl() {
 }
 
 #[tokio::test]
+async fn builtin_bedrock_skips_a_session_text_already_scanned() {
+    let server = bedrock_server_with_response(r#"{"action":"NONE","usage":{"textUnits":1}}"#).await;
+    let guardrail = live(
+        "bedrock-cache-hit",
+        &format!(
+            r#"{{"guardrail":"bedrock","mode":"pre_call","only_scan_new_messages":true,"guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","aws_region_name":"us-west-2","aws_bedrock_runtime_endpoint":"{}"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let LiveGuardrail::Vendor(hook) = guardrail.as_ref() else {
+        panic!("the built-in guardrail must be a vendor hook");
+    };
+    let mut data = BTreeMap::from([(
+        "litellm_session_id".to_owned(),
+        GuardrailValue::Text("session-1".to_owned()),
+    )]);
+    let inputs = GuardrailApiInputs {
+        texts: Some(vec!["repeat this text".to_owned()]),
+        ..GuardrailApiInputs::default()
+    };
+    hook.apply_guardrail(inputs.clone(), &mut data, GuardrailInputType::Request, None)
+        .await
+        .unwrap();
+    hook.apply_guardrail(inputs, &mut data, GuardrailInputType::Request, None)
+        .await
+        .unwrap();
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
+async fn builtin_bedrock_refuses_a_flagged_buffered_stream() {
+    let server = bedrock_server().await;
+    let guardrail = live(
+        "bedrock-stream",
+        &format!(
+            r#"{{"guardrail":"bedrock","mode":"post_call","default_on":true,"guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","aws_region_name":"us-west-2","aws_bedrock_runtime_endpoint":"{}"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let LiveGuardrail::Vendor(hook) = guardrail.as_ref() else {
+        panic!("the built-in guardrail must be a vendor hook");
+    };
+    let (input, input_rx) = mpsc::channel(4);
+    let (output_tx, mut output) = mpsc::channel(4);
+    input
+        .send(StreamItem::Json(serde_json::from_str(
+            r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"flagged content"}}]}"#,
+        ).unwrap()))
+        .await
+        .unwrap();
+    input
+        .send(StreamItem::Json(
+            serde_json::from_str(r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#)
+                .unwrap(),
+        ))
+        .await
+        .unwrap();
+    drop(input);
+    let key = BTreeMap::new();
+    let mut data = BTreeMap::new();
+    let stream = super::super::stream::VendorStream {
+        key: &key,
+        data: &mut data,
+        input: input_rx,
+        output: output_tx,
+    };
+    let handed = hook
+        .streaming_iterator(stream)
+        .await
+        .expect("the buffered stream is replaced with the block reply");
+    let None = handed else {
+        panic!("the guardrail consumed the buffered stream");
+    };
+    let mut emitted = Vec::new();
+    while let Some(chunk) = output.recv().await {
+        emitted.push(chunk);
+    }
+    assert_eq!(server.requests(), 1);
+    assert_eq!(emitted.len(), 1);
+    let Some(StreamItem::Json(GuardrailValue::Object(chunk))) = emitted.first() else {
+        panic!("the buffered stream is replaced with a chat chunk");
+    };
+    let Some(GuardrailValue::Array(choices)) = chunk.get("choices") else {
+        panic!("the replacement stream chunk has choices");
+    };
+    let Some(GuardrailValue::Object(choice)) = choices.first() else {
+        panic!("the replacement stream chunk has a choice");
+    };
+    let Some(GuardrailValue::Object(message)) = choice.get("message") else {
+        panic!("the replacement stream chunk has a message");
+    };
+    assert_eq!(
+        message.get("content"),
+        Some(&GuardrailValue::Text("blocked text".to_owned()))
+    );
+}
+
+#[tokio::test]
 async fn builtin_lakera_builds_with_its_two_hooks() {
     let guardrail = live("lakera", r#"{"guardrail":"lakera","mode":"pre_call"}"#).await;
     assert_vendor(
@@ -216,6 +321,13 @@ async fn builtin_lakera_v2_builds_with_its_three_hooks() {
 struct LakeraServer {
     base: String,
     task: JoinHandle<()>,
+    requests: Arc<AtomicUsize>,
+}
+
+impl LakeraServer {
+    fn requests(&self) -> usize {
+        self.requests.load(Ordering::SeqCst)
+    }
 }
 
 impl Drop for LakeraServer {
@@ -227,13 +339,19 @@ impl Drop for LakeraServer {
 async fn lakera_server(response: &'static str) -> LakeraServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let router = Router::new().fallback(move || async move { (StatusCode::OK, response) });
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let router = Router::new().fallback(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        async move { (StatusCode::OK, response) }
+    });
     let task = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
     LakeraServer {
         base: format!("http://{address}"),
         task,
+        requests,
     }
 }
 
@@ -247,13 +365,19 @@ async fn bedrock_server() -> LakeraServer {
 async fn bedrock_server_with_response(response: &'static str) -> LakeraServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let router = Router::new().fallback(move || async move { (StatusCode::OK, response) });
+    let requests = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let router = Router::new().fallback(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        async move { (StatusCode::OK, response) }
+    });
     let task = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
     LakeraServer {
         base: format!("http://{address}"),
         task,
+        requests,
     }
 }
 
