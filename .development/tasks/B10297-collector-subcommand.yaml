@@ -41,6 +41,7 @@ scope:
     - crates/betterlite/src/proxy_cli/launch/lifespan.rs
     - crates/betterlite/src/proxy_cli/tests.rs
     - crates/betterlite/src/proxy_cli/tests/collector.rs
+    - tools/oracle/src/helpers/server/b8375.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1231-L1250
