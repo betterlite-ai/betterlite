@@ -542,7 +542,10 @@ async fn deferred_records_join_the_logged_records_once() {
         GuardrailValue::Object(request_records),
     );
     let earlier = object(&[("guardrail_name", text("earlier"))]);
-    let logged_records = object(&[(GUARDRAIL_INFORMATION, Json::List(vec![earlier.clone()]))]);
+    // a record only the logging object holds, as a pre-call guardrail's sync leaves it
+    let logged_only = object(&[("guardrail_name", text("logged-only"))]);
+    let logged_list = Json::List(vec![logged_only.clone(), earlier.clone()]);
+    let logged_records = object(&[(GUARDRAIL_INFORMATION, logged_list)]);
     lock(&harness.parking.state)
         .litellm_params
         .insert("metadata".to_owned(), logged_records);
@@ -561,9 +564,11 @@ async fn deferred_records_join_the_logged_records_once() {
     else {
         panic!("the logged metadata lost its records");
     };
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0], earlier);
-    assert_ne!(entries[1], earlier);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0], logged_only);
+    assert_eq!(entries[1], earlier);
+    assert_ne!(entries[2], earlier);
+    assert_ne!(entries[2], logged_only);
 }
 
 #[tokio::test]
