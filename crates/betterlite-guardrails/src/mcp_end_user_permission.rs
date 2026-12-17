@@ -95,11 +95,10 @@ impl McpEndUserPermission {
         }
     }
 
-    pub async fn filter_tools<T: ToolDefinition + Send>(
-        &self,
-        tools: Option<&mut Vec<T>>,
-        request: &Fields,
-    ) {
+    pub async fn filter_tools<T>(&self, tools: Option<&mut Vec<T>>, request: &Fields)
+    where
+        T: ToolDefinition + Send,
+    {
         let Some(permission) = self.permission(request).await else {
             return;
         };
