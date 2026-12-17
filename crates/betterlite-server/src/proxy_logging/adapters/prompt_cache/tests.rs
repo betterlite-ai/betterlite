@@ -11,7 +11,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, Ttl};
 use betterlite_core::routes::CallType;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_logging::cache_observer::{CacheObservation, ObservationCache};
+use betterlite_logging::cache_observer::{CacheObservation, ObservationCache as _};
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::event::{
     LoggerEvent, SuccessCall, UpstreamExchange, UpstreamRequest,

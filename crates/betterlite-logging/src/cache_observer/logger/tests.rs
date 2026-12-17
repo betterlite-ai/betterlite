@@ -17,7 +17,7 @@ use super::super::{
     WireRequest,
 };
 use super::PromptCacheLogger;
-use crate::callback_logger::CallbackLogger;
+use crate::callback_logger::CallbackLogger as _;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamExchange, UpstreamRequest};
 use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_success::delivery::upstream_exchange;
