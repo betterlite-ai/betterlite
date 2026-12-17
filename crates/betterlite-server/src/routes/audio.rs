@@ -10,27 +10,16 @@ use crate::api::audio_routes::{AudioState, router};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
-use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
 use betterlite_core::api::vertex_media_bindings::SpeechInput;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_logging::logging_pre_post::env::{
-    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
-};
-use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::speech::result::SpeechResponse;
-use betterlite_provider::api::rerank_operations::logging;
 use betterlite_provider::vertex_media_dispatch::audio::{Audio, AudioError};
-use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
-use chrono::Utc;
-use indexmap::IndexMap;
-
-use crate::api::audio_routes::calls::{AudioFailure, TranscriptionCallInput, generic_failure};
 
 // B083 owns the four speech and transcription aliases; the route table lives with the audio API
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -83,58 +72,6 @@ impl ServerState {
                 },
                 log,
             )
-            .await
-            .map_err(AudioError::exception)
-    }
-
-    pub(crate) async fn vertex_speech_call(
-        &self,
-        deployment: &ChatDeployment,
-        request: SpeechRequest<'_>,
-        mint: &CredentialCache,
-    ) -> Result<SpeechResponse, AudioFailure> {
-        let mut logging = logging::logging_state(
-            &self.executor.redactor,
-            "speech",
-            request.model,
-            "",
-            &IndexMap::new(),
-        )
-        .map_err(|error| {
-            AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
-        })?;
-        let env = PrePostEnv {
-            debug: DebugSettings::default(),
-            globals: GlobalFlags::default(),
-            decision: Decision {
-                content: false,
-                key_info: false,
-            },
-            redactor: &self.executor.redactor,
-            log: &TracingSink,
-            input_callbacks: &[],
-            sentry: None,
-            logger_fn: None,
-            now: Utc::now().fixed_offset(),
-        };
-        let mut log = LogContext {
-            state: &mut logging,
-            env: &env,
-        };
-        self.vertex_speech(deployment, request, &mut log, mint)
-            .await
-            .map_err(AudioFailure::Other)
-    }
-
-    pub(crate) async fn vertex_transcription_call(
-        &self,
-        deployment: &ChatDeployment,
-        model: &str,
-        call: TranscriptionCallInput<'_>,
-        mint: &CredentialCache,
-    ) -> Result<TranscriptionAnswer, Box<ProxyException>> {
-        self.vertex_audio(deployment, mint)
-            .transcribe(model, call.data, call.upload, deployment.timeout)
             .await
             .map_err(AudioError::exception)
     }

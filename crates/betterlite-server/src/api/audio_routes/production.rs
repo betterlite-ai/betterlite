@@ -4,7 +4,7 @@ mod studio;
 mod support;
 mod transcription;
 
-use self::support::{AudioContext, has_slug};
+use self::support::{AudioContext, call_logging, has_slug, pre_post_env};
 use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
@@ -14,6 +14,7 @@ use async_trait::async_trait;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
@@ -37,6 +38,7 @@ use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_provider::compatible_providers_m_z::audio;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
+use betterlite_provider::vertex_media_dispatch::audio::AudioError as VertexAudioError;
 use betterlite_provider::xai_mistral::audio::Audio;
 use betterlite_vertex::token_cache::CredentialCache;
 use indexmap::IndexMap;
@@ -76,8 +78,23 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             };
             let response = if vertex.is_some() {
                 let server = state.ok_or_else(|| unsupported(deployment))?;
+                let mut logging =
+                    call_logging(server, "speech", request.model).map_err(|error| {
+                        AudioFailure::Other(generic_failure(
+                            error.to_string(),
+                            None,
+                            None,
+                            None,
+                            None,
+                        ))
+                    })?;
+                let env = pre_post_env(server);
+                let mut log = LogContext {
+                    state: &mut logging,
+                    env: &env,
+                };
                 server
-                    .vertex_speech_call(deployment, request, &self.vertex_mint)
+                    .vertex_speech(deployment, request, &mut log, &self.vertex_mint)
                     .await?
             } else if voxtral.is_some() {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
@@ -109,8 +126,10 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
             let reply = server
-                .vertex_transcription_call(deployment, model, call, &self.vertex_mint)
+                .vertex_audio(deployment, &self.vertex_mint)
+                .transcribe(model, call.data, call.upload, deployment.timeout)
                 .await
+                .map_err(VertexAudioError::exception)
                 .map_err(AudioFailure::Other)?;
             return transcription::served(reply, deployment);
         }
