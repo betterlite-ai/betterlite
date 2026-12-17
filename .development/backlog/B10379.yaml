@@ -2,7 +2,7 @@ id: B10379
 milestone: M8 platform
 title: One spend lock manager made at startup logging, shared by the scheduled jobs and the spend runtime
 status: todo
-depends_on: [B10378, B10298, B1690]
+depends_on: [B10378, B10298, B1690, B10381]
 file: tasks/B10379-spend-leases-at-startup.yaml
 covers: []
 parent: null
