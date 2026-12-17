@@ -15,13 +15,10 @@ pub struct LifespanCollector {
 #[async_trait]
 impl CollectorLifecycle for LifespanCollector {
     async fn startup(&mut self) -> Result<(), LifecycleError> {
-        let started =
-            startup::run(&mut self.inputs)
-                .await
-                .map_err(|source| LifecycleError::Startup {
-                    source: Box::new(source),
-                })?;
-        self.started = Some(started);
+        let started = startup::run(&mut self.inputs).await;
+        self.started = Some(started.map_err(|source| LifecycleError::Startup {
+            source: Box::new(source),
+        })?);
         Ok(())
     }
 
