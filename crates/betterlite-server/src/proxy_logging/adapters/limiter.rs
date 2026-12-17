@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
@@ -89,35 +90,29 @@ pub(crate) fn register_phased_loggers(
     registry: &mut CallbackRegistry,
     loggers: LimiterLoggers<'_>,
 ) {
-    let entries = match loggers {
-        LimiterLoggers::V3(callbacks) => [
-            (
-                logger_identity("success"),
-                &callbacks.success,
-                CallbackList::Callbacks,
-            ),
-            (
-                logger_identity("failure"),
-                &callbacks.failure,
-                CallbackList::Callbacks,
-            ),
-        ],
+    match loggers {
+        LimiterLoggers::V3(callbacks) => {
+            let list = CallbackList::Callbacks;
+            let success = logger_identity("success");
+            let failure = logger_identity("failure");
+            register_logger(registry, success, &callbacks.success, list);
+            register_logger(registry, failure, &callbacks.failure, list);
+        }
         // Both phases share one handler, so two general callbacks would count each completion twice.
-        LimiterLoggers::Legacy(legacy_limiter) => [
-            (
-                legacy::logger_identity("success"),
-                &legacy_limiter.success,
-                CallbackList::Success,
-            ),
-            (
-                legacy::logger_identity("failure"),
-                &legacy_limiter.failure,
-                CallbackList::Failure,
-            ),
-        ],
-    };
-    for (identity, logger, list) in entries {
-        let _registration =
-            registry.register(identity, CallbackSink::Logger(Arc::clone(logger)), list);
+        LimiterLoggers::Legacy(limiter) => {
+            let success = legacy::logger_identity("success");
+            let failure = legacy::logger_identity("failure");
+            register_logger(registry, success, &limiter.success, CallbackList::Success);
+            register_logger(registry, failure, &limiter.failure, CallbackList::Failure);
+        }
     }
+}
+
+fn register_logger(
+    registry: &mut CallbackRegistry,
+    identity: CallbackIdentity,
+    logger: &Arc<dyn CallbackLogger>,
+    list: CallbackList,
+) {
+    let _registration = registry.register(identity, CallbackSink::Logger(Arc::clone(logger)), list);
 }

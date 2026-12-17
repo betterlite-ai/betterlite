@@ -1,25 +1,53 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::cmp::Reverse;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::clock::LegacyClock;
+use betterlite_rate_limit::windowed_admission::SlotIdGenerator;
 use chrono::{DateTime, Duration, FixedOffset};
-use indexmap::IndexMap;
-use uuid::Uuid;
+use indexmap::{IndexMap, IndexSet};
 
-pub(super) const ADMISSION_METADATA_KEY: &str = "_betterlite_legacy_parallel_admission";
+pub(super) const ADMISSION_REQUEST_KEY: &str = "_litellm_legacy_parallel_admission";
 pub(super) const ADMISSION_TTL_SECONDS: i64 = 86_400;
-pub(super) const MAX_ADMISSIONS: usize = 1024;
+pub(super) const MAX_RECEIPTS: usize = 1024;
 
-const TOKEN_FIELD: &str = "token";
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ReleasedAdmission {
+    pub(super) user_api_key: Option<String>,
+    pub(super) global_cap: Option<i64>,
+}
+
+pub(super) struct FailureLoggerQuery<'query> {
+    pub(super) call_id: Option<&'query str>,
+    pub(super) user_api_key: Option<&'query str>,
+    pub(super) global_cap: Option<i64>,
+    pub(super) payload_call_id_present: bool,
+    pub(super) skip_release: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum FailureLoggerOutcome {
+    AlreadyReleased,
+    Released,
+    Missing,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TokenRelease {
+    Released(ReleasedAdmission),
+    Finished,
+    Unknown,
+}
 
 struct AdmissionEntry {
     call_id: Option<String>,
+    user_api_key: Option<String>,
+    global_cap: Option<i64>,
     expires_at: DateTime<FixedOffset>,
 }
 
-struct SuccessReceipt {
+struct Receipt {
     count: usize,
     expires_at: DateTime<FixedOffset>,
 }
@@ -27,40 +55,48 @@ struct SuccessReceipt {
 #[derive(Default)]
 struct AdmissionState {
     entries: IndexMap<String, AdmissionEntry>,
-    receipts: IndexMap<String, SuccessReceipt>,
+    success: IndexMap<String, Receipt>,
+    failures: IndexMap<String, Receipt>,
+    finished: IndexSet<String>,
 }
 
 pub(super) struct LegacyAdmissions {
     state: Mutex<AdmissionState>,
     clock: Arc<dyn LegacyClock>,
+    slot_ids: Arc<dyn SlotIdGenerator>,
 }
 
 impl LegacyAdmissions {
-    pub(super) fn new(clock: Arc<dyn LegacyClock>) -> Self {
+    pub(super) fn new(clock: Arc<dyn LegacyClock>, slot_ids: Arc<dyn SlotIdGenerator>) -> Self {
         Self {
             state: Mutex::new(AdmissionState::default()),
             clock,
+            slot_ids,
         }
     }
 
-    pub(super) fn admit(&self, call_id: Option<&str>) -> String {
-        let now = self.clock.now();
+    fn locked(&self, now: DateTime<FixedOffset>) -> MutexGuard<'_, AdmissionState> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         prune(&mut state, now);
-        let token = Uuid::new_v4().to_string();
-        let expires_at = now
-            .checked_add_signed(Duration::seconds(ADMISSION_TTL_SECONDS))
-            .unwrap_or(now);
-        let _previous = state.entries.insert(
-            token.clone(),
-            AdmissionEntry {
-                call_id: call_id.map(str::to_owned),
-                expires_at,
-            },
-        );
-        if state.entries.len() > MAX_ADMISSIONS {
-            drop(state.entries.shift_remove_index(0));
-        }
+        state
+    }
+
+    pub(super) fn admit(
+        &self,
+        call_id: Option<&str>,
+        user_api_key: Option<&str>,
+        global_cap: Option<i64>,
+    ) -> String {
+        let now = self.clock.now();
+        let mut state = self.locked(now);
+        let token = self.slot_ids.next_slot_id();
+        let entry = AdmissionEntry {
+            call_id: call_id.map(str::to_owned),
+            user_api_key: user_api_key.map(str::to_owned),
+            global_cap,
+            expires_at: expiry(now),
+        };
+        let _previous = state.entries.insert(token.clone(), entry);
         token
     }
 
@@ -69,38 +105,13 @@ impl LegacyAdmissions {
             return;
         };
         let now = self.clock.now();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        prune(&mut state, now);
+        let mut state = self.locked(now);
         let Some(entry) = state.entries.shift_remove(known) else {
             return;
         };
-        let Some(call_id) = entry.call_id else {
-            return;
-        };
-        let duplicated = state
-            .entries
-            .values()
-            .any(|other| other.call_id.as_deref() == Some(call_id.as_str()));
-        if !duplicated {
-            return;
-        }
-        let expires_at = now
-            .checked_add_signed(Duration::seconds(ADMISSION_TTL_SECONDS))
-            .unwrap_or(now);
-        if let Some(receipt) = state.receipts.get_mut(&call_id) {
-            receipt.count = receipt.count.saturating_add(1);
-            receipt.expires_at = expires_at;
-            return;
-        }
-        let _previous = state.receipts.insert(
-            call_id,
-            SuccessReceipt {
-                count: 1_usize,
-                expires_at,
-            },
-        );
-        if state.receipts.len() > MAX_ADMISSIONS {
-            drop(state.receipts.shift_remove_index(0));
+        record_finished(&mut state.finished, known.to_owned());
+        if let Some(call_id) = entry.call_id {
+            record_receipt(&mut state.success, call_id, now);
         }
     }
 
@@ -108,93 +119,204 @@ impl LegacyAdmissions {
         let Some(known) = call_id else {
             return;
         };
-        let now = self.clock.now();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        prune(&mut state, now);
-        if let Some(receipt) = state.receipts.get_mut(known) {
-            receipt.count = receipt.count.saturating_sub(1);
-            let exhausted = receipt.count == 0;
-            if exhausted {
-                drop(state.receipts.shift_remove(known));
-            }
+        let mut state = self.locked(self.clock.now());
+        if consume_receipt(&mut state.success, known) {
             return;
         }
-        let mut matched = None;
-        for (position, entry) in state.entries.iter().enumerate() {
-            if entry.call_id.as_deref() == Some(known) {
-                if matched.is_some() {
-                    matched = None;
-                    break;
-                }
-                matched = Some(position);
-            }
-        }
-        if let Some(position) = matched {
-            drop(state.entries.shift_remove_index(position));
+        let mut matches = state
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.call_id.as_deref() == Some(known))
+            .map(|(position, _)| position);
+        let (Some(position), None) = (matches.next(), matches.next()) else {
+            return;
+        };
+        if let Some((token, _)) = state.entries.shift_remove_index(position) {
+            record_finished(&mut state.finished, token);
         }
     }
 
-    pub(super) fn finish_failure(&self, token: Option<&str>) -> bool {
+    pub(super) fn release_token(
+        &self,
+        token: Option<&str>,
+        call_id: Option<&str>,
+        user_api_key: Option<&str>,
+    ) -> TokenRelease {
         let Some(known) = token else {
-            return false;
+            return TokenRelease::Unknown;
         };
         let now = self.clock.now();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        prune(&mut state, now);
-        state.entries.shift_remove(known).is_some()
+        let mut state = self.locked(now);
+        if state.finished.contains(known) {
+            return TokenRelease::Finished;
+        }
+        let Some(position) = state.entries.get_index_of(known) else {
+            return TokenRelease::Unknown;
+        };
+        let Some((_, entry)) = state.entries.get_index(position) else {
+            return TokenRelease::Unknown;
+        };
+        let key_matches = user_api_key.is_none_or(|key| entry.user_api_key.as_deref() == Some(key));
+        let id_matches =
+            call_id.is_none_or(|id| entry.call_id.as_deref().is_none_or(|at| at == id));
+        if !key_matches || !id_matches {
+            return TokenRelease::Unknown;
+        }
+        release_at(&mut state, position, now).map_or(TokenRelease::Unknown, TokenRelease::Released)
+    }
+
+    pub(super) fn finish_failure_lookup(
+        &self,
+        call_id: Option<&str>,
+        user_api_key: Option<&str>,
+        global_cap: Option<i64>,
+    ) -> Option<ReleasedAdmission> {
+        let now = self.clock.now();
+        let mut state = self.locked(now);
+        let position = matching_entry(&state.entries, call_id, user_api_key, global_cap, false)?;
+        let (_, entry) = state.entries.get_index(position)?;
+        if entry.user_api_key.as_deref() != user_api_key {
+            return None;
+        }
+        release_at(&mut state, position, now)
+    }
+
+    pub(super) fn finish_failure_logger(
+        &self,
+        query: FailureLoggerQuery<'_>,
+    ) -> FailureLoggerOutcome {
+        let now = self.clock.now();
+        let mut state = self.locked(now);
+        let call_id = query.call_id;
+        if call_id.is_some_and(|id| consume_receipt(&mut state.failures, id)) {
+            return FailureLoggerOutcome::AlreadyReleased;
+        }
+        if query.skip_release {
+            return FailureLoggerOutcome::Missing;
+        }
+        let Some(position) = matching_entry(
+            &state.entries,
+            query.call_id,
+            query.user_api_key,
+            query.global_cap,
+            query.payload_call_id_present,
+        ) else {
+            return FailureLoggerOutcome::Missing;
+        };
+        if release_at(&mut state, position, now).is_none() {
+            return FailureLoggerOutcome::Missing;
+        }
+        FailureLoggerOutcome::Released
     }
 
     #[must_use]
     pub(super) fn active_count(&self) -> usize {
-        let now = self.clock.now();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        prune(&mut state, now);
-        state.entries.len()
+        self.locked(self.clock.now()).entries.len()
     }
 }
 
 fn prune(state: &mut AdmissionState, now: DateTime<FixedOffset>) {
     state.entries.retain(|_, entry| entry.expires_at > now);
-    state.receipts.retain(|_, receipt| receipt.expires_at > now);
+    state.success.retain(|_, receipt| receipt.expires_at > now);
+    state.failures.retain(|_, receipt| receipt.expires_at > now);
+}
+
+fn expiry(now: DateTime<FixedOffset>) -> DateTime<FixedOffset> {
+    now.checked_add_signed(Duration::seconds(ADMISSION_TTL_SECONDS))
+        .unwrap_or(now)
+}
+
+fn record_receipt(
+    receipts: &mut IndexMap<String, Receipt>,
+    call_id: String,
+    now: DateTime<FixedOffset>,
+) {
+    let expires_at = expiry(now);
+    let recorded = receipts.entry(call_id).or_insert(Receipt {
+        count: 0_usize,
+        expires_at,
+    });
+    recorded.count = recorded.count.saturating_add(1_usize);
+    recorded.expires_at = expires_at;
+    if receipts.len() > MAX_RECEIPTS {
+        drop(receipts.shift_remove_index(0));
+    }
+}
+
+fn consume_receipt(receipts: &mut IndexMap<String, Receipt>, call_id: &str) -> bool {
+    let Some(entry) = receipts.get_mut(call_id) else {
+        return false;
+    };
+    entry.count = entry.count.saturating_sub(1_usize);
+    let exhausted = entry.count == 0_usize;
+    if exhausted {
+        drop(receipts.shift_remove(call_id));
+    }
+    true
+}
+
+fn record_finished(finished: &mut IndexSet<String>, token: String) {
+    let _inserted = finished.insert(token);
+    if finished.len() > MAX_RECEIPTS {
+        drop(finished.shift_remove_index(0));
+    }
+}
+
+fn release_at(
+    state: &mut AdmissionState,
+    position: usize,
+    now: DateTime<FixedOffset>,
+) -> Option<ReleasedAdmission> {
+    let (token, entry) = state.entries.shift_remove_index(position)?;
+    record_finished(&mut state.finished, token);
+    let call_id = entry.call_id;
+    if let Some(call_id) = call_id {
+        record_receipt(&mut state.failures, call_id, now);
+    }
+    Some(ReleasedAdmission {
+        user_api_key: entry.user_api_key,
+        global_cap: entry.global_cap,
+    })
+}
+
+fn matching_entry(
+    entries: &IndexMap<String, AdmissionEntry>,
+    call_id: Option<&str>,
+    user_api_key: Option<&str>,
+    global_cap: Option<i64>,
+    allow_identity_fallback: bool,
+) -> Option<usize> {
+    let exact = call_id.is_some_and(|known| {
+        entries
+            .values()
+            .any(|entry| entry.call_id.as_deref() == Some(known))
+    });
+    let candidates = entries.iter().enumerate().filter(|(_, entry)| {
+        if exact {
+            entry.call_id.as_deref() == call_id
+        } else {
+            allow_identity_fallback && entry.user_api_key.as_deref() == user_api_key
+        }
+    });
+    candidates
+        .min_by_key(|(position, entry)| {
+            let identity_mismatch = entry.user_api_key.as_deref() != user_api_key;
+            let global_mismatch = global_cap.is_some_and(|limit| entry.global_cap != Some(limit));
+            (identity_mismatch, global_mismatch, Reverse(*position))
+        })
+        .map(|(position, _)| position)
 }
 
 pub(super) fn strip_request_token(data: &mut JsonMap) {
-    let Some(JsonValue::Object(metadata)) = data.get_mut("metadata") else {
-        return;
-    };
-    let _removed = metadata.remove(ADMISSION_METADATA_KEY);
+    let _removed = data.remove(ADMISSION_REQUEST_KEY);
 }
 
-pub(super) fn set_request_token(metadata: &mut JsonMap, token: &str) {
-    let mut carrier = JsonMap::new();
-    drop(carrier.insert(
-        String::from(TOKEN_FIELD),
-        JsonValue::String(token.to_owned()),
-    ));
-    drop(metadata.insert(
-        ADMISSION_METADATA_KEY.to_owned(),
-        JsonValue::Object(carrier),
-    ));
+pub(super) fn set_request_token(data: &mut JsonMap, token: &str) {
+    let _previous = data.insert(ADMISSION_REQUEST_KEY.to_owned(), JsonValue::from(token));
 }
 
 #[must_use]
 pub(super) fn request_token(data: &JsonMap) -> Option<&str> {
-    data.get("metadata")
-        .and_then(JsonValue::as_object)
-        .and_then(|metadata| metadata.get(ADMISSION_METADATA_KEY))
-        .and_then(JsonValue::as_object)
-        .and_then(|carrier| carrier.get(TOKEN_FIELD))
-        .and_then(JsonValue::as_str)
-}
-
-#[must_use]
-pub(super) fn event_token(metadata: &IndexMap<String, Json>) -> Option<&str> {
-    let Some(Json::Object(carrier)) = metadata.get(ADMISSION_METADATA_KEY) else {
-        return None;
-    };
-    match carrier.get(TOKEN_FIELD) {
-        Some(Json::Text(token)) => Some(token.as_str()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
+    data.get(ADMISSION_REQUEST_KEY).and_then(JsonValue::as_str)
 }

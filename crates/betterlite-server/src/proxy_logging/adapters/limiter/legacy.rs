@@ -30,6 +30,7 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::verbose::{
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::{
     LegacyHandlerFields, LegacyRateLimitHandler,
 };
+use betterlite_rate_limit::windowed_admission::UuidSlotIds;
 use indexmap::IndexMap;
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
@@ -71,7 +72,6 @@ pub fn logger_identity(phase: &str) -> CallbackIdentity {
 
 #[must_use]
 pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
-    let clock: Arc<dyn LegacyClock> = Arc::new(SystemLegacyClock);
     let verbose: Arc<dyn VerboseConsole> = Arc::new(BoundedVerboseConsole {
         console: Arc::new(SystemVerboseConsole {
             writer: io::stdout(),
@@ -79,7 +79,7 @@ pub fn legacy_limiter(inputs: LegacyLimiterInputs) -> LegacyLimiter {
         tasks: Arc::clone(&inputs.tasks),
         pending: Arc::new(Semaphore::new(MAX_PENDING_VERBOSE_LINES)),
     });
-    legacy_limiter_with_ports(inputs, clock, verbose)
+    legacy_limiter_with_ports(inputs, Arc::new(SystemLegacyClock), verbose)
 }
 
 fn legacy_limiter_with_ports(
@@ -87,32 +87,40 @@ fn legacy_limiter_with_ports(
     clock: Arc<dyn LegacyClock>,
     verbose: Arc<dyn VerboseConsole>,
 ) -> LegacyLimiter {
-    let LegacyLimiterInputs {
-        usage_cache,
-        router,
-        tasks,
-        set_verbose,
-    } = inputs;
-    let cache = Arc::new(LegacyDualCache { cache: usage_cache });
+    let cache = Arc::new(LegacyDualCache {
+        cache: inputs.usage_cache,
+    });
     let usage: Arc<dyn LegacyUsageCache> = Arc::<LegacyDualCache>::clone(&cache);
     let counters: Arc<dyn CounterCache> = cache;
     let catalog = Arc::new(HandleDeploymentLimitCatalog {
-        router: Arc::clone(&router),
+        router: Arc::clone(&inputs.router),
     });
-    let admissions = Arc::new(LegacyAdmissions::new(Arc::clone(&clock)));
-    let handler = build_handler(router, usage, set_verbose, clock, verbose);
+    let registry = Arc::new(LegacyAdmissions::new(
+        Arc::clone(&clock),
+        Arc::new(UuidSlotIds),
+    ));
+    let handler = build_handler(inputs.router, usage, inputs.set_verbose, clock, verbose);
     let limit_port: Arc<dyn DeploymentLimitCatalog + Send + Sync> =
         Arc::<HandleDeploymentLimitCatalog>::clone(&catalog);
     let admission = LegacyAdmission {
         handler,
-        tasks: tasks.as_ref().clone(),
+        tasks: inputs.tasks.as_ref().clone(),
         catalog: Some(limit_port),
     };
+    wire_limiter(admission, counters, catalog, registry)
+}
+
+fn wire_limiter(
+    admission: LegacyAdmission,
+    counters: Arc<dyn CounterCache>,
+    catalog: Arc<HandleDeploymentLimitCatalog>,
+    registry: Arc<LegacyAdmissions>,
+) -> LegacyLimiter {
     let object = Arc::new(LegacyHandler {
         admission,
         counters,
         catalog: Arc::clone(&catalog),
-        admissions,
+        admissions: registry,
     });
     let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);

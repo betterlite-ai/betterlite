@@ -9,7 +9,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_logging::callback_logger::event::SuccessCall;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::legacy_completion_accounting::response_tokens::{
     CompletionResponse, ResponseUsage,
 };
@@ -33,13 +32,11 @@ pub(super) fn whole_i64(number: &Number) -> Option<i64> {
     if let Some(value) = number.as_u64() {
         return i64::try_from(value).ok();
     }
-    let float = number.as_f64()?;
-    let decimal = Decimal::from_f64_retain(float)?;
+    let decimal = Decimal::from_f64_retain(number.as_f64()?)?;
     if decimal.fract().is_zero() {
-        decimal.to_i64()
-    } else {
-        None
+        return decimal.to_i64();
     }
+    None
 }
 
 #[must_use]
@@ -50,33 +47,13 @@ pub(super) fn principal_facts(auth: &UserAPIKeyAuth) -> PrincipalFacts {
         api_key_hash: account.hashed_api_key.map(str::to_owned),
         is_session_token: record.is_session_token,
         key_alias: record.key_alias,
-        spend: Decimal::ZERO,
         max_budget: record.max_budget,
-        user_spend: None,
-        user_max_budget: None,
-        team_spend: None,
-        team_max_budget: None,
-        end_user_max_budget: None,
-        budget_reset_at: None,
         team_id: account.team_id.map(str::to_owned),
         team_alias: record.team_alias,
         project_id: account.project_id.map(str::to_owned),
-        project_alias: None,
         org_id: account.org_id.map(str::to_owned),
-        organization_alias: None,
         user_id: record.user_id,
-        user_email: None,
-        end_user_id: None,
-        request_route: None,
-        agent_id: None,
-        invoked_agent_id: None,
-        managed_agent_context: None,
-        budget_reservation: None,
-        matched_model_access_groups: Vec::new(),
-        metadata: IndexMap::new(),
-        team_metadata: None,
-        project_metadata: None,
-        organization_metadata: None,
+        ..PrincipalFacts::default()
     }
 }
 
@@ -84,8 +61,8 @@ pub(super) fn principal_facts(auth: &UserAPIKeyAuth) -> PrincipalFacts {
 pub(super) fn success_metadata(metadata: &IndexMap<String, Json>) -> SuccessMetadata {
     let global_cap = optional_count(metadata.get("global_max_parallel_requests"));
     let key_field = user_api_key_field(metadata.get("user_api_key"));
-    let user_id = text_field(metadata.get("user_api_key_user_id"));
-    let team_id = text_field(metadata.get("user_api_key_team_id"));
+    let user_id = json_text(metadata.get("user_api_key_user_id")).map(str::to_owned);
+    let team_id = json_text(metadata.get("user_api_key_team_id")).map(str::to_owned);
     let model_budget = metadata_map(metadata.get("user_api_key_model_max_budget"));
     let key_metadata = metadata_map(metadata.get("user_api_key_metadata")).unwrap_or_default();
     let team_metadata = metadata_map(metadata.get("user_api_key_team_metadata"));
@@ -102,31 +79,10 @@ pub(super) fn success_metadata(metadata: &IndexMap<String, Json>) -> SuccessMeta
 
 #[must_use]
 pub(super) fn failure_metadata(metadata: &IndexMap<String, Json>) -> (Option<&str>, Option<i64>) {
-    let user_api_key = match metadata.get("user_api_key") {
-        Some(Json::Text(text)) => Some(text.as_str()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    };
     (
-        user_api_key,
+        json_text(metadata.get("user_api_key")),
         optional_count(metadata.get("global_max_parallel_requests")),
     )
-}
-
-#[must_use]
-pub(super) fn request_failure_metadata(data: &JsonMap) -> (Option<String>, Option<i64>) {
-    let Some(JsonValue::Object(metadata)) = data.get("metadata") else {
-        return (None, None);
-    };
-    let user_api_key = metadata
-        .get("user_api_key")
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned);
-    let global_cap = metadata
-        .get("global_max_parallel_requests")
-        .and_then(JsonValue::as_number)
-        .and_then(whole_i64);
-    (user_api_key, global_cap)
 }
 
 #[must_use]
@@ -161,38 +117,26 @@ pub(super) fn hidden_headers(response: &JsonValue) -> Option<AdditionalHeaders> 
     let Some(JsonValue::Object(hidden)) = fields.get("_hidden_params") else {
         return None;
     };
-    match hidden.get("additional_headers") {
-        Some(JsonValue::Object(existing)) => Some(object_from_map(existing).unwrap_or_default()),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_)
-            | JsonValue::Array(_),
-        )
-        | None => Some(AdditionalHeaders::new()),
-    }
+    let additional = hidden.get("additional_headers");
+    let existing = additional.and_then(JsonValue::as_object);
+    Some(existing.and_then(object_from_map).unwrap_or_default())
 }
 
 fn response_usage(fields: &IndexMap<String, Json>) -> Option<ResponseUsage> {
     let Some(Json::Object(usage)) = fields.get("usage") else {
         return None;
     };
-    match usage.get("total_tokens") {
-        Some(Json::Number(number)) => {
-            whole_i64(number).map(|total_tokens| ResponseUsage { total_tokens })
-        }
-        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
+    let Json::Number(number) = usage.get("total_tokens")? else {
+        return None;
+    };
+    whole_i64(number).map(|total_tokens| ResponseUsage { total_tokens })
 }
 
 fn optional_count(value: Option<&Json>) -> Option<i64> {
-    match value {
-        Some(Json::Number(number)) => whole_i64(number),
-        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
+    let Json::Number(number) = value? else {
+        return None;
+    };
+    whole_i64(number)
 }
 
 fn user_api_key_field(value: Option<&Json>) -> UserApiKeyField {
@@ -206,12 +150,11 @@ fn user_api_key_field(value: Option<&Json>) -> UserApiKeyField {
 }
 
 #[must_use]
-pub(super) fn text_field(value: Option<&Json>) -> Option<String> {
-    match value {
-        Some(Json::Text(text)) => Some(text.clone()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
+pub(super) fn json_text(value: Option<&Json>) -> Option<&str> {
+    let Json::Text(text) = value? else {
+        return None;
+    };
+    Some(text.as_str())
 }
 
 fn metadata_map(value: Option<&Json>) -> Option<BTreeMap<String, JsonData>> {

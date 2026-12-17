@@ -26,14 +26,11 @@ impl LegacyUsageCache for LegacyDualCache {
         keys: &[Option<String>],
         _parent_otel_span: Option<&ParentOtelSpan>,
     ) -> Result<Option<Vec<Option<LegacyCacheValue>>>, UsageCacheError> {
-        let mut requested = Vec::new();
-        let mut slots = Vec::new();
-        for (index, entry) in keys.iter().enumerate() {
-            if let Some(key) = entry {
-                requested.push(key.clone());
-                slots.push(index);
-            }
-        }
+        let (requested, slots) = keys
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| entry.as_ref().map(|present| (present.clone(), index)))
+            .unzip();
         let mut answers = vec![None; keys.len()];
         if requested.is_empty() {
             return Ok(Some(answers));
@@ -105,14 +102,8 @@ impl CounterCache for LegacyDualCache {
         ttl: u64,
         parent_otel_span: Option<&ParentOtelSpan>,
     ) -> Result<(), UsageCacheError> {
-        LegacyUsageCache::batch_set(
-            self,
-            &[(key.to_owned(), value)],
-            ttl,
-            parent_otel_span,
-            false,
-        )
-        .await
+        let entry = [(key.to_owned(), value)];
+        LegacyUsageCache::batch_set(self, &entry, ttl, parent_otel_span, false).await
     }
 
     async fn increment(
@@ -138,10 +129,10 @@ async fn count_delta(cache: &DualCache<LocalMemoryOps>, key: &str, delta: i64, l
 }
 
 pub(super) fn value_to_json(value: &LegacyCacheValue) -> Json {
-    let Ok(encoded) = serde_json::to_value(value) else {
-        return Json::Null;
-    };
-    serde_json::from_value::<Json>(encoded).unwrap_or(Json::Null)
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|encoded| serde_json::from_value::<Json>(encoded).ok())
+        .unwrap_or(Json::Null)
 }
 
 pub(super) fn value_from_json(value: &Json) -> Option<LegacyCacheValue> {
