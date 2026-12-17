@@ -61,9 +61,23 @@ mod vertex {
         .map_err(|error| {
             AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
         })?;
+        let env = PrePostEnv {
+            debug: DebugSettings::default(),
+            globals: GlobalFlags::default(),
+            decision: Decision {
+                content: false,
+                key_info: false,
+            },
+            redactor: &server.executor.redactor,
+            log: &TracingSink,
+            input_callbacks: &[],
+            sentry: None,
+            logger_fn: None,
+            now: Utc::now().fixed_offset(),
+        };
         let mut log = LogContext {
             state: &mut logging,
-            env: &pre_post_env(server),
+            env: &env,
         };
         server
             .vertex_speech(deployment, request, &mut log, mint)
@@ -83,23 +97,6 @@ mod vertex {
             .transcribe(model, call.data, call.upload, deployment.timeout)
             .await
             .map_err(AudioError::exception)
-    }
-
-    fn pre_post_env(server: &ServerState) -> PrePostEnv<'_> {
-        PrePostEnv {
-            debug: DebugSettings::default(),
-            globals: GlobalFlags::default(),
-            decision: Decision {
-                content: false,
-                key_info: false,
-            },
-            redactor: &server.executor.redactor,
-            log: &TracingSink,
-            input_callbacks: &[],
-            sentry: None,
-            logger_fn: None,
-            now: Utc::now().fixed_offset(),
-        }
     }
 }
 

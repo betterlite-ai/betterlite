@@ -161,6 +161,51 @@ async fn executor_only_rejects_unavailable_providers() {
     assert_eq!(transcription_error.code, "400");
 }
 
+#[tokio::test]
+async fn vertex_speech_propagates_missing_credentials() {
+    let operations = ProductionCalls {
+        executor: server_state("https://upstream.invalid", "vertex_ai/text-to-speech"),
+        vertex_mint: crate::api::audio_routes::production::test_vertex_mint(),
+    };
+    let options = SpeechOptions {
+        response_format: Some(SpeechFormat::Mp3),
+        speed: None,
+        instructions: None,
+        extra_headers: IndexMap::new(),
+    };
+    let result = operations
+        .speech(SpeechCallInput {
+            model: "model",
+            input: "hello",
+            voice: "Joanna",
+            options: &options,
+        })
+        .await;
+    assert!(matches!(result, Err(AudioFailure::Other(_))));
+}
+
+#[tokio::test]
+async fn vertex_transcription_propagates_missing_credentials() {
+    let operations = ProductionCalls {
+        executor: server_state("https://upstream.invalid", "vertex_ai/gemini-2.0-flash"),
+        vertex_mint: crate::api::audio_routes::production::test_vertex_mint(),
+    };
+    let data: JsonObject = serde_json::from_str(r#"{"language":"en"}"#).unwrap();
+    let upload = ProcessedAudioFile {
+        filename: String::from("audio.wav"),
+        file_content: b"wave".to_vec(),
+        content_type: String::from("audio/wav"),
+    };
+    let result = operations
+        .transcription(TranscriptionCallInput {
+            model: "model",
+            data: &data,
+            upload: &upload,
+        })
+        .await;
+    assert!(matches!(result, Err(AudioFailure::Other(_))));
+}
+
 #[rstest]
 #[case::elevenlabs(
     "elevenlabs/eleven_multilingual_v2",
