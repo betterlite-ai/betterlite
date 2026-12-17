@@ -118,10 +118,11 @@ impl RuntimeSink for NoRuntime {
 
 fn overlay_state() -> OverlayState {
     let config = ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), false);
+    let runtime: Arc<dyn RuntimeSink> = Arc::new(NoRuntime);
     OverlayState {
         config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(secret_lookup(None)),
-        runtime: Arc::new(NoRuntime),
+        runtime,
         startup_pass_through: Vec::new(),
         warned_shadowed: BTreeSet::new(),
         cleanup: CleanupScheduleState::default(),
@@ -142,16 +143,13 @@ async fn live_flag(state: &OverlayState) -> Option<JsonValue> {
 async fn database_ui_settings_syncs_a_stored_row_and_keeps_it_on_a_failed_read() {
     let database = UiDatabase::start().await;
     database.seed_row().await;
+    let sync = DatabaseUiSettings;
     let mut state = overlay_state();
     let client = database.client();
-    DatabaseUiSettings
-        .sync_ui_settings(Some(client), &mut state)
-        .await;
+    sync.sync_ui_settings(Some(client), &mut state).await;
     assert_eq!(live_flag(&state).await, Some(JsonValue::Bool(true)));
     database.drop_table().await;
-    DatabaseUiSettings
-        .sync_ui_settings(Some(client), &mut state)
-        .await;
+    sync.sync_ui_settings(Some(client), &mut state).await;
     assert_eq!(live_flag(&state).await, Some(JsonValue::Bool(true)));
     database.close().await;
 }
