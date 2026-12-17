@@ -123,14 +123,11 @@ async fn bootstrap_secrets_resolves_an_environment_reference_for_the_manager_nam
         ("HCP_VAULT_TOKEN", "vault-token"),
         ("KMS_NAME", "hashicorp_vault"),
     ]);
-    let mut config = config_with_lookup(
-        "model_list: []\ngeneral_settings:\n  key_management_system: os.environ/KMS_NAME\n",
-        &[
-            ("HCP_VAULT_ADDR", address.as_str()),
-            ("HCP_VAULT_TOKEN", "vault-token"),
-            ("KMS_NAME", "hashicorp_vault"),
-        ],
-    );
+    let mut config = config_from("model_list: []\n");
+    config
+        .sections
+        .secret_manager_bootstrap
+        .key_management_system = Some("os.environ/KMS_NAME".to_owned());
     inject(
         &mut config,
         "environment_variables",
@@ -161,8 +158,11 @@ async fn bootstrap_secrets_resolves_an_environment_reference_for_the_manager_nam
 
 #[test]
 fn bootstrap_secrets_reports_an_invalid_key_management_system() {
-    let config =
-        config_from("model_list: []\ngeneral_settings:\n  key_management_system: not_a_system\n");
+    let mut config = config_from("model_list: []\n");
+    config
+        .sections
+        .secret_manager_bootstrap
+        .key_management_system = Some("not_a_system".to_owned());
     let process_env = environment(&[]);
     let error = bootstrap_secrets(&config, None, &process_env)
         .err()

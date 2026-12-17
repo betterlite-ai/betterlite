@@ -27,12 +27,12 @@ pub async fn resolve_environment(
             let _sent = sender.send(outcome);
         })
         .map_err(|source| ConfigLoadError::EnvironmentThread { source })?;
-    let received = receiver.await;
+    let answer = receiver.await;
     match worker.join() {
         Ok(()) => {}
         Err(payload) => panic::resume_unwind(payload),
     }
-    let overlay = received
+    let overlay = answer
         .map_err(|_canceled| ConfigLoadError::EnvironmentCanceled)?
         .map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
     Ok(Arc::new(Mutex::new(overlay)))

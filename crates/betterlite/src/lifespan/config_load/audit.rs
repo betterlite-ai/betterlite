@@ -90,10 +90,9 @@ fn configured_audit_callbacks(config: &Config) -> Result<Option<Vec<String>>, Co
             )));
         }
     };
-    match settings.get("audit_log_callbacks") {
-        Some(value) => callback_list(value),
-        None => Ok(None),
-    }
+    settings
+        .get("audit_log_callbacks")
+        .map_or_else(|| Ok(None), callback_list)
 }
 
 fn callback_list(value: &ConfigValue) -> Result<Option<Vec<String>>, ConfigLoadError> {

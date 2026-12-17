@@ -8,7 +8,7 @@ use betterlite_server::proxy_logging::testing::proxy_logging;
 
 use super::super::alerting::apply_alerting;
 use super::super::error::ConfigLoadError;
-use crate::lifespan::router_boot::tests::support::{config_from, inject, text};
+use crate::lifespan::router_boot::tests::support::{config_from, inject, list, object, text};
 
 const ALERTING_CONFIG: &str = "model_list: []\ngeneral_settings:\n  alerting:\n    - slack\n    - webhook\n  alerting_threshold: 300\n  alert_types:\n    - budget_alerts\n  alerting_args:\n    daily_report_frequency: 120\n  alert_to_webhook_url:\n    budget_alerts: https://example.test/hook\n";
 
@@ -65,8 +65,14 @@ async fn a_non_mapping_general_settings_is_refused() {
 
 #[tokio::test]
 async fn a_malformed_alerting_threshold_stops_the_step() {
-    let config = config_from(
-        "model_list: []\ngeneral_settings:\n  alerting:\n    - slack\n  alerting_threshold: soon\n",
+    let mut config = config_from("model_list: []\n");
+    inject(
+        &mut config,
+        "general_settings",
+        object(vec![
+            ("alerting", list(vec![text("slack")])),
+            ("alerting_threshold", text("soon")),
+        ]),
     );
     let logging = proxy_logging().expect("the harness builds").logging;
     let error = apply_alerting(&config, logging).expect_err("the threshold is refused");

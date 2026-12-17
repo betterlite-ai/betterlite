@@ -53,7 +53,7 @@ fn vertex_config(config: &Config) -> Result<Option<JsonObject>, ConfigLoadError>
         .iter()
         .map(|(key, field)| {
             serde_json::from_value::<Json>(json_value(field))
-                .map(|value| (key.clone(), value))
+                .map(|converted| (key.clone(), converted))
                 .map_err(|source| {
                     ConfigLoadError::ConfigBoot(Box::new(ConfigBootError::Step {
                         step: "converting default_vertex_config",
@@ -86,8 +86,8 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
             .unwrap_or_else(PoisonError::into_inner);
         router
             .set_default_vertex_config(vertex)
-            .map_err(|source| ConfigLoadError::VertexDefault(Box::new(source)))?;
-    }
+            .map_err(|source| ConfigLoadError::VertexDefault(Box::new(source)))?
+    };
     let registries = BootRegistries::new(Arc::clone(&agents));
     load_non_llm_configs(&raw, inputs.config_file_path, &registries)
         .await

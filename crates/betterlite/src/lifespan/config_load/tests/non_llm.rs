@@ -121,6 +121,7 @@ async fn load_non_llm_returns_a_registry_holding_a_configured_agent() {
         .read()
         .unwrap_or_else(PoisonError::into_inner);
     assert!(router.credentials.values("any").is_empty());
+    drop(router);
 }
 
 #[tokio::test]
@@ -194,6 +195,7 @@ async fn load_non_llm_keeps_credential_values_and_resolves_the_default_vertex_co
         .default_vertex_config
         .clone()
         .expect("the default vertex config is set");
+    drop(router);
     assert_eq!(vertex.vertex_project.as_deref(), Some("my-project"));
     assert_eq!(vertex.vertex_location.as_deref(), Some("us-central1"));
     assert_eq!(
@@ -232,6 +234,7 @@ async fn load_non_llm_reads_the_vertex_defaults_from_the_environment() {
         Some(Json::Text("{\"type\":\"authorized_user\"}".to_owned()))
     );
     assert!(router.credentials.values("vertex-cred").is_empty());
+    drop(router);
 }
 
 #[tokio::test]
@@ -244,12 +247,11 @@ async fn a_null_default_vertex_config_uses_the_environment_defaults() {
     ))
     .await
     .expect("a null config uses the defaults");
-    let router = loaded
+    let vertex = loaded
         .pass_through
         .credentials
         .read()
-        .unwrap_or_else(PoisonError::into_inner);
-    let vertex = router
+        .unwrap_or_else(PoisonError::into_inner)
         .default_vertex_config
         .clone()
         .expect("a null config sets the default vertex config");
@@ -275,12 +277,11 @@ async fn an_unset_vertex_environment_reference_becomes_null() {
     let loaded = load_non_llm(inputs(&config, environment(&[])))
         .await
         .expect("an unset reference resolves to null");
-    let router = loaded
+    let vertex = loaded
         .pass_through
         .credentials
         .read()
-        .unwrap_or_else(PoisonError::into_inner);
-    let vertex = router
+        .unwrap_or_else(PoisonError::into_inner)
         .default_vertex_config
         .clone()
         .expect("the vertex config is set");
@@ -309,12 +310,11 @@ async fn an_object_vertex_credentials_value_is_kept_as_a_mapping() {
     let loaded = load_non_llm(inputs(&config, environment(&[])))
         .await
         .expect("the object credentials load");
-    let router = loaded
+    let vertex = loaded
         .pass_through
         .credentials
         .read()
-        .unwrap_or_else(PoisonError::into_inner);
-    let vertex = router
+        .unwrap_or_else(PoisonError::into_inner)
         .default_vertex_config
         .clone()
         .expect("the default is set");

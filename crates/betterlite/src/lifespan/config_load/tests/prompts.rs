@@ -132,12 +132,12 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
         .clone();
     {
         let mut success_registry = callbacks.write().await;
-        let _registered = success_registry.register(
+        let _first = success_registry.register(
             identity.clone(),
             CallbackSink::Tracing,
             CallbackList::Success,
         );
-        let _registered = success_registry.register(
+        let _second = success_registry.register(
             identity.clone(),
             CallbackSink::Tracing,
             CallbackList::Failure,
@@ -153,8 +153,8 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
                 .list_identities(CallbackList::Failure)
                 .len(),
             1
-        );
-    }
+        )
+    };
     let mut remover = loaded.callbacks.lock().await;
     remover.remove_callback_from_all_lists(&client);
     drop(remover);
@@ -181,6 +181,7 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
             .list_identities(CallbackList::Failure)
             .is_empty()
     );
+    drop(final_registry);
 }
 
 #[tokio::test]

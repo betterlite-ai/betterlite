@@ -25,6 +25,7 @@ fn assert_empty(policies: &InitializedPolicies) {
         .unwrap_or_else(PoisonError::into_inner);
     assert!(attachments.attachments.is_empty());
     assert!(!attachments.initialized);
+    drop(attachments);
 }
 
 async fn refused(value: ConfigValue) -> ConfigLoadError {
