@@ -21,7 +21,6 @@ use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
-use betterlite_openai::request::ROUTER_CONTROL_FIELDS;
 use betterlite_redact::secret::Redactor;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
@@ -29,6 +28,7 @@ use uuid::Uuid;
 
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
+use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
@@ -107,9 +107,7 @@ async fn embeddings(
             );
         }
     };
-    for name in ROUTER_CONTROL_FIELDS {
-        request.passthrough.shift_remove(name);
-    }
+    strip_untrusted_root_controls(&mut request.passthrough);
     let model = path_model
         .map(|Path(model)| model)
         .or_else(|| request.model.clone());

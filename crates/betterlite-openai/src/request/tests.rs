@@ -442,11 +442,9 @@ fn credential_headers_include_subscription_keys_and_tokens_but_exclude_traces() 
 }
 
 #[test]
-fn strips_router_controls() {
-    let request = ChatRequest::parse(
-        br#"{"messages":[],"weights":{},"_router_weights":true,"router_settings_override":{},"keep":1}"#,
-    )
-    .unwrap();
+fn strips_router_settings_override() {
+    let request =
+        ChatRequest::parse(br#"{"messages":[],"router_settings_override":{},"keep":1}"#).unwrap();
     assert_eq!(request.passthrough.len(), 1);
     assert!(request.passthrough.contains_key("keep"));
 }

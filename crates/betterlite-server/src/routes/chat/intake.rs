@@ -9,7 +9,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use crate::api::request_intake::{IntakeCaller, IntakeFailure};
 use crate::api::request_setup;
 use crate::route_read_through::route_with_read_through;
-use crate::routing::router_weights;
+use crate::routing::router_weights::{self, strip_untrusted_root_controls};
 use crate::server::render::{FailureShape, plain_failure};
 
 use super::{CallContext, ChatRouteState};
@@ -17,10 +17,13 @@ use super::{CallContext, ChatRouteState};
 // intake runs only where the auth stage put a caller on the request; a route test without one stays bare
 pub(super) fn intake_for(
     caller: &IntakeCaller,
-    request: ChatRequest,
+    mut request: ChatRequest,
     body: &[u8],
 ) -> Result<(ChatRequest, Option<RequestIntakeResult>), IntakeFailure> {
     let (Some(server), Some(_auth)) = (caller.server.as_deref(), caller.auth.as_ref()) else {
+        // authenticated requests strip the untrusted root controls in core intake and replay;
+        // the bare route strips them here before provider dispatch
+        strip_untrusted_root_controls(&mut request.passthrough);
         return Ok((request, None));
     };
     let outcome = request_setup::prepare(server, caller, &request, body)?;

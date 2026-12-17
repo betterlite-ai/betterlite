@@ -5,12 +5,15 @@ use betterlite_auth::auth_context_sources::router_settings::{
 };
 use betterlite_config::sections::router_weights::{Group, Weights};
 use betterlite_config::types::Config;
+use betterlite_core::api::request_intake::controls::UNTRUSTED_ROOT_CONTROL_FIELDS;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::request::ROUTER_SETTINGS_OVERRIDE_FIELD;
 use betterlite_router::simple_shuffle::Candidate;
 use betterlite_server_inference::router_weights::{Invalid, decode, select};
+use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -47,6 +50,14 @@ pub fn parse_request_settings(body: &[u8]) -> Result<(), Invalid> {
         Err(Invalid::TooLarge) => Err(Invalid::TooLarge),
         Ok(_) | Err(Invalid::Json(_) | Invalid::Settings(_)) => Ok(()),
     }
+}
+
+// LiteLLM strips the untrusted root controls in pre-call and pops the proxy-only router override before dispatch.
+pub(crate) fn strip_untrusted_root_controls<V>(passthrough: &mut IndexMap<String, V>) {
+    for name in UNTRUSTED_ROOT_CONTROL_FIELDS {
+        passthrough.shift_remove(name);
+    }
+    passthrough.shift_remove(ROUTER_SETTINGS_OVERRIDE_FIELD);
 }
 
 #[derive(Default, Deserialize)]

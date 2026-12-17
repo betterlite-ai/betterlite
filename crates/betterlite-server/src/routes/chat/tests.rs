@@ -461,6 +461,32 @@ async fn a_stripped_client_mock_field_never_reaches_the_provider(#[case] request
 }
 
 #[tokio::test]
+async fn router_controls_never_reach_the_chat_provider() {
+    let answered = exchange(
+        "/v1/chat/completions",
+        r#"{"model":"g","messages":[],"weights":{"g":{"dep-1":1}},"_router_weights":{"g":{"dep-1":1}},"router_settings_override":{},"proxy_server_request":{"x":1},"keep_extra":"kept"}"#,
+        "router-controls",
+        (200, ANSWER),
+        (NO_DELAY, "30"),
+    )
+    .await;
+    assert_eq!(answered.status, 200);
+    assert!(answered.sent.contains("keep_extra"), "{}", answered.sent);
+    for control in [
+        "\"weights\"",
+        "\"_router_weights\"",
+        "\"router_settings_override\"",
+        "\"proxy_server_request\"",
+    ] {
+        assert!(
+            !answered.sent.contains(control),
+            "{control} reached the provider: {}",
+            answered.sent
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_mock_is_keyed_by_its_own_deployment() {
     let source = "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, mock_response: answer-a}}\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, mock_response: answer-b}}\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k}}\n";
     let config = ConfigLoader {
