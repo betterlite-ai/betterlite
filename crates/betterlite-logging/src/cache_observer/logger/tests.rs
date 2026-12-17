@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
 use http::{HeaderMap, HeaderValue};
@@ -19,6 +20,7 @@ use super::PromptCacheLogger;
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamExchange, UpstreamRequest};
 use crate::fields::payload::StandardLoggingPayload;
+use crate::logging_success::delivery::upstream_exchange;
 
 const FINGERPRINT: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const SCOPE: &str = "scope-a";
@@ -503,4 +505,26 @@ async fn prompt_cache_logger_unparsable_exchange_stores_nothing() {
         .unwrap();
     assert_eq!(cache.write_count(), 0);
     assert_eq!(parser.seen_count(), 1);
+}
+
+#[test]
+fn prompt_cache_logger_upstream_exchange_requires_request_and_response() {
+    let request = UpstreamRequest {
+        url: Url::parse(NATIVE_URL).unwrap(),
+        headers: anthropic_headers(),
+        body: BODY.as_bytes().to_vec(),
+    };
+    let response = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: Vec::new(),
+    };
+    let exchange = upstream_exchange(Some(&request), Some(&response)).expect("the paired exchange");
+    assert_eq!(exchange.status_code, 200);
+    assert_eq!(exchange.request.url, request.url);
+    assert_eq!(exchange.request.headers, request.headers);
+    assert_eq!(exchange.request.body, request.body);
+    assert!(upstream_exchange(Some(&request), None).is_none());
+    assert!(upstream_exchange(None, Some(&response)).is_none());
+    assert!(upstream_exchange(None, None).is_none());
 }

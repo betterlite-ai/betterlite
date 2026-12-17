@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_config::sections::logging_privacy::Settings;
+use betterlite_http::proxy::UpstreamResponse;
 
 use super::assembled::ASYNC_STREAM_RESPONSE_KEY;
 use super::prepare::Prepared;
@@ -8,7 +9,7 @@ use super::request_redaction::should_redact_message_logging;
 use super::types::SuccessMode;
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
-use crate::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamExchange};
+use crate::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamExchange, UpstreamRequest};
 use crate::dynamic_callbacks::DynamicCallback;
 use crate::logging_state::LoggingState;
 use crate::logging_state::callbacks::{CallbackKind, should_run_callback};
@@ -125,22 +126,28 @@ fn success_call(state: &LoggingState, plan: &DeliveryPlan) -> SuccessCall {
         .model_call_details
         .get(ASYNC_STREAM_RESPONSE_KEY)
         .map_or_else(|| plan.prepared.result.response().clone(), Clone::clone);
-    let upstream = state
-        .upstream_request
-        .as_ref()
-        .zip(state.httpx_response.as_ref())
-        .map(|(request, reply)| {
-            Arc::new(UpstreamExchange {
-                request: request.clone(),
-                status_code: reply.status,
-            })
-        });
+    let upstream = upstream_exchange(
+        state.upstream_request.as_ref(),
+        state.httpx_response.as_ref(),
+    );
     SuccessCall {
         call_details: state.model_call_details.clone(),
         response,
         message_logging_redacted: plan.redaction.message_logging_redacted(),
         upstream,
     }
+}
+
+// the observer reads both halves of the exchange, so an unpaired request or status stays absent
+pub(crate) fn upstream_exchange(
+    request: Option<&UpstreamRequest>,
+    response: Option<&UpstreamResponse>,
+) -> Option<Arc<UpstreamExchange>> {
+    let (request, response) = request.zip(response)?;
+    Some(Arc::new(UpstreamExchange {
+        request: request.clone(),
+        status_code: response.status,
+    }))
 }
 
 // the async hook loop redacts the shared payload for every logger once one has message_logging off
