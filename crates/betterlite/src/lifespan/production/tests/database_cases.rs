@@ -436,15 +436,22 @@ async fn gateway_flush_commits_counts_and_restores_on_failure() {
 #[tokio::test]
 async fn gateway_flush_times_out_and_restores_counts() {
     let (fixture, opened) = open_fixture().await;
-    let shutdown = test_shutdown().with_gateway_deadline(Duration::ZERO);
+    let shutdown = test_shutdown().with_gateway_deadline(Duration::from_millis(50));
     let acc = GatewayRequestAccumulator::default();
     acc.record("completion", "/v1/chat/completions", 200);
+    let mut blocker = opened.handle.store.session().await.unwrap();
+    let lock = blocker.transaction().await.unwrap();
+    lock.batch_execute(r#"LOCK TABLE "LiteLLM_DailyGatewayRequests" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .unwrap();
     let (logs, guard) = capture_logs();
     shutdown
         .flush_gateway_requests(&opened.handle, &acc)
         .await
         .unwrap();
     drop(guard);
+    lock.rollback().await.unwrap();
+    drop(blocker);
     assert!(
         logs.contents()
             .contains("the gateway request upsert timed out after")
