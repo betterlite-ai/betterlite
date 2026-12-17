@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Sub as _;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
@@ -24,13 +25,17 @@ use super::super::outage::router::RouterOutagePorts;
 use super::super::outage::{OutageCache, SystemOutageClock};
 use super::super::spend::{SpendCache, SpendSender, SystemSpendClock, hours_in_a_day};
 use super::support::{
-    API_BASE, DEPLOYMENT_ID, add_deployment, logging, no_router, queued, routers, text_params,
+    API_BASE, DEPLOYMENT_ID, START_SECONDS, add_deployment, clock_at, logging, logging_at,
+    no_router, queued, routers, text_params,
 };
 use crate::alerting::deployment_reports::deployment_metrics::DailyReportCache as _;
 use crate::alerting::spend_reports::{
     SpendAlertCache as _, SpendAlertClock as _, SpendAlertSender as _,
 };
 use crate::router_views::RouterViews;
+
+const GEMINI_PRO_GENERATE: &str =
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent";
 
 fn ports(routers: &RouterViews) -> RouterOutagePorts {
     RouterOutagePorts {
@@ -40,10 +45,10 @@ fn ports(routers: &RouterViews) -> RouterOutagePorts {
 }
 
 #[tokio::test]
-async fn outage_records_round_trip_through_the_usage_cache() {
-    let logging = logging(vec![AlertType::OutageAlerts]);
+async fn deployment_outage_records_round_trip_and_expire_after_their_ttl() {
+    let seconds = clock_at(START_SECONDS);
     let store = OutageCache {
-        cache: logging.internal_usage_cache(),
+        cache: logging_at(vec![AlertType::OutageAlerts], &[], &seconds).internal_usage_cache(),
     };
     let record = OutageRecord {
         model_id: DEPLOYMENT_ID.to_owned(),
@@ -58,11 +63,23 @@ async fn outage_records_round_trip_through_the_usage_cache() {
         ttl_seconds: Some(60_u32),
     };
     store.set_outage_record(write).await.unwrap();
+    assert_eq!(store.get_outage_record("other").await.unwrap(), None);
+    seconds.store(1_059.0_f64.to_bits(), Ordering::SeqCst);
     assert_eq!(
         store.get_outage_record(DEPLOYMENT_ID).await.unwrap(),
         Some(record)
     );
-    assert_eq!(store.get_outage_record("other").await.unwrap(), None);
+    seconds.store(1_061.0_f64.to_bits(), Ordering::SeqCst);
+    assert_eq!(store.get_outage_record(DEPLOYMENT_ID).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn region_outage_records_without_a_ttl_expire_after_the_usage_cache_default() {
+    let seconds = clock_at(START_SECONDS);
+    let store = OutageCache {
+        cache: logging_at(vec![AlertType::RegionOutageAlerts], &[], &seconds)
+            .internal_usage_cache(),
+    };
     let region = RegionOutageRecord {
         provider_region_id: "openaius-east-1".to_owned(),
         alerts: vec![408_i64],
@@ -71,19 +88,18 @@ async fn outage_records_round_trip_through_the_usage_cache() {
         last_updated_at: 1_700_000_000.0_f64,
         deployment_ids: BTreeSet::from([DEPLOYMENT_ID.to_owned()]),
     };
-    let region_write = RegionWrite {
+    let write = RegionWrite {
         key: "openaius-east-1",
         record: &region,
         ttl_seconds: None,
     };
-    store.set_region_outage_record(region_write).await.unwrap();
-    assert_eq!(
-        store
-            .get_region_outage_record("openaius-east-1")
-            .await
-            .unwrap(),
-        Some(region)
-    );
+    store.set_region_outage_record(write).await.unwrap();
+    seconds.store(1_000.5_f64.to_bits(), Ordering::SeqCst);
+    let read = store.get_region_outage_record("openaius-east-1").await;
+    assert_eq!(read.unwrap(), Some(region));
+    seconds.store(1_001.5_f64.to_bits(), Ordering::SeqCst);
+    let expired = store.get_region_outage_record("openaius-east-1").await;
+    assert_eq!(expired.unwrap(), None);
 }
 
 #[tokio::test]
@@ -139,51 +155,56 @@ fn router_ports_map_the_deployment_and_its_regions() {
 }
 
 #[test]
-fn router_ports_resolve_the_deployment_api_base() {
-    let routers = routers();
-    add_deployment(
-        &routers,
-        "vertex-1",
-        text_params(&[
-            ("model", "vertex_ai/claude-3-5-sonnet"),
-            ("vertex_location", "us-east5"),
-            ("vertex_project", "project-1"),
-        ]),
-    );
-    let mut streaming = text_params(&[
-        ("model", "vertex_ai/claude-3-5-sonnet"),
-        ("vertex_location", "us-east5"),
-        ("vertex_project", "project-1"),
-    ]);
-    streaming.insert("stream".to_owned(), Json::Bool(true));
-    add_deployment(&routers, "vertex-stream", streaming);
-    let ports = ports(&routers);
-    assert_eq!(
-        ports
-            .api_base("claude-3-5-sonnet", "vertex-stream")
-            .unwrap()
-            .as_deref(),
-        Some(
-            "https://us-east5-aiplatform.googleapis.com/v1/projects/project-1/locations/us-east5/publishers/anthropic/models/claude-3-5-sonnet:streamRawPredict"
-        )
-    );
+fn router_ports_resolve_the_explicit_api_base() {
+    let ports = ports(&routers());
     assert_eq!(
         ports.api_base("gpt-4o", DEPLOYMENT_ID).unwrap().as_deref(),
         Some(API_BASE)
-    );
-    assert_eq!(
-        ports
-            .api_base("claude-3-5-sonnet", "vertex-1")
-            .unwrap()
-            .as_deref(),
-        Some(
-            "https://us-east5-aiplatform.googleapis.com/v1/projects/project-1/locations/us-east5/publishers/anthropic/models/claude-3-5-sonnet:rawPredict"
-        )
     );
     assert!(matches!(
         ports.api_base("gpt-4o", "missing"),
         Err(OutageError::MissingDeployment { .. })
     ));
+}
+
+#[rstest]
+#[case::without_stream(false, "rawPredict")]
+#[case::with_stream(true, "streamRawPredict")]
+fn router_ports_resolve_the_vertex_claude_api_base(#[case] stream: bool, #[case] action: &str) {
+    let routers = routers();
+    let mut params = text_params(&[
+        ("model", "vertex_ai/claude-3-5-sonnet"),
+        ("vertex_location", "us-east5"),
+        ("vertex_project", "project-1"),
+    ]);
+    params.insert("stream".to_owned(), Json::Bool(stream));
+    add_deployment(&routers, "vertex-1", params);
+    let resolved = ports(&routers).api_base("claude-3-5-sonnet", "vertex-1");
+    assert_eq!(
+        resolved.unwrap(),
+        Some(format!(
+            "https://us-east5-aiplatform.googleapis.com/v1/projects/project-1/locations/us-east5/publishers/anthropic/models/claude-3-5-sonnet:{action}"
+        ))
+    );
+}
+
+#[rstest]
+#[case::base_url_without_api_base(
+    &[("model", "gemini/gemini-pro"), ("base_url", "https://alias.test/v1")],
+    "https://alias.test/v1"
+)]
+#[case::declared_provider_for_an_unprefixed_model(
+    &[("model", "gemini-pro"), ("custom_llm_provider", "gemini")],
+    GEMINI_PRO_GENERATE
+)]
+fn router_ports_pass_the_deployment_params_to_get_api_base(
+    #[case] params: &[(&str, &str)],
+    #[case] expected: &str,
+) {
+    let routers = routers();
+    add_deployment(&routers, "params-1", text_params(params));
+    let resolved = ports(&routers).api_base("gemini-pro", "params-1");
+    assert_eq!(resolved.unwrap().as_deref(), Some(expected));
 }
 
 #[test]
@@ -272,6 +293,24 @@ async fn spend_cache_marks_and_reads_sent_keys() {
     assert_eq!(cache.get("counted").await.as_deref(), Some("5"));
     metrics.set("nothing", &Json::Null).await;
     assert_eq!(cache.get("nothing").await, None);
+}
+
+#[tokio::test]
+async fn spend_markers_expire_after_their_ttl() {
+    let seconds = clock_at(START_SECONDS);
+    let cache = SpendCache {
+        cache: logging_at(vec![AlertType::SpendReports], &[], &seconds).internal_usage_cache(),
+    };
+    cache
+        .set("weekly_spend_report_sent", "SENT", 604_800_u64)
+        .await;
+    seconds.store(605_799.0_f64.to_bits(), Ordering::SeqCst);
+    assert_eq!(
+        cache.get("weekly_spend_report_sent").await.as_deref(),
+        Some("SENT")
+    );
+    seconds.store(605_801.0_f64.to_bits(), Ordering::SeqCst);
+    assert_eq!(cache.get("weekly_spend_report_sent").await, None);
 }
 
 #[tokio::test]

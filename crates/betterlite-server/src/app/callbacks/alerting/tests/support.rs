@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use betterlite_auth::auth_cache::gateway_cache;
@@ -6,7 +7,8 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::alert_settings::types::{AlertType, SlackAlertingArgs};
+use betterlite_config::sections::alert_settings::args::RawAlertingArgs;
+use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::types::ProxyTrust;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_http::proxy::ProxiedClient;
@@ -19,13 +21,15 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use tokio_util::task::TaskTracker;
 
 use super::super::events::SlackAlertingEvents;
-use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
+use crate::proxy_logging::state::values::update_values;
+use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingParts, ProxyLoggingUpdate};
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
 use crate::router_views::RouterViews;
 
 pub(super) const DEPLOYMENT_ID: &str = "deployment-1";
 pub(super) const API_BASE: &str = "https://outage.example/v1";
+pub(super) const START_SECONDS: f64 = 1_000.0_f64;
 
 const CONFIG: &str = "
 model_list:
@@ -37,23 +41,34 @@ model_list:
       id: deployment-1
 ";
 
-// A ProxyLogging that alerts to Slack, with a frozen cache clock so no cached record expires mid-test.
-pub(super) fn logging_with(
+// The cache clock's seconds as f64 bits, so a test moves the usage cache's time with a store.
+pub(super) fn clock_at(seconds: f64) -> Arc<AtomicU64> {
+    Arc::new(AtomicU64::new(seconds.to_bits()))
+}
+
+// A ProxyLogging that alerts to Slack, whose cache clock reads `seconds`, with extra environment entries.
+pub(super) fn logging_at(
     alert_types: Vec<AlertType>,
-    args: SlackAlertingArgs,
+    environment: &[(&str, &str)],
+    seconds: &Arc<AtomicU64>,
 ) -> Arc<ProxyLogging> {
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
     let client = ProxiedClient::outbound(&policy).unwrap();
-    let clock: Clock = Arc::new(|| 1_000.0_f64);
-    let environment: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(BTreeMap::from([(
+    let reader = Arc::clone(seconds);
+    let clock: Clock = Arc::new(move || f64::from_bits(reader.load(Ordering::SeqCst)));
+    let mut variables = BTreeMap::from([(
         SLACK_WEBHOOK_URL_ENV.to_owned(),
         "http://webhook.test/alerts".to_owned(),
-    )]));
-    let mut parts =
-        ProxyLoggingParts::new(environment, client, Arc::clone(&clock), TaskTracker::new());
+    )]);
+    variables.extend(
+        environment
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    );
+    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(variables);
+    let mut parts = ProxyLoggingParts::new(lookup, client, Arc::clone(&clock), TaskTracker::new());
     parts.runtime.alerting = Some(vec![AlertDestination::Slack]);
     parts.runtime.alert_types = alert_types;
-    parts.runtime.alerting_args = args;
     let ordinary = Arc::new(LocalMemoryOps::new(1024_i64, Arc::clone(&clock)).unwrap());
     let key_objects = Arc::new(LocalMemoryOps::new(1024_i64, clock).unwrap());
     let auth_cache = gateway_cache(
@@ -73,7 +88,28 @@ pub(super) fn logging_with(
 }
 
 pub(super) fn logging(alert_types: Vec<AlertType>) -> Arc<ProxyLogging> {
-    logging_with(alert_types, SlackAlertingArgs::default())
+    logging_at(alert_types, &[], &clock_at(START_SECONDS))
+}
+
+// /config/update on the live ProxyLogging: new alert types and, when given, new alerting_args
+pub(super) fn update(
+    logging: &ProxyLogging,
+    alert_types: Vec<AlertType>,
+    alerting_args: Option<RawAlertingArgs>,
+) {
+    update_values(
+        logging,
+        ProxyLoggingUpdate {
+            alerting: None,
+            alerting_threshold: None,
+            alert_types: Some(alert_types),
+            alerting_args,
+            alert_to_webhook_url: None,
+            alert_type_config: None,
+            redis_cache: None,
+        },
+    )
+    .unwrap();
 }
 
 // The alerts waiting in the runtime's Slack queue, as (alert type, text); its flush runs only after the interval.
@@ -153,15 +189,6 @@ pub(super) fn events(
         routers,
         catalog: Arc::new(ModelCatalog::default()),
     }
-}
-
-// kwargs["litellm_params"] as the router hands it to the logger: the deployment's model_info rides along
-pub(super) fn call_params(id: &str) -> JsonObject {
-    let mut model_info = JsonObject::new();
-    model_info.insert("id".to_owned(), Json::Text(id.to_owned()));
-    let mut params = JsonObject::new();
-    params.insert("model_info".to_owned(), Json::Object(model_info));
-    params
 }
 
 pub(super) fn upstream_error(class: fn(Box<ErrorContext>) -> ErrorClass) -> ErrorClass {

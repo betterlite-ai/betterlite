@@ -1,17 +1,20 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use betterlite_config::sections::alert_settings::types::{AlertType, SlackAlertingArgs};
+use betterlite_config::sections::alert_settings::args::RawAlertingArgs;
+use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::sql::READ_SPEND_TABLES;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
-use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use super::super::jobs::SpendReportTarget;
-use super::support::{assert_mentions, logging, logging_with, queued};
+use super::support::{
+    START_SECONDS, assert_mentions, clock_at, logging, logging_at, queued, update,
+};
 use crate::alerting::spend_report_jobs::SpendJobTarget as _;
 use crate::proxy_logging::state::ProxyLogging;
 
@@ -61,6 +64,11 @@ async fn database() -> (PostgresFixture, Pool) {
     (fixture, pool)
 }
 
+// general_settings.alerting_args with a $25 daily spend threshold per user, as config.yaml or /config/update gives it
+fn threshold_args() -> RawAlertingArgs {
+    serde_saphyr::from_str("daily_spend_per_user_threshold: 25").unwrap()
+}
+
 fn target(logging: &Arc<ProxyLogging>, pool: &Pool) -> SpendReportTarget {
     SpendReportTarget {
         logging: Arc::clone(logging),
@@ -106,22 +114,37 @@ async fn monthly_spend_report_sends_the_database_spend_for_the_month() {
 }
 
 #[tokio::test]
-async fn spend_reports_follow_the_current_alert_types() {
+async fn spend_reports_follow_the_alert_types_current_at_each_run() {
     let (fixture, pool) = database().await;
-    let logging = logging(vec![AlertType::OutageAlerts]);
-    target(&logging, &pool).weekly_spend_report("7d").await;
+    let seconds = clock_at(START_SECONDS);
+    let logging = logging_at(vec![AlertType::OutageAlerts], &[], &seconds);
+    let target = target(&logging, &pool);
+    target.weekly_spend_report("1d").await;
     assert!(queued(&logging).is_empty());
+    update(&logging, vec![AlertType::SpendReports], None);
+    target.weekly_spend_report("1d").await;
+    assert_eq!(queued(&logging).len(), 1);
+    seconds.store(87_401.0_f64.to_bits(), Ordering::SeqCst);
+    update(&logging, vec![AlertType::OutageAlerts], None);
+    target.weekly_spend_report("1d").await;
+    assert_eq!(queued(&logging).len(), 1);
     pool.close();
     fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
-async fn user_spend_alerts_send_the_threshold_crossed_in_the_database() {
+async fn user_spend_alerts_follow_the_alerting_args_current_at_each_run() {
     let (fixture, pool) = database().await;
-    let mut args = SlackAlertingArgs::default();
-    args.daily_user_spend_threshold = Some(Decimal::from(25_u8));
-    let logging = logging_with(vec![AlertType::UserSpendThresholds], args);
-    target(&logging, &pool).user_spend_alerts(true).await;
+    let logging = logging(vec![AlertType::UserSpendThresholds]);
+    let target = target(&logging, &pool);
+    target.user_spend_alerts(true).await;
+    assert!(queued(&logging).is_empty());
+    update(
+        &logging,
+        vec![AlertType::UserSpendThresholds],
+        Some(threshold_args()),
+    );
+    target.user_spend_alerts(true).await;
     let sent = queued(&logging);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, AlertType::UserSpendThresholds);
@@ -134,10 +157,37 @@ async fn user_spend_alerts_send_the_threshold_crossed_in_the_database() {
 }
 
 #[tokio::test]
+async fn hours_in_a_day_sets_the_monthly_and_user_spend_marker_ttls() {
+    let (fixture, pool) = database().await;
+    let seconds = clock_at(START_SECONDS);
+    let logging = logging_at(vec![], &[("HOURS_IN_A_DAY", "1")], &seconds);
+    let alert_types = vec![AlertType::SpendReports, AlertType::UserSpendThresholds];
+    update(&logging, alert_types, Some(threshold_args()));
+    let target = target(&logging, &pool);
+    target.monthly_spend_report().await;
+    target.user_spend_alerts(true).await;
+    assert_eq!(queued(&logging).len(), 2);
+    seconds.store(4_601.0_f64.to_bits(), Ordering::SeqCst);
+    target.monthly_spend_report().await;
+    target.user_spend_alerts(true).await;
+    assert_eq!(queued(&logging).len(), 3);
+    seconds.store(109_001.0_f64.to_bits(), Ordering::SeqCst);
+    target.monthly_spend_report().await;
+    let sent = queued(&logging);
+    assert_eq!(sent.len(), 4);
+    assert_mentions(&sent[3].1, &["Monthly Spend Report"]);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
 async fn user_spend_alerts_do_nothing_without_a_database() {
-    let mut args = SlackAlertingArgs::default();
-    args.daily_user_spend_threshold = Some(Decimal::ZERO);
-    let logging = logging_with(vec![AlertType::UserSpendThresholds], args);
+    let logging = logging(vec![AlertType::UserSpendThresholds]);
+    update(
+        &logging,
+        vec![AlertType::UserSpendThresholds],
+        Some(threshold_args()),
+    );
     let target = SpendReportTarget {
         logging: Arc::clone(&logging),
         db: None,

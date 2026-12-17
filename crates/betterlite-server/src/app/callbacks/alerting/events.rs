@@ -7,8 +7,6 @@ use betterlite_error::error::ErrorClass;
 use betterlite_logging::outage_alerts::OutageDetector;
 use betterlite_logging::outage_alerts::entry::FailureKind;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 
 use self::metrics::{DailyMetricsCache, LoggedEvent};
 use super::outage::router::RouterOutagePorts;
@@ -23,17 +21,17 @@ use crate::model_deprecation::clock::{SystemClock, UtcClock as _};
 use crate::proxy_logging::state::ProxyLogging;
 use crate::router_views::RouterViews;
 
-// async_log_success_event's kwargs and response: litellm_params, the call's times, and a ModelResponse's completion tokens
+// async_log_success_event's inputs: the deployment's model_info id ("" when absent), the call's times and a ModelResponse's completion tokens
 pub struct SuccessfulCall<'call> {
-    pub litellm_params: &'call JsonObject,
+    pub model_id: &'call str,
     pub start_time: f64,
     pub end_time: f64,
     pub completion_tokens: Option<i64>,
 }
 
-// async_log_failure_event's kwargs: litellm_params and kwargs["exception"], none when the call raised no LiteLLM exception
+// async_log_failure_event's inputs: the deployment's model_info id ("" when absent) and kwargs["exception"], none when the call raised no LiteLLM exception
 pub struct FailedCall<'call> {
-    pub litellm_params: &'call JsonObject,
+    pub model_id: &'call str,
     pub exception: Option<&'call ErrorClass>,
 }
 
@@ -46,13 +44,12 @@ pub struct SlackAlertingEvents {
 
 impl SlackAlertingEvents {
     pub async fn async_log_success_event(&self, call: &SuccessfulCall<'_>) {
-        let deployment_id = model_info_id(call.litellm_params);
         let cache = DailyMetricsCache {
             cache: self.logging.internal_usage_cache(),
             event: LoggedEvent::Success,
         };
         let event = SuccessEvent {
-            deployment_id: &deployment_id,
+            deployment_id: call.model_id,
             start_time: call.start_time,
             end_time: call.end_time,
             completion_tokens: call.completion_tokens,
@@ -61,7 +58,6 @@ impl SlackAlertingEvents {
     }
 
     pub async fn async_log_failure_event(&self, call: &FailedCall<'_>) {
-        let deployment_id = model_info_id(call.litellm_params);
         let alert_types = self.logging.alert_types();
         if alert_types.contains(&AlertType::DailyReports) {
             let cache = DailyMetricsCache {
@@ -69,7 +65,7 @@ impl SlackAlertingEvents {
                 event: LoggedEvent::Failure,
             };
             let metrics = DeploymentMetrics {
-                id: &deployment_id,
+                id: call.model_id,
                 failed_request: true,
                 latency_per_output_token: None,
                 updated_at: SystemClock.now(),
@@ -95,20 +91,8 @@ impl SlackAlertingEvents {
             args: &args,
         };
         detector
-            .on_failure(&alert_types, failure_kind(call.exception), &deployment_id)
+            .on_failure(&alert_types, failure_kind(call.exception), call.model_id)
             .await;
-    }
-}
-
-// model_info.get("id", "") inside litellm_params, "" when either level is missing or null
-fn model_info_id(litellm_params: &JsonObject) -> String {
-    let Some(Json::Object(model_info)) = litellm_params.get("model_info") else {
-        return String::new();
-    };
-    match model_info.get("id") {
-        Some(Json::Text(id)) => id.clone(),
-        Some(Json::Number(id)) => id.to_string(),
-        Some(Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_)) | None => String::new(),
     }
 }
 
