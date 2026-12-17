@@ -470,7 +470,7 @@ async fn run_steps(
 ) -> PipelineExecutionResult {
     let principal = caller();
     let mut data = RequestData::new();
-    let request = ExecuteSteps::<NoEndpointTranslation> {
+    let request = ExecuteSteps {
         steps,
         mode: PipelineMode::PostCall,
         data: &mut data,

@@ -12,8 +12,10 @@ use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
 use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
-use futures_util::{StreamExt as _, stream};
+use futures_util::{FutureExt as _, StreamExt as _, stream};
 use rstest::rstest;
+use tokio::sync::mpsc::Sender;
+use tokio::task::yield_now;
 
 use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrail_dispatch::classes::GuardrailClasses;
@@ -110,6 +112,57 @@ impl VendorHook for Declining {
 
     fn overrides(&self) -> HookOverrides {
         HookOverrides::default()
+    }
+}
+
+// Hands its output to the test and returns at once, so what the test writes later still reaches the client
+struct HandingOff {
+    writer: Arc<Mutex<Option<Sender<StreamItem>>>>,
+}
+
+impl VendorHook for HandingOff {
+    fn class_name(&self) -> &'static str {
+        "HandingOffGuardrail"
+    }
+
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides::default()
+    }
+
+    fn streaming_iterator<'call>(
+        &'call self,
+        stream: VendorStream<'call>,
+    ) -> HookFuture<'call, Option<VendorStream<'call>>> {
+        Box::pin(async move {
+            *self.writer.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream.output);
+            Ok(None)
+        })
+    }
+}
+
+// Closes its output, reads the input to its end, and stays pending twice before it blocks
+struct LateBlocking;
+
+impl VendorHook for LateBlocking {
+    fn class_name(&self) -> &'static str {
+        "LateBlockingGuardrail"
+    }
+
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides::default()
+    }
+
+    fn streaming_iterator<'call>(
+        &'call self,
+        mut stream: VendorStream<'call>,
+    ) -> HookFuture<'call, Option<VendorStream<'call>>> {
+        Box::pin(async move {
+            drop(stream.output);
+            while stream.input.recv().await.is_some() {}
+            yield_now().await;
+            yield_now().await;
+            Err(GuardrailFailure::Other("blocked late".to_owned()))
+        })
     }
 }
 
@@ -342,4 +395,46 @@ fn bridge_mask_response_content_reads_the_setting(#[case] masked: bool) {
         named_base("mask", masked),
     );
     assert_eq!(callback.mask_response_content(), masked);
+}
+
+#[tokio::test]
+async fn bridge_output_handed_off_by_the_vendor_stays_open_after_its_run() {
+    let writer = Arc::new(Mutex::new(None));
+    let hook = HandingOff {
+        writer: Arc::clone(&writer),
+    };
+    let live = Arc::new(LiveGuardrail::Vendor(Box::new(hook)));
+    let callback = live_callback(live, named_base("handing-off", false));
+    let key = caller();
+    let mut data = Object::new();
+    let call = IteratorCall {
+        user_api_key_dict: &key,
+        request_data: &mut data,
+        kind: IteratorKind::Override,
+        buffer_until_moderated_default: false,
+    };
+    let mut outputs = callback.iterator_hook(source(Vec::new()), call);
+    assert!(outputs.next().now_or_never().is_none());
+    let late_writer = writer
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+        .unwrap();
+    late_writer.try_send(text("late")).unwrap();
+    drop(late_writer);
+    let rest: Outputs = outputs.collect().await;
+    assert_eq!(items_of(&rest), texts(&["late"]));
+}
+
+#[tokio::test]
+async fn bridge_vendor_pending_after_closing_its_output_still_ends_with_its_failure() {
+    let live = Arc::new(LiveGuardrail::Vendor(Box::new(LateBlocking)));
+    let callback = live_callback(live, named_base("late", false));
+    let outputs = run_hook(&callback, vec![Ok(text("a"))], &mut Object::new()).await;
+    assert_eq!(outputs.len(), 1);
+    let Some(Err(StreamHookError::Loop(StreamLoopError::Guardrail { source }))) = outputs.first()
+    else {
+        panic!("the vendor's late failure did not end the stream: {outputs:?}");
+    };
+    assert_eq!(source, &GuardrailFailure::Other("blocked late".to_owned()));
 }
