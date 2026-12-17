@@ -18,8 +18,7 @@ pub(super) fn block_sse_chunks(block: &BlockedMessage) -> Result<Vec<Vec<u8>>, H
         .map_err(|error| failed(&error.to_string()))?;
     let message_id = encoded
         .get("id")
-        .and_then(|value| value.as_str())
-        .filter(|id| !id.is_empty())
+        .and_then(|value| value.as_str().filter(|id| !id.is_empty()))
         .unwrap_or("msg_guardrail");
     let original_response: OriginalResponse = blocked_original_response(Some(&encoded));
     let exception = BlockedException {

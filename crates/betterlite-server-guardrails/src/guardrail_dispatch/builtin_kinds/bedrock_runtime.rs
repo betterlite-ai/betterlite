@@ -1,6 +1,4 @@
-use super::bedrock_convert::{
-    chunk_item, convert, epoch_seconds, failed, guardrail_to_hook, hook_to_guardrail,
-};
+use super::bedrock_convert::{chunk_item, convert, epoch_seconds, failed, guardrail_to_hook};
 use super::scan_cache::{SCAN_CACHE_TTL_SECONDS, UsageScanCache};
 use super::{bedrock_assembly, bedrock_blocks, bedrock_stream};
 use crate::guardrails::unified_guardrail::{
@@ -20,7 +18,7 @@ use betterlite_config::sections::{
 };
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::catalog::RouteCatalog;
-use betterlite_guardrails::anthropic_sse::is_raw_sse_stream;
+use betterlite_guardrails::anthropic_sse::is_raw_sse_stream::is_raw_sse_stream;
 use betterlite_guardrails::bedrock_apply::{ApiInvocation, make_bedrock_api_request};
 use betterlite_guardrails::bedrock_checks::request::{ChecksEnvironment, ChecksScan};
 use betterlite_guardrails::bedrock_incremental_guardrail::batch::{
@@ -70,12 +68,24 @@ pub(super) struct ProductionHookRuntime {
     pub(super) now: fn() -> SystemTime,
 }
 impl ProductionHookRuntime {
-    fn checks_environment(&self) -> ChecksEnvironment<'_> {
-        ChecksEnvironment {
-            runtime_endpoint: self.runtime_endpoint.as_deref(),
-            region_name: self.region_name.as_deref(),
-            region: self.region_name.as_deref(),
-            bearer_token: self.bearer_token.as_ref(),
+    fn invocation<'run>(
+        &'run self,
+        request_data: &'run mut Object,
+        log_target: Option<&'run mut GuardrailLogTarget>,
+    ) -> ApiInvocation<'run> {
+        ApiInvocation {
+            guardrail: &self.guardrail,
+            base: &self.base,
+            request_data,
+            log_target,
+            environment: ChecksEnvironment {
+                runtime_endpoint: self.runtime_endpoint.as_deref(),
+                region_name: self.region_name.as_deref(),
+                region: self.region_name.as_deref(),
+                bearer_token: self.bearer_token.as_ref(),
+            },
+            catalog: self.catalog.as_ref(),
+            now: self.now,
         }
     }
 }
@@ -90,15 +100,7 @@ pub(super) async fn apply_batch_guardrail(
         cache: Arc::clone(&runtime.usage_cache),
     };
     let mut invocation = BatchInvocation {
-        api: ApiInvocation {
-            guardrail: &runtime.guardrail,
-            base: &runtime.base,
-            request_data: data,
-            log_target: log,
-            environment: runtime.checks_environment(),
-            catalog: runtime.catalog.as_ref(),
-            now: runtime.now,
-        },
+        api: runtime.invocation(data, log),
         cache: &cache,
         cache_ttl_seconds: SCAN_CACHE_TTL_SECONDS,
         tool_results_only: false,
@@ -113,11 +115,13 @@ pub(super) async fn apply_batch_guardrail(
     .await
 }
 async fn scan_call(runtime: &ProductionHookRuntime, call: ScanCall<'_>) -> ScanResult {
-    let source = call.source;
-    let messages = call.messages;
-    let response = call.response;
-    let event = call.event;
-    let request_data = call.request_data;
+    let ScanCall {
+        source,
+        messages,
+        response,
+        request_data,
+        event,
+    } = call;
     let wire_messages = messages
         .map(|items| {
             convert::<Vec<WireMessage>, _>(items)
@@ -139,15 +143,7 @@ async fn scan_call(runtime: &ProductionHookRuntime, call: ScanCall<'_>) -> ScanR
         response: wire_response.as_ref(),
         logging_event_type: Some(event),
     };
-    let mut invocation = ApiInvocation {
-        guardrail: &runtime.guardrail,
-        base: &runtime.base,
-        request_data,
-        log_target: None,
-        environment: runtime.checks_environment(),
-        catalog: runtime.catalog.as_ref(),
-        now: runtime.now,
-    };
+    let mut invocation = runtime.invocation(request_data, None);
     let scanned = make_bedrock_api_request(&mut invocation, scan, &runtime.aws, &runtime.client)
         .await
         .map_err(guardrail_to_hook)?;

@@ -125,7 +125,7 @@ impl VendorHook for LakeraV2Vendor {
         Box::pin(self.output_hook(data, response))
     }
 }
-pub(super) fn build(
+pub(in crate::guardrail_dispatch) fn build(
     ports: &ClassPorts,
     args: &LakeraV2Args,
     base: &GuardrailBase,

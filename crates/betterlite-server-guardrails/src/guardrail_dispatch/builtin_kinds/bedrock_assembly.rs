@@ -8,7 +8,7 @@ use betterlite_guardrails::anthropic_sse::assemble_anthropic_sse_stream::{
     SseAssembler, assemble_anthropic_sse_stream,
 };
 use betterlite_guardrails::anthropic_sse::error_frames::anthropic_sse_error_frames;
-use betterlite_guardrails::anthropic_sse::model_response_text;
+use betterlite_guardrails::anthropic_sse::model_response_text::model_response_text;
 use betterlite_guardrails::anthropic_sse::sse_chunks_from_response::sse_chunks_from_response;
 use betterlite_guardrails::anthropic_sse::sse_stream::parsed_sse_events;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
@@ -18,54 +18,77 @@ use betterlite_streaming::collected_assembly::{assemble_collected, counter::Coll
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_streaming::streamed_response_assembly::response::Response as StreamedResponse;
 struct AnthropicSseAssembler;
+#[derive(Default)]
+struct Accumulated {
+    id: String,
+    model: String,
+    content: String,
+    finish_reason: Option<String>,
+}
+impl Accumulated {
+    fn apply(&mut self, event: &Json) {
+        let Some(kind) = event_kind(event) else {
+            return;
+        };
+        match kind {
+            "message_start" => self.start(event),
+            "content_block_delta" => self.append(event),
+            "message_delta" => self.finish(event),
+            _other => {}
+        }
+    }
+    fn start(&mut self, event: &Json) {
+        if let Some(value) = text_at(event, "message", "id") {
+            value.clone_into(&mut self.id);
+        }
+        if let Some(value) = text_at(event, "message", "model") {
+            value.clone_into(&mut self.model);
+        }
+    }
+    fn append(&mut self, event: &Json) {
+        if let Some(text) = text_at(event, "delta", "text") {
+            self.content.push_str(text);
+        }
+    }
+    fn finish(&mut self, event: &Json) {
+        if let Some(reason) = text_at(event, "delta", "stop_reason") {
+            self.finish_reason = Some(reason.to_owned());
+        }
+    }
+}
+fn event_kind(event: &Json) -> Option<&str> {
+    let Json::Object(fields) = event else {
+        return None;
+    };
+    let Some(Json::Text(kind)) = fields.get("type") else {
+        return None;
+    };
+    Some(kind.as_str())
+}
+fn text_at<'event>(event: &'event Json, outer: &str, inner: &str) -> Option<&'event str> {
+    let Json::Object(fields) = event else {
+        return None;
+    };
+    let Some(Json::Object(nested)) = fields.get(outer) else {
+        return None;
+    };
+    let Some(Json::Text(text)) = nested.get(inner) else {
+        return None;
+    };
+    Some(text.as_str())
+}
 impl SseAssembler for AnthropicSseAssembler {
     async fn assemble(&self, sse_stream: &str, _model: &str) -> Option<ResponseRecord> {
-        let events = parsed_sse_events(sse_stream);
-        let mut id = String::new();
-        let mut model = String::new();
-        let mut content = String::new();
-        let mut finish_reason = None;
-        for event in &events {
-            let Json::Object(fields) = event else {
-                continue;
-            };
-            let Some(Json::Text(kind)) = fields.get("type") else {
-                continue;
-            };
-            match kind.as_str() {
-                "message_start" => {
-                    if let Some(Json::Object(message)) = fields.get("message") {
-                        if let Some(Json::Text(value)) = message.get("id") {
-                            id = value.clone();
-                        }
-                        if let Some(Json::Text(value)) = message.get("model") {
-                            model = value.clone();
-                        }
-                    }
-                }
-                "content_block_delta" => {
-                    if let Some(Json::Object(delta)) = fields.get("delta")
-                        && let Some(Json::Text(text)) = delta.get("text")
-                    {
-                        content.push_str(text);
-                    }
-                }
-                "message_delta" => {
-                    if let Some(Json::Object(delta)) = fields.get("delta")
-                        && let Some(Json::Text(reason)) = delta.get("stop_reason")
-                    {
-                        finish_reason = Some(reason.clone());
-                    }
-                }
-                _other => {}
-            }
+        let mut state = Accumulated::default();
+        for event in &parsed_sse_events(sse_stream) {
+            state.apply(event);
         }
         Some(ResponseRecord {
-            id,
-            model,
+            id: state.id,
+            model: state.model,
             choices: vec![ChoiceRecord {
                 message: MessageRecord {
-                    content: Some(content),
+                    content: Some(state.content),
                     tool_calls: Vec::new(),
                     reasoning_content: String::new(),
                     thinking_blocks: None,
@@ -73,7 +96,7 @@ impl SseAssembler for AnthropicSseAssembler {
                     provider_specific_fields: JsonObject::new(),
                 },
                 delta: DeltaRecord::default(),
-                finish_reason,
+                finish_reason: state.finish_reason,
             }],
             usage: None,
         })

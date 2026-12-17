@@ -13,6 +13,7 @@ use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::entries::{RegistryConfig, build_registry};
 use crate::guardrails::unified_guardrail::translation::UnifiedTranslation;
 use crate::guardrails::unified_stream::StreamOutput;
+use crate::guardrails::unified_stream_hook::error::StreamHookError;
 use crate::guardrails::unified_stream_hook::run::run_streaming_iterator_hook;
 use crate::guardrails::unified_stream_hook::{HookGuardrail, StreamFlagSources, StreamHookParams};
 use betterlite_auth::auth_identity::records::Principal;
@@ -107,6 +108,51 @@ pub(super) fn request_route_of(data: &Object) -> Option<String> {
     }
     None
 }
+fn applied_guardrail(
+    runtime: &ProductionHookRuntime,
+) -> Result<GuardrailToApply<ProductionHookRuntime>, HookFailure> {
+    let principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"bedrock-guardrail","auth_method":"api_key"}"#,
+    )
+    .map_err(|error| failed(&error.to_string()))?;
+    Ok(GuardrailToApply {
+        guardrail: Arc::new(runtime.clone()),
+        guardrail_name: runtime.base.settings.guardrail_name.clone(),
+        principal,
+        skip_flags: GuardrailSkipFlags::default(),
+        global_flags: GlobalSkipFlags::default(),
+    })
+}
+fn stream_flags(runtime: &ProductionHookRuntime) -> StreamFlagSources {
+    let params = &runtime.guardrail;
+    let attributes: BTreeMap<String, GuardrailValue> = serde_json::from_value(serde_json::json!({
+        "streaming_buffer_until_moderated": params.buffer_until_moderated,
+        "streaming_sampling_rate": params.streaming_sampling_rate.0,
+        "streaming_end_of_stream_only": params.streaming_end_of_stream_only,
+        "streaming_buffer_release_on_scan": params.buffer_release_on_scan,
+    }))
+    .unwrap_or_default();
+    StreamFlagSources {
+        attributes,
+        guardrail_config: BTreeMap::new(),
+        optional_params: params.optional_params.0.clone(),
+    }
+}
+fn stream_chunks(
+    outputs: Vec<Result<StreamOutput, StreamHookError<Infallible>>>,
+) -> Result<Vec<StreamChunk>, HookFailure> {
+    let mut result = Vec::new();
+    for output in outputs {
+        match output {
+            Ok(StreamOutput::Item(item)) => result.push(item_chunk(item)),
+            Ok(StreamOutput::BlockChunks(frames)) => {
+                result.extend(frames.into_iter().map(StreamChunk::Bytes));
+            }
+            Err(error) => return Err(stream_error(error)),
+        }
+    }
+    Ok(result)
+}
 pub(super) async fn delegate(
     runtime: &ProductionHookRuntime,
     call: UnifiedCall<'_>,
@@ -123,30 +169,7 @@ pub(super) async fn delegate(
         );
     }
     let registry = runtime_registry(runtime);
-    let principal: Principal = serde_json::from_str(
-        r#"{"principal_type":"human","subject":"bedrock-guardrail","auth_method":"api_key"}"#,
-    )
-    .map_err(|error| failed(&error.to_string()))?;
-    let applied = GuardrailToApply {
-        guardrail: Arc::new(runtime.clone()),
-        guardrail_name: runtime.base.settings.guardrail_name.clone(),
-        principal,
-        skip_flags: GuardrailSkipFlags::default(),
-        global_flags: GlobalSkipFlags::default(),
-    };
-    let params = &runtime.guardrail;
-    let attributes: BTreeMap<String, GuardrailValue> = serde_json::from_value(serde_json::json!({
-        "streaming_buffer_until_moderated": params.buffer_until_moderated,
-        "streaming_sampling_rate": params.streaming_sampling_rate.0,
-        "streaming_end_of_stream_only": params.streaming_end_of_stream_only,
-        "streaming_buffer_release_on_scan": params.buffer_release_on_scan,
-    }))
-    .unwrap_or_default();
-    let flags = StreamFlagSources {
-        attributes,
-        guardrail_config: BTreeMap::new(),
-        optional_params: params.optional_params.0.clone(),
-    };
+    let applied = applied_guardrail(runtime)?;
     let hook_params = StreamHookParams {
         guardrail: Some(HookGuardrail {
             guardrail: &applied,
@@ -157,7 +180,7 @@ pub(super) async fn delegate(
         request_data,
         user_api_key_dict: &user_api_key_dict,
         request_route: route.as_deref(),
-        flags,
+        flags: stream_flags(runtime),
         buffer_until_moderated_default,
     };
     let source = futures_util::stream::iter(
@@ -168,17 +191,7 @@ pub(super) async fn delegate(
     let outputs = run_streaming_iterator_hook(hook_params, source)
         .collect::<Vec<_>>()
         .await;
-    let mut result = Vec::new();
-    for output in outputs {
-        match output {
-            Ok(StreamOutput::Item(item)) => result.push(item_chunk(item)),
-            Ok(StreamOutput::BlockChunks(frames)) => {
-                result.extend(frames.into_iter().map(StreamChunk::Bytes));
-            }
-            Err(error) => return Err(stream_error(error)),
-        }
-    }
-    Ok(result)
+    stream_chunks(outputs)
 }
 fn runtime_registry(runtime: &ProductionHookRuntime) -> RuntimeRegistry {
     let adapters = RuntimeAdapters {

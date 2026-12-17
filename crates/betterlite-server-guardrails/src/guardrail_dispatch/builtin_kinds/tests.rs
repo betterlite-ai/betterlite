@@ -7,8 +7,7 @@ use super::super::builtin_kinds::bedrock_convert;
 use super::super::builtin_kinds::bedrock_stream;
 use super::super::builtin_kinds::bedrock_stream::RouteView;
 use super::super::builtin_kinds::scan_cache::{SCAN_CACHE_TTL_SECONDS, UsageScanCache};
-use super::super::tests::{install, ports, runtime};
-use super::super::vendor_hook::VendorHook as _;
+use super::super::tests::{install, runtime, test_ports::ports};
 use super::super::{classes::GuardrailClasses, live::LiveGuardrail};
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use axum::Router;
@@ -24,6 +23,7 @@ use betterlite_core::api::messages_chat_output::records::{
 };
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::{RouteCatalog, RouteEntry};
+use betterlite_guardrails::anthropic_sse::is_raw_sse_stream::is_raw_sse_stream;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -469,12 +469,8 @@ async fn builtin_bedrock_stream_helpers_assemble_and_replay_chat_and_anthropic_s
         .cloned()
         .map(bedrock_convert::chunk_item)
         .collect::<Vec<_>>();
-    assert!(!betterlite_guardrails::anthropic_sse::is_raw_sse_stream(
-        &chat_items
-    ));
-    assert!(betterlite_guardrails::anthropic_sse::is_raw_sse_stream(
-        &anthropic_items
-    ));
+    assert!(!is_raw_sse_stream(&chat_items));
+    assert!(is_raw_sse_stream(&anthropic_items));
     let assembled = bedrock_assembly::assemble(&anthropic, true, 1_700_000_000)
         .await
         .unwrap();

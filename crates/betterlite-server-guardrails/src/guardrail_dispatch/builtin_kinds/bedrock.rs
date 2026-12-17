@@ -2,14 +2,14 @@ use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
 use super::super::stream::VendorStream;
 use super::super::vendor_hook::{HookFuture, VendorHook};
-use super::bedrock_convert::{hook_to_guardrail, item_chunk};
+use super::bedrock_convert::{chunk_item, hook_to_guardrail, item_chunk};
 use super::bedrock_runtime::{ProductionHookRuntime, apply_batch_guardrail};
 use super::bedrock_stream::{RouteView, request_route_of};
 use crate::guardrails::callback_caps::traits::HookOverrides;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::guardrail_hooks::{
-    InputHook, StreamingSettings,
-    input::scan_input,
+    StreamingSettings,
+    input::{InputHook, scan_input},
     post_call::post_call_success_hook,
     streaming::{StreamHook, streaming_iterator_hook},
 };
@@ -17,7 +17,6 @@ use betterlite_bedrock_guardrails::bedrock_transport::{
     BedrockGuardrail, BedrockGuardrailError, BedrockGuardrailInit,
 };
 use betterlite_bedrock_guardrails::guardrail_checks::ChecksInput;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::{
     guardrail_identity::item::GuardrailValue,
     guardrail_params::opaque::OpaqueParams,
@@ -98,6 +97,43 @@ impl BedrockVendor {
         }
         Ok(PreCallOutcome::Data(data.clone()))
     }
+
+    async fn stream_hook<'call>(
+        &self,
+        stream: VendorStream<'call>,
+    ) -> Result<Option<VendorStream<'call>>, GuardrailFailure> {
+        let VendorStream {
+            key,
+            data,
+            mut input,
+            output,
+        } = stream;
+        let mut chunks = Vec::new();
+        while let Some(item) = input.recv().await {
+            chunks.push(item_chunk(item));
+        }
+        let settings = self.streaming_settings();
+        let route = request_route_of(key).or_else(|| request_route_of(&*data));
+        let routes = RouteView(self.runtime.routes.as_ref());
+        let hook = StreamHook {
+            runtime: &self.runtime,
+            settings: &settings,
+            routes: &routes,
+            request_route: route.as_deref(),
+            data: &mut *data,
+            chunks,
+            started: Instant::now(),
+        };
+        let streamed = streaming_iterator_hook(hook).await;
+        let yielded =
+            streamed.map_err(|failure| hook_to_guardrail(failure, &self.runtime.base, &*data))?;
+        for chunk in yielded {
+            if output.send(chunk_item(chunk)).await.is_err() {
+                break;
+            }
+        }
+        Ok(None)
+    }
 }
 impl VendorHook for BedrockVendor {
     fn class_name(&self) -> &'static str {
@@ -140,41 +176,7 @@ impl VendorHook for BedrockVendor {
         &'call self,
         stream: VendorStream<'call>,
     ) -> HookFuture<'call, Option<VendorStream<'call>>> {
-        Box::pin(async move {
-            let VendorStream {
-                key,
-                data,
-                mut input,
-                output,
-            } = stream;
-            let mut chunks = Vec::new();
-            while let Some(item) = input.recv().await {
-                chunks.push(item_chunk(item));
-            }
-            let settings = self.streaming_settings();
-            let route = request_route_of(key).or_else(|| request_route_of(&*data));
-            let routes = RouteView(self.runtime.routes.as_ref());
-            let hook = StreamHook {
-                runtime: &self.runtime,
-                settings: &settings,
-                routes: &routes,
-                request_route: route.as_deref(),
-                data: &mut *data,
-                chunks,
-                started: Instant::now(),
-            };
-            match streaming_iterator_hook(hook).await {
-                Ok(yielded) => {
-                    for chunk in yielded {
-                        if output.send(item_chunk(chunk)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None)
-                }
-                Err(failure) => Err(hook_to_guardrail(failure, &self.runtime.base, &*data)),
-            }
-        })
+        Box::pin(self.stream_hook(stream))
     }
     fn apply_guardrail<'call>(
         &'call self,
@@ -189,11 +191,7 @@ impl VendorHook for BedrockVendor {
     }
 }
 
-pub(super) fn build(
-    ports: &ClassPorts,
-    args: &BedrockArgs,
-    base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
+fn guardrail_init(args: &BedrockArgs) -> Result<BedrockGuardrailInit, BuiltinBuildError> {
     let timeout = match args.timeout {
         Some(seconds) => Some(
             Duration::try_from_secs_f64(seconds)
@@ -202,7 +200,7 @@ pub(super) fn build(
         None => None,
     };
     let optional_params = aws_optional_params(&args.config).map_err(BuiltinBuildError::from)?;
-    let init = BedrockGuardrailInit {
+    Ok(BedrockGuardrailInit {
         guardrail_identifier: args.config.guardrail_identifier.clone(),
         guardrail_version: args.config.guardrail_version.clone(),
         disable_exception_on_block: args.config.disable_exception_on_block,
@@ -221,7 +219,14 @@ pub(super) fn build(
         buffer_release_on_scan: Some(args.streaming.buffer_release_on_scan),
         optional_params,
         timeout,
-    };
+    })
+}
+pub(in crate::guardrail_dispatch) fn build(
+    ports: &ClassPorts,
+    args: &BedrockArgs,
+    base: &GuardrailBase,
+) -> Result<LiveGuardrail, ClassBuildError> {
+    let init = guardrail_init(args)?;
     let guardrail = BedrockGuardrail::__init__(init).map_err(BuiltinBuildError::from)?;
     let runtime = ProductionHookRuntime {
         guardrail,

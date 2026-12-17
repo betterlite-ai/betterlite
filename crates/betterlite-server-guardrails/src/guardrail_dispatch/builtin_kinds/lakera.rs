@@ -101,7 +101,7 @@ impl VendorHook for LegacyLakeraVendor {
         ))
     }
 }
-pub(super) fn build(
+pub(in crate::guardrail_dispatch) fn build(
     ports: &ClassPorts,
     args: &LakeraArgs,
     base: &GuardrailBase,
@@ -124,11 +124,9 @@ pub(super) fn build(
 }
 fn third_party_failure(error: ThirdPartyHookError) -> GuardrailFailure {
     match error {
-        ThirdPartyHookError::Rejection {
-            status,
-            detail,
-            openai_code: _,
-        } => rejection_failure(status.as_u16(), detail),
+        ThirdPartyHookError::Rejection { status, detail, .. } => {
+            rejection_failure(status.as_u16(), detail)
+        }
         other => GuardrailFailure::Http {
             status: other.status_code().as_u16(),
             detail: other.to_string(),
