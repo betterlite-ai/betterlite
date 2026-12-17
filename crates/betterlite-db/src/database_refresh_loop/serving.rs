@@ -98,6 +98,48 @@ where
     }
 }
 
+// a session opened while the token is expired schedules one background refresh and connects with the current options
+fn expiry_check<M, C>(
+    port: &Arc<RefreshPort<NativePoolProvider, M, C>>,
+    refreshes: TaskTracker,
+    prefix: String,
+    label: &'static str,
+) -> Arc<dyn Fn() + Send + Sync>
+where
+    M: TokenMinter + 'static,
+    C: Error + Send + Sync + 'static,
+{
+    let port = Arc::downgrade(port);
+    Arc::new(move || {
+        if let Some(port) = port.upgrade() {
+            let _expired = refresh_if_expired(port.as_ref(), || {
+                spawn_refresh(&port, &refreshes, &prefix, label);
+            });
+        }
+    })
+}
+
+fn spawn_refresh<M, C>(
+    port: &Arc<RefreshPort<NativePoolProvider, M, C>>,
+    refreshes: &TaskTracker,
+    prefix: &str,
+    label: &'static str,
+) where
+    M: TokenMinter + 'static,
+    C: Error + Send + Sync + 'static,
+{
+    tracing::warn!(
+        "{prefix}{label} expired during database access - proactive refresh may have failed. Scheduling async refresh; the current request may fail and be retried with the fresh token."
+    );
+    let refresh = Arc::clone(port);
+    let task_prefix = prefix.to_owned();
+    refreshes.spawn(async move {
+        if let Err(error) = refresh.refresh().await {
+            tracing::error!("{task_prefix}Background {label} refresh failed: {error}");
+        }
+    });
+}
+
 impl<M, C> DatabaseRefreshLoop<NativePoolProvider, M, C, ServingPool>
 where
     M: TokenMinter + 'static,
@@ -127,27 +169,12 @@ where
             last_refresh_time: Mutex::new(None),
         });
         if settings.token_auth.is_some() {
-            let refresh_port = Arc::downgrade(&port);
-            let prefix = generation.log_prefix.clone();
-            let label = token_label(generation.token_auth);
-            pool.connector.install_refresh_check(Arc::new(move || {
-                let Some(port) = refresh_port.upgrade() else {
-                    return;
-                };
-                let refresh_tasks = access_refreshes.clone();
-                let task_prefix = prefix.clone();
-                let _expired = refresh_if_expired(port.as_ref(), || {
-                    tracing::warn!(
-                        "{prefix}{label} expired during database access - proactive refresh may have failed. Scheduling async refresh; the current request may fail and be retried with the fresh token."
-                    );
-                    let refresh = Arc::clone(&port);
-                    refresh_tasks.spawn(async move {
-                        if let Err(error) = refresh.refresh().await {
-                            tracing::error!("{task_prefix}Background {label} refresh failed: {error}");
-                        }
-                    });
-                });
-            }));
+            pool.install_refresh_check(expiry_check(
+                &port,
+                access_refreshes,
+                generation.log_prefix.clone(),
+                token_label(generation.token_auth),
+            ));
         }
         let target: SharedTarget<NativePoolProvider, C> = Arc::<ServingPool>::clone(&generation);
         *port.target.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&target));
