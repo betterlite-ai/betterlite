@@ -230,10 +230,12 @@ async fn production_credentials_follow_the_token_switches() {
         .expect("the production minter resolves RDS credentials")
         .expect("RDS auth produces a token");
     assert_rds_token(&token);
+    assert_pooled_writer_keeps_its_url();
+    assert_conflicting_switches_fail();
+    assert_no_switches_keep_the_password();
 }
 
-#[tokio::test]
-async fn production_credentials_leave_a_pooled_writer_on_its_url() {
+fn assert_pooled_writer_keeps_its_url() {
     let pooled_env = [
         ("DATABASE_HOST", "db.example.com"),
         ("DATABASE_PORT", "5432"),
@@ -252,8 +254,7 @@ async fn production_credentials_leave_a_pooled_writer_on_its_url() {
     assert_eq!(pooled.reader_token_auth, Some(TokenAuthKind::Rds));
 }
 
-#[tokio::test]
-async fn production_credentials_reject_conflicting_switches() {
+fn assert_conflicting_switches_fail() {
     let conflict_env = [
         ("IAM_TOKEN_DB_AUTH", "true"),
         ("AZURE_POSTGRESQL_AUTH", "true"),
@@ -271,8 +272,7 @@ async fn production_credentials_reject_conflicting_switches() {
     ));
 }
 
-#[tokio::test]
-async fn production_credentials_without_switches_use_the_password() {
+fn assert_no_switches_keep_the_password() {
     let no_tokens = production_credentials(&config(&[]), &environment(&[]), Handle::current())
         .expect("no token switches resolve to password auth");
     assert_eq!(no_tokens.writer_token_auth, None);
