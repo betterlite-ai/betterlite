@@ -47,10 +47,9 @@ use secrecy::SecretString;
 type Values = Vec<GuardrailValue>;
 type ScanResult = Result<GuardrailValue, HookFailure>;
 type StreamResult = Result<Vec<StreamChunk>, HookFailure>;
-use std::collections::BTreeSet;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
+use std::{collections::BTreeSet, future::Future};
 #[derive(Clone)]
 pub(super) struct ProductionHookRuntime {
     pub(super) guardrail: BedrockGuardrail,
