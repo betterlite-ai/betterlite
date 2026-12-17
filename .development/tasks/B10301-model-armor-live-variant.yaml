@@ -94,7 +94,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::model_armor::tokens::/)'
     - id: old-module-empty
       why: the server-management copy still has code, an error module or tests
-      run: test ! -s crates/betterlite-server-management/src/model_armor_tokens.rs && test ! -e crates/betterlite-server-management/src/model_armor_tokens/error.rs && test ! -e crates/betterlite-server-management/src/model_armor_tokens/tests.rs
+      run: test -z "$(tr -d '[:space:]' < crates/betterlite-server-management/src/model_armor_tokens.rs)" && test ! -e crates/betterlite-server-management/src/model_armor_tokens/error.rs && test ! -e crates/betterlite-server-management/src/model_armor_tokens/tests.rs
     - id: armor-tests
       why: the Model Armor variant is missing, built per request, or answers a hook differently from LiteLLM
       run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::model_armor::tests::/)'
@@ -107,7 +107,7 @@ out_of_scope:
 pitfalls:
   - "Dropping a guardrail whose credentials do not decode would let every request through even with fail_on_error true; the scan must fail instead, as LiteLLM's does."
   - "ModelArmorParams takes `build_client: fn() -> Client`; pass the ports' client as async_handler so build_client is never the one used, rather than reaching for a global client."
-  - "The empty old file must stay empty (zero bytes), not hold a re-export, or the old path keeps compiling against a second home."
+  - "The old file must stay empty (rustfmt leaves one newline in it), not hold a re-export, or the old path keeps compiling against a second home."
 review_level: security
 budget:
   max_changed_lines: 1500

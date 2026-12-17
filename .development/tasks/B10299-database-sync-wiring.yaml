@@ -57,6 +57,11 @@ scope:
   paths:
     - crates/betterlite/src/lifespan/sync_wiring.rs
     - crates/betterlite/src/lifespan/sync_wiring/**
+    - crates/betterlite/src/db_object_sync/settings_reloads.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/beta_headers.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/rows.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/evictor.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/tests/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8000-L8242

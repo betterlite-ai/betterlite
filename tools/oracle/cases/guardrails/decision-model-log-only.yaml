@@ -1,0 +1,16 @@
+kind: helper
+name: decision-model-log-only
+call:
+  b8210:
+    input_type: request
+    texts: ["flag", "more"]
+    max_input_chars: 100
+    unreachable_fallback: fail_closed
+    checks:
+      - {name: risk, instructions: Check policy, action: log}
+      - {name: note, instructions: Check tone, action: log}
+    replies:
+      flag: {risk: 0.8, note: 0.3}
+      more: {risk: 0.2}
+env: {}
+compare: {ignore: []}
