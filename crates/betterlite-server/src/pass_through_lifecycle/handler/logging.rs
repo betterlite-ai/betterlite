@@ -29,6 +29,7 @@ macro_rules! copied_state {
                 headers: request.headers.clone(),
                 body: request.body.clone(),
             }),
+            parked: Box::default(),
         }
     };
 }
