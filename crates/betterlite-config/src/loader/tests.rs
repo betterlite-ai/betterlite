@@ -121,7 +121,7 @@ fn document_preserves_signed_and_float_values() {
         matches!(document.values.get("negative"), Some(ConfigValue::Number(number)) if number.as_i64() == Some(-3))
     );
     assert!(
-        matches!(document.values.get("fraction"), Some(ConfigValue::Number(number)) if number.as_f64() == Some(1.5))
+        matches!(document.values.get("fraction"), Some(ConfigValue::Number(number)) if number.as_f64() == Some(1.5_f64))
     );
 }
 
