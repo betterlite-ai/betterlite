@@ -8,6 +8,7 @@ use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
@@ -207,7 +208,12 @@ fn admission_error(error: LegacyAdmissionError) -> ProxyHookError {
     match error {
         LegacyAdmissionError::RateLimit(LegacyRateLimitError::Rejected(rejected)) => {
             let headers = rate_limit_headers(rejected.headers.as_ref());
-            proxy_error(429, rejected.message, headers)
+            let marker = CommonProxyErrors::MaxParallelRequestLimitReached.as_str();
+            let message = match rejected.message.split_once(marker) {
+                Some((_handler_name, counts)) => format!("{marker}{counts}"),
+                None => rejected.message,
+            };
+            proxy_error(429, message, headers)
         }
         failure @ (LegacyAdmissionError::RateLimit(LegacyRateLimitError::Header(_))
         | LegacyAdmissionError::Cache(_)

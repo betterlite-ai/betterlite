@@ -13,3 +13,6 @@ kept_bugs:
   - what: A provider failure whose error text holds "Crossed TPM / RPM / Max Parallel Request Limit" keeps its slot, since the failure logger cannot tell it from the handler's own 429.
     why: LiteLLM tells its own rejections apart by that text alone, and the architect chose to keep that check (task out_of_scope, 12-17) over any request tracking.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L708-L710
+  - what: The global_max_parallel_requests rejection keeps LiteLLM's text "Max parallel request limit reached Hit Global Limit", which lacks "Crossed TPM / RPM / Max Parallel Request Limit", so its failure callback decrements the global counter and the key's current_requests although the refused call never took either slot.
+    why: LiteLLM's failure logger releases on every failure whose text lacks that marker. A setup running at the global cap may rely on the slot that comes back, and there is no way to tell, so betterlite keeps the same counts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L287-L294

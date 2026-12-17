@@ -8,9 +8,9 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cach
 use rstest::rstest;
 
 use super::support::{
-    LegacyFixture, admit, assert_rate_limit_rejection, auth, deliver_failure, delivery_options,
-    exception, failure_metadata_for, fixture, flush_tasks, hashed_key, key_for, read_entry,
-    request, requests_for, run_pre_call, upstream_error,
+    LegacyFixture, admit, assert_global_cap_rejection, assert_rate_limit_rejection, auth,
+    deliver_failure, delivery_options, exception, failure_metadata_for, fixture, flush_tasks,
+    hashed_key, key_for, read_entry, request, requests_for, run_pre_call, upstream_error,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::adapters::limiter::error::proxy_error;
@@ -233,7 +233,7 @@ async fn legacy_provider_error_holding_the_limit_text_keeps_its_slot() {
 }
 
 #[tokio::test]
-async fn legacy_global_rejection_failure_keeps_global_and_key_counts() {
+async fn legacy_global_rejection_failure_releases_global_and_key_slots() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1"}"#);
     let hash = hashed_key(&auth);
@@ -253,11 +253,16 @@ async fn legacy_global_rejection_failure_keeps_global_and_key_counts() {
     .await;
     assert_eq!(
         read_entry(&fixture.limiter, "global_max_parallel_requests").await,
-        Some(LegacyCacheValue::Count(2))
+        Some(LegacyCacheValue::Count(1))
     );
     let key = key_for(&fixture.limiter, &hash);
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
-    assert_rate_limit_rejection(refused);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    assert_global_cap_rejection(refused, 2_i64);
+    admit_global(&fixture, &auth, "global-4").await;
+    assert_eq!(
+        read_entry(&fixture.limiter, "global_max_parallel_requests").await,
+        Some(LegacyCacheValue::Count(2))
+    );
 }
 
 #[tokio::test]

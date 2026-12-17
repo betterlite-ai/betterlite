@@ -43,11 +43,12 @@ use crate::proxy_logging::state::{ProxyLoggingError, callbacks};
 use crate::proxy_logging::testing;
 use crate::proxy_router::handle::RouterHandle;
 use support::{
-    admit, assert_header, assert_rate_limit_rejection, auth, count, decision, delivered_event,
-    details, entries, exception, expect_success_counters, failure_metadata_for,
-    failure_metadata_only, fixture, fixture_with, flush_tasks, hashed_key, install_default_router,
-    key_for, memory_cache, minute_counter, payload, payload_for_call, plain_delivery, read_counter,
-    read_entry, request, requests_for, response, success_call, text, v3_set,
+    admit, assert_global_cap_rejection, assert_header, assert_rate_limit_rejection, auth, count,
+    decision, delivered_event, details, entries, exception, expect_success_counters,
+    failure_metadata_for, failure_metadata_only, fixture, fixture_with, flush_tasks, hashed_key,
+    install_default_router, key_for, memory_cache, minute_counter, payload, payload_for_call,
+    plain_delivery, read_counter, read_entry, request, requests_for, response, success_call, text,
+    v3_set,
 };
 
 #[tokio::test]
@@ -96,7 +97,7 @@ async fn legacy_pre_call_reads_global_cap_from_request_metadata() {
     let refused = admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect_err("the global cap refuses the first call at one");
-    assert_rate_limit_rejection(refused);
+    assert_global_cap_rejection(refused, 1_i64);
 }
 
 #[tokio::test]

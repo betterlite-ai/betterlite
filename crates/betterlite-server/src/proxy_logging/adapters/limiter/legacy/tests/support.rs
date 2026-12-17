@@ -346,16 +346,30 @@ pub(super) fn exception(error: ProxyHookError) -> ProxyException {
     *inner
 }
 
-pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
+fn rate_limit_message(error: ProxyHookError) -> String {
     let exception = exception(error);
     assert_eq!(exception.code, "429");
     assert_eq!(exception.error_type, "rate_limit_error");
     assert_eq!(exception.param, None);
     assert_eq!(exception.openai_code.as_deref(), Some("429"));
     assert!(exception.provider_specific_fields.is_empty());
-    let limit_text = CommonProxyErrors::MaxParallelRequestLimitReached.as_str();
-    assert!(exception.message.contains(limit_text));
     assert!(exception.headers.contains_key("retry-after"));
+    exception.message
+}
+
+pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
+    let message = rate_limit_message(error);
+    let limit_text = CommonProxyErrors::MaxParallelRequestLimitReached.as_str();
+    assert!(message.starts_with(limit_text), "{message}");
+    assert!(!message.contains("LiteLLM"), "{message}");
+}
+
+pub(super) fn assert_global_cap_rejection(error: ProxyHookError, cap: i64) {
+    let message = rate_limit_message(error);
+    assert_eq!(
+        message,
+        format!("Max parallel request limit reached Hit Global Limit: Limit={cap}, current: {cap}")
+    );
 }
 
 pub(super) fn failure_metadata_only(data: &JsonMap) -> IndexMap<String, Json> {
