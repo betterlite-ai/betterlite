@@ -4,23 +4,21 @@ mod tests;
 mod text;
 mod verdict;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::iter::from_fn;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::base::UnreachableFallback;
 use betterlite_config::sections::guardrail_params::decision_check::DecisionCheckAction;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
-use betterlite_models::decisions::openai::{DecisionQuestion, PredicateQuestion};
 use futures_util::stream::{self, StreamExt as _};
 use indexmap::IndexMap;
 use serde::Serialize;
-use tokio::runtime::Id;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 
-use self::call::{CallError, Decisions};
+use self::call::{CallError, Caller, Decisions};
 use self::init::{DecisionModelArgs, StartError};
 use self::verdict::{Scores, Verdict};
 use crate::generic_guardrail_contracts::GuardrailInputType;
@@ -37,9 +35,7 @@ use crate::hook_registry::wire::DECISION_MODEL;
 pub struct DecisionModelGuardrail<C> {
     base: GuardrailBase,
     args: DecisionModelArgs,
-    calls: C,
-    questions: Vec<DecisionQuestion>,
-    limits: Mutex<HashMap<Id, Weak<Semaphore>>>,
+    caller: Caller<C>,
     clock: fn() -> SystemTime,
     sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
 }
@@ -62,22 +58,11 @@ impl<C: Decisions> DecisionModelGuardrail<C> {
     {
         args.validate()?;
         let base = GuardrailBase::new(args.settings(), true)?;
-        let questions = args
-            .checks
-            .iter()
-            .map(|check| {
-                DecisionQuestion::Predicate(PredicateQuestion {
-                    name: Some(check.name.clone()),
-                    instructions: check.instructions.clone(),
-                })
-            })
-            .collect();
+        let caller = Caller::new(calls, &args.checks);
         Ok(Self {
             base,
             args,
-            calls,
-            questions,
-            limits: Mutex::default(),
+            caller,
             clock,
             sink,
         })
@@ -99,7 +84,9 @@ impl<C: Decisions> DecisionModelGuardrail<C> {
         first_error: &mut Option<CallError<C::Error>>,
     ) {
         let mut parts = text::chunks(text, self.args.max_input_chars);
-        let calls = stream::iter(from_fn(|| Some(self.ask(parts.next()?, limit))));
+        let calls = stream::iter(from_fn(|| {
+            Some(self.caller.ask(&self.args, parts.next()?, limit))
+        }));
         let mut results = calls.buffered(self.args.max_concurrent_decision_calls.get());
         while let Some(result) = results.next().await {
             match result {
@@ -232,7 +219,8 @@ impl<C: Decisions> GuardrailContract for DecisionModelGuardrail<C> {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
         let limit = self
-            .semaphore()
+            .caller
+            .semaphore(self.args.max_concurrent_decision_calls)
             .await
             .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
         let mut scores = Scores::new(&self.args.checks);

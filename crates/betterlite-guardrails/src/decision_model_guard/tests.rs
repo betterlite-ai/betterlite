@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::future::pending;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -15,7 +15,6 @@ use betterlite_models::decisions::openai::{DecisionAnswer, DecisionQuestion, Dec
 use betterlite_models::judge_primitives::target::JudgeVia;
 use futures_util::FutureExt as _;
 use rstest::rstest;
-use serde_json::json;
 use tokio::runtime::Builder;
 use tracing::subscriber::set_default;
 use tracing_subscriber::fmt;
@@ -59,7 +58,7 @@ fn texts_and_unique_assistant_calls() {
 #[case::exact("abcd",4,&["abcd"])]
 #[case::one_more("abcde",4,&["abcd","de"])]
 #[case::exact_steps("abcdefghij",4,&["abcd","defg","ghij"])]
-#[case::unicode("😀éabcdefg",4,&["😀éab","bcde","efg"])]
+#[case::unicode("\u{1f600}\u{e9}abcdefg",4,&["\u{1f600}\u{e9}ab","bcde","efg"])]
 #[case::floor("abcdefghij",7,&["abcdefg","ghij"])]
 #[case::no_overlap("abcde",3,&["abc","de"])]
 #[case::one("ab",1,&["a","b"])]
@@ -70,9 +69,9 @@ fn overlapping_chunks(#[case] text: &str, #[case] limit: usize, #[case] expected
 
 #[test]
 fn overlap_is_capped() {
-    let text = "é".repeat(8005);
+    let text = "\u{e9}".repeat(8005);
     let parts: Vec<_> = chunks(&text, NonZeroUsize::new(8004).unwrap()).collect();
-    assert_eq!(parts, ["é".repeat(8004), "é".repeat(2001)]);
+    assert_eq!(parts, ["\u{e9}".repeat(8004), "\u{e9}".repeat(2001)]);
 }
 
 fn args() -> DecisionModelArgs {
@@ -99,11 +98,11 @@ fn maximum_includes_threshold() {
     scores.add(&answers("0.1"));
     let verdicts = scores.verdicts(&config);
     assert_eq!(
-        serde_json::to_value(&verdicts).unwrap(),
-        json!([
-            {"name":"risk","probability":0.7_f64,"threshold":0.7_f64,"action":"block","flagged":true,"reason":null},
-            {"name":"note","probability":0.8_f64,"threshold":0.7_f64,"action":"log","flagged":true,"reason":null}
-        ])
+        serde_json::to_string(&verdicts).unwrap(),
+        concat!(
+            r#"[{"name":"risk","probability":0.7,"threshold":0.7,"action":"block","flagged":true,"reason":null},"#,
+            r#"{"name":"note","probability":0.8,"threshold":0.7,"action":"log","flagged":true,"reason":null}]"#
+        )
     );
 }
 
@@ -146,7 +145,10 @@ struct Trace {
 
 impl GuardrailSpanSink for Trace {
     fn emit(&self, record: &GuardrailInvocationRecord) -> Result<(), GuardrailSpanError> {
-        self.records.lock().unwrap().push(record.clone());
+        self.records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(record.clone());
         Ok(())
     }
 }
@@ -215,8 +217,11 @@ fn guard(
 }
 
 fn inputs(texts: &[&str]) -> GuardrailApiInputs {
-    let json = json!({"texts":texts,"model":"original"});
-    serde_json::from_value(json).unwrap()
+    GuardrailApiInputs {
+        texts: Some(texts.iter().map(|text| (*text).to_owned()).collect()),
+        model: Some("original".to_owned()),
+        ..GuardrailApiInputs::default()
+    }
 }
 
 #[tokio::test]
@@ -231,8 +236,8 @@ async fn metadata_and_empty_input() {
         ]
     );
     assert_eq!(
-        serde_json::to_value(guardrail.get_config_model()).unwrap(),
-        json!({"model":"DecisionModelGuardrailConfigModel","ui_friendly_name":"Decision Model"})
+        serde_json::to_string(&guardrail.get_config_model()).unwrap(),
+        r#"{"model":"DecisionModelGuardrailConfigModel","ui_friendly_name":"Decision Model"}"#
     );
     assert!(guardrail.base.settings.switches.records_own_information);
     assert!(
@@ -277,15 +282,15 @@ async fn block_wins_over_failed_chunk() {
     };
     assert_eq!(status, 400);
     assert_eq!(
-        serde_json::to_value(detail).unwrap(),
-        json!({"error":"Violated decision model guardrail policy","guardrail_name":"screen","flagged_checks":["risk"]})
+        serde_json::to_string(&detail).unwrap(),
+        r#"{"error":"Violated decision model guardrail policy","guardrail_name":"screen","flagged_checks":["risk"]}"#
     );
     assert_eq!(
         *trace.texts.lock().unwrap(),
         ["okay", "fail", "deny", "yabc"]
     );
     assert_eq!(log.litellm_params.unwrap(), data);
-    assert_block_record(&trace.records.lock().unwrap());
+    assert_block_record(&trace.records.lock().unwrap().clone());
 }
 
 fn assert_block_record(records: &[GuardrailInvocationRecord]) {
@@ -326,11 +331,11 @@ async fn failure_policy(
         };
         assert_eq!(status, 502);
         assert_eq!(
-            serde_json::to_value(detail).unwrap(),
-            json!({"error":"Decision model guardrail failed to respond"})
+            serde_json::to_string(&detail).unwrap(),
+            r#"{"error":"Decision model guardrail failed to respond"}"#
         );
     }
-    let records = trace.records.lock().unwrap();
+    let records = trace.records.lock().unwrap().clone();
     assert_eq!(records.len(), 1);
     assert_eq!(
         records[0].guardrail_status,
@@ -368,13 +373,18 @@ async fn shared_limit_and_cancellation() {
     assert_eq!(*trace.texts.lock().unwrap(), ["zzzz", "zzzz"]);
     let (independent, _) = guard(JudgeVia::Sdk, UnreachableFallback::FailClosed);
     assert_eq!(
-        independent.semaphore().await.unwrap().available_permits(),
+        independent
+            .caller
+            .semaphore(independent.args.max_concurrent_decision_calls)
+            .await
+            .unwrap()
+            .available_permits(),
         2
     );
     drop(first);
     assert!(data.is_empty());
     second.await.unwrap();
-    let records = trace.records.lock().unwrap();
+    let records = trace.records.lock().unwrap().clone();
     assert_eq!(records.len(), 1);
     assert_eq!(
         records[0].guardrail_status,
@@ -387,24 +397,25 @@ fn runtime_local_limits() {
     let (guardrail, _) = guard(JudgeVia::Sdk, UnreachableFallback::FailClosed);
     let first = Builder::new_current_thread().build().unwrap();
     let second = Builder::new_current_thread().build().unwrap();
-    let left = first.block_on(guardrail.semaphore()).unwrap();
-    let right = second.block_on(guardrail.semaphore()).unwrap();
+    let size = guardrail.args.max_concurrent_decision_calls;
+    let left = first.block_on(guardrail.caller.semaphore(size)).unwrap();
+    let right = second.block_on(guardrail.caller.semaphore(size)).unwrap();
     assert!(!Arc::ptr_eq(&left, &right));
     assert_eq!(left.available_permits(), 2);
-    assert_eq!(guardrail.limits.blocking_lock().len(), 2);
+    assert_eq!(guardrail.caller.limits.blocking_lock().len(), 2);
     assert!(Arc::ptr_eq(
-        &first.block_on(guardrail.semaphore()).unwrap(),
+        &first.block_on(guardrail.caller.semaphore(size)).unwrap(),
         &left
     ));
 }
 
 fn assert_questions(questions: &[DecisionQuestion]) {
     assert_eq!(
-        serde_json::to_value(questions).unwrap(),
-        json!([
-            {"type":"predicate","name":"risk","instructions":"review"},
-            {"type":"predicate","name":"note","instructions":"observe"}
-        ])
+        serde_json::to_string(questions).unwrap(),
+        concat!(
+            r#"[{"type":"predicate","name":"risk","instructions":"review"},"#,
+            r#"{"type":"predicate","name":"note","instructions":"observe"}]"#
+        )
     );
 }
 
@@ -423,28 +434,32 @@ async fn successful_response() {
         .await
         .unwrap();
     assert_eq!(passed, original);
-    let records = trace.records.lock().unwrap();
+    let records = trace.records.lock().unwrap().clone();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].guardrail_status, GuardrailStatus::Success);
-    assert_eq!(
-        serde_json::to_value(&records[0].guardrail_response).unwrap(),
-        json!({
+    let expected: GuardrailValue = serde_json::from_str(
+        r#"{
             "model":"judge",
             "checks":[
-                {"name":"risk","probability":0.0_f64,"threshold":0.7_f64,"flagged":false,"action":"block"},
-                {"name":"note","probability":0.0_f64,"threshold":0.7_f64,"flagged":false,"action":"log"}
+                {"name":"risk","probability":0.0,"threshold":0.7,"flagged":false,"action":"block"},
+                {"name":"note","probability":0.0,"threshold":0.7,"flagged":false,"action":"log"}
             ]
-        })
-    );
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(records[0].guardrail_response, expected);
 }
 
 #[derive(Default, Clone)]
 struct Warnings(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Warnings {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
