@@ -41,6 +41,7 @@ pub fn get_standard_logging_metadata(
 ) -> Result<StandardLoggingMetadata, DecodeError> {
     let source = request.metadata;
     let mut record = public_standard_metadata(request.metadata)?;
+    apply_trusted_key_hash(&mut record, request.params);
     if !source.is_some_and(|fields| fields.contains_key("prompt_management_metadata")) {
         record.prompt_management_metadata = prompt_management(request);
     }
@@ -76,6 +77,23 @@ pub fn get_standard_logging_metadata(
         record.requester_metadata = Some(Json::Object(inner.clone()));
     }
     Ok(record)
+}
+
+// the auth-stamped slot cannot be overridden by the caller metadata's user_api_key copy
+fn apply_trusted_key_hash(record: &mut StandardLoggingMetadata, params: Option<&LitellmParams>) {
+    if let Some(stamped) = params
+        .and_then(|params| params.litellm_metadata.as_ref())
+        .filter(|slot| slot.contains_key("user_api_key_hash"))
+    {
+        record.user_api_key_hash = stamped
+            .get("user_api_key_hash")
+            .and_then(|value| match value {
+                Json::Text(hash) => Some(hash.clone()),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                    None
+                }
+            });
+    }
 }
 
 fn prompt_management(request: &StandardMetadataRequest<'_>) -> Option<Json> {

@@ -1,5 +1,5 @@
 task: B10370
 deviations:
-  - what: The legacy limiter's failure logger releases the counter of the key in the logging payload's user_api_key_hash. LiteLLM reads the request metadata's user_api_key, which a caller can set on a proxy-only failure.
-    why: A caller could otherwise release another key's parallel-request slot and keep its own taken.
+  - what: The legacy limiter's failure logger releases the counter of the key in the logging payload's user_api_key_hash. LiteLLM reads the request metadata's user_api_key, which a caller can set on a proxy-only failure. On litellm_metadata routes every logger now sees the authenticated key hash, where LiteLLM lets the caller's metadata user_api_key override it.
+    why: A caller could otherwise release another key's parallel-request slot and keep its own taken, or log another key's hash.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter.py#L697-L710
