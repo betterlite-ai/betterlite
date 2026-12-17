@@ -31,6 +31,8 @@ description: >-
   run_collector with the address and without a handler answers Unavailable.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/production/tests/database_cases.rs"
+    - "crates/betterlite/src/lifespan/production/shutdown_ports.rs"
     - "crates/betterlite/src/proxy_cli/tests/support.rs"
     - crates/betterlite/src/collector.rs
     - crates/betterlite/src/collector/**
