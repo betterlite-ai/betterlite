@@ -7,6 +7,7 @@ mod management;
 mod pipeline;
 mod registry;
 mod semantic;
+pub(super) mod test_ports;
 mod transport;
 
 use std::collections::BTreeMap;
@@ -37,11 +38,11 @@ use futures_util::future::BoxFuture;
 
 pub(super) use self::live_hooks::NoAssembly;
 use self::management::TestRows;
+use self::test_ports::{TestSecrets, ports};
 use super::classes::{ClassStore, GuardrailClasses};
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
 use super::semantic::GuardEmbedder;
-use super::test_ports::{TestSecrets, ports};
 use crate::guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies};
 
 #[derive(Default)]

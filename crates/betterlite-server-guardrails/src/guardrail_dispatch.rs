@@ -12,8 +12,6 @@ pub mod ports;
 mod responses;
 pub mod semantic;
 pub mod stream;
-#[cfg(test)]
-pub(super) mod test_ports;
 mod tests;
 pub mod vendor_hook;
 mod vendors;

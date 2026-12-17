@@ -42,7 +42,7 @@ use super::super::callback::LiveCallback;
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::stream::{PresidioStream, StreamCall, VendorStream};
-use super::super::test_ports::ports;
+use super::super::tests::test_ports::ports;
 use super::super::tests::{NoAssembly, PERMISSION, install, row, runtime};
 use super::contract_hook::ContractHook;
 use super::{HookFuture, SharedEnvironment, VendorHook};

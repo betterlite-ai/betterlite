@@ -27,8 +27,8 @@ use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use futures_util::future::BoxFuture;
 use secrecy::SecretString;
 
-use super::ports::{ClassPorts, VertexCredentials};
-use super::semantic::EmbedderSlot;
+use super::super::ports::{ClassPorts, VertexCredentials};
+use super::super::semantic::EmbedderSlot;
 use crate::guardrails::catalog_apply::ports::NoSpans;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
@@ -65,9 +65,9 @@ impl CredentialExecutor for NoVertexCredentials {
     }
 }
 
-pub(super) struct TestSecrets {
-    pub(super) presidio: bool,
-    pub(super) vendor: bool,
+pub(in crate::guardrail_dispatch) struct TestSecrets {
+    pub(in crate::guardrail_dispatch) presidio: bool,
+    pub(in crate::guardrail_dispatch) vendor: bool,
 }
 
 impl SecretLookup for TestSecrets {
@@ -115,7 +115,7 @@ fn outbound() -> (ProxiedClient, AwsCredentialChain) {
     (client, aws)
 }
 
-pub(super) fn ports() -> ClassPorts {
+pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {
     let (client, aws) = outbound();
     ClassPorts {
         client,
