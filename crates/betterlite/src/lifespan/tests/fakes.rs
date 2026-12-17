@@ -169,8 +169,8 @@ impl RecordingStartup {
         Box::pin(async move { recorded_step(fails, "startup step") })
     }
 
-    fn point(&self, name: &str, address: usize) {
-        self.pointers.push(&format!("{name} {address}"));
+    fn point(&self, name: &str, location: usize) {
+        self.pointers.push(&format!("{name} {location}"));
     }
 
     fn next_grant(&self) -> Option<GrantAnswer> {
