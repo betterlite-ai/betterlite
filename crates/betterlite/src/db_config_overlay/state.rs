@@ -8,6 +8,7 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::rows::RowError;
 use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
@@ -52,12 +53,20 @@ pub struct OverlayDatabase {
 
 // What LiteLLM's ProxyConfig keeps between reloads besides the stores: the secret manager, the startup pass-through list and the warn-once memory
 pub struct OverlayState {
-    pub config: ProxyConfigState,
+    pub config: Arc<AsyncMutex<ProxyConfigState>>,
     pub secrets: RawSecretManager,
     pub runtime: Arc<dyn RuntimeSink>,
     pub startup_pass_through: Vec<JsonValue>,
     pub warned_shadowed: BTreeSet<(&'static str, String)>,
     pub cleanup: CleanupScheduleState,
+}
+
+impl OverlayState {
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10315 names the shared lock's handle so every reader clones one Arc
+    pub fn live_config(&self) -> Arc<AsyncMutex<ProxyConfigState>> {
+        Arc::clone(&self.config)
+    }
 }
 
 #[must_use]

@@ -86,11 +86,15 @@ impl PassThroughLoad {
     pub async fn initialize_pass_through(&self) -> Result<(), DbObjectStoreError> {
         let (settings, startup, secrets) = {
             let held = self.overlay.lock().await;
-            let settings = StoreGeneralSettings {
-                store: held.config.general_settings.clone(),
-            };
+            let live = held.live_config();
+            let config = live.lock().await;
+            let store = config.general_settings.clone();
+            drop(config);
+            let settings = StoreGeneralSettings { store };
             let startup = held.startup_pass_through.clone();
-            (settings, startup, held.secrets.lookup.clone())
+            let secrets = held.secrets.lookup.clone();
+            drop(held);
+            (settings, startup, secrets)
         };
         let mapped = |error: serde_json::Error| DbObjectStoreError {
             source: Box::new(error),
