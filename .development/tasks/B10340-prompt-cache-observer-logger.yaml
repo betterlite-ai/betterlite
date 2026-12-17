@@ -34,6 +34,7 @@ description: >-
   and the ProxyCallback side leaves request data unchanged.
 scope:
   paths:
+    - "crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests/support.rs"
     - "crates/betterlite-server/src/proxy_logging/session_hooks/tests/support.rs"
     - crates/betterlite-logging/src/cache_observer/logger.rs
     - crates/betterlite-logging/src/cache_observer/logger/**
