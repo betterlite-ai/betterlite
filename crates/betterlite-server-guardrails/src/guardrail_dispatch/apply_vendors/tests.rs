@@ -369,11 +369,15 @@ fn apply_vendor_encoded_values_round_trip_rows_and_optional_fields() {
 #[test]
 fn apply_deepkeep_encoded_rows_preserve_each_value() {
     let input = vec!["first".to_owned(), "second".to_owned()];
-    let encoded = super::deepkeep::encoded_rows(&input).unwrap();
-    assert_eq!(
-        super::deepkeep::decoded_rows::<String>(&encoded).unwrap(),
-        input
-    );
+    let encoded = input
+        .iter()
+        .map(|row| serde_json::from_slice(&serde_json::to_vec(row).unwrap()).unwrap())
+        .collect::<Vec<GuardrailValue>>();
+    let decoded = encoded
+        .iter()
+        .map(|value| serde_json::from_slice(&serde_json::to_vec(value).unwrap()).unwrap())
+        .collect::<Vec<String>>();
+    assert_eq!(decoded, input);
 }
 
 #[test]

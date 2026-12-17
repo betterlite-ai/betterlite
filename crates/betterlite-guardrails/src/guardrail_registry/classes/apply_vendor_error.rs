@@ -45,6 +45,19 @@ pub enum ApplyVendorError {
 impl ApplyVendorError {
     #[must_use]
     pub const fn skips_startup(&self) -> bool {
-        true
+        match self {
+            Self::Akto(_)
+            | Self::BlockCodeExecution(_)
+            | Self::Config(_)
+            | Self::CrowdStrike(_)
+            | Self::GenericApi(_)
+            | Self::GraySwan(_)
+            | Self::Hiddenlayer(_)
+            | Self::PromptGuard(_)
+            | Self::QostodianNexus(_)
+            | Self::Qualifire(_)
+            | Self::Singulr(_)
+            | Self::Zscaler(_) => true,
+        }
     }
 }
