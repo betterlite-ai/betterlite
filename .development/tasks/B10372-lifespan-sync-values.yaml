@@ -1,0 +1,229 @@
+id: B10372
+title: "The lifespan's sync values: passthrough resolver, non-LLM load, pass-through, overlay, config overlay, runtime overrides and object sync"
+description: >-
+  B10298's cut (12-17) leaves seven startup values to this task. Each one stands for a LiteLLM module global, so start
+  makes it once and every later holder clones its Arc: B10375's deployment sync and job inputs, B8613's object store,
+  and B10377's hand-off to the server. Read B10298's merged start first (crates/betterlite/src/lifespan/startup.rs and
+  startup/**). The step names used below come from its branch (the loading step that ends with load_prompts, the
+  database step, the `Booted` values and `started()` in startup/handoff.rs, the `Resolved` values in startup/shared.rs);
+  use whatever it merged under those roles.
+
+
+  Shared resolution tables. RuntimeApiBase (crates/betterlite-server/src/alerting/runtime/api_base.rs L19-L56) owns the
+  bundled ModelCatalog and `JSONProviderRegistry::load()` and builds B174's ResolutionContext over them with no
+  configured model names, no custom providers and no environment. The pass-through resolver needs the same tables, so
+  move them once into crates/betterlite-models/src/resolution.rs as `pub struct CatalogTables`. Its fields stay
+  private (the catalog Arc, the registry, two empty BTreeSets and an empty environment map), since the three tables must
+  stay empty. `CatalogTables::new(catalog: Arc<ModelCatalog>) -> Self` does work beyond the literal (it loads the
+  registry with `JSONProviderRegistry::load()`), so it is not a constructor that only builds the struct, and
+  `context(&self) -> ResolutionContext<'_>` answers the context with ProviderPolicies::default() and
+  GlobalCredentials::default(), as api_base.rs does today. RuntimeApiBase keeps one field, `pub(super) tables:
+  CatalogTables`. Its `bundled()` would shrink to one line, so it goes, and assemble.rs and
+  alerting/runtime/tests/api_base.rs write `RuntimeApiBase { tables: CatalogTables::new(BundledCatalog::default().get()) }`.
+  In resolution/tests.rs, tests named `catalog_tables_*` show that context() reads the catalog it was given (a model
+  only a small test catalog lists resolves to that catalog's provider) and holds no configured names or custom
+  providers.
+
+
+  Pass-through resolver. The ProviderResolver alias (crates/betterlite-server-passthrough/src/pass_through_credentials.rs
+  L13) has no production value. Add `pub fn catalog_provider_resolver(tables: CatalogTables) -> ProviderResolver` beside
+  it. The closure calls B174's `resolve` (betterlite-models resolution.rs L89) with the model and the
+  custom_llm_provider, no api_base and no api_key, over `tables.context()`, and answers the resolved provider's slug.
+  When resolve fails it answers None, as _get_deployment_provider catches get_llm_provider's BadRequestError. Tests in
+  pass_through_credentials/tests/provider_resolver.rs (declared in tests.rs), one rstest over tables built from the
+  bundled catalog: `gpt-4o` with no provider gives openai, `vertex_ai/gemini-1.5-pro` gives vertex_ai, `my-deployment`
+  with custom_llm_provider `anthropic` gives anthropic, and `not-a-known-model` with no provider gives None.
+
+
+  One AWS chain. In the resolve step, right after the chat executor and beside the Redis factory, start makes the
+  lifespan's one `AwsCredentialChain::from_environment(environment.clone(), &chat.client, Arc::clone(&secrets))`
+  (betterlite-bedrock credentials::chain) over the resolved environment and keeps it with the resolved values. A
+  ChainError stops startup as a StepError. B8613's guardrail classes take this chain too, so the lifespan builds no
+  second one.
+
+
+  Non-LLM load. At load_config's credential and non-LLM lines (L7036-L7041), right after the loading step's
+  load_prompts and before the database step, a new step in crates/betterlite/src/lifespan/startup/non_llm.rs calls
+  B10295's `load_non_llm` (lifespan/config_load/non_llm.rs, unchanged) with the loaded config and config file path;
+  `clock` and `executor` from `credential_parts(&config, &chat.client, &aws)` (betterlite-server
+  chat_setup::vertex_embedding L233-L251), the executor coercing to `Arc<dyn CredentialExecutor>` at the field;
+  `resolve_provider` as `catalog_provider_resolver(CatalogTables::new(Arc::clone(&chat.bundled_catalog)))` over the
+  executor start built; and `environment` as `Arc::new(environment.clone())` of the resolved environment.
+  load_non_llm already applies default_vertex_config (L6959-L6965) to the PassThroughState it makes. Its AgentRegistry
+  is LiteLLM's one global_agent_registry, so delete the `AgentRegistry::default()` that startup's Shared makes
+  (startup/shared.rs) and hand LoadedNonLlm's `agents` to the database step's agent grant migration
+  (startup/migrations.rs, run at L1366-L1380 over the registry load_config filled), to jwt_auth and to Started.agents.
+  Started.agents keeps its name and type, so B8610 reads it unchanged.
+
+
+  Sync values. Right after the database step opens the database, before the Redis selection, a new step in
+  crates/betterlite/src/lifespan/startup/sync.rs builds the rest once, in this order, through one builder over an
+  inputs struct of plain values (no Runner), so a test can call it.
+
+  - `runtime_overrides`: one `Arc<RuntimeOverrides>` (betterlite-server-ops config_overlay_port, B10289).
+
+  - B10299's `build_overlay` (lifespan/sync_wiring/overlay.rs) with the loading step's SyncValues; the ConfigMap and the
+  ConfigSource B10298's config read used for Started.proxy_config, kept in the loading output and moved here, so the
+  file is read once (build_overlay builds its live ProxyConfigState through the same `proxy_config` function);
+  store_model_in_db from the model_public_settings section; Started.secrets; `LiveRuntimeSink { logging:
+  Started.proxy_logging, overrides: that Arc }`; Started.environment; the PassThroughState load_non_llm made; and
+  `rows`. With a database, `rows` is `Some(DatabaseConfigRows { store: the handle's store, clock: SystemWriteClock,
+  pause: TokioPause, failures: ProxyLoggingFailureSink over Started.proxy_logging with AlertRedactor::default() })`,
+  and None without one. This is LiteLLM's ProxyConfig global (L9128) reading LiteLLM_Config when a prisma_client
+  exists (get_config, L6055-L6061).
+
+  - The file's pass-through routes (load_config L6815-L6821). When the overlay's `startup_pass_through` list is not
+  empty, decode it with `decode_endpoints` in db_config_overlay/route_installer.rs (make it pub(crate) and write no
+  second decoder) and call B3616's `initialize_pass_through_endpoints` on the PassThroughState's `routes` with the
+  config file path, Started.secrets and the resolved environment. A decode or registration error stops startup as a
+  StepError, as LiteLLM's raise inside load_config does (pass_through_endpoints.py L3267-L3268, L3395-L3402).
+  RouteInstaller::install passes no config file path. That suits the database list (L7911) but not the
+  file's, so start calls the function itself. Nothing on main registers the file's pass-through endpoints at startup.
+
+  - B10299's `build_object_sync` over the overlay's state Arc, Started.environment, the one AgentRegistry, a `Prompts`
+  built from Arc clones of the loading step's prompt registry and callbacks, `search_tool_router` as the installed
+  router's `search_tools` Arc (`router.get()`), Started.model_reconcile_lock and `store: None`. B8613 passes the
+  DatabaseObjectStore at this call.
+
+
+  Started. started() is at the 40-line limit, so these values reach Started as one field, `pub config_sync: ConfigSync`, a
+  struct in crates/betterlite/src/lifespan/started/config_sync.rs (`pub mod config_sync;` in started.rs) with these pub
+  fields: `pass_through:
+  Arc<PassThroughState>` (betterlite-server server_registries), `overlay: Arc<tokio::sync::Mutex<OverlayState>>`,
+  `config_overlay: Arc<dyn ConfigOverlayPort>` (OverlayBuild.port), `runtime_overrides: Arc<RuntimeOverrides>` (the
+  sink's Arc), `route_installer: Arc<RouteInstaller>` (OverlayBuild.installer, the one B10375's ReconcileData takes)
+  and `object_sync: Arc<DbObjectSync>`. started() gains the one `config_sync` line, and its agents line takes the non-LLM
+  registry. This task adds nothing to StartupOutputs or Shared; B10377 hands the group to the server.
+
+
+  Tests in crates/betterlite/src/lifespan/startup/sync/tests.rs (declared from startup/sync.rs; names start with
+  `handoff_sync_`). The first three drive start through start_handoff (lifespan/tests/handoff_support.rs) and compare
+  Arcs with its `address` helper (the dyn Arcs included).
+  `handoff_sync_one_registry`: with Extra::Database and a config listing agent `alpha`, Started.agents holds alpha;
+  the registry the agent grant migration and jwt_auth received is the same Arc, and it already held alpha when the
+  migration ran (record the registry's address and agent count with `point` in the fakes' agent_grant_migration and
+  jwt_auth, lifespan/tests/fakes.rs); Started.config_sync.object_sync.agents is the same Arc.
+  `handoff_sync_shared_overlay`: object_sync.overlay is the same Arc as config_sync.overlay and object_sync.environment
+  as Started.environment; object_sync has no database store; its search_tool_router is the installed router's
+  search_tools Arc; and `RuntimeEffect::UserUrlValidation(true)` applied through the runtime of `config_sync.overlay`
+  reads back as Some(true) from `config_sync.runtime_overrides.user_url_validation()`. `handoff_sync_pass_through`:
+  start_handoff's config string only fills the loaded config, so write the YAML to a temporary config.yaml and name it
+  with CONFIG_FILE_PATH in HandoffSetup.environment, as B10298's handoff_proxy_config_from_file does. A file with a
+  default_vertex_config and a general_settings.pass_through_endpoints entry (path `/custom-route`, target
+  `https://example.test`) gives config_sync.pass_through a credential router holding that default_vertex_config, a
+  route table that registers `/custom-route`, and a resolve_provider that answers openai for gpt-4o.
+  `handoff_sync_rows_follow_db`, an rstest with and without a database, calls the sync builder directly with
+  store_model_in_db true in its inputs (the flag the overlay's ProxyConfigState starts with and run_reload reads) and a
+  temporary config file as its source. With a `DatabaseHandle` over `PostgresStore { pool: None }`, a reload through
+  config_overlay answers `Err(ConfigOverlayPortError::DatabaseUnavailable)`, since the rows read reports
+  NoDbConnected (db_config_overlay/tests/port.rs pins the same mapping); without a database the same reload answers Ok.
+
+
+  No oracle case. The resolver composes B174's resolve, whose helper cases cover get_llm_provider, and the startup
+  routes register through B3616's code. Clients reach both only once B8640 mounts the pass-through routes over the
+  state Shared carries, and that mount adds the HTTP cases.
+scope:
+  paths:
+    - crates/betterlite-models/src/resolution.rs
+    - crates/betterlite-models/src/resolution/tests.rs
+    - crates/betterlite-server/src/alerting/runtime/api_base.rs
+    - crates/betterlite-server/src/alerting/runtime/assemble.rs
+    - crates/betterlite-server/src/alerting/runtime/tests/api_base.rs
+    - crates/betterlite-server-passthrough/src/pass_through_credentials.rs
+    - crates/betterlite-server-passthrough/src/pass_through_credentials/tests.rs
+    - crates/betterlite-server-passthrough/src/pass_through_credentials/tests/provider_resolver.rs
+    - crates/betterlite/src/db_config_overlay/route_installer.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/started/**
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
+    - crates/betterlite/src/lifespan/tests/fakes.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/passthrough_endpoint_router.py#L120-L131
+    why: _get_deployment_provider calls get_llm_provider with the model and custom_llm_provider and answers None on BadRequestError.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L130-L134
+    why: The one module-level VertexBase and PassthroughEndpointRouter the PassThroughState stands for.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7036-L7041
+    why: load_config's credential list and non-LLM configs, the position of the non-LLM step.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7046-L7066
+    why: _init_non_llm_configs loads the configured agents into the one global_agent_registry.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1366-L1380
+    why: The agent grant migration after the database opens reads that registry, so the agents load first.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6959-L6965
+    why: default_vertex_config set on the pass-through router during load_config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6815-L6821
+    why: load_config registers the file's pass-through endpoints with the config file path.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3345-L3411
+    why: initialize_pass_through_endpoints registers each entry and raises on a bad one, so a bad file entry stops startup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6055-L6061
+    why: get_config reads the LiteLLM_Config rows only with a prisma_client and store_model_in_db.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9128
+    why: The one module-level ProxyConfig the overlay stands for.
+dod:
+  - text: >-
+      CatalogTables in betterlite-models is the one owner of the bundled resolution tables, RuntimeApiBase reads them
+      through it, and catalog_provider_resolver answers get_llm_provider's provider over them, None when resolve fails.
+    proof: [catalog-tables, provider-resolver]
+  - text: >-
+      start calls load_non_llm at the non-LLM position with that resolver, Vertex credential parts over the lifespan's
+      one AWS chain and the resolved environment, and its AgentRegistry is the only one: the agent grant migration,
+      jwt_auth, the object sync and Started.agents hold it, and it holds the configured agents before the migration
+      runs.
+    proof: [one-registry, sync-handoff]
+  - text: >-
+      The file's general_settings.pass_through_endpoints register into Started.config_sync.pass_through's route table at
+      startup.
+    proof: [sync-handoff]
+  - text: >-
+      After the database opens, start builds the overlay (with DatabaseConfigRows over the store only when there is a
+      database), the config overlay port, the runtime overrides the sink writes and the object sync with store None,
+      once each, and Started.config_sync holds them over one OverlayState and one environment.
+    proof: [sync-handoff, lifespan-regression]
+checks:
+  optional: []
+  commands:
+    - id: catalog-tables
+      why: the tables are missing from betterlite-models, api_base.rs still builds its own, or the move broke the hanging alert's api_base lookup
+      run: >-
+        grep -q 'pub struct CatalogTables' crates/betterlite-models/src/resolution.rs &&
+        test -z "$(grep -l 'JSONProviderRegistry::load' crates/betterlite-server/src/alerting/runtime/api_base.rs)" &&
+        cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^resolution::tests::catalog_tables_/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^alerting::runtime::/)'
+    - id: provider-resolver
+      why: the production resolver is missing, resolves without the catalog, or turns a resolve error into a provider
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^pass_through_credentials::tests::provider_resolver::/)'
+    - id: one-registry
+      why: startup still makes a second AgentRegistry, or the migration and jwt_auth get one without the configured agents
+      run: >-
+        test -z "$(grep -l 'AgentRegistry::default' crates/betterlite/src/lifespan/startup/shared.rs)" &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::sync::tests::handoff_sync_one_registry/)'
+    - id: sync-handoff
+      why: a sync value is missing, built twice, built before the database or the router it reads, or held apart from the instance another holder got
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::sync::tests::handoff_sync_/)'
+    - id: lifespan-regression
+      why: the new steps or the agents hand-off broke the lifespan, overlay, collector or proxy CLI tests that drive start
+      run: >-
+        grep -q 'pub struct ConfigSync' crates/betterlite/src/lifespan/started/config_sync.rs &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^db_config_overlay::/) | test(/^collector::/) | test(/^proxy_cli::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Adding the sync group to StartupOutputs and Shared: B10377."
+  - "build_deployment_sync, build_read_through, ReloadSources, the job inputs and register_jobs over these values: B10375."
+  - "The DatabaseObjectStore at the build_object_sync call (store None here): B8613. It also takes the AWS chain from the resolved values."
+  - "start_audit and the AuditService drain: B10373. The v3 limiter: B10374. start_legacy: B10376."
+  - "McpRegistry and VectorStores in BootRegistries and DbObjectSync: B9997 and B9998."
+  - "The pillar CatalogResolver and the straiker_webhook CatalogProviderNames in betterlite-guardrails borrow their callers' tables, configured names included, and stay as they are; only api_base.rs owns bundled tables today."
+  - "Joining the overlay's off-runtime threads at stop: Workers::shutdown has no caller yet, and B10298's config read already starts those threads, so it has no owner and is reported to the architect."
+pitfalls:
+  - "Startup's Shared builds `AgentRegistry::default()` today; keeping it next to load_non_llm's registry leaves the agent grant migration and jwt_auth on an empty registry while Started.agents holds the config's agents."
+  - "build_overlay starts the overlay worker (OverlayPortAdapter::start), so call it once inside the runtime; a second call makes a second OverlayState that the object sync and the config routes would not share."
+  - "OverlayState.runtime is an `Arc<dyn RuntimeSink>`, so the test proves the shared overrides through an applied RuntimeEffect, not through the sink's field."
+  - "ObjectSyncInputs takes `Prompts` by value while Started.prompts takes the loading step's registry, so build the object sync's Prompts from Arc clones before started() moves it."
+  - "Build the resolver over `chat.bundled_catalog`; `BundledCatalog::default().get()` parses the whole cost map a second time."
+  - "`Arc::ptr_eq` on an `Arc<dyn ConfigOverlayPort>` also compares vtables (the no-ptr-eq hook's reason), so compare addresses for the dyn Arcs."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

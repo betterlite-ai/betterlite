@@ -22,11 +22,24 @@ description: >-
 
 
   Budget limiter registration. LiteLLM adds model_max_budget_limiter to litellm.callbacks when proxy_server imports
-  (proxy_server.py L2616-L2617), before load_config adds any configured callback. In application() (server.rs), make
-  B10313's registry binding `let mut registry` and call `shared.budget.register(&mut registry)` on the next line, so
+  (proxy_server.py L2616-L2617), before load_config adds any configured callback. In application()'s logging step
+  (server.rs, see below), make B10313's registry binding `let mut registry` and call
+  `shared.budget.register(&mut registry)` on the next line, so
   the limiter is first in CallbackList::Callbacks before B8742 adds the configured, limiter and builtin loggers. Log
   the Registration at debug, as register_service_callbacks does (betterlite-logging
   logging_service_events/wiring.rs L98-L103); register already warns on SkippedCapacity.
+
+
+  Application steps. application() in crates/betterlite-server/src/server.rs has 37 of clippy's 40 counted lines, and
+  this task, B10374 (the v3 limiter install), B8742 (the callback logger registrations) and B10376 (one callback
+  registry) each add lines there. So split it into named steps with no change in behavior, in crates/betterlite-server/src/server/steps.rs (`mod steps;` in server.rs, since server.rs has 296 of its 300 lines), the state step first. `build_state` is an async fn: it runs the two Vertex runtimes, wraps the
+  executor in its Arc, builds the ServerState and installs the audit sink slot, and it answers the state, the executor
+  Arc and the Vertex embedding calls. `build_logging` makes the callback registry, registers the budget limiter as
+  above, and starts and installs the logging wiring; it answers the service event state and the intake recorder built
+  from that wiring. application() calls each once with `?` and keeps the shared key cache, ChatCalls and route lines.
+  B10374's moved ChatCalls::new line and its limiter install go in application() between the two calls, since its
+  check reads `&state` and `&calls.counter` there. The body ends at 30 counted lines or fewer (blank and comment lines
+  don't count, as in clippy's too_many_lines), so this task's lines and the later tasks' land inside the steps.
 
 
   Shared fields, with exactly these names. Each is the one instance Started holds, cloned, unless marked derived:
@@ -61,12 +74,16 @@ description: >-
   empty; B8640 and B8620 fill them once.
 
   Not in Shared: general_settings (B10314 builds the ProxySettingsStore over the overlay's live ProxyConfigState and
-  the audit sink); audit, spend_runtime, callbacks, tool_policies and runtime_overrides, which no dependent reads from
+  the audit sink); audit, spend_runtime, callbacks and tool_policies, which no dependent reads from
   Shared yet (a later reader adds its field and its StartupOutputs member, as B9997 and B9998 do for the MCP and vector
-  store registries). Nor pass_through, config_overlay, deployment_sync, auto_router_catalog and model_read_through: B10298's start no longer builds them (cut 12-17); B10372 and B10375 build them and B10377 adds them to Started, StartupOutputs and Shared.
+  store registries and B10376 for callbacks). Nor pass_through, config_overlay, runtime_overrides, deployment_sync,
+  auto_router_catalog and model_read_through, since B10298's start no longer builds them (cut 12-17). B10372 builds
+  pass_through, config_overlay and runtime_overrides into Started.config_sync, and B10377 adds that group to
+  StartupOutputs and Shared. B10375, through its parts B10378 to B10380, builds deployment_sync, auto_router_catalog and
+  model_read_through and adds them to Started, StartupOutputs and Shared itself.
 
 
-  model_read_through. B9947's slot in state/model_read_through.rs keeps answering None until B10377 hands it B10375's value.
+  model_read_through. B9947's slot in state/model_read_through.rs keeps answering None until B10375 hands it the read-through its parts build.
 
 
   failure_alerts. The lifespan made it before the database opened and gave it to database_setup as the health
@@ -86,7 +103,7 @@ description: >-
 
   Binaries. main.rs runs the proxy through `proxy_cli::run_cli` with the process arguments and environment and a
   `CliParts` whose startup, shutdown and serve are B10294's ProductionStartup and ProductionShutdown and
-  RealProxyServe and whose tokens are B10361's `EnvironmentTokens` (crates/betterlite/src/startup_checks/database_tokens.rs); the tracing subscriber gets a reload layer whose handle ProductionStartup takes for
+  RealProxyServe and whose tokens are B10361's `EnvironmentTokens` (crates/betterlite/src/startup_checks/database_tokens.rs); ProductionShutdown's three spend ports (redis_pass, memory_pass, spend_logs) have no production implementation yet and only act on an installed spend runtime (flush_spend and drain_logs in lifespan/production/shutdown_ports.rs return at once when there is none), and no production start installs one today, so make them one `Option<SpendStopPorts>` field of ProductionShutdown (a pub struct of the three Arcs in shutdown.rs) and pass None from production_parts; a None skips flush_spend_counters and drain_spend_logs the way an empty runtime does now. B10388 installs the spend runtime with B10381's passes and the spend logs job, and passes Some. the tracing subscriber gets a reload layer whose handle ProductionStartup takes for
   apply_verbose_levels. Build those parts in one `pub fn production_parts(serve: Arc<dyn ProxyServe>) -> CliParts` in
   proxy_cli/deps.rs. The collector subcommand B10297 added replaces collector::Cli's: main.rs no longer parses
   collector::Cli, and the collector keeps B1709's PendingHandler. Remove `serve` and its direct server::run call. B4471's
@@ -171,6 +188,10 @@ scope:
     - crates/betterlite-backend/Cargo.toml
     - crates/betterlite-backend/src/main.rs
     - crates/betterlite-backend/tests/component.rs
+    - crates/betterlite-server/src/server/steps.rs
+    - crates/betterlite/src/lifespan/production/shutdown.rs
+    - crates/betterlite/src/lifespan/production/shutdown_ports.rs
+    - crates/betterlite/src/lifespan/production/tests/doubles.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
@@ -186,6 +207,8 @@ dod:
     proof: [inputs-tests]
   - text: application() registers the one BudgetServices limiter first in the success registry, once, before any configured logger.
     proof: [budget-registration]
+  - text: application() runs through build_state and build_logging in server/steps.rs with no change in behavior, and its body has 30 counted lines or fewer, so the later tasks' lines fit under clippy's 40.
+    proof: [application-steps, server-regression]
   - text: server::run takes ServerInputs and the lifespan hands Started's values over through ProxyServe without a second copy.
     proof: [inputs-tests, handoff-tests, server-regression]
   - text: main.rs runs the proxy and the collector through run_cli with the production lifespan steps, and the gateway and backend binaries run the same lifespan and exit with status 2 when database startup fails.
@@ -202,6 +225,12 @@ checks:
     - id: budget-registration
       why: the model max budget limiter is missing from the registry the success handler reads, registered twice, or after a configured logger
       run: grep -q 'budget.register(&mut registry)' crates/betterlite-server/src/server.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::/)'
+    - id: application-steps
+      why: application() still holds the state and logging lines itself, so B10374, B8742 and B10376 push it past clippy's 40 lines
+      run: >-
+        grep -q 'fn build_state(' crates/betterlite-server/src/server/steps.rs &&
+        grep -q 'fn build_logging(' crates/betterlite-server/src/server/steps.rs &&
+        awk '/^pub\(crate\) async fn application\(/ {sig=1; next} sig && /\{$/ && !body {body=1; next} body && /^}/ {done=1; exit} body && NF && $1 !~ /^\/\// {count++} END {exit !(done && count <= 30)}' crates/betterlite-server/src/server.rs
     - id: handoff-tests
       why: run_proxy builds a second copy of a Started value or never hands it to ProxyServe
       run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::/)'
@@ -231,6 +260,8 @@ pitfalls:
   - "Building a second in-flight counter or registry in the server leaves ShutdownState.wait_for_drain at zero and /metrics without the admission series."
   - "lifespan/tests.rs is at the 1000-line cap; new lifespan tests go in lifespan/handoff/tests.rs."
   - "The component binaries must not build their own CliParts; a second construction lets their startup steps drift from the proxy's."
+  - "server.rs counts 296 of its 300 lines (the file-size check skips `mod x;` and `pub mod x;` lines only); run and run_with_listener shrink once they take ServerInputs, and build_state and build_logging must fit in what that frees, so never pack lines, and report a blocker if they don't fit."
+  - "Keep the bindings named `state`, `calls`, `tasks`, `registry` and `shared` in the split, and keep build_logging below application(): budget-registration greps `budget.register(&mut registry)`, and B10374's install-order check needs `parallel_limiter::install(&state, &calls.counter, tasks)` above the first `CallbackRegistry::new` in server.rs."
 review_level: security
 budget:
   max_changed_lines: 1500
