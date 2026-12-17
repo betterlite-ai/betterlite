@@ -25,6 +25,7 @@ use crate::fields::payload::StandardLoggingPayload;
 use crate::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
+use crate::logging_state::types::{DynamicCallbacks, RequestLoggingFlags};
 use crate::logging_state::{LoggingInit, LoggingState};
 use crate::logging_success::delivery::upstream_exchange;
 use crate::logging_success::dispatch::dispatch_success_handlers;
@@ -634,9 +635,9 @@ fn dispatch_state() -> LoggingState {
         callback_dynamic_params: IndexMap::new(),
         trusted_callback_vars: Vec::new(),
         standard_built_in_tools_params: IndexMap::new(),
-        dynamic_callbacks: Default::default(),
+        dynamic_callbacks: DynamicCallbacks::default(),
         applied_guardrails: None,
-        request_logging: Default::default(),
+        request_logging: RequestLoggingFlags::default(),
         callback_policy: Default::default(),
     };
     let mut context = CorrelationContext::default();
