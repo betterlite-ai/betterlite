@@ -105,7 +105,8 @@ pub struct LoggingState {
     pub shadow_eval_request_snapshot: Option<Arc<GuardrailRequestSnapshot>>,
     pub correlation: CorrelationOwnership,
     pub deferred: DeferredLogging,
-    pub parked: ParkedStream,
+    // boxed, since callers move LoggingState into futures that clippy's large_futures caps at 16384 bytes
+    pub parked: Box<ParkedStream>,
     pub callback_policy: CallbackPolicy,
     // the request's OTel slot, captured once so the four logging handlers can re-enter it off the request task
     pub request_slot: Option<Arc<RequestSlot>>,
@@ -196,7 +197,7 @@ impl LoggingState {
             streamed_anthropic_message_id: None,
             shadow_eval_request_snapshot: None,
             deferred: DeferredLogging::default(),
-            parked: ParkedStream::default(),
+            parked: Box::default(),
             callback_policy: init.callback_policy,
             request_slot: ACTIVE_REQUEST_SLOT.try_with(Arc::clone).ok(),
         })
