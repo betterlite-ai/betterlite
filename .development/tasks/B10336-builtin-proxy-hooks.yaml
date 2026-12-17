@@ -78,6 +78,13 @@ scope:
     - crates/betterlite-server/src/proxy_logging/startup.rs
     - crates/betterlite-server/src/proxy_logging/tests.rs
     - crates/betterlite-server/src/proxy_logging/tests/testing.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/lifecycle.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/support_guardrails.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/router_ports.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/scripts.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/budget_hook.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1349-L1371
