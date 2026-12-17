@@ -862,12 +862,20 @@ async fn open_database_opens_the_read_replica_from_the_environment() {
             .load(Ordering::SeqCst)
     );
     let reader_pool = Arc::clone(&reader.pool);
+    close_opened(opened, writer).await;
+    assert!(!reader_pool.is_connected());
+    replica.close().await;
+}
+
+#[tokio::test]
+async fn open_database_opens_no_read_replica_for_an_empty_url() {
+    let writer = provision_fixture(Vec::new()).await;
     let empty = environment_map(&[
-        ("DATABASE_URL", writer_url),
+        ("DATABASE_URL", writer.options.url.expose_secret()),
         ("DATABASE_URL_READ_REPLICA", ""),
     ]);
     let alone = open_database(
-        &config,
+        &load_config("", &[]),
         &empty,
         None,
         Arc::new(Availability::default()),
@@ -878,9 +886,5 @@ async fn open_database_opens_the_read_replica_from_the_environment() {
     .unwrap();
     assert!(alone.running.reader.is_none());
     assert!(ptr::eq(alone.client().reader, alone.handle.store.as_ref()));
-    alone.lifecycle.stop().await;
-    alone.running.shutdown().await;
-    close_opened(opened, writer).await;
-    assert!(!reader_pool.is_connected());
-    replica.close().await;
+    close_opened(alone, writer).await;
 }
