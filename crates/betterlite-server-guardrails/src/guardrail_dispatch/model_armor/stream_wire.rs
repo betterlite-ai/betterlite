@@ -6,7 +6,7 @@ mod output;
 
 use std::future::{Future, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::model_armor::streams::assembly::Assembly;
@@ -58,12 +58,12 @@ pub(super) enum StreamFailure {
 pub(super) struct ArmorStreamWire<'wire> {
     guardrail: &'wire ModelArmorGuardrail,
     transport: &'wire ModelArmorTransport<VertexArmorTokens>,
-    now: SystemTime,
+    created: i64,
     next_output_index: AtomicUsize,
 }
 
 impl<'wire> ArmorStreamWire<'wire> {
-    pub(super) const fn new(
+    pub(super) fn new(
         guardrail: &'wire ModelArmorGuardrail,
         transport: &'wire ModelArmorTransport<VertexArmorTokens>,
         now: SystemTime,
@@ -71,7 +71,8 @@ impl<'wire> ArmorStreamWire<'wire> {
         Self {
             guardrail,
             transport,
-            now,
+            created: i64::try_from(now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs())
+                .unwrap_or(i64::MAX),
             next_output_index: AtomicUsize::new(0),
         }
     }
@@ -112,11 +113,11 @@ impl StreamWire for ArmorStreamWire<'_> {
     }
 
     fn assemble_chat(&self, chunks: &[Chunk]) -> impl Future<Output = Option<Assembly>> + Send {
-        ready(assembly::assemble_chat(chunks, self.now))
+        ready(assembly::assemble_chat(chunks, self.created))
     }
 
     async fn assemble_anthropic(&self, chunks: &[Chunk]) -> Option<Assembly> {
-        assembly::assemble_anthropic(chunks, self.now).await
+        assembly::assemble_anthropic(chunks, self.created).await
     }
 
     fn model_text(&self, body: &GuardrailValue) -> Result<String, StreamFailure> {

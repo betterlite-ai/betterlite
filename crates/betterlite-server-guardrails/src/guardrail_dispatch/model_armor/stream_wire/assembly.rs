@@ -1,9 +1,6 @@
-mod tests;
-
 use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_anthropic::stream_events::StreamEventConverter;
 use betterlite_anthropic::stream_state::state::{StreamOptions, StreamState, UuidV4};
@@ -35,12 +32,7 @@ impl ReasoningTokenCounter for ZeroReasoning {
     }
 }
 
-fn unix_seconds(now: SystemTime) -> i64 {
-    let elapsed = now.duration_since(UNIX_EPOCH).unwrap_or_default();
-    i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-}
-
-pub(super) fn assemble_chat(chunks: &[Chunk], now: SystemTime) -> Option<Assembly> {
+pub(super) fn assemble_chat(chunks: &[Chunk], created: i64) -> Option<Assembly> {
     let mut records = Vec::with_capacity(chunks.len());
     for chunk in chunks {
         let Chunk::Json(GuardrailValue::Object(fields)) = chunk else {
@@ -50,7 +42,7 @@ pub(super) fn assemble_chat(chunks: &[Chunk], now: SystemTime) -> Option<Assembl
         records.push(serde_json::from_str::<SteamChunk>(&encoded).ok()?);
     }
     let counter = CollectedCounter::bundled()?;
-    let response = assemble_collected(&records, &counter, unix_seconds(now)).ok()??;
+    let response = assemble_collected(&records, &counter, created).ok()??;
     let response_json = serde_json::to_string(&response).ok()?;
     let value: GuardrailValue = serde_json::from_str(&response_json).ok()?;
     match response {
@@ -79,8 +71,7 @@ fn anthropic_record(
     serde_json::from_str::<SteamChunk>(&record_json).ok()
 }
 
-// The passthrough handler's event decoder over the parsed frames, then the collected builder over its chunks.
-// ResponseRecord only deserializes, so the assembled chat body is kept beside the record the shared helper restores.
+// ResponseRecord only deserializes, so the assembled chat body is kept beside the record.
 struct AnthropicAssembler {
     created: i64,
     body: OnceLock<GuardrailValue>,
@@ -120,10 +111,10 @@ impl SseAssembler for AnthropicAssembler {
     }
 }
 
-pub(super) async fn assemble_anthropic(chunks: &[Chunk], now: SystemTime) -> Option<Assembly> {
+pub(super) async fn assemble_anthropic(chunks: &[Chunk], created: i64) -> Option<Assembly> {
     let items: Vec<StreamItem> = chunks.iter().cloned().map(to_stream_item).collect();
     let assembler = AnthropicAssembler {
-        created: unix_seconds(now),
+        created,
         body: OnceLock::new(),
     };
     let record = assemble_anthropic_sse_stream(&items, &assembler, true).await?;
