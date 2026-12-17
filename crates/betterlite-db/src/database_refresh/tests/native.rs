@@ -2,11 +2,12 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use deadpool_postgres::{Client, Hook, Metrics};
+use deadpool_postgres::{Client, Hook, Metrics, PoolError};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
 use crate::database_refresh::native::{NativePool, NativePoolError, NativePoolProvider};
+use crate::database_refresh::native_connect::NativeUrlSwitch as _;
 use crate::database_refresh::native_recreate::{NativePoolRecreate as _, retirement_hook};
 use crate::postgres_store::session::PostgresStore;
 
@@ -208,6 +209,86 @@ async fn native_recreate_hook_retires_sessions_before_the_mark() {
         recycle_count: 0,
     };
     check(&mut session, &later).expect("a session created after the mark is kept");
+    drop(session);
+    pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+async fn current_database(client: &Client) -> String {
+    client
+        .query_one("SELECT current_database()::text", &[])
+        .await
+        .expect("the database name query runs")
+        .get(0)
+}
+
+fn fixture_database(fixture: &PostgresFixture) -> String {
+    fixture
+        .options
+        .config
+        .get_dbname()
+        .expect("the fixture names its database")
+        .to_owned()
+}
+
+fn missing_database(url: &SecretString) -> SecretString {
+    let mut parsed = url::Url::parse(url.expose_secret()).expect("the fixture URL parses");
+    parsed.set_path("/betterlite_missing_database");
+    secret(parsed.as_str())
+}
+
+#[tokio::test]
+async fn native_switch_url_moves_new_sessions_to_the_new_url() {
+    let first = postgres_fixture().await;
+    let second = postgres_fixture().await;
+    let first_name = fixture_database(&first);
+    let second_name = fixture_database(&second);
+    assert_ne!(first_name, second_name);
+    let pool = native_pool(&native_url(&first), 2);
+    let before = pool.session().await.unwrap();
+    assert_eq!(current_database(&before).await, first_name);
+    pool.switch_url(&native_url(&second))
+        .await
+        .expect("the second database accepts the switch");
+    let after = pool.session().await.unwrap();
+    assert_eq!(current_database(&after).await, second_name);
+    assert_eq!(current_database(&before).await, first_name);
+    drop(before);
+    drop(after);
+    pool.close();
+    first.close_async().await.unwrap();
+    second.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn native_switch_url_keeps_the_old_url_when_refused() {
+    let fixture = postgres_fixture().await;
+    let name = fixture_database(&fixture);
+    let url = native_url(&fixture);
+    let pool = native_pool(&url, 1);
+    let refused = pool
+        .switch_url(&missing_database(&url))
+        .await
+        .expect_err("the server refuses a missing database");
+    assert!(
+        matches!(
+            refused,
+            NativePoolError::Open {
+                source: PoolError::Backend(_)
+            }
+        ),
+        "{refused:?}"
+    );
+    let malformed = pool
+        .switch_url(&secret("not a database url"))
+        .await
+        .expect_err("a malformed URL fails before any connect");
+    assert!(
+        matches!(malformed, NativePoolError::Options { .. }),
+        "{malformed:?}"
+    );
+    let session = pool.session().await.unwrap();
+    assert_eq!(current_database(&session).await, name);
     drop(session);
     pool.close();
     fixture.close_async().await.unwrap();

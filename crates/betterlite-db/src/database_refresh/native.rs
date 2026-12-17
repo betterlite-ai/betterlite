@@ -5,7 +5,7 @@ use std::iter::successors;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use deadpool_postgres::{BuildError, Client, Manager, Pool, PoolError};
+use deadpool_postgres::{BuildError, Client, Pool, PoolError};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::{Instant, timeout as time_limit, timeout_at as time_limit_at};
 
@@ -16,6 +16,7 @@ use crate::database_tls::options::{ConnectionOptionsError, native_connection_opt
 use crate::postgres_store::{diagnostics::PoolFailure, errors::DbError, session::PostgresStore};
 
 use super::handle::{PoolFuture, PoolHandle, PoolProvider, PoolTransport};
+use super::native_connect::{NativeConnector, native_manager};
 use super::native_recreate::{RetirementMark, retirement_hook};
 use super::{access::RefreshTrigger, generation::PoolGeneration};
 
@@ -137,8 +138,8 @@ pub struct NativePool {
     pub(crate) recreate_gate: TokioLock,
     pub(crate) generation: AtomicU64,
     pub(crate) retired_at: RetirementMark,
+    pub(crate) connector: NativeConnector,
 }
-
 type BeatFuture<'db, T> = HeartbeatFuture<'db, T, NativePoolError>;
 impl NativePool {
     fn beat<'db>(&'db self, statement: Beat<'db>) -> BeatFuture<'db, Vec<Option<i32>>> {
@@ -185,7 +186,6 @@ impl NativePool {
             .map_err(|source| NativePoolError::Open { source })
     }
 }
-
 impl PoolHandle for NativePool {
     type Error = NativePoolError;
     fn connect(&self, timeout: Option<Duration>) -> PoolFuture<'_, (), Self::Error> {
@@ -234,7 +234,7 @@ impl PoolProvider for NativePoolProvider {
     ) -> Result<NativePool, NativePoolError> {
         let options = native_connection_options(url.expose_secret())
             .map_err(|source| NativePoolError::Options { source })?;
-        let manager = Manager::new(options.config, options.tls);
+        let (manager, connector) = native_manager(options);
         let (retired_at, recycle) = retirement_hook();
         let mut builder = Pool::builder(manager).pre_recycle(recycle);
         if let Some(supplied) = transport
@@ -251,6 +251,7 @@ impl PoolProvider for NativePoolProvider {
             recreate_gate: TokioLock::default(),
             generation: AtomicU64::new(0),
             retired_at,
+            connector,
         })
     }
 }
