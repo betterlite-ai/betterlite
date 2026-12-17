@@ -230,7 +230,7 @@ pub(super) fn build(
     };
     Ok(LiveGuardrail::Vendor(Box::new(BedrockVendor { runtime })))
 }
-fn aws_optional_params(
+pub(super) fn aws_optional_params(
     config: &BedrockGuardrailConfigModel,
 ) -> Result<OpaqueParams, BedrockGuardrailError> {
     let encoded = serde_json::to_value(config).map_err(BedrockGuardrailError::Encode)?;

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use super::super::builtin_kinds::bedrock::aws_optional_params;
 use super::super::builtin_kinds::bedrock_assembly;
 use super::super::builtin_kinds::bedrock_blocks;
 use super::super::builtin_kinds::bedrock_convert;
@@ -16,6 +17,7 @@ use betterlite_bedrock::guardrail_hooks::chunks::StreamChunk;
 use betterlite_bedrock::guardrail_hooks::errors::{BlockedChat, BlockedMessage};
 use betterlite_bedrock::guardrail_hooks::errors::{HookFailure, ModifyFailure};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_translation::BedrockGuardrailConfigModel;
 use betterlite_core::api::messages_chat_output::records::{
     ChoiceRecord, MessageRecord, ResponseRecord,
 };
@@ -72,6 +74,27 @@ async fn builtin_bedrock_builds_with_its_five_hooks() {
     )
     .await;
     assert_vendor(&guardrail, "BedrockGuardrail", true, true, true, true, true);
+}
+
+#[test]
+fn builtin_bedrock_preserves_aws_parameters_for_transport() {
+    let config: BedrockGuardrailConfigModel = serde_json::from_str(
+        r#"{"aws_access_key_id":"access-key","aws_role_name":"role","aws_profile_name":"profile"}"#,
+    )
+    .unwrap();
+    let optional = aws_optional_params(&config).unwrap();
+    assert_eq!(
+        optional.0.get("aws_access_key_id"),
+        Some(&GuardrailValue::Text("access-key".to_owned()))
+    );
+    assert_eq!(
+        optional.0.get("aws_role_name"),
+        Some(&GuardrailValue::Text("role".to_owned()))
+    );
+    assert_eq!(
+        optional.0.get("aws_profile_name"),
+        Some(&GuardrailValue::Text("profile".to_owned()))
+    );
 }
 
 #[test]
