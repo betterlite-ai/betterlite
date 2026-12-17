@@ -52,7 +52,7 @@ fn vertex_config(config: &Config) -> Result<Option<JsonObject>, ConfigLoadError>
     Ok(Some(
         fields
             .iter()
-            .map(|(key, field)| (key.clone(), convert_node::<Json>(field)))
+            .map(|(key, field)| (key.clone(), convert_node::<Json>(field, &Json::Null)))
             .collect(),
     ))
 }

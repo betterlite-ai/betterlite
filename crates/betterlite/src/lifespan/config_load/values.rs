@@ -10,12 +10,16 @@ use serde_json::Number;
 pub(super) fn json_object(fields: &ConfigObject) -> ConfigMap {
     fields
         .iter()
-        .map(|(key, value)| (key.clone(), convert_node::<JsonValue>(value)))
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                convert_node::<JsonValue>(value, &JsonValue::Null),
+            )
+        })
         .collect()
 }
 
 pub(super) trait ConfigNode: Sized {
-    fn from_null() -> Self;
     fn from_flag(value: bool) -> Self;
     fn from_number(value: Number) -> Self;
     fn from_text(value: String) -> Self;
@@ -23,27 +27,25 @@ pub(super) trait ConfigNode: Sized {
     fn from_object(fields: Vec<(String, Self)>) -> Self;
 }
 
-pub(super) fn convert_node<T: ConfigNode>(value: &ConfigValue) -> T {
+pub(super) fn convert_node<T: ConfigNode + Clone>(value: &ConfigValue, null: &T) -> T {
     match value {
-        ConfigValue::Null => T::from_null(),
+        ConfigValue::Null => null.clone(),
         ConfigValue::Bool(flag) => T::from_flag(*flag),
         ConfigValue::Number(number) => T::from_number(number.clone()),
         ConfigValue::Text(text) => T::from_text(text.clone()),
-        ConfigValue::List(items) => T::from_list(items.iter().map(convert_node::<T>).collect()),
+        ConfigValue::List(items) => {
+            T::from_list(items.iter().map(|item| convert_node(item, null)).collect())
+        }
         ConfigValue::Object(fields) => T::from_object(
             fields
                 .iter()
-                .map(|(key, field)| (key.clone(), convert_node::<T>(field)))
+                .map(|(key, field)| (key.clone(), convert_node(field, null)))
                 .collect(),
         ),
     }
 }
 
 impl ConfigNode for JsonValue {
-    fn from_null() -> Self {
-        JsonValue::Null
-    }
-
     fn from_flag(value: bool) -> Self {
         JsonValue::Bool(value)
     }
@@ -66,10 +68,6 @@ impl ConfigNode for JsonValue {
 }
 
 impl ConfigNode for Json {
-    fn from_null() -> Self {
-        Json::Null
-    }
-
     fn from_flag(value: bool) -> Self {
         Json::Bool(value)
     }

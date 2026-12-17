@@ -14,7 +14,9 @@ pub fn apply_alerting(config: &Config, logging: Arc<ProxyLogging>) -> Result<(),
         .document
         .values
         .get("general_settings")
-        .map_or(JsonValue::Null, convert_node::<JsonValue>);
+        .map_or(JsonValue::Null, |value| {
+            convert_node::<JsonValue>(value, &JsonValue::Null)
+        });
     let ports = ProxyLoggingAlerts { logging };
     load_alerting_settings(&general_settings, &ports)
         .map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))
