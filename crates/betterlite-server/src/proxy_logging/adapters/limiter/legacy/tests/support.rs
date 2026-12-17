@@ -342,21 +342,34 @@ pub(super) async fn expect_success_counters(limiter: &LegacyLimiter, hash: &str,
 
 pub(super) fn admitted_count(limiter: &LegacyLimiter, call_id: &str) -> usize {
     let admitted = &limiter.handler.admitted;
-    let keys = admitted.keys.lock().unwrap_or_else(PoisonError::into_inner);
-    keys.values()
+    let ledger = admitted
+        .ledger
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let total = ledger
+        .keys
+        .values()
         .filter_map(|calls| calls.named.get(call_id))
         .map(|counts| counts.admitted)
-        .sum()
+        .sum();
+    drop(ledger);
+    total
 }
 
 // admissions without a call id under one key, and how many keys the handler still tracks
 pub(super) fn unnamed_admissions(limiter: &LegacyLimiter, key: &str) -> (usize, usize) {
     let admitted = &limiter.handler.admitted;
-    let keys = admitted.keys.lock().unwrap_or_else(PoisonError::into_inner);
-    let unnamed = keys
+    let ledger = admitted
+        .ledger
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let unnamed = ledger
+        .keys
         .get(key)
         .map_or(0_usize, |calls| calls.unnamed.admitted);
-    (unnamed, keys.len())
+    let tracked = ledger.keys.len();
+    drop(ledger);
+    (unnamed, tracked)
 }
 
 pub(super) fn exception(error: ProxyHookError) -> ProxyException {
@@ -509,6 +522,7 @@ pub(super) async fn run_pre_call(
 
 pub(super) struct FailureOptions<'delivery> {
     pub(super) call_id: &'delivery str,
+    pub(super) call_type: &'delivery str,
     pub(super) excluded_fields: &'delivery [String],
     pub(super) redaction: RequestRedaction,
 }
@@ -519,6 +533,7 @@ pub(super) const fn delivery_options<'delivery>(
 ) -> FailureOptions<'delivery> {
     FailureOptions {
         call_id,
+        call_type: "acompletion",
         excluded_fields,
         redaction: RequestRedaction::LoggerDecides,
     }
@@ -535,13 +550,13 @@ fn proxy_exception_ref(error: &ProxyHookError) -> &ProxyException {
     inner.as_ref()
 }
 
-fn failure_state(redactor: &Redactor, call_id: &str) -> LoggingState {
+fn failure_state(redactor: &Redactor, options: &FailureOptions<'_>) -> LoggingState {
     let moment = fixture_moment();
     let init = LoggingInit {
         model: String::from("gpt-test"),
-        call_type: String::from("acompletion"),
+        call_type: options.call_type.to_owned(),
         start_time: moment,
-        litellm_call_id: call_id.to_owned(),
+        litellm_call_id: options.call_id.to_owned(),
         function_id: String::from("function-id"),
         messages: None,
         stream: Some(false),
@@ -570,10 +585,13 @@ fn failure_state(redactor: &Redactor, call_id: &str) -> LoggingState {
     .expect("the logging state builds")
 }
 
-pub(super) fn failure_payload(error: &ProxyHookError, call_id: &str) -> StandardLoggingPayload {
+pub(super) fn failure_payload(
+    error: &ProxyHookError,
+    options: &FailureOptions<'_>,
+) -> StandardLoggingPayload {
     let exception = exception_facts(CLASS_NAME, proxy_exception_ref(error));
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the fixture redactor compiles");
-    let state = failure_state(&redactor, call_id);
+    let state = failure_state(&redactor, options);
     let builder = PayloadBuilder::new(PayloadBuilderConfig {
         sources: Arc::new(PayloadSources::default()),
         settings: PayloadSettings::default(),
@@ -626,7 +644,7 @@ pub(super) async fn deliver_failure(
     options: &FailureOptions<'_>,
 ) -> Arc<LoggerEvent> {
     let event = Arc::new(delivered_event(
-        failure_payload(error, options.call_id),
+        failure_payload(error, options),
         metadata,
         options,
         fixture,

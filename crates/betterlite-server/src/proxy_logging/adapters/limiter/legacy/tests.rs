@@ -564,7 +564,7 @@ async fn legacy_success_logger_ignores_an_event_without_user_api_key() {
 }
 
 #[tokio::test]
-async fn legacy_failure_logger_without_key_releases_and_settles_nothing() {
+async fn legacy_failure_logger_without_key_retires_the_call_and_releases_nothing() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
@@ -582,11 +582,19 @@ async fn legacy_failure_logger_without_key_releases_and_settles_nothing() {
     fixture
         .limiter
         .failure
-        .async_log_failure_event(missing)
+        .async_log_failure_event(Arc::clone(&missing))
         .await
         .expect("the failure logs");
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 1_usize);
+    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 0_usize);
+    fixture
+        .limiter
+        .failure
+        .async_log_failure_event(missing)
+        .await
+        .expect("the repeated failure logs");
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 0_usize);
 }
 
 #[tokio::test]

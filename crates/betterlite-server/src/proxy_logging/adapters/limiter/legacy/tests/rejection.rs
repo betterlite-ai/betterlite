@@ -3,6 +3,7 @@
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_logging::logging_success::recognized::MCP_TOOL_CALL_TYPE;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::LegacyCacheValue;
@@ -11,9 +12,10 @@ use rstest::rstest;
 
 use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::support::{
-    LegacyFixture, admit, admitted_count, assert_rate_limit_rejection, auth, deliver_failure,
-    delivery_options, exception, failure_metadata_for, fixture, flush_tasks, hashed_key, key_for,
-    read_entry, request, requests_for, run_pre_call, unnamed_admissions, upstream_error,
+    FailureOptions, LegacyFixture, admit, admitted_count, assert_rate_limit_rejection, auth,
+    deliver_failure, delivery_options, exception, failure_metadata_for, fixture, flush_tasks,
+    hashed_key, key_for, read_entry, request, requests_for, run_pre_call, unnamed_admissions,
+    upstream_error,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::adapters::limiter::error::proxy_error;
@@ -269,12 +271,60 @@ async fn legacy_refusal_with_nothing_in_flight_where_it_lands_is_not_counted() {
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
     let idless_metadata = failure_metadata_for(&admitted, &hash);
-    let idless_options = delivery_options("logger-assigned-id", &[]);
+    let idless_options = FailureOptions {
+        call_type: MCP_TOOL_CALL_TYPE,
+        ..delivery_options("logger-assigned-id", &[])
+    };
     let _idless_failed = deliver_failure(&fixture, &error, idless_metadata, &idless_options).await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
     assert_eq!(
         unnamed_admissions(&fixture.limiter, &hash),
         (0_usize, 1_usize)
+    );
+}
+
+#[tokio::test]
+async fn legacy_delayed_named_rejection_leaves_a_later_mcp_admission_counted() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let active = admit_call(&fixture, &caller_auth, "call-active").await;
+    let refused_data = request(r#"{"model":"gpt-test","litellm_call_id":"call-refused"}"#);
+    let refused = run_pre_call(&fixture.limiter, &caller_auth, &refused_data)
+        .await
+        .expect_err("the second call is refused at the cap");
+    let error = upstream_error("upstream failed");
+    let active_options = delivery_options("call-active", &[]);
+    let active_metadata = failure_metadata_for(&active, &hash);
+    let _active_failed = deliver_failure(&fixture, &error, active_metadata, &active_options).await;
+    let precheck = run_pre_call(
+        &fixture.limiter,
+        &caller_auth,
+        &request(r#"{"model":"gpt-test"}"#),
+    )
+    .await
+    .expect("the freed slot admits an MCP precheck without an id");
+    flush_tasks(&fixture.tasks).await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    let refused_options = delivery_options("call-refused", &[]);
+    let refused_metadata = failure_metadata_for(&refused_data, &hash);
+    let _late = deliver_failure(&fixture, &refused, refused_metadata, &refused_options).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (1_usize, 1_usize)
+    );
+    let tool_options = FailureOptions {
+        call_type: MCP_TOOL_CALL_TYPE,
+        ..delivery_options("mcp-tool-call", &[])
+    };
+    let tool_metadata = failure_metadata_for(&precheck, &hash);
+    let _tool_failed = deliver_failure(&fixture, &error, tool_metadata, &tool_options).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (0_usize, 0_usize)
     );
 }
 
