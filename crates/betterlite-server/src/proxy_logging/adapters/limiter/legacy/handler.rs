@@ -29,7 +29,7 @@ use betterlite_rate_limit::windowed_admission::SlotIdGenerator;
 
 use super::super::convert::write_hidden_headers;
 use super::super::error::proxy_error;
-use super::admitted::AdmittedCalls;
+use super::admitted::{AdmittedCalls, Settlement};
 use super::catalog::HandleDeploymentLimitCatalog;
 use super::events;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -191,7 +191,7 @@ impl CallbackLogger for LegacyHandler {
         log_success_event(&self.admission.handler, self.counters.as_ref(), &success).await;
         // LiteLLM settles the request count in this logger alone, so its admission ends here
         if let Some(known) = call_id {
-            self.admitted.finish(known);
+            let _settled = self.admitted.settle(known, Settlement::Success);
         }
         Ok(())
     }
@@ -202,7 +202,7 @@ impl CallbackLogger for LegacyHandler {
             .litellm_call_id
             .as_deref()
             .unwrap_or(payload.id.as_str());
-        if !self.admitted.fail(call_id) {
+        if !self.admitted.settle(call_id, Settlement::Failure) {
             return Ok(());
         }
         let (user_api_key, global_max_parallel_requests) =

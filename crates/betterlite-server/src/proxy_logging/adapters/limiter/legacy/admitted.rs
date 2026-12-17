@@ -8,6 +8,12 @@ pub(super) struct CallCounts {
     pub(super) refused: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Settlement {
+    Success,
+    Failure,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct AdmittedCalls {
     pub(super) counts: Mutex<BTreeMap<String, CallCounts>>,
@@ -28,32 +34,20 @@ impl AdmittedCalls {
         }
     }
 
-    pub(super) fn finish(&self, call_id: &str) {
-        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        release_admission(&mut counts, call_id);
-    }
-
-    // answers whether the failed request held an admission; a pending refusal under its id is settled first
-    pub(super) fn fail(&self, call_id: &str) -> bool {
+    // answers whether the request held an admission; a failure settles a pending refusal under its id first
+    pub(super) fn settle(&self, call_id: &str, settlement: Settlement) -> bool {
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(entry) = counts.get_mut(call_id) else {
             return false;
         };
-        if entry.refused > 0_usize {
+        if settlement == Settlement::Failure && entry.refused > 0_usize {
             entry.refused = entry.refused.saturating_sub(1_usize);
             return false;
         }
-        release_admission(&mut counts, call_id);
+        entry.admitted = entry.admitted.saturating_sub(1_usize);
+        if entry.admitted == 0_usize {
+            let _removed = counts.remove(call_id);
+        }
         true
-    }
-}
-
-fn release_admission(counts: &mut BTreeMap<String, CallCounts>, call_id: &str) {
-    let Some(entry) = counts.get_mut(call_id) else {
-        return;
-    };
-    entry.admitted = entry.admitted.saturating_sub(1_usize);
-    if entry.admitted == 0_usize {
-        let _removed = counts.remove(call_id);
     }
 }
