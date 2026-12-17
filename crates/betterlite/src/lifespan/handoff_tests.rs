@@ -2,11 +2,15 @@
 
 use std::fs;
 
+use betterlite_logging::registry::phases::CallbackList;
+
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::tests::handoff_support::{
     HandoffSetup, PLAIN, address, count, run_proxy_entries, start_handoff,
 };
 use crate::lifespan::tests::position;
+
+const PROMPT_CONFIG: &str = "general_settings:\n  master_key: sk-test\nprompts:\n  - prompt_id: greeting\n    litellm_params:\n      prompt_integration: dotprompt\n";
 
 #[tokio::test]
 async fn handoff_serves_between_halves() {
@@ -100,6 +104,29 @@ async fn handoff_database_gets_started() {
     assert_eq!(address(store), address(&database.store));
     let entries = handoff.stop().await;
     assert_eq!(count(&entries, "step FlushGatewayRequests"), 1);
+}
+
+#[tokio::test]
+async fn handoff_prompts_reach_started() {
+    let with_prompt = HandoffSetup {
+        config: PROMPT_CONFIG,
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_prompt).await;
+    let started = handoff.started();
+    let prompts = started.prompts.read().await;
+    assert!(
+        prompts
+            .in_memory_prompts
+            .contains_key("greeting::development")
+    );
+    drop(prompts);
+    let callbacks = started.callbacks.read().await;
+    let listed = callbacks.list_identities(CallbackList::Callbacks);
+    let manager = "CustomPromptManagement";
+    assert!(listed.iter().any(|identity| identity.class_name == manager));
+    drop(callbacks);
+    handoff.stop().await;
 }
 
 #[tokio::test]

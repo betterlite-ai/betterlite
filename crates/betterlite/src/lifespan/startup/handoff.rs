@@ -90,7 +90,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         router: shared.router,
         callbacks: shared.callbacks,
         proxy_logging: shared.proxy_logging,
-        prompts: shared.prompts,
+        prompts: booted.loaded.prompts.registry,
         agents: shared.agents,
         plugins: shared.plugins,
         credentials: shared.credentials,

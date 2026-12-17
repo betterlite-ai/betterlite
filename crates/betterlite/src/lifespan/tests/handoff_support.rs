@@ -27,6 +27,7 @@ pub(crate) struct Handoff {
 }
 
 pub(crate) struct HandoffSetup<'setup> {
+    pub(crate) config: &'setup str,
     pub(crate) environment: &'setup [(&'setup str, &'setup str)],
     pub(crate) buffer: bool,
     pub(crate) database: bool,
@@ -34,6 +35,7 @@ pub(crate) struct HandoffSetup<'setup> {
 }
 
 pub(crate) const PLAIN: HandoffSetup<'static> = HandoffSetup {
+    config: BASE_CONFIG,
     environment: &[],
     buffer: false,
     database: false,
@@ -47,7 +49,7 @@ pub(crate) async fn run_proxy_entries() -> Vec<String> {
 }
 
 pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
-    let mut harness = Harness::new(BASE_CONFIG);
+    let mut harness = Harness::new(setup.config);
     for (key, value) in setup.environment {
         harness
             .environment

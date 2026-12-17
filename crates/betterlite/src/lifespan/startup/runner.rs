@@ -33,7 +33,7 @@ impl Booting<'_, '_> {
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
         boot::run(self.runner, config_path.as_deref()).await?;
-        let loaded = loading::load(self.runner, first, &shared)?;
+        let loaded = loading::load(self.runner, first, &shared, config_path.as_deref()).await?;
         database::open(self.runner, first, &shared, &mut self.opened).await?;
         let (redis, ending) = self.serving(&shared, &loaded).await?;
         let environment = &self.runner.inputs.environment;

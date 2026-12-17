@@ -8,7 +8,6 @@ use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
-use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -45,7 +44,6 @@ pub(super) struct Shared {
     pub(super) plugins: Arc<PluginRegistry>,
     pub(super) credentials: Arc<CredentialRegistry>,
     pub(super) jwt_signer: Arc<JwtSignerSlot>,
-    pub(super) prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub(super) agents: Arc<AgentRegistry>,
     pub(super) python_hooks: Arc<PythonHooks>,
     pub(super) prometheus_registry: Arc<CollectorRegistry>,
@@ -135,7 +133,6 @@ pub(super) fn shared(
         plugins: Arc::new(PluginRegistry::default()),
         credentials: Arc::new(CredentialRegistry::default()),
         jwt_signer: Arc::new(JwtSignerSlot::new()),
-        prompts: Arc::new(AsyncRwLock::new(InMemoryPromptRegistry::default())),
         agents: Arc::new(AgentRegistry::default()),
         python_hooks: Arc::clone(&runner.inputs.python_hooks),
         prometheus_registry,
