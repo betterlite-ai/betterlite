@@ -1,17 +1,19 @@
 use std::convert::Infallible;
+use std::future::{Future, ready};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_anthropic::stream_events::StreamEventConverter;
 use betterlite_anthropic::stream_state::state::{StreamOptions, StreamState, UuidV4};
 use betterlite_anthropic::usage::ReasoningTokenCounter;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_core::api::responses_tool_namespaces::values::Fields;
+use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::guardrails::model_armor::streams::assembly::Assembly;
 use betterlite_core::guardrails::model_armor::streams::chunk::Chunk;
 use betterlite_core::guardrails::streaming_rewrite::shapes::StreamItem;
-use betterlite_guardrails::anthropic_sse::sse_stream::{
-    anthropic_message_start, joined_sse_stream, parsed_sse_events,
+use betterlite_guardrails::anthropic_sse::assemble_anthropic_sse_stream::{
+    SseAssembler, assemble_anthropic_sse_stream,
 };
+use betterlite_guardrails::anthropic_sse::sse_stream::parsed_sse_events;
 use betterlite_models::decisions::Json;
 use betterlite_streaming::collected_assembly::assemble_collected;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -30,14 +32,12 @@ impl ReasoningTokenCounter for ZeroReasoning {
     }
 }
 
-fn unix_seconds() -> i64 {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+fn unix_seconds(now: SystemTime) -> i64 {
+    let elapsed = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
 }
 
-pub(super) fn assemble_chat(chunks: &[Chunk]) -> Option<Assembly> {
+pub(super) fn assemble_chat(chunks: &[Chunk], now: SystemTime) -> Option<Assembly> {
     let mut records = Vec::with_capacity(chunks.len());
     for chunk in chunks {
         let Chunk::Json(GuardrailValue::Object(fields)) = chunk else {
@@ -47,7 +47,7 @@ pub(super) fn assemble_chat(chunks: &[Chunk]) -> Option<Assembly> {
         records.push(serde_json::from_str::<SteamChunk>(&encoded).ok()?);
     }
     let counter = CollectedCounter::bundled()?;
-    let response = assemble_collected(&records, &counter, unix_seconds()).ok()??;
+    let response = assemble_collected(&records, &counter, unix_seconds(now)).ok()??;
     let response_json = serde_json::to_string(&response).ok()?;
     let value: GuardrailValue = serde_json::from_str(&response_json).ok()?;
     match response {
@@ -59,7 +59,7 @@ pub(super) fn assemble_chat(chunks: &[Chunk]) -> Option<Assembly> {
 fn anthropic_record(
     event: &Json,
     converter: &mut StreamEventConverter<ZeroReasoning>,
-    now: i64,
+    created: i64,
 ) -> Option<SteamChunk> {
     let parsed = converter.chunk_parser(event).ok()?;
     let chunk_json = serde_json::to_string(&parsed).ok()?;
@@ -71,47 +71,55 @@ fn anthropic_record(
         "object".to_owned(),
         GuardrailValue::Text("chat.completion.chunk".to_owned()),
     );
-    fields.insert("created".to_owned(), GuardrailValue::SignedInteger(now));
+    fields.insert("created".to_owned(), GuardrailValue::SignedInteger(created));
     let record_json = serde_json::to_string(&value).ok()?;
     serde_json::from_str::<SteamChunk>(&record_json).ok()
 }
 
-fn restore_anthropic_identity(body: &mut GuardrailValue, message_start: &Fields) {
-    let GuardrailValue::Object(fields) = body else {
-        return;
-    };
-    if let Some(Json::Text(message_id)) = message_start.get("id") {
-        fields.insert("id".to_owned(), GuardrailValue::Text(message_id.clone()));
-    }
-    if let Some(Json::Text(model)) = message_start.get("model")
-        && !model.is_empty()
-    {
-        fields.insert("model".to_owned(), GuardrailValue::Text(model.clone()));
+// The passthrough handler's event decoder over the parsed frames, then the collected builder over its chunks.
+struct AnthropicAssembler {
+    created: i64,
+}
+
+impl AnthropicAssembler {
+    fn record(&self, sse_stream: &str) -> Option<ResponseRecord> {
+        let events = parsed_sse_events(sse_stream);
+        let mut converter = StreamEventConverter {
+            state: StreamState::new(StreamOptions::default(), &UuidV4),
+            counter: ZeroReasoning,
+            json_could_close: false,
+        };
+        let mut records = Vec::with_capacity(events.len());
+        for event in &events {
+            records.push(anthropic_record(event, &mut converter, self.created)?);
+        }
+        let counter = CollectedCounter::bundled()?;
+        let Response::Chat(chat) = assemble_collected(&records, &counter, self.created).ok()??
+        else {
+            return None;
+        };
+        let chat_json = serde_json::to_string(&chat).ok()?;
+        serde_json::from_str(&chat_json).ok()
     }
 }
 
-pub(super) fn assemble_anthropic(chunks: &[Chunk]) -> Option<Assembly> {
-    let items: Vec<StreamItem> = chunks.iter().cloned().map(to_stream_item).collect();
-    let joined = joined_sse_stream(&items)?;
-    let events = parsed_sse_events(&joined);
-    let message_start = anthropic_message_start(&events)?;
-    let mut converter = StreamEventConverter {
-        state: StreamState::new(StreamOptions::default(), &UuidV4),
-        counter: ZeroReasoning,
-        json_could_close: false,
-    };
-    let now = unix_seconds();
-    let mut records = Vec::with_capacity(events.len());
-    for event in &events {
-        records.push(anthropic_record(event, &mut converter, now)?);
+impl SseAssembler for AnthropicAssembler {
+    fn assemble(
+        &self,
+        sse_stream: &str,
+        _model: &str,
+    ) -> impl Future<Output = Option<ResponseRecord>> + Send {
+        ready(self.record(sse_stream))
     }
-    let counter = CollectedCounter::bundled()?;
-    let response = assemble_collected(&records, &counter, now).ok()??;
-    let Response::Chat(chat) = response else {
-        return None;
+}
+
+pub(super) async fn assemble_anthropic(chunks: &[Chunk], now: SystemTime) -> Option<Assembly> {
+    let items: Vec<StreamItem> = chunks.iter().cloned().map(to_stream_item).collect();
+    let assembler = AnthropicAssembler {
+        created: unix_seconds(now),
     };
-    let response_json = serde_json::to_string(&chat).ok()?;
-    let mut body: GuardrailValue = serde_json::from_str(&response_json).ok()?;
-    restore_anthropic_identity(&mut body, message_start);
+    let record = assemble_anthropic_sse_stream(&items, &assembler, true).await?;
+    let record_json = serde_json::to_string(&record).ok()?;
+    let body: GuardrailValue = serde_json::from_str(&record_json).ok()?;
     Some(Assembly::Model(body))
 }

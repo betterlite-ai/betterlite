@@ -56,7 +56,7 @@ pub(super) async fn run(
     data: &mut Object,
     chunks: Vec<Chunk>,
 ) -> Result<Vec<Chunk>, GuardrailFailure> {
-    let wire = ArmorStreamWire::new(&vendor.guardrail, &vendor.transport);
+    let wire = ArmorStreamWire::new(&vendor.guardrail, &vendor.transport, vendor.clock.now());
     let guardrail_name = vendor
         .guardrail
         .base

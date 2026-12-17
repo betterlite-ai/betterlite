@@ -6,6 +6,7 @@ mod output;
 
 use std::future::{Future, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::model_armor::streams::assembly::Assembly;
@@ -50,11 +51,14 @@ pub(super) enum StreamFailure {
         #[source]
         source: serde_json::Error,
     },
+    #[error("the sanitized response has no chat message to replay as a stream chunk")]
+    NotAChatResponse,
 }
 
 pub(super) struct ArmorStreamWire<'wire> {
     guardrail: &'wire ModelArmorGuardrail,
     transport: &'wire ModelArmorTransport<VertexArmorTokens>,
+    now: SystemTime,
     next_output_index: AtomicUsize,
 }
 
@@ -62,10 +66,12 @@ impl<'wire> ArmorStreamWire<'wire> {
     pub(super) const fn new(
         guardrail: &'wire ModelArmorGuardrail,
         transport: &'wire ModelArmorTransport<VertexArmorTokens>,
+        now: SystemTime,
     ) -> Self {
         Self {
             guardrail,
             transport,
+            now,
             next_output_index: AtomicUsize::new(0),
         }
     }
@@ -106,14 +112,11 @@ impl StreamWire for ArmorStreamWire<'_> {
     }
 
     fn assemble_chat(&self, chunks: &[Chunk]) -> impl Future<Output = Option<Assembly>> + Send {
-        ready(assembly::assemble_chat(chunks))
+        ready(assembly::assemble_chat(chunks, self.now))
     }
 
-    fn assemble_anthropic(
-        &self,
-        chunks: &[Chunk],
-    ) -> impl Future<Output = Option<Assembly>> + Send {
-        ready(assembly::assemble_anthropic(chunks))
+    async fn assemble_anthropic(&self, chunks: &[Chunk]) -> Option<Assembly> {
+        assembly::assemble_anthropic(chunks, self.now).await
     }
 
     fn model_text(&self, body: &GuardrailValue) -> Result<String, StreamFailure> {

@@ -27,6 +27,7 @@ use crate::guardrail_dispatch::vendor_hook::{HookFuture, VendorHook};
 use crate::guardrails::callback_caps::traits::{
     HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
 };
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
 pub(super) struct ModelArmorVendor {
     pub(super) guardrail: ModelArmorGuardrail,
@@ -34,6 +35,7 @@ pub(super) struct ModelArmorVendor {
     pub(super) fail_on_error: bool,
     pub(super) skip_unscannable_attachments: bool,
     pub(super) sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
+    pub(super) clock: Arc<dyn InvocationClock>,
 }
 
 struct HookState {
@@ -46,8 +48,9 @@ impl HookState {
         hook: GuardrailHookName,
         data: &Object,
         inputs: Option<&GuardrailApiInputs>,
+        now: SystemTime,
     ) -> Result<Self, GuardrailFailure> {
-        match GuardrailInvocation::begin(hook, data, inputs, SystemTime::now()) {
+        match GuardrailInvocation::begin(hook, data, inputs, now) {
             Ok(invocation) => Ok(Self {
                 invocation,
                 suppressed: BTreeSet::new(),
@@ -117,7 +120,7 @@ impl ModelArmorVendor {
         call_type: &str,
         phase: RequestPhase,
     ) -> Result<(), GuardrailFailure> {
-        let mut state = HookState::begin(phase.hook_name(), data, None)?;
+        let mut state = HookState::begin(phase.hook_name(), data, None, self.clock.now())?;
         let mut context = state.context(self.sink.as_ref(), None);
         let hooks = self.hooks();
         let outcome = match phase {
@@ -197,7 +200,12 @@ impl VendorHook for ModelArmorVendor {
     ) -> HookFuture<'call, Option<GuardrailValue>> {
         Box::pin(async move {
             let mut call = call_response::parse(response);
-            let mut state = HookState::begin(GuardrailHookName::PostCallSuccess, data, None)?;
+            let mut state = HookState::begin(
+                GuardrailHookName::PostCallSuccess,
+                data,
+                None,
+                self.clock.now(),
+            )?;
             let mut context = state.context(self.sink.as_ref(), None);
             self.hooks()
                 .post_call_success(data, &mut call, &mut context)
@@ -238,8 +246,12 @@ impl VendorHook for ModelArmorVendor {
         log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
         Box::pin(async move {
-            let mut state =
-                HookState::begin(GuardrailHookName::ApplyGuardrail, data, Some(&inputs))?;
+            let mut state = HookState::begin(
+                GuardrailHookName::ApplyGuardrail,
+                data,
+                Some(&inputs),
+                self.clock.now(),
+            )?;
             let mut context = state.context(self.sink.as_ref(), log);
             self.hooks()
                 .apply_guardrail(inputs, data, input_type, &mut context)

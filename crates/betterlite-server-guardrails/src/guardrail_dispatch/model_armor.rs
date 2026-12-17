@@ -16,7 +16,6 @@ use betterlite_guardrails::hook_initializers::model_armor::ModelArmorArgs;
 use betterlite_guardrails::model_armor::config::{ModelArmorGuardrail, ModelArmorParams};
 use betterlite_guardrails::model_armor::transport::ModelArmorTransport;
 use betterlite_guardrails::model_armor::transport::project::ResolvedProject;
-use reqwest::Client;
 
 use self::hook::ModelArmorVendor;
 use self::tokens::VertexArmorTokens;
@@ -68,7 +67,7 @@ fn build_guardrail(
         api_endpoint: args.api_endpoint.clone(),
         sanitize_error_detail: Some(args.sanitize_error_detail),
         async_handler: Some(ports.client.client.clone()),
-        build_client: Client::default,
+        build_client: Default::default,
         settings,
         strict_modes: ports.strict_modes,
     })
@@ -118,5 +117,6 @@ pub(super) fn build(
         fail_on_error: args.fail_on_error,
         skip_unscannable_attachments: args.skip_unscannable_attachments,
         sink: Arc::clone(&ports.sink),
+        clock: Arc::clone(&ports.clock),
     })))
 }
