@@ -212,7 +212,7 @@ async fn handoff_prometheus_file_stops() {
 }
 
 #[tokio::test]
-async fn handoff_failure_closes_database() {
+async fn handoff_failure_closes_pool() {
     let failing = HandoffSetup {
         extras: &[Extra::Database, Extra::LateFailure],
         ..PLAIN
