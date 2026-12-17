@@ -247,6 +247,37 @@ async fn legacy_rejected_call_leaves_admission_empty() {
     );
 }
 
+#[tokio::test]
+async fn legacy_refusal_with_nothing_in_flight_where_it_lands_is_not_counted() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
+    let hash = hashed_key(&caller_auth);
+    let first = admit_call(&fixture, &caller_auth, "call-first").await;
+    let _second = admit_call(&fixture, &caller_auth, "call-second").await;
+    let idless = request(r#"{"model":"gpt-test"}"#);
+    let _refused = run_pre_call(&fixture.limiter, &caller_auth, &idless)
+        .await
+        .expect_err("the third call is refused at the cap");
+    let error = upstream_error("upstream failed");
+    let first_metadata = failure_metadata_for(&first, &hash);
+    let first_options = delivery_options("call-first", &[]);
+    let _first_failed = deliver_failure(&fixture, &error, first_metadata, &first_options).await;
+    let admitted = run_pre_call(&fixture.limiter, &caller_auth, &idless)
+        .await
+        .expect("the freed slot admits a call without an id");
+    flush_tasks(&fixture.tasks).await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
+    let idless_metadata = failure_metadata_for(&admitted, &hash);
+    let idless_options = delivery_options("logger-assigned-id", &[]);
+    let _idless_failed = deliver_failure(&fixture, &error, idless_metadata, &idless_options).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (0_usize, 1_usize)
+    );
+}
+
 struct KeysSharingACallId {
     fixture: LegacyFixture,
     admitted_hash: String,
