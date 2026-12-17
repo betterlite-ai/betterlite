@@ -1,11 +1,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_server_management::python_hooks::PythonHooks;
 
 use super::super::error::RunError;
 use super::Launch;
+use crate::collector::lifespan::LifespanCollector;
+use crate::collector::{CollectorBootstrap, run_collector, stop_signal};
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::ports::{ProxyServe, ShutdownSteps, StartupSteps};
 use crate::startup_hooks_py::adapter::PyStartupHooks;
@@ -18,7 +21,7 @@ type LifecycleParts = (
     Arc<dyn ProxyServe>,
 );
 
-pub(super) fn inputs(
+pub(crate) fn inputs(
     launch: &Launch<'_>,
     config: Config,
     port: u16,
@@ -43,6 +46,40 @@ pub(super) fn inputs(
         shutdown,
         serve,
     })
+}
+
+// startup loads the proxy's config from WORKER_CONFIG or CONFIG_FILE_PATH, so the collector starts from an empty one
+pub(crate) async fn collector(launch: &Launch<'_>, address: Option<&str>) -> Result<u8, RunError> {
+    let failure = |message: String| RunError::Failure { message };
+    let handler = launch
+        .ports
+        .parts
+        .collector_handler
+        .as_ref()
+        .ok_or(RunError::Unavailable {
+            feature: "the collector spend event handler",
+        })?;
+    let bootstrap = CollectorBootstrap::load(launch.environment, address)
+        .map_err(|source| failure(source.to_string()))?;
+    let loader = ConfigLoader {
+        lookup: launch.environment.clone(),
+    };
+    let config = loader
+        .load("")
+        .map_err(|source| failure(source.to_string()))?;
+    let mut lifecycle = LifespanCollector {
+        inputs: inputs(launch, config, launch.resolved.server.port)?,
+        started: None,
+    };
+    let stop = async {
+        if let Err(error) = stop_signal().await {
+            tracing::error!(%error, "the collector stop signals could not be registered");
+        }
+    };
+    run_collector(&mut lifecycle, Arc::clone(handler), &bootstrap, stop)
+        .await
+        .map_err(|source| failure(source.to_string()))?;
+    Ok(0)
 }
 
 fn hooks_path(launch: &Launch<'_>) -> Option<PathBuf> {

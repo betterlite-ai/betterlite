@@ -17,7 +17,7 @@ use std::process::ExitCode;
 
 use clap::Parser as _;
 
-use args::Cli;
+use args::{Cli, Command};
 use deps::{CliIo, CliParts, Ports};
 
 pub async fn run_cli(
@@ -36,15 +36,17 @@ pub async fn run_cli(
         if let Some(status) = diagnostics::run(&cli, &resolved, environment, &wiring).await? {
             return Ok(status);
         }
-        let setup = database::run(&cli, environment, &wiring).await?;
-        launch::Launch {
+        let mut launch = launch::Launch {
             cli: &cli,
             resolved: &resolved,
             environment,
             ports: &wiring,
+        };
+        if let Some(Command::Collector { address }) = &cli.command {
+            return launch::lifespan::collector(&launch, address.as_deref()).await;
         }
-        .run(setup)
-        .await
+        let setup = database::run(&cli, launch.environment, &wiring).await?;
+        launch.run(setup).await
     }
     .await;
     match outcome {
