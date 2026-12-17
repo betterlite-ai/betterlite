@@ -255,7 +255,7 @@ async fn generic_apply(reply: &'static str, suffix: &str) -> (ApplyOutcome, Fixt
     let fixture = Fixture::serve(reply).await;
     let base = &fixture.base;
     let live = held_vendor(&format!(
-        r#"{{"guardrail":"generic_guardrail_api","mode":"pre_call","api_base":"{base}{suffix}","api_key":"test-key","headers":{{"x-static-test":"present"}},"provider_specific_params":{{"region":"static","kept":"yes"}}}}"#
+        r#"{{"guardrail":"generic_guardrail_api","mode":"pre_call","api_base":"{base}{suffix}","api_key":"test-key","headers":{{"x-static-test":"present"}},"additional_provider_specific_params":{{"region":"static","kept":"yes"}}}}"#
     ))
     .await;
     let mut data: Object = serde_json::from_str(

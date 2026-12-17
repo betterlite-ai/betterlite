@@ -370,7 +370,7 @@ async fn apply_qostodian_nexus_fixture_verdict_reaches_the_caller(
     let fixture = Fixture::serve(reply).await;
     let base = &fixture.base;
     let live = held_vendor(&format!(
-        r#"{{"guardrail":"qostodian_nexus","mode":"pre_call","api_base":"{base}","provider_specific_params":{{"region":"static","kept":"yes"}}}}"#
+        r#"{{"guardrail":"qostodian_nexus","mode":"pre_call","api_base":"{base}","additional_provider_specific_params":{{"region":"static","kept":"yes"}}}}"#
     ))
     .await;
     let GuardrailValue::Object(mut data) = serde_json::from_str::<GuardrailValue>(
