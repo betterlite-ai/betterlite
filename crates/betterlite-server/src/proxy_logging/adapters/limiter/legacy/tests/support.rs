@@ -45,7 +45,6 @@ use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::super::{
     CLASS_NAME, LegacyLimiter, LegacyLimiterInputs, legacy_limiter, legacy_limiter_with_ports,
 };
@@ -340,38 +339,6 @@ pub(super) async fn expect_success_counters(limiter: &LegacyLimiter, hash: &str,
     );
 }
 
-pub(super) fn admitted_count(limiter: &LegacyLimiter, call_id: &str) -> usize {
-    let admitted = &limiter.handler.admitted;
-    let ledger = admitted
-        .ledger
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let total = ledger
-        .keys
-        .values()
-        .filter_map(|calls| calls.named.get(call_id))
-        .map(|counts| counts.admitted)
-        .sum();
-    drop(ledger);
-    total
-}
-
-// admissions without a call id under one key, and how many keys the handler still tracks
-pub(super) fn unnamed_admissions(limiter: &LegacyLimiter, key: &str) -> (usize, usize) {
-    let admitted = &limiter.handler.admitted;
-    let ledger = admitted
-        .ledger
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let unnamed = ledger
-        .keys
-        .get(key)
-        .map_or(0_usize, |calls| calls.unnamed.admitted);
-    let tracked = ledger.keys.len();
-    drop(ledger);
-    (unnamed, tracked)
-}
-
 pub(super) fn exception(error: ProxyHookError) -> ProxyException {
     let ProxyHookError::Proxy(inner) = error else {
         panic!("expected a proxy exception, got {error:?}");
@@ -386,27 +353,9 @@ pub(super) fn assert_rate_limit_rejection(error: ProxyHookError) {
     assert_eq!(exception.param, None);
     assert_eq!(exception.openai_code.as_deref(), Some("429"));
     assert!(exception.provider_specific_fields.is_empty());
-    assert_eq!(exception.message, RATE_LIMIT_REJECTION_MESSAGE);
-    assert_eq!(
-        exception.message,
-        "too many concurrent requests are in flight; retry when an active request finishes"
-    );
-    assert_ne!(
-        exception.message,
-        CommonProxyErrors::MaxParallelRequestLimitReached.as_str()
-    );
-    assert!(!exception.message.contains("LiteLLM"));
+    let limit_text = CommonProxyErrors::MaxParallelRequestLimitReached.as_str();
+    assert!(exception.message.contains(limit_text));
     assert!(exception.headers.contains_key("retry-after"));
-    assert!(
-        !exception
-            .headers
-            .contains_key("x-betterlite-legacy-limiter-rejected")
-    );
-    assert!(
-        !exception
-            .headers
-            .contains_key("x-betterlite-legacy-limiter-rejection-token")
-    );
 }
 
 pub(super) fn failure_metadata_only(data: &JsonMap) -> IndexMap<String, Json> {
@@ -522,7 +471,6 @@ pub(super) async fn run_pre_call(
 
 pub(super) struct FailureOptions<'delivery> {
     pub(super) call_id: &'delivery str,
-    pub(super) call_type: &'delivery str,
     pub(super) excluded_fields: &'delivery [String],
     pub(super) redaction: RequestRedaction,
 }
@@ -533,7 +481,6 @@ pub(super) const fn delivery_options<'delivery>(
 ) -> FailureOptions<'delivery> {
     FailureOptions {
         call_id,
-        call_type: "acompletion",
         excluded_fields,
         redaction: RequestRedaction::LoggerDecides,
     }
@@ -554,7 +501,7 @@ fn failure_state(redactor: &Redactor, options: &FailureOptions<'_>) -> LoggingSt
     let moment = fixture_moment();
     let init = LoggingInit {
         model: String::from("gpt-test"),
-        call_type: options.call_type.to_owned(),
+        call_type: String::from("acompletion"),
         start_time: moment,
         litellm_call_id: options.call_id.to_owned(),
         function_id: String::from("function-id"),

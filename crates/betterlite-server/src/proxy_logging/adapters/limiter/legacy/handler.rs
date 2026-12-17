@@ -7,12 +7,10 @@ use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::request_principal_metadata::principal::logged_api_key;
 use betterlite_core::routes::CallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
-use betterlite_logging::logging_success::recognized::MCP_TOOL_CALL_TYPE;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::legacy_admission::error::LegacyAdmissionError;
 use betterlite_rate_limit::legacy_admission::{AdmissionRequest, LegacyAdmission};
@@ -30,7 +28,6 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::error::Leg
 
 use super::super::convert::write_hidden_headers;
 use super::super::error::proxy_error;
-use super::admitted::{AdmittedCalls, Logged, Settlement};
 use super::catalog::HandleDeploymentLimitCatalog;
 use super::events;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -39,14 +36,10 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
 
-pub(super) const RATE_LIMIT_REJECTION_MESSAGE: &str =
-    "too many concurrent requests are in flight; retry when an active request finishes";
-
 pub struct LegacyHandler {
     pub(super) admission: LegacyAdmission,
     pub(super) counters: Arc<dyn CounterCache>,
     pub(super) catalog: Arc<HandleDeploymentLimitCatalog>,
-    pub(super) admitted: AdmittedCalls,
 }
 
 #[async_trait]
@@ -101,19 +94,7 @@ impl ProxyCallback for LegacyHandler {
                 JsonValue::Object(request.metadata),
             );
         }
-        let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
-        // the loggers find a request by the user_api_key in its metadata: a session token's alias, else the key hash
-        let principal = events::principal_facts(user_api_key_dict);
-        let key = logged_api_key(&principal);
-        if let Err(error) = outcome {
-            if let Some(refused_key) = key {
-                self.admitted.refuse(refused_key, call_id);
-            }
-            return Err(admission_error(error));
-        }
-        if let Some(admitted_key) = key {
-            self.admitted.admit(admitted_key, call_id);
-        }
+        outcome.map_err(admission_error)?;
         Ok(PreCallReturn::Unchanged)
     }
 
@@ -167,12 +148,6 @@ impl CallbackLogger for LegacyHandler {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        let logged = Logged {
-            call_id: events::json_text(call.call_details.get("litellm_call_id")),
-            tool_call: event.payload.call_type == MCP_TOOL_CALL_TYPE,
-            settlement: Settlement::Success,
-        };
-        let key = events::json_text(event.litellm_metadata.get("user_api_key"));
         let metadata = events::success_metadata(&event.litellm_metadata);
         let model_group = events::model_group(&call);
         let response = events::completion_response(&call.response);
@@ -186,42 +161,27 @@ impl CallbackLogger for LegacyHandler {
             parent_otel_span: None,
         };
         log_success_event(&self.admission.handler, self.counters.as_ref(), &success).await;
-        // LiteLLM settles the request count in this logger alone, so its admission ends here
-        let Some(settled_key) = key else {
-            self.admitted.retire(logged);
-            return Ok(());
-        };
-        let _settled = self.admitted.settle(settled_key, logged);
         Ok(())
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        let payload = &event.payload;
-        let logged = Logged {
-            call_id: Some(
-                payload
-                    .litellm_call_id
-                    .as_deref()
-                    .unwrap_or(payload.id.as_str()),
-            ),
-            tool_call: payload.call_type == MCP_TOOL_CALL_TYPE,
-            settlement: Settlement::Failure,
-        };
         let (user_api_key, global_max_parallel_requests) =
             events::failure_metadata(&event.litellm_metadata);
-        let Some(key) = user_api_key else {
-            // LiteLLM releases nothing without the key, but the request is over all the same
-            self.admitted.retire(logged);
-            return Ok(());
-        };
-        if !self.admitted.settle(key, logged) {
-            return Ok(());
-        }
+        let payload = &event.payload;
+        let error_message = payload
+            .error_information
+            .as_ref()
+            .and_then(|information| information.error_message.as_ref())
+            .and_then(Option::as_deref);
         let failure = FailureEvent {
-            user_api_key: Some(key),
+            user_api_key,
             global_max_parallel_requests,
-            // the admission count already proves admission, so the failure message must not skip the release
-            exception: "",
+            // LiteLLM reads str(exception); the payload keeps that text unless the operator excludes both fields
+            exception: payload
+                .error_str
+                .as_deref()
+                .or(error_message)
+                .unwrap_or_default(),
             parent_otel_span: None,
         };
         log_failure_event(&self.admission.handler, self.counters.as_ref(), &failure).await;
@@ -247,7 +207,7 @@ fn admission_error(error: LegacyAdmissionError) -> ProxyHookError {
     match error {
         LegacyAdmissionError::RateLimit(LegacyRateLimitError::Rejected(rejected)) => {
             let headers = rate_limit_headers(rejected.headers.as_ref());
-            proxy_error(429, String::from(RATE_LIMIT_REJECTION_MESSAGE), headers)
+            proxy_error(429, rejected.message, headers)
         }
         failure @ (LegacyAdmissionError::RateLimit(LegacyRateLimitError::Header(_))
         | LegacyAdmissionError::Cache(_)

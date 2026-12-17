@@ -43,11 +43,11 @@ use crate::proxy_logging::state::{ProxyLoggingError, callbacks};
 use crate::proxy_logging::testing;
 use crate::proxy_router::handle::RouterHandle;
 use support::{
-    admit, admitted_count, assert_header, assert_rate_limit_rejection, auth, count, decision,
-    delivered_event, details, entries, exception, expect_success_counters, failure_metadata_for,
+    admit, assert_header, assert_rate_limit_rejection, auth, count, decision, delivered_event,
+    details, entries, exception, expect_success_counters, failure_metadata_for,
     failure_metadata_only, fixture, fixture_with, flush_tasks, hashed_key, install_default_router,
     key_for, memory_cache, minute_counter, payload, payload_for_call, plain_delivery, read_counter,
-    read_entry, request, requests_for, response, success_call, text, unnamed_admissions, v3_set,
+    read_entry, request, requests_for, response, success_call, text, v3_set,
 };
 
 #[tokio::test]
@@ -130,8 +130,6 @@ async fn legacy_failed_call_frees_the_slot() {
         .expect("the failure logs");
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 0_usize);
-    assert_eq!(admitted_count(&fixture.limiter, "call-refused"), 0_usize);
     admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the failed call frees the slot");
@@ -418,47 +416,6 @@ async fn legacy_post_call_success_reports_a_broken_counter() {
 }
 
 #[tokio::test]
-async fn legacy_success_hook_and_logger_clean_admission() {
-    let fixture = fixture();
-    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
-    let hash = hashed_key(&caller_auth);
-    let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-success"}"#);
-    admit(&mut data, &caller_auth, &fixture.limiter)
-        .await
-        .expect("the call admits");
-    flush_tasks(&fixture.tasks).await;
-    assert_eq!(admitted_count(&fixture.limiter, "call-success"), 1_usize);
-    let _updated = fixture
-        .limiter
-        .proxy_hook
-        .post_call_success(
-            &mut data,
-            Some(&caller_auth),
-            response(r#"{"_hidden_params":{}}"#),
-        )
-        .await
-        .expect("the post-call runs");
-    assert_eq!(admitted_count(&fixture.limiter, "call-success"), 1_usize);
-    let call = success_call(
-        details(r#"{"litellm_call_id":"call-success"}"#),
-        decision(r#"{"object":"chat.completion","usage":{"total_tokens":0}}"#),
-    );
-    let event = delivered_event(
-        payload_for_call("call-success", None),
-        entries(&[("user_api_key", Json::Text(hash))]),
-        &plain_delivery(),
-        &fixture,
-    );
-    fixture
-        .limiter
-        .success
-        .async_log_success_call(Arc::new(event), call)
-        .await
-        .expect("the success logs");
-    assert_eq!(admitted_count(&fixture.limiter, "call-success"), 0_usize);
-}
-
-#[tokio::test]
 async fn legacy_success_logger_settles_key_user_team_end_user_and_model_counters() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
@@ -564,45 +521,28 @@ async fn legacy_success_logger_ignores_an_event_without_user_api_key() {
 }
 
 #[tokio::test]
-async fn legacy_keyless_failures_retire_their_calls_and_release_nothing() {
+async fn legacy_failure_logger_without_key_releases_nothing() {
     let fixture = fixture();
-    let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
-    let mut first = request(r#"{"model":"gpt-test","litellm_call_id":"call-first"}"#);
-    admit(&mut first, &auth, &fixture.limiter)
+    let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
+    admit(&mut data, &auth, &fixture.limiter)
         .await
-        .expect("the first call admits");
-    let mut second = request(r#"{"model":"gpt-test","litellm_call_id":"call-second"}"#);
-    admit(&mut second, &auth, &fixture.limiter)
-        .await
-        .expect("the second call admits");
+        .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
-    let hash = hashed_key(&auth);
-    let key = key_for(&fixture.limiter, &hash);
-    let failure = &fixture.limiter.failure;
-    let first_failed = Arc::new(delivered_event(
-        payload_for_call("call-first", Some("other")),
-        failure_metadata_only(&first),
+    let missing = Arc::new(delivered_event(
+        payload_for_call("call-admitted", Some("other")),
+        failure_metadata_only(&data),
         &plain_delivery(),
         &fixture,
     ));
-    failure
-        .async_log_failure_event(first_failed)
+    fixture
+        .limiter
+        .failure
+        .async_log_failure_event(missing)
         .await
-        .expect("the first failure logs");
-    let second_failed = Arc::new(delivered_event(
-        payload_for_call("call-second", Some("other")),
-        failure_metadata_only(&second),
-        &plain_delivery(),
-        &fixture,
-    ));
-    failure
-        .async_log_failure_event(second_failed)
-        .await
-        .expect("the second failure logs");
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
-    // no key left in the ledger means neither call id is still held
-    let tracked = unnamed_admissions(&fixture.limiter, &hash);
-    assert_eq!(tracked, (0_usize, 0_usize));
+        .expect("the failure logs");
+    let key = key_for(&fixture.limiter, &hashed_key(&auth));
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
 }
 
 #[tokio::test]
@@ -638,7 +578,6 @@ async fn legacy_failure_logger_releases_key_and_global_slots() {
         read_entry(&fixture.limiter, "global_max_parallel_requests").await,
         Some(LegacyCacheValue::Count(-1))
     );
-    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 0_usize);
 }
 
 #[tokio::test]
