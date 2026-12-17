@@ -121,7 +121,7 @@ where
         else {
             return;
         };
-        let _expired = refresh_if_expired(live_port.as_ref(), || {
+        refresh_if_expired(live_port.as_ref(), || {
             spawn_refresh(&live_port, &live_tasks, &prefix, label);
         });
     })

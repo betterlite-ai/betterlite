@@ -26,16 +26,13 @@ pub trait RefreshTrigger: Send + Sync {
     fn minted_url(&self) -> Result<Option<SecretString>, Self::Error>;
 }
 
-pub fn refresh_if_expired<T, Expired>(trigger: &T, expired: Expired) -> bool
+pub fn refresh_if_expired<T, Expired>(trigger: &T, expired: Expired)
 where
     T: RefreshTrigger,
     Expired: FnOnce(),
 {
     if trigger.token_expired() {
         expired();
-        true
-    } else {
-        false
     }
 }
 
@@ -92,7 +89,7 @@ where
     };
     let prefix = generation.options.log_prefix.as_str();
     let label = generation.token_label();
-    let _expired = refresh_if_expired(port.as_ref(), || {
+    refresh_if_expired(port.as_ref(), || {
         tracing::warn!(
             "{prefix}{label} expired during database access - proactive refresh may have failed. Scheduling async refresh; the current request may fail and be retried with the fresh token."
         );
