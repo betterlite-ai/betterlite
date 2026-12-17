@@ -80,7 +80,6 @@ fn lakera_hooks(
     roles: Option<Vec<Role>>,
     add_function_to_prompt: bool,
 ) -> lakera::LegacyLakeraHooks {
-    let env = BTreeMap::new();
     let moderation = LegacyLakeraModeration::new(
         LegacyLakeraModerationParams {
             moderation_check: Some(check),
@@ -88,8 +87,8 @@ fn lakera_hooks(
             api_base: Some(base.to_owned()),
             api_key: Some(SecretString::from("lakera-key")),
         },
-        &env,
-        reqwest::Client::default(),
+        |_name| String::new(),
+        reqwest::Client::default,
     );
     let mut by_name = BTreeMap::new();
     if let Some(enabled) = roles {

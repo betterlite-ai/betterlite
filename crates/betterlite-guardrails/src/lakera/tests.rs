@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -13,35 +13,28 @@ use super::{
 #[path = "tests/lakera_moderation.rs"]
 mod lakera_moderation;
 
-fn no_env() -> BTreeMap<String, String> {
-    BTreeMap::new()
+fn empty_env(_key: &str) -> String {
+    String::new()
 }
 
-fn env_with_both() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        ("LAKERA_API_KEY".to_owned(), "env-key".to_owned()),
-        (
-            "LAKERA_API_BASE".to_owned(),
-            "https://env.example".to_owned(),
-        ),
-    ])
+fn env_with_both(key: &str) -> String {
+    match key {
+        "LAKERA_API_KEY" => "env-key".to_owned(),
+        "LAKERA_API_BASE" => "https://env.example".to_owned(),
+        _ => String::new(),
+    }
 }
 
 #[rstest]
 #[case::empty_env_uses_defaults(
     LegacyLakeraModerationParams::default(),
-    no_env(),
+    empty_env,
     ("", "https://api.lakera.ai", ModerationCheck::InParallel),
 )]
 #[case::env_supplies_key_and_base(
     LegacyLakeraModerationParams::default(),
-    env_with_both(),
+    env_with_both,
     ("env-key", "https://env.example", ModerationCheck::InParallel),
-)]
-#[case::empty_base_falls_back_to_default(
-    LegacyLakeraModerationParams::default(),
-    BTreeMap::from([("LAKERA_API_BASE".to_owned(), String::new())]),
-    ("", "https://api.lakera.ai", ModerationCheck::InParallel),
 )]
 #[case::explicit_values_win_over_env(
     LegacyLakeraModerationParams {
@@ -50,15 +43,15 @@ fn env_with_both() -> BTreeMap<String, String> {
         api_base: Some("https://explicit.example".to_owned()),
         api_key: Some(SecretString::from("explicit-key")),
     },
-    env_with_both(),
+    env_with_both,
     ("explicit-key", "https://explicit.example", ModerationCheck::PreCall),
 )]
 fn constructor_resolves_env_defaults_and_overrides(
     #[case] params: LegacyLakeraModerationParams,
-    #[case] env: BTreeMap<String, String>,
+    #[case] get_env: fn(&str) -> String,
     #[case] expected: (&str, &str, ModerationCheck),
 ) {
-    let lakera = LegacyLakeraModeration::new(params, &env, reqwest::Client::default());
+    let lakera = LegacyLakeraModeration::new(params, get_env, reqwest::Client::default);
     assert_eq!(
         (
             lakera.api_key.expose_secret(),
@@ -80,8 +73,7 @@ fn constructor_keeps_configured_category_thresholds() {
         api_base: None,
         api_key: None,
     };
-    let env = no_env();
-    let lakera = LegacyLakeraModeration::new(params, &env, reqwest::Client::default());
+    let lakera = LegacyLakeraModeration::new(params, empty_env, reqwest::Client::default);
     assert_eq!(
         lakera.category_thresholds,
         Some(LakeraCategoryThresholds {
@@ -97,4 +89,23 @@ fn event_hooks_returns_pre_call_and_during_call() {
         SUPPORTED_EVENT_HOOKS,
         [LakeraEventHook::PreCall, LakeraEventHook::DuringCall]
     );
+}
+
+static HANDLER_BUILD_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn counting_client() -> reqwest::Client {
+    HANDLER_BUILD_COUNT.fetch_add(1, Ordering::SeqCst);
+    reqwest::Client::default()
+}
+
+#[test]
+fn handler_is_built_once_in_constructor() {
+    let before = HANDLER_BUILD_COUNT.load(Ordering::SeqCst);
+    let lakera = LegacyLakeraModeration::new(
+        LegacyLakeraModerationParams::default(),
+        empty_env,
+        counting_client,
+    );
+    assert_eq!(HANDLER_BUILD_COUNT.load(Ordering::SeqCst), before + 1);
+    drop(lakera.async_handler);
 }

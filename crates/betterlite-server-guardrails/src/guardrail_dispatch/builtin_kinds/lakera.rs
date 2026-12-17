@@ -107,8 +107,11 @@ pub fn build(
         api_base: args.api_base.clone(),
         api_key: args.api_key.clone(),
     };
-    let moderation =
-        LegacyLakeraModeration::new(params, &*ports.environment, ports.client.client.clone());
+    let moderation = LegacyLakeraModeration::new(
+        params,
+        |name| ports.environment.lookup(name).unwrap_or_default(),
+        || ports.client.client.clone(),
+    );
     let vendor = LegacyLakeraVendor::new(
         moderation,
         base.clone(),
