@@ -24,47 +24,31 @@ pub struct Raw {
 #[derive(Debug, Deserialize)]
 struct Router {
     weights: Option<Source>,
-    #[serde(default)]
-    allowed_fails_policy: Option<CooldownPolicy>,
+    #[serde(default, rename = "allowed_fails_policy")]
+    _allowed_fails_policy: Option<CooldownPolicy>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CooldownPolicy {
     #[serde(rename = "ContentPolicyViolationErrorAllowedFails")]
-    content_policy_violation: Option<IgnoredAny>,
+    _content_policy_violation: Option<IgnoredAny>,
     #[serde(rename = "BadRequestErrorAllowedFails")]
-    bad_request: Option<IgnoredAny>,
+    _bad_request: Option<IgnoredAny>,
     #[serde(rename = "AuthenticationErrorAllowedFails")]
-    authentication: Option<IgnoredAny>,
+    _authentication: Option<IgnoredAny>,
     #[serde(rename = "TimeoutErrorAllowedFails")]
-    timeout: Option<IgnoredAny>,
+    _timeout: Option<IgnoredAny>,
     #[serde(rename = "RateLimitErrorAllowedFails")]
-    rate_limit: Option<IgnoredAny>,
+    _rate_limit: Option<IgnoredAny>,
     #[serde(rename = "InternalServerErrorAllowedFails")]
-    internal_server: Option<IgnoredAny>,
+    _internal_server: Option<IgnoredAny>,
     #[serde(rename = "ServiceUnavailableErrorAllowedFails")]
-    service_unavailable: Option<IgnoredAny>,
+    _service_unavailable: Option<IgnoredAny>,
     #[serde(rename = "BadGatewayErrorAllowedFails")]
-    bad_gateway: Option<IgnoredAny>,
+    _bad_gateway: Option<IgnoredAny>,
     #[serde(rename = "NotFoundErrorAllowedFails")]
-    not_found: Option<IgnoredAny>,
-}
-
-impl CooldownPolicy {
-    fn discard_values(self) {
-        let _ = (
-            self.content_policy_violation,
-            self.bad_request,
-            self.authentication,
-            self.timeout,
-            self.rate_limit,
-            self.internal_server,
-            self.service_unavailable,
-            self.bad_gateway,
-            self.not_found,
-        );
-    }
+    _not_found: Option<IgnoredAny>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,9 +69,6 @@ impl Section for Raw {
         let Some(router) = self.router_settings else {
             return Ok(None);
         };
-        if let Some(policy) = router.allowed_fails_policy {
-            policy.discard_values();
-        }
         let Some(source) = router.weights else {
             return Ok(None);
         };
