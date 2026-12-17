@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use betterlite_reporting::safe_proxy_config::ConfigObject;
+use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secrets::secret_codec::CipherSettings;
 use secrecy::SecretString;
 use serde::Deserialize;
+use serde::de::Error as DeserializeError;
 
 use crate::loader::ConfigError;
 use crate::sections::Sections;
@@ -55,26 +56,112 @@ impl Loaded {
     }
 }
 
+const MERGE_KEY: &str = "<<";
+
 impl LoadedDocument {
     pub fn from_source(source: &str) -> Result<Self, ConfigError> {
-        let values = serde_saphyr::from_str::<Option<ConfigObject>>(source)
+        let options = serde_saphyr::options! {
+            merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
+        };
+        let parsed = serde_saphyr::from_str_with_options::<Option<ConfigObject>>(source, options)
             .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?
             .unwrap_or_default();
-        let view = serde_saphyr::from_str::<Option<DocumentView>>(source)
-            .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?
-            .unwrap_or_default();
+        let values = flatten_object(parsed)?;
+        let general_settings = general_settings_from(&values);
         Ok(Self {
             values,
-            general_settings: view.general_settings,
+            general_settings,
         })
     }
 }
 
-// the bug report reads general_settings as plain data, and the typed view lifts it out of the document map
-#[derive(Default, Deserialize)]
-struct DocumentView {
-    #[serde(default)]
-    general_settings: ConfigObject,
+fn general_settings_from(values: &ConfigObject) -> ConfigObject {
+    match values.get("general_settings") {
+        Some(ConfigValue::Object(settings)) => settings.clone(),
+        Some(
+            ConfigValue::Null
+            | ConfigValue::Bool(_)
+            | ConfigValue::Number(_)
+            | ConfigValue::Text(_)
+            | ConfigValue::List(_),
+        )
+        | None => ConfigObject::default(),
+    }
+}
+
+fn flatten_value(value: ConfigValue) -> Result<ConfigValue, ConfigError> {
+    match value {
+        ConfigValue::Null => Ok(ConfigValue::Null),
+        ConfigValue::Bool(flag) => Ok(ConfigValue::Bool(flag)),
+        ConfigValue::Number(number) => Ok(ConfigValue::Number(number)),
+        ConfigValue::Text(text) => Ok(ConfigValue::Text(text)),
+        ConfigValue::List(items) => {
+            let flattened = items
+                .into_iter()
+                .map(flatten_value)
+                .collect::<Result<Vec<_>, ConfigError>>()?;
+            Ok(ConfigValue::List(flattened))
+        }
+        ConfigValue::Object(object) => Ok(ConfigValue::Object(flatten_object(object)?)),
+    }
+}
+
+fn flatten_object(object: ConfigObject) -> Result<ConfigObject, ConfigError> {
+    let mut merged = ConfigObject::new();
+    let mut own = Vec::new();
+    for (key, value) in object {
+        let flattened = flatten_value(value)?;
+        if key == MERGE_KEY {
+            append_merge(&mut merged, flattened)?;
+        } else {
+            own.push((key, flattened));
+        }
+    }
+    for (key, value) in own {
+        merged.insert(key, value);
+    }
+    Ok(merged)
+}
+
+fn append_merge(target: &mut ConfigObject, value: ConfigValue) -> Result<(), ConfigError> {
+    match value {
+        ConfigValue::Object(entries) => {
+            append_entries(target, entries);
+            Ok(())
+        }
+        ConfigValue::List(items) => append_merge_list(target, items),
+        ConfigValue::Null
+        | ConfigValue::Bool(_)
+        | ConfigValue::Number(_)
+        | ConfigValue::Text(_) => Err(merge_error()),
+    }
+}
+
+fn append_merge_list(
+    target: &mut ConfigObject,
+    items: Vec<ConfigValue>,
+) -> Result<(), ConfigError> {
+    for item in items.into_iter().rev() {
+        let ConfigValue::Object(entries) = item else {
+            return Err(merge_error());
+        };
+        append_entries(target, entries);
+    }
+    Ok(())
+}
+
+fn append_entries(target: &mut ConfigObject, entries: ConfigObject) {
+    for (key, value) in entries {
+        target.insert(key, value);
+    }
+}
+
+fn merge_error() -> ConfigError {
+    ConfigError::Yaml {
+        source: <serde_saphyr::Error as DeserializeError>::custom(
+            "expected a mapping or a sequence of mappings for this merge key",
+        ),
+    }
 }
 
 #[derive(Debug, Clone)]

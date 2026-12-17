@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 
 use crate::loader::ConfigLoader;
-use crate::types::Config;
+use crate::types::{Config, LoadedDocument};
 
 fn load(source: &str) -> Config {
     ConfigLoader {
@@ -93,6 +93,85 @@ fn nested_objects_keep_the_file_key_order() {
         object_keys(general_settings),
         ["master_key", "enforce_fallback_model_access"]
     );
+}
+
+#[test]
+fn merge_keys_follow_pyyaml_order() {
+    let config = load(
+        "model_list:\n  - model_name: base\n    litellm_params: &base\n      api_key: base-key\n      api_base: https://base.example\n      model: openai/gpt-4o\n  - model_name: merged\n    litellm_params:\n      <<: *base\n      api_version: \"2024-01-01\"\n      api_key: own-key\n",
+    );
+    let Some(ConfigValue::List(entries)) = config.document.values.get("model_list") else {
+        panic!("model_list stays a list");
+    };
+    let Some(ConfigValue::Object(deployment)) = entries.get(1) else {
+        panic!("the merged deployment stays an object");
+    };
+    let Some(ConfigValue::Object(params)) = deployment.get("litellm_params") else {
+        panic!("litellm_params stays an object");
+    };
+    assert_eq!(
+        object_keys(params),
+        ["api_key", "api_base", "model", "api_version"]
+    );
+    assert_eq!(
+        params.get("api_key"),
+        Some(&ConfigValue::Text("own-key".to_owned()))
+    );
+    assert_eq!(
+        params.get("api_base"),
+        Some(&ConfigValue::Text("https://base.example".to_owned()))
+    );
+    assert_eq!(
+        params.get("model"),
+        Some(&ConfigValue::Text("openai/gpt-4o".to_owned()))
+    );
+    assert_eq!(
+        params.get("api_version"),
+        Some(&ConfigValue::Text("2024-01-01".to_owned()))
+    );
+}
+
+#[test]
+fn merge_lists_take_later_entries_first() {
+    let config = load(
+        "model_list:\n  - model_name: first\n    litellm_params: &first\n      api_key: first-key\n      api_base: https://first.example\n      model: openai/gpt-4o\n  - model_name: second\n    litellm_params: &second\n      timeout: \"30\"\n      api_base: https://second.example\n  - model_name: merged\n    litellm_params:\n      <<: [*first, *second]\n",
+    );
+    let Some(ConfigValue::List(entries)) = config.document.values.get("model_list") else {
+        panic!("model_list stays a list");
+    };
+    let Some(ConfigValue::Object(deployment)) = entries.get(2) else {
+        panic!("the merged deployment stays an object");
+    };
+    let Some(ConfigValue::Object(params)) = deployment.get("litellm_params") else {
+        panic!("litellm_params stays an object");
+    };
+    assert_eq!(
+        object_keys(params),
+        ["timeout", "api_base", "api_key", "model"]
+    );
+    assert_eq!(
+        params.get("timeout"),
+        Some(&ConfigValue::Text("30".to_owned()))
+    );
+    assert_eq!(
+        params.get("api_base"),
+        Some(&ConfigValue::Text("https://first.example".to_owned()))
+    );
+}
+
+#[test]
+fn a_merge_value_must_be_a_mapping_or_a_list_of_mappings() {
+    let sources = [
+        "model_list:\n  - model_name: bad\n    litellm_params:\n      <<: literal\n",
+        "model_list:\n  - model_name: bad\n    litellm_params:\n      <<:\n        - literal\n",
+        "model_list:\n  - model_name: bad\n    litellm_params:\n      <<:\n",
+    ];
+    for source in sources {
+        let error = LoadedDocument::from_source(source)
+            .err()
+            .expect("an invalid merge value is rejected");
+        assert_eq!(error.category(), "yaml", "{source}");
+    }
 }
 
 #[test]
