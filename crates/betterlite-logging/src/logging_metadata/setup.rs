@@ -82,7 +82,7 @@ pub fn get_standard_logging_metadata(
 // the auth-stamped slot cannot be overridden by the caller metadata's user_api_key copy
 fn apply_trusted_key_hash(record: &mut StandardLoggingMetadata, params: Option<&LitellmParams>) {
     if let Some(stamped) = params
-        .and_then(|params| params.litellm_metadata.as_ref())
+        .and_then(|source| source.litellm_metadata.as_ref())
         .filter(|slot| slot.contains_key("user_api_key_hash"))
     {
         record.user_api_key_hash = stamped
