@@ -28,28 +28,43 @@ struct Router {
     allowed_fails_policy: Option<CooldownPolicy>,
 }
 
-type CooldownPolicy = BTreeMap<CooldownPolicyField, IgnoredAny>;
-
-#[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
-enum CooldownPolicyField {
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CooldownPolicy {
     #[serde(rename = "ContentPolicyViolationErrorAllowedFails")]
-    ContentPolicyViolation,
+    content_policy_violation: Option<IgnoredAny>,
     #[serde(rename = "BadRequestErrorAllowedFails")]
-    BadRequest,
+    bad_request: Option<IgnoredAny>,
     #[serde(rename = "AuthenticationErrorAllowedFails")]
-    Authentication,
+    authentication: Option<IgnoredAny>,
     #[serde(rename = "TimeoutErrorAllowedFails")]
-    Timeout,
+    timeout: Option<IgnoredAny>,
     #[serde(rename = "RateLimitErrorAllowedFails")]
-    RateLimit,
+    rate_limit: Option<IgnoredAny>,
     #[serde(rename = "InternalServerErrorAllowedFails")]
-    InternalServer,
+    internal_server: Option<IgnoredAny>,
     #[serde(rename = "ServiceUnavailableErrorAllowedFails")]
-    ServiceUnavailable,
+    service_unavailable: Option<IgnoredAny>,
     #[serde(rename = "BadGatewayErrorAllowedFails")]
-    BadGateway,
+    bad_gateway: Option<IgnoredAny>,
     #[serde(rename = "NotFoundErrorAllowedFails")]
-    NotFound,
+    not_found: Option<IgnoredAny>,
+}
+
+impl CooldownPolicy {
+    fn discard_values(self) {
+        let _ = (
+            self.content_policy_violation,
+            self.bad_request,
+            self.authentication,
+            self.timeout,
+            self.rate_limit,
+            self.internal_server,
+            self.service_unavailable,
+            self.bad_gateway,
+            self.not_found,
+        );
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,7 +85,9 @@ impl Section for Raw {
         let Some(router) = self.router_settings else {
             return Ok(None);
         };
-        let _known_cooldown_policy = router.allowed_fails_policy;
+        if let Some(policy) = router.allowed_fails_policy {
+            policy.discard_values();
+        }
         let Some(source) = router.weights else {
             return Ok(None);
         };
