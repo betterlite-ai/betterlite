@@ -114,6 +114,7 @@ description: >-
   executor start built.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/production/**"
     - crates/betterlite/src/lifespan.rs
     - crates/betterlite/src/lifespan/started.rs
     - crates/betterlite/src/lifespan/started/**
