@@ -1,6 +1,7 @@
 use futures_util::future::try_join_all;
 
-use super::protect::{self, Content, Verdict};
+use super::protect::{self, Content};
+use super::wire::Verdict;
 use super::{PromptSecurity, blocked};
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::GuardrailApiInputs;

@@ -2,6 +2,7 @@ pub mod initialize;
 mod messages;
 mod protect;
 mod response;
+pub mod wire;
 
 use std::time::{Duration, TryFromFloatSecsError};
 
@@ -20,7 +21,7 @@ use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use crate::guardrail_message_scope::Object;
-use crate::hook_registry::{hooks, wire};
+use crate::hook_registry::{hooks, wire::PROMPT_SECURITY};
 use crate::prompt_security_files::error::FileSanitizationError;
 use crate::prompt_security_files::{FileSanitizer, FileSanitizerConfig, FileSanitizerSettings};
 
@@ -169,7 +170,7 @@ impl GuardrailContract for PromptSecurity {
     }
 
     fn get_supported_event_hooks(&self) -> Option<Vec<GuardrailEventHooks>> {
-        Some(hooks::supported_event_hooks(wire::PROMPT_SECURITY).to_vec())
+        Some(hooks::supported_event_hooks(PROMPT_SECURITY).to_vec())
     }
 
     fn get_config_model(&self) -> Option<GuardrailValue> {

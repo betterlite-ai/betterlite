@@ -5,14 +5,13 @@ use betterlite_http::proxy::limits::{
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, InvalidHeaderValue};
 use reqwest::{Response, StatusCode};
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 
 use super::PromptSecurity;
+use super::wire::{Reply, Verdict};
 use crate::guardrail_base::failure::GuardrailFailure;
-use crate::guardrail_message_scope::Object;
 use crate::prompt_security_files::log::{log_api_request, log_api_response};
-use crate::prompt_security_files::wire::Action;
 
 #[derive(Debug, Error)]
 pub(super) enum ProtectError {
@@ -63,25 +62,6 @@ struct Payload<'data> {
     content: Content<'data>,
     user: Option<&'data str>,
     system_prompt: Option<&'data str>,
-}
-
-#[derive(Default, Deserialize)]
-pub(super) struct Verdict {
-    pub(super) action: Option<Action>,
-    pub(super) violations: Option<Vec<String>>,
-    pub(super) modified_messages: Option<Vec<Object>>,
-    pub(super) modified_text: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-struct ResultSides {
-    prompt: Option<Verdict>,
-    response: Option<Verdict>,
-}
-
-#[derive(Deserialize)]
-struct Reply {
-    result: Option<ResultSides>,
 }
 
 pub(super) fn headers(key: &SecretString, alias: Option<&str>) -> Result<HeaderMap, ProtectError> {

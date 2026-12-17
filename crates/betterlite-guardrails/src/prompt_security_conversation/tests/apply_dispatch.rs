@@ -1,8 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::future::{IntoFuture as _, pending};
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Router;
@@ -15,6 +17,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
 use super::support::{Vendor, fixture, guard};
+use super::wire::Reply;
 use crate::generic_guardrail_contracts::GuardrailInputType::{Request, Response};
 use crate::guardrail_base::contract::GuardrailContract as _;
 use crate::guardrail_base::failure::GuardrailFailure;
@@ -119,4 +122,17 @@ async fn bounds_and_decodes() {
     let invalid = fixture("invalid").await;
     let json_error = invalid.scan(Request, body).await.unwrap_err();
     assert!(json_error.to_string().contains("JSON"));
+}
+
+#[rstest]
+fn replays_the_prompt_security_protect_corpus(
+    #[files("fuzz/corpus/prompt_security_protect/*")] path: PathBuf,
+) {
+    let bytes = fs::read(&path).unwrap();
+    let result = serde_json::from_slice::<Reply>(&bytes);
+    if path.ends_with("invalid") {
+        result.unwrap_err();
+    } else {
+        result.unwrap();
+    }
 }
