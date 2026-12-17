@@ -11,7 +11,6 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::audit::Settings as AuditSettings;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::audit_events::LITELLM_STORE_AUDIT_LOGS_ENV;
-use betterlite_config::sections::callback_settings::CallbackEntry;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
@@ -126,25 +125,7 @@ fn audit_settings(
     })
 }
 
-fn catalog_inputs(
-    inputs: &AuditInputs<'_>,
-    config: Arc<Config>,
-    environment: Arc<dyn EnvironmentLookup + Send + Sync>,
-    callback_settings: BTreeMap<String, CallbackEntry>,
-    aws: Arc<dyn AwsCredentials>,
-) -> CatalogInputs {
-    CatalogInputs {
-        config,
-        http: inputs.client.clone(),
-        env: environment,
-        callback_settings,
-        tracker: inputs.tasks.clone(),
-        shutdown: inputs.shutdown.clone(),
-        aws,
-    }
-}
-
-fn build_delivery(inputs: &AuditInputs<'_>) -> Result<Arc<AuditDelivery>, ConfigLoadError> {
+fn build_aws(inputs: &AuditInputs<'_>) -> Result<Arc<dyn AwsCredentials>, ConfigLoadError> {
     let chain = AwsCredentialChain::from_environment(
         inputs.environment.clone(),
         &inputs.client,
@@ -152,6 +133,11 @@ fn build_delivery(inputs: &AuditInputs<'_>) -> Result<Arc<AuditDelivery>, Config
     )
     .map_err(|source| ConfigLoadError::AwsCredentials(Box::new(source)))?;
     let aws: Arc<dyn AwsCredentials> = Arc::new(chain);
+    Ok(aws)
+}
+
+fn build_delivery(inputs: &AuditInputs<'_>) -> Result<Arc<AuditDelivery>, ConfigLoadError> {
+    let aws = build_aws(inputs)?;
     let config = Arc::new(inputs.config.clone());
     let environment: Arc<dyn EnvironmentLookup + Send + Sync> =
         Arc::new(inputs.environment.clone());
@@ -161,15 +147,25 @@ fn build_delivery(inputs: &AuditInputs<'_>) -> Result<Arc<AuditDelivery>, Config
         .callback_settings
         .callback_settings
         .clone();
-    let resolver: Arc<dyn LoggerResolver> = Arc::new(LoggerCatalog::new(catalog_inputs(
-        inputs,
-        Arc::clone(&config),
-        Arc::clone(&environment),
-        callbacks.clone(),
-        Arc::clone(&aws),
-    )));
+    let resolver: Arc<dyn LoggerResolver> = Arc::new(LoggerCatalog::new(CatalogInputs {
+        config: Arc::clone(&config),
+        http: inputs.client.clone(),
+        env: Arc::clone(&environment),
+        callback_settings: callbacks.clone(),
+        tracker: inputs.tasks.clone(),
+        shutdown: inputs.shutdown.clone(),
+        aws: Arc::clone(&aws),
+    }));
     let dedicated: Arc<dyn DedicatedAuditLoggerBuilder> = Arc::new(CatalogAuditLoggerBuilder {
-        inputs: catalog_inputs(inputs, config, environment, callbacks, aws),
+        inputs: CatalogInputs {
+            config,
+            http: inputs.client.clone(),
+            env: environment,
+            callback_settings: callbacks,
+            tracker: inputs.tasks.clone(),
+            shutdown: inputs.shutdown.clone(),
+            aws,
+        },
     });
     let named = NamedAuditCallbacks {
         resolver,
