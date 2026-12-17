@@ -14,6 +14,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use betterlite_provider::api::rerank_contracts::BaseRerankConfig;
 use betterlite_provider::api::rerank_operations::choice::{
     FamilyChoice, family_choice, map_with, optional_params, refusal, watsonx,
 };
@@ -139,31 +140,36 @@ impl<'call> ProxyOperations<'call> {
         match family_choice(request.config, request.provider) {
             FamilyChoice::Family(kind) => {
                 let config = self.family(kind);
-                send_via(
-                    &config,
-                    request,
-                    logging,
-                    &self.client,
-                    self.context.redactor,
-                )
-                .await
+                self.send_selected(&config, request, logging).await
             }
             FamilyChoice::HostedVllm => {
                 let config = self.hosted();
-                send_via(
-                    &config,
-                    request,
-                    logging,
-                    &self.client,
-                    self.context.redactor,
-                )
-                .await
+                self.send_selected(&config, request, logging).await
             }
             FamilyChoice::Nvidia => self.send_nvidia(request, logging).await,
             FamilyChoice::Refused(kind) => {
                 Err(Box::new(refusal(request.model, request.provider, kind)))
             }
         }
+    }
+
+    async fn send_selected<Config>(
+        &self,
+        config: &Config,
+        request: SendRequest<'_>,
+        logging: &mut LoggingState,
+    ) -> Result<RerankResponse, Box<RawException>>
+    where
+        Config: BaseRerankConfig,
+    {
+        send_via(
+            config,
+            request,
+            logging,
+            &self.client,
+            self.context.redactor,
+        )
+        .await
     }
 
     async fn send_nvidia(
@@ -173,24 +179,10 @@ impl<'call> ProxyOperations<'call> {
     ) -> Result<RerankResponse, Box<RawException>> {
         match select_rerank_config(request.model) {
             NvidiaNimRerankSelection::Retrieval(selected) => {
-                send_via(
-                    &selected,
-                    request,
-                    logging,
-                    &self.client,
-                    self.context.redactor,
-                )
-                .await
+                self.send_selected(&selected, request, logging).await
             }
             NvidiaNimRerankSelection::Ranking(selected) => {
-                send_via(
-                    &selected,
-                    request,
-                    logging,
-                    &self.client,
-                    self.context.redactor,
-                )
-                .await
+                self.send_selected(&selected, request, logging).await
             }
         }
     }
