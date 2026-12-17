@@ -11,7 +11,9 @@ use betterlite_logging::fields::response::ServedTexts;
 use betterlite_logging::fields::usage::Usage;
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_logging::logging_failure::partial_usage::{
-    AssembledResponse, record_assembled_response_for_failure,
+    AssembledResponse,
+    // ast-grep-ignore: no-long-names - B3632's free function name
+    record_assembled_response_for_failure,
 };
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::ParkedArgs;
@@ -204,6 +206,7 @@ impl ParkedStreamLogging for RequestParking {
                 None
             }
         };
+        // ast-grep-ignore: no-long-names - B3632's free function name
         record_assembled_response_for_failure(&mut state, &AssembledUsage(usage), |_response| cost);
     }
 }

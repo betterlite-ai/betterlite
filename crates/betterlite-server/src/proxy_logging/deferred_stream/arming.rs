@@ -46,29 +46,28 @@ pub struct ChatCompletion {
     pub tasks: TaskTracker,
 }
 
-impl StreamCompletion for ChatCompletion {
-    fn complete(&self, args: ParkedArgs) -> StreamWork {
-        match args {
-            ParkedArgs::Assembled(assembled) => {
-                Box::pin(run_deferred_stream_guardrails(self.clone(), assembled))
-            }
-            // LiteLLM's two-argument closure cannot take a Job, so the Job's own log runs instead of being lost
-            ParkedArgs::Job(job) => job.work,
-        }
-    }
-}
-
 // The native stream's closure: a parked Job goes to the logging worker, an assembled response to the success handlers
 pub struct NativeCompletion {
     pub worker: Arc<dyn StreamLoggingQueue>,
     pub success: Arc<dyn DeferredSuccess>,
 }
 
-impl StreamCompletion for NativeCompletion {
+// The closure LiteLLM arms: the chat stream's guardrail run, or the native stream's worker and success handlers
+pub enum DeferredCompletion {
+    Chat(ChatCompletion),
+    Native(NativeCompletion),
+}
+
+impl StreamCompletion for DeferredCompletion {
     fn complete(&self, args: ParkedArgs) -> StreamWork {
-        match args {
-            ParkedArgs::Job(job) => {
-                let worker = Arc::clone(&self.worker);
+        match (self, args) {
+            (Self::Chat(chat), ParkedArgs::Assembled(assembled)) => {
+                Box::pin(run_deferred_stream_guardrails(chat.clone(), assembled))
+            }
+            // LiteLLM's two-argument closure cannot take a Job, so the Job's own log runs instead of being lost
+            (Self::Chat(_), ParkedArgs::Job(job)) => job.work,
+            (Self::Native(native), ParkedArgs::Job(job)) => {
+                let worker = Arc::clone(&native.worker);
                 Box::pin(async move {
                     if let Admission::Rejected(reason) = worker.submit(job) {
                         tracing::warn!(
@@ -78,8 +77,8 @@ impl StreamCompletion for NativeCompletion {
                     }
                 })
             }
-            ParkedArgs::Assembled(assembled) => {
-                logged_success(&self.success, assembled.response, assembled.cache_hit)
+            (Self::Native(native), ParkedArgs::Assembled(assembled)) => {
+                logged_success(&native.success, assembled.response, assembled.cache_hit)
             }
         }
     }
@@ -87,8 +86,8 @@ impl StreamCompletion for NativeCompletion {
 
 // LiteLLM's _arm_deferred_stream_dispatch; the caller arms only when has_post_call_guardrails answers true
 pub fn arm_deferred_stream_dispatch(arm: StreamArm<'_>) {
-    let completion: Arc<dyn StreamCompletion> = match arm.producer {
-        StreamProducer::ChatWrapper => Arc::new(ChatCompletion {
+    let completion = match arm.producer {
+        StreamProducer::ChatWrapper => DeferredCompletion::Chat(ChatCompletion {
             guardrails: arm.guardrails,
             request_data: arm.request_data,
             key: arm.key,
@@ -102,7 +101,7 @@ pub fn arm_deferred_stream_dispatch(arm: StreamArm<'_>) {
                 RouteType::AnthropicMessages | RouteType::Responses
             ) =>
         {
-            Arc::new(NativeCompletion {
+            DeferredCompletion::Native(NativeCompletion {
                 worker: arm.worker,
                 success: arm.success,
             })
@@ -114,5 +113,5 @@ pub fn arm_deferred_stream_dispatch(arm: StreamArm<'_>) {
         .state
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    state.parked.on_complete = Some(completion);
+    state.parked.on_complete = Some(Arc::new(completion));
 }
