@@ -20,8 +20,8 @@ impl TryRng for Draws {
     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         Ok(u32::MAX)
     }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
-        dest.fill(0);
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        dst.fill(0);
         Ok(())
     }
 }

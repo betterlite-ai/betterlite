@@ -59,7 +59,7 @@ async fn router_weights_behaviors(#[case] saved: &str, #[case] expected: &str) {
 #[tokio::test]
 async fn router_weights_boundaries() {
     let mut body = br#"{"weights":{"public":{"dep":1}}}"#.to_vec();
-    body.resize(1_048_576, b' ');
+    body.resize(0x0010_0000, b' ');
     assert!(parse(&body).unwrap().unwrap()["public"].contains_key("dep"));
     body.push(b' ');
     assert!(matches!(parse(&body), Err(Invalid::TooLarge)));
@@ -93,7 +93,7 @@ async fn router_weights_boundaries() {
         || validate_settings_weights(Some(&settings), Some("red"), None, Some(&set.catalog));
     let (pending, stop) = abortable(validate());
     stop.abort();
-    assert!(pending.await.is_err());
+    pending.await.unwrap_err();
     let failure = validate().await.unwrap_err();
     assert_eq!(failure.status_code().unwrap().as_u16(), 503);
 }

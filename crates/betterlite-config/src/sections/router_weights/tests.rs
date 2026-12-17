@@ -10,8 +10,8 @@ use crate::loader::ConfigLoader;
 #[case::absent("{}", None)]
 #[case::null("{weights: null}", None)]
 #[case::empty_env("{weights: os.environ/EMPTY}", None)]
-#[case::env("{weights: os.environ/ALL}", Some(0.5))]
-#[case::individual("{weights: {g: {a: os.environ/ONE, b: 0}, clear: {}}}", Some(1.0))]
+#[case::env("{weights: os.environ/ALL}", Some(0.5_f64))]
+#[case::individual("{weights: {g: {a: os.environ/ONE, b: 0}, clear: {}}}", Some(1.0_f64))]
 fn configured_weights(#[case] router: &str, #[case] expected: Option<f64>) {
     let lookup = BTreeMap::from([
         ("EMPTY".to_owned(), String::new()),
@@ -38,5 +38,5 @@ fn configured_weights(#[case] router: &str, #[case] expected: Option<f64>) {
 fn invalid_config_weights(#[case] weights: &str) {
     let lookup = BTreeMap::from([("BAD".to_owned(), "1e999".to_owned())]);
     let result = ConfigLoader { lookup }.load(&format!("router_settings: {{weights: {weights}}}"));
-    assert!(result.is_err());
+    result.unwrap_err();
 }

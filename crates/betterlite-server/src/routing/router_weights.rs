@@ -84,18 +84,18 @@ fn resolve(
         .and_then(|all| all.deployment_catalog.model_group_alias.get(name))
         .filter(|alias| !alias.model.is_empty())
         .map_or(name, |alias| alias.model.as_str());
-    let weights = if let Some(object) = settings {
-        decode(&Json::Object(object))
-            .inspect_err(|error| tracing::warn!(%error, "ignoring invalid saved router weights"))
-            .ok()
-            .flatten()
-            .and_then(|mut groups| groups.remove(model))
-    } else {
-        sections
-            .and_then(|all| all.router_weights.as_deref())
-            .and_then(|groups| groups.get(model))
-            .cloned()
-    };
+    let weights = settings.map_or_else(
+        || sections?.router_weights.as_ref()?.get(model).cloned(),
+        |object| {
+            decode(&Json::Object(object))
+                .inspect_err(
+                    |error| tracing::warn!(%error, "ignoring invalid saved router weights"),
+                )
+                .ok()
+                .flatten()
+                .and_then(|mut groups| groups.remove(model))
+        },
+    );
     let internal = team.zip(config).and_then(|(owner, loaded)| {
         let info = &loaded.sections.model_info_v1.deployments;
         let mut rows = loaded.model_list.iter().zip(info);

@@ -32,7 +32,7 @@ pub(crate) fn run(
     random: &mut InjectedRandom<'_>,
 ) -> Result<ProbeOutput, OperationError> {
     let mut body = input.settings.clone();
-    body.extend(std::iter::repeat_n(' ', input.padding.min(1_048_577)));
+    body.extend(std::iter::repeat_n(' ', input.padding.min(0x0010_0001)));
     let mut output = Output {
         status: 200,
         selected: None,
