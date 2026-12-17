@@ -63,7 +63,6 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::cache_settings_update::manager::{
     CacheParams, CacheReinit, CacheReinitError, CacheSettingsManager,
 };
-use betterlite_server_ops::config_overlay_port::ConfigOverlayPort as _;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::config_param_cache::{CONFIG_CACHE_PREFIX, MISS_MARKER};
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort as _;
@@ -102,9 +101,8 @@ use crate::background_jobs::inputs::{
     BackgroundJobHandles, CurrentGeneralSettings, LockedJobFactory, PrometheusBudget,
 };
 use crate::background_jobs::ports::{
-    CaptureRateJobs, DeploymentSyncSteps as _, ExportJob, GatewayFlush, PtuRollupJobs,
-    SpendExportKind, SpendExportSetup, SpendExports, SpendLockManager, VantageSetup,
-    WorkerHeartbeat,
+    CaptureRateJobs, ExportJob, GatewayFlush, PtuRollupJobs, SpendExportKind, SpendExportSetup,
+    SpendExports, SpendLockManager, VantageSetup, WorkerHeartbeat,
 };
 use crate::cleanup_schedule::ports::CacheMaxSize;
 use crate::config_boot::test_support::capture_logs;

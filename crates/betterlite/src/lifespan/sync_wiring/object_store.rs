@@ -39,70 +39,71 @@ pub struct DatabaseObjectStore {
     pub config_params: Arc<CachedConfigParams>,
 }
 
+// each future is boxed so the loaders' async chains stay out of this layout and under rustc's query depth limit
 #[async_trait]
 impl DbObjectStore for DatabaseObjectStore {
     async fn sync_guardrails_from_db(&self) {
-        self.rows.sync_guardrails_from_db().await;
+        Box::pin(self.rows.sync_guardrails_from_db()).await;
     }
 
     async fn sync_policies_from_db(&self) -> Result<(), DbObjectStoreError> {
-        self.rows.sync_policies_from_db().await
+        Box::pin(self.rows.sync_policies_from_db()).await
     }
 
     async fn sync_attachments_from_db(&self) -> Result<(), DbObjectStoreError> {
-        self.rows.sync_attachments_from_db().await
+        Box::pin(self.rows.sync_attachments_from_db()).await
     }
 
     async fn get_all_agents_from_db(&self) -> Result<Vec<AgentResponse>, DbObjectStoreError> {
-        self.rows.get_all_agents_from_db().await
+        Box::pin(self.rows.get_all_agents_from_db()).await
     }
 
     async fn initialize_pass_through(&self) -> Result<(), DbObjectStoreError> {
-        self.pass_through.initialize_pass_through().await
+        Box::pin(self.pass_through.initialize_pass_through()).await
     }
 
     async fn get_all_prompts_from_db(&self) -> Result<Vec<PromptRow>, DbObjectStoreError> {
-        self.rows.get_all_prompts_from_db().await
+        Box::pin(self.rows.get_all_prompts_from_db()).await
     }
 
     async fn get_all_search_tools_from_db(&self) -> Result<Vec<SearchTool>, DbObjectStoreError> {
-        self.rows.get_all_search_tools_from_db().await
+        Box::pin(self.rows.get_all_search_tools_from_db()).await
     }
 
     async fn sync_tool_policy_from_db(&self) -> Result<(), DbObjectStoreError> {
-        self.rows.sync_tool_policy_from_db().await
+        Box::pin(self.rows.sync_tool_policy_from_db()).await
     }
 
     async fn reload_beta_headers(&self) {
-        self.reloads.reload_beta_headers().await;
+        Box::pin(self.reloads.reload_beta_headers()).await;
     }
 
     async fn reload_sso_settings(&self) {
-        self.reloads.reload_sso_settings().await;
+        Box::pin(self.reloads.reload_sso_settings()).await;
     }
 
     async fn reload_cache_settings(&self) {
-        self.reloads.reload_cache_settings().await;
+        Box::pin(self.reloads.reload_cache_settings()).await;
     }
 
     async fn reload_semantic_filter(&self) {
-        self.reloads.reload_semantic_filter().await;
+        Box::pin(self.reloads.reload_semantic_filter()).await;
     }
 
     async fn reload_websearch_interception(&self) {
-        self.reloads.reload_websearch_interception().await;
+        Box::pin(self.reloads.reload_websearch_interception()).await;
     }
 
     async fn reload_vault_config(&self) {
-        self.reloads.reload_vault_config().await;
+        Box::pin(self.reloads.reload_vault_config()).await;
     }
 
     async fn reload_cyberark_config(&self) {
-        self.reloads.reload_cyberark_config().await;
+        Box::pin(self.reloads.reload_cyberark_config()).await;
     }
 
     async fn get_config_param(&self, name: &str) -> Result<Option<JsonValue>, DbObjectStoreError> {
-        self.config_params.get_config_param(name).await
+        Box::pin(self.config_params.get_config_param(name)).await
     }
 }
 

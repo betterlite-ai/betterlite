@@ -19,7 +19,7 @@ impl DeploymentSyncPort for SyncPortAdapter {
             let Some(database) = &self.database else {
                 return;
             };
-            let _outcome = self.sync.add_deployment(Some(database.client())).await;
+            let _outcome = Box::pin(self.sync.add_deployment(Some(database.client()))).await;
         })
     }
 }
