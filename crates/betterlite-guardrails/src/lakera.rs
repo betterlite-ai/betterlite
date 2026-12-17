@@ -1,3 +1,4 @@
+use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_params::records::LakeraCategoryThresholds;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,19 @@ impl LegacyLakeraModeration {
             api_key,
             async_handler: build_client(),
         }
+    }
+
+    #[must_use]
+    pub fn with_environment(
+        params: LegacyLakeraModerationParams,
+        env: &dyn EnvironmentLookup,
+        client: reqwest::Client,
+    ) -> Self {
+        Self::new(
+            params,
+            |name| env.lookup(name).unwrap_or_default(),
+            || client,
+        )
     }
 
     // LiteLLM's _check_response_flagged: only results[0] decides, and a score blocks only when its own threshold is set
