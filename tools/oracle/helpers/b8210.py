@@ -63,6 +63,14 @@ class Call(TypedDict):
     questions: list[Question]
 
 
+class Output(TypedDict):
+    status: int
+    detail: JsonValue
+    texts: list[str] | None
+    records: list[Record]
+    calls: list[Call]
+
+
 class ScriptedRouter(Router):
     def __init__(self, case: Case) -> None:
         self.replies = case["replies"]
@@ -123,12 +131,11 @@ def run(input_value: Case) -> JsonValue:
         status = error.status_code
         detail = error.detail
     metadata = TypeAdapter(dict[str, list[Record]]).validate_python(data["metadata"])
-    return TypeAdapter(JsonValue).validate_python(
-        {
-            "status": status,
-            "detail": detail,
-            "texts": texts,
-            "records": metadata["standard_logging_guardrail_information"],
-            "calls": router.sent,
-        }
-    )
+    output: Output = {
+        "status": status,
+        "detail": detail,
+        "texts": texts,
+        "records": metadata["standard_logging_guardrail_information"],
+        "calls": router.sent,
+    }
+    return TypeAdapter(JsonValue).validate_python(output)
