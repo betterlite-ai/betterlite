@@ -24,39 +24,21 @@ use betterlite_guardrails::lakera_v2::hooks::during_call::during_call as lakera_
 use betterlite_guardrails::lakera_v2::hooks::post_call::post_call as lakera_post_call;
 use betterlite_guardrails::lakera_v2::hooks::pre_call::pre_call as lakera_pre_call;
 use betterlite_guardrails::lakera_v2::hooks::{HookContext, HookOutcome};
+use futures_util::future::BoxFuture;
 use std::{collections::BTreeSet, sync::Arc};
 struct LakeraV2Vendor {
     guardrail: LakeraV2Guardrail,
     sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
     clock: Arc<dyn InvocationClock>,
+    suppressed: BTreeSet<String>,
 }
 impl LakeraV2Vendor {
     async fn input_hook(&self, data: &mut Object) -> Result<(), GuardrailFailure> {
-        let suppressed = BTreeSet::new();
         let mut invocation = self.invocation(GuardrailEventHooks::DuringCall);
-        let mut context = self.context(&suppressed, &mut invocation);
+        let mut context = self.context(&mut invocation);
         let outcome = lakera_during_call(&self.guardrail, data, &mut context).await?;
         MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
         Ok(())
-    }
-
-    async fn output_hook(
-        &self,
-        data: &mut Object,
-        response: &mut GuardrailValue,
-    ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
-        let GuardrailValue::Object(mut body) = response.clone() else {
-            return Ok(None);
-        };
-        let suppressed = BTreeSet::new();
-        let mut invocation = self.invocation(GuardrailEventHooks::PostCall);
-        let mut context = self.context(&suppressed, &mut invocation);
-        let outcome: HookOutcome =
-            lakera_post_call(&self.guardrail, data, &mut body, &mut context).await?;
-        MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
-        let updated = GuardrailValue::Object(body);
-        *response = updated.clone();
-        Ok(Some(updated))
     }
 
     fn invocation(&self, event: GuardrailEventHooks) -> GuardrailInvocation {
@@ -69,12 +51,11 @@ impl LakeraV2Vendor {
     }
     fn context<'context>(
         &'context self,
-        suppressed: &'context BTreeSet<String>,
         invocation: &'context mut GuardrailInvocation,
     ) -> HookContext<'context> {
         HookContext {
             scope: ScopeFlags::resolve(&self.guardrail.skip_flags, &GlobalSkipFlags::default()),
-            suppressed,
+            suppressed: &self.suppressed,
             invocation,
             sink: self.sink.as_ref(),
             log_target: None,
@@ -100,9 +81,8 @@ impl VendorHook for LakeraV2Vendor {
         _call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async move {
-            let suppressed = BTreeSet::new();
             let mut invocation = self.invocation(GuardrailEventHooks::PreCall);
-            let mut context = self.context(&suppressed, &mut invocation);
+            let mut context = self.context(&mut invocation);
             let outcome = lakera_pre_call(&self.guardrail, data, &mut context).await?;
             MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
             Ok(PreCallOutcome::Data(data.clone()))
@@ -118,11 +98,21 @@ impl VendorHook for LakeraV2Vendor {
     }
     fn post_call_success<'call>(
         &'call self,
-        _key: Option<&'call UserAPIKeyAuth>,
+        _: Option<&'call UserAPIKeyAuth>,
         data: &'call mut Object,
         response: &'call mut GuardrailValue,
-    ) -> HookFuture<'call, Option<GuardrailValue>> {
-        Box::pin(self.output_hook(data, response))
+    ) -> BoxFuture<'call, Result<Option<GuardrailValue>, GuardrailFailure>> {
+        Box::pin(async move {
+            let GuardrailValue::Object(body) = &mut *response else {
+                return Ok(None);
+            };
+            let mut invocation = self.invocation(GuardrailEventHooks::PostCall);
+            let mut context = self.context(&mut invocation);
+            let outcome: HookOutcome =
+                lakera_post_call(&self.guardrail, data, body, &mut context).await?;
+            MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
+            Ok(Some(response.clone()))
+        })
     }
 }
 pub(in crate::guardrail_dispatch) fn build(
@@ -141,5 +131,6 @@ pub(in crate::guardrail_dispatch) fn build(
         guardrail,
         sink: Arc::clone(&ports.sink),
         clock: Arc::clone(&ports.clock),
+        suppressed: BTreeSet::new(),
     })))
 }

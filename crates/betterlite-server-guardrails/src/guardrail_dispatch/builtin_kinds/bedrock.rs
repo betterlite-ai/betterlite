@@ -63,39 +63,17 @@ impl BedrockVendor {
         }
     }
 
-    async fn input_hook(
-        &self,
-        data: &mut Object,
-        call_type: &str,
-        hook: InputHook,
-    ) -> Result<(), GuardrailFailure> {
-        match scan_input(&self.runtime, data, call_type, hook).await {
-            Ok(()) => Ok(()),
-            Err(failure) => Err(hook_to_guardrail(failure, &self.runtime.base, data)),
-        }
-    }
-
-    async fn output_hook(
-        &self,
-        data: &mut Object,
-        response: &mut GuardrailValue,
-    ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
-        match post_call_success_hook(&self.runtime, data, response).await {
-            Ok(()) => Ok(Some(response.clone())),
-            Err(failure) => Err(hook_to_guardrail(failure, &self.runtime.base, data)),
-        }
-    }
-
-    async fn pre_hook(
-        &self,
-        data: &mut Object,
-        call_type: &str,
-    ) -> Result<PreCallOutcome, GuardrailFailure> {
-        let scanned = scan_input(&self.runtime, data, call_type, InputHook::PreCall).await;
-        if let Err(failure) = scanned {
-            return Err(hook_to_guardrail(failure, &self.runtime.base, data));
-        }
-        Ok(PreCallOutcome::Data(data.clone()))
+    fn scan<'call>(
+        &'call self,
+        body: &'call mut Object,
+        route_kind: &'call str,
+        which: InputHook,
+    ) -> BoxFuture<'call, Result<(), GuardrailFailure>> {
+        Box::pin(async move {
+            scan_input(&self.runtime, body, route_kind, which)
+                .await
+                .map_err(|failure| hook_to_guardrail(failure, &self.runtime.base, body))
+        })
     }
 
     async fn stream_hook<'call>(
@@ -150,27 +128,36 @@ impl VendorHook for BedrockVendor {
     }
     fn pre_call<'call>(
         &'call self,
-        _key: &'call UserAPIKeyAuth,
+        _: &'call UserAPIKeyAuth,
         data: &'call mut Object,
         call_type: &'call str,
-    ) -> HookFuture<'call, PreCallOutcome> {
-        Box::pin(self.pre_hook(data, call_type))
+    ) -> BoxFuture<'call, Result<PreCallOutcome, GuardrailFailure>> {
+        Box::pin(async move {
+            self.scan(data, call_type, InputHook::PreCall)
+                .await
+                .map(|()| PreCallOutcome::Data(data.clone()))
+        })
     }
     fn moderation<'call>(
         &'call self,
-        _: Option<&'call UserAPIKeyAuth>,
-        data: &'call mut Object,
-        call_type: &'call str,
-    ) -> BoxFuture<'call, Result<(), GuardrailFailure>> {
-        Box::pin(self.input_hook(data, call_type, InputHook::Moderation))
+        _key: Option<&'call UserAPIKeyAuth>,
+        payload: &'call mut Object,
+        kind: &'call str,
+    ) -> HookFuture<'call, ()> {
+        self.scan(payload, kind, InputHook::Moderation)
     }
     fn post_call_success<'call>(
         &'call self,
-        _key: Option<&'call UserAPIKeyAuth>,
-        data: &'call mut Object,
-        response: &'call mut GuardrailValue,
-    ) -> HookFuture<'call, Option<GuardrailValue>> {
-        Box::pin(self.output_hook(data, response))
+        _auth: Option<&'call UserAPIKeyAuth>,
+        request: &'call mut Object,
+        reply: &'call mut GuardrailValue,
+    ) -> BoxFuture<'call, Result<Option<GuardrailValue>, GuardrailFailure>> {
+        Box::pin(async move {
+            post_call_success_hook(&self.runtime, request, reply)
+                .await
+                .map_err(|failure| hook_to_guardrail(failure, &self.runtime.base, request))
+                .map(|()| Some(reply.clone()))
+        })
     }
     fn streaming_iterator<'call>(
         &'call self,
