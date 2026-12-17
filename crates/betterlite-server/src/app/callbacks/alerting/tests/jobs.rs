@@ -11,7 +11,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio_postgres::NoTls;
 
 use super::super::jobs::SpendReportTarget;
-use super::support::{logging, logging_with, queued};
+use super::support::{assert_mentions, logging, logging_with, queued};
 use crate::alerting::spend_report_jobs::SpendJobTarget as _;
 use crate::proxy_logging::state::ProxyLogging;
 
@@ -78,17 +78,14 @@ async fn weekly_spend_report_sends_the_database_spend_for_the_time_range() {
     let sent = queued(&logging);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, AlertType::SpendReports);
-    for expected in [
-        "(3 days)",
-        "Team: `research` | Spend: `$12.5`",
-        "Tag: `batch`",
-    ] {
-        assert!(
-            sent[0].1.contains(expected),
-            "{expected} is missing from {}",
-            sent[0].1
-        );
-    }
+    assert_mentions(
+        &sent[0].1,
+        &[
+            "(3 days)",
+            "Team: `research` | Spend: `$12.5`",
+            "Tag: `batch`",
+        ],
+    );
     pool.close();
     fixture.close_async().await.unwrap();
 }
@@ -100,13 +97,10 @@ async fn monthly_spend_report_sends_the_database_spend_for_the_month() {
     target(&logging, &pool).monthly_spend_report().await;
     let sent = queued(&logging);
     assert_eq!(sent.len(), 1);
-    for expected in ["Monthly Spend Report", "Team: `research` | Spend: `$12.5`"] {
-        assert!(
-            sent[0].1.contains(expected),
-            "{expected} is missing from {}",
-            sent[0].1
-        );
-    }
+    assert_mentions(
+        &sent[0].1,
+        &["Monthly Spend Report", "Team: `research` | Spend: `$12.5`"],
+    );
     pool.close();
     fixture.close_async().await.unwrap();
 }
@@ -131,13 +125,10 @@ async fn user_spend_alerts_send_the_threshold_crossed_in_the_database() {
     let sent = queued(&logging);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, AlertType::UserSpendThresholds);
-    for expected in ["User Daily Spend Threshold Crossed", "User: `user-1`"] {
-        assert!(
-            sent[0].1.contains(expected),
-            "{expected} is missing from {}",
-            sent[0].1
-        );
-    }
+    assert_mentions(
+        &sent[0].1,
+        &["User Daily Spend Threshold Crossed", "User: `user-1`"],
+    );
     pool.close();
     fixture.close_async().await.unwrap();
 }

@@ -91,6 +91,12 @@ pub(super) fn queued(logging: &ProxyLogging) -> Vec<(AlertType, String)> {
         .collect()
 }
 
+pub(super) fn assert_mentions(text: &str, expected: &[&str]) {
+    for part in expected {
+        assert!(text.contains(part), "{part} is missing from {text}");
+    }
+}
+
 pub(super) fn routers() -> Arc<RouterViews> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),

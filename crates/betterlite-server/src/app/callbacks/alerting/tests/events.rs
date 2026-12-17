@@ -11,8 +11,8 @@ use super::super::events::metrics::{DailyMetricsCache, LoggedEvent};
 use super::super::events::{FailedCall, SlackAlertingEvents, SuccessfulCall};
 use super::super::outage::OutageCache;
 use super::support::{
-    API_BASE, DEPLOYMENT_ID, add_deployment, call_params, events, logging, no_router, queued,
-    routers, text_params, upstream_error,
+    API_BASE, DEPLOYMENT_ID, add_deployment, assert_mentions, call_params, events, logging,
+    no_router, queued, routers, text_params, upstream_error,
 };
 use crate::alerting::deployment_reports::deployment_metrics::{
     DailyReportCache as _, metric_keys, metric_number,
@@ -20,28 +20,23 @@ use crate::alerting::deployment_reports::deployment_metrics::{
 use crate::proxy_logging::state::values::update_values;
 use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingUpdate};
 
-async fn latency(cache: &DailyMetricsCache, id: &str) -> Option<f64> {
-    let keys = metric_keys(&[id.to_owned()]);
-    cache
-        .get(&keys.latency[0])
-        .await
-        .as_ref()
-        .and_then(metric_number)
+// The deployment's daily latency and failed request count as the daily report reads them back.
+struct Recorded {
+    latency: Option<f64>,
+    failed: Option<f64>,
 }
 
-async fn failed_requests(cache: &DailyMetricsCache, id: &str) -> Option<f64> {
-    let keys = metric_keys(&[id.to_owned()]);
-    cache
-        .get(&keys.failed[0])
-        .await
-        .as_ref()
-        .and_then(metric_number)
-}
-
-fn metrics_of(logging: &ProxyLogging) -> DailyMetricsCache {
-    DailyMetricsCache {
+async fn recorded(logging: &ProxyLogging, id: &str) -> Recorded {
+    let cache = DailyMetricsCache {
         cache: logging.internal_usage_cache(),
         event: LoggedEvent::Success,
+    };
+    let keys = metric_keys(&[id.to_owned()]);
+    let latency = cache.get(&keys.latency[0]).await;
+    let failed = cache.get(&keys.failed[0]).await;
+    Recorded {
+        latency: latency.as_ref().and_then(metric_number),
+        failed: failed.as_ref().and_then(metric_number),
     }
 }
 
@@ -58,7 +53,7 @@ async fn success_with_daily_reports_records_the_latency_per_output_token() {
         })
         .await;
     assert_eq!(
-        latency(&metrics_of(&logging), DEPLOYMENT_ID).await,
+        recorded(&logging, DEPLOYMENT_ID).await.latency,
         Some(2.5_f64)
     );
 }
@@ -75,7 +70,7 @@ async fn success_without_daily_reports_records_nothing() {
             completion_tokens: Some(4_i64),
         })
         .await;
-    assert_eq!(latency(&metrics_of(&logging), DEPLOYMENT_ID).await, None);
+    assert_eq!(recorded(&logging, DEPLOYMENT_ID).await.latency, None);
 }
 
 #[tokio::test]
@@ -91,7 +86,7 @@ async fn success_without_a_model_info_id_records_under_the_empty_id() {
             completion_tokens: None,
         })
         .await;
-    assert_eq!(latency(&metrics_of(&logging), "").await, Some(3.0_f64));
+    assert_eq!(recorded(&logging, "").await.latency, Some(3.0_f64));
 }
 
 #[tokio::test]
@@ -106,7 +101,7 @@ async fn alert_types_are_read_on_every_event() {
         completion_tokens: None,
     };
     events.async_log_success_event(&call).await;
-    assert_eq!(latency(&metrics_of(&logging), DEPLOYMENT_ID).await, None);
+    assert_eq!(recorded(&logging, DEPLOYMENT_ID).await.latency, None);
     update_values(
         &logging,
         ProxyLoggingUpdate {
@@ -122,7 +117,7 @@ async fn alert_types_are_read_on_every_event() {
     .unwrap();
     events.async_log_success_event(&call).await;
     assert_eq!(
-        latency(&metrics_of(&logging), DEPLOYMENT_ID).await,
+        recorded(&logging, DEPLOYMENT_ID).await.latency,
         Some(10.0_f64)
     );
 }
@@ -138,9 +133,9 @@ async fn failure_with_daily_reports_counts_the_failed_request() {
     let events = events(&logging, routers());
     events.async_log_failure_event(&call).await;
     events.async_log_failure_event(&call).await;
-    let cache = metrics_of(&logging);
-    assert_eq!(failed_requests(&cache, DEPLOYMENT_ID).await, Some(2.0_f64));
-    assert_eq!(latency(&cache, DEPLOYMENT_ID).await, None);
+    let metrics = recorded(&logging, DEPLOYMENT_ID).await;
+    assert_eq!(metrics.failed, Some(2.0_f64));
+    assert_eq!(metrics.latency, None);
 }
 
 #[tokio::test]
@@ -153,46 +148,33 @@ async fn failure_without_daily_reports_counts_nothing() {
             exception: None,
         })
         .await;
-    assert_eq!(
-        failed_requests(&metrics_of(&logging), DEPLOYMENT_ID).await,
-        None
-    );
+    assert_eq!(recorded(&logging, DEPLOYMENT_ID).await.failed, None);
 }
 
 #[tokio::test]
 async fn failure_with_an_api_error_500_sends_a_minor_outage_alert_on_the_fifth_call() {
     let logging = logging(vec![AlertType::OutageAlerts]);
     let events = events(&logging, routers());
-    let params = call_params(DEPLOYMENT_ID);
     let exception = upstream_error(ErrorClass::InternalServer);
-    let call = FailedCall {
-        litellm_params: &params,
-        exception: Some(&exception),
-    };
-    for _ in 0_u8..4_u8 {
-        events.async_log_failure_event(&call).await;
-    }
+    send_failures(&events, &exception, 4_u8).await;
     assert!(queued(&logging).is_empty());
-    events.async_log_failure_event(&call).await;
+    send_failures(&events, &exception, 1_u8).await;
     let sent = queued(&logging);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, AlertType::OutageAlerts);
-    for expected in ["Minor Service Outage", "`gpt-4o`", "`openai`", API_BASE] {
-        assert!(
-            sent[0].1.contains(expected),
-            "{expected} is missing from {}",
-            sent[0].1
-        );
-    }
+    assert_mentions(
+        &sent[0].1,
+        &["Minor Service Outage", "`gpt-4o`", "`openai`", API_BASE],
+    );
 }
 
-async fn send_five_failures(events: &SlackAlertingEvents, exception: &ErrorClass) {
+async fn send_failures(events: &SlackAlertingEvents, exception: &ErrorClass, count: u8) {
     let params = call_params(DEPLOYMENT_ID);
     let call = FailedCall {
         litellm_params: &params,
         exception: Some(exception),
     };
-    for _ in 0_u8..5_u8 {
+    for _ in 0_u8..count {
         events.async_log_failure_event(&call).await;
     }
 }
@@ -200,9 +182,10 @@ async fn send_five_failures(events: &SlackAlertingEvents, exception: &ErrorClass
 #[tokio::test]
 async fn failure_with_a_non_api_error_sends_nothing_and_counts_nothing() {
     let logging = logging(vec![AlertType::OutageAlerts]);
-    send_five_failures(
+    send_failures(
         &events(&logging, routers()),
         &upstream_error(ErrorClass::Unclassified),
+        5_u8,
     )
     .await;
     assert!(queued(&logging).is_empty());
@@ -215,9 +198,10 @@ async fn failure_with_a_non_api_error_sends_nothing_and_counts_nothing() {
 #[tokio::test]
 async fn failure_without_outage_alerts_counts_nothing() {
     let logging = logging(vec![AlertType::DailyReports]);
-    send_five_failures(
+    send_failures(
         &events(&logging, routers()),
         &upstream_error(ErrorClass::InternalServer),
+        5_u8,
     )
     .await;
     assert!(queued(&logging).is_empty());
@@ -230,9 +214,10 @@ async fn failure_without_outage_alerts_counts_nothing() {
 #[tokio::test]
 async fn failure_without_a_router_takes_the_early_return() {
     let logging = logging(vec![AlertType::OutageAlerts]);
-    send_five_failures(
+    send_failures(
         &events(&logging, no_router()),
         &upstream_error(ErrorClass::InternalServer),
+        5_u8,
     )
     .await;
     assert!(queued(&logging).is_empty());
@@ -290,15 +275,16 @@ async fn success_with_a_numeric_model_info_id_records_under_its_text() {
             completion_tokens: None,
         })
         .await;
-    assert_eq!(latency(&metrics_of(&logging), "7").await, Some(2.0_f64));
+    assert_eq!(recorded(&logging, "7").await.latency, Some(2.0_f64));
 }
 
 #[tokio::test]
 async fn failure_with_an_api_error_400_counts_nothing() {
     let logging = logging(vec![AlertType::OutageAlerts]);
-    send_five_failures(
+    send_failures(
         &events(&logging, routers()),
         &upstream_error(ErrorClass::UnsupportedParams),
+        5_u8,
     )
     .await;
     assert!(queued(&logging).is_empty());
