@@ -202,7 +202,7 @@ fn loads_competitor_environment(
 #[case::unknown_policy_key("policies:\n  strict:\n    colour: red\n", "unknown field `colour`")]
 #[case::unknown_guardrail_key(
     "policies:\n  strict:\n    guardrails: {add: [a], extra: [b]}\n",
-    "unknown field `extra`"
+    "an add/remove mapping or a list of guardrail names"
 )]
 #[case::scalar_guardrails(
     "policies:\n  strict:\n    guardrails: 5\n",

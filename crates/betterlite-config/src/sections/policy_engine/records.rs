@@ -1,8 +1,4 @@
-use std::fmt;
-
-use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
-use serde::de::{MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_with::{As, DefaultOnNull};
 
 use super::error::PolicyEngineError;
@@ -18,11 +14,14 @@ pub struct PolicyRecord {
 }
 
 // LiteLLM's _parse_policy takes an add/remove mapping or, in the legacy form, a bare list of names to add
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(
+    untagged,
+    expecting = "an add/remove mapping or a list of guardrail names"
+)]
 pub enum GuardrailsRecord {
-    Lists(GuardrailLists),
     Legacy(Vec<String>),
+    Lists(GuardrailLists),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -138,39 +137,5 @@ impl From<RawStep> for StepRecord {
             pass_data: raw.pass_data.unwrap_or(false),
             modify_response_message: raw.modify_response_message,
         }
-    }
-}
-
-impl<'de> Deserialize<'de> for GuardrailsRecord {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(GuardrailsVisitor)
-    }
-}
-
-// a hand-written visitor keeps serde's field names in the errors that an untagged enum would replace
-struct GuardrailsVisitor;
-
-impl<'de> Visitor<'de> for GuardrailsVisitor {
-    type Value = GuardrailsRecord;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("an add/remove mapping or a list of guardrail names")
-    }
-
-    fn visit_map<Access>(self, map: Access) -> Result<GuardrailsRecord, Access::Error>
-    where
-        Access: MapAccess<'de>,
-    {
-        GuardrailLists::deserialize(MapAccessDeserializer::new(map)).map(GuardrailsRecord::Lists)
-    }
-
-    fn visit_seq<Access>(self, seq: Access) -> Result<GuardrailsRecord, Access::Error>
-    where
-        Access: SeqAccess<'de>,
-    {
-        Vec::<String>::deserialize(SeqAccessDeserializer::new(seq)).map(GuardrailsRecord::Legacy)
     }
 }
