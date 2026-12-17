@@ -16,6 +16,7 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use std::convert::Infallible;
 use std::mem;
+use std::ptr;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -96,8 +97,16 @@ fn closed_pool_running(
         heartbeat: None,
         refresh: Some(refresh),
         pool: Some(pool),
+        reader: None,
     };
     (running, handle)
+}
+
+fn writer_only(pool: &Arc<NativePool>) -> lifecycle::ServingPools<'_> {
+    lifecycle::ServingPools {
+        writer: pool,
+        reader: None,
+    }
 }
 
 fn database_url(port: u16) -> String {
@@ -220,13 +229,13 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
             .health_check_disabled;
     let pool = unreachable_pool();
     let (disabled_lifecycle, skipped) =
-        lifecycle::start(&config, disabled, &handle, &pool, None).await;
+        lifecycle::start(&config, disabled, &handle, writer_only(&pool), None).await;
     assert!(skipped.is_none());
     disabled_lifecycle.stop().await;
 
     let enabled = lifecycle_inputs();
     let (enabled_lifecycle, failure) =
-        lifecycle::start(&config, enabled, &handle, &pool, None).await;
+        lifecycle::start(&config, enabled, &handle, writer_only(&pool), None).await;
     let reported = failure.expect("the startup probe reports the unavailable database");
     assert!(reported.is_connection_failure());
     assert_eq!(
@@ -339,7 +348,8 @@ async fn readiness_reports_failures_with_their_probe_duration() {
     let handle = stalled_handle();
     let pool = stalled_pool();
     let config = load_config("", &[]);
-    let (active, failure) = lifecycle::start(&config, inputs, &handle, &pool, None).await;
+    let (active, failure) =
+        lifecycle::start(&config, inputs, &handle, writer_only(&pool), None).await;
     assert!(matches!(
         failure,
         Some(lifecycle::LifecycleDatabaseError::Timeout)
@@ -358,7 +368,13 @@ async fn cancelling_startup_drops_the_watchdog_and_views() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
     let pool = unreachable_pool();
-    let start = lifecycle::start(&config, lifecycle_inputs(), &handle, &pool, None);
+    let start = lifecycle::start(
+        &config,
+        lifecycle_inputs(),
+        &handle,
+        writer_only(&pool),
+        None,
+    );
     let Err(_elapsed) = timeout(Duration::from_millis(100), start).await else {
         panic!("the readiness retry should still be pending");
     };
@@ -403,7 +419,13 @@ async fn planned_replacement_suppresses_only_the_recovered_probe() {
         store: Arc::new(pool.store()),
     };
     let config = load_config("", &[]);
-    let mut starting = Box::pin(lifecycle::start(&config, inputs, &handle, &pool, None));
+    let mut starting = Box::pin(lifecycle::start(
+        &config,
+        inputs,
+        &handle,
+        writer_only(&pool),
+        None,
+    ));
     // The failed first probe has queued a report but has not yet yielded to it.
     assert!(starting.as_mut().now_or_never().is_none());
     assert!(
@@ -595,7 +617,13 @@ async fn dropping_startup_cancels_pending_reports() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
     let pool = unreachable_pool();
-    let mut start = Box::pin(lifecycle::start(&config, inputs, &handle, &pool, None));
+    let mut start = Box::pin(lifecycle::start(
+        &config,
+        inputs,
+        &handle,
+        writer_only(&pool),
+        None,
+    ));
     match select(Box::pin(entered.notified()), &mut start).await {
         Either::Left(_) => {}
         Either::Right(_) => panic!("readiness finished before the first report"),
@@ -614,7 +642,8 @@ async fn stop_drains_pending_reports_without_waiting_for_the_callback() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
     let pool = unreachable_pool();
-    let (active, failure) = lifecycle::start(&config, inputs, &handle, &pool, None).await;
+    let (active, failure) =
+        lifecycle::start(&config, inputs, &handle, writer_only(&pool), None).await;
     assert!(failure.is_some());
     entered.notified().await;
     timeout(Duration::from_millis(100), active.stop())
@@ -787,4 +816,71 @@ async fn recovery_declines_during_replacement_and_after_generation_changes() {
     generation.observe().handle.unwrap().close();
     generation.shutdown().await;
     fixture.close_async().await.unwrap();
+}
+
+async fn current_database(store: &PostgresStore) -> String {
+    let session = store.session().await.unwrap();
+    let row = session
+        .query_one("SELECT current_database()::text", &[])
+        .await
+        .unwrap();
+    drop(session);
+    row.get(0)
+}
+
+#[tokio::test]
+async fn open_database_opens_the_read_replica_from_the_environment() {
+    let writer = provision_fixture(Vec::new()).await;
+    let replica = ConfigDatabase::open(Vec::new()).await;
+    let writer_url = writer.options.url.expose_secret();
+    let replica_url = replica.fixture.options.url.expose_secret();
+    let replica_name = replica.fixture.options.config.get_dbname().unwrap();
+    let environment = environment_map(&[
+        ("DATABASE_URL", writer_url),
+        ("DATABASE_URL_READ_REPLICA", replica_url),
+    ]);
+    let config = load_config("", &[]);
+    let availability = Arc::new(Availability::default());
+    let opened = open_database(
+        &config,
+        &environment,
+        None,
+        availability,
+        lifecycle_inputs(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let reader = opened.running.reader.as_ref().expect("the replica opens");
+    assert_eq!(current_database(&reader.pool.store()).await, replica_name);
+    assert_eq!(current_database(opened.client().reader).await, replica_name);
+    assert!(
+        !opened
+            .handle
+            .availability
+            .reader_unavailable
+            .load(Ordering::SeqCst)
+    );
+    let reader_pool = Arc::clone(&reader.pool);
+    let empty = environment_map(&[
+        ("DATABASE_URL", writer_url),
+        ("DATABASE_URL_READ_REPLICA", ""),
+    ]);
+    let alone = open_database(
+        &config,
+        &empty,
+        None,
+        Arc::new(Availability::default()),
+        lifecycle_inputs(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(alone.running.reader.is_none());
+    assert!(ptr::eq(alone.client().reader, alone.handle.store.as_ref()));
+    alone.lifecycle.stop().await;
+    alone.running.shutdown().await;
+    close_opened(opened, writer).await;
+    assert!(!reader_pool.is_connected());
+    replica.close().await;
 }

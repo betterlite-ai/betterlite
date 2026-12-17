@@ -18,7 +18,10 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server_ops::database_startup::native::Running;
-use betterlite_server_ops::database_startup::refresh::{CredentialRefresh, RefreshFuture};
+use betterlite_server_ops::database_startup::refresh::{
+    CredentialError, CredentialRefresh, PoolCredentials, PoolSide, ReaderOpening, RecreateFuture,
+    RefreshFuture,
+};
 use betterlite_server_ops::database_startup::serving::{Startup, StartupOutcome};
 use betterlite_server_ops::database_startup::state::DatabaseState;
 use clap::Parser;
@@ -72,9 +75,10 @@ struct Environment {
 }
 
 #[derive(Default)]
-struct CountingRefresh {
-    starts: AtomicUsize,
-    stops: AtomicUsize,
+pub(super) struct CountingRefresh {
+    pub(super) starts: AtomicUsize,
+    pub(super) stops: AtomicUsize,
+    pub(super) recreates: AtomicUsize,
 }
 
 impl CredentialRefresh for CountingRefresh {
@@ -86,6 +90,33 @@ impl CredentialRefresh for CountingRefresh {
         self.stops.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
+
+    fn recreate(&self) -> RecreateFuture<'_> {
+        self.recreates.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+// Every pool start opens gets the one counting refresh, and a reader opens on its configured URL.
+struct CountingCredentials(Arc<CountingRefresh>);
+
+impl PoolCredentials for CountingCredentials {
+    fn reader_url(&self, configured: &SecretString) -> Result<ReaderOpening, CredentialError> {
+        Ok(ReaderOpening {
+            url: configured.clone(),
+            iam_endpoint: None,
+            token_label: None,
+        })
+    }
+
+    fn refresh(
+        &self,
+        _pool: Arc<NativePool>,
+        _url: SecretString,
+        _side: PoolSide,
+    ) -> Arc<dyn CredentialRefresh> {
+        Arc::<CountingRefresh>::clone(&self.0)
+    }
 }
 
 pub(super) struct ConfigDatabase {
@@ -93,6 +124,7 @@ pub(super) struct ConfigDatabase {
     pool: Pool,
     pub(super) serving: Arc<NativePool>,
     pub(super) handle: DatabaseHandle,
+    pub(super) url: SecretString,
 }
 
 impl ConfigDatabase {
@@ -105,6 +137,7 @@ impl ConfigDatabase {
             availability: Arc::new(Availability::default()),
         };
         Self {
+            url: native_url(fixture.options.url.expose_secret()),
             fixture,
             pool,
             serving,
@@ -118,6 +151,7 @@ impl ConfigDatabase {
             pool,
             serving,
             handle,
+            ..
         } = self;
         drop(handle);
         drop(serving);
@@ -209,7 +243,7 @@ pub(super) fn lifecycle_inputs() -> LifecycleInputs {
 }
 
 async fn open_fixture(
-    refresh: Option<Arc<dyn CredentialRefresh>>,
+    credentials: Option<Arc<dyn PoolCredentials>>,
 ) -> (PostgresFixture, OpenDatabase) {
     let fixture = provision_fixture(Vec::new()).await;
     let environment = environment_map(&[("DATABASE_URL", fixture.options.url.expose_secret())]);
@@ -218,7 +252,7 @@ async fn open_fixture(
     let opened = open_database(
         &config,
         &environment,
-        refresh,
+        credentials,
         availability,
         lifecycle_inputs(),
     )
@@ -386,9 +420,8 @@ async fn open_database_handle_reads_seeded_row() {
 #[tokio::test]
 async fn running_stops_heartbeat_refresh_pool_once() {
     let refresh_impl = Arc::new(CountingRefresh::default());
-    let cloned_refresh = Arc::clone(&refresh_impl);
-    let refresh: Arc<dyn CredentialRefresh> = cloned_refresh;
-    let (fixture, opened) = open_fixture(Some(refresh)).await;
+    let counting = CountingCredentials(Arc::clone(&refresh_impl));
+    let (fixture, opened) = open_fixture(Some(Arc::new(counting))).await;
     let OpenDatabase {
         mut running,
         handle,
@@ -441,6 +474,7 @@ async fn shutdown_calls_the_stop_steps_once() {
         heartbeat: None,
         refresh: Some(refresh),
         pool: None,
+        reader: None,
     };
     running.shutdown().await;
     assert_eq!(refresh_impl.starts.load(Ordering::SeqCst), 0);
