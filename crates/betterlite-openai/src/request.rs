@@ -77,6 +77,9 @@ impl ChatRequest {
         let mut request: Self = serde_json::from_slice(bytes)?;
         let raw: HeaderFields = serde_json::from_slice(bytes)?;
         let passthrough = &mut request.passthrough;
+        passthrough.shift_remove("weights");
+        passthrough.shift_remove("_router_weights");
+        passthrough.shift_remove("router_settings_override");
         for (name, entries) in [
             ("headers", raw.headers),
             ("extra_headers", raw.extra_headers),
