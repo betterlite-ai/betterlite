@@ -32,6 +32,7 @@ scope:
     - tools/oracle/src/helpers/guardrails/b3815.rs
     - tools/oracle/src/helpers/guardrails/b3815/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-config/src/sections/guardrail_params/params.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_end_user_permission/__init__.py
