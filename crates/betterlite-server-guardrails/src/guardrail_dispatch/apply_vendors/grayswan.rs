@@ -36,7 +36,7 @@ pub(super) fn build(
 }
 
 vendor_hook!(GraySwanHook { guard: GraySwanGuardrail }; "GraySwanGuardrail";
-(inputs, data, input_type, log) {
+(hook, inputs, data, input_type, log) {
     let dynamic = hook.guard.base.dynamic_request_body_params(&*data)?;
     let encoded = serde_json::to_vec(&dynamic)
         .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
@@ -56,7 +56,7 @@ vendor_hook!(GraySwanHook { guard: GraySwanGuardrail }; "GraySwanGuardrail";
         metadata,
         request_history,
     };
-    let outcome = self
+    let outcome = hook
         .guard
         .apply_guardrail(
             gray_input,
@@ -75,7 +75,7 @@ vendor_hook!(GraySwanHook { guard: GraySwanGuardrail }; "GraySwanGuardrail";
                 replaced.texts = Some(result.texts);
                 Ok(replaced)
             }
-            GraySwanVerdict::ShortCircuited { violation_message } => Err(self
+            GraySwanVerdict::ShortCircuited { violation_message } => Err(hook
                 .guard
                 .base
                 .passthrough_failure(&violation_message, &*data, None, None)),

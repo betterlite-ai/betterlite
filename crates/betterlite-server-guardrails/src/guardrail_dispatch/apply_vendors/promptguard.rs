@@ -20,7 +20,7 @@ pub(super) fn build(
 }
 
 vendor_hook!(PromptGuardHook { guard: PromptGuardGuardrail }; "PromptGuardGuardrail";
-(inputs, _data, input_type, _log) {
+(hook, inputs, _data, input_type, _log) {
     match hook.guard.apply_guardrail(inputs, input_type).await {
         Ok(processed) => Ok(processed),
         Err(error) => {

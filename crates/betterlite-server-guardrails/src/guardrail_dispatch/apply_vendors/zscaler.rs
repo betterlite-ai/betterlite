@@ -25,7 +25,7 @@ pub(super) fn build(
 }
 
 vendor_hook!(ZscalerHook { guard: ZscalerAiGuard }; "ZscalerAIGuard";
-(inputs, data, input_type, _log) {
+(hook, inputs, data, input_type, _log) {
     let selected = Inputs {
         texts: inputs.texts.clone().unwrap_or_default(),
         rest: BTreeMap::new(),

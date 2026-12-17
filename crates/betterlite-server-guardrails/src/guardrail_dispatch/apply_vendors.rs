@@ -26,7 +26,7 @@ use crate::guardrails::callback_caps::traits::{
 
 macro_rules! vendor_hook {
     ($hook:ident { $($field:ident: $ty:ty),* $(,)? }; $class:literal;
-        ($inputs:ident, $data:ident, $input_type:ident, $log:ident) $body:block) => {
+        ($this:ident, $inputs:ident, $data:ident, $input_type:ident, $log:ident) $body:block) => {
         struct $hook {
             $($field: $ty),*
         }
@@ -44,7 +44,7 @@ macro_rules! vendor_hook {
                 $input_type: super::GuardrailInputType,
                 $log: Option<&'call mut super::GuardrailLogTarget>,
             ) -> super::HookFuture<'call, super::GuardrailApiInputs> {
-                let hook = self;
+                let $this = self;
                 Box::pin(async move $body)
             }
         }

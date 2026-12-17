@@ -43,7 +43,7 @@ pub(super) fn build(
 }
 
 vendor_hook!(BlockCodeHook { guard: Arc<BlockCodeExecutionGuardrail>, sink: Arc<dyn GuardrailSpanSink + Send + Sync> }; "BlockCodeExecutionGuardrail";
-(inputs, data, input_type, log) {
+(hook, inputs, data, input_type, log) {
     let mut context = GuardrailRecordContext {
         base: &hook.guard.base,
         request_data: data,

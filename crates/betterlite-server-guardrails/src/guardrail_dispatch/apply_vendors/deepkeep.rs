@@ -76,7 +76,7 @@ pub(super) fn build(
 }
 
 vendor_hook!(DeepKeepHook { guard: DeepKeepGuardrail, base: GuardrailBase }; "DeepKeepGuardrail";
-(inputs, data, input_type, log) {
+(hook, inputs, data, input_type, log) {
     let body = match data.get("body") {
         Some(GuardrailValue::Object(fields)) => fields.clone(),
         _ => Object::new(),

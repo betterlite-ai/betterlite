@@ -27,7 +27,7 @@ pub(super) fn build(
 }
 
 vendor_hook!(QualifireHook { guard: QualifireGuardrail }; "QualifireGuardrail";
-(inputs, data, input_type, _log) {
+(hook, inputs, data, input_type, _log) {
     let outcome = hook.guard.apply_guardrail(inputs, &*data, input_type).await;
     match outcome {
         Ok(processed) => Ok(processed),

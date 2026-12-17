@@ -25,12 +25,12 @@ pub(super) fn build(
 }
 
 vendor_hook!(SingulrHook { guard: SingulrGuardrail, name: String }; "SingulrGuardrail";
-(inputs, data, input_type, log) {
+(hook, inputs, data, input_type, log) {
     let call_type = log_text(log.as_deref(), "call_type");
     let logging = log
         .is_some()
         .then_some(SingulrLoggingObject { call_type: call_type.as_deref() });
-    match self
+    match hook
         .guard
         .apply_guardrail(inputs, &*data, input_type, logging.as_ref())
         .await

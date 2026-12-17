@@ -71,13 +71,13 @@ pub(super) fn build(
 
 pub(super) fn guardrail_timeout(seconds: Option<i64>) -> Duration {
     match seconds {
-        Some(seconds) if seconds > 0 => Duration::from_secs(seconds.unsigned_abs()),
-        _ => section::DEFAULT_GUARDRAIL_TIMEOUT,
+        Some(positive @ 1..) => Duration::from_secs(positive.unsigned_abs()),
+        Some(_) | None => section::DEFAULT_GUARDRAIL_TIMEOUT,
     }
 }
 
 vendor_hook!(AktoHook { guard: AktoMirroring, event_hook: LitellmParamsMode }; "AktoGuardrail";
-(inputs, data, input_type, _log) {
+(hook, inputs, data, input_type, _log) {
     let encode_failure = |error: serde_json::Error| GuardrailFailure::Other(error.to_string());
     let arguments = AktoInputs {
         texts: inputs.texts.clone().unwrap_or_default(),
@@ -108,7 +108,13 @@ vendor_hook!(AktoHook { guard: AktoMirroring, event_hook: LitellmParamsMode }; "
                 status: status.as_u16(),
                 detail: match detail {
                     GuardrailValue::Text(text) => text,
-                    other => serde_json::to_string(&other)
+                    other @ (GuardrailValue::Null
+                    | GuardrailValue::Boolean(_)
+                    | GuardrailValue::SignedInteger(_)
+                    | GuardrailValue::UnsignedInteger(_)
+                    | GuardrailValue::Decimal(_)
+                    | GuardrailValue::Array(_)
+                    | GuardrailValue::Object(_)) => serde_json::to_string(&other)
                         .unwrap_or_else(|_error| "Blocked by Akto Guardrails".to_owned()),
                 },
             })
