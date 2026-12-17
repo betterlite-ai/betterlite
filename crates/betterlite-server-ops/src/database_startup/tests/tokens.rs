@@ -155,6 +155,38 @@ async fn azure_tokens_request_the_postgresql_scope() {
 }
 
 #[tokio::test]
+async fn azure_tokens_refuse_an_incomplete_credential() {
+    use crate::redis_cloud_auth::tests::production_grants;
+    use crate::redis_cloud_auth::tests::production_io;
+    use betterlite_azure::azure_default_chain::environment::ChainEnvironment;
+    use betterlite_db::database_tokens::provider::AZURE_POSTGRESQL_SCOPE;
+
+    let pairs = [
+        ("AZURE_CREDENTIAL", "ClientSecretCredential"),
+        ("AZURE_CLIENT_ID", "client"),
+        ("AZURE_CLIENT_SECRET", "secret"),
+    ];
+    let variables = environment(&pairs);
+    let settings = config(&pairs);
+    let chain = ChainEnvironment::from_settings(&settings.sections.azure_default_chain, &variables);
+    let io = production_io(r#"{"access_token":"unused","expires_in":3600}"#, 1);
+    let factory = SdkAzureTokens {
+        grants: Some(Arc::new(production_grants(&io, chain.clone()))),
+        environment: chain,
+    };
+    let Err(refused) = factory.build(AZURE_POSTGRESQL_SCOPE) else {
+        panic!("a client secret credential without a tenant does not build");
+    };
+    assert!(matches!(
+        refused,
+        DefaultChainError::MissingEnvironment {
+            variable: "AZURE_TENANT_ID"
+        }
+    ));
+    assert!(io.forms().is_empty());
+}
+
+#[tokio::test]
 async fn production_azure_tokens_prepare_the_configured_provider() {
     let pairs = [
         ("AZURE_POSTGRESQL_AUTH", "true"),

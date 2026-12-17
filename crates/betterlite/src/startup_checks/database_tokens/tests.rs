@@ -74,3 +74,31 @@ async fn environment_tokens_write_the_minted_writer_url() {
         .expect("the applier runs away from the runtime");
     assert_eq!(pooled, before);
 }
+
+#[tokio::test]
+async fn environment_tokens_keep_the_cause_of_a_failed_setup() {
+    let toggles = TokenToggles {
+        iam_token_db_auth: true,
+        azure_postgresql_auth: true,
+    };
+    let mut conflicting = environment(false);
+    conflicting.insert("AZURE_POSTGRESQL_AUTH".to_owned(), "true".to_owned());
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || EnvironmentTokens.apply(&mut conflicting, toggles));
+    let failure = tasks
+        .join_next()
+        .await
+        .expect("the applier task was spawned")
+        .expect("the applier runs away from the runtime")
+        .expect_err("both token switches are refused");
+    assert!(
+        failure
+            .message
+            .starts_with("the database token providers could not be built: ")
+    );
+    assert!(
+        failure
+            .message
+            .ends_with("IAM_TOKEN_DB_AUTH and AZURE_POSTGRESQL_AUTH are both enabled, but the database password can only come from one token source. Keep IAM_TOKEN_DB_AUTH for AWS RDS IAM auth, or AZURE_POSTGRESQL_AUTH for Azure Database for PostgreSQL with Microsoft Entra ID, and unset the other one.")
+    );
+}
