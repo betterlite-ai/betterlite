@@ -113,31 +113,20 @@ pub struct OwnedConfigDatabase {
     pub publisher: RedisParamChangePublisher,
 }
 
-#[async_trait]
-impl ConfigStateDatabase for OwnedConfigDatabase {
-    fn seal_environment(
-        &self,
-        values: &BTreeMap<String, JsonValue>,
-    ) -> Result<BTreeMap<String, JsonValue>, ConfigStateError> {
-        let cache = ConfigParamCache {
-            cache: self.config_cache.as_ref(),
-            ttl_seconds: self.config_ttl_seconds,
-        };
-        let invalidator = ConfigParamCacheInvalidator {
-            cache: &cache,
-            publisher: &self.publisher,
-        };
-        let database = DatabaseConfigState {
-            store: self.store.as_ref(),
-            cipher: self.cipher.as_ref(),
-            invalidator: &invalidator,
-        };
-        database.seal_environment(values)
-    }
+#[derive(Clone, Copy)]
+enum OwnedWrite<'write> {
+    Section(&'write SectionWrite),
+    ConfigRows(&'write [(String, JsonValue)]),
+    Environment {
+        sealed: &'write BTreeMap<String, JsonValue>,
+        deleted: &'write BTreeSet<String>,
+    },
+}
 
-    async fn merge_section(
+impl OwnedConfigDatabase {
+    async fn write(
         &self,
-        write: &SectionWrite,
+        operation: OwnedWrite<'_>,
     ) -> Result<Option<BTreeMap<String, JsonValue>>, ConfigStateError> {
         let cache = ConfigParamCache {
             cache: self.config_cache.as_ref(),
@@ -152,24 +141,53 @@ impl ConfigStateDatabase for OwnedConfigDatabase {
             cipher: self.cipher.as_ref(),
             invalidator: &invalidator,
         };
-        database.merge_section(write).await
+        match operation {
+            OwnedWrite::Section(write) => database.merge_section(write).await,
+            OwnedWrite::ConfigRows(rows) => {
+                database.insert_config(rows).await?;
+                Ok(None)
+            }
+            OwnedWrite::Environment { sealed, deleted } => {
+                database
+                    .merge_environment_variables(sealed, deleted)
+                    .await?;
+                Ok(None)
+            }
+        }
     }
+}
 
-    async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
-        let cache = ConfigParamCache {
+#[async_trait]
+impl ConfigStateDatabase for OwnedConfigDatabase {
+    fn seal_environment(
+        &self,
+        values: &BTreeMap<String, JsonValue>,
+    ) -> Result<BTreeMap<String, JsonValue>, ConfigStateError> {
+        let config_cache = ConfigParamCache {
             cache: self.config_cache.as_ref(),
             ttl_seconds: self.config_ttl_seconds,
         };
-        let invalidator = ConfigParamCacheInvalidator {
-            cache: &cache,
+        let cache_invalidator = ConfigParamCacheInvalidator {
+            cache: &config_cache,
             publisher: &self.publisher,
         };
-        let database = DatabaseConfigState {
+        DatabaseConfigState {
             store: self.store.as_ref(),
             cipher: self.cipher.as_ref(),
-            invalidator: &invalidator,
-        };
-        database.insert_config(rows).await
+            invalidator: &cache_invalidator,
+        }
+        .seal_environment(values)
+    }
+
+    async fn merge_section(
+        &self,
+        write: &SectionWrite,
+    ) -> Result<Option<BTreeMap<String, JsonValue>>, ConfigStateError> {
+        self.write(OwnedWrite::Section(write)).await
+    }
+
+    async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
+        self.write(OwnedWrite::ConfigRows(rows)).await.map(drop)
     }
 
     async fn merge_environment_variables(
@@ -177,20 +195,9 @@ impl ConfigStateDatabase for OwnedConfigDatabase {
         sealed: &BTreeMap<String, JsonValue>,
         deleted: &BTreeSet<String>,
     ) -> Result<(), ConfigStateError> {
-        let cache = ConfigParamCache {
-            cache: self.config_cache.as_ref(),
-            ttl_seconds: self.config_ttl_seconds,
-        };
-        let invalidator = ConfigParamCacheInvalidator {
-            cache: &cache,
-            publisher: &self.publisher,
-        };
-        let database = DatabaseConfigState {
-            store: self.store.as_ref(),
-            cipher: self.cipher.as_ref(),
-            invalidator: &invalidator,
-        };
-        database.merge_environment_variables(sealed, deleted).await
+        self.write(OwnedWrite::Environment { sealed, deleted })
+            .await
+            .map(drop)
     }
 }
 
