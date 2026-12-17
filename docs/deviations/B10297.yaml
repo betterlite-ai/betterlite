@@ -1,0 +1,6 @@
+task: B10297
+deviations:
+  - what: The collector runs as the proxy CLI's collector subcommand, so the proxy's options (--config, --host, --port and the rest) resolve first and reach the lifespan through WORKER_CONFIG, the same way they reach the proxy.
+    why: LiteLLM's python -m litellm.proxy.collector reads only the environment, and its startup then reads a config only from CONFIG_FILE_PATH or WORKER_CONFIG. Going through run_cli keeps one config path for the proxy and the collector, which the task asks for.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/collector.py#L196-L216
+kept_bugs: []
