@@ -66,15 +66,19 @@ async fn legacy_failure_logger_releases_global_and_key_only_once() {
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
     let error = upstream_error("upstream failed");
     let options = delivery_options("global-call", &[]);
-    for _delivery in 0_u8..2_u8 {
-        let metadata = failure_metadata_for(&admitted, &hash);
-        let _event = deliver_failure(&fixture, &error, metadata, &options).await;
-        assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-        assert_eq!(
-            read_entry(&fixture.limiter, "global_max_parallel_requests").await,
-            Some(LegacyCacheValue::Count(0))
-        );
-    }
+    let metadata = failure_metadata_for(&admitted, &hash);
+    let _first = deliver_failure(&fixture, &error, metadata.clone(), &options).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+    assert_eq!(
+        read_entry(&fixture.limiter, "global_max_parallel_requests").await,
+        Some(LegacyCacheValue::Count(0))
+    );
+    let _repeated = deliver_failure(&fixture, &error, metadata, &options).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+    assert_eq!(
+        read_entry(&fixture.limiter, "global_max_parallel_requests").await,
+        Some(LegacyCacheValue::Count(0))
+    );
     let stashes = &fixture.limiter.handler.stashes;
     assert!(stashes.slot(Some("global-call")).get().is_none());
 }
