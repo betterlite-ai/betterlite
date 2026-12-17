@@ -29,7 +29,6 @@ use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::atomic_counter::value::CounterValueError;
 use betterlite_rate_limit::limiter_records::{CacheCounterValue, ScriptReply};
-use betterlite_rate_limit::rate_limit_window_store::CounterScript as _;
 use betterlite_rate_limit::session_iteration_limits::INCREMENT_ITERATIONS_SCRIPT;
 use betterlite_rate_limit::session_iteration_limits::error::SessionIterationLimitError;
 use betterlite_redact::structured::Payload;

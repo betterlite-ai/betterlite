@@ -31,7 +31,7 @@ use crate::guardrails::hook_execution::sensitive_route::SensitiveRouting;
 use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::adapters::prompt_cache::PromptCacheHook;
 use crate::proxy_logging::adapters::skills::SkillsHook;
-use crate::proxy_logging::session_hooks::SessionHooks;
+use crate::proxy_logging::session_hooks::{SensitiveRoutingHook, SessionBudgetHook, SessionHooks};
 use crate::proxy_router::handle::RouterHandle;
 
 pub(super) const PRE_CALL_OVERRIDES: HookOverrides = HookOverrides {
@@ -137,10 +137,14 @@ struct PromptCacheObjects {
 }
 
 fn session_objects(hooks: &SessionHooks) -> SessionObjects {
-    let budget_callback: Arc<dyn ProxyCallback> = Arc::clone(&hooks.session_budget);
-    let budget_logger: Arc<dyn CallbackLogger> = Arc::clone(&hooks.session_budget);
-    let routing_callback: Arc<dyn ProxyCallback> = Arc::clone(&hooks.sensitive_routing);
-    let routing_object: Arc<dyn SensitiveRouting> = Arc::clone(&hooks.sensitive_routing);
+    let budget_callback: Arc<dyn ProxyCallback> =
+        Arc::<SessionBudgetHook>::clone(&hooks.session_budget);
+    let budget_logger: Arc<dyn CallbackLogger> =
+        Arc::<SessionBudgetHook>::clone(&hooks.session_budget);
+    let routing_callback: Arc<dyn ProxyCallback> =
+        Arc::<SensitiveRoutingHook>::clone(&hooks.sensitive_routing);
+    let routing_object: Arc<dyn SensitiveRouting> =
+        Arc::<SensitiveRoutingHook>::clone(&hooks.sensitive_routing);
     SessionObjects {
         budget_callback,
         budget_logger,
@@ -151,8 +155,8 @@ fn session_objects(hooks: &SessionHooks) -> SessionObjects {
 
 fn prompt_cache_objects(hook: PromptCacheHook) -> PromptCacheObjects {
     let shared = Arc::new(hook);
-    let callback: Arc<dyn ProxyCallback> = Arc::clone(&shared);
-    let logger: Arc<dyn CallbackLogger> = Arc::clone(&shared);
+    let callback: Arc<dyn ProxyCallback> = Arc::<PromptCacheHook>::clone(&shared);
+    let logger: Arc<dyn CallbackLogger> = Arc::<PromptCacheHook>::clone(&shared);
     PromptCacheObjects { callback, logger }
 }
 
@@ -252,7 +256,7 @@ pub fn builtin_hooks(inputs: BuiltinHookInputs) -> BuiltinHooks {
     let cache_control: Arc<dyn ProxyCallback> = Arc::new(CacheControlCheck);
     let responses_id: Arc<dyn ProxyCallback> = Arc::new(ResponsesIDSecurity);
     let max_iterations = max_iterations_handler(usage_cache, router, agents, environment.as_ref());
-    let skills_callback: Arc<dyn ProxyCallback> = Arc::clone(&skills_hook);
+    let skills_callback: Arc<dyn ProxyCallback> = Arc::<SkillsHook>::clone(&skills_hook);
     let entries = hook_entries(
         &sessions,
         &prompt_cache,
