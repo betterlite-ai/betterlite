@@ -17,6 +17,6 @@ pub fn initialize_mcp_end_user_permission(
     McpEndUserPermissionArgs {
         guardrail_name: guardrail_name.unwrap_or_default().to_owned(),
         event_hook: params.mode.clone(),
-        default_on: params.base.fields.default_on.unwrap_or(true),
+        default_on: params.raw_default_on.unwrap_or(true),
     }
 }

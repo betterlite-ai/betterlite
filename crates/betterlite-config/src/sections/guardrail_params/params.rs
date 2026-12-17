@@ -20,6 +20,9 @@ pub struct LitellmParams {
     pub decision_model: Option<String>,
     pub checks: Option<GuardrailChecks>,
     pub mode: LitellmParamsMode,
+    // default_on as the entry wrote it, before the decoder fills a missing or null one with false
+    #[serde(skip)]
+    pub raw_default_on: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +113,19 @@ impl TryFrom<OpaqueParams> for LitellmParams {
 
     fn try_from(params: OpaqueParams) -> Result<Self, Self::Error> {
         let mut map = params.0;
+        let raw_default_on = match map.get("default_on") {
+            Some(GuardrailValue::Boolean(enabled)) => Some(*enabled),
+            None
+            | Some(
+                GuardrailValue::Null
+                | GuardrailValue::SignedInteger(_)
+                | GuardrailValue::UnsignedInteger(_)
+                | GuardrailValue::Decimal(_)
+                | GuardrailValue::Text(_)
+                | GuardrailValue::Array(_)
+                | GuardrailValue::Object(_),
+            ) => None,
+        };
         normalize(&mut map)?;
         let declared: BTreeMap<String, GuardrailValue> = PARAM_KEYS
             .iter()
@@ -133,6 +149,7 @@ impl TryFrom<OpaqueParams> for LitellmParams {
             decision_model: fields.decision_model,
             checks: fields.checks,
             mode: fields.mode,
+            raw_default_on,
         })
     }
 }
