@@ -129,7 +129,6 @@ async fn legacy_failure_logger_frees_slot_when_admitted_payload_fields_are_exclu
 async fn legacy_own_rejection_and_its_failure_logger_release_nothing(#[case] fields: &[&str]) {
     let (fixture, _auth, hash, _first, refused_data, refused) =
         admitted_pair("call-first", "call-refused").await;
-    assert_rate_limit_rejection(refused.clone());
     let metadata = failure_metadata_for(&refused_data, &hash);
     let excluded_fields = excluded(fields);
     let event = deliver_failure(
@@ -150,6 +149,7 @@ async fn legacy_own_rejection_and_its_failure_logger_release_nothing(#[case] fie
     let stashes = &fixture.limiter.handler.stashes;
     assert!(stashes.slot(Some("call-first")).get().is_some());
     assert!(stashes.slot(Some("call-refused")).get().is_none());
+    assert_rate_limit_rejection(refused);
 }
 
 #[tokio::test]
@@ -182,7 +182,6 @@ async fn legacy_calls_sharing_a_key_release_only_their_own_slots() {
 async fn legacy_refused_call_reusing_an_active_call_id_releases_through_the_shared_entry() {
     let (fixture, _auth, hash, _first, refused_data, refused) =
         admitted_pair("call-shared", "call-shared").await;
-    assert_rate_limit_rejection(refused.clone());
     let stashes = &fixture.limiter.handler.stashes;
     assert!(stashes.slot(Some("call-shared")).get().is_some());
     let _event = deliver_failure(
@@ -195,6 +194,7 @@ async fn legacy_refused_call_reusing_an_active_call_id_releases_through_the_shar
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
     assert!(stashes.slot(Some("call-shared")).get().is_none());
+    assert_rate_limit_rejection(refused);
 }
 
 #[tokio::test]
@@ -294,7 +294,6 @@ async fn legacy_global_rejection_failure_keeps_global_and_key_counts() {
     let refused = run_pre_call(&fixture.limiter, &auth, &refused_data)
         .await
         .expect_err("the third call exceeds the global cap");
-    assert_rate_limit_rejection(refused.clone());
     let metadata = failure_metadata_for(&refused_data, &hash);
     let _event = deliver_failure(
         &fixture,
@@ -313,6 +312,7 @@ async fn legacy_global_rejection_failure_keeps_global_and_key_counts() {
     assert!(stashes.slot(Some("global-1")).get().is_some());
     assert!(stashes.slot(Some("global-2")).get().is_some());
     assert!(stashes.slot(Some("global-3")).get().is_none());
+    assert_rate_limit_rejection(refused);
 }
 
 #[tokio::test]
@@ -369,7 +369,6 @@ async fn legacy_failure_logger_keeps_slot_when_rejection_gains_call_id_during_lo
     let refused = run_pre_call(&fixture.limiter, &caller_auth, &refused_data)
         .await
         .expect_err("the second call is refused");
-    assert_rate_limit_rejection(refused.clone());
     let event = deliver_failure(
         &fixture,
         &refused,
@@ -385,4 +384,5 @@ async fn legacy_failure_logger_keeps_slot_when_rejection_gains_call_id_during_lo
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
     let stashes = &fixture.limiter.handler.stashes;
     assert!(stashes.slot(Some("call-active")).get().is_some());
+    assert_rate_limit_rejection(refused);
 }

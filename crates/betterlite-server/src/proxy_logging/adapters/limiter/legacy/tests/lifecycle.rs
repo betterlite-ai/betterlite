@@ -115,7 +115,7 @@ async fn legacy_success_logger_cleans_admission_when_call_id_excluded() {
 }
 
 #[tokio::test]
-async fn legacy_success_hook_settles_its_side_when_settlement_errors() {
+async fn legacy_success_logger_retires_admission_without_the_hook() {
     let fixture = fixture();
     let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&caller_auth);
@@ -125,9 +125,6 @@ async fn legacy_success_hook_settles_its_side_when_settlement_errors() {
         r#"{"model":"gpt-test","litellm_call_id":"call-broken"}"#,
     )
     .await;
-    log_success(&fixture, "call-broken", &hash, &[]).await;
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("call-broken")).get().is_some());
     let error = fixture
         .limiter
         .proxy_hook
@@ -135,7 +132,36 @@ async fn legacy_success_hook_settles_its_side_when_settlement_errors() {
         .await
         .expect_err("the post-call needs the authenticated key");
     assert_eq!(exception(error).code, "500");
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-broken")).get().is_some());
+    log_success(&fixture, "call-broken", &hash, &[]).await;
     assert!(stashes.slot(Some("call-broken")).get().is_none());
+}
+
+#[tokio::test]
+async fn legacy_logger_only_successes_leave_no_entries() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
+    let hash = hashed_key(&caller_auth);
+    let _first = admit_data(
+        &fixture,
+        &caller_auth,
+        r#"{"model":"gpt-test","litellm_call_id":"rerank-first"}"#,
+    )
+    .await;
+    let _second = admit_data(
+        &fixture,
+        &caller_auth,
+        r#"{"model":"gpt-test","litellm_call_id":"rerank-second"}"#,
+    )
+    .await;
+    log_success(&fixture, "rerank-first", &hash, &[]).await;
+    log_success(&fixture, "rerank-second", &hash, &[]).await;
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("rerank-first")).get().is_none());
+    assert!(stashes.slot(Some("rerank-second")).get().is_none());
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
 
 #[tokio::test]

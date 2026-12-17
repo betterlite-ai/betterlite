@@ -144,14 +144,11 @@ impl ProxyCallback for LegacyHandler {
 
     async fn post_call_success(
         &self,
-        data: &mut JsonMap,
+        _data: &mut JsonMap,
         user_api_key_dict: Option<&UserAPIKeyAuth>,
         response: JsonValue,
     ) -> Result<Option<JsonValue>, ProxyHookError> {
-        let outcome = self.settle_post_call(user_api_key_dict, response).await;
-        let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
-        self.stashes.finish_success(call_id, true);
-        outcome
+        self.settle_post_call(user_api_key_dict, response).await
     }
 }
 
@@ -184,7 +181,8 @@ impl CallbackLogger for LegacyHandler {
             parent_otel_span: None,
         };
         log_success_event(&self.admission.handler, self.counters.as_ref(), &success).await;
-        self.stashes.finish_success(call_id, false);
+        // LiteLLM settles the request count in this logger alone, so its admission ends here
+        let _retired = self.stashes.remove(call_id);
         Ok(())
     }
 
