@@ -1,9 +1,11 @@
+use std::net::Ipv4Addr;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use deadpool_postgres::{Client, Hook, Metrics, PoolError};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::net::TcpListener;
 
 use crate::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
 use crate::database_refresh::native::{NativePool, NativePoolError, NativePoolProvider};
@@ -292,4 +294,30 @@ async fn native_switch_url_keeps_the_old_url_when_refused() {
     drop(session);
     pool.close();
     fixture.close_async().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_switch_url_times_out_on_a_silent_host() {
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("a local listener binds");
+    let port = silent
+        .local_addr()
+        .expect("the listener has an address")
+        .port();
+    let pool = native_pool(
+        &secret("postgresql://user:password@127.0.0.1:5432/database?sslmode=disable"),
+        1,
+    );
+    let silent_url =
+        format!("postgresql://user:password@127.0.0.1:{port}/database?sslmode=disable");
+    let error = pool
+        .switch_url(&secret(&silent_url))
+        .await
+        .expect_err("a host that never answers the startup message times out");
+    assert!(matches!(error, NativePoolError::Timeout), "{error:?}");
+    let current = pool.connector.current.lock().unwrap();
+    assert_eq!(current.config.get_ports(), [5432_u16]);
+    drop(current);
+    pool.close();
 }

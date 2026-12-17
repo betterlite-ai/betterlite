@@ -4,12 +4,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::{DateTime, Utc};
 use futures_util::FutureExt as _;
 use secrecy::SecretString;
+use tokio::time::timeout as time_limit;
 
 use crate::database_refresh::access::RefreshTrigger as _;
 use crate::database_refresh::endpoint::DatabaseUrlSlot;
 use crate::database_refresh::generation::{log_prefix, token_label};
 use crate::database_refresh::native::{NativePool, NativePoolError, NativePoolProvider};
-use crate::database_refresh::native_connect::NativeUrlSwitch as _;
+use crate::database_refresh::native_connect::{CONNECT_LIMIT, NativeUrlSwitch as _};
 use crate::database_refresh::native_recreate::NativePoolRecreate as _;
 use crate::database_refresh::replacement::ReplacementError;
 use crate::database_replica::lifecycle::{ReaderRecreateError, reader_url};
@@ -65,7 +66,10 @@ where
                 .switch_url(url)
                 .await
                 .map_err(|source| ReplacementError::Connect { source })?;
-            if let Err(source) = self.pool.recreate_locked(None).await {
+            let recreated = time_limit(CONNECT_LIMIT, self.pool.recreate_locked(None))
+                .await
+                .unwrap_or_else(|_elapsed| Err(NativePoolError::Timeout));
+            if let Err(source) = recreated {
                 *current.lock().unwrap_or_else(PoisonError::into_inner) = previous;
                 return Err(ReplacementError::Connect { source });
             }
@@ -73,7 +77,7 @@ where
         })
     }
 
-    fn record_refresh(&self, at: DateTime<Utc>) {
+    fn mark_refreshed(&self, at: DateTime<Utc>) {
         *self
             .last_refresh_time
             .lock()
@@ -84,11 +88,11 @@ where
         self.log_prefix.as_str()
     }
 
-    fn token_label(&self) -> &'static str {
+    fn credential_label(&self) -> &'static str {
         token_label(self.token_auth)
     }
 
-    fn iam_token_db_auth(&self) -> bool {
+    fn refreshes_tokens(&self) -> bool {
         self.token_auth.is_some()
     }
 }

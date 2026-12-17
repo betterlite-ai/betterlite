@@ -31,13 +31,13 @@ where
         url: &'target SecretString,
     ) -> TargetFuture<'target, PoolError, CallbackError>;
 
-    fn record_refresh(&self, at: DateTime<Utc>);
+    fn mark_refreshed(&self, at: DateTime<Utc>);
 
     fn log_prefix(&self) -> &str;
 
-    fn token_label(&self) -> &'static str;
+    fn credential_label(&self) -> &'static str;
 
-    fn iam_token_db_auth(&self) -> bool;
+    fn refreshes_tokens(&self) -> bool;
 }
 
 impl<P, T, C> RefreshTarget<P::Error, C> for PoolGeneration<P, T, C>
@@ -62,7 +62,7 @@ where
         Box::pin(replace_locked(self, url, None))
     }
 
-    fn record_refresh(&self, at: DateTime<Utc>) {
+    fn mark_refreshed(&self, at: DateTime<Utc>) {
         Self::record_refresh(self, at);
     }
 
@@ -70,11 +70,11 @@ where
         self.options.log_prefix.as_str()
     }
 
-    fn token_label(&self) -> &'static str {
+    fn credential_label(&self) -> &'static str {
         token_label(self.options.token_auth)
     }
 
-    fn iam_token_db_auth(&self) -> bool {
+    fn refreshes_tokens(&self) -> bool {
         self.options.token_auth.is_some()
     }
 }

@@ -1,10 +1,13 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use deadpool_postgres::{Connect, Manager, ManagerConfig, PoolError};
+use futures_util::TryFutureExt as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::JoinHandle;
+use tokio::time::timeout as time_limit;
 use tokio_postgres::{Client, Config, Error};
 use tokio_util::task::TaskTracker;
 
@@ -12,6 +15,9 @@ use crate::database_tls::options::{NativeConnectionOptions, native_connection_op
 
 use super::handle::PoolFuture;
 use super::native::{NativePool, NativePoolError};
+
+// Startup bounds its first sessions by this, and a URL switch holds the recreate gate, so its test connection gets the same limit.
+pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 type SessionFuture<'connector> =
     Pin<Box<dyn Future<Output = Result<(Client, JoinHandle<()>), Error>> + Send + 'connector>>;
@@ -29,11 +35,9 @@ impl Connect for NativeConnector {
         Box::pin(async move {
             let (client, connection) = options.config.connect(options.tls.clone()).await?;
             // the session's wrapper aborts this task when deadpool drops the session
-            let task = self.sessions.spawn(async move {
-                if let Err(error) = connection.await {
-                    tracing::warn!(target: "deadpool.postgres", "Connection error: {error}");
-                }
-            });
+            let task = self.sessions.spawn(connection.unwrap_or_else(
+                |error| tracing::warn!(target: "deadpool.postgres", "Connection error: {error}"),
+            ));
             Ok((client, task))
         })
     }
@@ -67,10 +71,9 @@ impl NativeUrlSwitch for NativePool {
                 .map_err(|source| NativePoolError::Options { source })?;
             // tokio_postgres can't build an Error, so the new URL proves itself here, outside the pool, before any session uses it
             let (client, connection) =
-                options
-                    .config
-                    .connect(options.tls.clone())
+                time_limit(CONNECT_LIMIT, options.config.connect(options.tls.clone()))
                     .await
+                    .map_err(|_elapsed| NativePoolError::Timeout)?
                     .map_err(|source| NativePoolError::Open {
                         source: PoolError::Backend(source),
                     })?;

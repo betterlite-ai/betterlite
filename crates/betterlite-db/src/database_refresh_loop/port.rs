@@ -174,7 +174,7 @@ where
         let target = self.attached()?;
         let _reconnection = target.hold().await;
         let prefix = target.log_prefix();
-        let label = target.token_label();
+        let label = target.credential_label();
         let current = self.url.snapshot();
         let query = RefreshQuery {
             kind: self.auth_kind,
@@ -198,7 +198,7 @@ where
                     .replace_held(&url)
                     .await
                     .map_err(|source| RefreshError::Replace { source })?;
-                target.record_refresh(self.clock.now());
+                target.mark_refreshed(self.clock.now());
                 tracing::info!("{prefix}{label} refreshed successfully.");
             }
             None => {

@@ -199,7 +199,7 @@ where
     G: RefreshTarget<P::Error, C>,
 {
     pub fn start(&self) {
-        if !self.generation.iam_token_db_auth() {
+        if !self.generation.refreshes_tokens() {
             tracing::debug!("Database token auth not enabled, skipping token refresh task");
             return;
         }
@@ -216,7 +216,7 @@ where
             let stop = Arc::new(Notify::new());
             let mut tasks = JoinSet::new();
             let prefix = self.generation.log_prefix().to_owned();
-            let label = self.generation.token_label();
+            let label = self.generation.credential_label();
             tasks.spawn(refresh_loop(
                 Arc::clone(&self.port),
                 prefix.clone(),
@@ -256,7 +256,7 @@ where
             }
         }
         let prefix = self.generation.log_prefix();
-        let label = self.generation.token_label();
+        let label = self.generation.credential_label();
         tracing::info!("{prefix}Stopped {label} refresh background task");
         Ok(())
     }

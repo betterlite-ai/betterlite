@@ -1,8 +1,8 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _};
 use betterlite_db::database_refresh::native::{NativePool, NativePoolError, NativePoolProvider};
+use betterlite_db::database_refresh::native_connect::CONNECT_LIMIT;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_replica::lifecycle::connect_outcome;
 use betterlite_db::db_lifecycle::replica_fallback::initialize_reader;
@@ -14,8 +14,6 @@ use super::refresh::{
     CredentialError, CredentialRefresh, PoolCredentials, PoolSide, ReaderOpening,
 };
 use super::serving::StartupError;
-
-const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 
 // The read replica pool and its credential refresh, as B10359's reader recreate and B10360's read routing take them.
 pub struct ReaderPool {
