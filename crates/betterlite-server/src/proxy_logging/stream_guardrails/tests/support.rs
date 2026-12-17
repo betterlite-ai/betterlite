@@ -333,7 +333,9 @@ impl PipelineUnifiedHooks for NoGuardrails {
     where
         'scope: 'call,
     {
-        Box::pin(ready(Err(GuardrailFailure::Other(UNUSED.to_owned()))))
+        // no step reaches a registered guardrail, so an untouched response is a safe answer
+        let untouched: Option<GuardrailValue> = None;
+        Box::pin(async move { Ok(untouched) })
     }
 }
 

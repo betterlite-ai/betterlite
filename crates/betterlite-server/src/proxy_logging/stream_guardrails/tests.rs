@@ -57,10 +57,9 @@ fn iterating() -> HookOverrides {
 }
 
 fn applying() -> HookOverrides {
-    HookOverrides {
-        apply_guardrail: true,
-        ..HookOverrides::default()
-    }
+    let mut hooks = HookOverrides::default();
+    hooks.apply_guardrail = true;
+    hooks
 }
 
 fn probe(class: &'static str, hooks: HookOverrides) -> Arc<dyn ProxyCallback> {
@@ -291,10 +290,8 @@ async fn stream_guardrails_default_iterator_hook_passes_items_and_upstream_error
 
 #[tokio::test]
 async fn stream_guardrails_default_apply_guardrail_answers_the_inputs_and_masks_nothing() {
-    let inputs = GuardrailApiInputs {
-        texts: Some(vec!["kept".to_owned()]),
-        ..GuardrailApiInputs::default()
-    };
+    let mut inputs = GuardrailApiInputs::default();
+    inputs.texts = Some(vec!["kept".to_owned()]);
     let mut fields = Object::new();
     let answered = Quiet
         .apply_guardrail(inputs.clone(), &mut fields, GuardrailInputType::Request)

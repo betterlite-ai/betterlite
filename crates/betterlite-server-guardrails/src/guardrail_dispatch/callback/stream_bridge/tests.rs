@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -41,15 +42,26 @@ type Outputs = Vec<Result<StreamOutput, StreamHookError<StreamWrapError>>>;
 // What the vendor saw when its iterator started: the caller's key and the request data
 type Seen = Arc<Mutex<Vec<(UserApiKey, Object)>>>;
 
-// Upper-cases every text item, and fails once it has written `block_after` items
-struct Shouting {
-    seen: Seen,
-    block_after: Option<usize>,
+type Writer = Arc<Mutex<Option<Sender<StreamItem>>>>;
+
+// What the scripted vendor's iterator does with the stream
+enum Script {
+    // upper-cases every text item, and fails once it has written `block_after` items
+    Shout {
+        seen: Seen,
+        block_after: Option<usize>,
+    },
+    // hands its output to the test and returns at once, so what the test writes later still reaches the client
+    HandOff(Writer),
+    // closes its output, reads the input to its end, and stays pending twice before it blocks
+    LateBlock,
 }
 
-impl VendorHook for Shouting {
+struct Scripted(Script);
+
+impl VendorHook for Scripted {
     fn class_name(&self) -> &'static str {
-        "ShoutingGuardrail"
+        "ScriptedGuardrail"
     }
 
     fn overrides(&self) -> HookOverrides {
@@ -61,30 +73,16 @@ impl VendorHook for Shouting {
 
     fn streaming_iterator<'call>(
         &'call self,
-        mut stream: VendorStream<'call>,
+        stream: VendorStream<'call>,
     ) -> HookFuture<'call, Option<VendorStream<'call>>> {
-        Box::pin(async move {
-            let first_look = (stream.key.clone(), stream.data.clone());
-            self.seen
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(first_look);
-            stream
-                .data
-                .insert("vendor_ran".to_owned(), GuardrailValue::Boolean(true));
-            let mut written = 0_usize;
-            while let Some(item) = stream.input.recv().await {
-                if Some(written) == self.block_after {
-                    return Err(GuardrailFailure::Http {
-                        status: 400,
-                        detail: "blocked by the vendor".to_owned(),
-                    });
-                }
-                stream.output.send(shout(item)).await.unwrap();
-                written = written.saturating_add(1);
+        match &self.0 {
+            Script::Shout { seen, block_after } => Box::pin(shout_all(seen, *block_after, stream)),
+            Script::HandOff(writer) => {
+                *writer.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream.output);
+                Box::pin(ready(Ok(None)))
             }
-            Ok(None)
-        })
+            Script::LateBlock => Box::pin(block_late(stream)),
+        }
     }
 
     fn apply_guardrail<'call>(
@@ -102,6 +100,42 @@ impl VendorHook for Shouting {
     }
 }
 
+async fn shout_all<'call>(
+    seen: &'call Seen,
+    block_after: Option<usize>,
+    mut stream: VendorStream<'call>,
+) -> Result<Option<VendorStream<'call>>, GuardrailFailure> {
+    let first_look = (stream.key.clone(), stream.data.clone());
+    seen.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(first_look);
+    stream
+        .data
+        .insert("vendor_ran".to_owned(), GuardrailValue::Boolean(true));
+    let mut written = 0_usize;
+    while let Some(item) = stream.input.recv().await {
+        if Some(written) == block_after {
+            return Err(GuardrailFailure::Http {
+                status: 400,
+                detail: "blocked by the vendor".to_owned(),
+            });
+        }
+        stream.output.send(shout(item)).await.unwrap();
+        written = written.saturating_add(1);
+    }
+    Ok(None)
+}
+
+async fn block_late(
+    mut stream: VendorStream<'_>,
+) -> Result<Option<VendorStream<'_>>, GuardrailFailure> {
+    drop(stream.output);
+    while stream.input.recv().await.is_some() {}
+    yield_now().await;
+    yield_now().await;
+    Err(GuardrailFailure::Other("blocked late".to_owned()))
+}
+
 // Keeps the default iterator, which hands the stream back unread
 struct Declining;
 
@@ -112,57 +146,6 @@ impl VendorHook for Declining {
 
     fn overrides(&self) -> HookOverrides {
         HookOverrides::default()
-    }
-}
-
-// Hands its output to the test and returns at once, so what the test writes later still reaches the client
-struct HandingOff {
-    writer: Arc<Mutex<Option<Sender<StreamItem>>>>,
-}
-
-impl VendorHook for HandingOff {
-    fn class_name(&self) -> &'static str {
-        "HandingOffGuardrail"
-    }
-
-    fn overrides(&self) -> HookOverrides {
-        HookOverrides::default()
-    }
-
-    fn streaming_iterator<'call>(
-        &'call self,
-        stream: VendorStream<'call>,
-    ) -> HookFuture<'call, Option<VendorStream<'call>>> {
-        Box::pin(async move {
-            *self.writer.lock().unwrap_or_else(PoisonError::into_inner) = Some(stream.output);
-            Ok(None)
-        })
-    }
-}
-
-// Closes its output, reads the input to its end, and stays pending twice before it blocks
-struct LateBlocking;
-
-impl VendorHook for LateBlocking {
-    fn class_name(&self) -> &'static str {
-        "LateBlockingGuardrail"
-    }
-
-    fn overrides(&self) -> HookOverrides {
-        HookOverrides::default()
-    }
-
-    fn streaming_iterator<'call>(
-        &'call self,
-        mut stream: VendorStream<'call>,
-    ) -> HookFuture<'call, Option<VendorStream<'call>>> {
-        Box::pin(async move {
-            drop(stream.output);
-            while stream.input.recv().await.is_some() {}
-            yield_now().await;
-            yield_now().await;
-            Err(GuardrailFailure::Other("blocked late".to_owned()))
-        })
     }
 }
 
@@ -191,10 +174,10 @@ fn live_callback(live: Arc<LiveGuardrail>, base: Arc<GuardrailBase>) -> LiveCall
 
 fn shouting(block_after: Option<usize>) -> (LiveCallback, Seen) {
     let seen = Seen::default();
-    let hook = Shouting {
+    let hook = Scripted(Script::Shout {
         seen: Arc::clone(&seen),
         block_after,
-    };
+    });
     let live = Arc::new(LiveGuardrail::Vendor(Box::new(hook)));
     (live_callback(live, named_base("shouting", false)), seen)
 }
@@ -400,9 +383,7 @@ fn bridge_mask_response_content_reads_the_setting(#[case] masked: bool) {
 #[tokio::test]
 async fn bridge_output_handed_off_by_the_vendor_stays_open_after_its_run() {
     let writer = Arc::new(Mutex::new(None));
-    let hook = HandingOff {
-        writer: Arc::clone(&writer),
-    };
+    let hook = Scripted(Script::HandOff(Arc::clone(&writer)));
     let live = Arc::new(LiveGuardrail::Vendor(Box::new(hook)));
     let callback = live_callback(live, named_base("handing-off", false));
     let key = caller();
@@ -428,7 +409,7 @@ async fn bridge_output_handed_off_by_the_vendor_stays_open_after_its_run() {
 
 #[tokio::test]
 async fn bridge_vendor_pending_after_closing_its_output_still_ends_with_its_failure() {
-    let live = Arc::new(LiveGuardrail::Vendor(Box::new(LateBlocking)));
+    let live = Arc::new(LiveGuardrail::Vendor(Box::new(Scripted(Script::LateBlock))));
     let callback = live_callback(live, named_base("late", false));
     let outputs = run_hook(&callback, vec![Ok(text("a"))], &mut Object::new()).await;
     assert_eq!(outputs.len(), 1);
