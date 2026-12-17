@@ -51,6 +51,26 @@ async fn builtin_bedrock_builds_with_its_five_hooks() {
 }
 
 #[tokio::test]
+async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime() {
+    let server = bedrock_server().await;
+    let guardrail = live(
+        "bedrock-http",
+        &format!(
+            r#"{{"guardrail":"bedrock","mode":"pre_call","default_on":true,"guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","aws_region_name":"us-west-2","aws_bedrock_runtime_endpoint":"{}"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut data = lakera_data();
+    let failure = guardrail
+        .pre_call(&caller, &mut data, "completion")
+        .await
+        .expect_err("Bedrock blocks a flagged prompt");
+    assert!(matches!(failure, GuardrailFailure::ModifyResponse(_)));
+}
+
+#[tokio::test]
 async fn builtin_lakera_builds_with_its_two_hooks() {
     let guardrail = live("lakera", r#"{"guardrail":"lakera","mode":"pre_call"}"#).await;
     assert_vendor(
@@ -97,6 +117,24 @@ async fn lakera_server(response: &'static str) -> LakeraServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = Router::new().fallback(move || async move { (StatusCode::OK, response) });
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    LakeraServer {
+        base: format!("http://{address}"),
+        task,
+    }
+}
+
+async fn bedrock_server() -> LakeraServer {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new().fallback(|| async {
+        (
+            StatusCode::OK,
+            r#"{"action":"GUARDRAIL_INTERVENED","outputs":[{"text":"blocked text"}],"assessments":[{"topicPolicy":{"topics":[{"name":"denied","type":"DENY","action":"BLOCKED"}]}}],"usage":{"textUnits":7}}"#,
+        )
+    });
     let task = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
