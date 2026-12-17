@@ -53,7 +53,6 @@ pub struct Target {
     location: Option<String>,
     api_base: Option<String>,
 }
-
 impl Target {
     fn handler_params(&self) -> Result<Object, OperationError> {
         let credentials = self.credentials.as_ref().map(|value| match value {
@@ -67,7 +66,6 @@ impl Target {
             ("api_base", self.api_base.as_deref()),
         ]))
     }
-
     #[must_use]
     pub fn resolve(
         params: VertexParams<'_>,
@@ -87,7 +85,6 @@ impl Target {
         }
     }
 }
-
 pub struct Audio<'call, Transport> {
     pub target: Target,
     pub transport: &'call Transport,
@@ -95,7 +92,6 @@ pub struct Audio<'call, Transport> {
     pub mint: &'call dyn MintAccessToken,
     pub drop: DropParams,
 }
-
 fn wire_text(value: WireField) -> Option<String> {
     match value {
         WireField::Missing(_) => Some(String::from("None")),
@@ -103,7 +99,6 @@ fn wire_text(value: WireField) -> Option<String> {
         WireField::Null => None,
     }
 }
-
 impl<'call, Transport> Audio<'call, Transport> {
     #[must_use]
     pub fn bind(
@@ -137,7 +132,6 @@ impl<'call, Transport> Audio<'call, Transport> {
             },
         }
     }
-
     pub async fn transcribe(
         &self,
         model: &str,

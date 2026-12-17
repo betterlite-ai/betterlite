@@ -53,7 +53,6 @@ pub struct Image<'call> {
     pub timeout: Duration,
     pub created: i64,
 }
-
 pub enum Action<'call> {
     Generate {
         prompt: &'call str,
@@ -65,18 +64,15 @@ pub enum Action<'call> {
         mask: Option<&'call ImageEditFile>,
     },
 }
-
 enum Dialect {
     Generate(GenerationConfig),
     Edit(EditConfig),
 }
-
 struct Prepared {
     url: String,
     body: Vec<u8>,
     dialect: Dialect,
 }
-
 #[derive(Debug, thiserror::Error)]
 pub enum ImageError {
     #[error(transparent)]
@@ -167,7 +163,6 @@ impl Image<'_> {
         let url = dialect.target_url(self.identity, &self.target)?;
         Ok(Prepared { url, body, dialect })
     }
-
     fn prepare_edit(
         &self,
         prompt: Option<&str>,

@@ -13,6 +13,7 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::speech::call::{SpeechCall, audio_speech};
+use betterlite_openai::speech::client::SpeechConnection;
 use betterlite_openai::speech::error::SpeechError;
 use betterlite_openai::speech::logging::{SpeechLogRecord, SpeechLogger};
 use betterlite_openai::speech::request::SpeechRequest;
@@ -27,7 +28,7 @@ use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
-use crate::api::audio_routes::calls::{AudioFailure, TranscriptionCallInput};
+use crate::api::audio_routes::calls::TranscriptionCallInput;
 use crate::state::ServerState;
 
 pub(super) fn transcription_connection(deployment: &ChatDeployment) -> TranscriptionConnection {
