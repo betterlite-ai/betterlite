@@ -18,7 +18,6 @@ use super::super::{
     WireRequest,
 };
 use super::PromptCacheLogger;
-use crate::callback_logger::CallbackLogger as _;
 use crate::callback_logger::CallbackLogger as CallbackLoggerTrait;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamExchange, UpstreamRequest};
@@ -567,7 +566,7 @@ struct ExchangeLogger {
 
 #[async_trait]
 impl CallbackLoggerTrait for ExchangeLogger {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "exchange-test"
     }
 
