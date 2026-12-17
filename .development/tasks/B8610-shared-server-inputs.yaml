@@ -38,9 +38,9 @@ description: >-
   `cache`, the Arc ProxyLogging holds). `cache: Arc<DualCache<LocalMemoryOps>>`, derived: B4293's memory and Redis
   cache over `redis.usage` with LiteLLM's default TTLs (DualCache(redis_cache=redis_usage_cache)). `response_cache`,
   `cache_reinit` and `cache_settings` (Started.cache's slot, reinit and settings). `cache_writes`, `secrets`,
-  `plugins`, `jwt_signer`, `proxy_logging`, `router`, `credentials`, `pass_through`, `periodic_reloads`,
-  `deployment_sync`, `auto_router_catalog`, `model_reconcile_lock`, `config_overlay`, `gateway_requests`,
-  `vantage_loggers`, `spend_producer`, `model_read_through`, `failure_alerts` (B10364's DbFailureAlerts) and
+  `plugins`, `jwt_signer`, `proxy_logging`, `router`, `credentials`, `periodic_reloads`,
+  `model_reconcile_lock`, `gateway_requests`,
+  `vantage_loggers`, `spend_producer`, `failure_alerts` (B10364's DbFailureAlerts) and
   `spend_counter_cache` (the cache start attached the usage Redis to), each with Started's type and name.
   `proxy_config: Arc<ProxyConfigState>`, Started's read-only value built from the loaded config. `prompts:
   Arc<tokio::sync::RwLock<InMemoryPromptRegistry>>` (B8672 adapts the prompt writer that takes a Mutex).
@@ -63,11 +63,10 @@ description: >-
   Not in Shared: general_settings (B10314 builds the ProxySettingsStore over the overlay's live ProxyConfigState and
   the audit sink); audit, spend_runtime, callbacks, tool_policies and runtime_overrides, which no dependent reads from
   Shared yet (a later reader adds its field and its StartupOutputs member, as B9997 and B9998 do for the MCP and vector
-  store registries).
+  store registries). Nor pass_through, config_overlay, deployment_sync, auto_router_catalog and model_read_through: B10298's start no longer builds them (cut 12-17); B10372 and B10375 build them and B10377 adds them to Started, StartupOutputs and Shared.
 
 
-  model_read_through. B9947's slot in state/model_read_through.rs answers None; its Slot::new clones
-  `shared.model_read_through`.
+  model_read_through. B9947's slot in state/model_read_through.rs keeps answering None until B10377 hands it B10375's value.
 
 
   failure_alerts. The lifespan made it before the database opened and gave it to database_setup as the health
@@ -104,10 +103,7 @@ description: >-
   Test builder. `StartupOutputs::in_memory()` in server/inputs.rs, gated `#[cfg(any(test, feature = "testing"))]` as
   the crate's other test helpers are, builds every field from in-memory values (no database, no Redis, empty
   registries, a fresh RouterHandle, a default ShutdownState over its own in-flight counter, PythonHooks with no config
-  path, an empty DbFailureAlerts), so area tests and the dependents build a ServerState without the lifespan. Its ProxyLogging gets the default v3
-  limiter as B10298's start installs it (B10316's v3_limiter over that ProxyLogging's memory usage cache, B10318's
-  hook_ports over the fresh RouterHandle, then install_limiter), so B8742's init_callbacks finds parallel_request_limiter
-  in every test that starts the server. shared_state::shared keeps its
+  path, an empty DbFailureAlerts), so area tests and the dependents build a ServerState without the lifespan. The v3 limiter is not installed here; B10374 installs it in application(). shared_state::shared keeps its
   three arguments for its 32 test callers and fills the lifespan fields from `StartupOutputs::in_memory()`, building
   budget with reservations off, since it has no database.
 
@@ -124,11 +120,10 @@ description: >-
 
 
   Tests in server/inputs/tests.rs (names start with `inputs_`): a Shared built from StartupOutputs holds the same Arcs
-  (Arc::ptr_eq) for db, auth_cache, spend_counter_cache, router, proxy_logging, config_overlay, python_hooks,
+  (Arc::ptr_eq) for db, auth_cache, spend_counter_cache, router, proxy_logging, python_hooks,
   prometheus_registry, failure_alerts and shutdown; a ServerState over that Shared has `virtual_key_auth.central_ports.alerts` Arc::ptr_eq
   with `shared.failure_alerts.alerts`; router_views reads the given handle (installing a router makes current() answer); cache uses the usage
-  Redis when given and memory only when not; budget is built once; the in_memory ProxyLogging's parallel_limiter
-  answers the installed v3 limiter; spend_producer is the given slot and starts empty;
+  Redis when given and memory only when not; budget is built once; spend_producer is the given slot and starts empty;
   application() over in_memory outputs answers the health and Not Found routes, and the registry
   its LoggingWiring holds (`success.registry`) lists the budget limiter's identity first and once in
   CallbackList::Callbacks; a failing budget build stops run_with_listener before it accepts. Tests in lifespan/handoff/tests.rs (names start with `handoff_outputs_`):
