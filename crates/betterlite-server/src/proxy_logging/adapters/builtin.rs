@@ -32,6 +32,7 @@ use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::adapters::prompt_cache::PromptCacheHook;
 use crate::proxy_logging::adapters::skills::SkillsHook;
 use crate::proxy_logging::session_hooks::{SensitiveRoutingHook, SessionBudgetHook, SessionHooks};
+use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 
 pub(super) const PRE_CALL_OVERRIDES: HookOverrides = HookOverrides {
@@ -66,38 +67,17 @@ pub struct BuiltinHookInputs {
 }
 
 pub struct BuiltinHooks {
-    entries: BTreeMap<String, BuiltinProxyHook>,
-    loggers: Vec<(CallbackIdentity, Arc<dyn CallbackLogger>)>,
-    skills: Option<Arc<SkillsHook>>,
-    routing: Option<Arc<dyn SensitiveRouting>>,
+    pub(crate) entries: BTreeMap<String, BuiltinProxyHook>,
+    pub(crate) loggers: Vec<(CallbackIdentity, Arc<dyn CallbackLogger>)>,
+    pub(crate) skills: Option<Arc<SkillsHook>>,
+    pub(crate) routing: Option<Arc<dyn SensitiveRouting>>,
 }
 
 impl BuiltinHooks {
     #[must_use]
-    pub(crate) const fn new(
-        entries: BTreeMap<String, BuiltinProxyHook>,
-        loggers: Vec<(CallbackIdentity, Arc<dyn CallbackLogger>)>,
-        skills: Option<Arc<SkillsHook>>,
-        routing: Option<Arc<dyn SensitiveRouting>>,
-    ) -> Self {
-        Self {
-            entries,
-            loggers,
-            skills,
-            routing,
-        }
-    }
-
-    #[must_use]
     // ast-grep-ignore: no-one-line-functions - B10341 reads the installed routing hook through this getter
     pub fn sensitive_routing(&self) -> Option<Arc<dyn SensitiveRouting>> {
         self.routing.as_ref().map(Arc::clone)
-    }
-
-    #[must_use]
-    // ast-grep-ignore: no-one-line-functions - ProxyLogging::skills_hook forwards to this getter
-    pub(crate) fn skills_hook(&self) -> Option<Arc<SkillsHook>> {
-        self.skills.as_ref().map(Arc::clone)
     }
 
     pub(crate) fn install_into(self, cell: &OnceCell<Self>) -> Result<(), RegistryError> {
@@ -105,11 +85,6 @@ impl BuiltinHooks {
             .map_err(|_installed| RegistryError::UnavailableAdapter {
                 name: String::from("builtin_hooks"),
             })
-    }
-
-    // ast-grep-ignore: no-one-line-functions - startup resolves every PROXY_HOOKS name through this accessor
-    pub(crate) fn entry(&self, name: &str) -> Option<&BuiltinProxyHook> {
-        self.entries.get(name)
     }
 
     fn register_loggers(&self, registry: &mut CallbackRegistry) {
@@ -123,6 +98,32 @@ impl BuiltinHooks {
         if let Some(hooks) = installed {
             hooks.register_loggers(registry);
         }
+    }
+}
+
+impl ProxyLogging {
+    // ast-grep-ignore: no-one-line-functions - B8742 installs the built hooks with this call
+    pub fn install_builtin_hooks(&self, hooks: BuiltinHooks) -> Result<(), RegistryError> {
+        hooks.install_into(&self.builtin_hooks)
+    }
+
+    // ast-grep-ignore: no-one-line-functions - B8742 registers the hook loggers with this call
+    pub fn register_builtin_loggers(&self, registry: &mut CallbackRegistry) {
+        BuiltinHooks::register_installed(self.builtin_hooks.get(), registry);
+    }
+
+    #[must_use]
+    pub fn skills_hook(&self) -> Option<Arc<SkillsHook>> {
+        self.builtin_hooks
+            .get()
+            .and_then(|hooks| hooks.skills.as_ref().map(Arc::clone))
+    }
+
+    #[must_use]
+    pub fn sensitive_routing(&self) -> Option<Arc<dyn SensitiveRouting>> {
+        self.builtin_hooks
+            .get()
+            .and_then(BuiltinHooks::sensitive_routing)
     }
 }
 
@@ -202,27 +203,20 @@ fn proxy_entries(
     entries
 }
 
-fn max_iterations_handler(
-    usage_cache: Arc<DualCache<LocalMemoryOps>>,
-    router: Arc<RouterHandle>,
-    agents: Arc<AgentRegistry>,
-    environment: &dyn EnvironmentLookup,
-) -> Arc<dyn ProxyCallback> {
-    Arc::new(MaxIterationsHandler::new(
-        usage_cache,
-        router,
-        agents,
-        environment,
-    ))
-}
-
-fn hook_entries(
-    sessions: &SessionObjects,
-    prompt_cache: &PromptCacheObjects,
-    callbacks: [Arc<dyn ProxyCallback>; 4],
-) -> BTreeMap<String, BuiltinProxyHook> {
-    let [cache_control, responses_id, max_iterations, skills_callback] = callbacks;
-    proxy_entries([
+#[must_use]
+pub fn builtin_hooks(inputs: BuiltinHookInputs) -> BuiltinHooks {
+    let sessions = session_objects(&inputs.session_hooks);
+    let prompt_cache = prompt_cache_objects(inputs.prompt_cache_hook);
+    let cache_control: Arc<dyn ProxyCallback> = Arc::new(CacheControlCheck);
+    let responses_id: Arc<dyn ProxyCallback> = Arc::new(ResponsesIDSecurity);
+    let max_iterations: Arc<dyn ProxyCallback> = Arc::new(MaxIterationsHandler::new(
+        inputs.usage_cache,
+        inputs.router,
+        inputs.agents,
+        inputs.environment.as_ref(),
+    ));
+    let skills_callback: Arc<dyn ProxyCallback> = Arc::<SkillsHook>::clone(&inputs.skills_hook);
+    let entries = proxy_entries([
         ("cache_control_check", cache_control),
         ("responses_id_security", responses_id),
         ("litellm_skills", skills_callback),
@@ -239,36 +233,12 @@ fn hook_entries(
             "prompt_cache_prediction",
             Arc::clone(&prompt_cache.callback),
         ),
-    ])
-}
-
-#[must_use]
-pub fn builtin_hooks(inputs: BuiltinHookInputs) -> BuiltinHooks {
-    let BuiltinHookInputs {
-        usage_cache,
-        router,
-        agents,
-        environment,
-        session_hooks,
-        skills_hook,
-        prompt_cache_hook,
-    } = inputs;
-    let sessions = session_objects(&session_hooks);
-    let prompt_cache = prompt_cache_objects(prompt_cache_hook);
-    let cache_control: Arc<dyn ProxyCallback> = Arc::new(CacheControlCheck);
-    let responses_id: Arc<dyn ProxyCallback> = Arc::new(ResponsesIDSecurity);
-    let max_iterations = max_iterations_handler(usage_cache, router, agents, environment.as_ref());
-    let skills_callback: Arc<dyn ProxyCallback> = Arc::<SkillsHook>::clone(&skills_hook);
-    let entries = hook_entries(
-        &sessions,
-        &prompt_cache,
-        [cache_control, responses_id, max_iterations, skills_callback],
-    );
+    ]);
     let loggers = hook_loggers(&sessions, &prompt_cache);
-    BuiltinHooks::new(
+    BuiltinHooks {
         entries,
         loggers,
-        Some(skills_hook),
-        Some(sessions.routing_object),
-    )
+        skills: Some(inputs.skills_hook),
+        routing: Some(sessions.routing_object),
+    }
 }

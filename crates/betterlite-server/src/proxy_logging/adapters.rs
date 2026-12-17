@@ -8,11 +8,8 @@ use std::sync::Arc;
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::callback_logger::CallbackLogger;
-use betterlite_logging::hanging_requests::clock::Clock;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::BoxFuture;
@@ -20,7 +17,6 @@ use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use crate::alerting::runtime::AlertRuntime;
-use crate::alerting::runtime::options::RuntimeOptions;
 use crate::failure_hook::alerts::ProxyAlerts;
 use crate::failure_hook::hook::{FailureHook, FailureHookInput};
 use crate::failure_hook::ports::RequestStatus;
@@ -45,8 +41,7 @@ use crate::guardrails::pre_call_hook::walk::ports::{
 use crate::proxy_logging::adapters::limiter::release::V3Release;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_logging::ports::{
-    DuringCall, HeadersCall, PreCall, ProxyHooks, RedisAttachment, RequestStatusWriter,
-    ScheduledAlertTasks, SuccessCall, SuccessFuture,
+    DuringCall, HeadersCall, PreCall, ProxyHooks, RequestStatusWriter, SuccessCall, SuccessFuture,
 };
 
 pub struct LimiterCallbacks {
@@ -85,42 +80,6 @@ impl<Limiter> LimiterHookSet<Limiter> {
 
 pub type BuiltinProxyHook =
     Arc<dyn Fn(&Arc<DualCache<LocalMemoryOps>>) -> Arc<dyn ProxyCallback> + Send + Sync>;
-
-pub struct ProxyLoggingParts {
-    pub runtime: RuntimeOptions,
-    pub database_present: bool,
-    pub configured_callbacks: Vec<String>,
-    pub service_logging: Option<Arc<dyn ProxyCallback>>,
-    pub hook_parts: Option<HookParts>,
-    pub scheduled_alerts: Option<Arc<dyn ScheduledAlertTasks>>,
-    pub redis_attachments: Vec<Arc<dyn RedisAttachment>>,
-    pub request_status_writer: Option<Arc<dyn RequestStatusWriter>>,
-}
-
-impl ProxyLoggingParts {
-    // LiteLLM's __init__ defaults; the caller overrides the fields load_config changes
-    #[must_use]
-    pub fn new(
-        environment: Arc<dyn EnvironmentLookup + Send + Sync>,
-        client: ProxiedClient,
-        clock: Clock,
-        tasks: TaskTracker,
-    ) -> Self {
-        let mut runtime = RuntimeOptions::standalone(environment, client, clock, tasks);
-        // LiteLLM's __init__ leaves alerting None until a config sets it
-        runtime.alerting = None;
-        Self {
-            runtime,
-            database_present: false,
-            configured_callbacks: Vec::new(),
-            service_logging: None,
-            hook_parts: None,
-            scheduled_alerts: None,
-            redis_attachments: Vec::new(),
-            request_status_writer: None,
-        }
-    }
-}
 
 pub struct RuntimeAlertHooks {
     pub runtime: Arc<AlertRuntime>,
@@ -187,6 +146,32 @@ pub fn assemble_hooks(
         execution: parts.execution,
         post_call: Arc::new(post_call),
         failure: parts.failure,
+    }
+}
+
+pub struct LiveHooks {
+    pub hooks: Option<Arc<dyn ProxyHooks>>,
+    pub pre_call: Option<Arc<PreCallHook>>,
+}
+
+#[must_use]
+pub fn live_hooks(
+    parts: Option<HookParts>,
+    cache: Arc<CallbackCache>,
+    alerts: Arc<dyn AlertHooks>,
+) -> LiveHooks {
+    let Some(hook_set) = parts else {
+        return LiveHooks {
+            hooks: None,
+            pre_call: None,
+        };
+    };
+    let live = assemble_hooks(hook_set, cache, alerts);
+    let pre_call = Some(Arc::clone(&live.pre_call));
+    let hooks: Arc<dyn ProxyHooks> = Arc::new(live);
+    LiveHooks {
+        hooks: Some(hooks),
+        pre_call,
     }
 }
 

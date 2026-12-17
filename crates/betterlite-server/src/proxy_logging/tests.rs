@@ -451,14 +451,16 @@ fn stub_builtin_entries() -> BTreeMap<String, BuiltinProxyHook> {
         .collect()
 }
 
-fn stub_builtins() -> BuiltinHooks {
-    BuiltinHooks::new(stub_builtin_entries(), Vec::new(), None, None)
-}
-
 fn build_with_builtins(parts: ProxyLoggingParts) -> ProxyLogging {
     let logging = build(parts);
+    let hooks = BuiltinHooks {
+        entries: stub_builtin_entries(),
+        loggers: Vec::new(),
+        skills: None,
+        routing: None,
+    };
     logging
-        .install_builtin_hooks(stub_builtins())
+        .install_builtin_hooks(hooks)
         .expect("the stub builtin hooks install");
     logging
 }
@@ -517,7 +519,12 @@ async fn init_callbacks_builds_usage_cache_hooks_from_the_internal_cache() {
     let _previous = entries.insert("prompt_cache_prediction".to_owned(), factory);
     let logging = build(default_parts());
     logging
-        .install_builtin_hooks(BuiltinHooks::new(entries, Vec::new(), None, None))
+        .install_builtin_hooks(BuiltinHooks {
+            entries,
+            loggers: Vec::new(),
+            skills: None,
+            routing: None,
+        })
         .expect("the stub builtin hooks install");
     startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
     let observed = seen

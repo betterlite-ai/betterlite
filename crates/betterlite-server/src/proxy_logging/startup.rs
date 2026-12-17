@@ -146,7 +146,7 @@ fn builtin_hook<'logging>(
     name: &str,
 ) -> Option<&'logging BuiltinProxyHook> {
     if let Some(hooks) = logging.builtin_hooks.get() {
-        return hooks.entry(name);
+        return hooks.entries.get(name);
     }
     logging.builtin_proxy_hooks.get(name)
 }

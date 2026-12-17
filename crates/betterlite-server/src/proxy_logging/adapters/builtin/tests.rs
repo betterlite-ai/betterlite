@@ -236,7 +236,7 @@ fn request(text: &str) -> JsonMap {
 
 fn entry_callback(hooks: &BuiltinHooks, name: &str) -> Arc<dyn ProxyCallback> {
     let cache = memory_usage();
-    let entry = hooks.entry(name).expect("the hook entry");
+    let entry = hooks.entries.get(name).expect("the hook entry");
     entry(&cache)
 }
 
@@ -344,7 +344,7 @@ async fn builtin_init_callbacks_registers_every_proxy_hook_with_a_database() {
 fn builtin_second_install_fails_and_keeps_the_first() {
     let harness = testing::proxy_logging().expect("the test logging builds");
     let first = builtin_hooks(builtin_inputs());
-    let first_skills = first.skills_hook().expect("the built skills hook");
+    let first_skills = first.skills.clone().expect("the built skills hook");
     harness
         .logging
         .install_builtin_hooks(first)
@@ -366,11 +366,16 @@ fn builtin_second_install_fails_and_keeps_the_first() {
 }
 
 #[test]
-fn builtin_new_hooks_answer_no_skills_routing_or_entries() {
-    let hooks = BuiltinHooks::new(BTreeMap::new(), Vec::new(), None, None);
-    assert!(hooks.skills_hook().is_none());
+fn builtin_empty_hooks_answer_no_skills_routing_or_entries() {
+    let hooks = BuiltinHooks {
+        entries: BTreeMap::new(),
+        loggers: Vec::new(),
+        skills: None,
+        routing: None,
+    };
+    assert!(hooks.skills.is_none());
     assert!(hooks.sensitive_routing().is_none());
-    assert!(hooks.entry("cache_control_check").is_none());
+    assert!(hooks.entries.get("cache_control_check").is_none());
 }
 
 fn assert_every_entry_answers_the_same_arc(
@@ -386,7 +391,7 @@ fn assert_every_entry_answers_the_same_arc(
         "sensitive_data_routing",
         "prompt_cache_prediction",
     ] {
-        let entry = hooks.entry(name).expect("the hook entry");
+        let entry = hooks.entries.get(name).expect("the hook entry");
         let first = entry(cache);
         let second = entry(cache);
         assert!(addr_eq(Arc::as_ptr(&first), Arc::as_ptr(&second)));
@@ -398,8 +403,8 @@ fn builtin_entry_closures_answer_the_same_arc_twice() {
     let hooks = builtin_hooks(builtin_inputs());
     let cache = memory_usage();
     assert_every_entry_answers_the_same_arc(&hooks, &cache);
-    assert!(hooks.entry("parallel_request_limiter").is_none());
-    assert!(hooks.entry("autorouter_baseline_cache").is_none());
+    assert!(hooks.entries.get("parallel_request_limiter").is_none());
+    assert!(hooks.entries.get("autorouter_baseline_cache").is_none());
 }
 
 #[tokio::test]
@@ -822,7 +827,7 @@ fn builtin_getters_answer_none_before_install_and_installed_objects_after() {
     let original_skills = Arc::clone(&inputs.skills_hook);
     let original_routing = Arc::clone(&inputs.session_hooks.sensitive_routing);
     let hooks = builtin_hooks(inputs);
-    let built_skills = hooks.skills_hook().expect("the built skills hook");
+    let built_skills = hooks.skills.clone().expect("the built skills hook");
     assert!(addr_eq(
         Arc::as_ptr(&built_skills),
         Arc::as_ptr(&original_skills)
