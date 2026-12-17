@@ -24,7 +24,7 @@ use self::correlation::{CorrelationOwnership, CorrelationSetup, apply_correlatio
 use self::types::{
     CallbackPolicy, CostState, DeferredLogging, DynamicCallbacks, Messages, RequestLoggingFlags,
 };
-use crate::callback_logger::event::GuardrailRequestSnapshot;
+use crate::callback_logger::event::{GuardrailRequestSnapshot, UpstreamRequest};
 use crate::otel::proxy_runtime::slot::{ACTIVE_REQUEST_SLOT, RequestSlot};
 
 mod tests;
@@ -83,6 +83,8 @@ pub struct LoggingState {
     pub model_call_details: IndexMap<String, Json>,
     // LiteLLM's model_call_details["httpx_response"], which B9840 reads and which cannot live in the JSON map
     pub httpx_response: Option<UpstreamResponse>,
+    // the outbound request LiteLLM keeps in httpx_response.request, paired with the response for the prompt-cache observer
+    pub upstream_request: Option<UpstreamRequest>,
     pub response_timing_metrics: IndexMap<String, f64>,
     pub message_copy_duration_ms: f64,
     pub callback_duration_ms: f64,
@@ -174,6 +176,7 @@ impl LoggingState {
             cost: CostState::default(),
             custom_llm_provider: None,
             httpx_response: None,
+            upstream_request: None,
             response_timing_metrics: IndexMap::new(),
             message_copy_duration_ms: copy_ms,
             callback_duration_ms: 0.0,

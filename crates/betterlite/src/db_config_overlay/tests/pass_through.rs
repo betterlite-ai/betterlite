@@ -62,14 +62,17 @@ async fn pass_through_effect_installs_the_database_list_in_stored_order() {
             json!({"path": "/a", "target": "https://db-a.test"})
         ]]
     );
+    let live = state.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        state.config.general_settings.get("pass_through_endpoints"),
+        config.general_settings.get("pass_through_endpoints"),
         Some(&json!([
             {"path": "/b", "target": "https://db-b.test"},
             {"path": "/a", "target": "https://db-a.test"},
             {"path": "/file", "target": "https://file.test"}
         ]))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -79,10 +82,13 @@ async fn pass_through_effect_publishes_the_startup_list_when_the_store_has_none(
     state.startup_pass_through = vec![json!({"path": "/file"})];
     fixture.apply(&mut state, &json!({})).await.unwrap();
     assert!(fixture.installer.calls().is_empty());
+    let live = state.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        state.config.general_settings.get("pass_through_endpoints"),
+        config.general_settings.get("pass_through_endpoints"),
         Some(&json!([{"path": "/file"}]))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -93,38 +99,49 @@ async fn pass_through_effect_stores_a_value_that_is_not_a_list_without_serving_i
     let row = json!({"pass_through_endpoints": "/a"});
     fixture.apply(&mut state, &row).await.unwrap();
     assert!(fixture.installer.calls().is_empty());
+    let live = state.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        state.config.general_settings.get("pass_through_endpoints"),
+        config.general_settings.get("pass_through_endpoints"),
         Some(&json!("/a"))
     );
+    drop(config);
 }
 
 #[tokio::test]
 async fn pass_through_effect_keeps_a_served_list_when_the_row_has_none() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state
-        .config
+    let seeded_live = state.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config
         .general_settings
         .insert("pass_through_endpoints", json!([{"path": "/served"}]))
         .unwrap();
+    drop(seeded_config);
     state.startup_pass_through = vec![json!({"path": "/file"})];
     fixture
         .apply(&mut state, &json!({"master_key": "sk-db"}))
         .await
         .unwrap();
     assert!(fixture.installer.calls().is_empty());
+    let live = state.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        state.config.general_settings.get("pass_through_endpoints"),
+        config.general_settings.get("pass_through_endpoints"),
         Some(&json!([{"path": "/served"}]))
     );
+    drop(config);
 }
 
 #[tokio::test]
 async fn pass_through_effect_refuses_a_non_object_entry_and_stops_the_effects() {
     let mut fixture = fixture();
     let mut state = fixture.state();
-    state.config.store_model_in_db = false;
+    let seeded_live = state.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config.store_model_in_db = false;
+    drop(seeded_config);
     let row = json!({
         "pass_through_endpoints": [{"path": "/a"}, "/b"],
         "store_prompts_in_spend_logs": "true",
@@ -136,11 +153,14 @@ async fn pass_through_effect_refuses_a_non_object_entry_and_stops_the_effects() 
     let error = fixture.apply(&mut state, &row).await.unwrap_err();
     assert!(matches!(error, OverlayError::PassThroughEntry { index: 1 }));
     assert!(fixture.installer.calls().is_empty());
+    let live = state.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        state.config.general_settings.get("pass_through_endpoints"),
+        config.general_settings.get("pass_through_endpoints"),
         Some(&json!([{"path": "/a"}, "/b"]))
     );
-    assert_stopped(&fixture, &state);
+    drop(config);
+    assert_stopped(&fixture, &state).await;
 }
 
 #[tokio::test]
@@ -148,7 +168,10 @@ async fn pass_through_effect_install_error_stops_the_effects() {
     let mut fixture = fixture();
     fixture.installer.fails = true;
     let mut state = fixture.state();
-    state.config.store_model_in_db = false;
+    let seeded_live = state.live_config();
+    let mut seeded_config = seeded_live.lock().await;
+    seeded_config.store_model_in_db = false;
+    drop(seeded_config);
     let row = json!({
         "pass_through_endpoints": [{"path": "/a"}],
         "store_prompts_in_spend_logs": "true",
@@ -160,21 +183,27 @@ async fn pass_through_effect_install_error_stops_the_effects() {
     let error = fixture.apply(&mut state, &row).await.unwrap_err();
     assert!(matches!(error, OverlayError::PassThroughInstall { .. }));
     assert_eq!(fixture.installer.calls(), [vec![json!({"path": "/a"})]]);
+    let live = state.live_config();
+    let config = live.lock().await;
     assert_eq!(
-        state.config.general_settings.get("pass_through_endpoints"),
+        config.general_settings.get("pass_through_endpoints"),
         Some(&json!([{"path": "/a"}]))
     );
-    assert_stopped(&fixture, &state);
+    drop(config);
+    assert_stopped(&fixture, &state).await;
 }
 
-fn assert_stopped(fixture: &Fixture, state: &OverlayState) {
-    let store = &state.config.general_settings;
+async fn assert_stopped(fixture: &Fixture, state: &OverlayState) {
+    let live = state.live_config();
+    let config = live.lock().await;
+    let store = &config.general_settings;
     assert_eq!(
         store.get("store_prompts_in_spend_logs"),
         Some(&json!("true"))
     );
     assert_eq!(store.get("user_api_key_cache_max_size"), Some(&json!(5)));
-    assert!(!state.config.store_model_in_db);
+    assert!(!config.store_model_in_db);
+    drop(config);
     assert!(fixture.scheduler.inserted.is_empty());
     assert!(fixture.runtime.effects().is_empty());
     assert!(

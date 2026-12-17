@@ -49,6 +49,7 @@ pub(super) async fn drive(input: &Input) -> HelperResult {
         call_details: input.call_details.clone(),
         response: input.response.clone(),
         message_logging_redacted: input.message_logging_redacted,
+        upstream: None,
     });
     if let Err(error) = logger.async_log_success_call(event_of(input), call).await {
         return Err(failure("LoggerError", &error.to_string()));

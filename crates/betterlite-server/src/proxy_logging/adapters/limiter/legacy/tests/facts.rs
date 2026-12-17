@@ -2,6 +2,7 @@
 
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_core::api::request_principal_metadata::principal::logged_api_key;
+use betterlite_logging::fields::payload::records::StandardLoggingMetadata;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -89,24 +90,42 @@ fn legacy_events_read_end_user_from_kwargs_user() {
 
 #[test]
 fn legacy_events_parse_failure_metadata() {
+    let payload: StandardLoggingMetadata =
+        serde_json::from_str(r#"{"user_api_key_hash":"authenticated"}"#)
+            .expect("the metadata fixture parses");
     let identified = entries(&[
-        ("user_api_key", decision(r#""hashed""#)),
+        ("user_api_key", decision(r#""spoofed""#)),
         ("global_max_parallel_requests", decision("5")),
     ]);
     assert_eq!(
-        events::failure_metadata(&identified),
-        (Some("hashed"), Some(5_i64))
+        events::failure_metadata(&payload, &identified),
+        (Some("authenticated"), Some(5_i64))
     );
     let nulls = entries(&[
-        ("user_api_key", decision("null")),
+        ("user_api_key", decision(r#""hashed""#)),
         ("global_max_parallel_requests", decision(r#""5""#)),
     ]);
-    assert_eq!(events::failure_metadata(&nulls), (None, None));
-    assert_eq!(events::failure_metadata(&entries(&[])), (None, None));
+    assert_eq!(
+        events::failure_metadata(&payload, &nulls),
+        (Some("authenticated"), None)
+    );
+    let hashless = StandardLoggingMetadata::default();
+    let absent = entries(&[("user_api_key", decision(r#""hashed""#))]);
+    assert_eq!(events::failure_metadata(&hashless, &absent), (None, None));
+    assert_eq!(
+        events::failure_metadata(&hashless, &entries(&[])),
+        (None, None)
+    );
     let whole = entries(&[("global_max_parallel_requests", decision("5.0"))]);
-    assert_eq!(events::failure_metadata(&whole), (None, Some(5_i64)));
+    assert_eq!(
+        events::failure_metadata(&hashless, &whole),
+        (None, Some(5_i64))
+    );
     let fractional = entries(&[("global_max_parallel_requests", decision("5.5"))]);
-    assert_eq!(events::failure_metadata(&fractional), (None, None));
+    assert_eq!(
+        events::failure_metadata(&hashless, &fractional),
+        (None, None)
+    );
 }
 
 #[test]

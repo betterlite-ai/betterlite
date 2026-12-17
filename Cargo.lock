@@ -4649,6 +4649,7 @@ dependencies = [
 name = "betterlite-reporting"
 version = "0.1.0"
 dependencies = [
+ "indexmap 2.14.2",
  "percent-encoding",
  "rstest",
  "serde",
@@ -5463,6 +5464,9 @@ dependencies = [
  "async-trait",
  "aws-config",
  "aws-credential-types",
+ "aws-smithy-async",
+ "aws-smithy-runtime-api",
+ "aws-types",
  "axum",
  "base64 0.23.1",
  "betterlite-anthropic",

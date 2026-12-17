@@ -31,6 +31,9 @@ description: >-
   run_collector with the address and without a handler answers Unavailable.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/production/tests/database_cases.rs"
+    - "crates/betterlite/src/lifespan/production/shutdown_ports.rs"
+    - "crates/betterlite/src/proxy_cli/tests/support.rs"
     - crates/betterlite/src/collector.rs
     - crates/betterlite/src/collector/**
     - crates/betterlite/src/proxy_cli.rs
@@ -40,6 +43,7 @@ scope:
     - crates/betterlite/src/proxy_cli/launch/lifespan.rs
     - crates/betterlite/src/proxy_cli/tests.rs
     - crates/betterlite/src/proxy_cli/tests/collector.rs
+    - tools/oracle/src/helpers/server/b8375.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1231-L1250

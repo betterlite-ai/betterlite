@@ -1,0 +1,164 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_auth::auth_cache::AuthCache;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_config::sections::alert_settings::types::SlackAlertingArgs;
+use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::app::callbacks::alerting::jobs::SpendReportTarget;
+use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::proxy_router::handle::RouterHandle;
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::task::TaskTracker;
+
+use super::deployment::JobSettings;
+use super::values::SyncValues;
+use crate::background_jobs::adapters::auth_pubsub::AuthPubSub;
+use crate::background_jobs::adapters::object_reloads::ObjectReloads;
+use crate::background_jobs::adapters::spend_reports::{SpendReports, SpendReportsParts};
+use crate::background_jobs::adapters::sync_steps::SyncSteps;
+use crate::background_jobs::adapters::tuning_baseline::{TuningBaseline, TuningBaselineParts};
+use crate::background_jobs::inputs::{
+    BackgroundJobHandles, BackgroundJobInputs, CurrentGeneralSettings, PrometheusBudget,
+};
+use crate::background_jobs::ports::{
+    CaptureRateJobs, GatewayFlush, PtuRollupJobs, SlackAlerting, SpendExports, SpendLockManager,
+    WorkerHeartbeat,
+};
+use crate::db_config_overlay::state::OverlayState;
+use crate::db_object_sync::DbObjectSync;
+use crate::deployment_sync::DeploymentSync;
+use crate::deployment_sync::config_params::CachedConfigParams;
+use crate::deployment_sync::ports::DatabaseHandle;
+use crate::job_scheduler::Clock;
+use crate::job_scheduler::env::JobDefaults;
+
+// The instances the deployment sync, the object sync and the overlay already hold, handed to the jobs unchanged
+pub struct JobShared<'inputs> {
+    pub values: &'inputs SyncValues,
+    pub database: &'inputs DatabaseHandle,
+    pub deployment_sync: &'inputs Arc<DeploymentSync>,
+    pub object_sync: &'inputs Arc<DbObjectSync>,
+    pub overlay: &'inputs Arc<AsyncMutex<OverlayState>>,
+    pub environment: &'inputs Arc<AsyncMutex<BTreeMap<String, String>>>,
+    pub config_params: &'inputs Arc<CachedConfigParams>,
+    pub router: &'inputs Arc<RouterHandle>,
+    pub secrets: &'inputs SecretLookup,
+    pub redis: Option<&'inputs Arc<RedisCache>>,
+    pub auth_cache: &'inputs Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+    pub jobs: &'inputs JobSettings,
+}
+
+// What startup builds elsewhere and the jobs take as they are: B10291's bodies, the lock, the clock and the job ports
+pub struct JobParts {
+    pub additional_caches: Vec<Arc<LocalMemoryOps>>,
+    pub logging: Arc<ProxyLogging>,
+    pub slack_alerting: Option<SlackAlertingArgs>,
+    pub tasks: TaskTracker,
+    pub clock: Arc<dyn Clock>,
+    pub defaults: JobDefaults,
+    pub spend_lock: Arc<dyn SpendLockManager>,
+    pub current_general_settings: CurrentGeneralSettings,
+    pub gateway_flush: GatewayFlush,
+    pub gateway_requests: Arc<GatewayRequestAccumulator>,
+    pub handles: BackgroundJobHandles,
+    pub heartbeat: Arc<dyn WorkerHeartbeat>,
+    pub prometheus_budget: PrometheusBudget,
+    pub ptu_rollup: Arc<dyn PtuRollupJobs>,
+    pub spend_capture_rate: Arc<dyn CaptureRateJobs>,
+    pub spend_exports: Arc<dyn SpendExports>,
+}
+
+// initialize_scheduled_background_jobs reads general_settings and the environment as they stand when it runs
+pub async fn job_inputs(shared: &JobShared<'_>, parts: JobParts) -> BackgroundJobInputs {
+    let environment = shared.environment.lock().await.clone();
+    let live = shared.overlay.lock().await.live_config();
+    let general_settings = live.lock().await.general_settings.clone();
+    let slack_alerting = spend_report_alerting(shared, &parts);
+    let steps = SyncSteps::new(
+        Arc::clone(shared.deployment_sync),
+        shared.database.clone(),
+        shared.redis.map(Arc::clone),
+    );
+    BackgroundJobInputs {
+        auth_invalidation: Arc::new(auth_pubsub(shared, parts.additional_caches)),
+        cleanup_timezone: shared.jobs.timezone.clone(),
+        clock: parts.clock,
+        config_params: Arc::<CachedConfigParams>::clone(shared.config_params),
+        current_general_settings: parts.current_general_settings,
+        database: shared.database.clone(),
+        db_object_sync: Arc::new(ObjectReloads::new(Arc::clone(shared.object_sync))),
+        defaults: parts.defaults,
+        deployment_sync: Arc::new(steps),
+        environment,
+        gateway_flush: parts.gateway_flush,
+        gateway_requests: parts.gateway_requests,
+        general_settings,
+        handles: parts.handles,
+        heartbeat: parts.heartbeat,
+        prometheus_budget: parts.prometheus_budget,
+        ptu_rollup: parts.ptu_rollup,
+        router: Arc::clone(shared.router),
+        slack_alerting,
+        spend_capture_rate: parts.spend_capture_rate,
+        spend_exports: parts.spend_exports,
+        spend_lock: parts.spend_lock,
+        stagger: shared.jobs.stagger.clone(),
+        stagger_identity: shared.jobs.identity.clone(),
+        timezones: shared.jobs.timezones.clone(),
+        tuning: Arc::new(TuningBaseline::new(tuning_parts(shared))),
+    }
+}
+
+// AuthCacheInvalidationSubscriber over the user cache plus spend_counter_cache's memory tier and byok_credential_cache
+fn auth_pubsub(
+    shared: &JobShared<'_>,
+    additional: Vec<Arc<LocalMemoryOps>>,
+) -> AuthPubSub<DualCache<LocalMemoryOps>> {
+    AuthPubSub::new(
+        Arc::clone(shared.deployment_sync),
+        shared.redis.map(Arc::clone),
+        Arc::clone(shared.auth_cache),
+        additional,
+    )
+}
+
+// the spend reports run against the database initialize_scheduled_background_jobs is always given
+fn spend_report_alerting(shared: &JobShared<'_>, parts: &JobParts) -> Option<SlackAlerting> {
+    let args = parts.slack_alerting.clone()?;
+    let target = SpendReportTarget {
+        logging: Arc::clone(&parts.logging),
+        db: Some(Arc::clone(&shared.database.store)),
+    };
+    let reports = SpendReports::new(SpendReportsParts {
+        tasks: parts.tasks.clone(),
+        lock: Arc::clone(&parts.spend_lock),
+        target: Arc::new(target),
+        has_database: true,
+        clock: Arc::clone(&parts.clock),
+        stagger: shared.jobs.stagger.clone(),
+        identity: shared.jobs.identity.clone(),
+        defaults: parts.defaults,
+    });
+    Some(SlackAlerting {
+        args,
+        spawner: Arc::new(reports),
+    })
+}
+
+fn tuning_parts(shared: &JobShared<'_>) -> TuningBaselineParts {
+    TuningBaselineParts {
+        database: shared.database.clone(),
+        deployment_sync: Arc::clone(shared.deployment_sync),
+        overlay: Arc::clone(shared.overlay),
+        router: Arc::clone(shared.router),
+        workers: Arc::clone(&shared.values.workers),
+        cipher: Arc::clone(&shared.values.cipher),
+        warnings: Arc::clone(&shared.values.warnings),
+        secrets: shared.secrets.clone(),
+        environment: Arc::clone(shared.environment),
+    }
+}

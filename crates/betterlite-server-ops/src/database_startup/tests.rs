@@ -53,6 +53,7 @@ use super::state::{DatabaseState, DatabaseStatus};
 
 mod pools;
 mod postgres;
+mod tokens;
 
 // A URL no connection can use: the disabled-update check reports Unavailable without a network round trip.
 const UNUSABLE_URL: &str = "not a postgres connection string";

@@ -277,6 +277,7 @@ async fn success_call_default_runs_the_success_event() {
         )]),
         response: Json::Null,
         message_logging_redacted: false,
+        upstream: None,
     };
     logger
         .async_log_success_call(event(false), Arc::new(call))

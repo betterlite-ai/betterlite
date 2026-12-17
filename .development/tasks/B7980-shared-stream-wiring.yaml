@@ -29,7 +29,6 @@ scope:
   - crates/betterlite-server/src/app/inference/shared_stream_ports.rs
   - crates/betterlite-server/src/app/inference/shared_stream_ports/**
   - crates/betterlite-server/src/routes/anthropic_messages.rs
-  - crates/betterlite-server/src/app/agents/a2a/state.rs
   - crates/betterlite-config/src/sections/anthropic_sse_ping.rs
   - crates/betterlite-config/src/sections/anthropic_sse_ping/**
   - crates/betterlite-config/fuzz/corpus/config_yaml/anthropic-sse-ping-*

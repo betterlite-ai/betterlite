@@ -8,6 +8,7 @@ use betterlite_db::database_replica::lifecycle::connect_outcome;
 use betterlite_db::db_lifecycle::replica_fallback::initialize_reader;
 use betterlite_db::worker_heartbeat::{ProxyWorkerHeartbeat, SystemWorkerIdentity};
 use secrecy::SecretString;
+use tokio::task::JoinSet;
 
 use super::heartbeat::HeartbeatTask;
 use super::refresh::{
@@ -38,17 +39,23 @@ pub(super) struct OpenedPools {
     pub(super) refresh: Arc<dyn CredentialRefresh>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the reader opening task returned no result")]
+struct ReaderTaskMissing;
+
 struct OpenedReader {
     pool: Arc<NativePool>,
     opening: ReaderOpening,
 }
 
 // the reader is opt-in, so one that cannot be built leaves the deployment writer-only until a restart
-fn open_reader(
-    credentials: &dyn PoolCredentials,
-    configured: &SecretString,
+async fn open_reader(
+    credentials: Arc<dyn PoolCredentials>,
+    configured: SecretString,
 ) -> Option<OpenedReader> {
-    let opened = credentials.reader_url(configured).and_then(|opening| {
+    let mut openings = JoinSet::new();
+    openings.spawn_blocking(move || {
+        let opening = credentials.reader_url(&configured)?;
         NativePoolProvider
             .build(&opening.url, None)
             .map(|pool| OpenedReader {
@@ -59,6 +66,15 @@ fn open_reader(
                 source: Arc::new(error),
             })
     });
+    let opened = match openings.join_next().await {
+        Some(Ok(result)) => result,
+        Some(Err(source)) => Err(CredentialError {
+            source: Arc::new(source),
+        }),
+        None => Err(CredentialError {
+            source: Arc::new(ReaderTaskMissing),
+        }),
+    };
     let label = opened
         .as_ref()
         .ok()
@@ -93,10 +109,10 @@ pub(super) async fn open_pools(
         .build(url, None)
         .map(Arc::new)
         .map_err(|source| StartupError::Pool { source })?;
-    let reader = plan
-        .reader_url
-        .as_ref()
-        .and_then(|configured| open_reader(plan.credentials.as_ref(), configured));
+    let reader = match plan.reader_url.as_ref() {
+        Some(configured) => open_reader(Arc::clone(&plan.credentials), configured.clone()).await,
+        None => None,
+    };
     let reader_pool = reader.as_ref().map(|opened| opened.pool.as_ref());
     let connected = first_sessions(&plan.availability, &writer, reader_pool, reader_connected)
         .await

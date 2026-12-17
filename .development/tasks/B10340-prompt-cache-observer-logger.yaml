@@ -34,6 +34,8 @@ description: >-
   and the ProxyCallback side leaves request data unchanged.
 scope:
   paths:
+    - "crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests/support.rs"
+    - "crates/betterlite-server/src/proxy_logging/session_hooks/tests/support.rs"
     - crates/betterlite-logging/src/cache_observer/logger.rs
     - crates/betterlite-logging/src/cache_observer/logger/**
     - crates/betterlite-logging/src/cache_observer.rs
@@ -45,6 +47,8 @@ scope:
     - crates/betterlite-server/src/proxy_logging/adapters/prompt_cache.rs
     - crates/betterlite-server/src/proxy_logging/adapters/prompt_cache/**
     - crates/betterlite-server/src/proxy_logging/adapters.rs
+    - crates/betterlite-server/src/pass_through_lifecycle/handler/logging.rs
+    - tools/oracle/src/helpers/server/b118/run.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/prompt_cache_prediction.py#L79-L142
