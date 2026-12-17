@@ -1,11 +1,23 @@
-#[derive(Clone, Copy, Debug, thiserror::Error)]
-pub enum PillarBuildError {}
+use betterlite_config::loader::ConfigError;
+use thiserror::Error;
+
+use crate::pillar_runtime::error::PillarRuntimeError;
+
+#[derive(Debug, Error)]
+pub enum PillarBuildError {
+    #[error(transparent)]
+    Settings(#[from] Box<ConfigError>),
+    #[error(transparent)]
+    Runtime(#[from] PillarRuntimeError),
+}
 
 impl PillarBuildError {
-    // no value exists until B9460 adds a variant, so a mutant of this body never runs
     #[must_use]
-    #[cfg_attr(test, mutants::skip)]
-    pub const fn skips_startup(self) -> bool {
-        match self {}
+    pub const fn skips_startup(&self) -> bool {
+        // MissingSecrets is a plain exception, outside the startup handler's ValueError catch.
+        match self {
+            Self::Runtime(PillarRuntimeError::MissingApiKey) => false,
+            Self::Settings(_) | Self::Runtime(PillarRuntimeError::Timeout(_)) => true,
+        }
     }
 }
