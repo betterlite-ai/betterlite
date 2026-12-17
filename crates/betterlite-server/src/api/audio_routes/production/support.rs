@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
+use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -10,6 +11,12 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::speech::call::{SpeechCall, audio_speech};
+use betterlite_openai::speech::client::SpeechConnection;
+use betterlite_openai::speech::error::SpeechError;
+use betterlite_openai::speech::logging::{SpeechLogRecord, SpeechLogger};
+use betterlite_openai::speech::request::SpeechRequest;
+use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_provider::api::rerank_operations::logging;
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -111,6 +118,32 @@ pub(super) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
         sentry: None,
         logger_fn: None,
         now: Utc::now().fixed_offset(),
+    }
+}
+
+pub(super) async fn run_speech(
+    request: SpeechRequest<'_>,
+    connection: SpeechConnection,
+    executor: &ChatExecutor,
+) -> Result<SpeechResponse, SpeechError> {
+    let mut logger = SilentSpeechLogger;
+    let future = audio_speech(
+        SpeechCall {
+            request,
+            connection,
+            aspeech: true,
+        },
+        &mut logger,
+        &executor.client,
+    )?;
+    future.await
+}
+
+struct SilentSpeechLogger;
+
+impl SpeechLogger for SilentSpeechLogger {
+    fn pre_call(&mut self, _record: SpeechLogRecord<'_>) -> Result<(), PrePostError> {
+        Ok(())
     }
 }
 

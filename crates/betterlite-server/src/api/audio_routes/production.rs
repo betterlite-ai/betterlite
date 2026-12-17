@@ -4,7 +4,7 @@ mod studio;
 mod support;
 mod transcription;
 
-use self::support::{AudioContext, call_logging, has_slug, pre_post_env};
+use self::support::{AudioContext, call_logging, has_slug, pre_post_env, run_speech};
 use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
@@ -19,10 +19,8 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
-use betterlite_openai::speech::call::{SpeechCall, audio_speech};
 use betterlite_openai::speech::client::SpeechConnection;
 use betterlite_openai::speech::error::SpeechError;
-use betterlite_openai::speech::logging::{SpeechLogRecord, SpeechLogger};
 use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_openai::transcription::call::{
@@ -102,7 +100,9 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 let reply = audio.speak(request).await;
                 reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
             } else {
-                run_speech(request, connection_base(deployment), executor).await?
+                run_speech(request, connection_base(deployment), executor)
+                    .await
+                    .map_err(speech_failure)?
             };
             return Ok(ServedSpeech {
                 content_type: response.content_type,
@@ -220,24 +220,6 @@ fn transcription_connection(deployment: &ChatDeployment) -> TranscriptionConnect
         shared_session: None,
     }
 }
-async fn run_speech(
-    request: SpeechRequest<'_>,
-    connection: SpeechConnection,
-    executor: &ChatExecutor,
-) -> Result<SpeechResponse, AudioFailure> {
-    let mut logger = SilentSpeechLogger;
-    let future = audio_speech(
-        SpeechCall {
-            request,
-            connection,
-            aspeech: true,
-        },
-        &mut logger,
-        &executor.client,
-    )
-    .map_err(speech_failure)?;
-    future.await.map_err(speech_failure)
-}
 fn transcription_request<'model>(
     model: &'model str,
     call: &TranscriptionCallInput<'_>,
@@ -293,12 +275,6 @@ fn transcription_failure(error: TranscriptionError) -> AudioFailure {
         return status_failure(*status);
     }
     AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
-}
-struct SilentSpeechLogger;
-impl SpeechLogger for SilentSpeechLogger {
-    fn pre_call(&mut self, _record: SpeechLogRecord<'_>) -> Result<(), PrePostError> {
-        Ok(())
-    }
 }
 struct SilentTranscriptionLogger;
 impl TranscriptionLogger for SilentTranscriptionLogger {
