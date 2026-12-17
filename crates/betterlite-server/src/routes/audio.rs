@@ -10,17 +10,6 @@ use crate::api::audio_routes::{AudioState, router};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
-use betterlite_core::api::vertex_media_bindings::SpeechInput;
-use betterlite_error::proxy_exception::ProxyException;
-use betterlite_http::proxy::ProxiedClient;
-use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_openai::api::speech_provider_contract::SpeechVoice;
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::speech::request::SpeechRequest;
-use betterlite_openai::speech::result::SpeechResponse;
-use betterlite_provider::vertex_media_dispatch::audio::{Audio, AudioError};
-use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
-
 // B083 owns the four speech and transcription aliases; the route table lives with the audio API
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     router(AudioState {
@@ -34,44 +23,4 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         upload_closes: Arc::new(AtomicUsize::new(0)),
     })
     .layer(map_response(nullable_type))
-}
-
-pub(crate) fn vertex_audio<'call>(
-    state: &'call ServerState,
-    deployment: &'call ChatDeployment,
-    mint: &'call dyn MintAccessToken,
-) -> Audio<'call, ProxiedClient> {
-    Audio::bind(
-        deployment,
-        &state.config.sections.vertex_credential_sources,
-        &state.executor.client,
-        &state.executor.bundled_catalog,
-        mint,
-    )
-}
-
-pub(crate) async fn vertex_speech(
-    state: &ServerState,
-    deployment: &ChatDeployment,
-    request: SpeechRequest<'_>,
-    log: &mut LogContext<'_, '_>,
-    mint: &dyn MintAccessToken,
-) -> Result<SpeechResponse, Box<ProxyException>> {
-    let voice = SpeechVoice::Name(request.voice.to_owned());
-    vertex_audio(state, deployment, mint)
-        .speech(
-            SpeechInput {
-                model: request.model,
-                input: request.input,
-                voice: Some(&voice),
-                options: request.options,
-                api_key: deployment.api_key.as_ref(),
-                client: None,
-                aspeech: true,
-                timeout: deployment.timeout,
-            },
-            log,
-        )
-        .await
-        .map_err(AudioError::exception)
 }

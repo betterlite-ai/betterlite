@@ -10,6 +10,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::speech::call::{SpeechCall, audio_speech};
 use betterlite_openai::speech::client::SpeechConnection;
@@ -17,12 +18,78 @@ use betterlite_openai::speech::error::SpeechError;
 use betterlite_openai::speech::logging::{SpeechLogRecord, SpeechLogger};
 use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::speech::result::SpeechResponse;
+use betterlite_openai::transcription::call::TranscriptionRequest;
+use betterlite_openai::transcription::client::TranscriptionConnection;
+use betterlite_openai::transcription::config::{TranscriptionFamily, map_openai_params};
 use betterlite_provider::api::rerank_operations::logging;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
+use crate::api::audio_routes::calls::{AudioFailure, TranscriptionCallInput};
 use crate::state::ServerState;
+
+const OPENAI_MAX_RETRIES: u32 = 2;
+
+pub(super) fn openai_model<'deployment>(
+    deployment: &'deployment ChatDeployment,
+    providers: &[&str],
+) -> Result<Option<&'deployment str>, AudioFailure> {
+    if let Provider::OpenAi { model } = &deployment.provider {
+        return Ok(Some(model.as_str()));
+    }
+    if !has_slug(&deployment.litellm_model, providers) {
+        return Err(super::unsupported(deployment));
+    }
+    Ok(None)
+}
+
+pub(super) fn connection_base(deployment: &ChatDeployment) -> SpeechConnection {
+    let api_base = Some(deployment.api_base.clone()).filter(|base| !base.is_empty());
+    SpeechConnection {
+        api_key: deployment.api_key.clone(),
+        api_base,
+        timeout: deployment.timeout,
+        max_retries: OPENAI_MAX_RETRIES,
+        organization: deployment.organization.clone(),
+        project: None,
+        environment_organization: None,
+        environment_project: None,
+        client: None,
+        shared_session: None,
+    }
+}
+
+pub(super) fn transcription_connection(deployment: &ChatDeployment) -> TranscriptionConnection {
+    let base = connection_base(deployment);
+    TranscriptionConnection {
+        api_key: base.api_key,
+        environment_api_key: None,
+        api_base: base.api_base,
+        timeout: base.timeout,
+        max_retries: base.max_retries,
+        shared_session: None,
+    }
+}
+
+pub(super) fn transcription_request<'model>(
+    model: &'model str,
+    call: &TranscriptionCallInput<'_>,
+) -> TranscriptionRequest<'model> {
+    let family = if model.contains("gpt-4o") {
+        TranscriptionFamily::Gpt
+    } else {
+        TranscriptionFamily::Whisper
+    };
+    let mut params = call.data.clone();
+    params.shift_remove("model");
+    TranscriptionRequest {
+        model,
+        family: Some(family),
+        optional_params: map_openai_params(family, &params),
+        atranscription: true,
+    }
+}
 
 pub(super) struct Routing {
     pub(super) environment: BTreeMap<String, String>,
