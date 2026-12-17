@@ -13,7 +13,7 @@ use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
-use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
+use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_records::record::GuardrailStatus;
@@ -178,7 +178,22 @@ fn armor_build_errors_map_and_skip_startup() {
     let settings = GuardrailSettings {
         supported_event_hooks: Some(vec![GuardrailEventHooks::PreCall]),
         event_hook: Some(LitellmParamsMode::One("post_call".to_owned())),
-        ..GuardrailSettings::default()
+        guardrail_name: None,
+        default_on: false,
+        mask_request_content: false,
+        mask_response_content: false,
+        violation_message_template: None,
+        end_session_after_n_fails: None,
+        on_violation: None,
+        realtime_violation_message: None,
+        on_sensitive_data: None,
+        sensitive_data_route_to_model: None,
+        sticky_session_routing: true,
+        run_in_parallel: false,
+        scan_raw_request: false,
+        only_scan_new_messages: false,
+        timeout: None,
+        switches: GuardrailSwitches::default(),
     };
     let invalid = GuardrailBase::new(settings, false).unwrap();
     let mut strict = ports();
