@@ -51,7 +51,6 @@ impl<Transport: TranscriptionTransport> Ranking<'_, Transport> {
     async fn rank(&self, request: &SendRequest<'_>) -> Result<RerankResponse, RankingError> {
         let credentials = self.params.safe_get_vertex_ai_credentials(self.settings);
         let project = self.params.safe_get_vertex_ai_project(self.settings);
-        // Vertex resolves auth separately for environment validation and the Discovery Engine target.
         let access = self
             .mint
             .mint(credentials, project)

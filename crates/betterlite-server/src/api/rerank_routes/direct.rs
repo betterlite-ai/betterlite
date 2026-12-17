@@ -27,7 +27,6 @@ use crate::state::ServerState;
 use super::RerankRouter;
 use super::operations::{ProxyOperations, RerankContext};
 
-// The no-router branch: litellm.arerank runs directly with the request's model string
 pub(crate) struct DirectRerank {
     server: Arc<ServerState>,
     settings: RerankSettings,
@@ -123,7 +122,6 @@ impl RerankRouter for DirectRerank {
     }
 }
 
-// LiteLLM applies the YAML environment_variables to the process before serving, so the rerank provider reads them too
 fn environment(state: &ServerState) -> BTreeMap<String, String> {
     let mut environment = state.shared.environment.clone();
     for (name, value) in &state.config.environment_variables {
