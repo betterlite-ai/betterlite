@@ -250,9 +250,8 @@ async fn regenerate_handler(
 
 #[cfg_attr(test, mutants::skip)]
 fn changed_by_header(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(CHANGED_BY_HEADER)
-        .and_then(|value| value.to_str().ok())
+    let value = headers.get(CHANGED_BY_HEADER)?;
+    value.to_str().ok()
 }
 
 // The regeneration request rejects router_settings over the one MiB bound before decoding the body.
