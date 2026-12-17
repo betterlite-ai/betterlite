@@ -61,6 +61,7 @@ async fn reload_returns_the_file_config_as_its_own_baseline() {
         config.general_settings.get("master_key"),
         Some(&json!("sk-file"))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -264,6 +265,7 @@ async fn reload_drops_the_rows_of_the_previous_reload() {
     let live = overlay.live_config();
     let config = live.lock().await;
     assert_eq!(config.general_settings.get("max_parallel_requests"), None);
+    drop(config);
 }
 
 #[tokio::test]
@@ -367,6 +369,7 @@ async fn reload_publishes_only_the_file_and_database_pass_through_lists() {
             .general_settings
             .insert("pass_through_endpoints", json!([{"path": "/served"}]))
             .unwrap();
+        drop(config);
     }
     let reloaded = reload_config(
         &mut overlay,
@@ -386,6 +389,7 @@ async fn reload_publishes_only_the_file_and_database_pass_through_lists() {
         config.general_settings.get("pass_through_endpoints"),
         Some(&json!([]))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -475,6 +479,7 @@ async fn reload_stores_the_resolved_values_as_runtime_values() {
         config.litellm_settings.get("api_base"),
         Some(&json!("https://base.test"))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -523,6 +528,7 @@ async fn reload_reads_an_uncached_vault_secret_off_the_runtime() {
     let live = overlay.live_config();
     let config = live.lock().await;
     assert_eq!(config.snapshot()["general_settings"], expected);
+    drop(config);
     assert!(
         vault
             .requests()
@@ -606,6 +612,7 @@ async fn db_reference_remote_module_from_environment_variables_row() {
             config.snapshot()["general_settings"],
             json!({"custom_auth": null})
         );
+        drop(config);
     }
     assert!(logs.contents().contains(REFUSED_CUSTOM_AUTH));
 }

@@ -302,6 +302,8 @@ async fn port_keeps_endpoints_served_while_a_reload_resolves() {
         config.general_settings.get(PASS_THROUGH_ENDPOINTS),
         Some(&expected)
     );
+    drop(config);
+    drop(state);
 }
 
 // A database read is pending when another task rewrites the environment: the reload resolves against the new values, and only the database's own keys join the shared map.

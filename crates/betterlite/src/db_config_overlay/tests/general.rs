@@ -66,6 +66,7 @@ async fn general_row_applies_its_values_to_the_store() {
         config.general_settings.get("max_parallel_requests"),
         Some(&json!(3))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -81,6 +82,7 @@ async fn general_row_refuses_remote_modules() {
     let live = state.live_config();
     let config = live.lock().await;
     assert_eq!(config.general_settings.get("custom_auth"), None);
+    drop(config);
 }
 
 #[tokio::test]
@@ -93,6 +95,7 @@ async fn general_row_sends_alerting_settings_only_from_the_database() {
         config
             .general_settings
             .load_yaml(values(&[("alert_types", json!(["budget_alerts"]))]));
+        drop(config);
     }
     let row = json!({
         "alerting": "slack",
@@ -120,6 +123,7 @@ async fn general_row_without_alerting_keys_sends_nothing() {
         config
             .general_settings
             .load_yaml(values(&[("alerting", json!(["slack"]))]));
+        drop(config);
     }
     fixture
         .apply(&mut state, &json!({"alerting_args": null}))
@@ -152,6 +156,7 @@ async fn general_row_leaves_file_plugins_alone() {
         config
             .general_settings
             .load_yaml(values(&[("plugins", json!([]))]));
+        drop(config);
     }
     let row = json!({"plugins": [{"name": "audit", "url": "https://plugin.test"}]});
     fixture.apply(&mut state, &row).await.unwrap();
@@ -193,6 +198,7 @@ async fn general_row_coerces_its_flags(#[case] stored: JsonValue, #[case] coerce
         Some(&coerced)
     );
     assert_eq!(store.get("apply_user_budget_to_team_keys"), Some(&coerced));
+    drop(config);
 }
 
 #[tokio::test]
@@ -205,6 +211,7 @@ async fn general_row_leaves_file_owned_and_null_flags_alone() {
         config
             .general_settings
             .load_yaml(values(&[("store_prompts_in_spend_logs", json!("yes"))]));
+        drop(config);
     }
     let row = json!({"store_prompts_in_spend_logs": true, "apply_user_budget_to_team_keys": null});
     fixture.apply(&mut state, &row).await.unwrap();
@@ -217,6 +224,7 @@ async fn general_row_leaves_file_owned_and_null_flags_alone() {
     );
     assert_eq!(store.get("apply_user_budget_to_team_keys"), None);
     assert_eq!(store.get("disable_auto_add_proxy_admin_to_teams"), None);
+    drop(config);
 }
 
 #[tokio::test]
@@ -230,6 +238,7 @@ async fn general_row_skips_a_flag_the_row_does_not_set() {
             .general_settings
             .insert("store_prompts_in_spend_logs", json!("true"))
             .unwrap();
+        drop(config);
     }
     fixture.apply(&mut state, &json!({})).await.unwrap();
     let live = state.live_config();
@@ -238,6 +247,7 @@ async fn general_row_skips_a_flag_the_row_does_not_set() {
         config.general_settings.get("store_prompts_in_spend_logs"),
         Some(&json!("true"))
     );
+    drop(config);
 }
 
 #[rstest]
@@ -252,6 +262,7 @@ async fn general_row_sets_store_model_in_db(#[case] stored: JsonValue, #[case] e
         let live = state.live_config();
         let mut config = live.lock().await;
         config.store_model_in_db = !enabled;
+        drop(config);
     }
     let mut row = json!({});
     row["store_model_in_db"] = stored;
@@ -263,6 +274,7 @@ async fn general_row_sets_store_model_in_db(#[case] stored: JsonValue, #[case] e
         config.general_settings.get("store_model_in_db"),
         Some(&JsonValue::Bool(enabled))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -275,6 +287,7 @@ async fn general_row_keeps_a_file_owned_store_model_in_db_in_the_store() {
         config
             .general_settings
             .load_yaml(values(&[("store_model_in_db", json!("false"))]));
+        drop(config);
     }
     fixture
         .apply(&mut state, &json!({"store_model_in_db": true}))
@@ -287,6 +300,7 @@ async fn general_row_keeps_a_file_owned_store_model_in_db_in_the_store() {
         config.general_settings.get("store_model_in_db"),
         Some(&json!("false"))
     );
+    drop(config);
 }
 
 #[rstest]
@@ -303,11 +317,13 @@ async fn general_row_without_store_model_in_db_keeps_the_flag(#[case] row: JsonV
             .general_settings
             .insert("store_model_in_db", json!(false))
             .unwrap();
+        drop(config);
     }
     fixture.apply(&mut state, &row).await.unwrap();
     let live = state.live_config();
     let config = live.lock().await;
     assert!(config.store_model_in_db);
+    drop(config);
 }
 
 #[tokio::test]
@@ -401,6 +417,7 @@ async fn general_row_that_is_not_a_mapping_applies_an_empty_row() {
             DbRow::GeneralSettings,
             values(&[("master_key", json!("old"))]),
         );
+        drop(config);
     }
     fixture
         .apply(&mut state, &json!(["not", "a", "mapping"]))
@@ -417,4 +434,5 @@ async fn general_row_that_is_not_a_mapping_applies_an_empty_row() {
             .collect::<Vec<_>>(),
         ["pass_through_endpoints"]
     );
+    drop(config);
 }

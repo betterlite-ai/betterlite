@@ -93,7 +93,10 @@ async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayE
         let live = locked.live_config();
         let mut config = live.lock().await;
         reload_stores(&mut config, &file_config)?;
-        config.store_model_in_db
+        let stored_flag = config.store_model_in_db;
+        drop(config);
+        drop(locked);
+        stored_flag
     };
     let stored = match parts.database.as_ref().filter(|_| store_model_in_db) {
         Some(backed) => Some((backed, fetch_db_rows(backed).await?)),
@@ -114,7 +117,10 @@ async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayE
     restore_oidc_tokens(&settled.secrets.lookup, oidc_cache);
     let live = settled.live_config();
     let mut config = live.lock().await;
-    Ok(finish_reload(&mut config, resolved_config))
+    let finished = finish_reload(&mut config, resolved_config);
+    drop(config);
+    drop(settled);
+    Ok(finished)
 }
 
 // _serve_pass_through_endpoints, with the state guard gone before the installer runs

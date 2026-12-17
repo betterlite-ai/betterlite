@@ -20,6 +20,7 @@ async fn live_config_reload_is_visible_through_the_shared_arc() {
     {
         let config = shared.lock().await;
         assert_eq!(config.general_settings.get("max_parallel_requests"), None);
+        drop(config);
     }
     let rows = database(&[("general_settings", json!({"max_parallel_requests": 4}))]);
     let reloaded = reload_config(
@@ -39,6 +40,7 @@ async fn live_config_reload_is_visible_through_the_shared_arc() {
         config.general_settings.get("max_parallel_requests"),
         Some(&json!(4))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -53,6 +55,7 @@ async fn live_config_write_through_the_arc_feeds_the_next_reload() {
     {
         let mut config = shared.lock().await;
         config.store_model_in_db = true;
+        drop(config);
     }
     let rows = database(&[("general_settings", json!({"max_parallel_requests": 4}))]);
     let reloaded = reload_config(
@@ -72,4 +75,5 @@ async fn live_config_write_through_the_arc_feeds_the_next_reload() {
         config.general_settings.get("max_parallel_requests"),
         Some(&json!(4))
     );
+    drop(config);
 }

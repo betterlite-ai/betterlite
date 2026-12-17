@@ -99,7 +99,10 @@ async fn general_settings(overlay: &Mutex<OverlayState>) -> SettingsStore {
     let state = overlay.lock().await;
     let live = state.live_config();
     let config = live.lock().await;
-    config.general_settings.clone()
+    let settings = config.general_settings.clone();
+    drop(config);
+    drop(state);
+    settings
 }
 
 // B10013's port stands for reload_search_tools_from_db, which logs its own failures, so a completed load is a refresh that succeeded

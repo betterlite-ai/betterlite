@@ -188,24 +188,23 @@ async fn rows_table_field_rows_reports_a_missing_database_as_unavailable() {
     assert!(matches!(error, ConfigFieldRowError::Unavailable));
 }
 
-#[tokio::test]
-async fn rows_owned_database_writes_a_sealed_section_and_evicts_the_cached_param() {
-    let database = Database::start().await;
-    database
-        .seed_text("general_settings", r#"{"kept":1}"#)
-        .await;
-    let cache = cache();
-    let owned = OwnedConfigDatabase {
+fn owned_database(
+    database: &Database,
+    cache: &Arc<DualCache<LocalMemoryOps>>,
+) -> OwnedConfigDatabase {
+    OwnedConfigDatabase {
         store: Arc::clone(&database.store),
         cipher: Arc::clone(&database.cipher),
-        config_cache: Arc::clone(&cache),
+        config_cache: Arc::clone(cache),
         config_ttl_seconds: 600.0_f64,
         publisher: RedisParamChangePublisher { cache: None },
-    };
-    let key = format!("{CONFIG_CACHE_PREFIX}general_settings");
+    }
+}
+
+async fn set_stale(cache: &Arc<DualCache<LocalMemoryOps>>, key: &str) {
     cache
         .async_set_cache(
-            &key,
+            key,
             &Json::Text("stale".to_owned()),
             CacheOptions {
                 ttl: Some(600.0_f64),
@@ -214,39 +213,26 @@ async fn rows_owned_database_writes_a_sealed_section_and_evicts_the_cached_param
             },
         )
         .await;
-    assert!(cache.async_get_cache(&key, false).await.is_some());
-    let write = SectionWrite {
-        section: Section::GeneralSettings,
-        changed: object(r#"{"added":2}"#),
-        removed: BTreeSet::new(),
-    };
-    let owned_written = owned
-        .merge_section(&write)
-        .await
-        .expect("the owned section merges");
-    let merged = object(r#"{"added":2,"kept":1}"#);
-    assert_eq!(owned_written, Some(merged.clone()));
-    assert_eq!(
-        database.stored(Section::GeneralSettings).await,
-        Some(merged)
-    );
-    assert!(cache.async_get_cache(&key, false).await.is_none());
+    assert!(cache.async_get_cache(key, false).await.is_some());
+}
 
+async fn assert_evicted(cache: &Arc<DualCache<LocalMemoryOps>>, key: &str) {
+    assert!(cache.async_get_cache(key, false).await.is_none());
+}
+
+async fn write_through_borrowed(
+    database: &Database,
+    cache: &Arc<DualCache<LocalMemoryOps>>,
+    key: &str,
+    write: &SectionWrite,
+) -> (
+    Option<BTreeMap<String, JsonValue>>,
+    Option<BTreeMap<String, JsonValue>>,
+) {
     database
         .seed_text("general_settings", r#"{"kept":1}"#)
         .await;
-    cache
-        .async_set_cache(
-            &key,
-            &Json::Text("stale".to_owned()),
-            CacheOptions {
-                ttl: Some(600.0_f64),
-                local_only: false,
-                refresh_ttl: false,
-            },
-        )
-        .await;
-    assert!(cache.async_get_cache(&key, false).await.is_some());
+    set_stale(cache, key).await;
     let publisher = RedisParamChangePublisher { cache: None };
     let cache_view = ConfigParamCache {
         cache: cache.as_ref(),
@@ -261,30 +247,49 @@ async fn rows_owned_database_writes_a_sealed_section_and_evicts_the_cached_param
         cipher: database.cipher.as_ref(),
         invalidator: &invalidator,
     };
-    let borrowed_written = borrowed
-        .merge_section(&write)
+    let written = borrowed
+        .merge_section(write)
         .await
         .expect("the borrowed section merges");
-    assert_eq!(borrowed_written, owned_written);
-    assert_eq!(
-        database.stored(Section::GeneralSettings).await,
-        Some(object(r#"{"added":2,"kept":1}"#))
-    );
-    assert!(cache.async_get_cache(&key, false).await.is_none());
-    database.close().await;
+    (written, database.stored(Section::GeneralSettings).await)
 }
 
 #[tokio::test]
-async fn rows_owned_database_delegates_environment_and_config_row_writes() {
+async fn rows_owned_database_writes_a_sealed_section_and_evicts_the_cached_param() {
     let database = Database::start().await;
+    database
+        .seed_text("general_settings", r#"{"kept":1}"#)
+        .await;
     let cache = cache();
-    let owned = OwnedConfigDatabase {
-        store: Arc::clone(&database.store),
-        cipher: Arc::clone(&database.cipher),
-        config_cache: Arc::clone(&cache),
-        config_ttl_seconds: 600.0_f64,
-        publisher: RedisParamChangePublisher { cache: None },
+    let owned = owned_database(&database, &cache);
+    let key = format!("{CONFIG_CACHE_PREFIX}general_settings");
+    set_stale(&cache, &key).await;
+    let write = SectionWrite {
+        section: Section::GeneralSettings,
+        changed: object(r#"{"added":2}"#),
+        removed: BTreeSet::new(),
     };
+    let merged = object(r#"{"added":2,"kept":1}"#);
+    let owned_written = owned
+        .merge_section(&write)
+        .await
+        .expect("the owned section merges");
+    assert_eq!(owned_written, Some(merged.clone()));
+    assert_eq!(
+        database.stored(Section::GeneralSettings).await,
+        Some(merged)
+    );
+    assert_evicted(&cache, &key).await;
+
+    let (borrowed_written, borrowed_stored) =
+        write_through_borrowed(&database, &cache, &key, &write).await;
+    assert_eq!(borrowed_written, owned_written);
+    assert_eq!(borrowed_stored, Some(object(r#"{"added":2,"kept":1}"#)));
+    assert_evicted(&cache, &key).await;
+    database.close().await;
+}
+
+fn sealed_environment(owned: &OwnedConfigDatabase) -> BTreeMap<String, JsonValue> {
     let plaintext = object(r#"{"OPENAI_API_KEY":"sk-plain"}"#);
     let sealed = owned
         .seal_environment(&plaintext)
@@ -297,52 +302,35 @@ async fn rows_owned_database_delegates_environment_and_config_row_writes() {
         .get("OPENAI_API_KEY")
         .expect("the plaintext environment holds its key");
     assert_ne!(sealed_key, plain_key);
-    let environment_key = format!("{CONFIG_CACHE_PREFIX}environment_variables");
-    cache
-        .async_set_cache(
-            &environment_key,
-            &Json::Text("stale".to_owned()),
-            CacheOptions {
-                ttl: Some(600.0_f64),
-                local_only: false,
-                refresh_ttl: false,
-            },
-        )
-        .await;
-    assert!(
-        cache
-            .async_get_cache(&environment_key, false)
-            .await
-            .is_some()
-    );
+    sealed
+}
+
+async fn merge_environment_row(
+    database: &Database,
+    cache: &Arc<DualCache<LocalMemoryOps>>,
+    owned: &OwnedConfigDatabase,
+    sealed: &BTreeMap<String, JsonValue>,
+) {
+    let key = format!("{CONFIG_CACHE_PREFIX}environment_variables");
+    set_stale(cache, &key).await;
     owned
-        .merge_environment_variables(&sealed, &BTreeSet::new())
+        .merge_environment_variables(sealed, &BTreeSet::new())
         .await
         .expect("the environment row merges");
     assert_eq!(
         database.stored(Section::EnvironmentVariables).await,
-        Some(sealed)
+        Some(sealed.clone())
     );
-    assert!(
-        cache
-            .async_get_cache(&environment_key, false)
-            .await
-            .is_none()
-    );
+    assert_evicted(cache, &key).await;
+}
 
-    let custom_key = format!("{CONFIG_CACHE_PREFIX}custom_row");
-    cache
-        .async_set_cache(
-            &custom_key,
-            &Json::Text("stale".to_owned()),
-            CacheOptions {
-                ttl: Some(600.0_f64),
-                local_only: false,
-                refresh_ttl: false,
-            },
-        )
-        .await;
-    assert!(cache.async_get_cache(&custom_key, false).await.is_some());
+async fn insert_custom_config_row(
+    database: &Database,
+    cache: &Arc<DualCache<LocalMemoryOps>>,
+    owned: &OwnedConfigDatabase,
+) {
+    let key = format!("{CONFIG_CACHE_PREFIX}custom_row");
+    set_stale(cache, &key).await;
     owned
         .insert_config(&[("custom_row".to_owned(), value(r#"{"x":1}"#))])
         .await
@@ -351,6 +339,16 @@ async fn rows_owned_database_delegates_environment_and_config_row_writes() {
         database.stored_named("custom_row").await,
         Some(object(r#"{"x":1}"#))
     );
-    assert!(cache.async_get_cache(&custom_key, false).await.is_none());
+    assert_evicted(cache, &key).await;
+}
+
+#[tokio::test]
+async fn rows_owned_database_delegates_environment_and_config_row_writes() {
+    let database = Database::start().await;
+    let cache = cache();
+    let owned = owned_database(&database, &cache);
+    let sealed = sealed_environment(&owned);
+    merge_environment_row(&database, &cache, &owned, &sealed).await;
+    insert_custom_config_row(&database, &cache, &owned).await;
     database.close().await;
 }

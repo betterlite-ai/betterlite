@@ -243,6 +243,7 @@ fn gate_with_sync(
         let _previous = snapshot.insert(String::from("model_list"), entries.clone());
         let mut config = overlay.config.try_lock().unwrap();
         config.replace_snapshot(&snapshot);
+        drop(config);
     }
     let handle = DatabaseHandle {
         store: Arc::clone(&database.store),

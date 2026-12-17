@@ -132,10 +132,12 @@ fn overlay_state() -> OverlayState {
 async fn live_flag(state: &OverlayState) -> Option<JsonValue> {
     let live = state.live_config();
     let config = live.lock().await;
-    config
+    let flag = config
         .general_settings
         .get("forward_client_headers_to_llm_api")
-        .cloned()
+        .cloned();
+    drop(config);
+    flag
 }
 
 // sync_ui_settings_to_general_settings: the stored row reaches live config, while a failed read leaves the flags it had

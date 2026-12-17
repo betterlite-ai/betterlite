@@ -76,10 +76,8 @@ pub struct JobParts {
 pub async fn job_inputs(shared: &JobShared<'_>, parts: JobParts) -> BackgroundJobInputs {
     let environment = shared.environment.lock().await.clone();
     let general_settings = {
-        let state = shared.overlay.lock().await;
-        let live = state.live_config();
-        let config = live.lock().await;
-        config.general_settings.clone()
+        let live = shared.overlay.lock().await.live_config();
+        live.lock().await.general_settings.clone()
     };
     let slack_alerting = spend_report_alerting(shared, &parts);
     let steps = SyncSteps::new(

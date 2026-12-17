@@ -375,7 +375,9 @@ pub(super) async fn reload_config(
         let live = overlay.live_config();
         let mut config = live.lock().await;
         reload_stores(&mut config, &file_config)?;
-        config.store_model_in_db
+        let stored_flag = config.store_model_in_db;
+        drop(config);
+        stored_flag
     };
     let stored = match db.filter(|_| store_model_in_db) {
         Some(backed) => Some((backed, fetch_db_rows(backed).await?)),
@@ -389,7 +391,9 @@ pub(super) async fn reload_config(
     restore_oidc_tokens(&overlay.secrets.lookup, oidc_cache);
     let live = overlay.live_config();
     let mut config = live.lock().await;
-    Ok(finish_reload(&mut config, resolved_config))
+    let finished = finish_reload(&mut config, resolved_config);
+    drop(config);
+    Ok(finished)
 }
 
 // a bucket holding one config object under the key the test names

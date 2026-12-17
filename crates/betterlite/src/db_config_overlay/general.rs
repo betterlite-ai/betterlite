@@ -70,6 +70,7 @@ pub async fn apply_general_settings_row(
             state.runtime.as_ref(),
             ports.plugins,
         )?;
+        drop(held);
         (cache_size_was_db, previous)
     };
     apply_pass_through_setting(state, &values, installer).await?;
@@ -88,6 +89,7 @@ pub async fn apply_general_settings_row(
         &previous,
         &mut state.cleanup,
     );
+    drop(config);
     apply_ssrf(&values, state.runtime.as_ref());
     Ok(())
 }

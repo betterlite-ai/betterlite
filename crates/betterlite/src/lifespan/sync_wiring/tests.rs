@@ -602,7 +602,10 @@ async fn reloaded(state: &Arc<AsyncMutex<OverlayState>>) -> Option<JsonValue> {
     let held = state.lock().await;
     let live = held.live_config();
     let config = live.lock().await;
-    config.general_settings.get(RELOADED_KEY).cloned()
+    let value = config.general_settings.get(RELOADED_KEY).cloned();
+    drop(config);
+    drop(held);
+    value
 }
 
 #[tokio::test]

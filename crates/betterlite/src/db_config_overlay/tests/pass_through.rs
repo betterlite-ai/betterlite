@@ -72,6 +72,7 @@ async fn pass_through_effect_installs_the_database_list_in_stored_order() {
             {"path": "/file", "target": "https://file.test"}
         ]))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -87,6 +88,7 @@ async fn pass_through_effect_publishes_the_startup_list_when_the_store_has_none(
         config.general_settings.get("pass_through_endpoints"),
         Some(&json!([{"path": "/file"}]))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -103,6 +105,7 @@ async fn pass_through_effect_stores_a_value_that_is_not_a_list_without_serving_i
         config.general_settings.get("pass_through_endpoints"),
         Some(&json!("/a"))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -116,6 +119,7 @@ async fn pass_through_effect_keeps_a_served_list_when_the_row_has_none() {
             .general_settings
             .insert("pass_through_endpoints", json!([{"path": "/served"}]))
             .unwrap();
+        drop(config);
     }
     state.startup_pass_through = vec![json!({"path": "/file"})];
     fixture
@@ -129,6 +133,7 @@ async fn pass_through_effect_keeps_a_served_list_when_the_row_has_none() {
         config.general_settings.get("pass_through_endpoints"),
         Some(&json!([{"path": "/served"}]))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -139,6 +144,7 @@ async fn pass_through_effect_refuses_a_non_object_entry_and_stops_the_effects() 
         let live = state.live_config();
         let mut config = live.lock().await;
         config.store_model_in_db = false;
+        drop(config);
     }
     let row = json!({
         "pass_through_endpoints": [{"path": "/a"}, "/b"],
@@ -158,6 +164,7 @@ async fn pass_through_effect_refuses_a_non_object_entry_and_stops_the_effects() 
             config.general_settings.get("pass_through_endpoints"),
             Some(&json!([{"path": "/a"}, "/b"]))
         );
+        drop(config);
     }
     assert_stopped(&fixture, &state).await;
 }
@@ -171,6 +178,7 @@ async fn pass_through_effect_install_error_stops_the_effects() {
         let live = state.live_config();
         let mut config = live.lock().await;
         config.store_model_in_db = false;
+        drop(config);
     }
     let row = json!({
         "pass_through_endpoints": [{"path": "/a"}],
@@ -190,6 +198,7 @@ async fn pass_through_effect_install_error_stops_the_effects() {
             config.general_settings.get("pass_through_endpoints"),
             Some(&json!([{"path": "/a"}]))
         );
+        drop(config);
     }
     assert_stopped(&fixture, &state).await;
 }
@@ -204,6 +213,7 @@ async fn assert_stopped(fixture: &Fixture, state: &OverlayState) {
     );
     assert_eq!(store.get("user_api_key_cache_max_size"), Some(&json!(5)));
     assert!(!config.store_model_in_db);
+    drop(config);
     assert!(fixture.scheduler.inserted.is_empty());
     assert!(fixture.runtime.effects().is_empty());
     assert!(

@@ -28,7 +28,10 @@ pub(super) async fn add_router_settings_from_db(
         config
             .router_settings
             .apply_db_row(DbRow::RouterSettings, settings_mapping(row.as_ref()));
-        config.router_settings.resolved()
+        let resolved = config.router_settings.resolved();
+        drop(config);
+        drop(state);
+        resolved
     };
     if resolved.is_empty() {
         return Ok(());

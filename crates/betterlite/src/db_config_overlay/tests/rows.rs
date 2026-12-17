@@ -35,6 +35,7 @@ async fn rows_apply_each_section_to_its_store() {
         config.litellm_settings.get("drop_params"),
         Some(&json!(true))
     );
+    drop(config);
     assert!(runtime.effects().is_empty());
 }
 
@@ -51,6 +52,7 @@ async fn rows_skip_missing_and_null_rows() {
         config
             .router_settings
             .apply_db_row(DbRow::RouterSettings, values(&[("num_retries", json!(1))]));
+        drop(config);
     }
     let rows = database(&[("general_settings", json!(null))]);
     overlay_db_rows(&mut overlay, &rows, &mut BTreeMap::new())
@@ -63,6 +65,7 @@ async fn rows_skip_missing_and_null_rows() {
         Some(&json!("sk-old"))
     );
     assert_eq!(config.router_settings.get("num_retries"), Some(&json!(1)));
+    drop(config);
 }
 
 #[tokio::test]
@@ -74,6 +77,7 @@ async fn rows_apply_a_row_that_is_not_a_mapping_as_empty() {
         config
             .router_settings
             .apply_db_row(DbRow::RouterSettings, values(&[("num_retries", json!(1))]));
+        drop(config);
     }
     let rows = database(&[("router_settings", json!(["num_retries"]))]);
     overlay_db_rows(&mut overlay, &rows, &mut BTreeMap::new())
@@ -82,6 +86,7 @@ async fn rows_apply_a_row_that_is_not_a_mapping_as_empty() {
     let live = overlay.live_config();
     let config = live.lock().await;
     assert_eq!(config.router_settings.get("num_retries"), None);
+    drop(config);
 }
 
 #[tokio::test]
@@ -109,6 +114,7 @@ async fn rows_export_decrypted_environment_values_under_both_names() {
     assert_eq!(store.get("API_KEY"), Some(&json!("sk-secret")));
     assert_eq!(store.get("PLAIN"), Some(&json!("kept")));
     assert_eq!(store.get("skipped"), None);
+    drop(config);
 }
 
 #[tokio::test]
@@ -121,6 +127,7 @@ async fn rows_ignore_an_environment_row_that_is_not_a_mapping() {
             DbRow::EnvironmentVariables,
             values(&[("OLD", json!("old"))]),
         );
+        drop(config);
     }
     let rows = database(&[("environment_variables", json!("OLD=new"))]);
     let mut env = BTreeMap::new();
@@ -131,6 +138,7 @@ async fn rows_ignore_an_environment_row_that_is_not_a_mapping() {
     let live = overlay.live_config();
     let config = live.lock().await;
     assert_eq!(config.environment_variables.get("OLD"), None);
+    drop(config);
 }
 
 #[tokio::test]
@@ -143,6 +151,7 @@ async fn rows_send_the_safe_litellm_overrides_with_the_store_value() {
         config
             .litellm_settings
             .load_yaml(values(&[("budget_rollover", json!(false))]));
+        drop(config);
     }
     let rows = database(&[(
         "litellm_settings",
@@ -202,6 +211,7 @@ async fn rows_scrub_remote_modules_before_the_store() {
         config.router_settings.get("custom_auth"),
         Some(&json!("s3://bucket/auth.py"))
     );
+    drop(config);
 }
 
 #[tokio::test]
@@ -214,6 +224,7 @@ async fn rows_warn_about_a_shadowed_key_once_per_shadowing() {
         config
             .general_settings
             .load_yaml(values(&[("master_key", json!("sk-file"))]));
+        drop(config);
     }
     let shadowing = database(&[("general_settings", json!({"master_key": "sk-db"}))]);
     let agreeing = database(&[("general_settings", json!({"master_key": "sk-file"}))]);
@@ -247,6 +258,7 @@ async fn rows_warn_about_shadowed_keys_in_section_name_order() {
         config
             .general_settings
             .load_yaml(values(&[("master_key", json!("sk-file"))]));
+        drop(config);
     }
     let rows = database(&[
         ("router_settings", json!({"num_retries": 2})),

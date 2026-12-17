@@ -80,7 +80,10 @@ pub async fn prepare_reload(
     let live = state.live_config();
     let (config, owned) = {
         let held = live.lock().await;
-        (resolved_config(&held, file_config), db_owned_values(&held))
+        let resolved = resolved_config(&held, file_config);
+        let owned = db_owned_values(&held);
+        drop(held);
+        (resolved, owned)
     };
     initialize_secret_manager(state, &config, source, env)?;
     let lookup = state.secrets.lookup.clone();
@@ -135,7 +138,7 @@ pub fn finish_reload(config: &mut ProxyConfigState, resolved: ConfigMap) -> Conf
 
 // _config_with_resolved_settings: a section the file has as a mapping, or one its store holds values for, comes from the store
 fn resolved_config(config: &ProxyConfigState, file_config: &ConfigMap) -> ConfigMap {
-    let mut config = file_config.clone();
+    let mut resolved_file = file_config.clone();
     for section in STORE_SECTIONS {
         let Some(store) = config.settings_store(section) else {
             continue;
@@ -162,9 +165,9 @@ fn resolved_config(config: &ProxyConfigState, file_config: &ConfigMap) -> Config
             values.insert(PASS_THROUGH_ENDPOINTS.to_owned(), JsonValue::Array(merged));
         }
         let resolved = JsonValue::Object(values.into_iter().collect());
-        config.insert(section.name().to_owned(), resolved);
+        resolved_file.insert(section.name().to_owned(), resolved);
     }
-    config
+    resolved_file
 }
 
 // which values a resolved section still takes from a database row, so the scrub covers them again once their references resolve

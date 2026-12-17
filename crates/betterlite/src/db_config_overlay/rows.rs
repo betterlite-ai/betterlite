@@ -85,6 +85,7 @@ pub async fn apply_db_rows(
         }
     }
     warn_shadowed_keys(&mut state.warned_shadowed, &config);
+    drop(config);
     written
 }
 
@@ -120,6 +121,7 @@ pub async fn apply_litellm_settings(state: &OverlayState, values: BTreeMap<Strin
     let live = state.live_config();
     let mut config = live.lock().await;
     apply_litellm_values(&mut config, state.runtime.as_ref(), values);
+    drop(config);
 }
 
 fn apply_litellm_values(

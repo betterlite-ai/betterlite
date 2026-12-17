@@ -887,23 +887,29 @@ impl Harness {
     }
 
     pub(crate) async fn set_general(&self, name: &str, value: JsonValue) {
-        let state = self.state.lock().await;
-        let live = state.live_config();
+        let live = self.state.lock().await.live_config();
         let mut config = live.lock().await;
         let _inserted = config.general_settings.insert(name, value);
+        drop(config);
     }
 
     pub(crate) async fn general(&self, name: &str) -> Option<JsonValue> {
         let state = self.state.lock().await;
         let live = state.live_config();
         let config = live.lock().await;
-        config.general_settings.get(name).cloned()
+        let value = config.general_settings.get(name).cloned();
+        drop(config);
+        drop(state);
+        value
     }
 
     pub(crate) async fn store_model_in_db(&self) -> bool {
         let state = self.state.lock().await;
         let live = state.live_config();
         let config = live.lock().await;
-        config.store_model_in_db
+        let store_model_in_db = config.store_model_in_db;
+        drop(config);
+        drop(state);
+        store_model_in_db
     }
 }

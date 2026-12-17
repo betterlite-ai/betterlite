@@ -39,6 +39,7 @@ pub async fn publish_pass_through(
     config
         .general_settings
         .insert(PASS_THROUGH_ENDPOINTS, JsonValue::Array(published))?;
+    drop(config);
     Ok(())
 }
 
