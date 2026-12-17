@@ -88,19 +88,7 @@ async fn prepare_environment(
         }
     }
     if toggles.iam_token_db_auth || toggles.azure_postgresql_auth {
-        let applier = Arc::clone(parts.tokens.as_ref().ok_or(RunError::Unavailable {
-            feature: "database token authentication",
-        })?);
-        let mut prepared = environment.clone();
-        let mut appliers = JoinSet::new();
-        appliers.spawn_blocking(move || {
-            applier.apply(&mut prepared, toggles)?;
-            Ok::<_, PortError>(prepared)
-        });
-        *environment = appliers
-            .join_next()
-            .await
-            .ok_or_else(|| failure("the database token task returned no result"))???;
+        apply_tokens(environment, toggles, parts).await?;
     }
     if environment
         .get("USE_AWS_KMS")
@@ -112,6 +100,27 @@ async fn prepare_environment(
         let decrypted = decryptor.decrypt(environment).await?;
         environment.extend(decrypted);
     }
+    Ok(())
+}
+
+async fn apply_tokens(
+    environment: &mut BTreeMap<String, String>,
+    toggles: TokenToggles,
+    parts: &CliParts,
+) -> Result<(), RunError> {
+    let applier = Arc::clone(parts.tokens.as_ref().ok_or(RunError::Unavailable {
+        feature: "database token authentication",
+    })?);
+    let mut prepared = environment.clone();
+    let mut appliers = JoinSet::new();
+    appliers.spawn_blocking(move || {
+        applier.apply(&mut prepared, toggles)?;
+        Ok::<_, PortError>(prepared)
+    });
+    *environment = appliers
+        .join_next()
+        .await
+        .ok_or_else(|| failure("the database token task returned no result"))???;
     Ok(())
 }
 
