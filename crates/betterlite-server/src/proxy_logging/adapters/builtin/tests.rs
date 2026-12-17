@@ -334,7 +334,11 @@ async fn builtin_init_callbacks_registers_every_proxy_hook_with_a_database() {
 fn builtin_second_install_fails_and_keeps_the_first() {
     let harness = testing::proxy_logging().expect("the test logging builds");
     let first = builtin_hooks(builtin_inputs());
-    let first_skills = first.skills.clone().expect("the built skills hook");
+    let first_skills = first
+        .skills
+        .as_ref()
+        .map(Arc::clone)
+        .expect("the built skills hook");
     harness
         .logging
         .install_builtin_hooks(first)
@@ -807,7 +811,11 @@ fn builtin_getters_answer_none_before_install_and_installed_objects_after() {
     let original_skills = Arc::clone(&inputs.skills_hook);
     let original_routing = Arc::clone(&inputs.session_hooks.sensitive_routing);
     let hooks = builtin_hooks(inputs);
-    let built_skills = hooks.skills.clone().expect("the built skills hook");
+    let built_skills = hooks
+        .skills
+        .as_ref()
+        .map(Arc::clone)
+        .expect("the built skills hook");
     assert!(addr_eq(
         Arc::as_ptr(&built_skills),
         Arc::as_ptr(&original_skills)

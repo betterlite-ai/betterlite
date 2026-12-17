@@ -100,11 +100,6 @@ impl BuiltinHooks {
 }
 
 impl ProxyLogging {
-    // ast-grep-ignore: no-one-line-functions - B8742 installs the built hooks with this call
-    pub fn install_builtin_hooks(&self, hooks: BuiltinHooks) -> Result<(), RegistryError> {
-        hooks.install_into(&self.builtin_hooks)
-    }
-
     // ast-grep-ignore: no-one-line-functions - B8742 registers the hook loggers with this call
     pub fn register_builtin_loggers(&self, registry: &mut CallbackRegistry) {
         BuiltinHooks::register_installed(self.builtin_hooks.get(), registry);

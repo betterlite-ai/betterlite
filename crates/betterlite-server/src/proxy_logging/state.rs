@@ -23,6 +23,7 @@ use crate::proxy_logging::adapters::{
 use crate::proxy_logging::ports::{
     LimiterReleasePort, ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
 };
+use crate::proxy_logging::startup::StartedFlags;
 use crate::proxy_logging::stream_guardrails::StreamParts;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -40,11 +41,11 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::hanging_requests::clock::Clock;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::error::RegistryError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_redis::redis_cache::RedisCache;
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, PoisonError, RwLock};
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
@@ -122,13 +123,6 @@ pub struct FailureCall<'call> {
     pub logging: Option<Arc<dyn FailureLogging>>,
 }
 
-#[derive(Default)]
-pub(crate) struct StartedFlags {
-    pub(crate) daily_report: AtomicBool,
-    pub(crate) hanging_requests: AtomicBool,
-    pub(crate) deprecation: AtomicBool,
-}
-
 pub(crate) struct Core {
     user_api_key_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     premium_user: bool,
@@ -161,7 +155,6 @@ pub struct ProxyLogging {
     guardrail_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
     proxy_callback_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
     pub(crate) proxy_hook_mapping: RwLock<BTreeMap<String, Arc<dyn ProxyCallback>>>,
-    // install_builtin_hooks stores the built hooks here once; registration reads only this set
     pub(crate) builtin_hooks: OnceCell<BuiltinHooks>,
     pub(crate) service_logging: Option<Arc<dyn ProxyCallback>>,
     hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
@@ -219,6 +212,11 @@ impl ProxyLogging {
             started: StartedFlags::default(),
             stream_parts: OnceCell::new(),
         })
+    }
+
+    // ast-grep-ignore: no-one-line-functions - B8742 installs the built hooks with this call
+    pub fn install_builtin_hooks(&self, hooks: BuiltinHooks) -> Result<(), RegistryError> {
+        hooks.install_into(&self.builtin_hooks)
     }
 
     #[must_use]

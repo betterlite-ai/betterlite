@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::sync::PoisonError;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::callback_settings;
@@ -58,6 +58,13 @@ pub const PROXY_HOOKS: [(&str, bool); 8] = [
     ("sensitive_data_routing", false),
     ("prompt_cache_prediction", false),
 ];
+
+#[derive(Default)]
+pub(crate) struct StartedFlags {
+    pub(crate) daily_report: AtomicBool,
+    pub(crate) hanging_requests: AtomicBool,
+    pub(crate) deprecation: AtomicBool,
+}
 
 // LiteLLM's startup_event minus _init_litellm_callbacks, which B8742 calls before the listener opens
 pub fn startup_event(
