@@ -87,16 +87,10 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
         cfg.sections.health_readiness.allow_public_details = details.unwrap_or(false);
     }
     startup.configure_timezones(cfg).await?;
+    let auth_cache = Arc::new(GatewayAuthCache::build(&cfg.sections.auth_cache)?);
     let tasks = TaskTracker::new();
     let health_cancel = CancellationToken::new();
     startup.configure_runtime(tasks.clone(), health_cancel.clone());
-    let auth_cache = match GatewayAuthCache::build(&cfg.sections.auth_cache) {
-        Ok(built) => Arc::new(built),
-        Err(error) => {
-            runner::stop_tracked(&tasks, &health_cancel).await;
-            return Err(error);
-        }
-    };
     if let Err(error) = boot::run(&mut runner, config_path.as_deref()).await {
         runner::stop_tracked(&tasks, &health_cancel).await;
         return Err(error);
