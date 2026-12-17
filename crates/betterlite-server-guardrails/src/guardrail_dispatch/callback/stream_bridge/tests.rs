@@ -1,9 +1,17 @@
 #![cfg(test)]
 
+use std::future::IntoFuture as _;
 use std::future::ready;
+use std::io;
+use std::net::SocketAddr;
+use std::str;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use axum::extract::State;
+use axum::routing::post;
+use axum::{Json, Router};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -13,17 +21,20 @@ use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
 use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
+use betterlite_guardrails::tool_permission::types::{mapping_value, object_list};
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use rstest::rstest;
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc::Sender;
-use tokio::task::yield_now;
+use tokio::task::{JoinSet, yield_now};
 
 use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrail_dispatch::classes::GuardrailClasses;
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::stream::VendorStream;
-use crate::guardrail_dispatch::tests::test_ports::ports;
-use crate::guardrail_dispatch::tests::{PERMISSION, install, runtime};
+use crate::guardrail_dispatch::tests::test_ports::{ports, stream_parts};
+use crate::guardrail_dispatch::tests::{install, runtime};
 use crate::guardrail_dispatch::vendor_hook::{HookFuture, VendorHook};
 use crate::guardrails::callback_caps::caps::IteratorKind;
 use crate::guardrails::callback_caps::traits::{
@@ -32,11 +43,13 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::guardrails::proxy_stream_wrapper::env::{ItemStream, IteratorCall};
 use crate::guardrails::proxy_stream_wrapper::error::{StreamWrapError, UpstreamError};
+use crate::guardrails::responses_translation::block_events::guardrail_json::to_guardrail;
 use crate::guardrails::unified_stream::StreamOutput;
 use crate::guardrails::unified_stream::error::StreamLoopError;
 use crate::guardrails::unified_stream_hook::error::StreamHookError;
 
-const PRESIDIO: &str = r#"{"guardrail":"presidio","mode":"pre_call"}"#;
+const TOOL_RULES: &str = r#"{"guardrail":"tool_permission","mode":["pre_call","post_call"],"default_on":true,"default_action":"deny","on_disallowed_action":"rewrite","rules":[{"id":"block-shell","decision":"deny","tool_name":"shell"},{"id":"allow-read","decision":"allow","tool_name":"read"}]}"#;
+const PRESIDIO_OFFLINE: &str = r#"{"guardrail":"presidio","mode":"pre_call","default_on":true,"presidio_filter_scope":"output","presidio_analyzer_api_base":"https://presidio.invalid/","presidio_anonymizer_api_base":"https://presidio.invalid/"}"#;
 
 type Outputs = Vec<Result<StreamOutput, StreamHookError<StreamWrapError>>>;
 
@@ -177,7 +190,16 @@ fn live_callback(live: Arc<LiveGuardrail>, base: Arc<GuardrailBase>) -> LiveCall
         base,
         token: PreCallToken("bridge".to_owned()),
         scoping: CallbackScoping::default(),
+        stream_parts: stream_parts(),
     }
+}
+
+async fn installed_callback(id: &str, params: &str) -> LiveCallback {
+    let (held, store) = runtime(ports());
+    install(&held, id, params).await;
+    let classes = GuardrailClasses::new(held, store);
+    let live = classes.live(id).await.expect("the guardrail is live");
+    live_callback(live, named_base(id, false))
 }
 
 fn shouting(block_after: Option<usize>) -> (LiveCallback, Seen) {
@@ -195,7 +217,7 @@ fn text(value: &str) -> StreamItem {
 }
 
 fn texts(values: &[&str]) -> Vec<StreamItem> {
-    values.iter().map(|value| text(value)).collect()
+    values.iter().copied().map(text).collect()
 }
 
 fn source(items: Vec<Result<StreamItem, StreamWrapError>>) -> ItemStream<'static> {
@@ -232,6 +254,209 @@ fn items_of(outputs: &[Result<StreamOutput, StreamHookError<StreamWrapError>>]) 
             Ok(StreamOutput::BlockChunks(_)) | Err(_) => None,
         })
         .collect()
+}
+
+fn object(source: &str) -> Object {
+    let parsed: JsonValue = serde_json::from_str(source).expect("valid JSON");
+    let GuardrailValue::Object(fields) = to_guardrail(&parsed) else {
+        panic!("expected a JSON object");
+    };
+    fields
+}
+
+fn json_item(source: &str) -> StreamItem {
+    StreamItem::Json(GuardrailValue::Object(object(source)))
+}
+
+fn single_chunk(outputs: &Outputs) -> Object {
+    let items = items_of(outputs);
+    let [StreamItem::Json(GuardrailValue::Object(chunk))] = items.as_slice() else {
+        panic!("expected one JSON chunk: {items:?}");
+    };
+    chunk.clone()
+}
+
+fn first_choice(chunk: &Object) -> &GuardrailValue {
+    let Some(GuardrailValue::Array(choices)) = chunk.get("choices") else {
+        panic!("expected choices");
+    };
+    let Some(choice) = choices.first() else {
+        panic!("expected a choice");
+    };
+    choice
+}
+
+fn openai_tool_chunks() -> Vec<StreamItem> {
+    [
+        r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":""}}]},"finish_reason":null}]}"#,
+        r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]},"finish_reason":null}]}"#,
+        r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+    ]
+    .into_iter()
+    .map(json_item)
+    .collect()
+}
+
+fn openai_text_chunks() -> Vec<StreamItem> {
+    [
+        r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello "},"finish_reason":null}]}"#,
+        r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"Alice"},"finish_reason":"stop"}]}"#,
+    ]
+    .into_iter()
+    .map(json_item)
+    .collect()
+}
+
+fn sse_frames(frames: &[String]) -> String {
+    let mut stream = String::new();
+    for data in frames {
+        stream.push_str("data: ");
+        stream.push_str(data);
+        stream.push_str("\n\n");
+    }
+    stream
+}
+
+fn anthropic_tool_stream(tool_name: &str) -> String {
+    let frames = vec![
+        r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","usage":{"input_tokens":10,"output_tokens":1}}}"#.to_owned(),
+        format!(
+            r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"toolu_0","name":"{tool_name}","input":{{}}}}}}"#
+        ),
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"ls\"}"}}"#.to_owned(),
+        r#"{"type":"content_block_stop","index":0}"#.to_owned(),
+        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#.to_owned(),
+        r#"{"type":"message_stop"}"#.to_owned(),
+    ];
+    sse_frames(&frames)
+}
+
+fn anthropic_text_stream(value: &str) -> String {
+    let quoted = serde_json::to_string(value).expect("a JSON string");
+    let frames = vec![
+        r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}"#.to_owned(),
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#.to_owned(),
+        format!(
+            r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":{quoted}}}}}"#
+        ),
+        r#"{"type":"content_block_stop","index":0}"#.to_owned(),
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}}"#.to_owned(),
+        r#"{"type":"message_stop"}"#.to_owned(),
+    ];
+    sse_frames(&frames)
+}
+
+fn emitted_bytes(items: &[StreamItem]) -> String {
+    let mut emitted = String::new();
+    for item in items {
+        if let StreamItem::Bytes(bytes) = item {
+            emitted.push_str(str::from_utf8(bytes).expect("UTF-8 SSE bytes"));
+        }
+    }
+    emitted
+}
+
+#[derive(Deserialize)]
+struct AnalyzeRequest {
+    text: String,
+}
+
+#[derive(Serialize)]
+struct AnalyzedEntity {
+    entity_type: &'static str,
+    start: usize,
+    end: usize,
+    score: f64,
+}
+
+#[derive(Deserialize)]
+struct AnonymizeRequest {
+    text: String,
+}
+
+#[derive(Serialize)]
+struct AnonymizedItem {
+    entity_type: &'static str,
+}
+
+#[derive(Serialize)]
+struct AnonymizeReply {
+    text: String,
+    items: Vec<AnonymizedItem>,
+}
+
+async fn probe_analyze(
+    State(seen): State<Arc<Mutex<Vec<String>>>>,
+    Json(request): Json<AnalyzeRequest>,
+) -> Json<Vec<AnalyzedEntity>> {
+    seen.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(request.text.clone());
+    if request.text == "Hello Alice" {
+        Json(vec![AnalyzedEntity {
+            entity_type: "PERSON",
+            start: 6_usize,
+            end: 11_usize,
+            score: 0.5_f64,
+        }])
+    } else {
+        Json(Vec::new())
+    }
+}
+
+async fn probe_anonymize(
+    State(_seen): State<Arc<Mutex<Vec<String>>>>,
+    Json(request): Json<AnonymizeRequest>,
+) -> Json<AnonymizeReply> {
+    let masked = if request.text == "Hello Alice" {
+        "Hello <PERSON>".to_owned()
+    } else {
+        request.text
+    };
+    Json(AnonymizeReply {
+        text: masked,
+        items: vec![AnonymizedItem {
+            entity_type: "PERSON",
+        }],
+    })
+}
+
+struct ProbeServer {
+    address: SocketAddr,
+    seen: Arc<Mutex<Vec<String>>>,
+    server: JoinSet<io::Result<()>>,
+}
+
+async fn probe_server() -> ProbeServer {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let app = Router::new()
+        .route("/analyze", post(probe_analyze))
+        .route("/anonymize", post(probe_anonymize))
+        .with_state(Arc::clone(&seen));
+    let mut server = JoinSet::new();
+    server.spawn(axum::serve(listener, app).into_future());
+    ProbeServer {
+        address,
+        seen,
+        server,
+    }
+}
+
+fn presidio_params(address: SocketAddr) -> String {
+    let base = format!("http://{address}");
+    format!(
+        r#"{{"guardrail":"presidio","mode":"pre_call","default_on":true,"presidio_filter_scope":"output","presidio_analyzer_api_base":"{base}","presidio_anonymizer_api_base":"{base}"}}"#
+    )
+}
+
+fn analyzed(probe: &ProbeServer) -> Vec<String> {
+    probe
+        .seen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 #[tokio::test]
@@ -330,27 +555,176 @@ async fn bridge_upstream_failure_stops_the_vendor() {
     assert_eq!(source.to_string(), "provider down");
 }
 
-#[rstest]
-#[case::tool_permission("tools", PERMISSION)]
-#[case::presidio("pii", PRESIDIO)]
 #[tokio::test]
-async fn bridge_unbridged_guardrail_fails_the_stream_closed(
-    #[case] id: &str,
-    #[case] params: &str,
-) {
-    let (held, store) = runtime(ports());
-    install(&held, id, params).await;
-    let live = GuardrailClasses::new(held, store).live(id).await.unwrap();
-    let callback = live_callback(live, named_base(&format!("guard-{id}"), false));
-    let outputs = run_hook(&callback, vec![Ok(text("secret"))], &mut Object::new()).await;
+async fn bridge_tool_permission_denies_streamed_tool_call() {
+    let callback = installed_callback("tools", TOOL_RULES).await;
+    let outputs = run_hook(
+        &callback,
+        openai_tool_chunks().into_iter().map(Ok).collect(),
+        &mut Object::new(),
+    )
+    .await;
+    let chunk = single_chunk(&outputs);
+    assert_eq!(
+        chunk.get("id"),
+        Some(&GuardrailValue::Text("chatcmpl-1".to_owned()))
+    );
+    assert_eq!(
+        chunk.get("object"),
+        Some(&GuardrailValue::Text("chat.completion.chunk".to_owned()))
+    );
+    let choice = first_choice(&chunk);
+    assert_eq!(
+        mapping_value(choice, "finish_reason"),
+        Some(&GuardrailValue::Text("stop".to_owned()))
+    );
+    let delta = mapping_value(choice, "delta").expect("delta");
+    assert_eq!(
+        mapping_value(delta, "tool_calls"),
+        Some(&GuardrailValue::Null)
+    );
+    assert_eq!(
+        mapping_value(delta, "content"),
+        Some(&GuardrailValue::Text(
+            "Permission denied: Tool 'shell' denied by rule 'block-shell' (Rule: block-shell)"
+                .to_owned()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn bridge_tool_permission_streams_allowed_tool_call_unchanged() {
+    let callback = installed_callback("tools", TOOL_RULES).await;
+    let stream = anthropic_tool_stream("read");
+    let outputs = run_hook(
+        &callback,
+        vec![Ok(StreamItem::Bytes(stream.clone().into_bytes()))],
+        &mut Object::new(),
+    )
+    .await;
+    assert_eq!(
+        items_of(&outputs),
+        vec![StreamItem::Bytes(stream.into_bytes())]
+    );
+}
+
+#[tokio::test]
+async fn bridge_tool_permission_upstream_failure_is_the_source_error() {
+    let callback = installed_callback("tools", TOOL_RULES).await;
+    let upstream = StreamWrapError::from(UpstreamError {
+        message: "provider down".to_owned(),
+    });
+    let outputs = run_hook(&callback, vec![Err(upstream)], &mut Object::new()).await;
     assert_eq!(outputs.len(), 1);
-    let Some(Err(StreamHookError::Loop(StreamLoopError::Guardrail {
-        source: GuardrailFailure::Other(message),
-    }))) = outputs.first()
+    let Some(Err(StreamHookError::Loop(StreamLoopError::Source { source }))) = outputs.first()
     else {
-        panic!("the stream was not failed closed: {outputs:?}");
+        panic!("the upstream failure did not reach the client: {outputs:?}");
     };
-    assert!(message.contains(&format!("guard-{id}")), "{message}");
+    assert_eq!(source.to_string(), "provider down");
+}
+
+#[tokio::test]
+async fn bridge_presidio_masks_entity_in_openai_stream() {
+    let mut probe = probe_server().await;
+    let params = presidio_params(probe.address);
+    let callback = installed_callback("pii", &params).await;
+    let mut data = object(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
+    let outputs = run_hook(
+        &callback,
+        openai_text_chunks().into_iter().map(Ok).collect(),
+        &mut data,
+    )
+    .await;
+    let chunk = single_chunk(&outputs);
+    assert_eq!(
+        chunk.get("id"),
+        Some(&GuardrailValue::Text("chatcmpl-1".to_owned()))
+    );
+    assert_eq!(
+        chunk.get("object"),
+        Some(&GuardrailValue::Text("chat.completion.chunk".to_owned()))
+    );
+    let choice = first_choice(&chunk);
+    assert_eq!(
+        mapping_value(choice, "finish_reason"),
+        Some(&GuardrailValue::Text("stop".to_owned()))
+    );
+    let delta = mapping_value(choice, "delta").expect("delta");
+    assert_eq!(
+        mapping_value(delta, "content"),
+        Some(&GuardrailValue::Text("Hello <PERSON>".to_owned()))
+    );
+    assert_eq!(
+        chunk.get("choices").and_then(object_list).map(<[_]>::len),
+        Some(1_usize)
+    );
+    assert_eq!(analyzed(&probe), vec!["Hello Alice".to_owned()]);
+    probe.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn bridge_presidio_masks_entity_in_anthropic_sse_stream() {
+    let mut probe = probe_server().await;
+    let params = presidio_params(probe.address);
+    let callback = installed_callback("pii", &params).await;
+    let mut data = object(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
+    let stream = anthropic_text_stream("Hello Alice");
+    let outputs = run_hook(
+        &callback,
+        vec![Ok(StreamItem::Bytes(stream.into_bytes()))],
+        &mut data,
+    )
+    .await;
+    let emitted = emitted_bytes(&items_of(&outputs));
+    assert!(emitted.contains("Hello <PERSON>"), "{emitted}");
+    assert!(emitted.contains("msg_1"), "{emitted}");
+    assert!(emitted.contains("claude-test"), "{emitted}");
+    assert!(!emitted.contains("Alice"), "{emitted}");
+    assert_eq!(analyzed(&probe), vec!["Hello Alice".to_owned()]);
+    probe.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn bridge_presidio_relays_stream_with_nothing_to_mask() {
+    let mut probe = probe_server().await;
+    let params = presidio_params(probe.address);
+    let callback = installed_callback("pii", &params).await;
+    let mut data = object(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
+    let stream = anthropic_text_stream("Hello Bob");
+    let sent = StreamItem::Bytes(stream.into_bytes());
+    let outputs = run_hook(&callback, vec![Ok(sent.clone())], &mut data).await;
+    assert_eq!(items_of(&outputs), vec![sent]);
+    assert_eq!(analyzed(&probe), vec!["Hello Bob".to_owned()]);
+    probe.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn bridge_presidio_passes_non_chat_events_through() {
+    let mut probe = probe_server().await;
+    let params = presidio_params(probe.address);
+    let callback = installed_callback("pii", &params).await;
+    let mut data = Object::new();
+    let event = r#"{"type":"response.completed"}"#;
+    let outputs = run_hook(&callback, vec![Ok(json_item(event))], &mut data).await;
+    assert_eq!(items_of(&outputs), vec![json_item(event)]);
+    let seen = analyzed(&probe);
+    assert!(seen.is_empty(), "{seen:?}");
+    probe.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn bridge_presidio_upstream_failure_is_the_source_error() {
+    let callback = installed_callback("pii", PRESIDIO_OFFLINE).await;
+    let upstream = StreamWrapError::from(UpstreamError {
+        message: "provider down".to_owned(),
+    });
+    let outputs = run_hook(&callback, vec![Err(upstream)], &mut Object::new()).await;
+    assert_eq!(outputs.len(), 1);
+    let Some(Err(StreamHookError::Loop(StreamLoopError::Source { source }))) = outputs.first()
+    else {
+        panic!("the upstream failure did not reach the client: {outputs:?}");
+    };
+    assert_eq!(source.to_string(), "provider down");
 }
 
 #[tokio::test]
