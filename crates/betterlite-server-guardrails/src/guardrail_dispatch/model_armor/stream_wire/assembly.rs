@@ -1,6 +1,5 @@
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::OnceLock;
 
 use betterlite_anthropic::stream_events::StreamEventConverter;
 use betterlite_anthropic::stream_state::state::{StreamOptions, StreamState, UuidV4};
@@ -19,6 +18,7 @@ use betterlite_streaming::collected_assembly::assemble_collected;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::streamed_response_assembly::records::Chunk as SteamChunk;
 use betterlite_streaming::streamed_response_assembly::response::Response;
+use tokio::sync::OnceCell;
 
 use super::to_stream_item;
 
@@ -74,7 +74,7 @@ fn anthropic_record(
 // ResponseRecord only deserializes, so the assembled chat body is kept beside the record.
 struct AnthropicAssembler {
     created: i64,
-    body: OnceLock<GuardrailValue>,
+    body: OnceCell<GuardrailValue>,
 }
 
 impl AnthropicAssembler {
@@ -115,7 +115,7 @@ pub(super) async fn assemble_anthropic(chunks: &[Chunk], created: i64) -> Option
     let items: Vec<StreamItem> = chunks.iter().cloned().map(to_stream_item).collect();
     let assembler = AnthropicAssembler {
         created,
-        body: OnceLock::new(),
+        body: OnceCell::new(),
     };
     let record = assemble_anthropic_sse_stream(&items, &assembler, true).await?;
     let mut body = assembler.body.into_inner()?;
