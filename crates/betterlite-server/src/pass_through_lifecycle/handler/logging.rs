@@ -2,6 +2,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_logging::callback_logger::event::UpstreamRequest;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::passthrough_logging_state::usage::UpstreamReportedUsage;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
@@ -22,6 +23,11 @@ macro_rules! copied_state {
                 status: response.status,
                 headers: response.headers.clone(),
                 body: response.body.clone(),
+            }),
+            upstream_request: $state.upstream_request.as_ref().map(|request| UpstreamRequest {
+                url: request.url.clone(),
+                headers: request.headers.clone(),
+                body: request.body.clone(),
             }),
         }
     };
