@@ -141,7 +141,6 @@ pub fn init_callbacks(
     Ok(())
 }
 
-#[cfg(test)]
 fn builtin_hook<'logging>(
     logging: &'logging ProxyLogging,
     name: &str,
@@ -149,18 +148,14 @@ fn builtin_hook<'logging>(
     if let Some(hooks) = logging.builtin_hooks.get() {
         return hooks.entry(name);
     }
-    logging.builtin_proxy_hooks.get(name)
-}
-
-#[cfg(not(test))]
-fn builtin_hook<'logging>(
-    logging: &'logging ProxyLogging,
-    name: &str,
-) -> Option<&'logging BuiltinProxyHook> {
-    if let Some(hooks) = logging.builtin_hooks.get() {
-        return hooks.entry(name);
+    #[cfg(test)]
+    {
+        logging.builtin_proxy_hooks.get(name)
     }
-    None
+    #[cfg(not(test))]
+    {
+        None
+    }
 }
 
 fn installed_limiter_hook(logging: &ProxyLogging) -> Option<Arc<dyn ProxyCallback>> {

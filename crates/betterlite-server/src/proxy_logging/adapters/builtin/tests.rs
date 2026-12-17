@@ -27,6 +27,8 @@ use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::atomic_counter::value::CounterValueError;
 use betterlite_rate_limit::limiter_records::{CacheCounterValue, ScriptReply};
+use betterlite_rate_limit::rate_limit_window_store::CounterScript as _;
+use betterlite_rate_limit::session_iteration_limits::INCREMENT_ITERATIONS_SCRIPT;
 use betterlite_rate_limit::session_iteration_limits::error::SessionIterationLimitError;
 use betterlite_redact::structured::Payload;
 use betterlite_redis::redis_cache::RedisCache;
@@ -47,7 +49,7 @@ use redis::{Client, cmd};
 
 use super::iterations::{iterations_error, iterations_request, iterations_ttl};
 use super::ports::{HandleDeploymentSnapshot, HandleProviderResolution};
-use super::script::reply_from_redis;
+use super::script::{iteration_script, reply_from_redis};
 use super::{BuiltinHookInputs, BuiltinHooks, builtin_hooks};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -608,6 +610,8 @@ async fn builtin_max_iterations_limiter_counts_its_session_in_redis() {
     let inputs = inputs_with(ttl_environment, Arc::new(AgentRegistry::default()));
     let usage_cache = Arc::clone(&inputs.usage_cache);
     usage_cache.attach_redis_cache(Some(redis), None);
+    let script = iteration_script(&usage_cache).expect("the redis counter script");
+    assert_eq!(script.source(), INCREMENT_ITERATIONS_SCRIPT);
     let hooks = builtin_hooks(inputs);
     let callback = entry_callback(&hooks, "max_iterations_limiter");
     let auth = auth(r#"{"api_key":"sk-test","metadata":{"max_iterations":1}}"#);
