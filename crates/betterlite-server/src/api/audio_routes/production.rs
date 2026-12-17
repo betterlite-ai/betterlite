@@ -70,7 +70,7 @@ fn openai_model<'deployment>(
     }
     Ok(None)
 }
-pub(super) fn connection_base(deployment: &ChatDeployment) -> SpeechConnection {
+pub(crate) fn connection_base(deployment: &ChatDeployment) -> SpeechConnection {
     let api_base = Some(deployment.api_base.clone()).filter(|base| !base.is_empty());
     SpeechConnection {
         api_key: deployment.api_key.clone(),
