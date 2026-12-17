@@ -12,7 +12,7 @@ use betterlite_azure::azure_default_chain::grant::{
 };
 use betterlite_azure::azure_default_chain::native::NativeGrants;
 use betterlite_azure::azure_default_chain::provider::{
-    ProviderRequest, get_azure_ad_token_provider,
+    AzureTokenProvider, ProviderRequest, get_azure_ad_token_provider,
 };
 use betterlite_azure::azure_hosted_identity::request::HostedIo;
 use betterlite_azure::azure_managed_identity::environment::ManagedIdentityEnvironment;
@@ -175,37 +175,23 @@ impl<H: AzureIo> SdkAzureGrants<H> {
     }
 
     // a database token passes no credential, so AZURE_CREDENTIAL or the inferred one decides
-    pub(crate) fn chain_token(
+    pub(crate) fn with_provider<T>(
         &self,
         environment: &ChainEnvironment,
         scope: &str,
         credential: Option<AzureCredentialType>,
-    ) -> Result<ChainToken, DefaultChainError> {
+        use_provider: impl FnOnce(
+            &AzureTokenProvider<'_, NativeGrants<'_, ProductionHost>>,
+        ) -> Result<T, DefaultChainError>,
+    ) -> Result<T, DefaultChainError> {
         self.token_through(|native| {
-            let provider = get_azure_ad_token_provider(&ProviderRequest {
+            let request = ProviderRequest {
                 scope: Some(scope),
                 credential,
                 environment,
                 grants: native,
-            })?;
-            provider.token()
-        })
-    }
-
-    // building the provider reads the settings and constructs the credentials without asking for a token
-    pub(crate) fn check_chain(
-        &self,
-        environment: &ChainEnvironment,
-        scope: &str,
-    ) -> Result<(), DefaultChainError> {
-        self.token_through(|native| {
-            get_azure_ad_token_provider(&ProviderRequest {
-                scope: Some(scope),
-                credential: None,
-                environment,
-                grants: native,
-            })
-            .map(|_provider| ())
+            };
+            use_provider(&get_azure_ad_token_provider(&request)?)
         })
     }
 }
@@ -272,10 +258,11 @@ impl<H: AzureIo> AzureGrants for SdkAzureGrants<H> {
     fn default_credential(&self, scope: &str) -> Result<SecretString, AzureGrantError> {
         self.default_tokens
             .get_or_fetch(&[scope], &*self.clock, || {
-                self.chain_token(
+                self.with_provider(
                     &self.chain_environment,
                     scope,
                     Some(AzureCredentialType::DefaultAzureCredential),
+                    |provider| provider.token(),
                 )
                 .map_err(|source| AzureGrantError::DefaultCredential { source })
             })

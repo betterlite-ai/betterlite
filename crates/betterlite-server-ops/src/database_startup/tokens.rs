@@ -131,7 +131,9 @@ impl<H: AzureIo> AzureTokenProvider for SdkAzureTokenProvider<H> {
 
     fn token(&self) -> Result<SecretString, Self::Error> {
         self.grants
-            .chain_token(&self.environment, &self.scope, None)
+            .with_provider(&self.environment, &self.scope, None, |provider| {
+                provider.token()
+            })
             .map(|chain| chain.token)
     }
 }
@@ -146,7 +148,7 @@ impl<H: AzureIo> AzureProviderFactory for SdkAzureTokens<H> {
                 message: "the Azure token provider is not configured".to_owned(),
             });
         };
-        grants.check_chain(&self.environment, scope)?;
+        grants.with_provider(&self.environment, scope, None, |_provider| Ok(()))?;
         Ok(Arc::new(SdkAzureTokenProvider {
             grants: Arc::clone(grants),
             environment: self.environment.clone(),

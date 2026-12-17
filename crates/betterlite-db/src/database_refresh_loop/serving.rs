@@ -5,8 +5,8 @@ use chrono::{DateTime, Utc};
 use futures_util::FutureExt as _;
 use futures_util::future::OptionFuture;
 use secrecy::SecretString;
+use tokio::task::JoinSet;
 use tokio::time::timeout as time_limit;
-use tokio_util::task::TaskTracker;
 
 use crate::database_refresh::access::{RefreshTrigger as _, refresh_if_expired};
 use crate::database_refresh::endpoint::DatabaseUrlSlot;
@@ -29,12 +29,16 @@ pub type ServingLoop<M, C> = DatabaseRefreshLoop<NativePoolProvider, M, C, Servi
 pub type ServingRecreateError<M, C> =
     ReaderRecreateError<RefreshPortError<NativePoolProvider, M, C>>;
 
+// refreshes a session opened with an expired token schedules; the pool owns them, so dropping it aborts them
+pub type AccessTasks = Mutex<JoinSet<()>>;
+
 // Every PostgresStore clone shares this pool, so a refresh recreates it in place instead of swapping a generation.
 pub struct ServingPool {
     pub pool: Arc<NativePool>,
     pub log_prefix: String,
     pub token_auth: Option<TokenAuthKind>,
     pub last_refresh_time: Mutex<Option<DateTime<Utc>>>,
+    pub access_tasks: Arc<AccessTasks>,
 }
 
 pub struct ServingSettings {
@@ -102,7 +106,7 @@ where
 // a session opened while the token is expired schedules one background refresh and connects with the current options
 fn expiry_check<M, C>(
     port: &Arc<RefreshPort<NativePoolProvider, M, C>>,
-    refreshes: TaskTracker,
+    tasks: &Arc<AccessTasks>,
     prefix: String,
     label: &'static str,
 ) -> RefreshCheck
@@ -111,18 +115,21 @@ where
     C: Error + Send + Sync + 'static,
 {
     let weak_port = Arc::downgrade(port);
+    let weak_tasks = Arc::downgrade(tasks);
     Arc::new(move || {
-        if let Some(strong_port) = weak_port.upgrade() {
-            let _expired = refresh_if_expired(strong_port.as_ref(), || {
-                spawn_refresh(&strong_port, &refreshes, &prefix, label);
-            });
-        }
+        let (Some(live_port), Some(live_tasks)) = (weak_port.upgrade(), weak_tasks.upgrade())
+        else {
+            return;
+        };
+        let _expired = refresh_if_expired(live_port.as_ref(), || {
+            spawn_refresh(&live_port, &live_tasks, &prefix, label);
+        });
     })
 }
 
 fn spawn_refresh<M, C>(
     port: &Arc<RefreshPort<NativePoolProvider, M, C>>,
-    refreshes: &TaskTracker,
+    tasks: &AccessTasks,
     prefix: &str,
     label: &'static str,
 ) where
@@ -134,7 +141,13 @@ fn spawn_refresh<M, C>(
     );
     let refresh = Arc::clone(port);
     let task_prefix = prefix.to_owned();
-    refreshes.spawn(async move {
+    let mut owned = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+    while let Some(finished) = owned.try_join_next() {
+        if let Err(error) = finished {
+            tracing::error!("{prefix}Background {label} refresh task ended abnormally: {error}");
+        }
+    }
+    owned.spawn(async move {
         if let Err(error) = refresh.refresh().await {
             tracing::error!("{task_prefix}Background {label} refresh failed: {error}");
         }
@@ -162,12 +175,12 @@ where
             clock: config.clock,
             minter: config.minter,
         }));
-        let access_refreshes = TaskTracker::new();
+        let access_tasks = Arc::new(AccessTasks::default());
         let prefix = log_prefix(&settings.log_prefix);
         if settings.token_auth.is_some() {
             pool.install_refresh_check(expiry_check(
                 &port,
-                access_refreshes.clone(),
+                &access_tasks,
                 prefix.clone(),
                 token_label(settings.token_auth),
             ));
@@ -177,6 +190,7 @@ where
             log_prefix: prefix,
             token_auth: settings.token_auth,
             last_refresh_time: Mutex::new(None),
+            access_tasks,
         });
         let target: SharedTarget<NativePoolProvider, C> = Arc::<ServingPool>::clone(&generation);
         *port.target.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&target));
@@ -184,7 +198,6 @@ where
             generation,
             port,
             task: Mutex::new(None),
-            access_refreshes,
         }
     }
 
