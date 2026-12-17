@@ -1,0 +1,442 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::future::ready;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::cost::recording::PortFailure;
+use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
+use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::types::{
+    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
+};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+use betterlite_logging::logging_success::types::{SuccessError, SuccessRequest};
+use betterlite_logging::passthrough_stream_lifecycle::ports::{
+    StreamJobKind, StreamLoggingJob, StreamLoggingQueue,
+};
+use betterlite_logging::worker::Admission;
+use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_policy::pipeline::PipelineExecutionResult;
+use betterlite_policy::response_retrieval::PolicyPipelines;
+use betterlite_redact::secret::Redactor;
+use chrono::DateTime;
+use futures_util::future::BoxFuture;
+use indexmap::IndexMap;
+use rust_decimal::Decimal;
+use tokio_util::task::TaskTracker;
+
+use super::super::arming::{StreamArm, StreamProducer, arm_deferred_stream_dispatch};
+use super::super::{DeferredGuardrailSource, DeferredGuardrails, DeferredSuccess, RequestParking};
+use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookError};
+use crate::guardrails::callback_caps::traits::{
+    GuardrailCallback, GuardrailEvent, HookOverrides, ProxyCallback,
+};
+use crate::guardrails::hook_execution::execute::GuardrailBases;
+use crate::guardrails::proxy_stream_wrapper::env::{
+    PipelineSource, PipelineStop, SharedRequestData,
+};
+use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
+use crate::pre_call::route_type::RouteType;
+
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn object(pairs: &[(&str, Json)]) -> Json {
+    Json::Object(
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .collect(),
+    )
+}
+
+pub(super) fn text(value: &str) -> Json {
+    Json::Text(value.to_owned())
+}
+
+pub(super) fn assembled_response() -> Json {
+    object(&[
+        ("object", text("chat.completion")),
+        ("id", text("chatcmpl-parked")),
+    ])
+}
+
+pub(super) fn stream_state() -> LoggingState {
+    let init = LoggingInit {
+        model: "gpt-4o".to_owned(),
+        call_type: "acompletion".to_owned(),
+        start_time: DateTime::parse_from_rfc3339("2026-01-01T00:00:00+00:00")
+            .expect("the start time"),
+        litellm_call_id: "call-deferred".to_owned(),
+        function_id: "function-deferred".to_owned(),
+        messages: None,
+        stream: Some(true),
+        litellm_trace_id: Some("trace-deferred".to_owned()),
+        kwargs: IndexMap::new(),
+        litellm_params: IndexMap::new(),
+        callback_dynamic_params: IndexMap::new(),
+        trusted_callback_vars: Vec::new(),
+        standard_built_in_tools_params: IndexMap::new(),
+        dynamic_callbacks: DynamicCallbacks::default(),
+        applied_guardrails: None,
+        request_logging: RequestLoggingFlags::default(),
+        callback_policy: CallbackPolicy::default(),
+    };
+    let mut context = CorrelationContext::default();
+    LoggingState::new(
+        init,
+        CorrelationSetup {
+            context: &mut context,
+            settings: CorrelationSettings::default(),
+        },
+        &Redactor::new(16).expect("the redactor"),
+        || "trace-generated".to_owned(),
+        || Duration::ZERO,
+    )
+    .expect("the logging state")
+}
+
+pub(super) fn caller_key() -> Arc<UserAPIKeyAuth> {
+    Arc::new(UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).expect("the key"))
+}
+
+// The cost the failure row is billed with; None makes the calculator refuse
+pub(super) struct FixedCost(pub(super) Option<Decimal>);
+
+impl ResponseCostService for FixedCost {
+    fn completion_cost(&self, _request: &ResponseCostRequest<'_>) -> Result<Decimal, PortFailure> {
+        self.0
+            .ok_or_else(|| Box::<dyn Error + Send + Sync>::from("the model has no price"))
+    }
+}
+
+// What one success dispatch received, read off the SuccessRequest
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Dispatched {
+    pub(super) response: Json,
+    pub(super) cache_hit: Option<bool>,
+    pub(super) prefer_async_handlers: bool,
+    pub(super) timed: bool,
+}
+
+#[derive(Default)]
+pub(super) struct RecordedSuccess {
+    pub(super) dispatched: Mutex<Vec<Dispatched>>,
+}
+
+impl DeferredSuccess for RecordedSuccess {
+    fn dispatch_success_handlers(
+        self: Arc<Self>,
+        request: SuccessRequest,
+    ) -> BoxFuture<'static, Result<(), SuccessError>> {
+        Box::pin(async move {
+            lock(&self.dispatched).push(Dispatched {
+                response: request.result.response().clone(),
+                cache_hit: request.cache_hit,
+                prefer_async_handlers: request.prefer_async_handlers,
+                timed: request.start_time.is_some() || request.end_time.is_some(),
+            });
+            Ok(())
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RecordedQueue {
+    pub(super) jobs: Mutex<Vec<StreamLoggingJob>>,
+}
+
+impl StreamLoggingQueue for RecordedQueue {
+    fn submit(&self, job: StreamLoggingJob) -> Admission {
+        lock(&self.jobs).push(job);
+        Admission::Accepted
+    }
+}
+
+pub(super) fn flagged_job(ran: &Arc<Mutex<bool>>) -> StreamLoggingJob {
+    let flag = Arc::clone(ran);
+    StreamLoggingJob {
+        kind: StreamJobKind::Success,
+        work: Box::pin(async move {
+            *lock(&flag) = true;
+        }),
+    }
+}
+
+// What the guardrail answers to should_run_guardrail for post_call
+#[derive(Clone, Copy)]
+pub(super) enum Gate {
+    Run(bool),
+    TagMode,
+}
+
+pub(super) struct FakeGuard {
+    pub(super) name: &'static str,
+    pub(super) gate: Gate,
+}
+
+impl GuardrailCallback for FakeGuard {
+    fn guardrail_name(&self) -> Option<&str> {
+        Some(self.name)
+    }
+
+    fn run_in_parallel(&self) -> bool {
+        false
+    }
+
+    fn scan_raw_request(&self) -> bool {
+        false
+    }
+
+    fn use_native_during_call_hook(&self) -> bool {
+        false
+    }
+
+    fn event_hook_is_set(&self) -> bool {
+        true
+    }
+
+    fn moderation_check(&self) -> Option<&str> {
+        None
+    }
+
+    fn should_run_guardrail(
+        &self,
+        _data: &JsonMap,
+        _event: GuardrailEvent,
+    ) -> Result<bool, GuardrailGateError> {
+        match self.gate {
+            Gate::Run(runs) => Ok(runs),
+            Gate::TagMode => Err(GuardrailGateError::TagMode),
+        }
+    }
+
+    fn mark_pre_call_hook_ran(&self, _data: &mut JsonMap) {}
+}
+
+// A callback whose post_call_success hook records what it saw and answers what the test set
+pub(super) struct Hooked {
+    pub(super) class: &'static str,
+    pub(super) hooks: HookOverrides,
+    pub(super) native: bool,
+    pub(super) guardrail: Option<FakeGuard>,
+    pub(super) answer: Result<Option<JsonValue>, ProxyHookError>,
+    pub(super) seen: Mutex<Vec<(JsonMap, JsonValue)>>,
+}
+
+impl Hooked {
+    pub(super) fn named(
+        class: &'static str,
+        answer: Result<Option<JsonValue>, ProxyHookError>,
+    ) -> Self {
+        Self {
+            class,
+            hooks: HookOverrides::default(),
+            native: false,
+            guardrail: Some(FakeGuard {
+                name: class,
+                gate: Gate::Run(true),
+            }),
+            answer,
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(super) fn calls(&self) -> usize {
+        lock(&self.seen).len()
+    }
+}
+
+#[async_trait]
+impl ProxyCallback for Hooked {
+    fn overrides(&self) -> HookOverrides {
+        self.hooks
+    }
+
+    fn class_name(&self) -> &str {
+        self.class
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        self.native
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        let guardrail: &dyn GuardrailCallback = self.guardrail.as_ref()?;
+        Some(guardrail)
+    }
+
+    async fn post_call_success(
+        &self,
+        data: &mut JsonMap,
+        _user_api_key_dict: Option<&UserAPIKeyAuth>,
+        response: JsonValue,
+    ) -> Result<Option<JsonValue>, ProxyHookError> {
+        lock(&self.seen).push((data.clone(), response));
+        data.insert(format!("{}_ran", self.class), JsonValue::Bool(true));
+        self.answer.clone()
+    }
+}
+
+// B10309's pipeline source: it records the data the streamable pipelines are read from and merges a marker in
+pub(super) struct FakePipelines {
+    gated: BTreeSet<String>,
+    streamed_from: Arc<Mutex<Vec<RequestData>>>,
+}
+
+impl PipelineSource for FakePipelines {
+    fn streamable_post_call_pipelines(
+        &self,
+        request_data: &RequestData,
+        _user_api_key_dict: &UserApiKey,
+    ) -> PolicyPipelines {
+        lock(&self.streamed_from).push(request_data.clone());
+        Vec::new()
+    }
+
+    fn gated_names(&self, _pipelines: &PolicyPipelines) -> BTreeSet<String> {
+        self.gated.clone()
+    }
+
+    fn merge_model_level_guardrails(&self, request_data: &mut RequestData) {
+        request_data.insert("merged".to_owned(), GuardrailValue::Boolean(true));
+    }
+
+    fn handle_pipeline_result(
+        &self,
+        _result: PipelineExecutionResult,
+        _request_data: &mut RequestData,
+        _policy_name: &str,
+        _original_response: &[StreamItem],
+    ) -> Option<PipelineStop> {
+        None
+    }
+}
+
+pub(super) struct FakeSource {
+    pub(super) callbacks: Vec<Arc<dyn ProxyCallback>>,
+    pub(super) gated: BTreeSet<String>,
+    pub(super) streamed_from: Arc<Mutex<Vec<RequestData>>>,
+}
+
+impl DeferredGuardrailSource for FakeSource {
+    fn load(&self) -> BoxFuture<'_, DeferredGuardrails> {
+        let pipelines = FakePipelines {
+            gated: self.gated.clone(),
+            streamed_from: Arc::clone(&self.streamed_from),
+        };
+        Box::pin(ready(DeferredGuardrails {
+            callbacks: self.callbacks.clone(),
+            pipelines: Box::new(pipelines),
+        }))
+    }
+}
+
+// Each callback's CustomGuardrail settings carry the event_hook the test names for its class
+pub(super) struct FakeBases(pub(super) BTreeMap<&'static str, Option<LitellmParamsMode>>);
+
+impl GuardrailBases for FakeBases {
+    fn base(&self, callback: &dyn ProxyCallback) -> Option<Arc<GuardrailBase>> {
+        let event_hook = self.0.get(callback.class_name())?.clone();
+        let mut base = GuardrailBase::new(GuardrailSettings::default(), false).ok()?;
+        base.settings.event_hook = event_hook;
+        Some(Arc::new(base))
+    }
+}
+
+// One request armed over fakes: the parking, the request data and what the completions reach
+pub(super) struct Harness {
+    pub(super) parking: RequestParking,
+    pub(super) data: SharedRequestData,
+    pub(super) success: Arc<RecordedSuccess>,
+    pub(super) queue: Arc<RecordedQueue>,
+    pub(super) streamed_from: Arc<Mutex<Vec<RequestData>>>,
+}
+
+impl Harness {
+    pub(super) fn with_cost(cost: Option<Decimal>) -> Self {
+        Self {
+            parking: RequestParking {
+                state: Arc::new(Mutex::new(stream_state())),
+                parked_job: Mutex::new(None),
+                costs: Arc::new(FixedCost(cost)),
+                tasks: TaskTracker::new(),
+            },
+            data: SharedRequestData(Arc::new(Mutex::new(RequestData::new()))),
+            success: Arc::new(RecordedSuccess::default()),
+            queue: Arc::new(RecordedQueue::default()),
+            streamed_from: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub(super) fn arm(
+        &self,
+        producer: StreamProducer,
+        route_type: RouteType,
+        callbacks: Vec<Arc<dyn ProxyCallback>>,
+        gated: &[&str],
+    ) {
+        let source = FakeSource {
+            callbacks,
+            gated: gated.iter().map(|name| (*name).to_owned()).collect(),
+            streamed_from: Arc::clone(&self.streamed_from),
+        };
+        let success: Arc<dyn DeferredSuccess> = Arc::clone(&self.success);
+        let worker: Arc<dyn StreamLoggingQueue> = Arc::clone(&self.queue);
+        arm_deferred_stream_dispatch(StreamArm {
+            producer,
+            route_type,
+            key: caller_key(),
+            request_data: Arc::new(self.data.clone()),
+            guardrails: Arc::new(source),
+            success,
+            worker,
+            parking: &self.parking,
+        });
+    }
+
+    pub(super) fn park(&self, response: Json, cache_hit: Option<bool>) -> bool {
+        lock(&self.parking.state).park_assembled(response, cache_hit)
+    }
+
+    pub(super) fn armed(&self) -> bool {
+        lock(&self.parking.state).parked.on_complete.is_some()
+    }
+
+    pub(super) async fn drain(&self) {
+        self.parking.tasks.close();
+        self.parking.tasks.wait().await;
+    }
+
+    pub(super) fn dispatched(&self) -> Vec<Dispatched> {
+        lock(&self.success.dispatched).clone()
+    }
+
+    pub(super) fn call_detail(&self, key: &str) -> Option<Json> {
+        lock(&self.parking.state)
+            .model_call_details
+            .get(key)
+            .cloned()
+    }
+}
