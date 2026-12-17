@@ -1,0 +1,41 @@
+id: B10371
+title: The gateway flush timeout test times out every run
+description: >-
+  B10294's test gateway_flush_times_out_and_restores_counts in
+  crates/betterlite/src/lifespan/production/tests/database_cases.rs sets with_gateway_deadline(Duration::ZERO) and
+  flushes against the real test database. tokio's timeout polls the upsert first, so when the upsert finishes on that
+  first poll the deadline never fires, and the assert on "the gateway request upsert timed out after" fails. It failed
+  that way in merge queue run 50002334869 on 12-17 while B10297, which touches none of this code, was queued.
+
+
+  Make the timeout certain: before the flush, a second session from the same fixture opens a transaction and takes
+  `LOCK TABLE` on the gateway request table in ACCESS EXCLUSIVE MODE, the flush runs with a small non-zero deadline
+  (for example 50 ms), and the lock is released after the flush returns. The test keeps its two asserts: the log line
+  and acc.drain().len() == 1. No production code changes.
+scope:
+  paths:
+  - crates/betterlite/src/lifespan/production/tests/database_cases.rs
+  - crates/betterlite/src/lifespan/production/tests/support.rs
+  lint_tables: false
+references: []
+dod:
+- text: >-
+    gateway_flush_times_out_and_restores_counts holds a table lock from a second session during the flush, uses a
+    non-zero deadline, and passes 20 runs in a row.
+  proof: [flush-timeout-repeat]
+checks:
+  optional: []
+  commands:
+  - id: flush-timeout-repeat
+    why: The gateway flush timeout test still depends on the timing of a real query.
+    run: for _ in $(seq 1 20); do cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(=lifespan::production::tests::database_cases::gateway_flush_times_out_and_restores_counts)' || exit 1; done
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The flush code in lifespan/production/shutdown.rs and shutdown_ports.rs."
+pitfalls:
+  - "Find the gateway request table's exact name in the SQL the flush runs before writing the LOCK statement."
+review_level: standard
+budget:
+  max_changed_lines: 80
+  max_new_expects: 0
