@@ -1,0 +1,190 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+use crate::database_refresh::access::RefreshTrigger;
+use crate::database_refresh::native::NativePoolError;
+use crate::database_refresh::native_recreate::NativePoolRecreate as _;
+use crate::database_refresh::replacement::ReplacementError;
+use crate::database_refresh_loop::minting::{NoTokenMinter, assemble_refresh_url};
+use crate::database_refresh_loop::port::RefreshError;
+use crate::database_refresh_loop::tests::fixtures::fakes::{lock, slot_url, utc};
+use crate::database_refresh_loop::tests::fixtures::postgres::{
+    PasswordMinter, ServingSpec, database_fixture, database_name, raw_password, serving_loop,
+    session_database, writer_endpoint_from,
+};
+use crate::database_tokens::endpoint::parse_iam_endpoint_from_url;
+use crate::database_tokens::expiry::TokenAuthKind;
+
+fn password_spec(url: &SecretString, minted_from: &SecretString) -> ServingSpec<PasswordMinter> {
+    ServingSpec {
+        url: url.clone(),
+        token_auth: Some(TokenAuthKind::Rds),
+        iam_endpoint: None,
+        endpoint: writer_endpoint_from(minted_from.expose_secret()),
+        minter: PasswordMinter {
+            password: raw_password(minted_from.expose_secret()),
+        },
+    }
+}
+
+#[tokio::test]
+async fn serving_refresh_moves_store_clones_to_the_minted_url() {
+    let first = database_fixture().await;
+    let second = database_fixture().await;
+    let first_url = first.options.url.clone();
+    let second_url = second.options.url.clone();
+    let built = serving_loop(password_spec(&first_url, &second_url));
+    let store = built.generation.pool.store();
+    assert_eq!(session_database(&store).await.0, database_name(&first_url));
+    RefreshTrigger::refresh(built.port.as_ref())
+        .await
+        .expect("the refresh moves the pool to the minted URL");
+    assert_eq!(session_database(&store).await.0, database_name(&second_url));
+    assert_eq!(built.generation.pool.observe().generation, 1);
+    let endpoint = writer_endpoint_from(second_url.expose_secret())
+        .to_iam_endpoint()
+        .unwrap();
+    let password = raw_password(second_url.expose_secret());
+    let minted = assemble_refresh_url(&endpoint, &password, Some(&first_url)).unwrap();
+    assert_eq!(
+        slot_url(&built.port.url),
+        Some(minted.expose_secret().to_owned())
+    );
+    assert_eq!(
+        *lock(&built.generation.last_refresh_time),
+        Some(utc("2024-01-01T00:00:00"))
+    );
+    built.generation.pool.close();
+    first.close_async().await.unwrap();
+    second.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn serving_refresh_keeps_sessions_when_the_minted_url_is_refused() {
+    let fixture = database_fixture().await;
+    let url = fixture.options.url.clone();
+    let mut spec = password_spec(&url, &url);
+    spec.endpoint.name = Some("betterlite_missing_database".to_owned());
+    let built = serving_loop(spec);
+    let store = built.generation.pool.store();
+    let idle = session_database(&store).await;
+    let outcome = RefreshTrigger::refresh(built.port.as_ref()).await;
+    assert!(
+        matches!(
+            outcome,
+            Err(RefreshError::Replace {
+                source: ReplacementError::Connect {
+                    source: NativePoolError::Open { .. }
+                }
+            })
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        slot_url(&built.port.url),
+        Some(url.expose_secret().to_owned())
+    );
+    assert_eq!(session_database(&store).await, idle);
+    assert_eq!(built.generation.pool.observe().generation, 0);
+    assert_eq!(*lock(&built.generation.last_refresh_time), None);
+    built.generation.pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn serving_refresh_waits_for_the_recreate_gate() {
+    let fixture = database_fixture().await;
+    let url = fixture.options.url.clone();
+    let built = serving_loop(password_spec(&url, &url));
+    let hold = built
+        .generation
+        .pool
+        .acquire_recreate_gate(None)
+        .await
+        .expect("the recreate gate is free");
+    let port = Arc::clone(&built.port);
+    let mut refreshing = JoinSet::new();
+    refreshing.spawn(async move { RefreshTrigger::refresh(port.as_ref()).await });
+    let Err(_elapsed) = timeout(Duration::from_millis(100), refreshing.join_next()).await else {
+        panic!("the refresh finished while the test held the recreate gate");
+    };
+    assert_eq!(built.generation.pool.observe().generation, 0);
+    drop(hold);
+    let outcome = refreshing
+        .join_next()
+        .await
+        .expect("the refresh stays in the set")
+        .expect("the refresh does not panic");
+    outcome.expect("the refresh replaces once the gate is free");
+    assert_eq!(built.generation.pool.observe().generation, 1);
+    built.generation.pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn serving_recreate_mints_for_a_token_pool_and_reuses_the_url_otherwise() {
+    let first = database_fixture().await;
+    let second = database_fixture().await;
+    let first_url = first.options.url.clone();
+    let second_url = second.options.url.clone();
+    let mut token_spec = password_spec(&first_url, &second_url);
+    token_spec.iam_endpoint =
+        Some(parse_iam_endpoint_from_url(second_url.expose_secret()).unwrap());
+    token_spec.endpoint = writer_endpoint_from(first_url.expose_secret());
+    let token_pool = serving_loop(token_spec);
+    token_pool
+        .recreate_pool()
+        .await
+        .expect("the token pool reopens on a freshly minted URL");
+    let token_store = token_pool.generation.pool.store();
+    assert_eq!(
+        session_database(&token_store).await.0,
+        database_name(&second_url)
+    );
+    assert_eq!(token_pool.generation.pool.observe().generation, 1);
+
+    let mut plain_spec = password_spec(&first_url, &second_url);
+    plain_spec.token_auth = None;
+    let plain_pool = serving_loop(plain_spec);
+    let plain_store = plain_pool.generation.pool.store();
+    let (_name, before) = session_database(&plain_store).await;
+    plain_pool
+        .recreate_pool()
+        .await
+        .expect("the password pool reopens on its own URL");
+    let (name, after) = session_database(&plain_store).await;
+    assert_eq!(name, database_name(&first_url));
+    assert_ne!(after, before);
+    assert_eq!(
+        slot_url(&plain_pool.port.url),
+        Some(first_url.expose_secret().to_owned())
+    );
+    assert_eq!(plain_pool.generation.pool.observe().generation, 1);
+
+    let missing_pool = serving_loop(ServingSpec {
+        url: first_url.clone(),
+        token_auth: Some(TokenAuthKind::Rds),
+        iam_endpoint: None,
+        endpoint: writer_endpoint_from(first_url.expose_secret()),
+        minter: NoTokenMinter,
+    });
+    let error = missing_pool
+        .recreate_pool()
+        .await
+        .expect_err("a token pool without a fresh token keeps its sessions");
+    assert_eq!(
+        error.to_string(),
+        "Failed to generate fresh RDS IAM token for read replica"
+    );
+    assert_eq!(missing_pool.generation.pool.observe().generation, 0);
+
+    token_pool.generation.pool.close();
+    plain_pool.generation.pool.close();
+    missing_pool.generation.pool.close();
+    first.close_async().await.unwrap();
+    second.close_async().await.unwrap();
+}

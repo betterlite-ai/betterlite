@@ -1,4 +1,6 @@
+use std::convert::Infallible;
 use std::error::Error;
+use std::sync::Arc;
 
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -15,6 +17,29 @@ pub trait TokenMinter: Send + Sync {
     type Error: Error + Send + Sync + 'static;
 
     fn token(&self, endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error>;
+}
+
+// one minter serves the writer's and the reader's refresh loops
+impl<Minter> TokenMinter for Arc<Minter>
+where
+    Minter: TokenMinter,
+{
+    type Error = Minter::Error;
+
+    fn token(&self, endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error> {
+        Minter::token(self, endpoint)
+    }
+}
+
+// a deployment without token auth: its loops never start and a recreate reuses the configured URL
+pub struct NoTokenMinter;
+
+impl TokenMinter for NoTokenMinter {
+    type Error = Infallible;
+
+    fn token(&self, _endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Infallible> {
+        Ok(None)
+    }
 }
 
 pub struct DatabaseTokenMinter<Factory>
