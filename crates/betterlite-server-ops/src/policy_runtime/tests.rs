@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
 use std::sync::{Arc, PoisonError};
 
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
@@ -92,46 +93,59 @@ where
 {
     type Failure = ListOnly;
 
-    async fn create(&self, _data: PolicyClause) -> Result<Row, ListOnly> {
-        Err(ListOnly)
+    fn create(&self, _data: PolicyClause) -> impl Future<Output = Result<Row, ListOnly>> + Send {
+        ready(Err(ListOnly))
     }
 
-    async fn find_unique(&self, _filter: PolicyClause) -> Result<Option<Row>, ListOnly> {
-        Err(ListOnly)
+    fn find_unique(
+        &self,
+        _filter: PolicyClause,
+    ) -> impl Future<Output = Result<Option<Row>, ListOnly>> + Send {
+        ready(Err(ListOnly))
     }
 
-    async fn find_many(
+    fn find_many(
         &self,
         filter: Option<PolicyClause>,
         _order: Option<PolicyOrder>,
-    ) -> Result<Vec<Row>, ListOnly> {
+    ) -> impl Future<Output = Result<Vec<Row>, ListOnly>> + Send {
         let status = filter
             .as_ref()
             .and_then(|clause| clause.get("version_status"));
         if matches!(status, Some(JsonValue::Object(_))) {
-            return Ok(Vec::new());
+            return ready(Ok(Vec::new()));
         }
-        Ok(self.rows.clone())
+        ready(Ok(self.rows.clone()))
     }
 
-    async fn update(&self, _filter: PolicyClause, _data: PolicyClause) -> Result<Row, ListOnly> {
-        Err(ListOnly)
-    }
-
-    async fn update_many(
+    fn update(
         &self,
         _filter: PolicyClause,
         _data: PolicyClause,
-    ) -> Result<usize, ListOnly> {
-        Err(ListOnly)
+    ) -> impl Future<Output = Result<Row, ListOnly>> + Send {
+        ready(Err(ListOnly))
     }
 
-    async fn delete(&self, _filter: PolicyClause) -> Result<Option<Row>, ListOnly> {
-        Err(ListOnly)
+    fn update_many(
+        &self,
+        _filter: PolicyClause,
+        _data: PolicyClause,
+    ) -> impl Future<Output = Result<usize, ListOnly>> + Send {
+        ready(Err(ListOnly))
     }
 
-    async fn delete_many(&self, _filter: PolicyClause) -> Result<usize, ListOnly> {
-        Err(ListOnly)
+    fn delete(
+        &self,
+        _filter: PolicyClause,
+    ) -> impl Future<Output = Result<Option<Row>, ListOnly>> + Send {
+        ready(Err(ListOnly))
+    }
+
+    fn delete_many(
+        &self,
+        _filter: PolicyClause,
+    ) -> impl Future<Output = Result<usize, ListOnly>> + Send {
+        ready(Err(ListOnly))
     }
 }
 
@@ -257,10 +271,10 @@ async fn startup_and_reader_share_state() {
         .policies
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let strict = registry.policies.get("strict").unwrap();
+    let strict = &registry.policies["strict"];
     assert_eq!(strict.guardrails.add, Some(vec!["pii".to_owned()]));
     assert_eq!(strict.description.as_deref(), Some("strict checks"));
-    let legacy = registry.policies.get("legacy").unwrap();
+    let legacy = &registry.policies["legacy"];
     assert_eq!(legacy.guardrails.add, Some(vec!["pii".to_owned()]));
     assert_eq!(registry.sources.get("strict"), Some(&PolicySource::Config));
     assert!(registry.initialized);
@@ -370,20 +384,14 @@ async fn no_database_keeps_config() {
     assert!(validation.valid);
     let before = reader(&runtime);
     assert_eq!(policy_names(&before), ["legacy", "strict"]);
-    {
+    let configured: Vec<_> = {
         let registry = before
             .policies
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        assert_eq!(
-            registry
-                .config_policies
-                .keys()
-                .cloned()
-                .collect::<Vec<String>>(),
-            ["legacy", "strict"]
-        );
-    }
+        registry.config_policies.keys().cloned().collect()
+    };
+    assert_eq!(configured, ["legacy", "strict"]);
     assert_eq!(attachments(&before), [attachment("strict", Some("*"))]);
     let empty = runtime
         .init_policies(&settings("model_list: []\n"))

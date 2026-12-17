@@ -171,7 +171,7 @@ fn loads_policy_pipeline() {
 fn loads_legacy_guardrails(#[case] guardrails: &str, #[case] expected: GuardrailsRecord) {
     let source = format!("policies:\n  safety:\n    guardrails: {guardrails}\n");
     let loaded = settings(&source, &[]);
-    let policy = loaded.policies.get("safety").unwrap();
+    let policy = &loaded.policies["safety"];
     assert_eq!(policy.guardrails.as_ref(), Some(&expected));
 }
 
