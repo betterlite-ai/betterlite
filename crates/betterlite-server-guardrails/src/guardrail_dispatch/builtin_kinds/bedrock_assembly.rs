@@ -1,4 +1,4 @@
-use super::bedrock_convert::{chunk_item, failed, from_guardrail, record_view, to_guardrail};
+use super::bedrock_convert::{chunk_item, convert, failed, record_view};
 use betterlite_bedrock::guardrail_hooks::{chunks::StreamChunk, errors::HookFailure};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::api::messages_chat_output::records::{
@@ -8,7 +8,6 @@ use betterlite_guardrails::anthropic_sse::assemble_anthropic_sse_stream::{
     SseAssembler, assemble_anthropic_sse_stream,
 };
 use betterlite_guardrails::anthropic_sse::error_frames::anthropic_sse_error_frames;
-use betterlite_guardrails::anthropic_sse::is_raw_sse_stream;
 use betterlite_guardrails::anthropic_sse::model_response_text;
 use betterlite_guardrails::anthropic_sse::sse_chunks_from_response::sse_chunks_from_response;
 use betterlite_guardrails::anthropic_sse::sse_stream::parsed_sse_events;
@@ -101,17 +100,22 @@ pub(super) async fn assemble(
         .collect::<Option<Vec<_>>>()?;
     let counter = CollectedCounter::bundled()?;
     match assemble_collected(&records, &counter, now).ok()?? {
-        StreamedResponse::Chat(chat) => to_guardrail(&*chat),
+        StreamedResponse::Chat(chat) => convert(&*chat),
         StreamedResponse::Text(_) => None,
     }
 }
 pub(super) fn model_response_text_of(response: &GuardrailValue) -> String {
-    from_guardrail::<ResponseRecord>(response)
-        .map_or_else(String::new, |record| model_response_text(&record))
+    match convert::<ResponseRecord, _>(response) {
+        Some(record) => model_response_text(&record),
+        None => String::new(),
+    }
 }
 pub(super) fn reassemble_sse(response: &GuardrailValue) -> Result<Vec<Vec<u8>>, HookFailure> {
-    let record: ResponseRecord = from_guardrail(response)
-        .ok_or_else(|| failed("the assembled Anthropic stream is not a chat response"))?;
+    let Some(record) = convert::<ResponseRecord, _>(response) else {
+        return Err(failed(
+            "the assembled Anthropic stream is not a chat response",
+        ));
+    };
     sse_chunks_from_response(&record).map_err(|error| failed(&error.to_string()))
 }
 pub(super) fn error_frames(message: &str) -> Vec<StreamChunk> {
@@ -122,8 +126,4 @@ pub(super) fn error_frames(message: &str) -> Vec<StreamChunk> {
             Vec::new()
         }
     }
-}
-pub(super) fn is_raw_sse(chunks: &[StreamChunk]) -> bool {
-    let items: Vec<StreamItem> = chunks.iter().cloned().map(chunk_item).collect();
-    is_raw_sse_stream(&items)
 }

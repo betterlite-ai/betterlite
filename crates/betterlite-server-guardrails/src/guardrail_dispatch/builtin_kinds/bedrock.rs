@@ -7,29 +7,36 @@ use super::bedrock_runtime::{ProductionHookRuntime, apply_batch_guardrail};
 use super::bedrock_stream::{RouteView, request_route_of};
 use crate::guardrails::callback_caps::traits::HookOverrides;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_bedrock::guardrail_hooks::InputHook;
-use betterlite_bedrock::guardrail_hooks::StreamingSettings;
-use betterlite_bedrock::guardrail_hooks::input::scan_input;
-use betterlite_bedrock::guardrail_hooks::post_call::post_call_success_hook;
-use betterlite_bedrock::guardrail_hooks::streaming::{StreamHook, streaming_iterator_hook};
+use betterlite_bedrock::guardrail_hooks::{
+    InputHook, StreamingSettings,
+    input::scan_input,
+    post_call::post_call_success_hook,
+    streaming::{StreamHook, streaming_iterator_hook},
+};
 use betterlite_bedrock_guardrails::bedrock_transport::{
     BedrockGuardrail, BedrockGuardrailError, BedrockGuardrailInit,
 };
 use betterlite_bedrock_guardrails::guardrail_checks::ChecksInput;
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
-use betterlite_config::sections::guardrail_translation::BedrockGuardrailConfigModel;
-use betterlite_config::sections::guardrail_translation::bedrock_streaming::BedrockGuardrailStreamParams;
+use betterlite_config::sections::{
+    guardrail_identity::item::GuardrailValue,
+    guardrail_params::opaque::OpaqueParams,
+    guardrail_translation::{
+        BedrockGuardrailConfigModel, bedrock_streaming::BedrockGuardrailStreamParams,
+    },
+};
 use betterlite_core::api::messages_agentic_stream::PING_INTERVAL_SECONDS;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
-use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use betterlite_guardrails::guardrail_base::{
+    GuardrailBase,
+    inputs::{GuardrailApiInputs, GuardrailLogTarget},
+};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_initializers::bedrock::BedrockArgs;
 use betterlite_guardrails::guardrail_message_scope::Object;
-use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
-use betterlite_guardrails::guardrail_registry::classes::builtin_error::BuiltinBuildError;
+use betterlite_guardrails::guardrail_registry::classes::{
+    ClassBuildError, builtin_error::BuiltinBuildError,
+};
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -75,8 +82,9 @@ impl VendorHook for BedrockVendor {
         call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async move {
-            run_input_hook(&self.runtime, data, call_type, InputHook::PreCall).await?;
-            Ok(PreCallOutcome::Data(data.clone()))
+            run_input_hook(&self.runtime, data, call_type, InputHook::PreCall)
+                .await
+                .map(|()| PreCallOutcome::Data(data.clone()))
         })
     }
     fn moderation<'call>(
@@ -85,9 +93,12 @@ impl VendorHook for BedrockVendor {
         data: &'call mut Object,
         call_type: &'call str,
     ) -> HookFuture<'call, ()> {
-        Box::pin(async move {
-            run_input_hook(&self.runtime, data, call_type, InputHook::Moderation).await
-        })
+        Box::pin(run_input_hook(
+            &self.runtime,
+            data,
+            call_type,
+            InputHook::Moderation,
+        ))
     }
     fn post_call_success<'call>(
         &'call self,
@@ -96,8 +107,10 @@ impl VendorHook for BedrockVendor {
         response: &'call mut GuardrailValue,
     ) -> HookFuture<'call, Option<GuardrailValue>> {
         Box::pin(async move {
-            run_post_hook(&self.runtime, data, response).await?;
-            Ok(Some(response.clone()))
+            match post_call_success_hook(&self.runtime, data, response).await {
+                Ok(()) => Ok(Some(response.clone())),
+                Err(failure) => Err(hook_to_guardrail(failure, &self.runtime.base, data)),
+            }
         })
     }
     fn streaming_iterator<'call>(
@@ -160,17 +173,6 @@ async fn run_input_hook<'call>(
     hook: InputHook,
 ) -> Result<(), GuardrailFailure> {
     match scan_input(runtime, data, call_type, hook).await {
-        Ok(()) => Ok(()),
-        Err(failure) => Err(hook_to_guardrail(failure, &runtime.base, data)),
-    }
-}
-
-async fn run_post_hook<'call>(
-    runtime: &'call ProductionHookRuntime,
-    data: &'call mut Object,
-    response: &'call mut GuardrailValue,
-) -> Result<(), GuardrailFailure> {
-    match post_call_success_hook(runtime, data, response).await {
         Ok(()) => Ok(()),
         Err(failure) => Err(hook_to_guardrail(failure, &runtime.base, data)),
     }

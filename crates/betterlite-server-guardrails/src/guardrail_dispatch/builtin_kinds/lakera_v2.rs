@@ -8,23 +8,23 @@ use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
-use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::{GuardrailBase, failure::GuardrailFailure};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_initializers::lakera_v2::LakeraV2Args;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::{GlobalSkipFlags, ScopeFlags};
-use betterlite_guardrails::guardrail_records::invocation::GuardrailInvocation;
-use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
-use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
-use betterlite_guardrails::guardrail_registry::classes::builtin_error::BuiltinBuildError;
+use betterlite_guardrails::guardrail_records::{
+    invocation::GuardrailInvocation, record::GuardrailSpanSink,
+};
+use betterlite_guardrails::guardrail_registry::classes::{
+    ClassBuildError, builtin_error::BuiltinBuildError,
+};
 use betterlite_guardrails::lakera_v2::guardrail::{LakeraV2Guardrail, construction};
 use betterlite_guardrails::lakera_v2::hooks::during_call::during_call as lakera_during_call;
 use betterlite_guardrails::lakera_v2::hooks::post_call::post_call as lakera_post_call;
 use betterlite_guardrails::lakera_v2::hooks::pre_call::pre_call as lakera_pre_call;
 use betterlite_guardrails::lakera_v2::hooks::{HookContext, HookOutcome};
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 struct LakeraV2Vendor {
     guardrail: LakeraV2Guardrail,
     sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
@@ -99,8 +99,9 @@ impl VendorHook for LakeraV2Vendor {
         _call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async move {
-            self.input_hook(data, LakeraV2InputHook::PreCall).await?;
-            Ok(PreCallOutcome::Data(data.clone()))
+            self.input_hook(data, LakeraV2InputHook::PreCall)
+                .await
+                .map(|()| PreCallOutcome::Data(data.clone()))
         })
     }
     fn moderation<'call>(
@@ -109,7 +110,7 @@ impl VendorHook for LakeraV2Vendor {
         data: &'call mut Object,
         _call_type: &'call str,
     ) -> HookFuture<'call, ()> {
-        Box::pin(async move { self.input_hook(data, LakeraV2InputHook::Moderation).await })
+        Box::pin(self.input_hook(data, LakeraV2InputHook::Moderation))
     }
     fn post_call_success<'call>(
         &'call self,

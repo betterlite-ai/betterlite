@@ -304,10 +304,8 @@ async fn builtin_bedrock_skips_a_session_text_already_scanned() {
         "litellm_session_id".to_owned(),
         GuardrailValue::Text("session-1".to_owned()),
     )]);
-    let inputs = GuardrailApiInputs {
-        texts: Some(vec!["repeat this text".to_owned()]),
-        ..GuardrailApiInputs::default()
-    };
+    let mut inputs = GuardrailApiInputs::default();
+    inputs.texts = Some(vec!["repeat this text".to_owned()]);
     hook.apply_guardrail(inputs.clone(), &mut data, GuardrailInputType::Request, None)
         .await
         .unwrap();
@@ -334,48 +332,18 @@ fn builtin_bedrock_conversion_helpers_keep_wire_shapes_and_time() {
     };
     let view = bedrock_convert::record_view(&response);
     assert_eq!(
-        bedrock_assembly::model_response_text_of(&view),
-        "assembled text"
-    );
-    assert_eq!(
-        bedrock_convert::from_guardrail::<ResponseRecord>(&view)
+        bedrock_convert::convert::<ResponseRecord, _>(&view)
             .unwrap()
             .id,
         "chatcmpl-helper"
     );
     assert_eq!(
-        bedrock_convert::to_guardrail(&BTreeMap::from([("value".to_owned(), "wire".to_owned(),)])),
-        Some(GuardrailValue::Object(BTreeMap::from([(
-            "value".to_owned(),
-            GuardrailValue::Text("wire".to_owned()),
-        )])))
+        bedrock_assembly::model_response_text_of(&view),
+        "assembled text"
     );
-    let values = vec![GuardrailValue::Text("one".to_owned())];
-    assert_eq!(
-        bedrock_convert::to_guardrail_list(&values),
-        Some(vec![GuardrailValue::Text("one".to_owned())])
-    );
-    assert!(
-        bedrock_convert::values_to_wire(&[GuardrailValue::Object(BTreeMap::from([
-            ("role".to_owned(), GuardrailValue::Text("user".to_owned())),
-            (
-                "content".to_owned(),
-                GuardrailValue::Text("hello".to_owned())
-            ),
-        ])),])
-        .is_some()
-    );
-    assert!(
-        bedrock_convert::values_to_wire(&[GuardrailValue::Text("invalid".to_owned())]).is_none()
-    );
-    let base = GuardrailBase::new(
-        GuardrailSettings {
-            guardrail_name: Some("bedrock-test".to_owned()),
-            ..GuardrailSettings::default()
-        },
-        false,
-    )
-    .unwrap();
+    let mut settings = GuardrailSettings::default();
+    settings.guardrail_name = Some("bedrock-test".to_owned());
+    let base = GuardrailBase::new(settings, false).unwrap();
     let request = BTreeMap::from([(
         "model".to_owned(),
         GuardrailValue::Text("request-model".to_owned()),
@@ -491,8 +459,22 @@ async fn builtin_bedrock_stream_helpers_assemble_and_replay_chat_and_anthropic_s
         Some("/v1/chat/completions".to_owned())
     );
     assert_eq!(bedrock_stream::request_route_of(&BTreeMap::new()), None);
-    assert!(!bedrock_assembly::is_raw_sse(&chat_chunks));
-    assert!(bedrock_assembly::is_raw_sse(&anthropic));
+    let chat_items = chat_chunks
+        .iter()
+        .cloned()
+        .map(bedrock_convert::chunk_item)
+        .collect::<Vec<_>>();
+    let anthropic_items = anthropic
+        .iter()
+        .cloned()
+        .map(bedrock_convert::chunk_item)
+        .collect::<Vec<_>>();
+    assert!(!betterlite_guardrails::anthropic_sse::is_raw_sse_stream(
+        &chat_items
+    ));
+    assert!(betterlite_guardrails::anthropic_sse::is_raw_sse_stream(
+        &anthropic_items
+    ));
     let assembled = bedrock_assembly::assemble(&anthropic, true, 1_700_000_000)
         .await
         .unwrap();

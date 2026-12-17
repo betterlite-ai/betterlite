@@ -6,7 +6,6 @@ use betterlite_bedrock::guardrail_hooks::{
 };
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
-use betterlite_guardrails::bedrock_message_selection::wire::Message as WireMessage;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
@@ -16,14 +15,19 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) fn guardrail_to_hook(failure: GuardrailFailure) -> HookFailure {
+    let failure = match failure {
+        GuardrailFailure::ModifyResponse(modify) => return modify_to_hook(modify),
+        other => other,
+    };
     match failure {
-        GuardrailFailure::ModifyResponse(modify) => modify_to_hook(modify),
-        GuardrailFailure::HttpObject { status, detail } => {
-            rejected_hook(status, GuardrailValue::Object(detail.into_iter().collect()))
-        }
-        GuardrailFailure::Http { status, detail } => {
-            rejected_hook(status, GuardrailValue::Text(detail))
-        }
+        GuardrailFailure::HttpObject { status, detail } => HookFailure::Rejected {
+            status,
+            detail: GuardrailValue::Object(detail.into_iter().collect()),
+        },
+        GuardrailFailure::Http { status, detail } => HookFailure::Rejected {
+            status,
+            detail: GuardrailValue::Text(detail),
+        },
         other => failed(&other.to_string()),
     }
 }
@@ -48,10 +52,6 @@ fn modify_to_hook(modify: Box<ModifyResponseFailure>) -> HookFailure {
         model: Some(modify.model),
         original_response: modify.original_response,
     }))
-}
-
-fn rejected_hook(status: u16, detail: GuardrailValue) -> HookFailure {
-    HookFailure::Rejected { status, detail }
 }
 
 fn modify_to_guardrail(
@@ -90,26 +90,15 @@ fn model_of(data: &Object) -> String {
     }
     "bedrock-guardrail".to_owned()
 }
-pub(super) fn to_guardrail<T>(value: &T) -> Option<GuardrailValue>
+pub(super) fn convert<T, S>(value: &S) -> Option<T>
 where
-    T: Serialize + ?Sized,
-{
-    serde_json::from_value(serde_json::to_value(value).ok()?).ok()
-}
-pub(super) fn to_guardrail_list<T>(values: &[T]) -> Option<Vec<GuardrailValue>>
-where
-    T: Serialize,
-{
-    serde_json::from_value(serde_json::to_value(values).ok()?).ok()
-}
-pub(super) fn from_guardrail<T>(value: &GuardrailValue) -> Option<T>
-where
+    S: Serialize + ?Sized,
     T: DeserializeOwned,
 {
-    serde_json::from_value(serde_json::to_value(value).ok()?).ok()
-}
-pub(super) fn values_to_wire(messages: &[GuardrailValue]) -> Option<Vec<WireMessage>> {
-    serde_json::from_str(&serde_json::to_string(messages).ok()?).ok()
+    match serde_json::to_value(value) {
+        Ok(encoded) => serde_json::from_value(encoded).ok(),
+        Err(_error) => None,
+    }
 }
 pub(super) fn chunk_item(chunk: StreamChunk) -> StreamItem {
     match chunk {
