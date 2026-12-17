@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_principal_metadata::principal::logged_api_key;
-use betterlite_models::decisions::Json;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::clock::LegacyClock;
-use indexmap::IndexMap;
+use betterlite_rate_limit::windowed_admission::UuidSlotIds;
 
 use super::super::admissions::{
-    ADMISSION_METADATA_KEY, ADMISSION_TTL_SECONDS, LegacyAdmissions, MAX_ADMISSIONS, event_token,
-    request_token, set_request_token, strip_request_token,
+    ADMISSION_REQUEST_KEY, ADMISSION_TTL_SECONDS, FailureLoggerOutcome, FailureLoggerQuery,
+    LegacyAdmissions, MAX_RECEIPTS, ReleasedAdmission, TokenRelease, request_token,
+    set_request_token, strip_request_token,
 };
 use super::super::events;
 use super::support::{
@@ -21,54 +21,78 @@ const HALF_TTL_SECONDS: i64 = 43_200;
 
 fn direct_admissions() -> (Arc<ManualLegacyClock>, LegacyAdmissions) {
     let clock = Arc::new(ManualLegacyClock::new(fixture_moment()));
-    let port: Arc<dyn LegacyClock> = Arc::clone(&clock);
-    let admissions = LegacyAdmissions::new(port);
+    let port: Arc<dyn LegacyClock> = Arc::<ManualLegacyClock>::clone(&clock);
+    let admissions = LegacyAdmissions::new(port, Arc::new(UuidSlotIds));
     (clock, admissions)
 }
 
+fn finish_failure_hook(
+    admissions: &LegacyAdmissions,
+    token: Option<&str>,
+) -> Option<ReleasedAdmission> {
+    match admissions.release_token(token, None, None) {
+        TokenRelease::Released(released) => Some(released),
+        TokenRelease::Finished | TokenRelease::Unknown => None,
+    }
+}
+
 fn make_success_receipt(admissions: &LegacyAdmissions, call_id: &str) {
-    let first = admissions.admit(Some(call_id));
-    let second = admissions.admit(Some(call_id));
+    let first = admissions.admit(Some(call_id), None, None);
+    let second = admissions.admit(Some(call_id), None, None);
     admissions.finish_success_hook(Some(first.as_str()));
-    assert!(admissions.finish_failure(Some(second.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(second.as_str())).is_some());
 }
 
 fn admit_many(admissions: &LegacyAdmissions, count: usize) -> Vec<String> {
-    (0..count).map(|_| admissions.admit(None)).collect()
+    (0..count)
+        .map(|_| admissions.admit(None, None, None))
+        .collect()
 }
 
-fn event_carrier(token: Json) -> IndexMap<String, Json> {
-    entries(&[(
-        ADMISSION_METADATA_KEY,
-        Json::Object(IndexMap::from([(String::from("token"), token)])),
-    )])
+fn logger_query<'query>(
+    call_id: Option<&'query str>,
+    user_api_key: Option<&'query str>,
+) -> FailureLoggerQuery<'query> {
+    FailureLoggerQuery {
+        call_id,
+        user_api_key,
+        global_cap: None,
+        payload_call_id_present: true,
+        skip_release: false,
+    }
+}
+
+#[test]
+fn legacy_admissions_ignore_unknown_tokens() {
+    let (_clock, admissions) = direct_admissions();
+    assert_eq!(admissions.active_count(), 0_usize);
+    assert!(finish_failure_hook(&admissions, None).is_none());
+    assert!(finish_failure_hook(&admissions, Some("unknown-token")).is_none());
+    admissions.finish_success_hook(None);
+    admissions.finish_success_hook(Some("unknown-token"));
+    assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[test]
 fn legacy_admissions_track_tokens_until_released_or_settled() {
     let (_clock, admissions) = direct_admissions();
-    assert_eq!(admissions.active_count(), 0_usize);
-    assert!(!admissions.finish_failure(None));
-    assert!(!admissions.finish_failure(Some("unknown-token")));
-    admissions.finish_success_hook(None);
-    admissions.finish_success_hook(Some("unknown-token"));
-    assert_eq!(admissions.active_count(), 0_usize);
-    let first = admissions.admit(Some("call-1"));
-    assert_eq!(first.len(), 36_usize);
+    let first = admissions.admit(Some("call-1"), Some("key-1"), None);
+    assert_eq!(first.len(), 32_usize);
     assert_eq!(admissions.active_count(), 1_usize);
-    assert_ne!(admissions.active_count(), 0_usize);
-    let second = admissions.admit(None);
+    let second = admissions.admit(None, Some("key-1"), None);
     assert_ne!(first, second);
     assert_eq!(admissions.active_count(), 2_usize);
-    assert!(admissions.finish_failure(Some(first.as_str())));
+    let released = finish_failure_hook(&admissions, Some(first.as_str()))
+        .expect("the first admission releases");
+    assert_eq!(released.user_api_key.as_deref(), Some("key-1"));
     assert_eq!(admissions.active_count(), 1_usize);
-    assert!(!admissions.finish_failure(Some(first.as_str())));
-    assert!(admissions.finish_failure(Some(second.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(first.as_str())).is_none());
+    assert!(finish_failure_hook(&admissions, Some(second.as_str())).is_some());
     assert_eq!(admissions.active_count(), 0_usize);
-    let settled = admissions.admit(Some("call-2"));
+    let settled = admissions.admit(Some("call-2"), None, None);
     admissions.finish_success_hook(Some(settled.as_str()));
     assert_eq!(admissions.active_count(), 0_usize);
-    assert!(!admissions.finish_failure(Some(settled.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(settled.as_str())).is_none());
 }
 
 #[test]
@@ -77,176 +101,208 @@ fn legacy_admissions_success_logger_settles_unambiguous_call_ids() {
     admissions.finish_success_logger(None);
     admissions.finish_success_logger(Some("missing"));
     assert_eq!(admissions.active_count(), 0_usize);
-    let solo = admissions.admit(Some("solo"));
+    let solo = admissions.admit(Some("solo"), None, None);
     admissions.finish_success_logger(Some("solo"));
     assert_eq!(admissions.active_count(), 0_usize);
-    assert!(!admissions.finish_failure(Some(solo.as_str())));
-    let hooked = admissions.admit(Some("hooked"));
+    assert!(finish_failure_hook(&admissions, Some(solo.as_str())).is_none());
+    let hooked = admissions.admit(Some("hooked"), None, None);
     admissions.finish_success_hook(Some(hooked.as_str()));
-    let hooked_again = admissions.admit(Some("hooked"));
+    let hooked_again = admissions.admit(Some("hooked"), None, None);
     admissions.finish_success_logger(Some("hooked"));
+    assert_eq!(admissions.active_count(), 1_usize);
+    assert!(finish_failure_hook(&admissions, Some(hooked_again.as_str())).is_some());
     assert_eq!(admissions.active_count(), 0_usize);
-    assert!(!admissions.finish_failure(Some(hooked_again.as_str())));
-    let first = admissions.admit(Some("shared"));
-    let second = admissions.admit(Some("shared"));
+}
+
+#[test]
+fn legacy_admissions_success_logger_leaves_ambiguous_entries() {
+    let (_clock, admissions) = direct_admissions();
+    let first = admissions.admit(Some("shared"), None, None);
+    let second = admissions.admit(Some("shared"), None, None);
     admissions.finish_success_logger(Some("shared"));
     assert_eq!(admissions.active_count(), 2_usize);
     admissions.finish_success_hook(Some(second.as_str()));
     assert_eq!(admissions.active_count(), 1_usize);
     admissions.finish_success_logger(Some("shared"));
     assert_eq!(admissions.active_count(), 1_usize);
-    assert!(admissions.finish_failure(Some(first.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(first.as_str())).is_some());
     assert_eq!(admissions.active_count(), 0_usize);
     let triple = [
-        admissions.admit(Some("triple")),
-        admissions.admit(Some("triple")),
-        admissions.admit(Some("triple")),
+        admissions.admit(Some("triple"), None, None),
+        admissions.admit(Some("triple"), None, None),
+        admissions.admit(Some("triple"), None, None),
     ];
     admissions.finish_success_logger(Some("triple"));
     assert_eq!(admissions.active_count(), 3_usize);
-    triple
-        .iter()
-        .for_each(|token| assert!(admissions.finish_failure(Some(token.as_str()))));
+    triple.iter().for_each(|token| {
+        assert!(finish_failure_hook(&admissions, Some(token.as_str())).is_some())
+    });
+    assert_eq!(admissions.active_count(), 0_usize);
+}
+
+#[test]
+fn legacy_admissions_success_logger_after_call_id_reuse_keeps_new_admission() {
+    let (_clock, admissions) = direct_admissions();
+    let first = admissions.admit(Some("reused"), Some("key-1"), None);
+    admissions.finish_success_hook(Some(first.as_str()));
+    let second = admissions.admit(Some("reused"), Some("key-1"), None);
+    admissions.finish_success_logger(Some("reused"));
+    assert_eq!(admissions.active_count(), 1_usize);
+    let released = finish_failure_hook(&admissions, Some(second.as_str()))
+        .expect("the newer admission stays releasable");
+    assert_eq!(released.user_api_key.as_deref(), Some("key-1"));
+    assert_eq!(admissions.active_count(), 0_usize);
+}
+
+#[test]
+fn legacy_admissions_failure_receipt_keeps_reused_call_id_logger_from_releasing() {
+    let (_clock, admissions) = direct_admissions();
+    let first = admissions.admit(Some("reused"), Some("key-1"), None);
+    assert!(finish_failure_hook(&admissions, Some(first.as_str())).is_some());
+    let second = admissions.admit(Some("reused"), Some("key-1"), None);
+    assert_eq!(
+        admissions.finish_failure_logger(logger_query(Some("reused"), Some("key-1"))),
+        FailureLoggerOutcome::AlreadyReleased
+    );
+    assert_eq!(admissions.active_count(), 1_usize);
+    assert!(finish_failure_hook(&admissions, Some(second.as_str())).is_some());
     assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[test]
 fn legacy_admissions_refresh_duplicate_receipt_expiry() {
     let (clock, admissions) = direct_admissions();
-    let first = admissions.admit(Some("shared"));
-    let second = admissions.admit(Some("shared"));
+    let first = admissions.admit(Some("shared"), None, None);
+    let second = admissions.admit(Some("shared"), None, None);
     admissions.finish_success_hook(Some(first.as_str()));
     clock.advance(HALF_TTL_SECONDS);
-    let third = admissions.admit(Some("shared"));
+    let third = admissions.admit(Some("shared"), None, None);
     admissions.finish_success_hook(Some(second.as_str()));
     clock.advance(HALF_TTL_SECONDS);
     admissions.finish_success_logger(Some("shared"));
     assert_eq!(admissions.active_count(), 1_usize);
-    assert!(admissions.finish_failure(Some(third.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(third.as_str())).is_some());
     assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[test]
 fn legacy_admissions_count_repeated_duplicate_successes() {
     let (_clock, admissions) = direct_admissions();
-    let first = admissions.admit(Some("shared"));
-    let second = admissions.admit(Some("shared"));
-    let third = admissions.admit(Some("shared"));
+    let first = admissions.admit(Some("shared"), None, None);
+    let second = admissions.admit(Some("shared"), None, None);
+    let third = admissions.admit(Some("shared"), None, None);
     admissions.finish_success_hook(Some(first.as_str()));
     admissions.finish_success_hook(Some(second.as_str()));
     assert_eq!(admissions.active_count(), 1_usize);
-    assert!(admissions.finish_failure(Some(third.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(third.as_str())).is_some());
     assert_eq!(admissions.active_count(), 0_usize);
-    let active = admissions.admit(Some("shared"));
+    let active = admissions.admit(Some("shared"), None, None);
     admissions.finish_success_logger(Some("shared"));
     assert_eq!(admissions.active_count(), 1_usize);
     admissions.finish_success_logger(Some("shared"));
     assert_eq!(admissions.active_count(), 1_usize);
     admissions.finish_success_logger(Some("shared"));
     assert_eq!(admissions.active_count(), 0_usize);
-    assert!(!admissions.finish_failure(Some(active.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(active.as_str())).is_none());
 }
 
 #[test]
-fn legacy_admissions_expire_entries_and_receipts_at_the_ttl_boundary() {
+fn legacy_admissions_expire_entries_at_the_ttl_boundary() {
     let (clock, admissions) = direct_admissions();
-    let old = admissions.admit(Some("old"));
+    let old = admissions.admit(Some("old"), None, None);
     clock.advance(ADMISSION_TTL_SECONDS.saturating_sub(1_i64));
     assert_eq!(admissions.active_count(), 1_usize);
     clock.advance(1);
     assert_eq!(admissions.active_count(), 0_usize);
-    assert!(!admissions.finish_failure(Some(old.as_str())));
-    let expiring = admissions.admit(Some("expiring"));
+    assert!(finish_failure_hook(&admissions, Some(old.as_str())).is_none());
+    let expiring = admissions.admit(Some("expiring"), None, None);
     clock.advance(ADMISSION_TTL_SECONDS);
-    assert!(!admissions.finish_failure(Some(expiring.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(expiring.as_str())).is_none());
     assert_eq!(admissions.active_count(), 0_usize);
-    clock.set(fixture_moment());
-    let first = admissions.admit(Some("shared"));
-    let second = admissions.admit(Some("shared"));
+}
+
+#[test]
+fn legacy_admissions_expire_receipts_at_the_ttl_boundary() {
+    let (clock, admissions) = direct_admissions();
+    let first = admissions.admit(Some("shared"), None, None);
+    let second = admissions.admit(Some("shared"), None, None);
     admissions.finish_success_hook(Some(first.as_str()));
     clock.advance(ADMISSION_TTL_SECONDS.saturating_sub(1_i64));
-    let late = admissions.admit(Some("shared"));
+    let late = admissions.admit(Some("shared"), None, None);
     clock.advance(1);
     assert_eq!(admissions.active_count(), 1_usize);
     admissions.finish_success_logger(Some("shared"));
     assert_eq!(admissions.active_count(), 0_usize);
-    assert!(!admissions.finish_failure(Some(late.as_str())));
-    assert!(!admissions.finish_failure(Some(second.as_str())));
-    let first_inside = admissions.admit(Some("inside"));
-    let second_inside = admissions.admit(Some("inside"));
+    assert!(finish_failure_hook(&admissions, Some(late.as_str())).is_none());
+    assert!(finish_failure_hook(&admissions, Some(second.as_str())).is_none());
+    let first_inside = admissions.admit(Some("inside"), None, None);
+    let second_inside = admissions.admit(Some("inside"), None, None);
     admissions.finish_success_hook(Some(first_inside.as_str()));
     clock.advance(ADMISSION_TTL_SECONDS.saturating_sub(1_i64));
     admissions.finish_success_logger(Some("inside"));
     assert_eq!(admissions.active_count(), 1_usize);
-    assert!(admissions.finish_failure(Some(second_inside.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(second_inside.as_str())).is_some());
     assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[test]
-fn legacy_admissions_cap_entries_and_evict_the_oldest() {
+fn legacy_admissions_keep_live_admissions_past_the_receipt_limit() {
     let (_clock, admissions) = direct_admissions();
-    let tokens = admit_many(&admissions, MAX_ADMISSIONS);
-    assert_eq!(admissions.active_count(), MAX_ADMISSIONS);
-    let first = tokens.first().expect("the first token exists").clone();
-    let second = tokens
-        .get(1_usize)
-        .expect("the second token exists")
-        .clone();
-    let last = tokens.last().expect("the last token exists").clone();
-    let extra = admissions.admit(None);
-    assert_eq!(admissions.active_count(), MAX_ADMISSIONS);
-    assert!(!admissions.finish_failure(Some(first.as_str())));
-    assert!(admissions.finish_failure(Some(second.as_str())));
-    assert!(admissions.finish_failure(Some(last.as_str())));
-    assert!(admissions.finish_failure(Some(extra.as_str())));
+    let count = MAX_RECEIPTS.saturating_add(1_usize);
+    let tokens = admit_many(&admissions, count);
+    assert_eq!(admissions.active_count(), count);
+    let oldest = tokens.first().expect("the oldest token exists").clone();
+    let newest = tokens.last().expect("the newest token exists").clone();
+    assert!(finish_failure_hook(&admissions, Some(oldest.as_str())).is_some());
+    assert_eq!(admissions.active_count(), MAX_RECEIPTS);
+    assert!(finish_failure_hook(&admissions, Some(oldest.as_str())).is_none());
+    assert!(finish_failure_hook(&admissions, Some(newest.as_str())).is_some());
     assert_eq!(
         admissions.active_count(),
-        MAX_ADMISSIONS.saturating_sub(3_usize)
+        MAX_RECEIPTS.saturating_sub(1_usize)
     );
 }
 
 #[test]
 fn legacy_admissions_cap_success_receipts_and_evict_the_oldest() {
     let (_clock, admissions) = direct_admissions();
-    (0..MAX_ADMISSIONS)
-        .for_each(|index| make_success_receipt(&admissions, &format!("call-{index}")));
+    (0..MAX_RECEIPTS).for_each(|index| make_success_receipt(&admissions, &format!("call-{index}")));
     assert_eq!(admissions.active_count(), 0_usize);
-    let extra_first = admissions.admit(Some("extra"));
-    let extra_second = admissions.admit(Some("extra"));
+    let extra_first = admissions.admit(Some("extra"), None, None);
+    let extra_second = admissions.admit(Some("extra"), None, None);
     admissions.finish_success_hook(Some(extra_first.as_str()));
     assert_eq!(admissions.active_count(), 1_usize);
-    assert!(admissions.finish_failure(Some(extra_second.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(extra_second.as_str())).is_some());
     assert_eq!(admissions.active_count(), 0_usize);
-    let active_oldest = admissions.admit(Some("call-0"));
+    let active_oldest = admissions.admit(Some("call-0"), None, None);
     admissions.finish_success_logger(Some("call-0"));
     assert_eq!(admissions.active_count(), 0_usize);
-    assert!(!admissions.finish_failure(Some(active_oldest.as_str())));
-    let active_second = admissions.admit(Some("call-1"));
+    assert!(finish_failure_hook(&admissions, Some(active_oldest.as_str())).is_none());
+    let active_second = admissions.admit(Some("call-1"), None, None);
     admissions.finish_success_logger(Some("call-1"));
     assert_eq!(admissions.active_count(), 1_usize);
-    assert!(admissions.finish_failure(Some(active_second.as_str())));
+    assert!(finish_failure_hook(&admissions, Some(active_second.as_str())).is_some());
     assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[test]
-fn legacy_admission_metadata_carrier_round_trips_and_strips() {
+fn legacy_admission_request_carrier_round_trips_and_strips() {
     let mut data = request(r#"{"metadata":{"keep":"yes"}}"#);
     assert_eq!(request_token(&data), None);
-    let Some(JsonValue::Object(metadata)) = data.get_mut("metadata") else {
-        panic!("the request carries metadata");
-    };
-    set_request_token(metadata, "token-1");
-    assert_eq!(request_token(&data).as_deref(), Some("token-1"));
+    set_request_token(&mut data, "token-1");
+    assert_eq!(request_token(&data), Some("token-1"));
+    assert_eq!(
+        data.get(ADMISSION_REQUEST_KEY),
+        Some(&JsonValue::from("token-1"))
+    );
     let Some(JsonValue::Object(metadata)) = data.get("metadata") else {
         panic!("the request carries metadata");
     };
-    let Some(JsonValue::Object(carrier)) = metadata.get(ADMISSION_METADATA_KEY) else {
-        panic!("the carrier is an object");
-    };
-    assert_eq!(carrier.get("token"), Some(&JsonValue::from("token-1")));
+    assert_eq!(metadata.len(), 1_usize);
     assert_eq!(metadata.get("keep"), Some(&JsonValue::from("yes")));
     strip_request_token(&mut data);
     assert_eq!(request_token(&data), None);
+    assert!(data.get(ADMISSION_REQUEST_KEY).is_none());
     let Some(JsonValue::Object(metadata)) = data.get("metadata") else {
         panic!("the request keeps its metadata");
     };
@@ -263,75 +319,168 @@ fn legacy_admission_metadata_carrier_round_trips_and_strips() {
 #[test]
 fn legacy_request_token_rejects_bad_shapes() {
     [
+        String::from("{}"),
         String::from(r#"{"metadata":null}"#),
         String::from(r#"{"metadata":{"keep":"yes"}}"#),
-        format!(r#"{{"metadata":{{"{ADMISSION_METADATA_KEY}":null}}}}"#),
-        format!(r#"{{"metadata":{{"{ADMISSION_METADATA_KEY}":{{}}}}}}"#),
-        format!(r#"{{"metadata":{{"{ADMISSION_METADATA_KEY}":{{"token":null}}}}}}"#),
-        format!(r#"{{"metadata":{{"{ADMISSION_METADATA_KEY}":{{"token":1}}}}}}"#),
-        format!(r#"{{"metadata":{{"{ADMISSION_METADATA_KEY}":{{"token":true}}}}}}"#),
-        format!(r#"{{"metadata":{{"{ADMISSION_METADATA_KEY}":{{"token":[]}}}}}}"#),
-        format!(r#"{{"metadata":{{"{ADMISSION_METADATA_KEY}":{{"token":{{}}}}}}}}"#),
+        format!(r#"{{"metadata":{{"{ADMISSION_REQUEST_KEY}":"token-1"}}}}"#),
+        format!(r#"{{"{ADMISSION_REQUEST_KEY}":null}}"#),
+        format!(r#"{{"{ADMISSION_REQUEST_KEY}":1}}"#),
+        format!(r#"{{"{ADMISSION_REQUEST_KEY}":true}}"#),
+        format!(r#"{{"{ADMISSION_REQUEST_KEY}":[]}}"#),
+        format!(r#"{{"{ADMISSION_REQUEST_KEY}":{{}}}}"#),
     ]
     .iter()
     .for_each(|wire| assert_eq!(request_token(&request(wire)), None));
+    let valid = request(&format!(r#"{{"{ADMISSION_REQUEST_KEY}":"token-1"}}"#));
+    assert_eq!(request_token(&valid), Some("token-1"));
 }
 
 #[test]
-fn legacy_event_token_rejects_bad_shapes() {
+fn legacy_failure_lookup_releases_tokenless_admission_with_captured_identity() {
+    let (_clock, admissions) = direct_admissions();
+    let token = admissions.admit(Some("guarded"), Some("real-key"), Some(4_i64));
+    let released = admissions
+        .finish_failure_lookup(Some("guarded"), Some("real-key"), Some(4_i64))
+        .expect("the tokenless lookup releases the admission");
+    assert_eq!(released.user_api_key.as_deref(), Some("real-key"));
+    assert_eq!(released.global_cap, Some(4_i64));
+    assert_eq!(admissions.active_count(), 0_usize);
+    assert!(finish_failure_hook(&admissions, Some(token.as_str())).is_none());
+    let _skipped = admissions.admit(Some("kept"), Some("real-key"), None);
     assert_eq!(
-        event_token(&event_carrier(Json::Text(String::from("event-token")))).as_deref(),
-        Some("event-token")
+        admissions.finish_failure_logger(FailureLoggerQuery {
+            call_id: Some("kept"),
+            user_api_key: Some("real-key"),
+            global_cap: None,
+            payload_call_id_present: true,
+            skip_release: true,
+        }),
+        FailureLoggerOutcome::Missing
     );
-    assert_eq!(event_token(&entries(&[])), None);
+    assert_eq!(admissions.active_count(), 1_usize);
     assert_eq!(
-        event_token(&entries(&[(
-            ADMISSION_METADATA_KEY,
-            Json::Text(String::from("text")),
-        )])),
-        None
+        admissions.finish_failure_logger(logger_query(Some("kept"), Some("real-key"))),
+        FailureLoggerOutcome::Released
     );
-    assert_eq!(
-        event_token(&entries(&[(
-            ADMISSION_METADATA_KEY,
-            Json::Object(IndexMap::new()),
-        )])),
-        None
-    );
-    [
-        decision("null"),
-        decision("true"),
-        decision("1"),
-        decision("[]"),
-        decision("{}"),
-    ]
-    .into_iter()
-    .for_each(|bad| assert_eq!(event_token(&event_carrier(bad)), None));
+    assert_eq!(admissions.active_count(), 0_usize);
 }
 
 #[test]
-fn legacy_events_parse_request_failure_metadata() {
-    let data =
-        request(r#"{"metadata":{"user_api_key":"hashed","global_max_parallel_requests":5}}"#);
-    assert_eq!(
-        events::request_failure_metadata(&data),
-        (Some(String::from("hashed")), Some(5_i64))
+fn legacy_failure_lookup_rejects_another_keys_matching_call_id() {
+    let (_clock, admissions) = direct_admissions();
+    let other = admissions.admit(Some("shared"), Some("other-key"), None);
+    let mine = admissions.admit(Some("shared"), Some("real-key"), None);
+    assert!(
+        admissions
+            .finish_failure_lookup(Some("shared"), Some("intruder-key"), None)
+            .is_none()
     );
-    let nulls = request(r#"{"metadata":{"user_api_key":null,"global_max_parallel_requests":"5"}}"#);
-    assert_eq!(events::request_failure_metadata(&nulls), (None, None));
-    assert_eq!(
-        events::request_failure_metadata(&request("{}")),
-        (None, None)
+    assert_eq!(admissions.active_count(), 2_usize);
+    let released = admissions
+        .finish_failure_lookup(Some("shared"), Some("real-key"), None)
+        .expect("the matching key releases its own admission");
+    assert_eq!(released.user_api_key.as_deref(), Some("real-key"));
+    assert_eq!(admissions.active_count(), 1_usize);
+    assert!(finish_failure_hook(&admissions, Some(mine.as_str())).is_none());
+    assert!(finish_failure_hook(&admissions, Some(other.as_str())).is_some());
+    assert_eq!(admissions.active_count(), 0_usize);
+    let active = admissions.admit(Some("active"), Some("real-key"), None);
+    assert!(
+        admissions
+            .finish_failure_lookup(Some("unknown"), Some("real-key"), None)
+            .is_none()
     );
-    let non_object = request(r#"{"metadata":"text"}"#);
-    assert_eq!(events::request_failure_metadata(&non_object), (None, None));
-    let whole = request(r#"{"metadata":{"global_max_parallel_requests":5.0}}"#);
+    assert_eq!(admissions.active_count(), 1_usize);
+    assert!(finish_failure_hook(&admissions, Some(active.as_str())).is_some());
+}
+
+#[test]
+fn legacy_release_token_checks_context_and_rejects_finished_tokens() {
+    let (_clock, admissions) = direct_admissions();
+    let token = admissions.admit(Some("shared"), Some("key-1"), None);
     assert_eq!(
-        events::request_failure_metadata(&whole),
-        (None, Some(5_i64))
+        admissions.release_token(Some(token.as_str()), Some("other"), Some("key-1")),
+        TokenRelease::Unknown
     );
-    let fractional = request(r#"{"metadata":{"global_max_parallel_requests":5.5}}"#);
-    assert_eq!(events::request_failure_metadata(&fractional), (None, None));
+    assert_eq!(
+        admissions.release_token(Some(token.as_str()), Some("shared"), Some("key-2")),
+        TokenRelease::Unknown
+    );
+    assert_eq!(admissions.active_count(), 1_usize);
+    let released = admissions.release_token(Some(token.as_str()), Some("shared"), Some("key-1"));
+    assert!(matches!(released, TokenRelease::Released(_)));
+    assert_eq!(admissions.active_count(), 0_usize);
+    let reused = admissions.admit(Some("shared"), Some("key-1"), None);
+    assert_eq!(
+        admissions.release_token(Some(token.as_str()), Some("shared"), Some("key-1")),
+        TokenRelease::Finished
+    );
+    assert_eq!(admissions.active_count(), 1_usize);
+    assert!(matches!(
+        admissions.release_token(Some(reused.as_str()), Some("shared"), Some("key-1")),
+        TokenRelease::Released(_)
+    ));
+}
+
+#[test]
+fn legacy_failure_logger_release_records_receipt_for_reused_call_id() {
+    let (_clock, admissions) = direct_admissions();
+    assert_eq!(
+        admissions.finish_failure_logger(logger_query(Some("shared"), Some("key-1"))),
+        FailureLoggerOutcome::Missing
+    );
+    let first = admissions.admit(Some("shared"), Some("key-1"), None);
+    assert_eq!(
+        admissions.finish_failure_logger(logger_query(Some("shared"), Some("key-1"))),
+        FailureLoggerOutcome::Released
+    );
+    let second = admissions.admit(Some("shared"), Some("key-1"), None);
+    let duplicate = admissions.finish_failure_logger(logger_query(Some("shared"), Some("key-1")));
+    assert_eq!(duplicate, FailureLoggerOutcome::AlreadyReleased);
+    assert!(finish_failure_hook(&admissions, Some(first.as_str())).is_none());
+    assert!(finish_failure_hook(&admissions, Some(second.as_str())).is_some());
+}
+
+#[test]
+fn legacy_failure_logger_prefers_matching_global_cap_on_shared_call_ids() {
+    let (_clock, admissions) = direct_admissions();
+    let plain = admissions.admit(Some("shared"), Some("key-1"), None);
+    let limited = admissions.admit(Some("shared"), Some("key-1"), Some(3_i64));
+    assert_eq!(
+        admissions.finish_failure_logger(FailureLoggerQuery {
+            call_id: Some("shared"),
+            user_api_key: Some("key-1"),
+            global_cap: Some(3_i64),
+            payload_call_id_present: true,
+            skip_release: false,
+        }),
+        FailureLoggerOutcome::Released
+    );
+    assert_eq!(admissions.active_count(), 1_usize);
+    assert!(finish_failure_hook(&admissions, Some(limited.as_str())).is_none());
+    assert!(finish_failure_hook(&admissions, Some(plain.as_str())).is_some());
+}
+
+#[test]
+fn legacy_events_parse_failure_metadata() {
+    let identified = entries(&[
+        ("user_api_key", decision(r#""hashed""#)),
+        ("global_max_parallel_requests", decision("5")),
+    ]);
+    assert_eq!(
+        events::failure_metadata(&identified),
+        (Some("hashed"), Some(5_i64))
+    );
+    let nulls = entries(&[
+        ("user_api_key", decision("null")),
+        ("global_max_parallel_requests", decision(r#""5""#)),
+    ]);
+    assert_eq!(events::failure_metadata(&nulls), (None, None));
+    assert_eq!(events::failure_metadata(&entries(&[])), (None, None));
+    let whole = entries(&[("global_max_parallel_requests", decision("5.0"))]);
+    assert_eq!(events::failure_metadata(&whole), (None, Some(5_i64)));
+    let fractional = entries(&[("global_max_parallel_requests", decision("5.5"))]);
+    assert_eq!(events::failure_metadata(&fractional), (None, None));
 }
 
 #[test]

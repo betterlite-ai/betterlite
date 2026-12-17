@@ -45,12 +45,13 @@ use chrono::{DateTime, FixedOffset, TimeDelta};
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use super::super::admissions::ADMISSION_METADATA_KEY;
+use super::super::admissions::ADMISSION_REQUEST_KEY;
 use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::super::{
     CLASS_NAME, LegacyLimiter, LegacyLimiterInputs, legacy_limiter, legacy_limiter_with_ports,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::proxy_logging::adapters::LimiterHookSet;
 use crate::proxy_logging::adapters::limiter::V3LimiterCallbacks;
@@ -440,34 +441,13 @@ pub(super) fn failure_metadata_for(data: &JsonMap, hash: &str) -> IndexMap<Strin
 }
 
 pub(super) fn admission_token(data: &JsonMap) -> Option<String> {
-    let Some(JsonValue::Object(metadata)) = data.get("metadata") else {
-        return None;
-    };
-    let Some(JsonValue::Object(carrier)) = metadata.get(ADMISSION_METADATA_KEY) else {
-        return None;
-    };
-    match carrier.get("token") {
-        Some(JsonValue::String(token)) => Some(token.clone()),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_),
-        )
-        | None => None,
-    }
+    super::super::admissions::request_token(data).map(str::to_owned)
 }
 
 pub(super) fn set_admission_token(data: &mut JsonMap, token: &str) {
-    let Some(JsonValue::Object(metadata)) = data.get_mut("metadata") else {
-        panic!("the request carries metadata");
-    };
-    let mut carrier = JsonMap::new();
-    let _carrier_entry = carrier.insert(String::from("token"), JsonValue::String(token.to_owned()));
-    let _metadata_entry = metadata.insert(
-        ADMISSION_METADATA_KEY.to_owned(),
-        JsonValue::Object(carrier),
+    let _inserted = data.insert(
+        ADMISSION_REQUEST_KEY.to_owned(),
+        JsonValue::String(token.to_owned()),
     );
 }
 
@@ -528,13 +508,12 @@ pub(super) fn v3_set() -> LimiterHookSet<RateLimitPreCallHook> {
     LimiterHookSet::assemble(&factory, fake.hook, Arc::new(RequestStashes::default()))
 }
 
-pub(super) async fn run_pre_call(
-    limiter: &LegacyLimiter,
+pub(super) async fn run_pre_call_with_callbacks(
     caller_auth: &UserAPIKeyAuth,
     data: &JsonMap,
+    callbacks: &[Arc<dyn ProxyCallback>],
 ) -> Result<JsonMap, ProxyHookError> {
     let pre_call = guardrail_pre_call();
-    let callbacks = slice::from_ref(&limiter.proxy_hook);
     let returned = pre_call
         .run(
             Some(caller_auth),
@@ -549,6 +528,15 @@ pub(super) async fn run_pre_call(
         )
         .await?;
     Ok(returned.expect("the pre-call returns the request data"))
+}
+
+pub(super) async fn run_pre_call(
+    limiter: &LegacyLimiter,
+    caller_auth: &UserAPIKeyAuth,
+    data: &JsonMap,
+) -> Result<JsonMap, ProxyHookError> {
+    let callbacks = slice::from_ref(&limiter.proxy_hook);
+    run_pre_call_with_callbacks(caller_auth, data, callbacks).await
 }
 
 pub(super) struct FailureOptions<'delivery> {

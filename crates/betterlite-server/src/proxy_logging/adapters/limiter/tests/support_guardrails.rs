@@ -5,9 +5,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_records::error::GuardrailSpanError;
 use betterlite_guardrails::guardrail_records::record::{
@@ -16,9 +18,9 @@ use betterlite_guardrails::guardrail_records::record::{
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::guardrails::callback_caps::caps::CallbackCache;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
+    GuardrailCallback, GuardrailEvent, HookOverrides, PreCallReturn, ProxyCallback,
 };
 use crate::guardrails::hook_execution::execute::{
     BalanceError, GuardrailBalancer, GuardrailBases, HookAnswer, HookExecution, UnifiedCall,
@@ -31,6 +33,7 @@ use crate::guardrails::pre_call_hook::walk::ports::AlertHooks;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use crate::proxy_logging::adapters::BuiltinProxyHook;
+use crate::proxy_logging::adapters::limiter::error::proxy_error;
 use crate::proxy_logging::startup::PROXY_HOOKS;
 
 struct NoPipelines;
@@ -149,6 +152,88 @@ impl ProxyCallback for NamedCallback {
     fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
         None
     }
+}
+
+pub(super) struct RejectingGuardrail;
+
+#[async_trait]
+impl ProxyCallback for RejectingGuardrail {
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides::default()
+    }
+
+    fn class_name(&self) -> &str {
+        "RejectingGuardrail"
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        Some(self)
+    }
+
+    async fn pre_call(
+        &self,
+        _user_api_key_dict: &UserAPIKeyAuth,
+        _data: &mut JsonMap,
+        _call_type: CallType,
+    ) -> Result<PreCallReturn, ProxyHookError> {
+        Err(proxy_error(
+            400,
+            String::from("guardrail rejected the request"),
+            BTreeMap::new(),
+        ))
+    }
+}
+
+impl GuardrailCallback for RejectingGuardrail {
+    fn guardrail_name(&self) -> Option<&str> {
+        Some("rejecting-guardrail")
+    }
+
+    fn run_in_parallel(&self) -> bool {
+        false
+    }
+
+    fn scan_raw_request(&self) -> bool {
+        false
+    }
+
+    fn use_native_during_call_hook(&self) -> bool {
+        false
+    }
+
+    fn event_hook_is_set(&self) -> bool {
+        false
+    }
+
+    fn moderation_check(&self) -> Option<&str> {
+        None
+    }
+
+    fn should_run_guardrail(
+        &self,
+        _data: &JsonMap,
+        _event: GuardrailEvent,
+    ) -> Result<bool, GuardrailGateError> {
+        Ok(true)
+    }
+
+    fn mark_pre_call_hook_ran(&self, _data: &mut JsonMap) {}
+}
+
+pub(super) fn rejecting_guardrail() -> Arc<dyn ProxyCallback> {
+    Arc::new(RejectingGuardrail)
 }
 
 pub(super) fn stub_builtins() -> BTreeMap<String, BuiltinProxyHook> {
