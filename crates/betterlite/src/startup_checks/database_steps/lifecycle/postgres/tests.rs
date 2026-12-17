@@ -5,7 +5,9 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-use crate::startup_checks::database_steps::lifecycle::{DatabaseLifecycle, ProbeGeneration, start};
+use crate::startup_checks::database_steps::lifecycle::{
+    DatabaseLifecycle, ProbeGeneration, ServingPools, start,
+};
 use crate::startup_checks::database_steps::tests::{
     lifecycle_inputs, load_config, stalled_handle, stalled_pool, unreachable_pool,
 };
@@ -258,7 +260,11 @@ async fn watchdog_probes_keep_the_ten_second_timeout() {
     let mut inputs = lifecycle_inputs();
     inputs.health_check_disabled = true;
     let pool = stalled_pool();
-    let (active, failure) = start(&config, inputs, &handle, &pool, None).await;
+    let pools = ServingPools {
+        writer: &pool,
+        reader: None,
+    };
+    let (active, failure) = start(&config, inputs, &handle, pools, None).await;
     assert!(failure.is_none());
     let watchdog = &active.watchdog.database;
     assert_eq!(watchdog.probe_timeout, Duration::from_secs(10));
@@ -414,7 +420,11 @@ async fn serving_pool_generation_reaches_the_health_target() {
     let mut inputs = lifecycle_inputs();
     inputs.health_check_disabled = true;
     let url = Some(SecretString::from("postgres://localhost/writer"));
-    let (active, failure) = start(&config, inputs, &database.handle, &database.serving, url).await;
+    let pools = ServingPools {
+        writer: &database.serving,
+        reader: None,
+    };
+    let (active, failure) = start(&config, inputs, &database.handle, pools, url).await;
     assert!(failure.is_none());
     let target = active.watchdog.database.clone();
     let service = serving_generation(&target);

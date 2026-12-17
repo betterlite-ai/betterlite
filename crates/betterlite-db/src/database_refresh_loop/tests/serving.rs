@@ -147,11 +147,8 @@ async fn serving_recreate_mints_for_a_token_pool_and_reuses_the_url_otherwise() 
         .recreate_pool()
         .await
         .expect("the token pool reopens on a freshly minted URL");
-    let token_store = token_pool.generation.pool.store();
-    assert_eq!(
-        session_database(&token_store).await.0,
-        database_name(&second_url)
-    );
+    let (token_name, _pid) = session_database(&token_pool.generation.pool.store()).await;
+    assert_eq!(token_name, database_name(&second_url));
     assert_eq!(token_pool.generation.pool.observe().generation, 1);
 
     let mut plain_spec = password_spec(&first_url, &second_url);
@@ -171,12 +168,20 @@ async fn serving_recreate_mints_for_a_token_pool_and_reuses_the_url_otherwise() 
         Some(first_url.expose_secret().to_owned())
     );
     assert_eq!(plain_pool.generation.pool.observe().generation, 1);
+    token_pool.generation.pool.close();
+    plain_pool.generation.pool.close();
+    first.close_async().await.unwrap();
+    second.close_async().await.unwrap();
+}
 
+#[tokio::test]
+async fn serving_recreate_fails_for_a_token_pool_without_a_fresh_token() {
+    let url = secret("postgresql://betterlite:secret@unreachable.example:5432/betterlite");
     let missing_pool = serving_loop(ServingSpec {
-        url: first_url.clone(),
+        url: url.clone(),
         token_auth: Some(TokenAuthKind::Rds),
         iam_endpoint: None,
-        endpoint: writer_endpoint_from(first_url.expose_secret()),
+        endpoint: writer_endpoint_from(url.expose_secret()),
         minter: NoTokenMinter,
     });
     let error = missing_pool
@@ -188,12 +193,11 @@ async fn serving_recreate_mints_for_a_token_pool_and_reuses_the_url_otherwise() 
         "Failed to generate fresh RDS IAM token for read replica"
     );
     assert_eq!(missing_pool.generation.pool.observe().generation, 0);
-
-    token_pool.generation.pool.close();
-    plain_pool.generation.pool.close();
+    assert_eq!(
+        slot_url(&missing_pool.port.url),
+        Some(url.expose_secret().to_owned())
+    );
     missing_pool.generation.pool.close();
-    first.close_async().await.unwrap();
-    second.close_async().await.unwrap();
 }
 
 #[tokio::test]
