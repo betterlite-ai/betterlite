@@ -271,7 +271,7 @@ async fn armor_pre_call_passes_clean_prompt_and_records_success() {
     assert_eq!(records[0].guardrail_status, GuardrailStatus::Success);
     assert_eq!(records[0].guardrail_name.as_deref(), Some("guard-armor"));
     assert_eq!(records[0].guardrail_provider, None);
-    assert_eq!(records[0].start_time, Some(0.0));
+    assert_eq!(records[0].start_time, Some(0.0_f64));
     assert_eq!(guard.fixture.calls(), 1);
     assert_eq!(guard.fixture.sent_text(0), "hello");
 }
@@ -458,7 +458,7 @@ async fn armor_post_call_success_masks_response() {
     let records = guard.sink.records();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].guardrail_status, GuardrailStatus::Success);
-    assert_eq!(records[0].start_time, Some(0.0));
+    assert_eq!(records[0].start_time, Some(0.0_f64));
     assert_eq!(guard.fixture.calls(), 1);
     assert_eq!(
         guard.fixture.path(0),
