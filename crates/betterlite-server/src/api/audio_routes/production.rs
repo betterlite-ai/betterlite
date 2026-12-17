@@ -147,8 +147,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             let pending = audio.transcribe(model, call.data, call.upload, deployment.timeout);
             let reply = pending
                 .await
-                .map_err(|error| AudioFailure::Other(error.exception()))?;
-            let mut answer = transcription::served(reply, deployment)?;
+                .map_err(|error| AudioFailure::Other(error.exception()));
+            let mut answer = transcription::served(reply?, deployment)?;
             let usage = answer.response.extra.entry(String::from("usage"));
             usage.or_insert_with(Default::default);
             return Ok(answer);
