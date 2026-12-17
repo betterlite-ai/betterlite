@@ -549,6 +549,7 @@ fn failure_state(redactor: &Redactor, options: &FailureOptions<'_>) -> LoggingSt
 pub(super) fn failure_payload(
     error: &ProxyHookError,
     options: &FailureOptions<'_>,
+    key_hash: Option<&str>,
 ) -> StandardLoggingPayload {
     let exception = exception_facts(CLASS_NAME, proxy_exception_ref(error));
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the fixture redactor compiles");
@@ -563,7 +564,7 @@ pub(super) fn failure_payload(
     });
     let moment = fixture_moment();
     let error_str = exception.message.as_deref().unwrap_or_default();
-    FailurePayloadSource::build(
+    let mut payload = FailurePayloadSource::build(
         &builder,
         FailurePayloadInput {
             state: &state,
@@ -573,7 +574,9 @@ pub(super) fn failure_payload(
             error_str,
         },
     )
-    .expect("the failure payload builds")
+    .expect("the failure payload builds");
+    payload.metadata.user_api_key_hash = key_hash.map(str::to_owned);
+    payload
 }
 
 pub(super) fn delivered_event(
@@ -602,10 +605,11 @@ pub(super) async fn deliver_failure(
     fixture: &LegacyFixture,
     error: &ProxyHookError,
     metadata: IndexMap<String, Json>,
+    key_hash: Option<&str>,
     options: &FailureOptions<'_>,
 ) -> Arc<LoggerEvent> {
     let event = Arc::new(delivered_event(
-        failure_payload(error, options),
+        failure_payload(error, options, key_hash),
         metadata,
         options,
         fixture,

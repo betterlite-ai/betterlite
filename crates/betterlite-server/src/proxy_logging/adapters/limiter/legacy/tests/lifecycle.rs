@@ -40,6 +40,7 @@ async fn legacy_guardrail_rejection_after_admission_releases_slot_through_failur
         &fixture,
         &error,
         failure_metadata_for(&guarded, &hash),
+        Some(hash.as_str()),
         &delivery_options("guarded-call", &[]),
     )
     .await;

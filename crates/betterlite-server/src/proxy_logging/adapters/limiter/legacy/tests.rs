@@ -45,10 +45,9 @@ use crate::proxy_router::handle::RouterHandle;
 use support::{
     admit, assert_global_cap_rejection, assert_header, assert_rate_limit_rejection, auth, count,
     decision, delivered_event, details, entries, exception, expect_success_counters,
-    failure_metadata_for, failure_metadata_only, fixture, fixture_with, flush_tasks, hashed_key,
-    install_default_router, key_for, memory_cache, minute_counter, payload, payload_for_call,
-    plain_delivery, read_counter, read_entry, request, requests_for, response, success_call, text,
-    v3_set,
+    failure_metadata_for, fixture, fixture_with, flush_tasks, hashed_key, install_default_router,
+    key_for, memory_cache, minute_counter, payload, payload_for_call, plain_delivery, read_counter,
+    read_entry, request, requests_for, response, success_call, text, v3_set,
 };
 
 #[tokio::test]
@@ -525,14 +524,17 @@ async fn legacy_success_logger_ignores_an_event_without_user_api_key() {
 async fn legacy_failure_logger_without_key_releases_nothing() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&auth);
     let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
     admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
+    let mut missing_payload = payload_for_call("call-admitted", Some("other"));
+    missing_payload.metadata.user_api_key_hash = None;
     let missing = Arc::new(delivered_event(
-        payload_for_call("call-admitted", Some("other")),
-        failure_metadata_only(&data),
+        missing_payload,
+        failure_metadata_for(&data, &hash),
         &plain_delivery(),
         &fixture,
     ));
@@ -542,7 +544,7 @@ async fn legacy_failure_logger_without_key_releases_nothing() {
         .async_log_failure_event(missing)
         .await
         .expect("the failure logs");
-    let key = key_for(&fixture.limiter, &hashed_key(&auth));
+    let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
 }
 

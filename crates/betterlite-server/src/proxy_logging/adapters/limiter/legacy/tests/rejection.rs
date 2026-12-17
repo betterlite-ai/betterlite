@@ -99,6 +99,7 @@ async fn legacy_failure_logger_frees_slot_when_admitted_payload_fields_are_exclu
         &fixture,
         &error,
         failure_metadata_for(&admitted, &hash),
+        Some(hash.as_str()),
         &delivery_options("call-admitted", &excluded_fields),
     )
     .await;
@@ -124,6 +125,7 @@ async fn legacy_own_rejection_and_its_failure_logger_release_nothing(#[case] fie
         &fixture,
         &refused,
         metadata,
+        Some(hash.as_str()),
         &delivery_options("call-refused", &excluded_fields),
     )
     .await;
@@ -147,6 +149,7 @@ async fn legacy_own_rejection_without_any_error_text_releases_like_a_failure() {
         &fixture,
         &refused,
         failure_metadata_for(&refused_data, &hash),
+        Some(hash.as_str()),
         &delivery_options("call-refused", &excluded_fields),
     )
     .await;
@@ -168,11 +171,25 @@ async fn legacy_each_provider_failure_releases_one_slot() {
     let error = upstream_error("upstream failed");
     let first_options = delivery_options("call-first", &[]);
     let first_metadata = failure_metadata_for(&first, &hash);
-    let _failed = deliver_failure(&fixture, &error, first_metadata, &first_options).await;
+    let _failed = deliver_failure(
+        &fixture,
+        &error,
+        first_metadata,
+        Some(hash.as_str()),
+        &first_options,
+    )
+    .await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
     let second_options = delivery_options("call-second", &[]);
     let second_metadata = failure_metadata_for(&second, &hash);
-    let _other = deliver_failure(&fixture, &error, second_metadata, &second_options).await;
+    let _other = deliver_failure(
+        &fixture,
+        &error,
+        second_metadata,
+        Some(hash.as_str()),
+        &second_options,
+    )
+    .await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
 
@@ -196,6 +213,7 @@ async fn legacy_admitted_failure_with_rejection_headers_releases_only_admitted_s
         &fixture,
         &error,
         failure_metadata_for(&admitted_second, &second_hash),
+        Some(second_hash.as_str()),
         &delivery_options("call-second", &excluded_fields),
     )
     .await;
@@ -219,6 +237,7 @@ async fn legacy_provider_error_holding_the_limit_text_keeps_its_slot() {
         &fixture,
         &error,
         failure_metadata_for(&admitted, &hash),
+        Some(hash.as_str()),
         &delivery_options("call-admitted", &[]),
     )
     .await;
@@ -248,6 +267,7 @@ async fn legacy_global_rejection_failure_releases_global_and_key_slots() {
         &fixture,
         &refused,
         metadata,
+        Some(hash.as_str()),
         &delivery_options("global-3", &[]),
     )
     .await;
@@ -307,4 +327,36 @@ async fn legacy_rejection_leaves_request_metadata_unchanged() {
         .expect_err("the second call is refused");
     assert_rate_limit_rejection(refused);
     assert_eq!(refused_data, original);
+}
+
+#[tokio::test]
+async fn legacy_proxy_only_failure_releases_the_authenticated_key_not_a_named_one() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let other_auth = auth(r#"{"api_key":"key-2","max_parallel_requests":1}"#);
+    let caller_hash = hashed_key(&caller_auth);
+    let other_hash = hashed_key(&other_auth);
+    let spoofed = request(
+        r#"{"model":"gpt-test","litellm_call_id":"call-caller","metadata":{"user_api_key":"key-2"}}"#,
+    );
+    let caller_admitted = run_pre_call(&fixture.limiter, &caller_auth, &spoofed)
+        .await
+        .expect("the caller call admits");
+    flush_tasks(&fixture.tasks).await;
+    let _other_admitted = admit_call(&fixture, &other_auth, "call-other").await;
+    let caller_key = key_for(&fixture.limiter, &caller_hash);
+    let other_key = key_for(&fixture.limiter, &other_hash);
+    assert_eq!(requests_for(&fixture.limiter, &caller_key).await, 1);
+    assert_eq!(requests_for(&fixture.limiter, &other_key).await, 1);
+    let error = upstream_error("upstream failed");
+    let _event = deliver_failure(
+        &fixture,
+        &error,
+        failure_metadata_for(&caller_admitted, &other_hash),
+        Some(caller_hash.as_str()),
+        &delivery_options("call-caller", &[]),
+    )
+    .await;
+    assert_eq!(requests_for(&fixture.limiter, &caller_key).await, 0);
+    assert_eq!(requests_for(&fixture.limiter, &other_key).await, 1);
 }
