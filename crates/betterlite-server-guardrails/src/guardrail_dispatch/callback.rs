@@ -1,3 +1,5 @@
+mod stream_bridge;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -8,13 +10,19 @@ use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::{PreCallMarkers as _, PreCallToken};
+use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::future::BoxFuture;
 
 use super::hook_errors::{convert, invalid, proxy_error};
 use super::live::LiveGuardrail;
@@ -25,6 +33,7 @@ use crate::guardrails::callback_caps::traits::{
     ProxyCallback,
 };
 use crate::guardrails::hook_execution::bridge::{metadata_buckets, write_buckets};
+use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream, IteratorCall};
 
 pub struct LiveCallback {
     pub(super) live: Arc<LiveGuardrail>,
@@ -106,6 +115,9 @@ impl GuardrailCallback for LiveCallback {
     }
     fn skip_flags(&self) -> GuardrailSkipFlags {
         self.scoping_flags()
+    }
+    fn mask_response_content(&self) -> bool {
+        self.base.settings.mask_response_content
     }
 }
 
@@ -231,6 +243,21 @@ impl ProxyCallback for LiveCallback {
         Ok(chunk
             .map_err(|failure| proxy_error(&failure))?
             .map(JsonValue::String))
+    }
+    fn iterator_hook<'stream>(
+        &'stream self,
+        source: ItemStream<'stream>,
+        call: IteratorCall<'stream>,
+    ) -> HookStream<'stream> {
+        stream_bridge::iterator_hook(self, source, call)
+    }
+    fn apply_guardrail<'call>(
+        &'call self,
+        inputs: GuardrailApiInputs,
+        data: &'call mut Object,
+        input_type: GuardrailInputType,
+    ) -> BoxFuture<'call, Result<GuardrailApiInputs, GuardrailFailure>> {
+        Box::pin(self.live.apply_guardrail(inputs, data, input_type, None))
     }
 }
 
