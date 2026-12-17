@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_server_management::python_hooks::PythonHooks;
 
 use super::super::error::RunError;
 use super::Launch;
 use crate::collector::lifespan::LifespanCollector;
-use crate::collector::{CollectorBootstrap, run_collector, stop_signal};
+use crate::collector::{CollectorBootstrap, database_env, run_collector, stop_signal};
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::ports::{ProxyServe, ShutdownSteps, StartupSteps};
 use crate::startup_hooks_py::adapter::PyStartupHooks;
@@ -49,7 +50,10 @@ pub(crate) fn inputs(
 }
 
 // startup loads the proxy's config from WORKER_CONFIG or CONFIG_FILE_PATH, so the collector starts from an empty one
-pub(crate) async fn collector(launch: &Launch<'_>, address: Option<&str>) -> Result<u8, RunError> {
+pub(crate) async fn collector(
+    launch: &mut Launch<'_>,
+    address: Option<&str>,
+) -> Result<u8, RunError> {
     let failure = |message: String| RunError::Failure { message };
     let handler = launch
         .ports
@@ -61,6 +65,7 @@ pub(crate) async fn collector(launch: &Launch<'_>, address: Option<&str>) -> Res
         })?;
     let bootstrap = CollectorBootstrap::load(launch.environment, address)
         .map_err(|source| failure(source.to_string()))?;
+    database_environment(launch, &bootstrap)?;
     let loader = ConfigLoader {
         lookup: launch.environment.clone(),
     };
@@ -80,6 +85,31 @@ pub(crate) async fn collector(launch: &Launch<'_>, address: Option<&str>) -> Res
         .await
         .map_err(|source| failure(source.to_string()))?;
     Ok(0)
+}
+
+// LiteLLM mints the token URL inside apply_to_env; here the serve path's token port writes it first
+fn database_environment(
+    launch: &mut Launch<'_>,
+    bootstrap: &CollectorBootstrap,
+) -> Result<(), RunError> {
+    let toggles = TokenToggles {
+        iam_token_db_auth: bootstrap.database.iam_token_db_auth,
+        azure_postgresql_auth: bootstrap.database.azure_postgresql_auth,
+    };
+    if toggles.iam_token_db_auth || toggles.azure_postgresql_auth {
+        let applier = launch
+            .ports
+            .parts
+            .tokens
+            .as_deref()
+            .ok_or(RunError::Unavailable {
+                feature: "database token authentication",
+            })?;
+        applier.apply(launch.environment, toggles)?;
+    }
+    database_env::apply(bootstrap, launch.environment).map_err(|source| RunError::Failure {
+        message: source.to_string(),
+    })
 }
 
 fn hooks_path(launch: &Launch<'_>) -> Option<PathBuf> {

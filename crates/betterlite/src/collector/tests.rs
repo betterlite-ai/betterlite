@@ -430,7 +430,7 @@ async fn a_startup_failure_prevents_the_listener_binding() {
 }
 
 #[tokio::test]
-async fn the_shutdown_runs_when_the_listener_cannot_bind() {
+async fn a_listener_that_cannot_bind_skips_the_shutdown() {
     let directory = TempDir::new().unwrap();
     let blocker = directory.path().join("blocked");
     write(&blocker, b"x").unwrap();
@@ -441,7 +441,7 @@ async fn the_shutdown_runs_when_the_listener_cannot_bind() {
         .await
         .unwrap_err();
     assert!(matches!(error, CollectorRunError::Consumer(_)));
-    assert_eq!(*recorder.calls.lock().unwrap(), ["startup", "shutdown"]);
+    assert_eq!(*recorder.calls.lock().unwrap(), ["startup"]);
 }
 
 #[tokio::test]

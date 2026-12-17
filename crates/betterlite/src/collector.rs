@@ -14,7 +14,7 @@ use betterlite_config::collector::{
 use betterlite_db::database_diagnostics::level::{LogLevel, parse_level};
 use betterlite_db::database_tls::pool_policy::{self, PoolEnvironment, PoolSettingsError};
 use betterlite_db::database_urls::error::DatabaseUrlError;
-use betterlite_db::database_urls::password::build_writer_url;
+use betterlite_db::database_urls::password::{build_reader_url, build_writer_url};
 use betterlite_db::database_urls::settings::{
     AuthMode, DatabaseUrlSettings, SettingsError as DatabaseSettingsError,
     from_env as database_url_settings,
@@ -24,13 +24,14 @@ use betterlite_server_ops::collector::server::{
 };
 use clap::{CommandFactory as _, Parser, Subcommand, error::ErrorKind};
 use futures_util::future::select;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use tracing_subscriber::filter::LevelFilter;
 
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 
+pub mod database_env;
 pub mod lifespan;
 
 mod tests;
@@ -122,7 +123,7 @@ pub enum CollectorRunError {
     Consumer(#[from] CollectorError),
 }
 
-// proxy_startup_event's async with: startup first, shutdown after the drain even when serving failed.
+// proxy_startup_event's async with has no finally, so a serving error skips the shutdown after its yield
 pub async fn run_collector<L, Stop>(
     lifecycle: &mut L,
     handler: Arc<dyn SpendEventHandler>,
@@ -134,11 +135,11 @@ where
     Stop: Future<Output = ()>,
 {
     lifecycle.startup().await?;
-    let served = SpendEventConsumer::new(handler)
+    let report = SpendEventConsumer::new(handler)
         .run(&bootstrap.address, bootstrap.drain_timeout, stop)
-        .await;
+        .await?;
     lifecycle.shutdown().await?;
-    Ok(served?)
+    Ok(report)
 }
 
 // B8613 replaces this with LifespanCollector, backed by B8374's startup and shutdown steps.
@@ -218,6 +219,7 @@ pub struct CollectorBootstrap {
     pub drain_timeout: Duration,
     pub database: DatabaseUrlSettings,
     pub writer_url: Option<SecretString>,
+    pub reader_url: Option<SecretString>,
     pub pool: PoolEnvironment,
 }
 
@@ -239,6 +241,12 @@ impl CollectorBootstrap {
             AuthMode::Password
         };
         let writer_url = build_writer_url(&database, auth)?;
+        let reader_url = build_reader_url(&database, auth)?.or_else(|| {
+            database
+                .database_url_read_replica
+                .clone()
+                .filter(|url| !url.expose_secret().is_empty())
+        });
         let pool = pool_policy::from_env(environment)?;
         Ok(Self {
             settings,
@@ -246,6 +254,7 @@ impl CollectorBootstrap {
             drain_timeout,
             database,
             writer_url,
+            reader_url,
             pool,
         })
     }

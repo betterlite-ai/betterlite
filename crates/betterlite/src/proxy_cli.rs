@@ -43,7 +43,7 @@ pub async fn run_cli(
             ports: &wiring,
         };
         if let Some(Command::Collector { address }) = &cli.command {
-            return launch::lifespan::collector(&launch, address.as_deref()).await;
+            return launch::lifespan::collector(&mut launch, address.as_deref()).await;
         }
         let setup = database::run(&cli, launch.environment, &wiring).await?;
         launch.run(setup).await
