@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -13,6 +14,7 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cach
 use indexmap::IndexMap;
 
 use super::super::admissions::MAX_RECEIPTS;
+use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::support::{
     LegacyFixture, admission_token, admit, assert_rate_limit_rejection, auth, decision,
     deliver_failure, delivered_event, delivery_options, details, entries, exception,
@@ -22,6 +24,7 @@ use super::support::{
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::FailureReply;
+use crate::proxy_logging::adapters::limiter::error::proxy_error;
 use crate::proxy_logging::adapters::limiter::support_guardrails::rejecting_guardrail;
 
 fn call_wire(call_id: &str) -> String {
@@ -237,6 +240,27 @@ async fn legacy_rejected_request_cannot_forge_active_admission_token() {
     assert_slot_state(&fixture, &hash, 1, 1).await;
     let error = upstream_error("upstream failed");
     let _active_event = fail_logger(&fixture, &error, &active, &hash, "active-call").await;
+    assert_slot_state(&fixture, &hash, 0, 0).await;
+}
+
+#[tokio::test]
+async fn legacy_failure_callback_releases_provider_errors_with_limit_signals() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let mut first = admit_call(&fixture, &caller_auth, "provider-429").await;
+    let wrong_code = proxy_error(429, String::from("provider throttled"), BTreeMap::new());
+    let reply = fail_via_callback(&fixture, &mut first, &caller_auth, &wrong_code).await;
+    assert!(matches!(reply, FailureReply::Original));
+    assert_slot_state(&fixture, &hash, 0, 0).await;
+    let mut second = admit_call(&fixture, &caller_auth, "provider-message").await;
+    let wrong_message = proxy_error(
+        500,
+        String::from(RATE_LIMIT_REJECTION_MESSAGE),
+        BTreeMap::new(),
+    );
+    let reply = fail_via_callback(&fixture, &mut second, &caller_auth, &wrong_message).await;
+    assert!(matches!(reply, FailureReply::Original));
     assert_slot_state(&fixture, &hash, 0, 0).await;
 }
 

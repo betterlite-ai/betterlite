@@ -286,6 +286,56 @@ fn legacy_admissions_cap_success_receipts_and_evict_the_oldest() {
 }
 
 #[test]
+fn legacy_admissions_expire_failure_receipts_at_the_ttl_boundary() {
+    let (inside_clock, inside) = direct_admissions();
+    let inside_first = inside.admit(Some("released"), Some("key-1"), None);
+    assert!(finish_failure_hook(&inside, Some(inside_first.as_str())).is_some());
+    inside_clock.advance(ADMISSION_TTL_SECONDS.saturating_sub(1_i64));
+    let inside_active = inside.admit(Some("released"), Some("key-1"), None);
+    assert_eq!(
+        inside.finish_failure_logger(logger_query(Some("released"), Some("key-1"))),
+        FailureLoggerOutcome::AlreadyReleased
+    );
+    assert!(finish_failure_hook(&inside, Some(inside_active.as_str())).is_some());
+    let (boundary_clock, boundary) = direct_admissions();
+    let boundary_first = boundary.admit(Some("released"), Some("key-1"), None);
+    assert!(finish_failure_hook(&boundary, Some(boundary_first.as_str())).is_some());
+    boundary_clock.advance(ADMISSION_TTL_SECONDS);
+    let boundary_active = boundary.admit(Some("released"), Some("key-1"), None);
+    assert_eq!(
+        boundary.finish_failure_logger(logger_query(Some("released"), Some("key-1"))),
+        FailureLoggerOutcome::Released
+    );
+    assert_eq!(boundary.active_count(), 0_usize);
+    assert!(finish_failure_hook(&boundary, Some(boundary_active.as_str())).is_none());
+}
+
+#[test]
+fn legacy_admissions_cap_finished_tokens_and_evict_the_oldest() {
+    let (_clock, admissions) = direct_admissions();
+    let tokens = admit_many(&admissions, MAX_RECEIPTS);
+    tokens
+        .iter()
+        .for_each(|token| admissions.finish_success_hook(Some(token.as_str())));
+    let oldest = tokens.first().expect("the oldest token exists");
+    assert_eq!(
+        admissions.release_token(Some(oldest.as_str()), None, None),
+        TokenRelease::Finished
+    );
+    let second = tokens.get(1).expect("the second token exists");
+    let extra = admissions.admit(None, None, None);
+    admissions.finish_success_hook(Some(extra.as_str()));
+    assert_eq!(
+        admissions.release_token(Some(oldest.as_str()), None, None),
+        TokenRelease::Unknown
+    );
+    assert_eq!(
+        admissions.release_token(Some(second.as_str()), None, None),
+        TokenRelease::Finished
+    );
+}
+
+#[test]
 fn legacy_admission_request_carrier_round_trips_and_strips() {
     let mut data = request(r#"{"metadata":{"keep":"yes"}}"#);
     assert_eq!(request_token(&data), None);
