@@ -40,6 +40,7 @@ use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::stream::{StreamCall, VendorStream};
 use crate::guardrail_dispatch::tests::test_ports::ports;
 use crate::guardrail_dispatch::tests::{NoAssembly, install, runtime};
+use crate::guardrails::callback_caps::traits::ProxyCallbackSource;
 
 pub(super) const CREDENTIALS: &str = "credentials-text";
 
@@ -210,6 +211,7 @@ pub(super) struct Armor {
     pub(super) sink: Arc<RecordingSink>,
     pub(super) executor: Arc<FakeExecutor>,
     pub(super) fixture: Fixture,
+    pub(super) callbacks: Arc<dyn ProxyCallbackSource>,
 }
 
 pub(super) fn config(
@@ -263,13 +265,14 @@ pub(super) async fn armor_for(
     settings.vertex.executor = executor_port;
     let (held, store) = runtime(settings);
     install(&held, "armor", &params).await;
-    let classes = GuardrailClasses::new(held, store);
+    let classes = Arc::new(GuardrailClasses::new(held, store));
     let live = classes.live("armor").await.unwrap();
     Armor {
         live,
         sink,
         executor,
         fixture,
+        callbacks: classes.callbacks(),
     }
 }
 

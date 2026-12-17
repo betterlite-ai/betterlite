@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod routing;
 mod support;
 
 use std::collections::BTreeMap;
