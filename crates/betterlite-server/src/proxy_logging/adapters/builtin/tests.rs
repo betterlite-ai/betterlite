@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::ptr::addr_eq;

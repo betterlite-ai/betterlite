@@ -14,7 +14,6 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::hook_execution::sensitive_route::SensitiveRouting;
 use crate::guardrails::pre_call_hook::PreCallHook;
-#[cfg(test)]
 use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::adapters::ProxyLoggingParts as PartsDefinition;
 use crate::proxy_logging::adapters::builtin::BuiltinHooks;
@@ -128,7 +127,6 @@ pub struct ProxyLogging {
     proxy_callback_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
     pub(crate) proxy_hook_mapping: RwLock<BTreeMap<String, Arc<dyn ProxyCallback>>>,
     pub(crate) builtin_hooks: OnceCell<BuiltinHooks>,
-    #[cfg(test)]
     pub(crate) builtin_proxy_hooks: BTreeMap<String, BuiltinProxyHook>,
     pub(crate) service_logging: Option<Arc<dyn ProxyCallback>>,
     hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
@@ -175,7 +173,6 @@ impl ProxyLogging {
             proxy_callback_sources: RwLock::new(Vec::new()),
             proxy_hook_mapping: RwLock::new(BTreeMap::new()),
             builtin_hooks: OnceCell::new(),
-            #[cfg(test)]
             builtin_proxy_hooks: BTreeMap::new(),
             service_logging: parts.service_logging,
             hooks: RwLock::new(hooks),

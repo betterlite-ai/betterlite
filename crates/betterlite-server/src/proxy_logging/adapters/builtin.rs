@@ -3,7 +3,6 @@ mod iterations;
 mod ports;
 mod responses_id;
 mod script;
-#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
