@@ -455,9 +455,24 @@ fn bridge_unix_seconds_uses_the_invocation_clock() {
 
 #[test]
 fn bridge_class_ports_keep_the_injected_stream_parts() {
-    let parts = stream_parts();
-    let ports = inputs().with_stream_parts(Arc::clone(&parts));
-    assert!(Arc::ptr_eq(&ports.stream_parts, &parts));
+    let stream_services = stream_parts();
+    let class_ports = inputs().with_stream_parts(Arc::clone(&stream_services));
+    assert!(Arc::ptr_eq(&class_ports.stream_parts, &stream_services));
+}
+
+fn assert_openai_chunk_metadata(chunk: &Object) {
+    assert_eq!(
+        chunk.get("id"),
+        Some(&GuardrailValue::Text("chatcmpl-1".to_owned()))
+    );
+    assert_eq!(
+        chunk.get("object"),
+        Some(&GuardrailValue::Text("chat.completion.chunk".to_owned()))
+    );
+    assert_eq!(
+        chunk.get("created"),
+        Some(&GuardrailValue::SignedInteger(0_i64))
+    );
 }
 
 #[tokio::test]
@@ -570,14 +585,7 @@ async fn bridge_tool_permission_denies_streamed_tool_call() {
     )
     .await;
     let chunk = single_chunk(&outputs);
-    assert_eq!(
-        chunk.get("id"),
-        Some(&GuardrailValue::Text("chatcmpl-1".to_owned()))
-    );
-    assert_eq!(
-        chunk.get("object"),
-        Some(&GuardrailValue::Text("chat.completion.chunk".to_owned()))
-    );
+    assert_openai_chunk_metadata(&chunk);
     let choice = first_choice(&chunk);
     assert_eq!(
         mapping_value(choice, "finish_reason"),
@@ -594,10 +602,6 @@ async fn bridge_tool_permission_denies_streamed_tool_call() {
             "Permission denied: Tool 'shell' denied by rule 'block-shell' (Rule: block-shell)"
                 .to_owned()
         ))
-    );
-    assert_eq!(
-        chunk.get("created"),
-        Some(&GuardrailValue::SignedInteger(0_i64))
     );
 }
 
@@ -685,18 +689,7 @@ async fn bridge_presidio_masks_entity_in_openai_stream() {
     )
     .await;
     let chunk = single_chunk(&outputs);
-    assert_eq!(
-        chunk.get("id"),
-        Some(&GuardrailValue::Text("chatcmpl-1".to_owned()))
-    );
-    assert_eq!(
-        chunk.get("object"),
-        Some(&GuardrailValue::Text("chat.completion.chunk".to_owned()))
-    );
-    assert_eq!(
-        chunk.get("created"),
-        Some(&GuardrailValue::SignedInteger(0_i64))
-    );
+    assert_openai_chunk_metadata(&chunk);
     let choice = first_choice(&chunk);
     assert_eq!(
         mapping_value(choice, "finish_reason"),
@@ -707,8 +700,10 @@ async fn bridge_presidio_masks_entity_in_openai_stream() {
         mapping_value(delta, "content"),
         Some(&GuardrailValue::Text("Hello <PERSON>".to_owned()))
     );
-    let choices = chunk.get("choices").and_then(object_list);
-    assert_eq!(choices.map(<[_]>::len), Some(1_usize));
+    assert_eq!(
+        chunk.get("choices").and_then(object_list).map(<[_]>::len),
+        Some(1_usize)
+    );
     assert_eq!(analyzed(&probe), vec!["Hello Alice".to_owned()]);
     probe.server.shutdown().await;
 }

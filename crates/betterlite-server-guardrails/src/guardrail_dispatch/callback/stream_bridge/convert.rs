@@ -72,8 +72,8 @@ impl OutputItem for StreamEvent {
 impl FeedEvent for StreamItem {
     fn from_item(item: Self) -> Result<Self, GuardrailFailure> {
         match item {
-            StreamItem::Bytes(bytes) => Ok(StreamItem::Bytes(bytes)),
-            StreamItem::Json(value) => Ok(StreamItem::Json(value)),
+            Self::Bytes(bytes) => Ok(Self::Bytes(bytes)),
+            Self::Json(value) => Ok(Self::Json(value)),
         }
     }
 }
