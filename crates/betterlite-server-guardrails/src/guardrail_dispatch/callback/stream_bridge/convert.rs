@@ -16,7 +16,7 @@ pub(super) trait FeedEvent: Sized + Send + 'static {
     fn from_item(item: StreamItem) -> Result<Self, GuardrailFailure>;
 }
 
-fn json_failure(source: serde_json::Error) -> GuardrailFailure {
+fn json_failure(source: &serde_json::Error) -> GuardrailFailure {
     GuardrailFailure::Http {
         status: 500,
         detail: format!("the streamed event is not JSON: {source}"),
@@ -26,7 +26,7 @@ fn json_failure(source: serde_json::Error) -> GuardrailFailure {
 fn raw_to_guardrail(raw: &RawValue) -> Result<GuardrailValue, GuardrailFailure> {
     match serde_json::from_str::<JsonValue>(raw.get()) {
         Ok(parsed) => Ok(to_guardrail(&parsed)),
-        Err(source) => Err(json_failure(source)),
+        Err(source) => Err(json_failure(&source)),
     }
 }
 
@@ -44,7 +44,7 @@ fn into_stream_event(item: StreamItem) -> Result<StreamEvent, GuardrailFailure> 
     match item {
         StreamItem::Bytes(bytes) => Ok(StreamEvent::Bytes(bytes)),
         StreamItem::Json(value) => {
-            let raw = to_raw_value(&value).map_err(json_failure)?;
+            let raw = to_raw_value(&value).map_err(|source| json_failure(&source))?;
             if is_chat_chunk(&value) {
                 Ok(StreamEvent::Chat(raw))
             } else {
@@ -71,7 +71,10 @@ impl OutputItem for StreamEvent {
 
 impl FeedEvent for StreamItem {
     fn from_item(item: Self) -> Result<Self, GuardrailFailure> {
-        Ok(item)
+        match item {
+            StreamItem::Bytes(bytes) => Ok(StreamItem::Bytes(bytes)),
+            StreamItem::Json(value) => Ok(StreamItem::Json(value)),
+        }
     }
 }
 

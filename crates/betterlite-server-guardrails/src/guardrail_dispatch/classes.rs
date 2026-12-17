@@ -61,6 +61,7 @@ impl ClassStore {
             return Ok(Arc::clone(existing));
         }
         *slot = Some(Arc::clone(&built));
+        drop(slot);
         Ok(built)
     }
 

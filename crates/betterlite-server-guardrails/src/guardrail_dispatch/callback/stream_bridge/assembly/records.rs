@@ -30,7 +30,7 @@ use super::super::bridge::NO_COSTS;
 use crate::guardrail_dispatch::ports::StreamParts;
 
 #[derive(Debug, Error)]
-pub(super) enum AssemblyFailure {
+pub(in crate::guardrail_dispatch::callback::stream_bridge) enum AssemblyFailure {
     #[error("a stream chunk could not be read: {source}")]
     Chunk {
         #[source]
