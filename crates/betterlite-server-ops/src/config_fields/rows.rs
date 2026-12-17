@@ -1,1 +1,253 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
+use std::sync::Arc;
 
+use async_trait::async_trait;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::key_user_writes::retry::{SystemWriteClock, WriteClock};
+use betterlite_db::migration_ledger::lock::JitterSource;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::postgres_store::table_client::StoreTableClient;
+use betterlite_db::stored_cipher::DbCipher;
+use betterlite_db::table_ops::access::CONFIG_ATTRIBUTE;
+use betterlite_db::table_ops::{
+    ConfigParamInvalidator, FailureFuture, FailureSink, InvalidateFuture, TableFailureEvent,
+    TableOps, TableOpsError, TablePorts, TableSettings,
+};
+use betterlite_db::tool_spend::{RetryPause, TokioPause};
+use betterlite_redis::config_sync::publish::publish_config_param_change;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_server_mcp::proxy_config_state::database::{
+    ConfigStateDatabase, DatabaseConfigState, SectionWrite,
+};
+use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
+
+use super::ports::{ConfigFieldRowError, ConfigFieldRows};
+use crate::config_param_cache::store::{
+    ConfigParamCacheInvalidator, ConfigParamStore as _, TableConfigParamStore,
+};
+use crate::config_param_cache::{ConfigChangeFuture, ConfigChangePublisher, ConfigParamCache};
+
+#[cfg(test)]
+mod tests;
+
+// The table ports the overlay injects into the shared row read, so its typed error stays the same
+pub struct TableRowPorts<'ports> {
+    pub clock: &'ports dyn WriteClock,
+    pub pause: &'ports dyn RetryPause,
+    pub failures: &'ports dyn FailureSink<Infallible>,
+}
+
+// ConfigRepository.table.find_first: the LiteLLM_Config row behind every config route and the overlay reload
+pub struct TableConfigFieldRows {
+    pub store: Arc<PostgresStore>,
+}
+
+impl TableConfigFieldRows {
+    // The typed read keeps TableOpsError so the overlay still reports an unavailable database and a timeout as such
+    pub async fn config_param_typed(
+        &self,
+        name: &str,
+        ports: &TableRowPorts<'_>,
+    ) -> Result<Option<JsonValue>, TableOpsError<Infallible>> {
+        let client = StoreTableClient {
+            store: self.store.as_ref(),
+            attributes: &[CONFIG_ATTRIBUTE],
+        };
+        let database = self
+            .store
+            .pool
+            .as_ref()
+            .map(|_| WriterPinnedClient::Writer(&client));
+        let operations = TableOps {
+            database,
+            ports: TablePorts {
+                clock: ports.clock,
+                jitter: &NoJitter,
+                pause: ports.pause,
+                sink: ports.failures,
+                invalidator: &NoInvalidator,
+            },
+            settings: TableSettings::default(),
+        };
+        let params = TableConfigParamStore {
+            operations: &operations,
+        };
+        // ConfigParamRow's decoder turns a JSON text param_value into the value it encodes, as ConfigRepository does
+        let found = params.find_param(name).await?;
+        Ok(found.map(|row| json_value(row.param_value)))
+    }
+}
+
+#[async_trait]
+impl ConfigFieldRows for TableConfigFieldRows {
+    async fn config_param(&self, name: &str) -> Result<Option<JsonValue>, ConfigFieldRowError> {
+        let ports = TableRowPorts {
+            clock: &SystemWriteClock,
+            pause: &TokioPause,
+            failures: &SilentFailures,
+        };
+        let found = self.config_param_typed(name, &ports).await;
+        found.map_err(|error| match error {
+            TableOpsError::NoDbConnected => ConfigFieldRowError::Unavailable,
+            TableOpsError::Database { .. }
+            | TableOpsError::Lookup { .. }
+            | TableOpsError::MissingAttribute { .. }
+            | TableOpsError::MissingField { .. }
+            | TableOpsError::WrongType { .. }
+            | TableOpsError::Encode { .. }
+            | TableOpsError::Timeout { .. } => ConfigFieldRowError::Read,
+        })
+    }
+}
+
+// DatabaseConfigState borrows its store, cipher and invalidator; this owner builds that view per call over the shared values
+pub struct OwnedConfigDatabase {
+    pub store: Arc<PostgresStore>,
+    pub cipher: Arc<DbCipher>,
+    pub config_cache: Arc<DualCache<LocalMemoryOps>>,
+    pub config_ttl_seconds: f64,
+    pub publisher: RedisParamChangePublisher,
+}
+
+impl OwnedConfigDatabase {
+    // ConfigParamCache borrows the cache and the TTL, so each write builds the view over the shared values
+    fn cache(&self) -> ConfigParamCache<'_, LocalMemoryOps> {
+        ConfigParamCache {
+            cache: self.config_cache.as_ref(),
+            ttl_seconds: self.config_ttl_seconds,
+        }
+    }
+}
+
+#[async_trait]
+impl ConfigStateDatabase for OwnedConfigDatabase {
+    fn seal_environment(
+        &self,
+        values: &BTreeMap<String, JsonValue>,
+    ) -> Result<BTreeMap<String, JsonValue>, ConfigStateError> {
+        let cache = self.cache();
+        let invalidator = ConfigParamCacheInvalidator {
+            cache: &cache,
+            publisher: &self.publisher,
+        };
+        let database = DatabaseConfigState {
+            store: self.store.as_ref(),
+            cipher: self.cipher.as_ref(),
+            invalidator: &invalidator,
+        };
+        database.seal_environment(values)
+    }
+
+    async fn merge_section(
+        &self,
+        write: &SectionWrite,
+    ) -> Result<Option<BTreeMap<String, JsonValue>>, ConfigStateError> {
+        let cache = self.cache();
+        let invalidator = ConfigParamCacheInvalidator {
+            cache: &cache,
+            publisher: &self.publisher,
+        };
+        let database = DatabaseConfigState {
+            store: self.store.as_ref(),
+            cipher: self.cipher.as_ref(),
+            invalidator: &invalidator,
+        };
+        database.merge_section(write).await
+    }
+
+    async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
+        let cache = self.cache();
+        let invalidator = ConfigParamCacheInvalidator {
+            cache: &cache,
+            publisher: &self.publisher,
+        };
+        let database = DatabaseConfigState {
+            store: self.store.as_ref(),
+            cipher: self.cipher.as_ref(),
+            invalidator: &invalidator,
+        };
+        database.insert_config(rows).await
+    }
+
+    async fn merge_environment_variables(
+        &self,
+        sealed: &BTreeMap<String, JsonValue>,
+        deleted: &BTreeSet<String>,
+    ) -> Result<(), ConfigStateError> {
+        let cache = self.cache();
+        let invalidator = ConfigParamCacheInvalidator {
+            cache: &cache,
+            publisher: &self.publisher,
+        };
+        let database = DatabaseConfigState {
+            store: self.store.as_ref(),
+            cipher: self.cipher.as_ref(),
+            invalidator: &invalidator,
+        };
+        database.merge_environment_variables(sealed, deleted).await
+    }
+}
+
+// LiteLLM's publish_config_param_change is best effort, and without a Redis it publishes nothing
+pub struct RedisParamChangePublisher {
+    pub cache: Option<Arc<RedisCache>>,
+}
+
+impl ConfigChangePublisher for RedisParamChangePublisher {
+    fn publish_param_change<'call>(
+        &'call self,
+        param_name: &'call str,
+    ) -> ConfigChangeFuture<'call> {
+        Box::pin(async move {
+            publish_config_param_change(self.cache.as_deref(), param_name).await;
+        })
+    }
+}
+
+fn json_value(data: JsonData) -> JsonValue {
+    match data {
+        JsonData::Null => JsonValue::Null,
+        JsonData::Bool(flag) => JsonValue::Bool(flag),
+        JsonData::Number(number) => JsonValue::Number(number),
+        JsonData::String(text) => JsonValue::String(text),
+        JsonData::Array(items) => JsonValue::Array(items.into_iter().map(json_value).collect()),
+        JsonData::Object(fields) => JsonValue::Object(
+            fields
+                .into_iter()
+                .map(|(name, value)| (name, json_value(value)))
+                .collect(),
+        ),
+    }
+}
+
+struct NoJitter;
+
+impl JitterSource for NoJitter {
+    #[cfg_attr(test, mutants::skip)]
+    fn uniform_nanos(&self, _upper_exclusive_nanos: u64) -> u64 {
+        0
+    }
+}
+
+struct SilentFailures;
+
+impl FailureSink<Infallible> for SilentFailures {
+    #[cfg_attr(test, mutants::skip)]
+    fn record(&self, _event: TableFailureEvent<'_, Infallible>) -> FailureFuture<'_> {
+        Box::pin(async {})
+    }
+}
+
+struct NoInvalidator;
+
+impl ConfigParamInvalidator for NoInvalidator {
+    #[cfg_attr(test, mutants::skip)]
+    fn invalidate_param<'call>(&'call self, _param_name: &'call str) -> InvalidateFuture<'call> {
+        Box::pin(async {})
+    }
+}
