@@ -86,3 +86,108 @@ pub(super) fn failure_payload(
         usage,
     ))
 }
+
+#[cfg(test)]
+mod regression_tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use betterlite_http::proxy::UpstreamResponse;
+    use betterlite_logging::callback_logger::event::UpstreamRequest;
+    use betterlite_logging::logging_state::correlation::{
+        CorrelationContext, CorrelationSettings, CorrelationSetup,
+    };
+    use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+    use betterlite_logging::passthrough_stream_logging::object::{
+        StreamLoggingObject, StreamLoggingState, StreamSuccessCall, StreamSuccessDispatch,
+    };
+    use http::{HeaderMap, HeaderValue};
+    use rstest::rstest;
+    use url::Url;
+
+    use super::call_log_snapshot;
+
+    struct NoDispatch;
+
+    #[async_trait]
+    impl StreamSuccessDispatch for NoDispatch {
+        async fn dispatch_success(&self, _call: StreamSuccessCall<'_>) {}
+    }
+
+    fn logging_state() -> LoggingState {
+        let init = LoggingInit {
+            model: "model".to_owned(),
+            call_type: "pass_through_endpoint".to_owned(),
+            start_time: chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00+00:00").unwrap(),
+            litellm_call_id: "call-1".to_owned(),
+            function_id: "function-1".to_owned(),
+            messages: None,
+            stream: Some(true),
+            litellm_trace_id: Some("trace-1".to_owned()),
+            kwargs: Default::default(),
+            litellm_params: Default::default(),
+            callback_dynamic_params: Default::default(),
+            trusted_callback_vars: Vec::new(),
+            standard_built_in_tools_params: Default::default(),
+            dynamic_callbacks: Default::default(),
+            applied_guardrails: None,
+            request_logging: Default::default(),
+            callback_policy: Default::default(),
+        };
+        let mut context = CorrelationContext::default();
+        let setup = CorrelationSetup {
+            context: &mut context,
+            settings: CorrelationSettings::default(),
+        };
+        LoggingState::new(
+            init,
+            setup,
+            &betterlite_redact::secret::Redactor::new(16).unwrap(),
+            || "trace-generated".to_owned(),
+            || Duration::ZERO,
+        )
+        .unwrap()
+    }
+
+    #[rstest]
+    #[case::present(true)]
+    #[case::absent(false)]
+    #[test]
+    fn call_log_snapshot_preserves_optional_upstream_request(#[case] include_request: bool) {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        let request = UpstreamRequest {
+            url: Url::parse("https://api.anthropic.com/v1/messages").unwrap(),
+            headers,
+            body: b"upstream-body".to_vec(),
+        };
+        let mut state = logging_state();
+        if include_request {
+            state.upstream_request = Some(request.clone());
+        }
+        state.httpx_response = Some(UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: Vec::new(),
+        });
+        let object = StreamLoggingObject {
+            slot: Mutex::new(Some(StreamLoggingState {
+                logging: state,
+                correlation: CorrelationContext::default(),
+            })),
+            dispatch: Arc::new(NoDispatch),
+        };
+        let snapshot = call_log_snapshot(&object).expect("the stored logging state");
+        assert_eq!(snapshot.upstream_request.is_some(), include_request);
+        if include_request {
+            let copied = snapshot
+                .upstream_request
+                .as_ref()
+                .expect("the upstream request");
+            assert_eq!(copied.url, request.url);
+            assert_eq!(copied.headers, request.headers);
+            assert_eq!(copied.body, request.body);
+        }
+    }
+}

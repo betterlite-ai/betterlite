@@ -170,3 +170,121 @@ pub(super) fn plan_redaction(
         Redaction::None
     }
 }
+
+#[cfg(test)]
+mod regression_tests {
+    use std::time::Duration;
+
+    use betterlite_http::proxy::UpstreamResponse;
+    use betterlite_models::decisions::Json;
+    use chrono::DateTime;
+    use http::{HeaderMap, HeaderValue};
+    use rstest::rstest;
+    use url::Url;
+
+    use super::{DeliveryPlan, Redaction, shared_success_call};
+    use crate::callback_logger::event::UpstreamRequest;
+    use crate::logging_state::correlation::{
+        CorrelationContext, CorrelationSettings, CorrelationSetup,
+    };
+    use crate::logging_state::{LoggingInit, LoggingState};
+    use crate::logging_success::prepare::Prepared;
+    use crate::logging_success::types::SuccessResult;
+
+    fn state() -> LoggingState {
+        let init = LoggingInit {
+            model: "model".to_owned(),
+            call_type: "completion".to_owned(),
+            start_time: DateTime::parse_from_rfc3339("2024-01-01T00:00:00+00:00").unwrap(),
+            litellm_call_id: "call-1".to_owned(),
+            function_id: "function-1".to_owned(),
+            messages: None,
+            stream: Some(false),
+            litellm_trace_id: Some("trace-1".to_owned()),
+            kwargs: Default::default(),
+            litellm_params: Default::default(),
+            callback_dynamic_params: Default::default(),
+            trusted_callback_vars: Vec::new(),
+            standard_built_in_tools_params: Default::default(),
+            dynamic_callbacks: Default::default(),
+            applied_guardrails: None,
+            request_logging: Default::default(),
+            callback_policy: Default::default(),
+        };
+        let mut context = CorrelationContext::default();
+        let setup = CorrelationSetup {
+            context: &mut context,
+            settings: CorrelationSettings::default(),
+        };
+        LoggingState::new(
+            init,
+            setup,
+            &betterlite_redact::secret::Redactor::new(16).unwrap(),
+            || "trace-generated".to_owned(),
+            || Duration::ZERO,
+        )
+        .unwrap()
+    }
+
+    fn plan(state: &LoggingState) -> DeliveryPlan {
+        DeliveryPlan {
+            prepared: Prepared {
+                start_time: state.start_time.clone(),
+                end_time: state.start_time.clone(),
+                result: SuccessResult::Other(Json::Null),
+                guardrail_snapshot: None,
+            },
+            callbacks: Vec::new(),
+            stream_event: false,
+            redaction: Redaction::None,
+        }
+    }
+
+    fn request() -> UpstreamRequest {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+        UpstreamRequest {
+            url: Url::parse("https://api.anthropic.com/v1/messages").unwrap(),
+            headers,
+            body: b"request-body".to_vec(),
+        }
+    }
+
+    #[rstest]
+    #[case::paired(true, true, true)]
+    #[case::request_only(true, false, false)]
+    #[case::response_only(false, true, false)]
+    #[test]
+    fn success_call_carries_upstream_exchange_only_when_paired(
+        #[case] has_request: bool,
+        #[case] has_response: bool,
+        #[case] expect_exchange: bool,
+    ) {
+        let mut state = state();
+        let request = request();
+        if has_request {
+            state.upstream_request = Some(request.clone());
+        }
+        if has_response {
+            state.httpx_response = Some(UpstreamResponse {
+                status: 201,
+                headers: HeaderMap::new(),
+                body: b"response-body".to_vec(),
+            });
+        }
+        let plan = plan(&state);
+        let mut shared = None;
+        let call = shared_success_call(&mut shared, &state, &plan);
+        assert_eq!(call.upstream.is_some(), expect_exchange);
+        if expect_exchange {
+            let exchange = call
+                .upstream
+                .as_ref()
+                .expect("the request and response pair");
+            assert_eq!(exchange.request.url, request.url);
+            assert_eq!(exchange.request.headers, request.headers);
+            assert_eq!(exchange.request.body, request.body);
+            assert_eq!(exchange.status_code, 201);
+        }
+    }
+}

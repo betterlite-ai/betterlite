@@ -383,6 +383,11 @@ async fn prompt_cache_logger_defaults_absent_completion_fields() {
 }
 
 #[tokio::test]
+async fn prompt_cache_logger_rejects_stream_with_absent_completion_field() {
+    assert_rejected(started_details(), true).await;
+}
+
+#[tokio::test]
 async fn prompt_cache_logger_defaults_null_completion_fields() {
     let cache = Arc::new(FakeCache::new(false));
     let parser = FakeParser::new(Some(evidence()));
@@ -397,6 +402,13 @@ async fn prompt_cache_logger_defaults_null_completion_fields() {
         .await
         .unwrap();
     assert_eq!(cache.write_count(), 1);
+}
+
+#[tokio::test]
+async fn prompt_cache_logger_rejects_stream_with_null_completion_field() {
+    let mut details = started_details();
+    let _previous = details.insert("prompt_cache_response_complete".to_owned(), Json::Null);
+    assert_rejected(details, true).await;
 }
 
 #[tokio::test]

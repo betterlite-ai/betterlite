@@ -226,6 +226,10 @@ async fn prompt_cache_observation_cache_shared_write_reaches_redis() {
             .expect("the redis read")
             .is_some()
     );
+    let reader = memory_usage();
+    reader.attach_redis_cache(Some(redis), None);
+    let redis_reader = UsageObservationCache { cache: reader };
+    assert_eq!(redis_reader.get(key).await, Some(value));
 }
 
 #[tokio::test]
