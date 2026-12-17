@@ -119,11 +119,11 @@ pub async fn open_database(
         }
         Err(error) => return Err(DatabaseStepError::Start(Box::new(error))),
     };
-    let Some(pools) = &running.pool else {
+    let Some(serving) = &running.pool else {
         running.close().await;
         return Err(DatabaseStepError::NoPool);
     };
-    let connected = pools.writer.is_connected();
+    let connected = serving.writer.is_connected();
     availability
         .writer_unavailable
         .store(!connected, Ordering::SeqCst);
@@ -131,7 +131,7 @@ pub async fn open_database(
         report_reader_failure(reader_error);
     }
     let handle = DatabaseHandle {
-        store: Arc::new(pools.writer.store()),
+        store: Arc::new(serving.writer.store()),
         availability,
     };
     finish(config, inputs, running, handle, Some(url))

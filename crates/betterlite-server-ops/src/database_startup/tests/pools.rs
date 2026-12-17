@@ -227,21 +227,22 @@ async fn reader_pool_opens_and_refreshes_run_writer_then_reader() {
     );
     assert!(!writer_pool.is_connected());
     assert!(!reader_pool.is_connected());
+    writer.close_async().await.unwrap();
+    reader.close_async().await.unwrap();
+}
 
+#[tokio::test]
+async fn writer_alone_runs_one_unprefixed_refresh() {
+    let writer = database().await;
+    let writer_url = writer.options.url.clone();
     let alone = start_pools(&writer_url, None, plain()).await;
     assert_eq!(alone.opened(), vec![opened("", &writer_url)]);
     assert_eq!(alone.events(), vec!["start "]);
     let lone = alone.running.expect("the writer opens alone");
-    assert!(
-        lone.pool
-            .as_ref()
-            .expect("the writer pool")
-            .reader
-            .is_none()
-    );
+    let opened_reader = lone.pool.as_ref().map(|pools| pools.reader.is_none());
+    assert_eq!(opened_reader, Some(true));
     lone.shutdown().await;
     writer.close_async().await.unwrap();
-    reader.close_async().await.unwrap();
 }
 
 #[tokio::test]
@@ -263,14 +264,8 @@ async fn malformed_reader_url_falls_back_to_writer_only() {
     let running = started
         .running
         .expect("a reader that cannot be built never fails start");
-    assert!(
-        running
-            .pool
-            .as_ref()
-            .expect("the writer pool")
-            .reader
-            .is_none()
-    );
+    let opened_reader = running.pool.as_ref().map(|pools| pools.reader.is_none());
+    assert_eq!(opened_reader, Some(true));
     running.shutdown().await;
     writer.close_async().await.unwrap();
 }
@@ -299,14 +294,8 @@ async fn refused_reader_marks_the_reader_unavailable() {
             .load(Ordering::SeqCst)
     );
     let running = started.running.expect("a refused reader never fails start");
-    assert!(
-        running
-            .pool
-            .as_ref()
-            .expect("the writer pool")
-            .reader
-            .is_some()
-    );
+    let opened_reader = running.pool.as_ref().map(|pools| pools.reader.is_some());
+    assert_eq!(opened_reader, Some(true));
     running.shutdown().await;
     writer.close_async().await.unwrap();
 }
@@ -382,14 +371,8 @@ async fn token_reader_opens_on_a_pre_minted_url() {
     let running = started
         .running
         .expect("the writer opens whether the replica takes the token or not");
-    assert!(
-        running
-            .pool
-            .as_ref()
-            .expect("the writer pool")
-            .reader
-            .is_some()
-    );
+    let opened_reader = running.pool.as_ref().map(|pools| pools.reader.is_some());
+    assert_eq!(opened_reader, Some(true));
     running.shutdown().await;
     writer.close_async().await.unwrap();
     reader.close_async().await.unwrap();
