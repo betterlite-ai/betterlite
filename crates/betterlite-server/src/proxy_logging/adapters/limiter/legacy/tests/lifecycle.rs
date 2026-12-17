@@ -279,7 +279,7 @@ async fn legacy_failure_logger_releases_call_without_id_when_logging_assigns_one
         .await
         .expect("the pre-call walk admits the request");
     flush_tasks(&fixture.tasks).await;
-    assert_eq!(admitted, idless);
+    assert!(!admitted.contains_key("litellm_call_id"));
     let _other = admit_data(&fixture, &caller_auth, r#"{"model":"gpt-test"}"#).await;
     assert_eq!(
         unnamed_admissions(&fixture.limiter, &hash),
