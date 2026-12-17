@@ -14,7 +14,10 @@ use super::identity::{self, Purpose};
 use super::support::{parse_url, prepared, rejected, sensitive};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 use crate::prepared::PreparedRequest;
-use crate::prepared::body::{convert, drop_nested_paths};
+use crate::prepared::body::{
+    drop_nested_paths,
+    headers::{mark_sensitive, supplied_error},
+};
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::{
     flatten_extra, gpt_complete_url, standard_parameters,
@@ -87,11 +90,7 @@ pub(super) fn prepare<'chat>(
     };
     let explicit = match supplied {
         Some(headers) => Some(headers),
-        None => chat
-            .request
-            .passthrough
-            .get("extra_headers")
-            .map_or_else(|| Ok(None), convert)?,
+        None => chat.request.supplied_headers().map_err(supplied_error)?,
     };
     let headers = context_headers(&context, explicit);
     let request = build(&context, headers.clone(), stream)?;
@@ -112,7 +111,8 @@ fn build(
     if stream && mapped.stream_options {
         ask_for_usage(&mut mapped.optional);
     }
-    let headers = headers(context, fields)?;
+    let mut headers = headers(context, fields)?;
+    mark_sensitive(&mut headers);
     let url = complete_url(context)?;
     let mut body = bodies::transform(context, &mapped.optional, mapped.call_drop)?;
     if stream || NATIVE_CHAT.contains(&context.provider) {

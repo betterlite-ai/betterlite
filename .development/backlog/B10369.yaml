@@ -1,13 +1,13 @@
 id: B10369
 milestone: R2 bug fixes
 title: The realtime request body cache writes the model as an escaped JSON string
-status: todo
+status: done
 depends_on: [B1004]
 file: tasks/B10369-realtime-body-escape.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4142
