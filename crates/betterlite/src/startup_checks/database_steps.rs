@@ -1,5 +1,5 @@
-use self::lifecycle::postgres::{probe_reader, report_reader_failure};
-use self::lifecycle::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleInputs};
+use self::lifecycle::postgres::report_reader_failure;
+use self::lifecycle::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleInputs, ServingPools};
 use self::migrations::{RotationOutcome, StoredValuesFailure};
 use self::redis_settings::RedisSettingsStore;
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -36,7 +36,7 @@ use betterlite_server_ops::coord_redis_boot::init::{buffer_redis, init_from_db};
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisBlock;
 use betterlite_server_ops::coordination_redis_settings::store::persisted_settings;
 use betterlite_server_ops::database_startup::native::{NativeDatabase, Running};
-use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
+use betterlite_server_ops::database_startup::refresh::PoolCredentials;
 use betterlite_server_ops::database_startup::serving::StartupError;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use betterlite_server_ops::redis_cache_wiring::hooks::{
@@ -50,6 +50,7 @@ use thiserror::Error;
 use tokio::time::timeout;
 pub mod lifecycle;
 pub mod migrations;
+mod open;
 pub mod passwords;
 mod redis_settings;
 pub mod settings;
@@ -95,7 +96,7 @@ pub struct RedisWiringInputs<Sink> {
 pub async fn open_database(
     config: &Config,
     environment: &BTreeMap<String, String>,
-    refresh: Option<Arc<dyn CredentialRefresh>>,
+    credentials: Option<Arc<dyn PoolCredentials>>,
     availability: Arc<Availability>,
     inputs: LifecycleInputs,
 ) -> Result<Option<OpenDatabase>, DatabaseStepError> {
@@ -105,11 +106,10 @@ pub async fn open_database(
     };
     startup.database_url = Some(url.clone());
     startup.direct_url = settings::environment_url(environment, "DIRECT_URL");
-    let database = NativeDatabase::packaged(startup, refresh)?;
-    let generation = inputs.reader_generation.as_deref();
-    let reader_failure = probe_reader(inputs.reader.as_deref(), generation, &availability).await;
-    let reader_up = inputs.reader.is_some() && reader_failure.is_none();
-    let mut running = match database.with_reader_status(reader_up).start().await {
+    let pools = open::pool_inputs(environment, credentials, &availability);
+    let reader = open::probe_lifecycle_reader(&inputs, &pools).await;
+    let database = NativeDatabase::packaged(startup, pools)?;
+    let mut running = match database.with_reader_status(reader.up).start().await {
         Ok(running) => running,
         Err(error) if settings::outage_tolerated(config) && error.is_connection_failure() => {
             tracing::warn!(
@@ -119,19 +119,19 @@ pub async fn open_database(
         }
         Err(error) => return Err(DatabaseStepError::Start(Box::new(error))),
     };
-    let Some(pool) = &running.pool else {
+    let Some(serving) = &running.pool else {
         running.close().await;
         return Err(DatabaseStepError::NoPool);
     };
-    let connected = pool.is_connected();
+    let connected = serving.writer.is_connected();
     availability
         .writer_unavailable
         .store(!connected, Ordering::SeqCst);
-    if connected && let Some(reader_error) = &reader_failure {
+    if connected && let Some(reader_error) = &reader.failure {
         report_reader_failure(reader_error);
     }
     let handle = DatabaseHandle {
-        store: Arc::new(pool.store()),
+        store: Arc::new(serving.writer.store()),
         availability,
     };
     finish(config, inputs, running, handle, Some(url))
@@ -146,11 +146,15 @@ async fn finish(
     url: Option<SecretString>,
 ) -> Result<OpenDatabase, DatabaseStepError> {
     let state = Arc::clone(&inputs.state);
-    let Some(serving_pool) = running.pool.as_ref() else {
+    let Some(serving) = running.pool.as_ref() else {
         running.shutdown().await;
         return Err(DatabaseStepError::NoPool);
     };
-    let (lifecycle, failure) = lifecycle::start(config, inputs, &handle, serving_pool, url).await;
+    let pools = ServingPools {
+        writer: &serving.writer,
+        reader: serving.reader.as_ref(),
+    };
+    let (lifecycle, failure) = lifecycle::start(config, inputs, &handle, pools, url).await;
     if let Some(source) = failure {
         if !settings::outage_tolerated(config) || !source.is_connection_failure() {
             lifecycle.stop().await;

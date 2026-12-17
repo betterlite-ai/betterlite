@@ -16,6 +16,7 @@ use betterlite_db::db_lifecycle::{LifecycleDatabase, LifecycleFuture};
 use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
 use deadpool_postgres::Pool;
 use std::convert::Infallible;
 use std::future::Future;
@@ -93,6 +94,7 @@ pub(super) struct PostgresLifecycle {
     pub(super) reader: Option<Arc<PostgresStore>>,
     pub(super) generation: Option<Arc<dyn ProbeGeneration>>,
     pub(super) reader_generation: Option<Arc<dyn ProbeGeneration>>,
+    pub(super) reader_refresh: Option<Arc<dyn CredentialRefresh>>,
     pub(super) probe_timeout: Duration,
 }
 impl From<WriterProbeError> for LifecycleDatabaseError {

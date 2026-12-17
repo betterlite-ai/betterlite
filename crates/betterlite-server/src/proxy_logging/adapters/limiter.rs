@@ -1,6 +1,7 @@
 pub mod convert;
 pub mod error;
 pub mod hook;
+pub mod legacy;
 pub mod loggers;
 pub mod release;
 pub mod shared;
@@ -14,18 +15,27 @@ pub(crate) mod testing_fakes;
 #[path = "limiter/tests/testing_support.rs"]
 pub(crate) mod testing_support;
 
+#[path = "limiter/tests/support_guardrails.rs"]
+mod support_guardrails;
+
 mod tests;
 
 use std::sync::Arc;
 
 use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::walk::ports::EndpointPreCallHook;
 use crate::proxy_logging::adapters::limiter::hook::V3Hook;
-use crate::proxy_logging::adapters::limiter::loggers::{V3FailureLogger, V3SuccessLogger};
+use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
+use crate::proxy_logging::adapters::limiter::loggers::{
+    V3FailureLogger, V3SuccessLogger, logger_identity,
+};
 use crate::proxy_logging::adapters::limiter::release::V3Release;
 use crate::proxy_logging::adapters::limiter::shared::HookShared;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
@@ -65,6 +75,38 @@ impl LimiterCallbackFactory<RateLimitPreCallHook> for V3LimiterCallbacks {
             proxy_hook,
             endpoint_hook,
             release: V3Release { shared },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LimiterLoggers<'loggers> {
+    V3(&'loggers LimiterCallbacks),
+    Legacy(&'loggers LegacyLimiter),
+}
+
+pub(crate) fn register_phased_loggers(
+    registry: &mut CallbackRegistry,
+    loggers: LimiterLoggers<'_>,
+) {
+    match loggers {
+        LimiterLoggers::V3(callbacks) => {
+            let list = CallbackList::Callbacks;
+            let success = logger_identity("success");
+            let failure = logger_identity("failure");
+            let success_sink = CallbackSink::Logger(Arc::clone(&callbacks.success));
+            let _success_reg = registry.register(success, success_sink, list);
+            let failure_sink = CallbackSink::Logger(Arc::clone(&callbacks.failure));
+            let _failure_reg = registry.register(failure, failure_sink, list);
+        }
+        // Both phases share one handler, so two general callbacks would count each completion twice.
+        LimiterLoggers::Legacy(limiter) => {
+            let success = legacy::logger_identity("success");
+            let failure = legacy::logger_identity("failure");
+            let success_sink = CallbackSink::Logger(Arc::clone(&limiter.success));
+            let _success_reg = registry.register(success, success_sink, CallbackList::Success);
+            let failure_sink = CallbackSink::Logger(Arc::clone(&limiter.failure));
+            let _failure_reg = registry.register(failure, failure_sink, CallbackList::Failure);
         }
     }
 }

@@ -17,8 +17,9 @@ use crate::database_tokens::expiry::TokenAuthKind;
 use super::clock::RefreshClock;
 use super::endpoint::WriterEndpoint;
 use super::minting::TokenMinter;
-use super::port::{RefreshPort, RefreshPortConfig, RefreshPortError};
+use super::port::{RefreshPort, RefreshPortConfig, RefreshPortError, SharedTarget};
 use super::schedule::{FALLBACK_REFRESH_SECONDS, TOKEN_REFRESH_BUFFER_SECONDS};
+use super::target::RefreshTarget;
 
 // float_arithmetic is denied; a fused multiply-add of the reciprocal gives seconds / 60
 const MINUTE_FRACTION: f64 = 0.016_666_666_666_666_666;
@@ -34,13 +35,13 @@ pub struct LoopTask {
     pub tasks: JoinSet<()>,
 }
 
-pub struct DatabaseRefreshLoop<P, M, C>
+pub struct DatabaseRefreshLoop<P, M, C, G = PoolGeneration<P, RefreshPort<P, M, C>, C>>
 where
     P: PoolProvider + 'static,
     M: TokenMinter + 'static,
     C: Error + Send + Sync + 'static,
 {
-    pub generation: Arc<PoolGeneration<P, RefreshPort<P, M, C>, C>>,
+    pub generation: Arc<G>,
     pub port: Arc<RefreshPort<P, M, C>>,
     pub task: Mutex<Option<LoopTask>>,
 }
@@ -179,16 +180,26 @@ where
             Some(Arc::clone(&port)),
             on_replaced,
         )?);
-        port.attach(&generation);
+        let target: SharedTarget<P, C> =
+            Arc::<PoolGeneration<P, RefreshPort<P, M, C>, C>>::clone(&generation);
+        *port.target.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&target));
         Ok(Self {
             generation,
             port,
             task: Mutex::new(None),
         })
     }
+}
 
+impl<P, M, C, G> DatabaseRefreshLoop<P, M, C, G>
+where
+    P: PoolProvider + 'static,
+    M: TokenMinter + 'static,
+    C: Error + Send + Sync + 'static,
+    G: RefreshTarget<P::Error, C>,
+{
     pub fn start(&self) {
-        if !self.generation.iam_token_db_auth() {
+        if !self.generation.refreshes_tokens() {
             tracing::debug!("Database token auth not enabled, skipping token refresh task");
             return;
         }
@@ -204,8 +215,8 @@ where
             }
             let stop = Arc::new(Notify::new());
             let mut tasks = JoinSet::new();
-            let prefix = self.generation.options.log_prefix.clone();
-            let label = self.generation.token_label();
+            let prefix = self.generation.log_prefix().to_owned();
+            let label = self.generation.credential_label();
             tasks.spawn(refresh_loop(
                 Arc::clone(&self.port),
                 prefix.clone(),
@@ -244,8 +255,8 @@ where
                 return Err(error);
             }
         }
-        let prefix = self.generation.options.log_prefix.as_str();
-        let label = self.generation.token_label();
+        let prefix = self.generation.log_prefix();
+        let label = self.generation.credential_label();
         tracing::info!("{prefix}Stopped {label} refresh background task");
         Ok(())
     }

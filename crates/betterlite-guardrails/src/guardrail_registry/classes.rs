@@ -4,6 +4,10 @@ use std::path::PathBuf;
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use thiserror::Error;
 
+use self::apply_vendor_error::ApplyVendorError;
+use self::builtin_error::BuiltinBuildError;
+use self::model_armor_error::ModelArmorBuildError;
+use self::pillar_error::PillarBuildError;
 use super::callback::GuardrailCallback;
 use crate::presidio_actions::error::PresidioActionsError;
 use crate::presidio_runtime::error::PresidioRuntimeError;
@@ -14,6 +18,11 @@ use crate::tool_permission::error::ToolPermissionError;
 use crate::typesafe_runtime::error::TypeSafeRuntimeError;
 use crate::vigil_runtime::error::VigilRuntimeError;
 use crate::xecguard_runtime::error::XecGuardRuntimeError;
+
+pub mod apply_vendor_error;
+pub mod builtin_error;
+pub mod model_armor_error;
+pub mod pillar_error;
 
 pub trait ClassBuilder: Send + Sync {
     fn build(
@@ -51,6 +60,14 @@ pub enum ClassBuildError {
     Xec(#[from] XecGuardRuntimeError),
     #[error("invalid Vigil configuration")]
     Vigil(#[from] VigilRuntimeError),
+    #[error(transparent)]
+    ModelArmor(#[from] ModelArmorBuildError),
+    #[error(transparent)]
+    Builtin(#[from] BuiltinBuildError),
+    #[error(transparent)]
+    ApplyVendor(#[from] ApplyVendorError),
+    #[error(transparent)]
+    Pillar(#[from] PillarBuildError),
 }
 
 impl ClassBuildError {
@@ -79,6 +96,10 @@ impl ClassBuildError {
             | Self::TypeSafe(_)
             | Self::Xec(_)
             | Self::Vigil(_) => true,
+            Self::ModelArmor(error) => error.skips_startup(),
+            Self::Builtin(error) => error.skips_startup(),
+            Self::ApplyVendor(error) => error.skips_startup(),
+            Self::Pillar(error) => error.skips_startup(),
         }
     }
 }
