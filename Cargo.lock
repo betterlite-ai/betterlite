@@ -985,6 +985,7 @@ dependencies = [
  "base64 0.23.1",
  "betterlite-auth",
  "betterlite-bedrock",
+ "betterlite-billing",
  "betterlite-cache",
  "betterlite-config",
  "betterlite-context",
@@ -3324,14 +3325,17 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "betterlite-anthropic",
+ "betterlite-auth",
  "betterlite-bedrock",
  "betterlite-bedrock-guardrails",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
+ "betterlite-db",
  "betterlite-guardrails",
  "betterlite-http",
  "betterlite-logging",
+ "betterlite-mcp",
  "betterlite-models",
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",
@@ -5022,6 +5026,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "zip",
 ]
 
 [[package]]

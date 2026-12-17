@@ -1,0 +1,15 @@
+kind: helper
+name: second-lookup-hits-the-cache
+call:
+  b9966:
+    catalog: {}
+    model: org/model
+    provider: huggingface
+    lookups: 2
+    answers:
+      - status: 200
+        body: '{"max_position_embeddings":4096}'
+      - status: 200
+        body: '{"max_position_embeddings":8192}'
+env: {}
+compare: {ignore: []}

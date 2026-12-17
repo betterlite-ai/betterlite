@@ -2,11 +2,12 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use lru::LruCache;
+use serde_json::value::RawValue;
 
 use crate::model_catalog_keys::ClearableCache;
 use crate::model_metadata_resolution::MetadataRequest;
 
-use super::record::ModelInfoHandle;
+use super::record::{ModelInfo, ModelInfoHandle};
 
 // The credential-free cache key: api_key is a per-caller credential and never part of it.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -69,6 +70,19 @@ impl ModelInfoCache {
         }
     }
 
+    pub fn find(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+        api_base: Option<&str>,
+    ) -> Option<ModelInfoHandle> {
+        self.get(&CacheKey::for_request(&MetadataRequest {
+            model,
+            custom_llm_provider,
+            api_base,
+            api_key: None,
+        }))
+    }
     pub(crate) fn get(&self, key: &CacheKey) -> Option<ModelInfoHandle> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let cached = state
@@ -92,6 +106,21 @@ impl ModelInfoCache {
         }
     }
 
+    // Store a resolved record under the credential-free key the full cache reads.
+    pub fn remember(&self, model: &str, custom_llm_provider: Option<&str>, record: &RawValue) {
+        let Ok(info) = ModelInfo::parse(record) else {
+            return;
+        };
+        self.put(
+            CacheKey::for_request(&MetadataRequest {
+                model,
+                custom_llm_provider,
+                api_base: None,
+                api_key: None,
+            }),
+            Arc::new(Mutex::new(info)),
+        );
+    }
     // functools.lru_cache.cache_clear resets the statistics along with the entries
     pub fn cache_clear(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
