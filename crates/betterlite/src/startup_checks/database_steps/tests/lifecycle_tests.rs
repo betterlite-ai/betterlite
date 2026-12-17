@@ -45,7 +45,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
-use super::super::finish;
+use super::super::open::finish;
 use super::super::{DatabasePrepareError, DatabaseStepError, OpenDatabase, open_database};
 use super::super::{lifecycle, settings};
 use super::support::capture_logs;
