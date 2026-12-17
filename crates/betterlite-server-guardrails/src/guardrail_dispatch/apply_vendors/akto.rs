@@ -58,10 +58,7 @@ pub(super) fn build(
                 ArgsFallback::FailClosed => UnreachableFallback::FailClosed,
                 ArgsFallback::FailOpen => UnreachableFallback::FailOpen,
             },
-            timeout: match args.guardrail_timeout {
-                Some(seconds) if seconds > 0 => Duration::from_secs(seconds.unsigned_abs()),
-                _ => section::DEFAULT_GUARDRAIL_TIMEOUT,
-            },
+            timeout: guardrail_timeout(args.guardrail_timeout),
         },
         ports.client.client.clone(),
     )?;
@@ -69,6 +66,13 @@ pub(super) fn build(
         guard,
         event_hook: args.event_hook.clone(),
     })))
+}
+
+pub(super) fn guardrail_timeout(seconds: Option<i64>) -> Duration {
+    match seconds {
+        Some(seconds) if seconds > 0 => Duration::from_secs(seconds.unsigned_abs()),
+        _ => section::DEFAULT_GUARDRAIL_TIMEOUT,
+    }
 }
 
 vendor_hook!(AktoHook { guard: AktoMirroring, event_hook: LitellmParamsMode }; "AktoGuardrail";

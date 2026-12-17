@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::super::live::LiveGuardrail;
 use super::super::tests::{install, ports, runtime};
@@ -9,9 +10,16 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::post;
+use betterlite_config::loader::ConfigError;
+use betterlite_config::sections::akto_mirroring::DEFAULT_GUARDRAIL_TIMEOUT;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::grayswan::error::{GraySwanFailure, GraySwanGuardrailAPIError};
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
+use betterlite_guardrails::qualifire::wire::{BlockDetail, QualifireResponse};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -38,31 +46,26 @@ async fn held_vendor_with_environment(
         .unwrap()
 }
 
-macro_rules! held_builder_test {
-    ($name:ident, $params:literal, $class:literal) => {
-        #[tokio::test]
-        async fn $name() {
-            let live = held_vendor($params).await;
-            let LiveGuardrail::Vendor(hook) = live.as_ref() else {
-                panic!("expected a vendor guardrail");
-            };
-            assert_eq!(hook.class_name(), $class);
-            assert_eq!(hook.overrides(), APPLY_ONLY);
-            assert!(hook.overrides().apply_guardrail);
-            let mut request_data = Object::new();
-            let _outcome = hook
-                .apply_guardrail(
-                    GuardrailApiInputs {
-                        texts: Some(vec!["test input".to_owned()]),
-                        ..GuardrailApiInputs::default()
-                    },
-                    &mut request_data,
-                    GuardrailInputType::Request,
-                    None,
-                )
-                .await;
-        }
+async fn assert_held_builder(params: &str, class: &str) {
+    let live = held_vendor(params).await;
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("expected a vendor guardrail");
     };
+    assert_eq!(hook.class_name(), class);
+    assert_eq!(hook.overrides(), APPLY_ONLY);
+    assert!(hook.overrides().apply_guardrail);
+    let mut request_data = Object::new();
+    let _outcome = hook
+        .apply_guardrail(
+            GuardrailApiInputs {
+                texts: Some(vec!["test input".to_owned()]),
+                ..GuardrailApiInputs::default()
+            },
+            &mut request_data,
+            GuardrailInputType::Request,
+            None,
+        )
+        .await;
 }
 
 #[test]
@@ -79,71 +82,122 @@ fn apply_only_overrides_enable_only_apply_guardrail() {
     assert!(!APPLY_ONLY.streaming.iterator);
 }
 
-held_builder_test!(
-    apply_akto_held_guardrail_builds_with_the_akto_class,
-    r#"{"guardrail":"akto","mode":"pre_call","akto_base_url":"http://127.0.0.1:1","akto_api_key":"test-key"}"#,
-    "AktoGuardrail"
-);
-held_builder_test!(
-    apply_block_code_execution_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"block_code_execution","mode":"pre_call"}"#,
-    "BlockCodeExecutionGuardrail"
-);
-held_builder_test!(
-    apply_crowdstrike_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"crowdstrike_aidr","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
-    "CrowdStrikeAIDRHandler"
-);
-held_builder_test!(
-    apply_deepkeep_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"deepkeep","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","deepkeep_firewall_id":"firewall"}"#,
-    "DeepKeepGuardrail"
-);
-held_builder_test!(
-    apply_generic_api_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"generic_guardrail_api","mode":"pre_call","api_base":"http://127.0.0.1:1"}"#,
-    "GenericGuardrailAPI"
-);
-held_builder_test!(
-    apply_grayswan_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"grayswan","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
-    "GraySwanGuardrail"
-);
-held_builder_test!(
-    apply_hiddenlayer_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","version":1}"#,
-    "HiddenlayerGuardrail"
-);
-held_builder_test!(
-    apply_hiddenlayer_v2_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","version":2}"#,
-    "HiddenlayerGuardrailV2"
-);
-held_builder_test!(
-    apply_promptguard_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"promptguard","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
-    "PromptGuardGuardrail"
-);
-held_builder_test!(
-    apply_qostodian_nexus_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"qostodian_nexus","mode":"pre_call"}"#,
-    "QostodianNexus"
-);
-held_builder_test!(
-    apply_qualifire_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"qualifire","mode":"pre_call"}"#,
-    "QualifireGuardrail"
-);
-held_builder_test!(
-    apply_singulr_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"singulr","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
-    "SingulrGuardrail"
-);
-held_builder_test!(
-    apply_zscaler_held_guardrail_builds_with_its_class,
-    r#"{"guardrail":"zscaler_ai_guard","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
-    "ZscalerAIGuard"
-);
+#[tokio::test]
+async fn apply_akto_held_guardrail_builds_with_the_akto_class() {
+    assert_held_builder(
+        r#"{"guardrail":"akto","mode":"pre_call","akto_base_url":"http://127.0.0.1:1","akto_api_key":"test-key"}"#,
+        "AktoGuardrail",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_block_code_execution_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"block_code_execution","mode":"pre_call"}"#,
+        "BlockCodeExecutionGuardrail",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_crowdstrike_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"crowdstrike_aidr","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+        "CrowdStrikeAIDRHandler",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_deepkeep_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"deepkeep","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","deepkeep_firewall_id":"firewall"}"#,
+        "DeepKeepGuardrail",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_generic_api_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"generic_guardrail_api","mode":"pre_call","api_base":"http://127.0.0.1:1"}"#,
+        "GenericGuardrailAPI",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_grayswan_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"grayswan","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+        "GraySwanGuardrail",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_hiddenlayer_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","version":1}"#,
+        "HiddenlayerGuardrail",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_hiddenlayer_v2_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","version":2}"#,
+        "HiddenlayerGuardrailV2",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_promptguard_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"promptguard","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+        "PromptGuardGuardrail",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_qostodian_nexus_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"qostodian_nexus","mode":"pre_call"}"#,
+        "QostodianNexus",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_qualifire_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"qualifire","mode":"pre_call"}"#,
+        "QualifireGuardrail",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_singulr_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"singulr","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+        "SingulrGuardrail",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn apply_zscaler_held_guardrail_builds_with_its_class() {
+    assert_held_builder(
+        r#"{"guardrail":"zscaler_ai_guard","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+        "ZscalerAIGuard",
+    )
+    .await;
+}
 
 #[tokio::test]
 async fn apply_akto_uses_environment_fallbacks_for_held_args() {
@@ -159,6 +213,18 @@ async fn apply_akto_uses_environment_fallbacks_for_held_args() {
         panic!("expected a vendor guardrail");
     };
     assert_eq!(hook.class_name(), "AktoGuardrail");
+}
+
+#[test]
+fn apply_akto_timeout_uses_the_default_for_nonpositive_values() {
+    let default = DEFAULT_GUARDRAIL_TIMEOUT;
+    assert_eq!(
+        super::akto::guardrail_timeout(Some(1)),
+        Duration::from_secs(1)
+    );
+    assert_eq!(super::akto::guardrail_timeout(Some(0)), default);
+    assert_eq!(super::akto::guardrail_timeout(Some(-1)), default);
+    assert_eq!(super::akto::guardrail_timeout(None), default);
 }
 
 #[tokio::test]
@@ -250,4 +316,90 @@ async fn apply_generic_api_forwards_a_blocked_verdict() {
         )
     ));
     server.abort();
+}
+
+#[test]
+fn apply_vendor_constructor_errors_skip_startup() {
+    let error = ApplyVendorError::Config(ConfigError::MissingEnvironment {
+        variable: "API_KEY".to_owned(),
+        path: "guardrails.0.api_key".to_owned(),
+    });
+    assert!(error.skips_startup());
+}
+
+#[test]
+fn apply_vendor_encoded_values_round_trip_rows_and_optional_fields() {
+    let row = vec!["first".to_owned(), "second".to_owned()];
+    let encoded = super::encode(&row).unwrap();
+    assert_eq!(super::decode::<Vec<String>>(&encoded).unwrap(), row);
+    let encoded_rows = super::encode_rows(&row).unwrap();
+    assert_eq!(super::decode_rows::<String>(&encoded_rows).unwrap(), row);
+    assert_eq!(super::encode_optional::<String>(None).unwrap(), None);
+    assert_eq!(
+        super::encode_optional(Some(&"header".to_owned())).unwrap(),
+        Some(GuardrailValue::Text("header".to_owned()))
+    );
+}
+
+#[test]
+fn apply_deepkeep_encoded_rows_preserve_each_value() {
+    let input = vec!["first".to_owned(), "second".to_owned()];
+    let encoded = super::deepkeep::encoded_rows(&input).unwrap();
+    assert_eq!(
+        super::deepkeep::decoded_rows::<String>(&encoded).unwrap(),
+        input
+    );
+}
+
+#[test]
+fn apply_grayswan_array_rows_and_optional_flags_keep_their_shapes() {
+    let rows = GuardrailValue::Array(vec![GuardrailValue::Text("row".to_owned())]);
+    assert_eq!(
+        super::grayswan::array_rows(Some(&rows)),
+        vec![GuardrailValue::Text("row".to_owned())]
+    );
+    assert_eq!(super::grayswan::array_rows(None), Vec::new());
+    assert_eq!(
+        super::grayswan::optional_flag(Some(true)),
+        GuardrailValue::Boolean(true)
+    );
+    assert_eq!(super::grayswan::optional_flag(None), GuardrailValue::Null);
+}
+
+#[test]
+fn apply_grayswan_block_details_keep_detection_fields() {
+    let error = GraySwanGuardrailAPIError::from_failure(GraySwanFailure::Blocked {
+        reason: "blocked".to_owned(),
+        violation_location: "input",
+        violation: 0.9_f64,
+        violated_rules: vec![GuardrailValue::Text("rule".to_owned())],
+        mutation: Some(true),
+        ipi: Some(false),
+    });
+    let GuardrailFailure::HttpObject { status, detail } = super::grayswan::error_failure(&error)
+    else {
+        panic!("expected a structured blocked failure");
+    };
+    assert_eq!(status, 400);
+    assert_eq!(detail["mutation"], GuardrailValue::Boolean(true));
+    assert_eq!(detail["ipi"], GuardrailValue::Boolean(false));
+}
+
+#[test]
+fn apply_qualifire_block_details_keep_the_response_values() {
+    let detail = super::qualifire::blocked_detail(BlockDetail {
+        error: "blocked".to_owned(),
+        qualifire_response: QualifireResponse {
+            score: GuardrailValue::Decimal(0.9_f64),
+            status: GuardrailValue::Text("flagged".to_owned()),
+        },
+    });
+    assert_eq!(detail["error"], GuardrailValue::Text("blocked".to_owned()));
+    let GuardrailValue::Object(response) = &detail["qualifire_response"] else {
+        panic!("expected Qualifire response fields");
+    };
+    assert_eq!(
+        response["status"],
+        GuardrailValue::Text("flagged".to_owned())
+    );
 }

@@ -82,18 +82,18 @@ vendor_hook!(GraySwanHook { guard: GraySwanGuardrail }; "GraySwanGuardrail";
     }
 });
 
-fn array_rows(value: Option<&GuardrailValue>) -> Vec<GuardrailValue> {
+pub(super) fn array_rows(value: Option<&GuardrailValue>) -> Vec<GuardrailValue> {
     match value {
         Some(GuardrailValue::Array(rows)) => rows.clone(),
         _ => Vec::new(),
     }
 }
 
-fn optional_flag(value: Option<bool>) -> GuardrailValue {
+pub(super) fn optional_flag(value: Option<bool>) -> GuardrailValue {
     value.map_or(GuardrailValue::Null, GuardrailValue::Boolean)
 }
 
-fn error_failure(error: &GraySwanGuardrailAPIError) -> GuardrailFailure {
+pub(super) fn error_failure(error: &GraySwanGuardrailAPIError) -> GuardrailFailure {
     let status = error.http_status().as_u16();
     let Some(GraySwanFailure::Blocked {
         violation_location,

@@ -140,10 +140,14 @@ vendor_hook!(DeepKeepHook { guard: DeepKeepGuardrail, base: GuardrailBase }; "De
     }
 });
 
-fn encoded_rows<T: Serialize>(rows: &[T]) -> Result<Vec<GuardrailValue>, GuardrailFailure> {
+pub(super) fn encoded_rows<T: Serialize>(
+    rows: &[T],
+) -> Result<Vec<GuardrailValue>, GuardrailFailure> {
     encode_rows(rows).map_err(|error| GuardrailFailure::Other(error.to_string()))
 }
 
-fn decoded_rows<T: DeserializeOwned>(rows: &[GuardrailValue]) -> Result<Vec<T>, GuardrailFailure> {
+pub(super) fn decoded_rows<T: DeserializeOwned>(
+    rows: &[GuardrailValue],
+) -> Result<Vec<T>, GuardrailFailure> {
     decode_rows(rows).map_err(|error| GuardrailFailure::Other(error.to_string()))
 }

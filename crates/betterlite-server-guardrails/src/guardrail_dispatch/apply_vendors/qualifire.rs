@@ -43,7 +43,7 @@ vendor_hook!(QualifireHook { guard: QualifireGuardrail }; "QualifireGuardrail";
     }
 });
 
-fn blocked_detail(detail: BlockDetail) -> IndexMap<String, GuardrailValue> {
+pub(super) fn blocked_detail(detail: BlockDetail) -> IndexMap<String, GuardrailValue> {
     let response = BTreeMap::from([
         ("score".to_owned(), detail.qualifire_response.score),
         ("status".to_owned(), detail.qualifire_response.status),
