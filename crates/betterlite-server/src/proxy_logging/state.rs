@@ -142,6 +142,10 @@ pub struct ProxyLogging {
     pub(crate) stream_parts: OnceCell<StreamParts>,
 }
 
+fn named_callbacks(configured: Vec<String>) -> Vec<CallbackEntry> {
+    configured.into_iter().map(CallbackEntry::Named).collect()
+}
+
 impl ProxyLogging {
     pub fn new(
         user_api_key_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
@@ -161,11 +165,7 @@ impl ProxyLogging {
         } else {
             None
         };
-        let callbacks = parts
-            .configured_callbacks
-            .into_iter()
-            .map(CallbackEntry::Named)
-            .collect();
+        let callbacks = named_callbacks(parts.configured_callbacks);
         Ok(Self {
             core,
             callbacks: RwLock::new(callbacks),

@@ -329,10 +329,8 @@ async fn builtin_init_callbacks_registers_every_proxy_hook_in_order() {
 #[tokio::test]
 async fn builtin_init_callbacks_registers_every_proxy_hook_with_a_database() {
     let mut harness = testing::proxy_logging_with_limiter().expect("the limiter harness builds");
-    {
-        let logging = Arc::get_mut(&mut harness.logging).expect("the harness owns its logging");
-        logging.database_present = true;
-    }
+    let logging = Arc::get_mut(&mut harness.logging).expect("the harness owns its logging");
+    logging.database_present = true;
     let hooks = builtin_hooks(builtin_inputs());
     harness
         .logging
