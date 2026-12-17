@@ -114,5 +114,5 @@ out_of_scope:
 pitfalls:
   - Voice object extraction belongs before the existing voice mapper; forwarding the whole object changes default language selection.
   - The speech dispatcher deliberately discards a supplied client while prediction embeddings retain their own branch-specific client rules.
-budget: {max_changed_lines: 2000, max_new_expects: 0}
+budget: {max_changed_lines: 2300, max_new_expects: 0}
 review_level: security
