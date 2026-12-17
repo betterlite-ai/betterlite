@@ -11,9 +11,13 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
 use betterlite_guardrails::guardrail_records::error::GuardrailSpanError;
 use betterlite_guardrails::guardrail_records::record::{
@@ -436,4 +440,28 @@ pub(super) fn assert_responses_scan(sent: &str) {
     assert!(sent.contains(r#""arguments":"raw""#));
     assert!(sent.contains(r#""provider_specific_fields":{"vendor":"x"}"#));
     assert!(sent.contains(r#""index":1"#));
+}
+
+pub(super) fn mismatched_hook_base() -> GuardrailBase {
+    let settings = GuardrailSettings {
+        supported_event_hooks: Some(vec![GuardrailEventHooks::PreCall]),
+        event_hook: Some(LitellmParamsMode::One("post_call".to_owned())),
+        guardrail_name: None,
+        default_on: false,
+        mask_request_content: false,
+        mask_response_content: false,
+        violation_message_template: None,
+        end_session_after_n_fails: None,
+        on_violation: None,
+        realtime_violation_message: None,
+        on_sensitive_data: None,
+        sensitive_data_route_to_model: None,
+        sticky_session_routing: true,
+        run_in_parallel: false,
+        scan_raw_request: false,
+        only_scan_new_messages: false,
+        timeout: None,
+        switches: GuardrailSwitches::default(),
+    };
+    GuardrailBase::new(settings, false).unwrap()
 }

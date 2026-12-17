@@ -7,13 +7,12 @@ use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
-use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
-use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
+use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_records::record::GuardrailStatus;
@@ -25,8 +24,9 @@ use secrecy::SecretString;
 
 use self::support::{
     CREDENTIALS, FakeExecutor, applied_names, armor, armor_for, array, assert_responses_scan, at,
-    blocked, config, has_bucket_key, joined_text, json_items, json_values, object_from,
-    prompt_data, serve, stream_json, stream_text, stream_through, text, text_at, value,
+    blocked, config, has_bucket_key, joined_text, json_items, json_values, mismatched_hook_base,
+    object_from, prompt_data, serve, stream_json, stream_text, stream_through, text, text_at,
+    value,
 };
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
@@ -175,27 +175,7 @@ fn armor_build_errors_map_and_skip_startup() {
     ));
     assert!(timeout_error.skips_startup());
 
-    let settings = GuardrailSettings {
-        supported_event_hooks: Some(vec![GuardrailEventHooks::PreCall]),
-        event_hook: Some(LitellmParamsMode::One("post_call".to_owned())),
-        guardrail_name: None,
-        default_on: false,
-        mask_request_content: false,
-        mask_response_content: false,
-        violation_message_template: None,
-        end_session_after_n_fails: None,
-        on_violation: None,
-        realtime_violation_message: None,
-        on_sensitive_data: None,
-        sensitive_data_route_to_model: None,
-        sticky_session_routing: true,
-        run_in_parallel: false,
-        scan_raw_request: false,
-        only_scan_new_messages: false,
-        timeout: None,
-        switches: GuardrailSwitches::default(),
-    };
-    let invalid = GuardrailBase::new(settings, false).unwrap();
+    let invalid = mismatched_hook_base();
     let mut strict = ports();
     strict.strict_modes = true;
     let Err(base_error) = super::build(&strict, &armor_args(), &invalid) else {
