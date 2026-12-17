@@ -509,10 +509,7 @@ fn failure_params(
     metadata: &IndexMap<String, Json>,
     key_hash: Option<&str>,
 ) -> IndexMap<String, Json> {
-    let hash = match key_hash {
-        Some(hash) => Json::Text(hash.to_owned()),
-        None => Json::Null,
-    };
+    let hash = key_hash.map_or_else(|| Json::Null, |hash| Json::Text(hash.to_owned()));
     let trusted = IndexMap::from([
         (String::from("user_api_key_hash"), hash.clone()),
         (String::from("user_api_key"), hash),
