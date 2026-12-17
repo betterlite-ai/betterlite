@@ -8,7 +8,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use tokio::sync::{Mutex, oneshot};
 
 use super::error::ConfigLoadError;
-use super::values::config_map;
+use super::values::json_object;
 use crate::config_boot::environment::env_overlay;
 
 pub async fn resolve_environment(
@@ -16,7 +16,7 @@ pub async fn resolve_environment(
     process_env: &BTreeMap<String, String>,
     secrets: &SecretLookup,
 ) -> Result<Arc<Mutex<BTreeMap<String, String>>>, ConfigLoadError> {
-    let raw = config_map(config);
+    let raw = json_object(&config.document.values);
     let process = process_env.clone();
     let lookup = secrets.clone();
     let (sender, receiver) = oneshot::channel();

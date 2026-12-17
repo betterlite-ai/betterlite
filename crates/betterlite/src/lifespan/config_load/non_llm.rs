@@ -5,6 +5,7 @@ use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::types::Config;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server::server_registries::PassThroughState;
@@ -13,7 +14,7 @@ use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 
 use super::error::ConfigLoadError;
-use super::values::{config_map, credential_entries, model_json};
+use super::values::{convert_node, credential_entries, json_object};
 use crate::boot_registries::BootRegistries;
 use crate::config_boot::config_values::credential_list;
 use crate::config_boot::error::ConfigBootError;
@@ -33,10 +34,6 @@ pub struct LoadedNonLlm {
     pub pass_through: Arc<PassThroughState>,
 }
 
-fn field_type(field: &'static str, expected: &'static str) -> ConfigLoadError {
-    ConfigLoadError::ConfigBoot(Box::new(ConfigBootError::FieldType { field, expected }))
-}
-
 fn vertex_config(config: &Config) -> Result<Option<JsonObject>, ConfigLoadError> {
     let Some(value) = config.document.values.get("default_vertex_config") else {
         return Ok(None);
@@ -45,18 +42,23 @@ fn vertex_config(config: &Config) -> Result<Option<JsonObject>, ConfigLoadError>
         if matches!(value, ConfigValue::Null) {
             return Ok(None);
         }
-        return Err(field_type("default_vertex_config", "a mapping"));
+        return Err(ConfigLoadError::ConfigBoot(Box::new(
+            ConfigBootError::FieldType {
+                field: "default_vertex_config",
+                expected: "a mapping",
+            },
+        )));
     };
     Ok(Some(
         fields
             .iter()
-            .map(|(key, field)| (key.clone(), model_json(field)))
+            .map(|(key, field)| (key.clone(), convert_node::<Json>(field)))
             .collect(),
     ))
 }
 
 pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, ConfigLoadError> {
-    let raw = config_map(inputs.config);
+    let raw = json_object(&inputs.config.document.values);
     let items =
         credential_list(&raw).map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
     let snapshot = CredentialSnapshot::new(credential_entries(items));

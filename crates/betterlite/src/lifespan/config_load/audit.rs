@@ -12,6 +12,7 @@ use betterlite_config::audit::Settings as AuditSettings;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::audit_events::LITELLM_STORE_AUDIT_LOGS_ENV;
 use betterlite_config::sections::callback_settings::CallbackEntry;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
@@ -38,7 +39,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::error::ConfigLoadError;
-use super::values::json_value;
+use super::values::convert_node;
 use crate::config_boot::error::ConfigBootError;
 
 pub struct AuditInputs<'config> {
@@ -101,7 +102,7 @@ fn callback_list(value: &ConfigValue) -> Result<Option<Vec<String>>, ConfigLoadE
     if matches!(value, ConfigValue::Null) {
         return Ok(None);
     }
-    serde_json::from_value::<Vec<String>>(json_value(value))
+    serde_json::from_value::<Vec<String>>(convert_node::<JsonValue>(value))
         .map(Some)
         .map_err(|source| {
             ConfigLoadError::ConfigBoot(Box::new(ConfigBootError::Step {

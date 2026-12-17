@@ -2,47 +2,92 @@ use betterlite_auth::auth_model_lists::credential::CredentialEntry;
 use betterlite_config::credentials::CredentialItem;
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use serde_json::Number;
 
-pub(super) fn config_map(config: &Config) -> ConfigMap {
-    let fields = &config.document.values;
-    json_object(fields)
-}
-
-fn json_object(fields: &ConfigObject) -> ConfigMap {
+pub(super) fn json_object(fields: &ConfigObject) -> ConfigMap {
     fields
         .iter()
-        .map(|(key, value)| (key.clone(), json_value(value)))
+        .map(|(key, value)| (key.clone(), convert_node::<JsonValue>(value)))
         .collect()
 }
 
-pub(super) fn json_value(value: &ConfigValue) -> JsonValue {
+pub(super) trait ConfigNode: Sized {
+    fn from_null() -> Self;
+    fn from_flag(value: bool) -> Self;
+    fn from_number(value: Number) -> Self;
+    fn from_text(value: String) -> Self;
+    fn from_list(items: Vec<Self>) -> Self;
+    fn from_object(fields: Vec<(String, Self)>) -> Self;
+}
+
+pub(super) fn convert_node<T: ConfigNode>(value: &ConfigValue) -> T {
     match value {
-        ConfigValue::Null => JsonValue::Null,
-        ConfigValue::Bool(flag) => JsonValue::Bool(*flag),
-        ConfigValue::Number(number) => JsonValue::Number(number.clone()),
-        ConfigValue::Text(text) => JsonValue::String(text.clone()),
-        ConfigValue::List(items) => JsonValue::Array(items.iter().map(json_value).collect()),
-        ConfigValue::Object(fields) => JsonValue::Object(json_object(fields).into_iter().collect()),
+        ConfigValue::Null => T::from_null(),
+        ConfigValue::Bool(flag) => T::from_flag(*flag),
+        ConfigValue::Number(number) => T::from_number(number.clone()),
+        ConfigValue::Text(text) => T::from_text(text.clone()),
+        ConfigValue::List(items) => T::from_list(items.iter().map(convert_node::<T>).collect()),
+        ConfigValue::Object(fields) => T::from_object(
+            fields
+                .iter()
+                .map(|(key, field)| (key.clone(), convert_node::<T>(field)))
+                .collect(),
+        ),
     }
 }
 
-pub(super) fn model_json(value: &ConfigValue) -> Json {
-    match value {
-        ConfigValue::Null => Json::Null,
-        ConfigValue::Bool(flag) => Json::Bool(*flag),
-        ConfigValue::Number(number) => Json::Number(number.clone()),
-        ConfigValue::Text(text) => Json::Text(text.clone()),
-        ConfigValue::List(items) => Json::List(items.iter().map(model_json).collect()),
-        ConfigValue::Object(fields) => Json::Object(
-            fields
-                .iter()
-                .map(|(key, field)| (key.clone(), model_json(field)))
-                .collect(),
-        ),
+impl ConfigNode for JsonValue {
+    fn from_null() -> Self {
+        JsonValue::Null
+    }
+
+    fn from_flag(value: bool) -> Self {
+        JsonValue::Bool(value)
+    }
+
+    fn from_number(value: Number) -> Self {
+        JsonValue::Number(value)
+    }
+
+    fn from_text(value: String) -> Self {
+        JsonValue::String(value)
+    }
+
+    fn from_list(items: Vec<Self>) -> Self {
+        JsonValue::Array(items)
+    }
+
+    fn from_object(fields: Vec<(String, Self)>) -> Self {
+        JsonValue::Object(fields.into_iter().collect())
+    }
+}
+
+impl ConfigNode for Json {
+    fn from_null() -> Self {
+        Json::Null
+    }
+
+    fn from_flag(value: bool) -> Self {
+        Json::Bool(value)
+    }
+
+    fn from_number(value: Number) -> Self {
+        Json::Number(value)
+    }
+
+    fn from_text(value: String) -> Self {
+        Json::Text(value)
+    }
+
+    fn from_list(items: Vec<Self>) -> Self {
+        Json::List(items)
+    }
+
+    fn from_object(fields: Vec<(String, Self)>) -> Self {
+        Json::Object(fields.into_iter().collect())
     }
 }
 

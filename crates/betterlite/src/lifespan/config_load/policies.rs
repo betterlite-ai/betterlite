@@ -6,7 +6,7 @@ use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::PolicyRegistry;
 
 use super::error::ConfigLoadError;
-use super::values::config_map;
+use super::values::json_object;
 use crate::config_boot::error::ConfigBootError;
 use crate::config_boot::policy::{PolicyEngine, init_policy_engine};
 use crate::job_scheduler::BoxFuture;
@@ -39,7 +39,7 @@ pub struct InitializedPolicies {
 }
 
 pub async fn init_policies(config: &Config) -> Result<InitializedPolicies, ConfigLoadError> {
-    let raw = config_map(config);
+    let raw = json_object(&config.document.values);
     init_policy_engine(Some(&raw), false, &RefusingPolicyEngine)
         .await
         .map_err(|source| ConfigLoadError::MissingPolicyEngine {
