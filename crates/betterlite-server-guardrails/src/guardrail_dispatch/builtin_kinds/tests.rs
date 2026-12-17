@@ -866,6 +866,15 @@ async fn builtin_lakera_v2_masks_pii_from_a_flagged_prompt() {
         message.get("content"),
         Some(&GuardrailValue::Text("email [MASKED EMAIL]".to_owned()))
     );
+    let Some(GuardrailValue::Object(metadata)) = data.get("metadata") else {
+        panic!("the Lakera v2 scan records its applied guardrail");
+    };
+    assert_eq!(
+        metadata.get("applied_guardrails"),
+        Some(&GuardrailValue::Array(vec![GuardrailValue::Text(
+            "guard-lakera-v2-mask".to_owned(),
+        )]))
+    );
 }
 
 #[tokio::test]
