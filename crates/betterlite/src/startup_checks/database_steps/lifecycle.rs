@@ -1,14 +1,10 @@
-use self::{
-    postgres::{PostgresLifecycle, ServingPoolGeneration},
-    reconnect::{DirectGate, PostgresReconnect},
-};
+use self::postgres::{PostgresLifecycle, ServingPoolGeneration};
 use super::OpenDatabase;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::proxy_state::ProxyState;
 use betterlite_config::types::Config;
 use betterlite_db::auth_reconnect::clock::ReconnectClock;
-use betterlite_db::auth_reconnect::policy::AuthReconnect;
-use betterlite_db::auth_reconnect::request::ReconnectHistory;
+use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_refresh::access::RefreshTrigger;
 use betterlite_db::database_refresh::generation::{Observation, PoolGeneration};
@@ -30,7 +26,6 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_ops::database_startup::reader::ReaderPool;
 use deadpool_postgres::Pool;
-use secrecy::SecretString;
 use std::error::Error;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -38,12 +33,12 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 pub(super) mod postgres;
-mod reconnect;
+pub(super) mod reconnect;
 mod replica;
 pub(super) const LIFECYCLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 type LifecycleViews = Arc<ViewSetup<PostgresLifecycle, HealthChecker<PostgresLifecycle>>>;
 type LifecycleWatchdog =
-    Arc<Watchdog<PostgresLifecycle, PostgresReconnect, Arc<dyn ReconnectClock>>>;
+    Arc<Watchdog<PostgresLifecycle, ServingReconnect, Arc<dyn ReconnectClock>>>;
 #[derive(Debug, thiserror::Error)]
 pub enum LifecycleDatabaseError {
     #[error("the database lifecycle operation failed")]
@@ -177,18 +172,8 @@ fn start_watchdog(
     config: &Config,
     database: &PostgresLifecycle,
     clock: Arc<dyn ReconnectClock>,
-    url: Option<SecretString>,
+    reconnect: Arc<ServingReconnect>,
 ) -> LifecycleWatchdog {
-    let reconnect = Arc::new(PostgresReconnect {
-        url,
-        policy: AuthReconnect::new(
-            database.clone(),
-            config.sections.auth_reconnect,
-            Arc::clone(&clock),
-            DirectGate,
-            ReconnectHistory::default(),
-        ),
-    });
     let read_only = Arc::new(ReadOnlyWriter {
         reconnect: Arc::clone(&reconnect),
         cooldown: config.sections.auth_reconnect.cooldown,
@@ -225,30 +210,26 @@ fn serving_generation(
         }),
     }
 }
-pub(super) struct ServingPools<'running> {
-    pub(super) writer: &'running Arc<NativePool>,
-    pub(super) reader: Option<&'running ReaderPool>,
-}
+// the watchdog and its read-only recreate run on the one reconnect the database opened with
 pub(super) async fn start(
     config: &Config,
     inputs: LifecycleInputs,
     handle: &DatabaseHandle,
-    pools: ServingPools<'_>,
-    url: Option<SecretString>,
+    reader_pool: Option<&ReaderPool>,
+    reconnect: Arc<ServingReconnect>,
 ) -> (DatabaseLifecycle, Option<LifecycleDatabaseError>) {
     let tasks = TaskTracker::new();
     let cancel = CancellationToken::new();
-    let writer_generation = serving_generation(inputs.writer_generation, pools.writer);
-    let reader = replica::reader_slots(inputs.reader, inputs.reader_generation, pools.reader);
+    let serving_pool = &reconnect.policy.engine().pool;
+    let writer_generation = serving_generation(inputs.writer_generation, serving_pool);
+    let reader = replica::reader_slots(inputs.reader, inputs.reader_generation, reader_pool);
     let database = PostgresLifecycle {
         cancel: cancel.clone(),
         store: Arc::clone(&handle.store),
         availability: Arc::clone(&handle.availability),
-        serving_pool: Arc::clone(pools.writer),
         reader: reader.store,
         generation: Some(writer_generation),
         reader_generation: reader.generation,
-        reader_refresh: reader.refresh,
         probe_timeout: LIFECYCLE_OPERATION_TIMEOUT,
     };
     let reports = Reports {
@@ -256,7 +237,7 @@ pub(super) async fn start(
         reporter: inputs.reporter,
     };
     let views = start_views(config, &database, &tasks, reports, &inputs.state);
-    let watchdog = start_watchdog(config, &database, inputs.clock, url);
+    let watchdog = start_watchdog(config, &database, inputs.clock, reconnect);
     let workers = DatabaseLifecycle {
         cancel: database.cancel,
         views,

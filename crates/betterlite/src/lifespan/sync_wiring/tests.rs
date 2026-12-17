@@ -477,6 +477,7 @@ fn world() -> World {
     let database = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::default(),
+        reconnect: None,
     };
     World {
         config_params: config_params(&base.values, Some(&database)),

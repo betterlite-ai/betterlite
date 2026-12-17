@@ -134,6 +134,7 @@ pub async fn open_database(
     let handle = DatabaseHandle {
         store: Arc::new(serving.writer.store()),
         availability,
+        reconnect: None,
     };
     open::finish(config, inputs, running, handle, Some(url))
         .await
