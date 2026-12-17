@@ -26,8 +26,11 @@ use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredent
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use futures_util::future::BoxFuture;
 use secrecy::SecretString;
+use uuid::Uuid;
 
-use super::super::ports::{ClassPorts, VertexCredentials};
+use super::super::ports::{
+    ClassPortInputs, ClassPorts, StreamParts, VertexCredentials, load_stream_parts,
+};
 use super::super::semantic::EmbedderSlot;
 use crate::guardrails::catalog_apply::ports::NoSpans;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
@@ -115,9 +118,22 @@ fn outbound() -> (ProxiedClient, AwsCredentialChain) {
     (client, aws)
 }
 
-pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {
+const fn fixed_id() -> Uuid {
+    Uuid::from_u128(0x3813)
+}
+
+pub(in crate::guardrail_dispatch) fn stream_parts() -> Arc<StreamParts> {
+    load_stream_parts(fixed_id).unwrap()
+}
+
+pub(in crate::guardrail_dispatch) fn clock() -> Arc<dyn InvocationClock> {
+    Arc::new(TestClock)
+}
+
+pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
     let (client, aws) = outbound();
-    ClassPorts {
+    let clock = clock();
+    ClassPortInputs {
         client,
         tls: TlsPolicy {
             verification: Verification::Enabled,
@@ -134,7 +150,7 @@ pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {
         }),
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
-        clock: Arc::new(TestClock),
+        clock: Arc::clone(&clock),
         sink: Arc::new(NoSpans),
         embedder: Arc::new(EmbedderSlot::new()),
         tool_cache: tool_cache(),
@@ -155,4 +171,8 @@ pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {
         legacy_guardrails: legacy_guardrails::Settings::default(),
         add_function_to_prompt: false,
     }
+}
+
+pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {
+    inputs().with_stream_parts(stream_parts())
 }

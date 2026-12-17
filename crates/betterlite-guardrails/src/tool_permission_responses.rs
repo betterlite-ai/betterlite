@@ -12,6 +12,6 @@ pub mod streaming;
 pub mod success_hook;
 include!("tool_permission_responses/stream_errors.rs");
 
-mod reconstruct;
+pub mod reconstruct;
 
 mod tests;

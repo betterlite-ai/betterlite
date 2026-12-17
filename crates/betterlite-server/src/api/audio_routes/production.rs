@@ -1,9 +1,15 @@
+mod openai;
 pub(crate) mod provider_error;
 mod speech;
 mod studio;
 mod support;
 mod transcription;
+mod vertex;
 
+use self::openai::{
+    run_speech, run_transcription, speech_connection, transcription_connection,
+    transcription_request,
+};
 use self::support::{AudioContext, has_slug};
 use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
@@ -14,32 +20,18 @@ use async_trait::async_trait;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
-use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
-use betterlite_openai::speech::call::{SpeechCall, audio_speech};
-use betterlite_openai::speech::client::SpeechConnection;
 use betterlite_openai::speech::error::SpeechError;
-use betterlite_openai::speech::logging::{SpeechLogRecord, SpeechLogger};
 use betterlite_openai::speech::request::SpeechRequest;
-use betterlite_openai::speech::result::SpeechResponse;
-use betterlite_openai::transcription::call::{
-    TranscriptionCall, TranscriptionRequest, audio_transcriptions, finish_transcription,
-};
-use betterlite_openai::transcription::client::TranscriptionConnection;
-use betterlite_openai::transcription::config::{TranscriptionFamily, map_openai_params};
+use betterlite_openai::transcription::call::TranscriptionCall;
 use betterlite_openai::transcription::error::TranscriptionError;
-use betterlite_openai::transcription::logging::{
-    TranscriptionLogger, TranscriptionPostCall, TranscriptionPreCall,
-};
-use betterlite_openai::transcription::reply::TranscriptionReply;
-use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_provider::compatible_providers_m_z::audio;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::xai_mistral::audio::Audio;
-use indexmap::IndexMap;
+use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::SecretString;
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,12 +48,17 @@ const TRANSCRIPTION_PROVIDERS: &[&str] = &[
 ];
 pub(crate) struct ProductionCalls<Context> {
     pub(crate) executor: Arc<Context>,
+    pub(crate) vertex_mint: CredentialCache,
 }
 #[async_trait]
 impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
+        if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            return vertex::speech(server, deployment, model, call, &self.vertex_mint).await;
+        }
         let voxtral = deployment.litellm_model.strip_prefix("mistral/");
         if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
             let request = SpeechRequest {
@@ -96,6 +93,11 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         if let Some(model) = deployment.litellm_model.strip_prefix(MODEL_PREFIX) {
             return studio::transcription(executor, deployment, model, &call).await;
+        }
+        if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
+            let server = state.ok_or_else(|| unsupported(deployment))?;
+            let audio = vertex::bind(server, deployment, &self.vertex_mint);
+            return vertex::transcription(&audio, deployment, model, call).await;
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
             let config = &state.ok_or_else(|| unsupported(deployment))?.config;
@@ -176,79 +178,6 @@ pub(super) fn connection_base(deployment: &ChatDeployment) -> ConnectionBase {
         max_retries: OPENAI_MAX_RETRIES,
     }
 }
-fn speech_connection(deployment: &ChatDeployment) -> SpeechConnection {
-    let base = connection_base(deployment);
-    SpeechConnection {
-        api_key: base.api_key,
-        api_base: base.api_base,
-        timeout: base.timeout,
-        max_retries: base.max_retries,
-        organization: deployment.organization.clone(),
-        project: None,
-        environment_organization: None,
-        environment_project: None,
-        client: None,
-        shared_session: None,
-    }
-}
-fn transcription_connection(deployment: &ChatDeployment) -> TranscriptionConnection {
-    let base = connection_base(deployment);
-    TranscriptionConnection {
-        api_key: base.api_key,
-        environment_api_key: None,
-        api_base: base.api_base,
-        timeout: base.timeout,
-        max_retries: base.max_retries,
-        shared_session: None,
-    }
-}
-async fn run_speech(
-    request: SpeechRequest<'_>,
-    connection: SpeechConnection,
-    executor: &ChatExecutor,
-) -> Result<SpeechResponse, AudioFailure> {
-    let mut logger = SilentSpeechLogger;
-    let future = audio_speech(
-        SpeechCall {
-            request,
-            connection,
-            aspeech: true,
-        },
-        &mut logger,
-        &executor.client,
-    )
-    .map_err(speech_failure)?;
-    future.await.map_err(speech_failure)
-}
-fn transcription_request<'model>(
-    model: &'model str,
-    call: &TranscriptionCallInput<'_>,
-) -> TranscriptionRequest<'model> {
-    let family = if model.contains("gpt-4o") {
-        TranscriptionFamily::Gpt
-    } else {
-        TranscriptionFamily::Whisper
-    };
-    let mut params = call.data.clone();
-    params.shift_remove("model");
-    TranscriptionRequest {
-        model,
-        family: Some(family),
-        optional_params: map_openai_params(family, &params),
-        atranscription: true,
-    }
-}
-async fn run_transcription(
-    executor: &ChatExecutor,
-    exchange: &TranscriptionCall<'_>,
-    request: &TranscriptionRequest<'_>,
-) -> Result<TranscriptionReply, AudioFailure> {
-    let mut logger = SilentTranscriptionLogger;
-    let (outbound, pending) =
-        audio_transcriptions(exchange, request, &mut logger).map_err(transcription_failure)?;
-    let sent = TranscriptionTransport::send(&executor.client, outbound).await;
-    finish_transcription(pending, sent, &mut logger).map_err(transcription_failure)
-}
 fn unsupported(deployment: &ChatDeployment) -> AudioFailure {
     let model = &deployment.litellm_model;
     let reason = format!("betterlite does not serve {model} audio requests yet");
@@ -286,18 +215,4 @@ fn transcription_failure(error: TranscriptionError) -> AudioFailure {
         return status_failure(*status);
     }
     AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
-}
-struct SilentSpeechLogger;
-impl SpeechLogger for SilentSpeechLogger {
-    fn pre_call(&mut self, _record: SpeechLogRecord<'_>) -> Result<(), PrePostError> {
-        Ok(())
-    }
-}
-struct SilentTranscriptionLogger;
-impl TranscriptionLogger for SilentTranscriptionLogger {
-    fn pre_call(&mut self, _record: TranscriptionPreCall<'_>) -> Result<(), PrePostError> {
-        Ok(())
-    }
-    fn response_headers(&mut self, _headers: &IndexMap<String, String>) {}
-    fn post_call(&mut self, _record: TranscriptionPostCall<'_>) {}
 }

@@ -34,7 +34,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_server_guardrails::{
     guardrail_dispatch::{
         classes::{ClassStore, GuardrailClasses},
-        ports::{ClassPorts, VertexCredentials},
+        ports::{ClassPorts, VertexCredentials, load_stream_parts},
     },
     guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies},
     guardrails::{catalog_apply::ports::NoSpans, unified_guardrail::apply_record::InvocationClock},
@@ -49,6 +49,7 @@ use betterlite_vertex::{
 };
 use futures_util::future::BoxFuture;
 use secrecy::SecretString;
+use uuid::Uuid;
 
 struct Offline;
 
@@ -116,6 +117,7 @@ fn tool_cache() -> Arc<DualLocalCache> {
 fn ports() -> ClassPorts {
     let (client, aws) = outbound();
     ClassPorts {
+        stream_parts: load_stream_parts(Uuid::new_v4).unwrap(),
         client,
         tls: TlsPolicy {
             verification: Verification::Enabled,

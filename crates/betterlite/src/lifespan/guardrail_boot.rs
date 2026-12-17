@@ -30,6 +30,7 @@ use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_guardrails::guardrail_dispatch::classes::ClassStore;
+use betterlite_server_guardrails::guardrail_dispatch::ports::{ClassPortInputs, StreamPartsError};
 use betterlite_server_guardrails::guardrail_ports::error::GuardrailPortError;
 use betterlite_server_guardrails::guardrail_ports::tool_policy::{
     AuthToolNames, StoreToolPolicies,
@@ -40,7 +41,7 @@ pub struct GuardrailBootInputs<'inputs> {
     pub config: &'inputs Config,
     pub environment: &'inputs BTreeMap<String, String>,
     pub tool_policies: Arc<Mutex<ToolPolicyRegistry>>,
-    pub classes: Arc<ClassStore>,
+    pub class_ports: ClassPortInputs,
     pub store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
     pub availability: Arc<Availability>,
     pub usage: Arc<Mutex<Option<Arc<RedisCache>>>>,
@@ -56,16 +57,22 @@ pub enum GuardrailBootError {
     Port(#[from] GuardrailPortError),
     #[error(transparent)]
     Startup(#[from] StartupError),
+    #[error(transparent)]
+    StreamParts(#[from] StreamPartsError),
 }
 
 pub fn boot_guardrails(
     inputs: GuardrailBootInputs<'_>,
 ) -> Result<GuardrailBoot, GuardrailBootError> {
+    let stream_parts = super::guardrail_classes::stream_parts()?;
+    let classes = Arc::new(ClassStore::new(
+        inputs.class_ports.with_stream_parts(stream_parts),
+    ));
     let names = AuthToolNames::new()?;
     let policies = Arc::new(StoreToolPolicies {
         registry: inputs.tool_policies,
     });
-    let factories = GuardrailFactories::new(policies, Arc::new(names)).with_classes(inputs.classes);
+    let factories = GuardrailFactories::new(policies, Arc::new(names)).with_classes(classes);
     let settings = HandlerSettings {
         strict_modes: inputs.config.sections.guardrail_modes.strict,
         global_skip_tool_message: inputs

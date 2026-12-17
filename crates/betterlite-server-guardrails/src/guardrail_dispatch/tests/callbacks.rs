@@ -24,6 +24,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use super::super::callback::LiveCallback;
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
+use super::test_ports::{clock, stream_parts};
 use super::{PERMISSION, POLICY, install, loaded_classes, ports, runtime};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -77,6 +78,8 @@ fn callback_native_switches() {
             skip_tool_message: Some(false),
             scan_only_tool_results: Some(true),
         },
+        stream_parts: stream_parts(),
+        clock: clock(),
     };
     assert_eq!(callback.class_name(), "Compression");
     assert!(!callback.is_base_logger());
@@ -107,6 +110,8 @@ fn default_callback() -> LiveCallback {
         base: Arc::new(GuardrailBase::new(settings, false).unwrap()),
         token: PreCallToken("defaults".to_owned()),
         scoping: CallbackScoping::default(),
+        stream_parts: stream_parts(),
+        clock: clock(),
     }
 }
 
