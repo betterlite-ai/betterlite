@@ -316,7 +316,7 @@ fn legacy_admissions_cap_finished_tokens_and_evict_the_oldest() {
     let tokens = admit_many(&admissions, MAX_RECEIPTS);
     tokens
         .iter()
-        .for_each(|token| admissions.finish_success_hook(Some(token.as_str())));
+        .for_each(|entry| admissions.finish_success_hook(Some(entry.as_str())));
     let oldest = tokens.first().expect("the oldest token exists");
     assert_eq!(
         admissions.release_token(Some(oldest.as_str()), None, None),
