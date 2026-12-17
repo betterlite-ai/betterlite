@@ -10,7 +10,6 @@ use betterlite_db::auxiliary_repository::repository::TableBinding as _;
 use betterlite_db::database_faults::native::is_native_transport_error;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::generic::{FilterValue, GenericFilter, GenericReads as _};
 use betterlite_db::table_ops::rows::{RowDecoder, RowError};
@@ -150,13 +149,4 @@ pub(super) fn sso_settings(handle: &DatabaseHandle) -> DatabaseSsoSettings {
         store: Arc::clone(&handle.store),
         availability: availability_snapshot(&handle.availability),
     }
-}
-
-pub(super) fn native_fault<E>(source: &NativeDbError<E>) -> DbError {
-    let kind = if is_native_transport_error(source) {
-        ErrorType::Connect
-    } else {
-        ErrorType::Other
-    };
-    fault(kind, source.to_string())
 }

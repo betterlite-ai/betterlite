@@ -27,6 +27,9 @@ use tokio::time::{sleep, timeout};
 
 use super::ConfigDatabase;
 use betterlite_config::types::Config;
+use betterlite_db::auth_reconnect::clock::SystemClock;
+use betterlite_db::auth_reconnect::serving::ServingReconnect;
+use betterlite_db::auth_reconnect::settings::ReconnectSettings;
 use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _};
 use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
 use betterlite_db::database_replica::availability::Availability;
@@ -39,20 +42,22 @@ use betterlite_server_ops::database_startup::serving::{Startup, StartupOutcome};
 use betterlite_server_ops::database_startup::state::DatabaseState;
 use betterlite_test_ports::refused_port::RefusedPort;
 use deadpool_postgres::Client;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use std::future::pending;
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
-use super::super::finish;
-use super::super::{DatabaseStepError, OpenDatabase, open_database};
+use super::super::open::finish;
+use super::super::{DatabasePrepareError, DatabaseStepError, OpenDatabase, open_database};
 use super::super::{lifecycle, settings};
 use super::support::capture_logs;
 use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
-use super::{lifecycle_inputs, stalled_handle, stalled_pool, unreachable_pool};
+use super::{lifecycle_inputs, serving_reconnect, stalled_handle, stalled_pool, unreachable_pool};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::proxy_state::ProxyStateVariable;
+use betterlite_db::database_tokens::strategy::DatabaseTokenError;
+use betterlite_server_ops::database_startup::tokens::ProductionTokenError;
 
 const REQUEST_TOLERATED: &str = "general_settings:\n  allow_requests_on_db_unavailable: true\n";
 const PRE_CONNECT_WARNING: &str = "database connection failed before setup; continuing without a database because allow_requests_on_db_unavailable is enabled";
@@ -62,6 +67,7 @@ fn unavailable_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     }
 }
 
@@ -87,6 +93,7 @@ fn closed_pool_running(
     let handle = DatabaseHandle {
         store: Arc::new(pool.store()),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     };
     pool.close();
     let running = Running {
@@ -105,11 +112,15 @@ fn closed_pool_running(
     (running, handle)
 }
 
-fn writer_only(pool: &Arc<NativePool>) -> lifecycle::ServingPools<'_> {
-    lifecycle::ServingPools {
-        writer: pool,
-        reader: None,
-    }
+fn writer_only(pool: &Arc<NativePool>, handle: &DatabaseHandle) -> Arc<ServingReconnect> {
+    let settings = ReconnectSettings::default();
+    serving_reconnect(
+        pool,
+        &handle.availability,
+        settings,
+        Arc::new(SystemClock),
+        None,
+    )
 }
 
 fn database_url(port: u16) -> String {
@@ -231,14 +242,20 @@ async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
             .unwrap()
             .health_check_disabled;
     let pool = unreachable_pool();
-    let (disabled_lifecycle, skipped) =
-        lifecycle::start(&config, disabled, &handle, writer_only(&pool), None).await;
+    let (disabled_lifecycle, skipped) = lifecycle::start(
+        &config,
+        disabled,
+        &handle,
+        None,
+        writer_only(&pool, &handle),
+    )
+    .await;
     assert!(skipped.is_none());
     disabled_lifecycle.stop().await;
 
     let enabled = lifecycle_inputs();
     let (enabled_lifecycle, failure) =
-        lifecycle::start(&config, enabled, &handle, writer_only(&pool), None).await;
+        lifecycle::start(&config, enabled, &handle, None, writer_only(&pool, &handle)).await;
     let reported = failure.expect("the startup probe reports the unavailable database");
     assert!(reported.is_connection_failure());
     assert_eq!(
@@ -269,6 +286,37 @@ async fn finish_retains_the_database_on_a_tolerated_connection_failure() {
     opened.running.shutdown().await;
     drop(opened.handle);
     assert_eq!(refresh.stops.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn open_puts_the_serving_reconnect_on_the_handle() {
+    let refused = RefusedPort::bind().unwrap();
+    let (_refresh, trait_refresh) = counting_refresh();
+    let (running, handle) = closed_pool_running(refused.address.port(), trait_refresh);
+    assert!(handle.reconnect.is_none());
+    let config = finish_config(true);
+    let url = SecretString::from("postgres://startup.example/proxy");
+    let opened = finish(&config, lifecycle_inputs(), running, handle, Some(url))
+        .await
+        .expect("the connected database is retained");
+    let reconnect = opened
+        .handle
+        .reconnect
+        .as_ref()
+        .expect("finish puts the serving reconnect on the handle");
+    let engine = reconnect.policy.engine();
+    let writer = &opened.running.pool.as_ref().unwrap().writer;
+    assert!(Arc::ptr_eq(&engine.pool, writer));
+    assert!(Arc::ptr_eq(
+        &engine.availability,
+        &opened.handle.availability
+    ));
+    assert!(engine.reader.is_none());
+    assert_eq!(reconnect.settings, config.sections.auth_reconnect);
+    let kept = reconnect.url.as_ref().map(ExposeSecret::expose_secret);
+    assert_eq!(kept, Some("postgres://startup.example/proxy"));
+    opened.lifecycle.stop().await;
+    opened.running.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -352,7 +400,7 @@ async fn readiness_reports_failures_with_their_probe_duration() {
     let pool = stalled_pool();
     let config = load_config("", &[]);
     let (active, failure) =
-        lifecycle::start(&config, inputs, &handle, writer_only(&pool), None).await;
+        lifecycle::start(&config, inputs, &handle, None, writer_only(&pool, &handle)).await;
     assert!(matches!(
         failure,
         Some(lifecycle::LifecycleDatabaseError::Timeout)
@@ -375,8 +423,8 @@ async fn cancelling_startup_drops_the_watchdog_and_views() {
         &config,
         lifecycle_inputs(),
         &handle,
-        writer_only(&pool),
         None,
+        writer_only(&pool, &handle),
     );
     let Err(_elapsed) = timeout(Duration::from_millis(100), start).await else {
         panic!("the readiness retry should still be pending");
@@ -420,14 +468,15 @@ async fn planned_replacement_suppresses_only_the_recovered_probe() {
     let handle = DatabaseHandle {
         availability: Arc::new(Availability::default()),
         store: Arc::new(pool.store()),
+        reconnect: None,
     };
     let config = load_config("", &[]);
     let mut starting = Box::pin(lifecycle::start(
         &config,
         inputs,
         &handle,
-        writer_only(&pool),
         None,
+        writer_only(&pool, &handle),
     ));
     // The failed first probe has queued a report but has not yet yielded to it.
     assert!(starting.as_mut().now_or_never().is_none());
@@ -624,8 +673,8 @@ async fn dropping_startup_cancels_pending_reports() {
         &config,
         inputs,
         &handle,
-        writer_only(&pool),
         None,
+        writer_only(&pool, &handle),
     ));
     match select(Box::pin(entered.notified()), &mut start).await {
         Either::Left(_) => {}
@@ -646,7 +695,7 @@ async fn stop_drains_pending_reports_without_waiting_for_the_callback() {
     let handle = unavailable_handle();
     let pool = unreachable_pool();
     let (active, failure) =
-        lifecycle::start(&config, inputs, &handle, writer_only(&pool), None).await;
+        lifecycle::start(&config, inputs, &handle, None, writer_only(&pool, &handle)).await;
     assert!(failure.is_some());
     entered.notified().await;
     timeout(Duration::from_millis(100), active.stop())
@@ -891,4 +940,35 @@ async fn open_database_opens_no_read_replica_for_an_empty_url() {
     assert!(alone.running.pool.as_ref().unwrap().reader.is_none());
     assert!(ptr::eq(alone.client().reader, alone.handle.store.as_ref()));
     close_opened(alone, writer).await;
+}
+
+#[tokio::test]
+async fn open_database_fails_on_conflicting_token_switches() {
+    let pairs = [
+        (
+            "DATABASE_URL",
+            "postgresql://user:password@db.example.com/proxy",
+        ),
+        ("IAM_TOKEN_DB_AUTH", "true"),
+        ("AZURE_POSTGRESQL_AUTH", "true"),
+    ];
+    let result = open_database(
+        &load_config("", &pairs),
+        &environment_map(&pairs),
+        None,
+        Arc::new(Availability::default()),
+        lifecycle_inputs(),
+    )
+    .await;
+    let Err(DatabaseStepError::Prepare(DatabasePrepareError::TokenAuth(
+        ProductionTokenError::Strategy {
+            source: DatabaseTokenError::Conflict { message },
+        },
+    ))) = result
+    else {
+        panic!(
+            "conflicting database token switches fail during preparation with the conflict cause"
+        );
+    };
+    assert!(message.contains("IAM_TOKEN_DB_AUTH and AZURE_POSTGRESQL_AUTH are both enabled"));
 }

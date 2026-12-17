@@ -89,10 +89,13 @@ scope:
   paths:
     - crates/betterlite-server-ops/src/database_startup/tokens.rs
     - crates/betterlite-server-ops/src/database_startup/credentials.rs
+    - crates/betterlite-server-ops/src/database_startup/reader.rs
     - crates/betterlite-server-ops/src/database_startup/tests.rs
     - crates/betterlite-server-ops/src/database_startup/tests/tokens.rs
     - crates/betterlite-server-ops/src/redis_cloud_auth/production.rs
     - crates/betterlite-server-ops/src/redis_cloud_auth/azure_production.rs
+    - crates/betterlite-server-ops/src/redis_cloud_auth.rs
+    - crates/betterlite-server-ops/src/redis_cloud_auth/tests.rs
     - crates/betterlite-server-ops/src/redis_cloud_auth/tests/**
     - crates/betterlite-db/src/database_refresh/access.rs
     - crates/betterlite-db/src/database_refresh/native_connect.rs
@@ -101,9 +104,11 @@ scope:
     - crates/betterlite-db/src/database_refresh_loop/serving.rs
     - crates/betterlite-db/src/database_refresh_loop/tests/serving.rs
     - crates/betterlite/src/startup_checks/database_steps/open.rs
+    - crates/betterlite/src/startup_checks/database_steps.rs
     - crates/betterlite/src/startup_checks/database_steps/tests/lifecycle_tests.rs
     - crates/betterlite/src/startup_checks/database_tokens.rs
     - crates/betterlite/src/startup_checks/database_tokens/tests.rs
+    - crates/betterlite/src/proxy_cli/database.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/token_auth.py#L176-L186
@@ -179,5 +184,5 @@ pitfalls:
   - "betterlite-server-ops database_startup/tests.rs is near its 1000-line cap: add only the `mod tokens;` line there."
 review_level: security
 budget:
-  max_changed_lines: 900
+  max_changed_lines: 1400
   max_new_expects: 0

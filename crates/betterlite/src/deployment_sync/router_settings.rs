@@ -22,12 +22,16 @@ pub(super) async fn add_router_settings_from_db(
     }
     let row = sync.ports.config_params.read("router_settings").await?;
     let resolved = {
-        let mut state = sync.ports.overlay.lock().await;
-        state
-            .config
+        let state = sync.ports.overlay.lock().await;
+        let live = state.live_config();
+        let mut config = live.lock().await;
+        config
             .router_settings
             .apply_db_row(DbRow::RouterSettings, settings_mapping(row.as_ref()));
-        state.config.router_settings.resolved()
+        let resolved = config.router_settings.resolved();
+        drop(config);
+        drop(state);
+        resolved
     };
     if resolved.is_empty() {
         return Ok(());

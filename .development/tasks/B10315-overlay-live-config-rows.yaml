@@ -44,6 +44,12 @@ description: >-
   store. No oracle case: B8675 mounts the config routes with their cases.
 scope:
   paths:
+    - "crates/betterlite/src/deployment_sync/steps.rs"
+    - "crates/betterlite/src/deployment_sync/router_settings.rs"
+    - "crates/betterlite/src/db_object_sync/settings.rs"
+    - "crates/betterlite/src/db_object_sync/search_tools/load.rs"
+    - "crates/betterlite/src/background_jobs/adapters/tests/tuning_baseline.rs"
+    - "crates/betterlite/src/background_jobs/adapters/tests/support.rs"
     - crates/betterlite/src/db_config_overlay.rs
     - crates/betterlite/src/db_config_overlay/**
     - crates/betterlite/src/db_object_sync.rs

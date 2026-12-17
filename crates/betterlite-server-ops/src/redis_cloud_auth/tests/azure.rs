@@ -62,7 +62,7 @@ fn managed_identity_chain() -> ChainEnvironment {
     }
 }
 
-fn production_io(token_body: &'static str, rounds: usize) -> Arc<FakeIo> {
+pub(crate) fn production_io(token_body: &'static str, rounds: usize) -> Arc<FakeIo> {
     let openid = r#"{"issuer":"https://login.microsoftonline.com/tenant/v2.0","authorization_endpoint":"https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize","token_endpoint":"https://login.microsoftonline.com/tenant/oauth2/v2.0/token"}"#;
     let mut replies = Vec::new();
     for _round in 0..rounds {
@@ -80,7 +80,7 @@ fn production_io(token_body: &'static str, rounds: usize) -> Arc<FakeIo> {
     Arc::new(FakeIo::new(replies, Vec::new()))
 }
 
-fn production_grants(
+pub(crate) fn production_grants(
     io: &Arc<FakeIo>,
     chain_environment: ChainEnvironment,
 ) -> SdkAzureGrants<FakeIo> {

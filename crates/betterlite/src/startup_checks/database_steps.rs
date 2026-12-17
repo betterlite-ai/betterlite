@@ -1,5 +1,5 @@
 use self::lifecycle::postgres::report_reader_failure;
-use self::lifecycle::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleInputs, ServingPools};
+use self::lifecycle::{LIFECYCLE_OPERATION_TIMEOUT, LifecycleInputs};
 use self::migrations::{RotationOutcome, StoredValuesFailure};
 use self::redis_settings::RedisSettingsStore;
 use crate::deployment_sync::ports::DatabaseHandle;
@@ -12,7 +12,6 @@ use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::database_reencryption::runner::MigrationRequest;
 use betterlite_db::database_refresh::handle::PoolHandle as _;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::db_lifecycle::DatabaseFailure as _;
 use betterlite_db::migration_ledger::lock::LockError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::stored_cipher::DbCipher;
@@ -35,9 +34,10 @@ use betterlite_server_ops::coord_redis_boot::error::CoordRedisError;
 use betterlite_server_ops::coord_redis_boot::init::{buffer_redis, init_from_db};
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisBlock;
 use betterlite_server_ops::coordination_redis_settings::store::persisted_settings;
-use betterlite_server_ops::database_startup::native::{NativeDatabase, Running};
+use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::database_startup::refresh::PoolCredentials;
 use betterlite_server_ops::database_startup::serving::StartupError;
+use betterlite_server_ops::database_startup::tokens::ProductionTokenError;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use betterlite_server_ops::redis_cache_wiring::hooks::{
     CallIdGenerator, ServiceEventHooks, ServiceEventHooksError,
@@ -58,7 +58,7 @@ mod tests;
 #[derive(Debug, Error)]
 pub enum DatabaseStepError {
     #[error("the database startup could not be prepared")]
-    Prepare(#[from] LockError),
+    Prepare(#[from] DatabasePrepareError),
     #[error("the database startup failed")]
     Start(#[from] Box<StartupError>),
     #[error("the database startup opened no connection pool")]
@@ -79,6 +79,14 @@ pub enum DatabaseStepError {
     RedisHooks(#[from] ServiceEventHooksError),
     #[error("the database lifecycle startup failed")]
     Lifecycle(#[from] Box<lifecycle::LifecycleDatabaseError>),
+}
+
+#[derive(Debug, Error)]
+pub enum DatabasePrepareError {
+    #[error(transparent)]
+    Lock(#[from] LockError),
+    #[error(transparent)]
+    TokenAuth(#[from] ProductionTokenError),
 }
 pub struct OpenDatabase {
     pub running: Running,
@@ -106,18 +114,11 @@ pub async fn open_database(
     };
     startup.database_url = Some(url.clone());
     startup.direct_url = settings::environment_url(environment, "DIRECT_URL");
-    let pools = open::pool_inputs(environment, credentials, &availability);
+    let resolved = open::resolve_credentials(config, environment, credentials)?;
+    let pools = open::pool_inputs(environment, Some(resolved), &availability);
     let reader = open::probe_lifecycle_reader(&inputs, &pools).await;
-    let database = NativeDatabase::packaged(startup, pools)?;
-    let mut running = match database.with_reader_status(reader.up).start().await {
-        Ok(running) => running,
-        Err(error) if settings::outage_tolerated(config) && error.is_connection_failure() => {
-            tracing::warn!(
-                "database connection failed before setup; continuing without a database because allow_requests_on_db_unavailable is enabled"
-            );
-            return Ok(None);
-        }
-        Err(error) => return Err(DatabaseStepError::Start(Box::new(error))),
+    let Some(mut running) = open::start_database(config, startup, pools, reader.up).await? else {
+        return Ok(None);
     };
     let Some(serving) = &running.pool else {
         running.close().await;
@@ -133,44 +134,11 @@ pub async fn open_database(
     let handle = DatabaseHandle {
         store: Arc::new(serving.writer.store()),
         availability,
+        reconnect: None,
     };
-    finish(config, inputs, running, handle, Some(url))
+    open::finish(config, inputs, running, handle, Some(url))
         .await
         .map(Some)
-}
-async fn finish(
-    config: &Config,
-    inputs: LifecycleInputs,
-    running: Running,
-    handle: DatabaseHandle,
-    url: Option<SecretString>,
-) -> Result<OpenDatabase, DatabaseStepError> {
-    let state = Arc::clone(&inputs.state);
-    let Some(serving) = running.pool.as_ref() else {
-        running.shutdown().await;
-        return Err(DatabaseStepError::NoPool);
-    };
-    let pools = ServingPools {
-        writer: &serving.writer,
-        reader: serving.reader.as_ref(),
-    };
-    let (lifecycle, failure) = lifecycle::start(config, inputs, &handle, pools, url).await;
-    if let Some(source) = failure {
-        if !settings::outage_tolerated(config) || !source.is_connection_failure() {
-            lifecycle.stop().await;
-            running.shutdown().await;
-            return Err(DatabaseStepError::Lifecycle(Box::new(source)));
-        }
-        tracing::warn!(
-            "Retaining the connected Prisma client after a post-connect startup step failed: {source}. The DB health watchdog keeps probing and reconnects once the database recovers."
-        );
-    }
-    Ok(OpenDatabase {
-        running,
-        handle,
-        lifecycle,
-        state,
-    })
 }
 pub async fn run_migrations(
     handle: &DatabaseHandle,

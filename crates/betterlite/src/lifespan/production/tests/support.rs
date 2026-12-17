@@ -156,6 +156,7 @@ pub(super) fn empty_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     }
 }
 

@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use betterlite_auth::fallback_budget::RouterFallbackBudgetCheck;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
@@ -139,6 +140,8 @@ pub struct DeploymentSyncPorts {
 pub struct DatabaseHandle {
     pub store: Arc<PostgresStore>,
     pub availability: Arc<Availability>,
+    // the one reconnect the database opened with; a handle over no serving pool has none
+    pub reconnect: Option<Arc<ServingReconnect>>,
 }
 
 impl DatabaseHandle {
