@@ -1,13 +1,20 @@
+use std::future::Future;
 use std::process;
 
 use betterlite_logging::metrics_cleanup::mark_worker_exit;
 use betterlite_server_management::python_hooks::PythonHooks;
 
-use crate::lifespan::error::LifespanError;
+use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::{ShutdownStep, ShutdownSteps};
 use crate::lifespan::startup::Started;
 
 const LANGFUSE_INCOMPLETE: &str = "Langfuse shutdown flush incomplete: a channel did not finish within 10000ms or a batch was rejected (see the export errors above); remaining spans are left to the background exporter";
+
+macro_rules! step {
+    ($step:ident => $call:expr) => {
+        guarded(ShutdownStep::$step, $call).await?
+    };
+}
 
 pub struct ShutdownInputs<'steps> {
     pub steps: &'steps dyn ShutdownSteps,
@@ -39,82 +46,114 @@ struct Runner<'steps> {
     started: Started,
 }
 
-impl Runner<'_> {
-    async fn sequence(&self) -> Result<(), LifespanError> {
-        let database = self.started.database;
-        if self.started.model_info {
-            self.step(ShutdownStep::RemoveModelInfoJob).await?;
+async fn guarded<F>(step: ShutdownStep, future: F) -> Result<(), LifespanError>
+where
+    F: Future<Output = Result<(), StepError>>,
+{
+    match step.tolerated_message() {
+        Some(message) => {
+            if let Err(error) = future.await {
+                tracing::error!("{message}: {error}");
+            }
+            Ok(())
         }
-        self.step(ShutdownStep::PauseScheduledJobs).await?;
-        self.step(ShutdownStep::StartShutdown).await?;
-        self.step(ShutdownStep::WaitForDrain).await?;
-        self.database_steps(
-            database,
-            &[
-                ShutdownStep::StopTokenRefresh,
-                ShutdownStep::StopHealthWatchdog,
-                ShutdownStep::StopViewSetup,
-            ],
-        )
-        .await?;
-        self.step(ShutdownStep::DrainSpendProducer).await?;
-        self.database_steps(
-            database,
-            &[
-                ShutdownStep::StopInFlightJobs,
-                ShutdownStep::FlushSpendCounters,
-                ShutdownStep::DrainSpendLogs,
-            ],
-        )
-        .await?;
-        self.step(ShutdownStep::StopConfigSync).await?;
-        self.step(ShutdownStep::StopAuthInvalidation).await?;
+        None => future.await.map_err(LifespanError::from),
+    }
+}
+
+impl Runner<'_> {
+    async fn sequence(&mut self) -> Result<(), LifespanError> {
+        let database = self.started.database;
+        let started = self.start_steps().await;
+        self.stop_worker_tasks().await;
+        started?;
+        if database {
+            self.database_early_steps().await?;
+        }
+        self.finish_steps(database).await?;
         self.shutdown_event(database).await?;
         self.langfuse().await;
         Ok(())
     }
 
-    // a database-gated group of steps, for the two blocks LiteLLM wraps in `if db`
-    async fn database_steps(
-        &self,
-        database: bool,
-        steps: &[ShutdownStep],
-    ) -> Result<(), LifespanError> {
-        if database {
-            for step in steps {
-                self.step(*step).await?;
-            }
+    async fn start_steps(&mut self) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
+        if let Some(job) = self.started.model_info.as_mut() {
+            step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.scheduler.as_mut()));
         }
+        step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.scheduler.as_mut()));
+        step!(StartShutdown => steps.start_shutdown(&self.started.shutdown_state));
+        step!(WaitForDrain => steps.wait_for_drain(&self.started.shutdown_state));
         Ok(())
     }
 
-    async fn shutdown_event(&self, database: bool) -> Result<(), LifespanError> {
+    async fn stop_worker_tasks(&self) {
+        self.started.health_cancel.cancel();
+        self.started.tasks.close();
+        self.started.tasks.wait().await;
+    }
+
+    async fn finish_steps(&mut self, database: bool) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
+        step!(DrainSpendProducer => steps.drain_spend_producer(self.started.spend_producer.as_deref()));
+        if database {
+            self.database_spend_steps().await?;
+        }
+        step!(StopConfigSync => steps.stop_config_sync(self.started.deployment_sync.as_ref()));
+        step!(StopAuthInvalidation => steps.stop_auth_invalidation(self.started.deployment_sync.as_ref()));
+        Ok(())
+    }
+
+    async fn database_early_steps(&mut self) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
+        if let Some(running) = self.started.running.as_mut() {
+            step!(StopTokenRefresh => steps.stop_token_refresh(running));
+        }
+        if let Some(lifecycle) = self.started.lifecycle.as_ref() {
+            step!(StopHealthWatchdog => steps.stop_health_watchdog(lifecycle));
+        }
+        step!(StopViewSetup => steps.stop_view_setup());
+        Ok(())
+    }
+
+    async fn database_spend_steps(&mut self) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
+        let scheduler = self.started.scheduler.as_mut();
+        step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, &self.started.environment));
+        let runtime = self.started.spend_runtime.as_ref();
+        step!(FlushSpendCounters => steps.flush_spend_counters(runtime));
+        step!(DrainSpendLogs => steps.drain_spend_logs(runtime));
+        Ok(())
+    }
+
+    async fn shutdown_database(&mut self) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
+        if let Some(running) = self.started.running.as_mut() {
+            step!(DeregisterHeartbeat => steps.deregister_heartbeat(running));
+        }
+        if let Some(handle) = self.started.database_handle.as_ref() {
+            step!(FlushGatewayRequests => steps.flush_gateway_requests(handle, &self.started.gateway_requests));
+        }
+        tracing::debug!("Disconnecting from Prisma");
+        let Some(running) = self.started.running.as_mut() else {
+            return Ok(());
+        };
+        step!(DisconnectDatabase => steps.disconnect_database(running));
+        Ok(())
+    }
+
+    async fn shutdown_event(&mut self, database: bool) -> Result<(), LifespanError> {
+        let steps = self.inputs.steps;
         tracing::info!("Shutting down LiteLLM Proxy Server");
         if database {
-            self.step(ShutdownStep::DeregisterHeartbeat).await?;
-            self.step(ShutdownStep::FlushGatewayRequests).await?;
-            tracing::debug!("Disconnecting from Prisma");
-            self.step(ShutdownStep::DisconnectDatabase).await?;
+            self.shutdown_database().await?;
         }
-        self.step(ShutdownStep::DrainPostCallRedisBatches).await?;
-        self.step(ShutdownStep::DisconnectResponseCache).await?;
-        self.step(ShutdownStep::CloseJwtHandler).await?;
-        self.step(ShutdownStep::CloseWriterClient).await?;
-        self.step(ShutdownStep::BillingMetricsShutdown).await?;
+        step!(DrainPostCallRedisBatches => steps.drain_post_call_redis_batches());
+        step!(DisconnectResponseCache => steps.disconnect_response_cache(&self.started.cache_writes, self.started.cache_runtime.as_ref()));
+        step!(CloseJwtHandler => steps.close_jwt_handler(&self.started.jwt_handler));
+        step!(CloseWriterClient => steps.close_writer_client());
+        step!(BillingMetricsShutdown => steps.billing_metrics_shutdown(self.started.billing_registry.as_ref()));
         Ok(())
-    }
-
-    // the six steps LiteLLM wraps in try/except log and let shutdown continue
-    async fn step(&self, step: ShutdownStep) -> Result<(), LifespanError> {
-        match step.tolerated_message() {
-            Some(message) => {
-                if let Err(error) = self.inputs.steps.run(step).await {
-                    tracing::error!("{message}: {error}");
-                }
-                Ok(())
-            }
-            None => Ok(self.inputs.steps.run(step).await?),
-        }
     }
 
     async fn langfuse(&self) {
