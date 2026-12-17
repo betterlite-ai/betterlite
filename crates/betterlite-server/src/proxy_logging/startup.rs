@@ -1,25 +1,27 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use betterlite_config::sections::alert_settings::args::RawAlertingArgs;
-use betterlite_config::sections::alert_settings::digest::RawAlertTypeConfig;
+use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::alert_settings::types::AlertType;
-use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_config::sections::callback_settings;
-use betterlite_logging::alert_dispatch::destination::AlertDestination;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::callback_config::FeatureFlags;
+use betterlite_logging::hanging_requests::clock::Clock;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_redis::redis_cache::RedisCache;
 use indexmap::IndexMap;
+use tokio_util::task::TaskTracker;
 
+use crate::alerting::runtime::options::RuntimeOptions;
 use crate::alerting::runtime::update::RuntimeUpdate;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::proxy_logging::adapters::limiter::legacy::slot::InstalledLimiter;
-use crate::proxy_logging::state::{CallbackEntry, ProxyLogging, ProxyLoggingError, values};
+use crate::proxy_logging::state::{
+    CallbackEntry, ProxyLogging, ProxyLoggingError, ProxyLoggingParts, ProxyLoggingUpdate, values,
+};
 use crate::router_views::RouterViews;
 
 // LiteLLM's register_callback_loggers takes the whole config so each list keeps its source order
@@ -69,16 +71,29 @@ pub(crate) struct StartedFlags {
     pub(crate) deprecation: AtomicBool,
 }
 
-// an absent field leaves the stored value alone
-#[derive(Default)]
-pub struct ProxyLoggingUpdate {
-    pub alerting: Option<Vec<AlertDestination>>,
-    pub alerting_threshold: Option<f64>,
-    pub alert_types: Option<Vec<AlertType>>,
-    pub alerting_args: Option<RawAlertingArgs>,
-    pub alert_to_webhook_url: Option<BTreeMap<AlertType, RawWebhookUrl>>,
-    pub alert_type_config: Option<BTreeMap<AlertType, RawAlertTypeConfig>>,
-    pub redis_cache: Option<Arc<RedisCache>>,
+impl ProxyLoggingParts {
+    // LiteLLM's __init__ defaults; the caller overrides the fields load_config changes
+    #[must_use]
+    pub fn new(
+        environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+        client: ProxiedClient,
+        clock: Clock,
+        tasks: TaskTracker,
+    ) -> Self {
+        let mut runtime = RuntimeOptions::standalone(environment, client, clock, tasks);
+        // LiteLLM's __init__ leaves alerting None until a config sets it
+        runtime.alerting = None;
+        Self {
+            runtime,
+            database_present: false,
+            configured_callbacks: Vec::new(),
+            service_logging: None,
+            hook_parts: None,
+            scheduled_alerts: None,
+            redis_attachments: Vec::new(),
+            request_status_writer: None,
+        }
+    }
 }
 
 // LiteLLM's startup_event minus _init_litellm_callbacks, which B8742 calls before the listener opens
