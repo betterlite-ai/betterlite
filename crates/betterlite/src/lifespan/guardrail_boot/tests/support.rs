@@ -31,8 +31,7 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
-use betterlite_server_guardrails::guardrail_dispatch::classes::ClassStore;
-use betterlite_server_guardrails::guardrail_dispatch::ports::{ClassPorts, VertexCredentials};
+use betterlite_server_guardrails::guardrail_dispatch::ports::{ClassPortInputs, VertexCredentials};
 use betterlite_server_guardrails::guardrail_dispatch::semantic::EmbedderSlot;
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
@@ -91,10 +90,10 @@ fn outbound() -> (ProxiedClient, AwsCredentialChain) {
     (client, aws)
 }
 
-fn ports() -> ClassPorts {
+fn ports() -> ClassPortInputs {
     let (client, aws) = outbound();
     let (vertex_clock, executor) = credential_parts(&config_from("{}"), &client, &aws);
-    ClassPorts {
+    ClassPortInputs {
         client,
         tls: TlsPolicy {
             verification: Verification::Enabled,
@@ -131,10 +130,6 @@ fn ports() -> ClassPorts {
     }
 }
 
-pub(crate) fn class_store() -> Arc<ClassStore> {
-    Arc::new(ClassStore::new(ports()))
-}
-
 pub(crate) fn config_with_lookup(source: &str, pairs: &[(&str, &str)]) -> Config {
     ConfigLoader {
         lookup: environment(pairs),
@@ -155,7 +150,7 @@ pub(crate) fn boot_guardrail_config(
         config,
         environment: variables,
         tool_policies: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
-        classes: class_store(),
+        class_ports: ports(),
         store_slot: Arc::new(OnceLock::new()),
         availability: Arc::new(Availability::default()),
         usage: Arc::new(Mutex::new(None)),

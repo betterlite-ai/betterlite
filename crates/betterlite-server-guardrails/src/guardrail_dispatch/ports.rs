@@ -25,7 +25,7 @@ use uuid::Uuid;
 use super::semantic::EmbedderSlot;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
-pub struct ClassPorts {
+pub struct ClassPortInputs {
     pub client: ProxiedClient,
     pub tls: TlsPolicy,
     pub token: PreCallToken,
@@ -47,6 +47,80 @@ pub struct ClassPorts {
     pub routes: Arc<RouteCatalog>,
     pub legacy_guardrails: legacy_guardrails::Settings,
     pub add_function_to_prompt: bool,
+}
+
+pub struct ClassPorts {
+    pub stream_parts: Arc<StreamParts>,
+    pub client: ProxiedClient,
+    pub tls: TlsPolicy,
+    pub token: PreCallToken,
+    pub secrets: Arc<dyn SecretLookup + Send + Sync>,
+    pub embedder: Arc<EmbedderSlot>,
+    pub tool_cache: Arc<DualLocalCache>,
+    pub presidio: presidio_runtime::Settings,
+    pub xecguard: xecguard_runtime::Settings,
+    pub clock: Arc<dyn InvocationClock>,
+    pub sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
+    pub environment: Arc<dyn EnvironmentLookup>,
+    // LITELLM_STRICT_GUARDRAIL_MODES, which the vendor constructors hand to GuardrailBase
+    pub strict_modes: bool,
+    pub aws: AwsCredentialChain,
+    pub vertex: VertexCredentials,
+    // the proxy's internal usage cache, where Bedrock's incremental scan remembers scanned segments
+    pub usage_cache: Arc<DualCache<LocalMemoryOps>>,
+    pub catalog: Arc<ModelCatalog>,
+    pub routes: Arc<RouteCatalog>,
+    pub legacy_guardrails: legacy_guardrails::Settings,
+    pub add_function_to_prompt: bool,
+}
+
+impl ClassPortInputs {
+    #[must_use]
+    pub fn with_stream_parts(self, stream_parts: Arc<StreamParts>) -> ClassPorts {
+        let Self {
+            client,
+            tls,
+            token,
+            secrets,
+            embedder,
+            tool_cache,
+            presidio,
+            xecguard,
+            clock,
+            sink,
+            environment,
+            strict_modes,
+            aws,
+            vertex,
+            usage_cache,
+            catalog,
+            routes,
+            legacy_guardrails,
+            add_function_to_prompt,
+        } = self;
+        ClassPorts {
+            stream_parts,
+            client,
+            tls,
+            token,
+            secrets,
+            embedder,
+            tool_cache,
+            presidio,
+            xecguard,
+            clock,
+            sink,
+            environment,
+            strict_modes,
+            aws,
+            vertex,
+            usage_cache,
+            catalog,
+            routes,
+            legacy_guardrails,
+            add_function_to_prompt,
+        }
+    }
 }
 
 pub struct VertexCredentials {

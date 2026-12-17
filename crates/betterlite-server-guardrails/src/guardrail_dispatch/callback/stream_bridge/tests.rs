@@ -6,7 +6,6 @@ use std::io;
 use std::net::SocketAddr;
 use std::str;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
 use axum::routing::post;
@@ -35,7 +34,7 @@ use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrail_dispatch::classes::GuardrailClasses;
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::stream::VendorStream;
-use crate::guardrail_dispatch::tests::test_ports::{ports, stream_parts};
+use crate::guardrail_dispatch::tests::test_ports::{clock, ports, stream_parts};
 use crate::guardrail_dispatch::tests::{install, runtime};
 use crate::guardrail_dispatch::vendor_hook::{HookFuture, VendorHook};
 use crate::guardrails::callback_caps::caps::IteratorKind;
@@ -204,6 +203,7 @@ fn live_callback(live: Arc<LiveGuardrail>, base: Arc<GuardrailBase>) -> LiveCall
         token: PreCallToken("bridge".to_owned()),
         scoping: CallbackScoping::default(),
         stream_parts: stream_parts(),
+        clock: clock(),
     }
 }
 
@@ -449,22 +449,8 @@ fn analyzed(probe: &ProbeServer) -> Vec<String> {
 }
 
 #[test]
-fn bridge_unix_seconds_returns_the_current_time() {
-    let before = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("the clock is after the unix epoch")
-        .as_secs();
-    let seconds = unix_seconds();
-    let after = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("the clock is after the unix epoch")
-        .as_secs();
-    let lowest = i64::try_from(before).expect("the current time fits in i64");
-    let highest = i64::try_from(after).expect("the current time fits in i64");
-    assert!(
-        (lowest..=highest).contains(&seconds),
-        "{seconds} is outside {lowest}..={highest}"
-    );
+fn bridge_unix_seconds_uses_the_invocation_clock() {
+    assert_eq!(unix_seconds(clock().as_ref()), 0_i64);
 }
 
 #[tokio::test]
@@ -602,6 +588,10 @@ async fn bridge_tool_permission_denies_streamed_tool_call() {
                 .to_owned()
         ))
     );
+    assert_eq!(
+        chunk.get("created"),
+        Some(&GuardrailValue::SignedInteger(0_i64))
+    );
 }
 
 #[tokio::test]
@@ -695,6 +685,10 @@ async fn bridge_presidio_masks_entity_in_openai_stream() {
     assert_eq!(
         chunk.get("object"),
         Some(&GuardrailValue::Text("chat.completion.chunk".to_owned()))
+    );
+    assert_eq!(
+        chunk.get("created"),
+        Some(&GuardrailValue::SignedInteger(0_i64))
     );
     let choice = first_choice(&chunk);
     assert_eq!(

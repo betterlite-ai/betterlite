@@ -35,6 +35,7 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::guardrails::hook_execution::bridge::{metadata_buckets, write_buckets};
 use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream, IteratorCall};
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
 pub struct LiveCallback {
     pub(super) live: Arc<LiveGuardrail>,
@@ -42,6 +43,7 @@ pub struct LiveCallback {
     pub(super) token: PreCallToken,
     pub(super) scoping: CallbackScoping,
     pub(super) stream_parts: Arc<StreamParts>,
+    pub(super) clock: Arc<dyn InvocationClock>,
 }
 
 impl LiveCallback {

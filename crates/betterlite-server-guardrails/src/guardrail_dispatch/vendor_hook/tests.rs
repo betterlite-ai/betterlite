@@ -42,7 +42,7 @@ use super::super::callback::LiveCallback;
 use super::super::classes::GuardrailClasses;
 use super::super::live::LiveGuardrail;
 use super::super::stream::{PresidioStream, StreamCall, VendorStream};
-use super::super::tests::test_ports::{ports, stream_parts};
+use super::super::tests::test_ports::{clock, ports, stream_parts};
 use super::super::tests::{NoAssembly, PERMISSION, install, row, runtime};
 use super::contract_hook::ContractHook;
 use super::{HookFuture, SharedEnvironment, VendorHook};
@@ -215,6 +215,7 @@ fn vendor_callback(hook: Box<dyn VendorHook>) -> LiveCallback {
         token: PreCallToken("seam".to_owned()),
         scoping: CallbackScoping::default(),
         stream_parts: stream_parts(),
+        clock: clock(),
     }
 }
 

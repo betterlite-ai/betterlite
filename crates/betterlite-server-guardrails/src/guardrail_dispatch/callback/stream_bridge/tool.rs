@@ -34,7 +34,7 @@ async fn run_tool(
         counter: &callback.stream_parts.counter,
         redactor: Arc::clone(&callback.stream_parts.redactor),
         ids: callback.stream_parts.ids.as_ref(),
-        now: unix_seconds(),
+        now: unix_seconds(callback.clock.as_ref()),
     };
     let call: StreamCall<'_, GuardStreamAssembly> = StreamCall::ToolPermission(ToolStream {
         limits: StreamBufferLimits::default(),

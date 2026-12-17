@@ -34,7 +34,7 @@ async fn run_presidio(
 ) -> Result<Option<Receiver<StreamItem>>, GuardrailFailure> {
     let assembly = GuardStreamAssembly {
         parts: Arc::clone(&callback.stream_parts),
-        now: unix_seconds(),
+        now: unix_seconds(callback.clock.as_ref()),
     };
     let call = StreamCall::Presidio(PresidioStream {
         data: request_data,

@@ -124,9 +124,15 @@ pub(in crate::guardrail_dispatch) fn stream_parts() -> Arc<StreamParts> {
     load_stream_parts(fixed_id).unwrap()
 }
 
+pub(in crate::guardrail_dispatch) fn clock() -> Arc<dyn InvocationClock> {
+    Arc::new(TestClock)
+}
+
 pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {
     let (client, aws) = outbound();
+    let clock = clock();
     ClassPorts {
+        stream_parts: stream_parts(),
         client,
         tls: TlsPolicy {
             verification: Verification::Enabled,
@@ -143,7 +149,7 @@ pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {
         }),
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
-        clock: Arc::new(TestClock),
+        clock: Arc::clone(&clock),
         sink: Arc::new(NoSpans),
         embedder: Arc::new(EmbedderSlot::new()),
         tool_cache: tool_cache(),

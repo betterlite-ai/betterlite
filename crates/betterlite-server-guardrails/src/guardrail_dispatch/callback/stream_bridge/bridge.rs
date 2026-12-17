@@ -1,6 +1,6 @@
 use std::future::poll_fn;
 use std::task::{Context, Poll};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
@@ -13,6 +13,7 @@ use super::convert::{FeedEvent, OutputItem};
 use crate::guardrail_dispatch::vendor_hook::HookFuture;
 use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream};
 use crate::guardrails::proxy_stream_wrapper::error::StreamWrapError;
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_stream::StreamOutput;
 use crate::guardrails::unified_stream::error::StreamLoopError;
 use crate::guardrails::unified_stream_hook::error::StreamHookError;
@@ -24,8 +25,9 @@ type HookFailure = StreamHookError<StreamWrapError>;
 
 pub(super) static NO_COSTS: NoCosts = NoCosts;
 
-pub(super) fn unix_seconds() -> i64 {
-    let seconds = SystemTime::now()
+pub(super) fn unix_seconds(clock: &dyn InvocationClock) -> i64 {
+    let seconds = clock
+        .now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
