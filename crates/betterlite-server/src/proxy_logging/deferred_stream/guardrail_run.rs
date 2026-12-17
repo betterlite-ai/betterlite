@@ -164,11 +164,13 @@ fn mark_blocked(logging: &Mutex<LoggingState>) {
     if *metadata == Json::Null {
         *metadata = Json::Object(IndexMap::new());
     }
-    if let Json::Object(fields) = metadata {
-        fields.insert("guardrail_blocked".to_owned(), Json::Bool(true));
-    } else {
+    let Json::Object(fields) = metadata else {
+        drop(state);
         tracing::error!(
             "the guardrail block was not recorded: model_call_details.metadata is not an object"
         );
-    }
+        return;
+    };
+    fields.insert("guardrail_blocked".to_owned(), Json::Bool(true));
+    drop(state);
 }

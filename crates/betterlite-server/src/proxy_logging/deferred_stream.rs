@@ -141,8 +141,13 @@ impl ParkedStreamLogging for RequestParking {
 
     fn parked_assembled(&self) -> Option<Json> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let assembled = state.parked.assembled.as_ref()?;
-        Some(assembled.response.clone())
+        let response = state
+            .parked
+            .assembled
+            .as_ref()
+            .map(|assembled| assembled.response.clone());
+        drop(state);
+        response
     }
 
     fn take_deferred(&self) -> Option<StreamLoggingJob> {
@@ -151,9 +156,7 @@ impl ParkedStreamLogging for RequestParking {
             .parked_job
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if state.parked.on_complete.is_none() {
-            return None;
-        }
+        state.parked.on_complete.as_ref()?;
         let args = match state.parked.assembled.take() {
             Some(assembled) => ParkedArgs::Assembled(assembled),
             None => ParkedArgs::Job(parked_job.take()?),
@@ -198,16 +201,14 @@ impl ParkedStreamLogging for RequestParking {
             }
         };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let cost = match compute_response_cost(self.costs.as_ref(), assembled, &state.model, &state)
-        {
-            Ok(priced) => Some(priced),
-            Err(error) => {
-                tracing::warn!(%error, "the parked stream's response cost could not be computed");
-                None
-            }
-        };
+        let priced = compute_response_cost(self.costs.as_ref(), assembled, &state.model, &state);
+        let cost = priced.as_ref().ok().copied();
         // ast-grep-ignore: no-long-names - B3632's free function name
         record_assembled_response_for_failure(&mut state, &AssembledUsage(usage), |_response| cost);
+        drop(state);
+        if let Err(error) = priced {
+            tracing::warn!(%error, "the parked stream's response cost could not be computed");
+        }
     }
 }
 
