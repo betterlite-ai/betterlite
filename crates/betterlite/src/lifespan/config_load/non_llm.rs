@@ -14,7 +14,7 @@ use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 
 use super::error::ConfigLoadError;
-use super::values::{convert_node, credential_entries, json_object};
+use super::values::{credential_entries, json_object, json_value};
 use crate::boot_registries::BootRegistries;
 use crate::config_boot::config_values::credential_list;
 use crate::config_boot::error::ConfigBootError;
@@ -49,12 +49,20 @@ fn vertex_config(config: &Config) -> Result<Option<JsonObject>, ConfigLoadError>
             },
         )));
     };
-    Ok(Some(
-        fields
-            .iter()
-            .map(|(key, field)| (key.clone(), convert_node::<Json>(field, &Json::Null)))
-            .collect(),
-    ))
+    fields
+        .iter()
+        .map(|(key, field)| {
+            serde_json::from_value::<Json>(json_value(field))
+                .map(|value| (key.clone(), value))
+                .map_err(|source| {
+                    ConfigLoadError::ConfigBoot(Box::new(ConfigBootError::Step {
+                        step: "converting default_vertex_config",
+                        source: Box::new(source),
+                    }))
+                })
+        })
+        .collect::<Result<JsonObject, ConfigLoadError>>()
+        .map(Some)
 }
 
 pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, ConfigLoadError> {

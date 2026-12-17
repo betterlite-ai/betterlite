@@ -5,87 +5,27 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
-use serde_json::Number;
 
 pub(super) fn json_object(fields: &ConfigObject) -> ConfigMap {
     fields
         .iter()
-        .map(|(key, value)| {
-            (
-                key.clone(),
-                convert_node::<JsonValue>(value, &JsonValue::Null),
-            )
-        })
+        .map(|(key, value)| (key.clone(), json_value(value)))
         .collect()
 }
 
-pub(super) trait ConfigNode: Sized {
-    fn from_flag(value: bool) -> Self;
-    fn from_number(value: Number) -> Self;
-    fn from_text(value: String) -> Self;
-    fn from_list(items: Vec<Self>) -> Self;
-    fn from_object(fields: Vec<(String, Self)>) -> Self;
-}
-
-pub(super) fn convert_node<T: ConfigNode + Clone>(value: &ConfigValue, null: &T) -> T {
+pub(super) fn json_value(value: &ConfigValue) -> JsonValue {
     match value {
-        ConfigValue::Null => null.clone(),
-        ConfigValue::Bool(flag) => T::from_flag(*flag),
-        ConfigValue::Number(number) => T::from_number(number.clone()),
-        ConfigValue::Text(text) => T::from_text(text.clone()),
-        ConfigValue::List(items) => {
-            T::from_list(items.iter().map(|item| convert_node(item, null)).collect())
-        }
-        ConfigValue::Object(fields) => T::from_object(
+        ConfigValue::Null => JsonValue::Null,
+        ConfigValue::Bool(flag) => JsonValue::Bool(*flag),
+        ConfigValue::Number(number) => JsonValue::Number(number.clone()),
+        ConfigValue::Text(text) => JsonValue::String(text.clone()),
+        ConfigValue::List(items) => JsonValue::Array(items.iter().map(json_value).collect()),
+        ConfigValue::Object(fields) => JsonValue::Object(
             fields
                 .iter()
-                .map(|(key, field)| (key.clone(), convert_node(field, null)))
+                .map(|(key, field)| (key.clone(), json_value(field)))
                 .collect(),
         ),
-    }
-}
-
-impl ConfigNode for JsonValue {
-    fn from_flag(value: bool) -> Self {
-        JsonValue::Bool(value)
-    }
-
-    fn from_number(value: Number) -> Self {
-        JsonValue::Number(value)
-    }
-
-    fn from_text(value: String) -> Self {
-        JsonValue::String(value)
-    }
-
-    fn from_list(items: Vec<Self>) -> Self {
-        JsonValue::Array(items)
-    }
-
-    fn from_object(fields: Vec<(String, Self)>) -> Self {
-        JsonValue::Object(fields.into_iter().collect())
-    }
-}
-
-impl ConfigNode for Json {
-    fn from_flag(value: bool) -> Self {
-        Json::Bool(value)
-    }
-
-    fn from_number(value: Number) -> Self {
-        Json::Number(value)
-    }
-
-    fn from_text(value: String) -> Self {
-        Json::Text(value)
-    }
-
-    fn from_list(items: Vec<Self>) -> Self {
-        Json::List(items)
-    }
-
-    fn from_object(fields: Vec<(String, Self)>) -> Self {
-        Json::Object(fields.into_iter().collect())
     }
 }
 
