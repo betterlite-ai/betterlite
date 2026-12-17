@@ -4,14 +4,6 @@ deviations:
     why: Rust has no import-time discovery; the table lists every folder at the pin.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_registry.py
   - what: >-
-      A config guardrail of type decision_model stops startup with
-      "support for the {kind} guardrail is not built yet", and the admin create and update routes answer 500 with the same text
-      (betterlite-server's is_configuration_error lists only LiteLLM's ValueError kinds). LiteLLM builds this guardrail.
-    why: >-
-      Skipping the deferred decision model would start the proxy without a guardrail the operator configured.
-      B8210 removes this error.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_registry.py
-  - what: >-
       A folder initializer that LiteLLM runs inside the class's own task (block_code_execution, compresr, hiddenlayer, javelin,
       llm_as_a_judge, noma, noma_v2, onyx, ovalix, pangea, repelloai, custom_code) is not called at build time. The hook spec
       holds the guardrail's params, and the class is built from them when B8666's dispatch matches the spec.

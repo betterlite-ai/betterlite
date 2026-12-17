@@ -88,6 +88,9 @@ scope:
     - tools/oracle/src/helpers/guardrails/b8210.rs
     - tools/oracle/src/helpers/guardrails/b8210/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-guardrails/src/hook_registry/kind.rs
+    - crates/betterlite-guardrails/src/hook_registry/arms.rs
+    - crates/betterlite-guardrails/src/hook_registry/arms/deferred.rs
   lint_tables: false
 
 references:
