@@ -57,8 +57,7 @@ pub enum ApplyVendorError {
 }
 
 impl ApplyVendorError {
-    // LiteLLM skips a guardrail whose constructor raises ValueError or TypeError; these raise a plain Exception or RuntimeError
-    // JwtError::Decode skips: _get_jwt's resp.json() raises requests' JSONDecodeError, a ValueError (hiddenlayer.py L205)
+    // LiteLLM skips a guardrail only on ValueError or TypeError, and a non-JSON Hiddenlayer token body raises JSONDecodeError, a ValueError
     #[must_use]
     pub const fn skips_startup(&self) -> bool {
         match self {
