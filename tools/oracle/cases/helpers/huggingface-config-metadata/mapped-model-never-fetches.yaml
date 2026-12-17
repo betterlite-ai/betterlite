@@ -1,0 +1,16 @@
+kind: helper
+name: mapped-model-never-fetches
+call:
+  b9966:
+    catalog: {gpt-4o: {litellm_provider: openai, mode: chat, input_cost_per_token: 1, output_cost_per_token: 2}}
+    model: gpt-4o
+    provider: null
+    lookups: 1
+    answers:
+      - status: 404
+        body: null
+env: {}
+compare:
+  ignore:
+    - pointer: /value/record
+      why: betterlite reads the case catalog while pinned LiteLLM reads its bundled map. Both must make zero fetches.
