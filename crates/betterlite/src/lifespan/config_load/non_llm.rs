@@ -74,7 +74,9 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
             .credentials
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        router.set_default_vertex_config(vertex)?;
+        router
+            .set_default_vertex_config(vertex)
+            .map_err(|source| ConfigLoadError::VertexDefault(Box::new(source)))?;
     }
     let registries = BootRegistries::new(Arc::clone(&agents));
     load_non_llm_configs(&raw, inputs.config_file_path, &registries)

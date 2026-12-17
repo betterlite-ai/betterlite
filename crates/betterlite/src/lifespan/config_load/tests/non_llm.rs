@@ -14,9 +14,7 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::C
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
-use betterlite_server_passthrough::pass_through_credentials::{
-    CredentialError, ProviderResolver, VertexPassThroughCredentials,
-};
+use betterlite_server_passthrough::pass_through_credentials::{CredentialError, ProviderResolver};
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -71,10 +69,7 @@ fn no_provider(_model: &str, _provider: Option<&str>) -> Option<String> {
     None
 }
 
-fn inputs<'config>(
-    config: &'config Config,
-    process_env: BTreeMap<String, String>,
-) -> NonLlmInputs<'config> {
+fn inputs(config: &Config, process_env: BTreeMap<String, String>) -> NonLlmInputs<'_> {
     let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(process_env);
     let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let executor: Arc<dyn CredentialExecutor> = Arc::new(NoCredentials);
@@ -195,13 +190,15 @@ async fn load_non_llm_keeps_credential_values_and_resolves_the_default_vertex_co
         Some(&Json::List(vec![Json::Text("a".to_owned())]))
     );
     assert!(router.credentials.values("missing").is_empty());
+    let vertex = router
+        .default_vertex_config
+        .clone()
+        .expect("the default vertex config is set");
+    assert_eq!(vertex.vertex_project.as_deref(), Some("my-project"));
+    assert_eq!(vertex.vertex_location.as_deref(), Some("us-central1"));
     assert_eq!(
-        router.default_vertex_config,
-        Some(VertexPassThroughCredentials {
-            vertex_project: Some("my-project".to_owned()),
-            vertex_location: Some("us-central1".to_owned()),
-            vertex_credentials: Some(Json::Text("{\"type\":\"service_account\"}".to_owned())),
-        })
+        vertex.vertex_credentials,
+        Some(Json::Text("{\"type\":\"service_account\"}".to_owned()))
     );
 }
 
@@ -224,13 +221,15 @@ async fn load_non_llm_reads_the_vertex_defaults_from_the_environment() {
         .credentials
         .read()
         .unwrap_or_else(PoisonError::into_inner);
+    let vertex = router
+        .default_vertex_config
+        .clone()
+        .expect("the environment default vertex config is set");
+    assert_eq!(vertex.vertex_project.as_deref(), Some("env-project"));
+    assert_eq!(vertex.vertex_location.as_deref(), Some("europe-west1"));
     assert_eq!(
-        router.default_vertex_config,
-        Some(VertexPassThroughCredentials {
-            vertex_project: Some("env-project".to_owned()),
-            vertex_location: Some("europe-west1".to_owned()),
-            vertex_credentials: Some(Json::Text("{\"type\":\"authorized_user\"}".to_owned())),
-        })
+        vertex.vertex_credentials,
+        Some(Json::Text("{\"type\":\"authorized_user\"}".to_owned()))
     );
     assert!(router.credentials.values("vertex-cred").is_empty());
 }
@@ -250,14 +249,13 @@ async fn a_null_default_vertex_config_uses_the_environment_defaults() {
         .credentials
         .read()
         .unwrap_or_else(PoisonError::into_inner);
-    assert_eq!(
-        router.default_vertex_config,
-        Some(VertexPassThroughCredentials {
-            vertex_project: Some("only-project".to_owned()),
-            vertex_location: None,
-            vertex_credentials: None,
-        })
-    );
+    let vertex = router
+        .default_vertex_config
+        .clone()
+        .expect("a null config sets the default vertex config");
+    assert_eq!(vertex.vertex_project.as_deref(), Some("only-project"));
+    assert_eq!(vertex.vertex_location, None);
+    assert_eq!(vertex.vertex_credentials, None);
 }
 
 #[tokio::test]
@@ -282,14 +280,13 @@ async fn an_unset_vertex_environment_reference_becomes_null() {
         .credentials
         .read()
         .unwrap_or_else(PoisonError::into_inner);
-    assert_eq!(
-        router.default_vertex_config,
-        Some(VertexPassThroughCredentials {
-            vertex_project: None,
-            vertex_location: Some("us-east1".to_owned()),
-            vertex_credentials: None,
-        })
-    );
+    let vertex = router
+        .default_vertex_config
+        .clone()
+        .expect("the vertex config is set");
+    assert_eq!(vertex.vertex_project, None);
+    assert_eq!(vertex.vertex_location.as_deref(), Some("us-east1"));
+    assert_eq!(vertex.vertex_credentials, None);
 }
 
 #[tokio::test]
@@ -355,7 +352,8 @@ async fn an_invalid_default_vertex_config_field_names_the_field() {
     let unknown_error = vertex_error(vec![("unexpected", text("x"))]).await;
     assert!(matches!(
         &unknown_error,
-        ConfigLoadError::VertexDefault(CredentialError::InvalidConfig { .. })
+        ConfigLoadError::VertexDefault(source)
+            if matches!(source.as_ref(), CredentialError::InvalidConfig { .. })
     ));
     assert_eq!(
         unknown_error.to_string(),

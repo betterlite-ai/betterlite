@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::panic;
 use std::sync::Arc;
-use std::thread::{Builder, JoinHandle};
+use std::thread::Builder;
 
 use betterlite_config::types::Config;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -28,16 +28,12 @@ pub async fn resolve_environment(
         })
         .map_err(|source| ConfigLoadError::EnvironmentThread { source })?;
     let received = receiver.await;
-    join_worker(worker);
-    let overlay = received
-        .map_err(|_canceled| ConfigLoadError::EnvironmentCanceled)?
-        .map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
-    Ok(Arc::new(Mutex::new(overlay)))
-}
-
-fn join_worker(worker: JoinHandle<()>) {
     match worker.join() {
         Ok(()) => {}
         Err(payload) => panic::resume_unwind(payload),
     }
+    let overlay = received
+        .map_err(|_canceled| ConfigLoadError::EnvironmentCanceled)?
+        .map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
+    Ok(Arc::new(Mutex::new(overlay)))
 }
