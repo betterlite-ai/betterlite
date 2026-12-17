@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+mod stream_bridge;
+
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -8,18 +10,21 @@ use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::{PreCallMarkers as _, PreCallToken};
+use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::guardrail_registry::callback::CallbackScoping;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
-use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use futures_util::future::BoxFuture;
 
+use super::hook_errors::{convert, invalid, proxy_error};
 use super::live::LiveGuardrail;
 use crate::failure_hook::lift::call_type_name;
 use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookError};
@@ -28,7 +33,7 @@ use crate::guardrails::callback_caps::traits::{
     ProxyCallback,
 };
 use crate::guardrails::hook_execution::bridge::{metadata_buckets, write_buckets};
-use crate::guardrails::pipeline_execution::result::mapped_failure;
+use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream, IteratorCall};
 
 pub struct LiveCallback {
     pub(super) live: Arc<LiveGuardrail>,
@@ -89,12 +94,8 @@ impl GuardrailCallback for LiveCallback {
     ) -> Result<bool, GuardrailGateError> {
         let fields = serde_json::from_value::<OpaqueParams>(JsonValue::Object(data.clone()))
             .map_err(|_error| GuardrailGateError::RequestedNotList)?;
-        self.base
-            .should_run_guardrail(
-                &fields.0,
-                GuardrailEventHooks::from(event),
-                &BTreeSet::new(),
-            )
+        self.live
+            .should_run_guardrail(&self.base, &fields.0, GuardrailEventHooks::from(event))
             .map_err(|error| match error {
                 GuardrailSelectionError::TagMode { .. } => GuardrailGateError::TagMode,
                 GuardrailSelectionError::RequestedNotList
@@ -115,6 +116,9 @@ impl GuardrailCallback for LiveCallback {
     fn skip_flags(&self) -> GuardrailSkipFlags {
         self.scoping_flags()
     }
+    fn mask_response_content(&self) -> bool {
+        self.base.settings.mask_response_content
+    }
 }
 
 #[async_trait]
@@ -129,6 +133,7 @@ impl ProxyCallback for LiveCallback {
             LiveGuardrail::VigilGuard(_) => "VigilGuardGuardrail",
             LiveGuardrail::Xecguard(_) => "XecGuardGuardrail",
             LiveGuardrail::Typesafe(_) => "TypeSafeGuardrail",
+            LiveGuardrail::Vendor(hook) => hook.class_name(),
         }
     }
     fn overrides(&self) -> HookOverrides {
@@ -148,13 +153,13 @@ impl ProxyCallback for LiveCallback {
     }
     async fn pre_call(
         &self,
-        _key: &UserAPIKeyAuth,
+        key: &UserAPIKeyAuth,
         data: &mut JsonMap,
         call_type: CallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         let mut fields = read_fields(data)?;
         let name = call_type_name(call_type).unwrap_or_default();
-        let outcome = self.live.pre_call(&mut fields.0, &name).await;
+        let outcome = self.live.pre_call(key, &mut fields.0, &name).await;
         write_fields(&fields, data)?;
         match outcome.map_err(|failure| proxy_error(&failure))? {
             PreCallOutcome::Unchanged => Ok(PreCallReturn::Unchanged),
@@ -166,21 +171,28 @@ impl ProxyCallback for LiveCallback {
     async fn moderation(
         &self,
         data: &mut JsonMap,
-        _user_api_key_dict: Option<&UserAPIKeyAuth>,
+        user_api_key_dict: Option<&UserAPIKeyAuth>,
         call_type: CallType,
     ) -> Result<(), ProxyHookError> {
         let mut fields = read_fields(data)?;
-        self.live.moderation(
-            &mut fields.0,
-            &call_type_name(call_type).unwrap_or_default(),
-        );
+        let outcome = self
+            .live
+            .moderation(
+                user_api_key_dict,
+                &mut fields.0,
+                &call_type_name(call_type).unwrap_or_default(),
+            )
+            .await;
         write_fields(&fields, data)?;
+        if let Err(failure) = outcome {
+            return Err(proxy_error(&failure));
+        }
         Ok(())
     }
     async fn post_call_success(
         &self,
         data: &mut JsonMap,
-        _key: Option<&UserAPIKeyAuth>,
+        key: Option<&UserAPIKeyAuth>,
         response: JsonValue,
     ) -> Result<Option<JsonValue>, ProxyHookError> {
         let mut fields = read_fields(data)?;
@@ -188,7 +200,7 @@ impl ProxyCallback for LiveCallback {
         let mut body: OpaqueParams = convert(&JsonValue::Object(envelope))?;
         let outcome = self
             .live
-            .post_call_success(&mut fields.0, body.0.get_mut("response"))
+            .post_call_success(key, &mut fields.0, body.0.get_mut("response"))
             .await;
         write_fields(&fields, data)?;
         outcome
@@ -222,16 +234,31 @@ impl ProxyCallback for LiveCallback {
         let body: GuardrailValue = convert(response)?;
         Ok(self.live.response_headers(&fields.0, &body))
     }
-}
-
-fn convert<T, U>(value: &T) -> Result<U, ProxyHookError>
-where
-    T: Serialize,
-    U: DeserializeOwned,
-{
-    serde_json::to_value(value)
-        .and_then(serde_json::from_value)
-        .map_err(|error| invalid(&error))
+    async fn streaming_chunk(
+        &self,
+        user_api_key_dict: &UserAPIKeyAuth,
+        response: &str,
+    ) -> Result<Option<JsonValue>, ProxyHookError> {
+        let chunk = self.live.streaming_chunk(user_api_key_dict, response).await;
+        Ok(chunk
+            .map_err(|failure| proxy_error(&failure))?
+            .map(JsonValue::String))
+    }
+    fn iterator_hook<'stream>(
+        &'stream self,
+        source: ItemStream<'stream>,
+        call: IteratorCall<'stream>,
+    ) -> HookStream<'stream> {
+        stream_bridge::iterator_hook(self, source, call)
+    }
+    fn apply_guardrail<'call>(
+        &'call self,
+        inputs: GuardrailApiInputs,
+        data: &'call mut Object,
+        input_type: GuardrailInputType,
+    ) -> BoxFuture<'call, Result<GuardrailApiInputs, GuardrailFailure>> {
+        Box::pin(self.live.apply_guardrail(inputs, data, input_type, None))
+    }
 }
 
 fn read_fields(data: &JsonMap) -> Result<OpaqueParams, ProxyHookError> {
@@ -242,17 +269,4 @@ fn read_fields(data: &JsonMap) -> Result<OpaqueParams, ProxyHookError> {
 fn write_fields(fields: &OpaqueParams, data: &mut JsonMap) -> Result<(), ProxyHookError> {
     *data = convert(fields)?;
     Ok(())
-}
-
-fn invalid(error: &serde_json::Error) -> ProxyHookError {
-    ProxyHookError::Http {
-        status: 500,
-        detail: error.to_string(),
-    }
-}
-
-fn proxy_error(failure: &GuardrailFailure) -> ProxyHookError {
-    match mapped_failure(failure) {
-        Ok(error) | Err(error) => error,
-    }
 }

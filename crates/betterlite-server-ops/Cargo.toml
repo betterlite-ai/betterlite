@@ -90,6 +90,7 @@ uuid.workspace = true
 [dev-dependencies]
 base64 = "0.23.1"
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
+betterlite-bedrock = { path = "../betterlite-bedrock" }
 betterlite-context = { path = "../betterlite-context" }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-policy = { path = "../betterlite-policy", features = ["fixtures"] }

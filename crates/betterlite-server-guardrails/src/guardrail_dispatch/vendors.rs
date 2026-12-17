@@ -1,8 +1,10 @@
 use std::sync::{Arc, Mutex};
 
-use super::live::{ClassPorts, LiveGuardrail};
+use super::live::LiveGuardrail;
+use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
+use super::{apply_vendors, model_armor, pillar, prompt_security};
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
@@ -46,6 +48,21 @@ macro_rules! vendor_dispatch {
                     Err(ClassBuildError::NotBuilt { kind: wire::CONDUCT })
                 }
                 HookKind::Headroom(_) | HookKind::Compresr(_) => Ok(LiveGuardrail::Compression),
+                HookKind::ModelArmor(args) => model_armor::build(self, args, base),
+                HookKind::Akto(args) => apply_vendors::akto(self, args, base),
+                HookKind::BlockCodeExecution(args) => apply_vendors::block_code_execution(self, args, base),
+                HookKind::CrowdstrikeAidr(args) => apply_vendors::crowdstrike_aidr(self, args, base),
+                HookKind::Deepkeep(args) => apply_vendors::deepkeep(self, args, base),
+                HookKind::GenericGuardrailApi(args) => apply_vendors::generic_guardrail_api(self, args, base),
+                HookKind::Grayswan(args) => apply_vendors::grayswan(self, args, base),
+                HookKind::Hiddenlayer(args) => apply_vendors::hiddenlayer(self, args, base),
+                HookKind::PromptSecurity(args) => prompt_security::build(self, args),
+                HookKind::Promptguard(args) => apply_vendors::promptguard(self, args, base),
+                HookKind::QostodianNexus(args) => apply_vendors::qostodian_nexus(self, args, base),
+                HookKind::Qualifire(args) => apply_vendors::qualifire(self, args, base),
+                HookKind::Singulr(args) => apply_vendors::singulr(self, args, base),
+                HookKind::ZscalerAiGuard(args) => apply_vendors::zscaler_ai_guard(self, args, base),
+                HookKind::Pillar(args) => pillar::build(self, args, base),
                 $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
         }
@@ -54,50 +71,41 @@ macro_rules! vendor_dispatch {
 impl ClassPorts {
     vendor_dispatch! {
         Aim => AIM,
-        Akto => AKTO,
         Aporia => APORIA,
-        CiscoAiDefense => CISCO_AI_DEFENSE,
-        CrowdstrikeAidr => CROWDSTRIKE_AIDR,
-        Deepkeep => DEEP_KEEP,
-        GenericGuardrailApi => GENERIC_GUARDRAIL_API,
-        Grayswan => GRAYSWAN,
-        GuardrailsAi => GUARDRAILS_AI,
-        Lasso => LASSO,
-        PanwPrismaAirs => PANW_PRISMA_AIRS,
-        Pillar => PILLAR,
-        Rubrik => RUBRIK,
-        Straiker => STRAIKER,
-        Agent365 => AGENT_365,
-        AzurePromptShield => AZURE_PROMPT_SHIELD,
-        AzureTextModerations => AZURE_TEXT_MODERATIONS,
-        IbmGuardrails => IBM_GUARDRAILS,
-        MicrosoftPurview => MICROSOFT_PURVIEW,
-        ModelArmor => MODEL_ARMOR,
-        OpenaiModeration => OPENAI_MODERATION,
-        LitellmContentFilter => LITELLM_CONTENT_FILTER,
-        McpEndUserPermission => MCP_END_USER_PERMISSION,
-        McpJwtSigner => MCP_JWT_SIGNER,
-        McpSecurity => MCP_SECURITY,
-        Promptguard => PROMPTGUARD,
-        QostodianNexus => QOSTODIAN_NEXUS,
-        Qualifire => QUALIFIRE,
-        Singulr => SINGULR,
-        ZscalerAiGuard => ZSCALER_AI_GUARD,
-        BlockCodeExecution => BLOCK_CODE_EXECUTION,
-        CustomCode => CUSTOM_CODE,
-        Hiddenlayer => HIDDENLAYER,
-        Javelin => JAVELIN,
-        LlmAsAJudge => LLM_AS_A_JUDGE,
-        Noma => NOMA,
-        NomaV2 => NOMA_V2,
-        Onyx => ONYX,
-        Ovalix => OVALIX,
-        Pangea => PANGEA,
-        Repelloai => REPELLOAI,
-        Alice => ALICE,
         CatoNetworks => CATO_NETWORKS,
         Dynamoai => DYNAMOAI,
         Enkryptai => ENKRYPTAI,
+        Javelin => JAVELIN,
+
+        IbmGuardrails => IBM_GUARDRAILS,
+        Lasso => LASSO,
+        Noma => NOMA,
+        Pangea => PANGEA,
+        GuardrailsAi => GUARDRAILS_AI,
+        Repelloai => REPELLOAI,
+
+        CiscoAiDefense => CISCO_AI_DEFENSE,
+        PanwPrismaAirs => PANW_PRISMA_AIRS,
+        MicrosoftPurview => MICROSOFT_PURVIEW,
+        Straiker => STRAIKER,
+
+        Alice => ALICE,
+        Onyx => ONYX,
+        OpenaiModeration => OPENAI_MODERATION,
+        NomaV2 => NOMA_V2,
+        Ovalix => OVALIX,
+        McpJwtSigner => MCP_JWT_SIGNER,
+        Rubrik => RUBRIK,
+        AzurePromptShield => AZURE_PROMPT_SHIELD,
+        AzureTextModerations => AZURE_TEXT_MODERATIONS,
+        Agent365 => AGENT_365,
+
+        LitellmContentFilter => LITELLM_CONTENT_FILTER,
+        LlmAsAJudge => LLM_AS_A_JUDGE,
+        CustomCode => CUSTOM_CODE,
+
+        McpEndUserPermission => MCP_END_USER_PERMISSION,
+        McpSecurity => MCP_SECURITY,
     }
     fn fallback_secret(&self, present: bool, key: &str) -> Option<SecretString> {
         if present {

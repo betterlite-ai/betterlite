@@ -10,7 +10,9 @@ description: >-
 
   Started contract. `Started` is a struct in lifespan/started.rs; each public field below is the only instance, and
   later code clones the Arc. B10298 makes every field except `guardrail_classes`, which this task adds as
-  `guardrail_classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>` (betterlite-server-guardrails guardrail_dispatch).
+  `guardrail_classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>` (betterlite-server-guardrails guardrail_dispatch),
+  and the five the guardrail boot below fills (guardrail_runtime, router_guardrails, tool_policies, policy_registry,
+  attachment_registry).
 
   `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime and the spend report jobs; the server keeps its own request tracker);
   `store_slot: Arc<std::sync::OnceLock<Arc<PostgresStore>>>` and `availability: Arc<Availability>` (betterlite-db, made
@@ -19,12 +21,15 @@ description: >-
   state::auth_key_lookup::failure_hook, B10364, made first with an empty alerts slot; database_setup takes it as its
   health reporter, B8891 fills the slot right after apply_alerting, and B8610 hands it to the server's central checks); `database:
   Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same store and availability Arcs; B8610's `db` is
-  its `store`); `redis_factory: Arc<LiveClientFactory>` (betterlite-redis, `LiveClientFactory::new(Some(source))` over
-  B8501's cloud Redis credential source, made before any Redis client); `usage_redis: Option<Arc<RedisCache>>` (the
+  its `store`); `redis_factory: Arc<LiveClientFactory>` (betterlite-redis, `LiveClientFactory::new(source)` over the
+  Option B8501's production_cloud_redis_auth answers, made right after the chat executor and before any Redis client);
+  `usage_redis: Option<Arc<RedisCache>>` (the
   client that won: coordination block, database block or the response cache backend); `buffer_redis:
   Option<Arc<RedisCache>>`; `auth_cache: Arc<GatewayAuthCache>` (lifespan/auth_cache.rs, whose `cache` field becomes
   `Arc<AuthCache<DualCache<LocalMemoryOps>>>` so ProxyLogging::new and B8610 take the same Arc); `cache: CacheRuntime`
   (betterlite-server shared_ports: `slot`, `reinit`, `settings`, `usage`); `cache_writes: Arc<CacheWriteTracker>`;
+  `spend_counter_cache` and `cli_sso_cache` (`Arc<DualCache<LocalMemoryOps>>`, LiteLLM's two process-wide caches the
+  usage Redis attaches to, L2614-L2615);
   `secrets: Arc<SecretLookup>` (betterlite-secret-managers); `environment: Arc<tokio::sync::Mutex<BTreeMap<String,
   String>>>`; `overlay: Arc<tokio::sync::Mutex<OverlayState>>` (db_config_overlay; the live ProxyConfigState lives inside it); `proxy_config:
   Arc<ProxyConfigState>` (betterlite-server-mcp proxy_config_state, built once from the loaded config, read-only, for
@@ -109,13 +114,32 @@ description: >-
   L7008-L7018), call `GuardrailClasses::new(Arc::clone(&started.guardrail_runtime), Arc::clone(&store))` once; it cannot
   fail. Wrap it in an Arc, hand `classes.callbacks()` (a live source that reads the
   handler on every call) to B8399's `add_guardrail_callbacks` on the one ProxyLogging, and keep it in
-  `Started.guardrail_classes`. The lifespan never calls init_callbacks.
+  `Started.guardrail_classes`. The lifespan never calls init_callbacks. This task also builds Started.guardrail_runtime, router_guardrails, tool_policies, policy_registry and attachment_registry: in start(), right after the ClassStore, it calls B10296's boot_guardrails with that store, then start_configured (L7008-L7018) and B10295's init_policies (L7027-L7031), the place B10298 leaves for them.
 
 
-  Shared. Add `guardrail_classes` to B8610's StartupOutputs (server/inputs.rs) and to `Started::outputs` (lifespan/handoff.rs),
-  and `classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>` to SharedGuardrails (state/shared.rs), cloned from it,
-  so B8790 fills its embedder slot and the policy routes reuse it. `StartupOutputs::in_memory` builds the classes over
-  its own runtime with offline ports: an empty environment, an AwsCredentialChain over it and
+  Object store. B10298 builds DbObjectSync with `store: None`, since B10299's `object_store`
+  (lifespan/sync_wiring/object_store.rs) takes B10286's `DatabaseObjectRows` over the runtime and registries this task
+  makes. At that call in start(), after the database and the router, pass Started.database mapped to
+  `object_store(StoreInputs { .. })`: `rows` is `DatabaseObjectRows::new(handle.clone(), guardrail_runtime,
+  policy_registry, attachment_registry, tool_policies)` over the Started Arcs; `reloads` is a ReloadInputs over
+  Started.periodic_reloads, the ReloadSources start made for the job bodies, Started.cache's settings and reinit, a
+  SelectingSecretManager over Started.secrets' manager cell, the key_management_settings section and
+  litellm_settings.ssl_verify (as config_load/secrets.rs passes it), SystemWriteClock,
+  TokioPause, a ProxyLoggingFailureSink, WebsearchCallbacks and SemanticFilterSlotReload over Started.proxy_logging,
+  and LifespanInputs.semantic_filter_router; the SyncValues, overlay, environment, pass-through state and
+  config_params are the ones B10298's builders already share. Without a database it stays None: LiteLLM runs these
+  loaders (proxy_server.py L8243-L8277) only from add_deployment (L8177), which needs a prisma_client.
+
+
+  Shared. B8610 leaves the guardrail fields out of Shared, since Started gets their values here. Add
+  `guardrail_runtime`, `router_guardrails`, `guardrail_classes`, `policy_registry` and `attachment_registry` to
+  B8610's StartupOutputs (server/inputs.rs) and to `Started::outputs` (lifespan/handoff.rs), and to Shared
+  (state/shared.rs), cloned from them, `guardrails: SharedGuardrails`, a struct in shared.rs with `runtime:
+  Arc<GuardrailRuntime<DatabaseGuardrailRows>>` (B10286's owned rows), `router_list: Arc<Vec<RouterGuardrail>>` (for
+  B8399's GuardrailBalancer) and `classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>`, plus `policy_registry` and
+  `attachment_registry` (B3241's two live registries, Arc<std::sync::Mutex<..>>), so B8790 fills the classes' embedder
+  slot and the policy routes reuse them. `StartupOutputs::in_memory` builds an empty router list and empty registries,
+  and the classes over its own runtime with offline ports: an empty environment, an AwsCredentialChain over it and
   `SecretLookup::environment_only()`, credential_parts over that chain, its own ProxyLogging's internal_usage_cache(),
   `BundledCatalog::default().get()`, NoSpans for sink, and the config's defaults for the rest.
 
@@ -139,8 +163,12 @@ description: >-
   strict_modes false, that legacy_guardrails item, a usage_cache Arc::ptr_eq with ProxyLogging's
   internal_usage_cache(), a catalog Arc::ptr_eq with the executor's bundled_catalog and an
   environment that looks up the resolved variables; a worker config object with add_function_to_prompt true reaches
-  build_classes as true, and so does a config file setting litellm_settings.add_function_to_prompt. In state/shared/tests.rs (names start with
-  `shared_classes_`): Shared.guardrails.classes is Arc::ptr_eq with the StartupOutputs value. Names starting with `shared_policies_`: Shared.policies is Arc::ptr_eq with the StartupOutputs value, and a policy added through it is visible through Started.policies. No oracle case: the order is not visible to a client.
+  build_classes as true, and so does a config file setting litellm_settings.add_function_to_prompt;
+  `handoff_object_store_`: with a database the DbObjectSync start builds holds a store, and without one it holds none;
+  the test reads it from a `pub(in crate::lifespan) object_sync: Arc<DbObjectSync>` field this task adds to Started.
+  In state/shared/tests.rs (names start with
+  `shared_classes_`): Shared.guardrails.runtime, router_list and classes, Shared.policy_registry and
+  Shared.attachment_registry are Arc::ptr_eq with the StartupOutputs values. Names starting with `shared_policies_`: Shared.policies is Arc::ptr_eq with the StartupOutputs value, and a policy added through it is visible through Started.policies. No oracle case: the order is not visible to a client.
 scope:
   paths:
     - crates/betterlite/Cargo.toml
@@ -178,7 +206,9 @@ dod:
     proof: [handoff-tests]
   - text: The legacy_guardrails section reads litellm_settings.add_function_to_prompt, false when absent.
     proof: [function-prompt-config]
-  - text: Shared.guardrails.classes is the one GuardrailClasses Started holds.
+  - text: With a database, the object sync start builds carries the DatabaseObjectStore over Started's guardrail runtime and registries in place of B10298's None.
+    proof: [object-store]
+  - text: Shared.guardrails (runtime, router list, classes), policy_registry and attachment_registry are the ones Started holds.
     proof: [shared-classes]
   - text: Shared.policies is the one PolicyRuntime the config load built, so B10345 reads the live policy registry.
     proof: [shared-policies]
@@ -191,8 +221,11 @@ checks:
     - id: function-prompt-config
       why: the config ignores litellm_settings.add_function_to_prompt or gets its default wrong
       run: grep -q 'fn legacy_config_function_prompt' crates/betterlite-config/src/sections/legacy_guardrails/tests.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::legacy_guardrails::/)'
+    - id: object-store
+      why: start still passes no store with a database, so the guardrail, policy and other database loaders never run
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::guardrail_classes::.*handoff_object_store_/)'
     - id: shared-classes
-      why: Shared builds its own GuardrailClasses or lacks the field
+      why: Shared builds its own GuardrailClasses, runtime or registries, or lacks a guardrail field
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_classes_/)'
     - id: shared-policies
       why: Shared lacks the policy runtime or builds a second one
@@ -209,5 +242,5 @@ pitfalls:
   - "A second GuardrailClasses or ClassPorts built anywhere later splits the callback cache between ProxyLogging and the policy routes."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2050
   max_new_expects: 0

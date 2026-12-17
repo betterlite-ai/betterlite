@@ -1,5 +1,5 @@
 mod counter;
-mod executor;
+pub mod executor;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -137,7 +137,7 @@ fn vertex_mesh(
 ) -> Result<VertexMesh, VertexEmbeddingSetupError> {
     let catalog = Arc::clone(&chat.bundled_catalog);
     let transport = Arc::new(chat.client.clone());
-    let (clock, executor) = credential_parts(config, chat, aws);
+    let (clock, executor) = credential_parts(config, &chat.client, aws);
     let cache = Arc::new(CredentialCache::new(
         Arc::clone(&clock),
         Arc::<VertexCredentialExecutor>::clone(&executor),
@@ -231,16 +231,17 @@ fn credential_text(credentials: &ConfiguredCredentials) -> String {
 }
 
 // The credential clock and executor every vertex cache in this process shares the shape of.
-fn credential_parts(
+#[must_use]
+pub fn credential_parts(
     config: &Config,
-    chat: &ChatExecutor,
+    client: &ProxiedClient,
     aws: &AwsCredentialChain,
 ) -> (Arc<dyn CredentialClock>, Arc<VertexCredentialExecutor>) {
     let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let executor = Arc::new(VertexCredentialExecutor {
         environment: config.sections.vertex_credential_sources.adc.clone(),
         google: GoogleAuth {
-            client: chat.client.clone(),
+            client: client.clone(),
             policy: HttpPolicy::default(),
         },
         clock: Arc::clone(&clock),

@@ -20,8 +20,8 @@ description: >-
   The values, each made once in build:
 
   spend_counter_cache is LiteLLM's module-level `DualCache(default_in_memory_ttl=UserAPIKeyCacheTTLEnum.in_memory_cache_ttl)`
-  (proxy_server.py L2614), memory only: nothing in open-source LiteLLM attaches a Redis client to it, so its
-  redis_cache stays None and every `spend_counter_cache.redis_cache is not None` branch is the memory path. The TTL is 60 seconds (UserAPIKeyCacheTTLEnum, L1888-L1889).
+  (proxy_server.py L2614), built without Redis. _attach_redis_usage_cache (L4926-L4962) attaches the usage Redis to it
+  during startup, so B10298 later makes it in Started with this module's counter_cache and build takes it. The TTL is 60 seconds (UserAPIKeyCacheTTLEnum, L1888-L1889).
 
   LimiterParts: `durations` is betterlite-server-management's `key_info::spend::OwnedDurations` over jiff's `TimeZoneDatabase::from_env()`, the
   parser key_info's production reseed uses (duration_in_seconds); `catalog` is a new `CatalogBedrock` in this module
@@ -92,7 +92,7 @@ out_of_scope:
   - "Handing the limiter ports to the auth slots and the reservation call: B8660. The release layer: B8680."
   - "The limiter, settlement and reseed logic themselves: B8481, B3003 and their parts, on main."
 pitfalls:
-  - "LiteLLM's docstring says the counter cache has a Redis backend when available, but no open-source line sets spend_counter_cache.redis_cache; giving it the usage Redis would change which counters pods share."
+  - "The counter cache must be the one startup attaches the usage Redis to (_attach_redis_usage_cache, L4937-L4940); a cache build makes on its own keeps every pod's counters apart."
   - "_bedrock_candidates gates on the cost map's litellm_provider, not on a vendor list, so gpt-image-1.5 must not split into a vendor and a model."
   - "Two reseed constructors would let the lock count, gate slots and deadline drift between key_info and the budget services."
 review_level: security

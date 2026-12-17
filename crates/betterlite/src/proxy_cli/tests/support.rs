@@ -34,6 +34,7 @@ pub(crate) fn empty_parts() -> CliParts {
         startup: None,
         shutdown: None,
         serve: None,
+        collector_handler: None,
     }
 }
 

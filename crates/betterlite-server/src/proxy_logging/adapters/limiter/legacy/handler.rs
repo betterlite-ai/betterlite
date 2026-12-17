@@ -166,9 +166,9 @@ impl CallbackLogger for LegacyHandler {
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
-        let (user_api_key, global_max_parallel_requests) =
-            events::failure_metadata(&event.litellm_metadata);
         let payload = &event.payload;
+        let (user_api_key, global_max_parallel_requests) =
+            events::failure_metadata(&payload.metadata, &event.litellm_metadata);
         let error_message = payload
             .error_information
             .as_ref()

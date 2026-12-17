@@ -4,9 +4,14 @@ use std::path::PathBuf;
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use thiserror::Error;
 
+use self::apply_vendor_error::ApplyVendorError;
+use self::builtin_error::BuiltinBuildError;
+use self::model_armor_error::ModelArmorBuildError;
+use self::pillar_error::PillarBuildError;
 use super::callback::GuardrailCallback;
 use crate::presidio_actions::error::PresidioActionsError;
 use crate::presidio_runtime::error::PresidioRuntimeError;
+use crate::prompt_security_conversation::SetupError;
 use crate::semantic_guard::semantic_guard_route_loading::error::RouteLoadError;
 use crate::semantic_guard_hook::init::SemanticGuardInitError;
 use crate::third_party_hooks_a::error::ThirdPartyHookError;
@@ -14,6 +19,11 @@ use crate::tool_permission::error::ToolPermissionError;
 use crate::typesafe_runtime::error::TypeSafeRuntimeError;
 use crate::vigil_runtime::error::VigilRuntimeError;
 use crate::xecguard_runtime::error::XecGuardRuntimeError;
+
+pub mod apply_vendor_error;
+pub mod builtin_error;
+pub mod model_armor_error;
+pub mod pillar_error;
 
 pub trait ClassBuilder: Send + Sync {
     fn build(
@@ -35,6 +45,8 @@ pub enum ClassBuildError {
     Permission(#[from] ToolPermissionError),
     #[error("invalid Presidio configuration")]
     Presidio(#[from] PresidioRuntimeError),
+    #[error(transparent)]
+    PromptSecurity(#[from] SetupError),
     #[error("invalid semantic guard configuration")]
     Routes(#[from] RouteLoadError),
     #[error("SemanticGuardrail: no routes configured. Provide route_templates or custom_routes.")]
@@ -51,6 +63,14 @@ pub enum ClassBuildError {
     Xec(#[from] XecGuardRuntimeError),
     #[error("invalid Vigil configuration")]
     Vigil(#[from] VigilRuntimeError),
+    #[error(transparent)]
+    ModelArmor(#[from] ModelArmorBuildError),
+    #[error(transparent)]
+    Builtin(#[from] BuiltinBuildError),
+    #[error(transparent)]
+    ApplyVendor(#[from] ApplyVendorError),
+    #[error(transparent)]
+    Pillar(#[from] PillarBuildError),
 }
 
 impl ClassBuildError {
@@ -58,6 +78,7 @@ impl ClassBuildError {
     pub const fn skips_startup(&self) -> bool {
         match self {
             Self::NotBuilt { .. }
+            | Self::PromptSecurity(SetupError::Files(_))
             | Self::Conduct(_)
             | Self::MissingId
             | Self::Xec(XecGuardRuntimeError::MissingApiKey)
@@ -72,6 +93,7 @@ impl ClassBuildError {
             ) => false,
             Self::Permission(_)
             | Self::Presidio(_)
+            | Self::PromptSecurity(SetupError::Timeout(_) | SetupError::ToolResults(_))
             | Self::Routes(_)
             | Self::NoRoutes
             | Self::InvalidIndex(_)
@@ -79,6 +101,10 @@ impl ClassBuildError {
             | Self::TypeSafe(_)
             | Self::Xec(_)
             | Self::Vigil(_) => true,
+            Self::ModelArmor(error) => error.skips_startup(),
+            Self::Builtin(error) => error.skips_startup(),
+            Self::ApplyVendor(error) => error.skips_startup(),
+            Self::Pillar(error) => error.skips_startup(),
         }
     }
 }

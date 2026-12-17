@@ -14,7 +14,7 @@ use betterlite_guardrails::guardrail_records::record::{
 
 use super::super::classes::GuardrailClasses;
 use super::{
-    PERMISSION, POLICY, SEMANTIC, install, install_named, ports, runtime, semantic_classes,
+    PERMISSION, POLICY, SEMANTIC, caller, install, install_named, ports, runtime, semantic_classes,
 };
 use crate::guardrails::pipeline_executor::hooks::{
     OwnGuardrailHooks as _, OwnPostCall, OwnPreCall, PipelineGuardrailLookup as _,
@@ -176,7 +176,10 @@ async fn pipeline_pre_call_returns_data() {
     let callback = registered.find("guard-tools").unwrap();
     let live = classes.live("tools").await.unwrap();
     let mut direct = message_request();
-    let outcome = live.pre_call(&mut direct, "acompletion").await.unwrap();
+    let outcome = live
+        .pre_call(&caller(), &mut direct, "acompletion")
+        .await
+        .unwrap();
     let PreCallOutcome::Data(returned) = outcome else {
         panic!("ToolPermission returns the request data");
     };

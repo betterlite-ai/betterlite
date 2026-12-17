@@ -184,10 +184,67 @@ fn resolved_model_secret_reaches_the_installed_router() {
         Some(&Json::Text("initial-key".to_owned()))
     );
     let mut expected_params = JsonObject::new();
-    expected_params.insert("api_key".to_owned(), Json::Text("managed-key".to_owned()));
     expected_params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    expected_params.insert("api_key".to_owned(), Json::Text("managed-key".to_owned()));
     let expected_id = generate_model_id("managed", &expected_params);
     assert_eq!(spec.model_info.get("id"), Some(&Json::Text(expected_id)));
+}
+
+#[test]
+fn merged_deployment_id_follows_pyyaml_key_order() {
+    let source = "model_list:\n  - model_name: base\n    litellm_params: &base\n      api_key: base-key\n      api_base: https://base.example\n      model: openai/gpt-4o\n  - model_name: merged\n    litellm_params:\n      <<: *base\n      api_version: \"2024-01-01\"\n      api_key: own-key\n";
+    let env = BootEnv::new(environment(&[]));
+    let mut config = config_from(source);
+    run_without_cache(&env, &mut config).expect("both deployments install");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 2);
+    let mut expected_params = JsonObject::new();
+    expected_params.insert("api_key".to_owned(), Json::Text("own-key".to_owned()));
+    expected_params.insert(
+        "api_base".to_owned(),
+        Json::Text("https://base.example".to_owned()),
+    );
+    expected_params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    expected_params.insert(
+        "api_version".to_owned(),
+        Json::Text("2024-01-01".to_owned()),
+    );
+    let expected = generate_model_id("merged", &expected_params);
+    assert_eq!(
+        snapshot.models[1].model_info.get("id"),
+        Some(&Json::Text(expected))
+    );
+}
+
+#[test]
+fn deployment_ids_follow_the_file_key_order() {
+    let source = "model_list:\n  - model_name: ordered\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: literal-key\n  - model_name: ordered\n    litellm_params:\n      api_key: literal-key\n      model: openai/gpt-4o\n";
+    let env = BootEnv::new(environment(&[]));
+    let mut config = config_from(source);
+    run_without_cache(&env, &mut config).expect("both deployments install");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 2);
+    let first_params = JsonObject::from_iter([
+        ("model".to_owned(), Json::Text("openai/gpt-4o".to_owned())),
+        ("api_key".to_owned(), Json::Text("literal-key".to_owned())),
+    ]);
+    let second_params = JsonObject::from_iter([
+        ("api_key".to_owned(), Json::Text("literal-key".to_owned())),
+        ("model".to_owned(), Json::Text("openai/gpt-4o".to_owned())),
+    ]);
+    let first_id = generate_model_id("ordered", &first_params);
+    let second_id = generate_model_id("ordered", &second_params);
+    assert_ne!(first_id, second_id);
+    assert_eq!(
+        snapshot.models[0].model_info.get("id"),
+        Some(&Json::Text(first_id))
+    );
+    assert_eq!(
+        snapshot.models[1].model_info.get("id"),
+        Some(&Json::Text(second_id))
+    );
 }
 
 fn resolved_secret_deployment() -> Deployment {
@@ -534,14 +591,14 @@ fn complexity_deployment_id_uses_resolved_params_before_numeric_conversion() {
     );
     let mut params = JsonObject::new();
     params.insert(
-        "complexity_router_config".to_owned(),
-        Json::Object(complexity),
-    );
-    params.insert(
         "model".to_owned(),
         Json::Text("auto_router/complexity_router".to_owned()),
     );
     params.insert("timeout".to_owned(), Json::Text("30".to_owned()));
+    params.insert(
+        "complexity_router_config".to_owned(),
+        Json::Object(complexity),
+    );
     let expected = generate_model_id("timeout-complexity", &params);
     assert_eq!(raw_model_id(&config).as_deref(), Some(expected.as_str()));
     assert_eq!(installed.model_info.get("id"), Some(&Json::Text(expected)));
@@ -621,11 +678,11 @@ fn deployment_uses_one_managed_secret_read_for_identity_and_installation() {
         Json::Text("first-credential".to_owned())
     );
     let params = JsonObject::from_iter([
+        ("model".to_owned(), Json::Text("openai/gpt-4o".to_owned())),
         (
             "api_key".to_owned(),
             Json::Text("first-credential".to_owned()),
         ),
-        ("model".to_owned(), Json::Text("openai/gpt-4o".to_owned())),
     ]);
     assert_eq!(
         installed.model_info.get("id"),
