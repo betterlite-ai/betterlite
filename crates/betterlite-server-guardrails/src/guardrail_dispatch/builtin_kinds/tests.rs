@@ -18,9 +18,7 @@ use betterlite_bedrock::guardrail_hooks::errors::{BlockedChat, BlockedMessage};
 use betterlite_bedrock::guardrail_hooks::errors::{HookFailure, ModifyFailure};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_translation::BedrockGuardrailConfigModel;
-use betterlite_core::api::messages_chat_output::records::{
-    ChoiceRecord, MessageRecord, ResponseRecord,
-};
+use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::{RouteCatalog, RouteEntry};
 use betterlite_guardrails::anthropic_sse::is_raw_sse_stream::is_raw_sse_stream;
@@ -32,6 +30,7 @@ use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
+use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::builtin_error::BuiltinBuildError;
 use betterlite_guardrails::guardrail_scan_cache::ScanCacheStore as _;
 use betterlite_prompts::response_tool_calls::structured::RouteCallTypes as _;
@@ -125,7 +124,7 @@ fn builtin_build_errors_skip_startup() {
         seconds: f64::NAN,
         source: Duration::try_from_secs_f64(f64::NAN).unwrap_err(),
     };
-    assert!(error.skips_startup());
+    assert!(ClassBuildError::Builtin(error).skips_startup());
 }
 
 #[tokio::test]
@@ -349,20 +348,10 @@ async fn builtin_bedrock_skips_a_session_text_already_scanned() {
 
 #[test]
 fn builtin_bedrock_conversion_helpers_keep_wire_shapes_and_time() {
-    let response = ResponseRecord {
-        id: "chatcmpl-helper".to_owned(),
-        model: "model-helper".to_owned(),
-        choices: vec![ChoiceRecord {
-            message: MessageRecord {
-                content: Some("assembled text".to_owned()),
-                ..MessageRecord::default()
-            },
-            finish_reason: Some("stop".to_owned()),
-            ..ChoiceRecord::default()
-        }],
-        usage: None,
-    };
-    let view = bedrock_convert::record_view(&response);
+    let view: GuardrailValue = serde_json::from_str(
+        r#"{"id":"chatcmpl-helper","model":"model-helper","choices":[{"message":{"content":"assembled text"},"finish_reason":"stop"}]}"#,
+    )
+    .unwrap();
     assert_eq!(
         bedrock_convert::convert::<ResponseRecord, _>(&view)
             .unwrap()
@@ -470,8 +459,23 @@ async fn builtin_bedrock_stream_helpers_assemble_and_replay_chat_and_anthropic_s
             .any(|frame| { String::from_utf8_lossy(frame).contains("hello") })
     );
 
+    let frames = [
+        r#"{"type":"message_start","message":{"id":"msg-1","type":"message","role":"assistant","model":"claude","usage":{"input_tokens":10,"output_tokens":1}}}"#,
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"raw hello"}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"shell","input":{}}}"#,
+        r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"ls\"}"}}"#,
+        r#"{"type":"content_block_stop","index":1}"#,
+        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+        r#"{"type":"message_stop"}"#,
+    ];
     let anthropic = vec![StreamChunk::Bytes(
-        b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-1\",\"model\":\"claude\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"raw hello\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n".to_vec(),
+        frames
+            .iter()
+            .map(|frame| format!("data: {frame}\n\n"))
+            .collect::<String>()
+            .into_bytes(),
     )];
     assert_eq!(
         bedrock_stream::request_route_of(&BTreeMap::from([(
@@ -517,11 +521,24 @@ async fn builtin_bedrock_stream_helpers_assemble_and_replay_chat_and_anthropic_s
         view.get("id"),
         Some(&GuardrailValue::Text("msg-1".to_owned()))
     );
+    assert_eq!(
+        view.get("model"),
+        Some(&GuardrailValue::Text("claude".to_owned()))
+    );
     assert!(matches!(
         view.get("choices"),
         Some(GuardrailValue::Array(choices))
             if matches!(choices.first(), Some(GuardrailValue::Object(choice))
-                if choice.get("finish_reason") == Some(&GuardrailValue::Text("end_turn".to_owned())))
+                if choice.get("finish_reason") == Some(&GuardrailValue::Text("tool_calls".to_owned()))
+                    && matches!(choice.get("message"), Some(GuardrailValue::Object(message))
+                        if matches!(message.get("tool_calls"), Some(GuardrailValue::Array(calls))
+                            if matches!(calls.first(), Some(GuardrailValue::Object(call))
+                                if matches!(call.get("function"), Some(GuardrailValue::Object(function))
+                                    if function.get("name") == Some(&GuardrailValue::Text("shell".to_owned()))))))
+    )));
+    assert!(matches!(
+        view.get("usage"),
+        Some(GuardrailValue::Object(usage)) if usage.contains_key("completion_tokens")
     ));
     let frames = bedrock_assembly::error_frames("blocked after headers");
     assert!(

@@ -1,105 +1,32 @@
-use super::bedrock_convert::{chunk_item, convert, failed, record_view};
+use super::bedrock_convert::{chunk_item, convert, failed};
+use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_bedrock::guardrail_hooks::{chunks::StreamChunk, errors::HookFailure};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_core::api::messages_chat_output::records::{
-    ChoiceRecord, DeltaRecord, MessageRecord, ResponseRecord,
-};
-use betterlite_guardrails::anthropic_sse::assemble_anthropic_sse_stream::{
-    SseAssembler, assemble_anthropic_sse_stream,
-};
+use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_guardrails::anthropic_sse::error_frames::anthropic_sse_error_frames;
 use betterlite_guardrails::anthropic_sse::model_response_text::model_response_text;
 use betterlite_guardrails::anthropic_sse::sse_chunks_from_response::sse_chunks_from_response;
-use betterlite_guardrails::anthropic_sse::sse_stream::parsed_sse_events;
+use betterlite_guardrails::anthropic_sse::sse_stream::{
+    anthropic_message_start, joined_sse_stream, parsed_sse_events,
+};
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
+use betterlite_guardrails::tool_permission_responses::stream_assembly::assemble_anthropic_chat;
+use betterlite_guardrails::tool_permission_responses::stream_services::StreamServices;
 use betterlite_models::decisions::Json;
-use betterlite_prompts::arguments::json::Object as JsonObject;
-use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_streaming::collected_assembly::{
+    assemble_collected, counter::CollectedCounter, silent::NoCosts,
+};
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_streaming::streamed_response_assembly::response::Response as StreamedResponse;
-struct AnthropicSseAssembler;
-#[derive(Default)]
-struct Accumulated {
-    content: String,
-    finish_reason: Option<String>,
-}
-impl Accumulated {
-    fn apply(&mut self, event: &Json) {
-        let Some(kind) = event_kind(event) else {
-            return;
-        };
-        match kind {
-            "content_block_delta" => self.append(event),
-            "message_delta" => self.finish(event),
-            _other => {}
-        }
-    }
-    fn append(&mut self, event: &Json) {
-        if let Some(text) = text_at(event, "delta", "text") {
-            self.content.push_str(text);
-        }
-    }
-    fn finish(&mut self, event: &Json) {
-        if let Some(reason) = text_at(event, "delta", "stop_reason") {
-            self.finish_reason = Some(reason.to_owned());
-        }
-    }
-}
-fn event_kind(event: &Json) -> Option<&str> {
-    let Json::Object(fields) = event else {
-        return None;
-    };
-    let Some(Json::Text(kind)) = fields.get("type") else {
-        return None;
-    };
-    Some(kind.as_str())
-}
-fn text_at<'event>(event: &'event Json, outer: &str, inner: &str) -> Option<&'event str> {
-    let Json::Object(fields) = event else {
-        return None;
-    };
-    let Some(Json::Object(nested)) = fields.get(outer) else {
-        return None;
-    };
-    let Some(Json::Text(text)) = nested.get(inner) else {
-        return None;
-    };
-    Some(text.as_str())
-}
-impl SseAssembler for AnthropicSseAssembler {
-    async fn assemble(&self, sse_stream: &str, _model: &str) -> Option<ResponseRecord> {
-        let mut state = Accumulated::default();
-        for event in &parsed_sse_events(sse_stream) {
-            state.apply(event);
-        }
-        Some(ResponseRecord {
-            id: String::new(),
-            model: String::new(),
-            choices: vec![ChoiceRecord {
-                message: MessageRecord {
-                    content: Some(state.content),
-                    tool_calls: Vec::new(),
-                    reasoning_content: String::new(),
-                    thinking_blocks: None,
-                    refusal: String::new(),
-                    provider_specific_fields: JsonObject::new(),
-                },
-                delta: DeltaRecord::default(),
-                finish_reason: state.finish_reason,
-            }],
-            usage: None,
-        })
-    }
-}
+use std::sync::Arc;
 pub(super) async fn assemble(
     chunks: &[StreamChunk],
     raw_sse: bool,
     now: i64,
 ) -> Option<GuardrailValue> {
     if raw_sse {
-        let items: Vec<StreamItem> = chunks.iter().cloned().map(chunk_item).collect();
-        let record = assemble_anthropic_sse_stream(&items, &AnthropicSseAssembler, true).await?;
-        return Some(record_view(&record));
+        return assemble_anthropic(chunks, now).await;
     }
     let records = chunks
         .iter()
@@ -115,6 +42,27 @@ pub(super) async fn assemble(
         StreamedResponse::Chat(chat) => convert(&*chat),
         StreamedResponse::Text(_) => None,
     }
+}
+async fn assemble_anthropic(chunks: &[StreamChunk], now: i64) -> Option<GuardrailValue> {
+    let items: Vec<StreamItem> = chunks.iter().cloned().map(chunk_item).collect();
+    let events = parsed_sse_events(&joined_sse_stream(&items)?);
+    let start = anthropic_message_start(&events)?;
+    let counter = CollectedCounter::bundled()?;
+    let services = StreamServices {
+        costs: &NoCosts,
+        counter: &counter,
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).ok()?),
+        ids: &UuidV4,
+        now,
+    };
+    let mut chat = assemble_anthropic_chat(&events, &services).await?;
+    if let Some(Json::Text(id)) = start.get("id") {
+        chat.id.clone_from(id);
+    }
+    if let Some(Json::Text(model)) = start.get("model") {
+        chat.model.clone_from(model);
+    }
+    convert(&chat)
 }
 pub(super) fn model_response_text_of(response: &GuardrailValue) -> String {
     match convert::<ResponseRecord, _>(response) {

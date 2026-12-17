@@ -5,7 +5,6 @@ use betterlite_bedrock::guardrail_hooks::{
     errors::{HookFailure, ModifyFailure, detail_message},
 };
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
@@ -105,27 +104,6 @@ pub(super) fn item_chunk(item: StreamItem) -> StreamChunk {
         StreamItem::Json(value) => StreamChunk::Json(value),
         StreamItem::Bytes(bytes) => StreamChunk::Bytes(bytes),
     }
-}
-pub(super) fn record_view(record: &ResponseRecord) -> GuardrailValue {
-    let choices = record
-        .choices
-        .iter()
-        .enumerate()
-        .map(|(index, choice)| {
-            serde_json::json!({
-                "index": u64::try_from(index).unwrap_or_default(),
-                "message": {"role": "assistant", "content": choice.message.content.as_deref()},
-                "finish_reason": choice.finish_reason.as_deref(),
-            })
-        })
-        .collect::<Vec<_>>();
-    let encoded = serde_json::json!({
-        "id": record.id.as_str(),
-        "object": "chat.completion",
-        "model": record.model.as_str(),
-        "choices": choices,
-    });
-    serde_json::from_value(encoded).unwrap_or(GuardrailValue::Null)
 }
 pub(super) fn stream_error(error: StreamHookError<Infallible>) -> HookFailure {
     match error {

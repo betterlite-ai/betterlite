@@ -17,12 +17,3 @@ pub enum BuiltinBuildError {
     #[error(transparent)]
     LakeraV2(#[from] LakeraV2Error),
 }
-
-impl BuiltinBuildError {
-    #[must_use]
-    pub const fn skips_startup(&self) -> bool {
-        match self {
-            Self::Bedrock(_) | Self::BedrockTimeout { .. } | Self::LakeraV2(_) => true,
-        }
-    }
-}
