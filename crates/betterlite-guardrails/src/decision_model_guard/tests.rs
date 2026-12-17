@@ -219,8 +219,12 @@ fn guard(
 fn inputs(texts: &[&str]) -> GuardrailApiInputs {
     GuardrailApiInputs {
         texts: Some(texts.iter().map(|text| (*text).to_owned()).collect()),
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages: None,
         model: Some("original".to_owned()),
-        ..GuardrailApiInputs::default()
+        stream_holdback_chars: None,
     }
 }
 
