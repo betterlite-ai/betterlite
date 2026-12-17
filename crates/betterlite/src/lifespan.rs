@@ -16,6 +16,8 @@ pub mod started;
 pub mod startup;
 pub mod sync_wiring;
 
+#[cfg(test)]
+mod handoff_tests;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -77,8 +79,27 @@ pub struct LifespanInputs {
     pub serve: Arc<dyn ProxyServe>,
 }
 
+pub async fn start(inputs: &mut LifespanInputs) -> Result<startup::Startup, LifespanError> {
+    startup::start(inputs).await
+}
+
+pub async fn stop(
+    steps: &dyn ShutdownSteps,
+    python_hooks: &PythonHooks,
+    started: startup::Started,
+) -> Result<(), LifespanError> {
+    shutdown::run(
+        shutdown::ShutdownInputs {
+            steps,
+            python_hooks,
+        },
+        started,
+    )
+    .await
+}
+
 pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> {
-    let started = startup::run(&mut inputs).await?;
+    let startup::Startup { started, chat } = start(&mut inputs).await?;
     let LifespanInputs {
         config,
         environment,
@@ -92,19 +113,13 @@ pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> 
     let served = serve
         .run(
             config,
+            chat,
             &environment,
             ServeAddress { host: &host, port },
             Arc::clone(&python_hooks),
         )
         .await;
-    let stopped = shutdown::run(
-        shutdown::ShutdownInputs {
-            steps: shutdown.as_ref(),
-            python_hooks: python_hooks.as_ref(),
-        },
-        started,
-    )
-    .await;
+    let stopped = stop(shutdown.as_ref(), python_hooks.as_ref(), started).await;
     match (served, stopped) {
         (Ok(()), Ok(())) => Ok(()),
         (Ok(()), Err(error)) => Err(error),

@@ -6,7 +6,7 @@ use betterlite_server_management::python_hooks::PythonHooks;
 
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::{ShutdownStep, ShutdownSteps};
-use crate::lifespan::startup::Started;
+use crate::lifespan::started::Started;
 
 const LANGFUSE_INCOMPLETE: &str = "Langfuse shutdown flush incomplete: a channel did not finish within 10000ms or a batch was rejected (see the export errors above); remaining spans are left to the background exporter";
 

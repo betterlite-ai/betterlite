@@ -7,10 +7,10 @@ use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
-use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::error::ChatSetupError;
 use betterlite_server::server::{self, ServerError};
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
@@ -18,8 +18,6 @@ use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHand
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
-use rand::SeedableRng as _;
-use rand::rngs::{StdRng, SysRng};
 use rust_decimal::Decimal;
 use thiserror::Error;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -142,6 +140,7 @@ pub trait ProxyServe: Send + Sync {
     fn run<'serve>(
         &'serve self,
         config: Config,
+        chat: ChatExecutor,
         environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
         python_hooks: Arc<PythonHooks>,
@@ -160,8 +159,6 @@ impl ProxyServe for RealProxyServe {
         python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         Box::pin(async move {
-            let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
-            let chat = chat_executor(&config, environment, random)?;
             server::run(config, chat, address.host, address.port, python_hooks).await?;
             Ok(())
         })

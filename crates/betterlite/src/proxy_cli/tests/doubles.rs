@@ -17,6 +17,7 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
@@ -652,6 +653,7 @@ impl ProxyServe for RecordingServe {
     fn run<'serve>(
         &'serve self,
         config: Config,
+        _chat: ChatExecutor,
         _environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
         _python_hooks: Arc<PythonHooks>,

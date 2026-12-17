@@ -10,6 +10,7 @@ use betterlite_guardrails::prompt_injection::hook::{HookCallType, InjectionJudge
 use betterlite_models::billing_text::FormattedPromptData;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
@@ -47,6 +48,7 @@ impl ProxyServe for NoServe {
     fn run<'serve>(
         &'serve self,
         _config: Config,
+        _chat: ChatExecutor,
         _environment: &'serve BTreeMap<String, String>,
         _address: ServeAddress<'serve>,
         _python_hooks: Arc<PythonHooks>,

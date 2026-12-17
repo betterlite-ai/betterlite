@@ -3,33 +3,24 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 
-use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
-use betterlite_billing::active_recorder::ActiveRecorderRegistry;
-use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
-use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_logging::metrics_cleanup::{CleanupError, mark_dead_workers};
-use betterlite_redis::redis_cache::RedisCache;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::health_readiness::shutdown_state::ShutdownState;
-use betterlite_server::shared_ports::cache::CacheRuntime;
-use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
+use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
-use betterlite_server_ops::database_startup::native::Running;
+use rand::SeedableRng as _;
+use rand::rngs::{StdRng, SysRng};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use crate::background_jobs::ModelInfoRefresh;
-use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
-use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::config_source::{self, ConfigSource};
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::initialize;
-use crate::lifespan::ports::TracingSession;
-use crate::proxy_state::ProxyState;
-use crate::startup_checks::database_steps::{OpenDatabase, lifecycle::DatabaseLifecycle};
+use crate::lifespan::ports::{ServeError, TracingSession};
+use crate::startup_checks::database_steps::OpenDatabase;
 use crate::verbose_levels::plan_verbose_levels;
 
 pub mod boot;
@@ -44,40 +35,22 @@ const DATABASE_URL: &str = "DATABASE_URL";
 const LITELLM_LOG: &str = "LITELLM_LOG";
 
 // What startup built that serving and shutdown need to know about
-pub struct Started {
-    pub database: bool,
-    pub model_info: Option<ModelInfoRefresh>,
-    pub tracing: Option<Box<dyn TracingSession>>,
-    pub prometheus_directory: Option<PathBuf>,
-    pub auth_cache: Arc<GatewayAuthCache>,
-    pub failure_alerts: Arc<DbFailureAlerts>,
-    pub database_handle: Option<DatabaseHandle>,
-    pub running: Option<Running>,
-    pub lifecycle: Option<DatabaseLifecycle>,
-    pub proxy_state: Option<Arc<ProxyState>>,
-    pub agents: Arc<AgentRegistry>,
-    pub jwt_handler: JwtHandler,
-    pub tasks: TaskTracker,
-    pub health_cancel: CancellationToken,
-    pub usage_redis: Option<Arc<RedisCache>>,
-    pub buffer_redis: Option<Arc<RedisCache>>,
-    pub scheduler: Option<ProxyScheduler>,
-    pub shutdown_state: Arc<ShutdownState>,
-    pub gateway_requests: Arc<GatewayRequestAccumulator>,
-    pub cache_writes: CacheWriteTracker,
-    pub cache_runtime: Option<Arc<CacheRuntime>>,
-    pub deployment_sync: Option<Arc<DeploymentSync>>,
-    pub spend_producer: Option<Arc<SpendProducerHandle>>,
-    pub spend_runtime: Option<Arc<SpendRuntime>>,
-    pub billing_registry: Option<Arc<ActiveRecorderRegistry>>,
-    pub environment: BTreeMap<String, String>,
+pub use crate::lifespan::started::Started;
+
+pub struct Startup {
+    pub started: Started,
+    pub chat: ChatExecutor,
 }
 
-pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> {
+pub async fn start(inputs: &mut LifespanInputs) -> Result<Startup, LifespanError> {
     let mut runner = Runner { inputs };
     let prometheus_directory = prometheus_directory(&runner.inputs.environment);
     runner.early(prometheus_directory.as_deref()).await?;
     let config_path = runner.configuration().await?;
+    let random = StdRng::try_from_rng(&mut SysRng)
+        .map_err(|_error| LifespanError::Serve(ServeError::Random))?;
+    let chat = chat_executor(&runner.inputs.config, &runner.inputs.environment, random)
+        .map_err(ServeError::ChatSetup)?;
     let (cfg, startup) = (&mut runner.inputs.config, &runner.inputs.startup);
     if let Some(ConfigValue::Text(raw)) = cfg.document.general_settings.get(HEALTH_DETAILS_SETTING)
         && let Some(name) = raw.strip_prefix("os.environ/")
@@ -107,7 +80,11 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
         tasks,
         health_cancel,
     };
-    upstream.finish().await
+    upstream.finish(chat).await
+}
+
+pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> {
+    start(inputs).await.map(|startup| startup.started)
 }
 
 struct Runner<'inputs> {

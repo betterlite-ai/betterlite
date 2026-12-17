@@ -9,6 +9,7 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::types::Config;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
@@ -224,6 +225,7 @@ impl ProxyServe for FakeServe {
     fn run<'serve>(
         &'serve self,
         config: Config,
+        _chat: ChatExecutor,
         environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
         _python_hooks: Arc<PythonHooks>,
@@ -389,6 +391,12 @@ struct Outcome {
 
 fn base_harness() -> Harness {
     Harness::new(BASE_CONFIG)
+}
+
+pub(super) async fn run_for_handoff() -> Vec<String> {
+    let outcome = base_harness().run().await;
+    outcome.result.unwrap();
+    outcome.entries
 }
 
 fn no_database_harness() -> Harness {

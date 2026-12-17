@@ -1,5 +1,5 @@
 use super::redis::{RedisSelection, select_redis};
-use super::{Runner, Started, boot, migrations};
+use super::{Runner, Started, Startup, boot, migrations};
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
@@ -13,6 +13,7 @@ use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::types::Config;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
@@ -113,7 +114,7 @@ pub(super) async fn connect_database(
     })
 }
 impl Upstream<'_, '_> {
-    pub(super) async fn finish(mut self) -> Result<Started, LifespanError> {
+    pub(super) async fn finish(mut self, chat: ChatExecutor) -> Result<Startup, LifespanError> {
         let config = &self.runner.inputs.config;
         let timeout = config.sections.health_readiness.graceful_shutdown_timeout;
         let booted = match self.boot().await {
@@ -123,7 +124,10 @@ impl Upstream<'_, '_> {
                 return Err(error);
             }
         };
-        Ok(self.started(timeout, booted))
+        Ok(Startup {
+            started: self.started(timeout, booted),
+            chat,
+        })
     }
     async fn cleanup_failed_startup(&mut self) {
         stop_tracked(&self.tasks, &self.health_cancel).await;
