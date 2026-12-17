@@ -6,7 +6,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::support::{
-    LegacyFixture, admit, auth, deliver_failure, delivery_options, failure_metadata_for, fixture,
+    LegacyFixture, admit, auth, deliver_failure, delivery_options, failure_metadata_only, fixture,
     flush_tasks, hashed_key, key_for, request, requests_for, run_pre_call_with_callbacks,
 };
 use crate::proxy_logging::adapters::limiter::support_guardrails::rejecting_guardrail;
@@ -39,7 +39,7 @@ async fn legacy_guardrail_rejection_after_admission_releases_slot_through_failur
     let _event = deliver_failure(
         &fixture,
         &error,
-        failure_metadata_for(&guarded, &hash),
+        failure_metadata_only(&guarded),
         Some(hash.as_str()),
         &delivery_options("guarded-call", &[]),
     )

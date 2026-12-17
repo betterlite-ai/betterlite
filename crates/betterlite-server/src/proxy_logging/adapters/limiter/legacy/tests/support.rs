@@ -389,12 +389,6 @@ pub(super) fn failure_metadata_only(data: &JsonMap) -> IndexMap<String, Json> {
     }
 }
 
-pub(super) fn failure_metadata_for(data: &JsonMap, hash: &str) -> IndexMap<String, Json> {
-    let mut metadata = failure_metadata_only(data);
-    let _previous = metadata.insert(String::from("user_api_key"), Json::Text(hash.to_owned()));
-    metadata
-}
-
 pub(super) async fn admit(
     data: &mut JsonMap,
     auth: &UserAPIKeyAuth,
@@ -511,8 +505,25 @@ fn proxy_exception_ref(error: &ProxyHookError) -> &ProxyException {
     inner.as_ref()
 }
 
-fn failure_state(redactor: &Redactor, options: &FailureOptions<'_>) -> LoggingState {
+fn failure_state(
+    redactor: &Redactor,
+    options: &FailureOptions<'_>,
+    metadata: &IndexMap<String, Json>,
+    key_hash: Option<&str>,
+) -> LoggingState {
     let moment = fixture_moment();
+    let hash = match key_hash {
+        Some(hash) => Json::Text(hash.to_owned()),
+        None => Json::Null,
+    };
+    let trusted = IndexMap::from([
+        (String::from("user_api_key_hash"), hash.clone()),
+        (String::from("user_api_key"), hash),
+    ]);
+    let litellm_params = IndexMap::from([
+        (String::from("metadata"), Json::Object(metadata.clone())),
+        (String::from("litellm_metadata"), Json::Object(trusted)),
+    ]);
     let init = LoggingInit {
         model: String::from("gpt-test"),
         call_type: String::from("acompletion"),
@@ -523,7 +534,7 @@ fn failure_state(redactor: &Redactor, options: &FailureOptions<'_>) -> LoggingSt
         stream: Some(false),
         litellm_trace_id: Some(String::from("trace-id")),
         kwargs: IndexMap::new(),
-        litellm_params: IndexMap::new(),
+        litellm_params,
         callback_dynamic_params: IndexMap::new(),
         trusted_callback_vars: Vec::new(),
         standard_built_in_tools_params: IndexMap::new(),
@@ -549,11 +560,12 @@ fn failure_state(redactor: &Redactor, options: &FailureOptions<'_>) -> LoggingSt
 pub(super) fn failure_payload(
     error: &ProxyHookError,
     options: &FailureOptions<'_>,
+    metadata: &IndexMap<String, Json>,
     key_hash: Option<&str>,
 ) -> StandardLoggingPayload {
     let exception = exception_facts(CLASS_NAME, proxy_exception_ref(error));
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the fixture redactor compiles");
-    let state = failure_state(&redactor, options);
+    let state = failure_state(&redactor, options, metadata, key_hash);
     let builder = PayloadBuilder::new(PayloadBuilderConfig {
         sources: Arc::new(PayloadSources::default()),
         settings: PayloadSettings::default(),
@@ -564,7 +576,7 @@ pub(super) fn failure_payload(
     });
     let moment = fixture_moment();
     let error_str = exception.message.as_deref().unwrap_or_default();
-    let mut payload = FailurePayloadSource::build(
+    FailurePayloadSource::build(
         &builder,
         FailurePayloadInput {
             state: &state,
@@ -574,9 +586,7 @@ pub(super) fn failure_payload(
             error_str,
         },
     )
-    .expect("the failure payload builds");
-    payload.metadata.user_api_key_hash = key_hash.map(str::to_owned);
-    payload
+    .expect("the failure payload builds")
 }
 
 pub(super) fn delivered_event(
@@ -609,7 +619,7 @@ pub(super) async fn deliver_failure(
     options: &FailureOptions<'_>,
 ) -> Arc<LoggerEvent> {
     let event = Arc::new(delivered_event(
-        failure_payload(error, options, key_hash),
+        failure_payload(error, options, &metadata, key_hash),
         metadata,
         options,
         fixture,
