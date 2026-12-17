@@ -1,6 +1,7 @@
 use super::super::tests::{install, ports, runtime};
 use super::super::vendor_hook::VendorHook as _;
 use super::super::{classes::GuardrailClasses, live::LiveGuardrail};
+use super::scan_cache::{SCAN_CACHE_TTL_SECONDS, UsageScanCache};
 use axum::Router;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -68,6 +69,30 @@ async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime(
         .await
         .expect_err("Bedrock blocks a flagged prompt");
     assert!(matches!(failure, GuardrailFailure::ModifyResponse(_)));
+}
+
+#[tokio::test]
+async fn builtin_bedrock_scan_cache_round_trips_hashes_with_litellm_ttl() {
+    let cache = UsageScanCache {
+        cache: ports().usage_cache,
+    };
+    let hashes = vec!["first-hash".to_owned(), "second-hash".to_owned()];
+    cache
+        .set(
+            "guardrail_scanned_texts:bedrock:session",
+            hashes.clone(),
+            SCAN_CACHE_TTL_SECONDS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        cache
+            .get("guardrail_scanned_texts:bedrock:session")
+            .await
+            .unwrap(),
+        Some(hashes)
+    );
+    assert_eq!(SCAN_CACHE_TTL_SECONDS, 86_400_i64);
 }
 
 #[tokio::test]
