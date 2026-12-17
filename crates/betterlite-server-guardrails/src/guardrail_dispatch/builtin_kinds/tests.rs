@@ -93,11 +93,10 @@ impl Drop for LakeraServer {
     }
 }
 
-async fn lakera_server() -> LakeraServer {
+async fn lakera_server(response: &'static str) -> LakeraServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let router =
-        Router::new().fallback(|| async { (StatusCode::OK, r#"{"results":[{"flagged":true}]}"#) });
+    let router = Router::new().fallback(move || async move { (StatusCode::OK, response) });
     let task = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
@@ -122,7 +121,7 @@ fn lakera_data() -> Object {
 
 #[tokio::test]
 async fn builtin_lakera_blocks_only_the_moderation_hook_selected_by_its_default() {
-    let server = lakera_server().await;
+    let server = lakera_server(r#"{"results":[{"flagged":true}]}"#).await;
     let guardrail = live(
         "lakera-http",
         &format!(
@@ -149,7 +148,10 @@ async fn builtin_lakera_blocks_only_the_moderation_hook_selected_by_its_default(
 
 #[tokio::test]
 async fn builtin_lakera_v2_blocks_a_flagged_prompt_in_pre_call() {
-    let server = lakera_server().await;
+    let server = lakera_server(
+        r#"{"flagged":true,"breakdown":[{"detected":true,"detector_type":"prompt_attack/jailbreak"}],"payload":[]}"#,
+    )
+    .await;
     let guardrail = live(
         "lakera-v2-http",
         &format!(
