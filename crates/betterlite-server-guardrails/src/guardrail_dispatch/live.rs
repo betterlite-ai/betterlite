@@ -208,17 +208,11 @@ impl LiveGuardrail {
         data: &mut Object,
         call_type: &str,
     ) -> Result<(), GuardrailFailure> {
-        match self {
-            Self::Vendor(hook) => hook.moderation(key, data, call_type).await,
-            Self::ToolPermission(_)
-            | Self::ToolPolicy(_)
-            | Self::Compression
-            | Self::Presidio(_)
-            | Self::SemanticGuard(_)
-            | Self::VigilGuard(_)
-            | Self::Typesafe(_)
-            | Self::Xecguard(_) => Ok(()),
+        // none of B8666's classes overrides async_moderation_hook, so only a vendor answers
+        if let Self::Vendor(hook) = self {
+            return hook.moderation(key, data, call_type).await;
         }
+        Ok(())
     }
 
     // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it

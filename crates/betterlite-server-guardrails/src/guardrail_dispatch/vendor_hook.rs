@@ -1,3 +1,4 @@
+pub mod contract_hook;
 mod tests;
 
 use std::collections::BTreeSet;
@@ -10,7 +11,6 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
@@ -47,9 +47,9 @@ pub trait VendorHook: Send + Sync {
 
     fn pre_call<'call>(
         &'call self,
-        _key: &'call UserAPIKeyAuth,
-        _data: &'call mut Object,
-        _call_type: &'call str,
+        _: &'call UserAPIKeyAuth,
+        _: &'call mut Object,
+        _: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async { Ok(PreCallOutcome::Unchanged) })
     }
@@ -95,36 +95,6 @@ pub trait VendorHook: Send + Sync {
         _log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
         Box::pin(async move { Ok(inputs) })
-    }
-}
-
-pub struct ContractHook<G> {
-    pub guard: G,
-    pub class_name: &'static str,
-    pub overrides: HookOverrides,
-}
-
-impl<G: GuardrailContract + Send + Sync> VendorHook for ContractHook<G> {
-    fn class_name(&self) -> &'static str {
-        self.class_name
-    }
-
-    fn overrides(&self) -> HookOverrides {
-        self.overrides
-    }
-
-    fn messages_cover_full_request(&self) -> bool {
-        self.guard.messages_cover_full_request()
-    }
-
-    fn apply_guardrail<'call>(
-        &'call self,
-        inputs: GuardrailApiInputs,
-        data: &'call mut Object,
-        input_type: GuardrailInputType,
-        log: Option<&'call mut GuardrailLogTarget>,
-    ) -> HookFuture<'call, GuardrailApiInputs> {
-        Box::pin(self.guard.apply_guardrail(inputs, data, input_type, log))
     }
 }
 

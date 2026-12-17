@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod moderation;
+
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::path::PathBuf;
@@ -42,7 +44,8 @@ use super::super::live::LiveGuardrail;
 use super::super::stream::{PresidioStream, StreamCall, VendorStream};
 use super::super::test_ports::ports;
 use super::super::tests::{NoAssembly, PERMISSION, install, row, runtime};
-use super::{ContractHook, HookFuture, SharedEnvironment, VendorHook};
+use super::contract_hook::ContractHook;
+use super::{HookFuture, SharedEnvironment, VendorHook};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback as _, GuardrailEvent, HookOverrides, PreCallReturn, ProxyCallback as _,
@@ -126,22 +129,6 @@ impl VendorHook for Recorder {
             GuardrailValue::Text(call_type.to_owned()),
         );
         Box::pin(async { Ok(PreCallOutcome::Text("vendor".to_owned())) })
-    }
-
-    fn moderation<'call>(
-        &'call self,
-        key: Option<&'call UserAPIKeyAuth>,
-        data: &'call mut Object,
-        _call_type: &'call str,
-    ) -> HookFuture<'call, ()> {
-        self.note("moderation", key.and_then(caller_id));
-        data.insert("masked".to_owned(), GuardrailValue::Boolean(true));
-        Box::pin(async {
-            Err(GuardrailFailure::Http {
-                status: 400,
-                detail: "blocked".to_owned(),
-            })
-        })
     }
 
     fn post_call_success<'call>(
@@ -262,21 +249,6 @@ async fn seam_live_pre_call_forwards_the_caller() {
         Some(&GuardrailValue::Text("acompletion".to_owned()))
     );
     assert_eq!(recorded(&calls), vec![("pre_call", caller("caller-7"))]);
-}
-
-#[tokio::test]
-async fn seam_live_moderation_forwards_the_caller() {
-    let (calls, hook) = recorder();
-    let live = LiveGuardrail::Vendor(hook);
-    let mut data = BTreeMap::new();
-    let key = identified_caller();
-    let failure = live
-        .moderation(Some(&key), &mut data, "acompletion")
-        .await
-        .unwrap_err();
-    assert_eq!(failure.to_string(), "blocked");
-    assert_eq!(data.get("masked"), Some(&GuardrailValue::Boolean(true)));
-    assert_eq!(recorded(&calls), vec![("moderation", caller("caller-7"))]);
 }
 
 #[tokio::test]
@@ -494,27 +466,6 @@ async fn seam_callback_pre_call_passes_the_caller() {
         Some(&JsonValue::String("acompletion".to_owned()))
     );
     assert_eq!(recorded(&calls), vec![("pre_call", caller("caller-7"))]);
-}
-
-#[tokio::test]
-async fn seam_callback_moderation_writes_back_and_maps_the_failure() {
-    let (calls, hook) = recorder();
-    let callback = vendor_callback(hook);
-    let mut data = JsonMap::new();
-    let key = identified_caller();
-    let error = callback
-        .moderation(&mut data, Some(&key), CallType::Acompletion)
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error,
-        ProxyHookError::Http {
-            status: 400,
-            detail: "blocked".to_owned(),
-        }
-    );
-    assert_eq!(data.get("masked"), Some(&JsonValue::Bool(true)));
-    assert_eq!(recorded(&calls), vec![("moderation", caller("caller-7"))]);
 }
 
 #[tokio::test]
@@ -750,4 +701,49 @@ async fn seam_custom_code_stops_startup() {
     let message = failure.to_string();
     assert!(message.contains("guard-custom"));
     assert!(message.contains("custom_code has no runtime"));
+}
+
+#[tokio::test]
+async fn seam_pipeline_hooks_refuse_a_caller_that_builds_no_key() {
+    let (held, store) = runtime(ports());
+    let classes = GuardrailClasses::new(held, store);
+    let (calls, hook) = recorder();
+    let callback = vendor_callback(hook);
+    let handle: &dyn PipelineGuardrail = &callback;
+    let key = UserApiKey::from([("api_key".to_owned(), GuardrailValue::SignedInteger(5))]);
+    let refused = GuardrailFailure::Http {
+        status: 500,
+        detail: "api_key must be a string to compute its safe provenance hash".to_owned(),
+    };
+    let mut data = BTreeMap::new();
+    let pre = classes
+        .pre_call(OwnPreCall {
+            guardrail_name: "seam",
+            callback: Some(handle),
+            data: &mut data,
+            user_api_key_dict: &key,
+            call_type: "acompletion",
+        })
+        .await;
+    assert_eq!(pre.err(), Some(refused.clone()));
+    let mut response = Some(GuardrailValue::Text("answer".to_owned()));
+    let post = classes
+        .post_call_success(OwnPostCall {
+            guardrail_name: "seam",
+            callback: Some(handle),
+            data: &mut data,
+            user_api_key_dict: &key,
+            response: &mut response,
+        })
+        .await;
+    assert_eq!(post.err(), Some(refused));
+    assert!(recorded(&calls).is_empty());
+}
+
+#[tokio::test]
+async fn seam_streaming_chunk_of_a_class_without_the_hook_is_none() {
+    let chunk = LiveGuardrail::Compression
+        .streaming_chunk(&identified_caller(), "part")
+        .await;
+    assert_eq!(chunk.unwrap(), None);
 }

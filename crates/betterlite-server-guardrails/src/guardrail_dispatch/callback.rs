@@ -163,13 +163,19 @@ impl ProxyCallback for LiveCallback {
         call_type: CallType,
     ) -> Result<(), ProxyHookError> {
         let mut fields = read_fields(data)?;
-        let name = call_type_name(call_type).unwrap_or_default();
         let outcome = self
             .live
-            .moderation(user_api_key_dict, &mut fields.0, &name)
+            .moderation(
+                user_api_key_dict,
+                &mut fields.0,
+                &call_type_name(call_type).unwrap_or_default(),
+            )
             .await;
         write_fields(&fields, data)?;
-        outcome.map_err(|failure| proxy_error(&failure))
+        if let Err(failure) = outcome {
+            return Err(proxy_error(&failure));
+        }
+        Ok(())
     }
     async fn post_call_success(
         &self,
