@@ -103,7 +103,7 @@ description: >-
 
   Binaries. main.rs runs the proxy through `proxy_cli::run_cli` with the process arguments and environment and a
   `CliParts` whose startup, shutdown and serve are B10294's ProductionStartup and ProductionShutdown and
-  RealProxyServe and whose tokens are B10361's `EnvironmentTokens` (crates/betterlite/src/startup_checks/database_tokens.rs); the tracing subscriber gets a reload layer whose handle ProductionStartup takes for
+  RealProxyServe and whose tokens are B10361's `EnvironmentTokens` (crates/betterlite/src/startup_checks/database_tokens.rs); ProductionShutdown's three spend ports (redis_pass, memory_pass, spend_logs) have no production implementation yet and only act on an installed spend runtime (flush_spend and drain_logs in lifespan/production/shutdown_ports.rs return at once when there is none), and no production start installs one today, so make them one `Option<SpendStopPorts>` field of ProductionShutdown (a pub struct of the three Arcs in shutdown.rs) and pass None from production_parts; a None skips flush_spend_counters and drain_spend_logs the way an empty runtime does now. B10388 installs the spend runtime with B10381's passes and the spend logs job, and passes Some. the tracing subscriber gets a reload layer whose handle ProductionStartup takes for
   apply_verbose_levels. Build those parts in one `pub fn production_parts(serve: Arc<dyn ProxyServe>) -> CliParts` in
   proxy_cli/deps.rs. The collector subcommand B10297 added replaces collector::Cli's: main.rs no longer parses
   collector::Cli, and the collector keeps B1709's PendingHandler. Remove `serve` and its direct server::run call. B4471's
@@ -189,6 +189,9 @@ scope:
     - crates/betterlite-backend/src/main.rs
     - crates/betterlite-backend/tests/component.rs
     - crates/betterlite-server/src/server/steps.rs
+    - crates/betterlite/src/lifespan/production/shutdown.rs
+    - crates/betterlite/src/lifespan/production/shutdown_ports.rs
+    - crates/betterlite/src/lifespan/production/tests/doubles.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
