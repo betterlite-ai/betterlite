@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::cost_service::{CostService, CostServiceError, Policies};
@@ -7,8 +7,10 @@ use crate::state::shared::Shared;
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::types::Config;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
-use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
+use betterlite_models::catalog::{BundledCatalog, CatalogError};
+use betterlite_models::full_model_metadata::cache::ModelInfoCache;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
@@ -31,11 +33,7 @@ impl Slot {
     #[must_use]
     pub fn new(config: &Config, shared: &Shared) -> Self {
         Self {
-            service: build(
-                config,
-                Arc::clone(&shared.bundled_catalog),
-                TimeZoneDatabase::from_env(),
-            ),
+            service: build(config, shared, TimeZoneDatabase::from_env()),
         }
     }
 
@@ -54,7 +52,7 @@ impl Slot {
 
 fn build(
     config: &Config,
-    catalog: Arc<ModelCatalog>,
+    shared: &Shared,
     database: TimeZoneDatabase,
 ) -> Result<CostService<ProviderFormulas>, SlotError> {
     let bytes = (BundledCatalog::default().asset)()?;
@@ -66,17 +64,25 @@ fn build(
     let settings = LookupSettings {
         known_model_names,
         custom_providers: BTreeSet::new(),
-        environment: BTreeMap::new(),
+        environment: shared.environment.clone(),
         registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
         normalizers: name_normalizers(),
     };
-    let lookup = CatalogLookup::new(&bytes, catalog, settings).map_err(CostServiceError::Lookup)?;
+    let metadata = &config.sections.full_model_metadata;
+    let cache = ModelInfoCache::new(metadata.default_max_lru_cache_size);
+    let lookup = CatalogLookup::new(&bytes, Arc::clone(&shared.bundled_catalog), settings)
+        .map_err(CostServiceError::Lookup)?;
+    let hf = HfConfigClient {
+        client: shared.http.clone(),
+        base_url: HF_CONFIG_BASE_URL.to_owned(),
+    };
     Ok(CostService::new(
         lookup,
         &config.sections.cost_adjustments,
         Policies::native(),
         database,
-    )?)
+    )?
+    .with_model_info(hf, cache, metadata.together))
 }

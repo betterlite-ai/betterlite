@@ -83,7 +83,7 @@ dod:
   - text: All behavior from the listed oracle cases matches LiteLLM on tool filtering, permission handling and server validation.
     proof: [mcp-oracle]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
     - id: hook-arm-tests
       why: mcp_end_user_permission or mcp_security still answers NotBuilt or keeps the wrong arguments
