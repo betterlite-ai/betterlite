@@ -35,8 +35,7 @@ fn load_error(source: &str, variables: &[(&str, &str)]) -> ConfigError {
         lookup: lookup(variables),
     }
     .load(source)
-    .err()
-    .expect("the config is refused")
+    .expect_err("the config is refused")
 }
 
 fn names(values: &[&str]) -> Vec<String> {
@@ -115,7 +114,7 @@ fn loads_policy_attachments() {
         keys: Some(names(&["ci-*"])),
         models: Some(names(&["gpt-4"])),
         tags: Some(names(&["health-*"])),
-        priority: Some(-5),
+        priority: Some(-5_i32),
         default: true,
     };
     let unnamed = AttachmentRecord {

@@ -121,8 +121,8 @@ async fn a_failed_validation_stops_startup() {
     let config = config_from("model_list: []\npolicies:\n  strict:\n    inherit: missing\n");
     let error = initialized(&config)
         .await
-        .err()
-        .expect("the unknown parent fails validation");
+        .map(drop)
+        .expect_err("the unknown parent fails validation");
     assert!(
         matches!(error, ConfigLoadError::Policies { .. }),
         "{error:?}"

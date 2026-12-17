@@ -104,10 +104,10 @@ impl<L: EnvironmentLookup> PolicyEnvironment for &L {
     }
 }
 
-pub fn decode_policy_settings<E: PolicyEnvironment>(
-    bytes: &[u8],
-    environment: E,
-) -> Result<E::Output, E::Error> {
+pub fn decode_policy_settings<E>(bytes: &[u8], environment: E) -> Result<E::Output, E::Error>
+where
+    E: PolicyEnvironment,
+{
     let mut ignored = BTreeSet::new();
     // The reader API enforces the YAML byte budget as well as the depth and alias limits.
     let raw = serde_saphyr::with_deserializer_from_reader(bytes, |deserializer| {
