@@ -2,7 +2,7 @@ id: B10359
 milestone: M8 platform
 title: One database reconnect over the serving pool for the watchdog, the object sync reads and the settings reloads
 status: todo
-depends_on: [B10365, B10357, B10358, B10287, B10290, B10291, B10293]
+depends_on: [B10357, B10358, B10287, B10290, B10291, B10293]
 file: tasks/B10359-serving-reconnect.yaml
 covers: []
 parent: B8613

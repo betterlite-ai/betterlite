@@ -1,19 +1,22 @@
+use betterlite_openai::request::HeaderEntries;
 use std::collections::BTreeMap;
 
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::chat_choices::endpoint;
-use betterlite_openai::compatible_wire::{EndpointType, header_map, validate_environment};
+use betterlite_openai::compatible_wire::{EndpointType, validate_environment};
 use betterlite_openai::local_servers::{docker_model_runner, oobabooga};
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers as OpenAiHeaders};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
-use http::header::ACCEPT;
-use http::{HeaderMap, HeaderValue, Method};
+use http::{HeaderMap, Method};
 use secrecy::SecretString;
 use url::Url;
 
 use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body::headers::{
+    HostedAuth as Auth, compatible_headers, merge_header_entries, supplied_error, wire_headers,
+};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::self_hosted_dispatch::SelfHosted;
@@ -30,10 +33,7 @@ use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::transform_retry::TransformRetry;
 
 use super::params;
-use super::{
-    TEXT_COMPLETION_ROUTE, call_logging, dispatch_error, failure, missing_base, raised,
-    sensitive_credentials,
-};
+use super::{TEXT_COMPLETION_ROUTE, call_logging, dispatch_error, failure, missing_base, raised};
 
 mod body;
 
@@ -72,29 +72,45 @@ pub(super) fn prepare(
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let resolved = prepare.resolved(&optional, &messages)?;
+    let request = &operation.request;
+    let caller_headers = request.supplied_headers().map_err(supplied_error)?;
+    let ordered = request.supplied_header_entries().map_err(supplied_error)?;
+    let resolved = prepare.resolved(&optional, &messages, caller_headers.as_ref())?;
     if member.is_native() {
-        return Ok(PreparedRequest::SelfHosted(SelfHostedPrepared::Native(
-            NativeCall::Chat(Box::new(ChatCall {
-                member,
-                model: prepare.deployment.model.clone(),
-                client_model: operation.request.model.clone(),
-                stream: prepare.stream,
-                api_base: resolved.api_base,
-                headers: resolved.headers,
-                optional_params: resolved.optional_params,
-                messages,
-                timeout: prepare.deployment.timeout,
-                text_completion: operation
-                    .request
-                    .passthrough
-                    .contains_key(TEXT_COMPLETION_ROUTE),
-                request: operation.request.clone(),
-            })),
-        )));
+        return Ok(native_request(prepare, operation, messages, resolved));
     }
-    let (url, headers) = prepare.wire(&resolved)?;
+    let (url, headers) = prepare.wire(
+        resolved.api_base.as_deref(),
+        resolved.api_key.as_ref(),
+        resolved.headers,
+        &ordered,
+    )?;
     assemble(prepare, operation, &resolved.optional_params, &url, headers)
+}
+
+fn native_request(
+    prepare: &ChatPrepare<'_>,
+    operation: &ChatOperation,
+    messages: Vec<Message>,
+    resolved: Resolved,
+) -> PreparedRequest {
+    let call = ChatCall {
+        member: prepare.member,
+        model: prepare.deployment.model.clone(),
+        client_model: operation.request.model.clone(),
+        stream: prepare.stream,
+        api_base: resolved.api_base,
+        headers: resolved.headers,
+        optional_params: resolved.optional_params,
+        messages,
+        timeout: prepare.deployment.timeout,
+        text_completion: operation
+            .request
+            .passthrough
+            .contains_key(TEXT_COMPLETION_ROUTE),
+        request: operation.request.clone(),
+    };
+    PreparedRequest::SelfHosted(SelfHostedPrepared::Native(NativeCall::Chat(Box::new(call))))
 }
 
 // The call's body, URL and headers assembled into the request the executor sends or streams.
@@ -136,6 +152,7 @@ impl ChatPrepare<'_> {
         &self,
         optional: &Object,
         messages: &[Message],
+        headers: Option<&OpenAiHeaders>,
     ) -> Result<Resolved, OperationError> {
         let litellm_params = Object::new();
         let context = DispatchContext {
@@ -144,7 +161,7 @@ impl ChatPrepare<'_> {
             api_base: Some(self.deployment.api_base.as_str()).filter(|base| !base.is_empty()),
             api_key: self.deployment.api_key.as_ref(),
             custom_llm_provider: self.member.slug(),
-            headers: None,
+            headers,
             litellm_params: &litellm_params,
             messages,
             model: &self.deployment.model,
@@ -170,7 +187,7 @@ impl ChatPrepare<'_> {
         Ok(Resolved {
             api_base: first_nonempty([context.api_base, settings.api_base]),
             api_key: first_secret([context.api_key, settings.api_key]),
-            headers: None,
+            headers: context.headers.cloned(),
             optional_params: context.optional_params.clone(),
         })
     }
@@ -210,52 +227,57 @@ impl ChatPrepare<'_> {
         )
     }
 
-    fn wire(&self, resolved: &Resolved) -> Result<(String, HeaderMap), OperationError> {
-        let member = self.member;
-        if member == SelfHosted::Oobabooga {
-            let url =
-                oobabooga::completion_url(&self.deployment.model, resolved.api_base.as_deref())
-                    .map_err(|error| raised(Some(error.status_code), error.message))?;
-            let headers = oobabooga::validate_environment(resolved.api_key.as_ref());
-            return Ok((url, self.headers(&headers)?));
-        }
-        if member == SelfHosted::Lemonade {
-            let (url, headers) = validate_environment(
-                resolved.api_key.as_ref(),
-                resolved.api_base.as_deref(),
-                EndpointType::ChatCompletions,
-                None,
-                false,
-            )
-            .map_err(|error| raised(Some(error.status_code), error.message))?;
-            return Ok((url, self.headers(&headers)?));
-        }
-        let base = resolved.api_base.as_deref();
+    fn compatible_url(&self, base: Option<&str>) -> Result<String, OperationError> {
         if base.is_none()
-            && (member == SelfHosted::HostedVllm
-                || member == SelfHosted::LmStudio
-                || member == SelfHosted::Xinference)
+            && matches!(
+                self.member,
+                SelfHosted::HostedVllm | SelfHosted::LmStudio | SelfHosted::Xinference
+            )
         {
-            return Err(missing_base(member));
+            return Err(missing_base(self.member));
         }
-        let url = if member == SelfHosted::DockerModelRunner {
+        Ok(if self.member == SelfHosted::DockerModelRunner {
             docker_model_runner::complete_url(base)
         } else {
             endpoint::complete_url(base)
-        };
-        let headers =
-            endpoint::validate_environment(resolved.api_key.as_ref(), &OpenAiHeaders::new());
-        Ok((url, self.headers(&headers)?))
+        })
     }
 
-    fn headers(&self, headers: &OpenAiHeaders) -> Result<HeaderMap, OperationError> {
-        let mut map = sensitive_credentials(
-            header_map(headers).map_err(|error| raised(None, error.to_string()))?,
-        );
-        if self.stream {
-            map.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
+    fn wire(
+        &self,
+        base: Option<&str>,
+        key: Option<&SecretString>,
+        supplied: Option<OpenAiHeaders>,
+        ordered: &HeaderEntries,
+    ) -> Result<(String, HeaderMap), OperationError> {
+        if self.member == SelfHosted::Oobabooga {
+            let url = oobabooga::completion_url(&self.deployment.model, base)
+                .map_err(|error| raised(Some(error.status_code), error.message))?;
+            let entries: HeaderEntries = oobabooga::validate_environment(key).into_iter().collect();
+            let headers = wire_headers(&Auth::Raw, &entries, self.stream, self.deployment)?;
+            return Ok((url, headers));
         }
-        Ok(map)
+        if self.member == SelfHosted::Lemonade {
+            let (url, validated) =
+                validate_environment(key, base, EndpointType::ChatCompletions, supplied, false)
+                    .map_err(|error| raised(Some(error.status_code), error.message))?;
+            let entries = merge_header_entries(ordered, &validated);
+            let headers = wire_headers(&Auth::Raw, &entries, self.stream, self.deployment)?;
+            return Ok((url, headers));
+        }
+        let url = self.compatible_url(base)?;
+        if matches!(
+            self.member,
+            SelfHosted::LmStudio
+                | SelfHosted::Xinference
+                | SelfHosted::Llamafile
+                | SelfHosted::DockerModelRunner
+        ) {
+            let headers = compatible_headers(key, ordered, self.stream, self.deployment)?;
+            return Ok((url, headers));
+        }
+        let headers = wire_headers(&Auth::Keyed(key), ordered, self.stream, self.deployment)?;
+        Ok((url, headers))
     }
 }
 

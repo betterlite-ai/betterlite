@@ -2,7 +2,7 @@ id: B10341
 milestone: M8 platform
 title: Startup installs ProxyLogging's hooks service, so the route hooks run the registered proxy callbacks and guardrails
 status: todo
-depends_on: [B8742, B10336, B10342, B10343, B10344, B10345, B8666, B8613, B9320]
+depends_on: [B8742, B10336, B10342, B10343, B10344, B10345, B8666, B8613, B9320, B10304]
 file: tasks/B10341-hooks-service-install.yaml
 covers: []
 parent: B8666

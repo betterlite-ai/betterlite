@@ -18,6 +18,7 @@ use std::convert::Infallible;
 use std::mem;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::task::yield_now;
@@ -201,14 +202,17 @@ async fn opened_database_starts_views_and_configured_watchdog() {
 async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
     let config = load_config("", &[]);
     let handle = unavailable_handle();
-    let mut lookup = SecretLookup::environment_only();
-    lookup.manager = Some(ManagerState {
+    let lookup = SecretLookup::environment_only();
+    *lookup
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(ManagerState {
         client: SecretManagerClient::Vault(Arc::new(DisableProbe)),
         settings: Some(SecretManagerSettings::default()),
         system: Some(KeyManagementSystem::HashicorpVault),
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
-    });
+    }));
     let mut disabled = lifecycle_inputs();
     disabled.health_check_disabled =
         settings::startup_secrets(&config, &environment_map(&[]), &lookup)

@@ -1,18 +1,15 @@
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::io;
 
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::controls::json_value::JsonValue;
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
+use betterlite_openai::openai_base_config::CatalogCapabilities;
 use http::HeaderMap;
-use indexmap::IndexMap;
 use serde_json::Error as JsonError;
 
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind,
 };
-use crate::prepared::body::convert;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter;
@@ -46,15 +43,19 @@ pub enum SubscriptionOperation {
     Embedding(Box<EmbeddingOperation>),
 }
 
-// What prepare keeps for the async half: the member, operation, stream flag, body and caller extra_headers.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SubscriptionPrepared {
     pub member: Subscription,
     pub operation: SubscriptionOperation,
     pub stream: bool,
     pub body: Vec<u8>,
     pub client_model: Option<String>,
-    pub extra_headers: Option<Headers>,
+}
+
+impl fmt::Debug for SubscriptionPrepared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SubscriptionPrepared { .. }")
+    }
 }
 
 impl Adapter for Subscription {
@@ -152,18 +153,4 @@ pub(crate) fn provider_error(status: u16, message: &dyn Display) -> OperationErr
             body: message.to_string().into_bytes(),
         }),
     }
-}
-
-// completion() lifts extra_headers out of the optional parameters, so they never travel in the body.
-pub(crate) fn take_extra_headers(
-    body: &mut IndexMap<String, JsonValue>,
-) -> Result<Option<Headers>, OperationError> {
-    let Some(value) = body.shift_remove("extra_headers") else {
-        return Ok(None);
-    };
-    if value == JsonValue::Null {
-        return Ok(None);
-    }
-    let headers: Headers = convert(value)?;
-    Ok(Some(headers))
 }
