@@ -12,7 +12,7 @@ use betterlite_db::worker_heartbeat::{
 };
 use tokio::sync::Notify;
 
-use super::refresh::{CredentialRefresh, RefreshFuture};
+use super::refresh::{CredentialRefresh, RecreateFuture, RefreshFuture};
 use super::serving::{StartupDatabase, StartupFuture};
 
 // The two error classes the startup policy distinguishes, produced without a live database.
@@ -142,6 +142,7 @@ impl IndexBuild for JobBuild {
 pub(crate) struct ScriptedRefresh {
     pub(crate) started: AtomicBool,
     pub(crate) stopped: AtomicBool,
+    pub(crate) recreated: AtomicBool,
 }
 
 impl CredentialRefresh for ScriptedRefresh {
@@ -151,6 +152,11 @@ impl CredentialRefresh for ScriptedRefresh {
 
     fn stop(&self) -> RefreshFuture<'_> {
         self.stopped.store(true, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn recreate(&self) -> RecreateFuture<'_> {
+        self.recreated.store(true, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
 }

@@ -1,22 +1,23 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use betterlite_config::sections::database_startup::packaged;
 use betterlite_config::sections::database_startup::startup::{
     StartupSettings, build_request_log_indexes, check_schema_diff, setup_database,
 };
-use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _};
-use betterlite_db::database_refresh::native::{NativePool, NativePoolProvider};
+use betterlite_db::database_refresh::handle::PoolHandle as _;
+use betterlite_db::database_refresh::native::NativePool;
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::DatabaseFailure;
 use betterlite_db::migration_deploy::catalog::Migration;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_ledger::lock::{JitterSource, LockError, SystemJitter};
 use betterlite_db::migration_recovery::RecoveryError;
-use betterlite_db::worker_heartbeat::{ProxyWorkerHeartbeat, SystemWorkerIdentity};
 use secrecy::SecretString;
 
+use super::credentials::MintedCredentials;
 use super::heartbeat::HeartbeatTask;
-use super::refresh::CredentialRefresh;
+use super::reader::{PoolPlan, ReaderPool, open_pools};
+use super::refresh::{CredentialRefresh, PoolCredentials};
 use super::serving::{ServingStartup, Startup, StartupDatabase, StartupError, StartupFuture};
 use super::state::DatabaseState;
 
@@ -58,12 +59,18 @@ impl StartupDatabase for NativeStartup {
     }
 }
 
+pub struct PoolInputs {
+    pub credentials: Option<Arc<dyn PoolCredentials>>,
+    pub reader_url: Option<SecretString>,
+    pub availability: Arc<Availability>,
+}
+
 pub struct NativeDatabase<Startup = NativeStartup> {
     reader_connected: bool,
     startup: Arc<Startup>,
     settings: Arc<StartupSettings>,
     state: DatabaseState,
-    refresh: Option<Arc<dyn CredentialRefresh>>,
+    pools: PoolPlan,
 }
 
 impl DatabaseFailure for StartupError {
@@ -76,14 +83,11 @@ impl DatabaseFailure for StartupError {
 }
 
 impl NativeDatabase<NativeStartup> {
-    pub fn packaged(
-        settings: StartupSettings,
-        refresh: Option<Arc<dyn CredentialRefresh>>,
-    ) -> Result<Self, LockError> {
+    pub fn packaged(settings: StartupSettings, inputs: PoolInputs) -> Result<Self, LockError> {
         Ok(Self::with_startup(
             Arc::new(NativeStartup::packaged(settings.clone())?),
             settings,
-            refresh,
+            inputs,
         ))
     }
 }
@@ -96,18 +100,25 @@ where
     pub fn with_startup(
         startup: Arc<Startup>,
         settings: StartupSettings,
-        refresh: Option<Arc<dyn CredentialRefresh>>,
+        inputs: PoolInputs,
     ) -> Self {
         // proxy_server builds prisma_client only from DATABASE_URL, so DIRECT_URL alone is no database
         let state = DatabaseState {
             configured: settings.database_url.is_some(),
         };
+        let credentials = inputs
+            .credentials
+            .unwrap_or_else(|| Arc::new(MintedCredentials::without_tokens()));
         Self {
             reader_connected: false,
             startup,
             settings: Arc::new(settings),
             state,
-            refresh,
+            pools: PoolPlan {
+                credentials,
+                reader_url: inputs.reader_url,
+                availability: inputs.availability,
+            },
         }
     }
 
@@ -126,24 +137,23 @@ where
                 heartbeat: None,
                 refresh: None,
                 pool: None,
+                reader: None,
             });
         };
-        let (pool, heartbeat) = match open_pool(url, self.reader_connected).await {
+        let opened = match open_pools(&self.pools, url, self.reader_connected).await {
             Ok(opened) => opened,
             Err(error) => {
                 startup.shutdown().await;
                 return Err(error);
             }
         };
-        if let Some(refresh) = &self.refresh {
-            refresh.start();
-        }
         Ok(Running {
             state: self.state,
             startup: Some(startup),
-            heartbeat: Some(heartbeat),
-            refresh: self.refresh.clone(),
-            pool: Some(pool),
+            heartbeat: Some(opened.heartbeat),
+            refresh: Some(opened.refresh),
+            pool: Some(opened.writer),
+            reader: opened.reader,
         })
     }
 
@@ -154,35 +164,6 @@ where
     }
 }
 
-const CONNECT_LIMIT: Duration = Duration::from_secs(5);
-async fn open_pool(
-    url: &SecretString,
-    reader_connected: bool,
-) -> Result<(Arc<NativePool>, HeartbeatTask), StartupError> {
-    let pool = match NativePoolProvider.build(url, None) {
-        Ok(pool) => Arc::new(pool),
-        Err(source) => return Err(StartupError::Pool { source }),
-    };
-    if let Err(source) = pool.connect(Some(CONNECT_LIMIT)).await {
-        if !reader_connected {
-            pool.close();
-            return Err(StartupError::Pool { source });
-        }
-        tracing::warn!(
-            "Failed to connect to primary (writer) DB: {source}. Serving reads from the read replica until the writer recovers."
-        );
-    }
-    let heartbeat = match ProxyWorkerHeartbeat::new(None, &SystemWorkerIdentity) {
-        Ok(heartbeat) => heartbeat,
-        Err(source) => {
-            pool.close();
-            return Err(StartupError::Heartbeat { source });
-        }
-    };
-    let task = HeartbeatTask::start(Arc::new(heartbeat), Arc::clone(&pool)).await;
-    Ok((pool, task))
-}
-
 // What a finished startup owns. B4448 reads the state; shutdown deregisters, drains and closes.
 pub struct Running {
     pub state: DatabaseState,
@@ -190,6 +171,7 @@ pub struct Running {
     pub heartbeat: Option<HeartbeatTask>,
     pub refresh: Option<Arc<dyn CredentialRefresh>>,
     pub pool: Option<Arc<NativePool>>,
+    pub reader: Option<ReaderPool>,
 }
 
 impl Running {
@@ -202,11 +184,19 @@ impl Running {
         }
     }
 
+    // RoutingPrismaWrapper stops the writer's refresh task, then the reader's
     pub async fn stop_refresh(&mut self) {
         if let Some(refresh) = self.refresh.take()
             && let Err(error) = refresh.stop().await
         {
             tracing::error!("the database credential refresh task stopped with an error: {error}");
+        }
+        if let Some(reader) = &self.reader
+            && let Err(error) = reader.refresh.stop().await
+        {
+            tracing::error!(
+                "the read replica credential refresh task stopped with an error: {error}"
+            );
         }
     }
 
@@ -216,6 +206,9 @@ impl Running {
         }
         if let Some(pool) = self.pool.take() {
             pool.close();
+        }
+        if let Some(reader) = self.reader.take() {
+            reader.pool.close();
         }
     }
 
