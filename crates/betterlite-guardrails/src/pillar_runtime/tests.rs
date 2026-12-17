@@ -21,6 +21,7 @@ use tempfile::NamedTempFile;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use tracing::subscriber::{set_default, with_default};
 
 use super::PillarGuard;
 use super::error::PillarRuntimeError;
@@ -50,13 +51,18 @@ fn args(mode: &str) -> PillarArgs {
     }
 }
 
-fn build(params: &PillarArgs, settings: &Settings) -> Result<PillarGuard, PillarRuntimeError> {
+fn fixture(params: &PillarArgs) -> (GuardrailBase, reqwest::Client) {
     let mut base = GuardrailBase::new(GuardrailSettings::default(), true).unwrap();
     base.settings.guardrail_name = Some(params.name.clone());
     base.settings.default_on = params.default_on;
     base.settings.event_hook = Some(params.event_hook.clone());
     base.settings.timeout = Some(90.0_f64);
-    PillarGuard::new(params, settings, base, base_builder().build().unwrap())
+    (base, base_builder().build().unwrap())
+}
+
+fn build(params: &PillarArgs, settings: &Settings) -> Result<PillarGuard, PillarRuntimeError> {
+    let (base, client) = fixture(params);
+    PillarGuard::new(params, settings, base, client)
 }
 
 fn environment() -> Settings {
@@ -140,7 +146,7 @@ fn missing_key_stops_construction() {
         failure.to_string(),
         "Couldn't get Pillar API key, either set the `PILLAR_API_KEY` in the environment or pass it as a parameter to the guardrail in the config file"
     );
-    assert!(!PillarBuildError::from(failure).skips_startup());
+    assert!(!PillarBuildError::Runtime(Box::new(failure)).skips_startup());
 }
 
 #[test]
@@ -159,9 +165,7 @@ fn empty_actions_are_quiet() {
     let mut settings = environment();
     settings.include_evidence = Some("true".to_owned());
     settings.include_scanners = Some("y".to_owned());
-    let resolved = tracing::subscriber::with_default(subscriber, || {
-        build(&params, &settings).unwrap().settings
-    });
+    let resolved = with_default(subscriber, || build(&params, &settings).unwrap().settings);
     let logs = fs::read_to_string(file.path()).unwrap();
     assert!(logs.contains("Initialized with on_flagged_action: monitor"));
     assert!(logs.contains("Initialized with fallback_on_error: allow"));
@@ -185,7 +189,7 @@ fn invalid_options_warn() {
     settings.timeout = Some("oops".to_owned());
     settings.async_mode = Some("sometimes".to_owned());
     settings.include_scanners = Some("invalid".to_owned());
-    let resolved = tracing::subscriber::with_default(subscriber, || {
+    let resolved = with_default(subscriber, || {
         build(&args("pre_call"), &settings).unwrap().settings
     });
     let logs = fs::read_to_string(file.path()).unwrap();
@@ -213,7 +217,7 @@ fn invalid_duration_is_fallible(#[case] seconds: f64) {
     params.timeout = Some(seconds);
     let error = build(&params, &environment()).unwrap_err();
     assert!(matches!(error, PillarRuntimeError::Timeout(_)));
-    assert!(PillarBuildError::from(error).skips_startup());
+    assert!(PillarBuildError::Runtime(Box::new(error)).skips_startup());
 }
 
 const DETECTION: &str =
@@ -311,7 +315,7 @@ async fn payload_failure_uses_fallback() {
         .with_ansi(false)
         .with_writer(file.reopen().unwrap())
         .finish();
-    let _capture = tracing::subscriber::set_default(subscriber);
+    let _capture = set_default(subscriber);
     let error = scanner
         .run(&mut data, &KeyContext::default())
         .await

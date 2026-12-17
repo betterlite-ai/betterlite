@@ -26,7 +26,7 @@ pub(super) fn build(
         .convert(&environment)
         .map_err(|error| PillarBuildError::Settings(Box::new(error)))?;
     let guard = PillarGuard::new(args, &settings, base.clone(), ports.client.client.clone())
-        .map_err(PillarBuildError::from)?
+        .map_err(|error| PillarBuildError::Runtime(Box::new(error)))?
         .with_catalog(Arc::clone(&ports.catalog));
     Ok(LiveGuardrail::Vendor(Box::new(PillarHook(guard))))
 }

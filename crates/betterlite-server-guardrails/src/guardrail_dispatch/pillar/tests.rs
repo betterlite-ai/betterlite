@@ -38,9 +38,8 @@ async fn held(base: &str) -> LiveGuardrail {
 
     assert!(matches!(
         LiveGuardrail::build(callback, &ports()),
-        Err(ClassBuildError::Pillar(PillarBuildError::Runtime(
-            PillarRuntimeError::MissingApiKey
-        )))
+        Err(ClassBuildError::Pillar(PillarBuildError::Runtime(error)))
+            if matches!(*error, PillarRuntimeError::MissingApiKey)
     ));
     LiveGuardrail::build(callback, &store.ports).unwrap()
 }
