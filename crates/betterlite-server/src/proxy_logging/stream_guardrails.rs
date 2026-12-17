@@ -66,7 +66,12 @@ impl GuardrailContract for CallbackContract {
         input_type: GuardrailInputType,
         _logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        self.0.apply_guardrail(inputs, request_data, input_type)
+        // The boxed future borrows self and request_data under one lifetime, so the async block holds both apart
+        async move {
+            self.0
+                .apply_guardrail(inputs, request_data, input_type)
+                .await
+        }
     }
 }
 

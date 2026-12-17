@@ -19,6 +19,7 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
 use betterlite_guardrails::unified_dispatch::emit::HttpErrorDetail;
 use betterlite_guardrails::unified_dispatch::registry::TranslationRegistry;
+use betterlite_policy::pipeline::json_value::JsonValue as PolicyJsonValue;
 use betterlite_policy::pipeline::{
     PipelineAction, PipelineExecutionResult, PipelineMode, PipelineStep,
 };
@@ -408,7 +409,9 @@ async fn stop_for(result: PipelineExecutionResult) -> (Option<PipelineStop>, Req
 #[tokio::test]
 async fn stream_guardrails_allowed_result_does_not_stop_and_keeps_metadata_writes() {
     let mut result = pipeline_result(PipelineAction::Allow, None);
-    result.modified_data = Some(json!({"metadata": {"note": "kept"}}));
+    let written: PolicyJsonValue =
+        serde_json::from_value(json!({"metadata": {"note": "kept"}})).unwrap();
+    result.modified_data = Some(written);
     let (stop, data) = stop_for(result).await;
     assert!(stop.is_none());
     assert_eq!(data, model_request(&json!({"note": "kept"})));
