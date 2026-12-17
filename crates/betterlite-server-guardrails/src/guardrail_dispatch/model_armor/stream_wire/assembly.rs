@@ -1,3 +1,5 @@
+mod tests;
+
 use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::time::{SystemTime, UNIX_EPOCH};
