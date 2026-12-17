@@ -5,6 +5,7 @@ use super::super::builtin_kinds::bedrock_assembly;
 use super::super::builtin_kinds::bedrock_blocks;
 use super::super::builtin_kinds::bedrock_convert;
 use super::super::builtin_kinds::bedrock_stream;
+use super::super::builtin_kinds::bedrock_stream::RouteView;
 use super::super::builtin_kinds::scan_cache::{SCAN_CACHE_TTL_SECONDS, UsageScanCache};
 use super::super::tests::{install, ports, runtime};
 use super::super::vendor_hook::VendorHook as _;
@@ -21,6 +22,8 @@ use betterlite_config::sections::guardrail_translation::BedrockGuardrailConfigMo
 use betterlite_core::api::messages_chat_output::records::{
     ChoiceRecord, MessageRecord, ResponseRecord,
 };
+use betterlite_core::routes::CallType;
+use betterlite_core::routes::catalog::{RouteCatalog, RouteEntry};
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -31,6 +34,7 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_registry::classes::builtin_error::BuiltinBuildError;
 use betterlite_guardrails::guardrail_scan_cache::ScanCacheStore as _;
+use betterlite_prompts::response_tool_calls::structured::RouteCallTypes as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -95,6 +99,24 @@ fn builtin_bedrock_preserves_aws_parameters_for_transport() {
         optional.0.get("aws_profile_name"),
         Some(&GuardrailValue::Text("profile".to_owned()))
     );
+}
+
+#[test]
+fn builtin_bedrock_route_view_reads_catalog_call_types() {
+    let catalog = RouteCatalog {
+        source: "fixture".to_owned(),
+        call_types: vec![CallType::Completion],
+        routes: vec![RouteEntry {
+            route: "/v1/chat/completions".to_owned(),
+            call_types: vec![CallType::Completion],
+        }],
+    };
+    let routes = RouteView(&catalog);
+    assert_eq!(
+        routes.call_types_for_route("/v1/chat/completions"),
+        Some(vec![CallType::Completion])
+    );
+    assert_eq!(routes.call_types_for_route("/unknown"), None);
 }
 
 #[test]
@@ -538,6 +560,21 @@ fn builtin_bedrock_block_helpers_preserve_block_message_usage_and_time() {
             .iter()
             .any(|frame| { String::from_utf8_lossy(frame).contains("msg-original") })
     );
+}
+
+#[test]
+fn builtin_bedrock_runtime_adapter_stamps_unique_response_ids() {
+    use crate::guardrails::unified_chat::stamps::StampSource as _;
+
+    let adapters = bedrock_stream::RuntimeAdapters {
+        clock: Arc::new(FixedInvocationClock),
+    };
+    let first = adapters.stamp();
+    let second = adapters.stamp();
+    assert!(first.response_id.starts_with("chatcmpl-"));
+    assert!(first.message_id.starts_with("msg_"));
+    assert_eq!(first.created_at, 1_700_000_000);
+    assert_ne!(first.response_id, second.response_id);
 }
 
 #[tokio::test]

@@ -39,8 +39,8 @@ use uuid::Uuid;
 type RuntimeRegistry =
     TranslationRegistry<UnifiedTranslation<RuntimeAdapters, RuntimeAdapters, RuntimeAdapters>>;
 #[derive(Clone)]
-struct RuntimeAdapters {
-    clock: Arc<dyn InvocationClock>,
+pub(super) struct RuntimeAdapters {
+    pub(super) clock: Arc<dyn InvocationClock>,
 }
 impl StampSource for RuntimeAdapters {
     fn stamp(&self) -> BlockStamp {
