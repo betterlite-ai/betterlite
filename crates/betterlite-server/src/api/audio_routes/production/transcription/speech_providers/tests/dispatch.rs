@@ -163,6 +163,32 @@ async fn executor_only_rejects_unavailable_providers() {
 }
 
 #[tokio::test]
+async fn an_unknown_model_names_the_model_param() {
+    let calls = ProductionCalls {
+        executor: server_state("https://upstream.invalid", "openai/tts-1"),
+        vertex_mint: test_vertex_mint(),
+    };
+    let speech = calls
+        .speech(SpeechCallInput {
+            model: "missing",
+            input: "hello",
+            voice: "Joanna",
+            options: &SpeechOptions::default(),
+        })
+        .await;
+    let Err(AudioFailure::Other(error)) = speech else {
+        panic!("a model no model_list entry names fails the call");
+    };
+    assert!(
+        error
+            .message
+            .contains("no model_list entry is named missing")
+    );
+    assert_eq!(error.param.as_deref(), Some("model"));
+    assert_eq!(error.code, "400");
+}
+
+#[tokio::test]
 async fn vertex_speech_propagates_missing_credentials() {
     let operations = ProductionCalls {
         executor: server_state("https://upstream.invalid", "vertex_ai/text-to-speech"),
