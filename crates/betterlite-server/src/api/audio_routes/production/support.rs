@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use betterlite_core::api::vertex_media_bindings::SpeechInput;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
@@ -10,6 +12,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::speech::call::{SpeechCall, audio_speech};
@@ -24,11 +27,17 @@ use betterlite_openai::transcription::{
     config::{TranscriptionFamily, map_openai_params},
 };
 use betterlite_provider::api::rerank_operations::logging;
+use betterlite_provider::vertex_media_dispatch::audio::{
+    Audio as VertexAudio, AudioError as VertexAudioError,
+};
+use betterlite_vertex::token_cache::CredentialCache;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
-use crate::api::audio_routes::calls::TranscriptionCallInput;
+use crate::api::audio_routes::calls::{
+    AudioFailure, ServedSpeech, SpeechCallInput, TranscriptionCallInput, generic_failure,
+};
 use crate::state::ServerState;
 
 pub(super) fn transcription_connection(deployment: &ChatDeployment) -> TranscriptionConnection {
@@ -199,4 +208,48 @@ impl AudioContext for ServerState {
     fn resources(&self) -> (&ChatExecutor, Option<&ServerState>) {
         (&self.executor, Some(self))
     }
+}
+
+pub(super) async fn vertex_speech(
+    server: &ServerState,
+    deployment: &ChatDeployment,
+    model: &str,
+    call: SpeechCallInput<'_>,
+    mint: &CredentialCache,
+) -> Result<ServedSpeech, AudioFailure> {
+    let mut logging = call_logging(server, "speech", model).map_err(|error| {
+        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
+    })?;
+    let env = pre_post_env(server);
+    let mut log = LogContext {
+        state: &mut logging,
+        env: &env,
+    };
+    let voice = SpeechVoice::Name(call.voice.to_owned());
+    let input = SpeechInput {
+        model,
+        input: call.input,
+        voice: Some(&voice),
+        options: call.options,
+        api_key: deployment.api_key.as_ref(),
+        client: None,
+        aspeech: true,
+        timeout: deployment.timeout,
+    };
+    let response = VertexAudio::bind(
+        deployment,
+        &server.config.sections.vertex_credential_sources,
+        &server.executor.client,
+        &server.executor.bundled_catalog,
+        mint,
+    )
+    .speech(input, &mut log)
+    .await
+    .map_err(|error| AudioFailure::Other(VertexAudioError::exception(error)))?;
+    Ok(ServedSpeech {
+        content_type: response.content_type,
+        body: response.body,
+        model_id: deployment.model_id.clone(),
+        api_base: deployment.api_base.clone(),
+    })
 }

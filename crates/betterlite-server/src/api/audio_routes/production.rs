@@ -5,24 +5,20 @@ mod support;
 mod transcription;
 
 use self::support::{
-    AudioContext, call_logging, has_slug, pre_post_env, run_speech, transcription_connection,
-    transcription_request,
+    AudioContext, has_slug, run_speech, transcription_connection, transcription_request,
+    vertex_speech,
 };
 use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
 };
 use crate::routing::simple_shuffle::pick_deployment;
-use crate::state::ServerState;
 use async_trait::async_trait;
-use betterlite_core::api::{
-    transcription_call::dispatch::{TranscriptionAnswer, TranscriptionProviderReply},
-    vertex_media_bindings::SpeechInput,
+use betterlite_core::api::transcription_call::dispatch::{
+    TranscriptionAnswer, TranscriptionProviderReply,
 };
-use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
@@ -178,49 +174,6 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let server = state.ok_or_else(|| unsupported(deployment))?;
         transcription::transcription(server, call, deployment).await
     }
-}
-async fn vertex_speech(
-    server: &ServerState,
-    deployment: &ChatDeployment,
-    model: &str,
-    call: SpeechCallInput<'_>,
-    mint: &CredentialCache,
-) -> Result<ServedSpeech, AudioFailure> {
-    let mut logging = call_logging(server, "speech", model).map_err(|error| {
-        AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
-    })?;
-    let env = pre_post_env(server);
-    let mut log = LogContext {
-        state: &mut logging,
-        env: &env,
-    };
-    let voice = SpeechVoice::Name(call.voice.to_owned());
-    let input = SpeechInput {
-        model,
-        input: call.input,
-        voice: Some(&voice),
-        options: call.options,
-        api_key: deployment.api_key.as_ref(),
-        client: None,
-        aspeech: true,
-        timeout: deployment.timeout,
-    };
-    let response = VertexAudio::bind(
-        deployment,
-        &server.config.sections.vertex_credential_sources,
-        &server.executor.client,
-        &server.executor.bundled_catalog,
-        mint,
-    )
-    .speech(input, &mut log)
-    .await
-    .map_err(|error| AudioFailure::Other(VertexAudioError::exception(error)))?;
-    Ok(ServedSpeech {
-        content_type: response.content_type,
-        body: response.body,
-        model_id: deployment.model_id.clone(),
-        api_base: deployment.api_base.clone(),
-    })
 }
 async fn openai_transcription(
     executor: &ChatExecutor,
