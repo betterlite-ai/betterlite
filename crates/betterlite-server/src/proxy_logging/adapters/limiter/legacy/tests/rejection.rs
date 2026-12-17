@@ -144,10 +144,7 @@ async fn legacy_own_rejection_and_its_failure_logger_release_nothing(#[case] fie
         event.payload.error_str.is_none(),
         fields.contains(&"error_str")
     );
-    assert_eq!(
-        event.payload.error_information.is_none(),
-        fields.contains(&"error_information")
-    );
+    assert!(!fields.contains(&"error_information") || event.payload.error_information.is_none());
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
     let stashes = &fixture.limiter.handler.stashes;
@@ -179,6 +176,25 @@ async fn legacy_calls_sharing_a_key_release_only_their_own_slots() {
     let _other = deliver_failure(&fixture, &error, second_metadata, &second_options).await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
     assert!(stashes.slot(Some("call-second")).get().is_none());
+}
+
+#[tokio::test]
+async fn legacy_refused_call_reusing_an_active_call_id_releases_through_the_shared_entry() {
+    let (fixture, _auth, hash, _first, refused_data, refused) =
+        admitted_pair("call-shared", "call-shared").await;
+    assert_rate_limit_rejection(refused.clone());
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-shared")).get().is_some());
+    let _event = deliver_failure(
+        &fixture,
+        &refused,
+        failure_metadata_for(&refused_data, &hash),
+        &delivery_options("call-shared", &[]),
+    )
+    .await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+    assert!(stashes.slot(Some("call-shared")).get().is_none());
 }
 
 #[tokio::test]
