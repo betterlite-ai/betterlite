@@ -1,21 +1,36 @@
 use super::super::tests::{install, ports, runtime};
 use super::super::vendor_hook::VendorHook as _;
 use super::super::{classes::GuardrailClasses, live::LiveGuardrail};
+use super::bedrock_assembly;
+use super::bedrock_blocks;
+use super::bedrock_convert;
+use super::bedrock_stream;
 use super::scan_cache::{SCAN_CACHE_TTL_SECONDS, UsageScanCache};
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use axum::Router;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_bedrock::guardrail_hooks::chunks::StreamChunk;
+use betterlite_bedrock::guardrail_hooks::errors::{BlockedChat, BlockedMessage};
+use betterlite_bedrock::guardrail_hooks::errors::{HookFailure, ModifyFailure};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_core::api::messages_chat_output::records::{
+    ChoiceRecord, MessageRecord, ResponseRecord,
+};
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
+use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
+use betterlite_guardrails::guardrail_registry::classes::builtin_error::BuiltinBuildError;
 use betterlite_guardrails::guardrail_scan_cache::ScanCacheStore as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -57,6 +72,15 @@ async fn builtin_bedrock_builds_with_its_five_hooks() {
     assert_vendor(&guardrail, "BedrockGuardrail", true, true, true, true, true);
 }
 
+#[test]
+fn builtin_build_errors_skip_startup() {
+    let error = BuiltinBuildError::BedrockTimeout {
+        seconds: f64::NAN,
+        source: Duration::try_from_secs_f64(f64::NAN).unwrap_err(),
+    };
+    assert!(error.skips_startup());
+}
+
 #[tokio::test]
 async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime() {
     let server = bedrock_server().await;
@@ -75,6 +99,26 @@ async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime(
         .await
         .expect_err("Bedrock blocks a flagged prompt");
     assert!(matches!(failure, GuardrailFailure::ModifyResponse(_)));
+}
+
+#[tokio::test]
+async fn builtin_bedrock_skips_a_disabled_guardrail_before_transport() {
+    let server = bedrock_server().await;
+    let guardrail = live(
+        "bedrock-disabled",
+        &format!(
+            r#"{{"guardrail":"bedrock","mode":"pre_call","guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","aws_region_name":"us-west-2","aws_bedrock_runtime_endpoint":"{}"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut data = lakera_data();
+    assert!(matches!(
+        guardrail.pre_call(&caller, &mut data, "completion").await,
+        Ok(PreCallOutcome::Unchanged)
+    ));
+    assert_eq!(server.requests(), 0);
 }
 
 #[tokio::test]
@@ -125,6 +169,15 @@ async fn builtin_bedrock_masks_a_flagged_prompt_through_its_production_runtime()
     assert_eq!(
         message.get("content"),
         Some(&GuardrailValue::Text("sanitized prompt".to_owned()))
+    );
+    let Some(GuardrailValue::Object(metadata)) = data.get("metadata") else {
+        panic!("the Bedrock scan records its applied guardrail in request metadata");
+    };
+    assert_eq!(
+        metadata.get("applied_guardrails"),
+        Some(&GuardrailValue::Array(vec![GuardrailValue::Text(
+            "guard-bedrock-mask".to_owned(),
+        )]))
     );
 }
 
@@ -215,6 +268,251 @@ async fn builtin_bedrock_skips_a_session_text_already_scanned() {
         .await
         .unwrap();
     assert_eq!(server.requests(), 1);
+}
+
+#[test]
+fn builtin_bedrock_conversion_helpers_keep_wire_shapes_and_time() {
+    let response = ResponseRecord {
+        id: "chatcmpl-helper".to_owned(),
+        model: "model-helper".to_owned(),
+        choices: vec![ChoiceRecord {
+            message: MessageRecord {
+                content: Some("assembled text".to_owned()),
+                ..MessageRecord::default()
+            },
+            finish_reason: Some("stop".to_owned()),
+            ..ChoiceRecord::default()
+        }],
+        usage: None,
+    };
+    let view = bedrock_convert::record_view(&response);
+    assert_eq!(
+        bedrock_assembly::model_response_text_of(&view),
+        "assembled text"
+    );
+    assert_eq!(
+        bedrock_convert::from_guardrail::<ResponseRecord>(&view)
+            .unwrap()
+            .id,
+        "chatcmpl-helper"
+    );
+    assert_eq!(
+        bedrock_convert::to_guardrail(&BTreeMap::from([("value".to_owned(), "wire".to_owned(),)])),
+        Some(GuardrailValue::Object(BTreeMap::from([(
+            "value".to_owned(),
+            GuardrailValue::Text("wire".to_owned()),
+        )])))
+    );
+    let values = vec![GuardrailValue::Text("one".to_owned())];
+    assert_eq!(
+        bedrock_convert::to_guardrail_list(&values),
+        Some(vec![GuardrailValue::Text("one".to_owned())])
+    );
+    assert!(
+        bedrock_convert::values_to_wire(&[GuardrailValue::Object(BTreeMap::from([
+            ("role".to_owned(), GuardrailValue::Text("user".to_owned())),
+            (
+                "content".to_owned(),
+                GuardrailValue::Text("hello".to_owned())
+            ),
+        ])),])
+        .is_some()
+    );
+    assert!(
+        bedrock_convert::values_to_wire(&[GuardrailValue::Text("invalid".to_owned())]).is_none()
+    );
+    let base = GuardrailBase::new(
+        GuardrailSettings {
+            guardrail_name: Some("bedrock-test".to_owned()),
+            ..GuardrailSettings::default()
+        },
+        false,
+    )
+    .unwrap();
+    let request = BTreeMap::from([(
+        "model".to_owned(),
+        GuardrailValue::Text("request-model".to_owned()),
+    )]);
+    let failure = bedrock_convert::hook_to_guardrail(
+        HookFailure::ModifyResponse(Box::new(ModifyFailure {
+            message: "blocked".to_owned(),
+            model: None,
+            original_response: Some(GuardrailValue::Text("original".to_owned())),
+        })),
+        &base,
+        &request,
+    );
+    assert!(matches!(failure, GuardrailFailure::ModifyResponse(info)
+        if info.model == "request-model"
+            && info.guardrail_name.as_deref() == Some("bedrock-test")
+            && info.original_response == Some(GuardrailValue::Text("original".to_owned()))));
+    assert!(matches!(
+        bedrock_convert::guardrail_to_hook(GuardrailFailure::Http {
+            status: 429,
+            detail: "retry".to_owned(),
+        }),
+        HookFailure::Rejected { status: 429, detail: GuardrailValue::Text(detail) } if detail == "retry"
+    ));
+    assert!(matches!(
+        bedrock_convert::hook_to_guardrail(
+            HookFailure::Rejected {
+                status: 422,
+                detail: GuardrailValue::Object(BTreeMap::from([(
+                    "message".to_owned(),
+                    GuardrailValue::Text("invalid request".to_owned()),
+                )])),
+            },
+            &base,
+            &request,
+        ),
+        GuardrailFailure::HttpObject { status: 422, detail } if detail.contains_key("message")
+    ));
+    assert!(matches!(
+        bedrock_convert::hook_to_guardrail(
+            HookFailure::Failed { message: "transport failed".to_owned() },
+            &base,
+            &request,
+        ),
+        GuardrailFailure::Http { status: 500, detail } if detail == "transport failed"
+    ));
+    assert_eq!(
+        bedrock_convert::epoch_seconds(UNIX_EPOCH + Duration::from_secs(41)),
+        41_i64
+    );
+    assert_eq!(
+        bedrock_convert::epoch_seconds(UNIX_EPOCH - Duration::from_secs(1)),
+        0_i64
+    );
+    let json = GuardrailValue::Text("chunk".to_owned());
+    assert_eq!(
+        bedrock_convert::item_chunk(bedrock_convert::chunk_item(
+            StreamChunk::Json(json.clone(),)
+        )),
+        StreamChunk::Json(json)
+    );
+    let bytes = vec![1_u8, 2_u8];
+    assert_eq!(
+        bedrock_convert::item_chunk(bedrock_convert::chunk_item(StreamChunk::Bytes(
+            bytes.clone(),
+        ))),
+        StreamChunk::Bytes(bytes)
+    );
+}
+
+#[tokio::test]
+async fn builtin_bedrock_stream_helpers_assemble_and_replay_chat_and_anthropic_sse() {
+    let chat_chunks = vec![
+        StreamChunk::Json(serde_json::from_str(
+            r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"}}]}"#,
+        ).unwrap()),
+        StreamChunk::Json(serde_json::from_str(
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+        ).unwrap()),
+    ];
+    let assembled = bedrock_assembly::assemble(&chat_chunks, false, 1_700_000_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        bedrock_assembly::model_response_text_of(&assembled),
+        "hello"
+    );
+    let replayed = bedrock_assembly::reassemble_sse(&assembled).unwrap();
+    assert!(
+        replayed
+            .iter()
+            .any(|frame| { String::from_utf8_lossy(frame).contains("hello") })
+    );
+
+    let anthropic = vec![StreamChunk::Bytes(
+        b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-1\",\"model\":\"claude\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"raw hello\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n".to_vec(),
+    )];
+    assert_eq!(
+        bedrock_stream::request_route_of(&BTreeMap::from([(
+            "request_route".to_owned(),
+            GuardrailValue::Text("/v1/messages".to_owned()),
+        )])),
+        Some("/v1/messages".to_owned())
+    );
+    assert_eq!(
+        bedrock_stream::request_route_of(&BTreeMap::from([(
+            "litellm_metadata".to_owned(),
+            GuardrailValue::Object(BTreeMap::from([(
+                "user_api_key_request_route".to_owned(),
+                GuardrailValue::Text("/v1/chat/completions".to_owned()),
+            )])),
+        )])),
+        Some("/v1/chat/completions".to_owned())
+    );
+    assert_eq!(bedrock_stream::request_route_of(&BTreeMap::new()), None);
+    assert!(!bedrock_assembly::is_raw_sse(&chat_chunks));
+    assert!(bedrock_assembly::is_raw_sse(&anthropic));
+    let assembled = bedrock_assembly::assemble(&anthropic, true, 1_700_000_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        bedrock_assembly::model_response_text_of(&assembled),
+        "raw hello"
+    );
+    let frames = bedrock_assembly::error_frames("blocked after headers");
+    assert!(
+        matches!(frames.first(), Some(StreamChunk::Bytes(bytes)) if String::from_utf8_lossy(bytes).contains("blocked after headers"))
+    );
+}
+
+struct FixedInvocationClock;
+
+impl InvocationClock for FixedInvocationClock {
+    fn now(&self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+    }
+}
+
+#[test]
+fn builtin_bedrock_block_helpers_preserve_block_message_usage_and_time() {
+    let chat = BlockedChat {
+        message: "blocked chat".to_owned(),
+        model: Some("gpt-4o".to_owned()),
+        usage: Some(GuardrailValue::Object(BTreeMap::from([(
+            "completion_tokens".to_owned(),
+            GuardrailValue::SignedInteger(3),
+        )]))),
+    };
+    let chunks = bedrock_blocks::block_chat_chunks(&chat, &FixedInvocationClock).unwrap();
+    let Some(StreamChunk::Json(GuardrailValue::Object(chunk))) = chunks.first() else {
+        panic!("a blocked chat produces a JSON stream chunk");
+    };
+    assert_eq!(
+        chunk.get("created"),
+        Some(&GuardrailValue::SignedInteger(1_700_000_000))
+    );
+    assert_eq!(chunk.get("usage"), chat.usage.as_ref());
+    assert!(matches!(
+        chunk.get("choices"),
+        Some(GuardrailValue::Array(choices))
+            if matches!(choices.first(), Some(GuardrailValue::Object(choice))
+                if matches!(choice.get("delta"), Some(GuardrailValue::Object(delta))
+                    if delta.get("content") == Some(&GuardrailValue::Text("blocked chat".to_owned()))))
+    ));
+    let original = GuardrailValue::Object(BTreeMap::from([(
+        "id".to_owned(),
+        GuardrailValue::Text("msg-original".to_owned()),
+    )]));
+    let blocked = BlockedMessage {
+        message: "blocked message".to_owned(),
+        model: "claude".to_owned(),
+        original_response: original,
+    };
+    let frames = bedrock_blocks::block_sse_chunks(&blocked).unwrap();
+    assert!(
+        frames
+            .iter()
+            .any(|frame| { String::from_utf8_lossy(frame).contains("blocked message") })
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|frame| { String::from_utf8_lossy(frame).contains("msg-original") })
+    );
 }
 
 #[tokio::test]
