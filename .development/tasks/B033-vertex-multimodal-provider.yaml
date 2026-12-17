@@ -69,6 +69,8 @@ scope:
     - tools/oracle/helpers/b033/**
     - tools/oracle/src/helpers/provider/b033.rs
     - tools/oracle/src/helpers/provider/b033/**
+    - crates/betterlite-server/src/api/audio_routes/production/vertex.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding/pins.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/text_to_speech/transformation.py#L140-L208
