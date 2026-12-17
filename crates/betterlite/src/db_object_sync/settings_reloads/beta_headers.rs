@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
-use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_db::auxiliary_repository::bindings::ConfigOverrides;
 use betterlite_db::auxiliary_repository::repository::TableBinding as _;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -16,7 +15,6 @@ use betterlite_db::postgres_store::errors::DbError as NativeDbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::reload_schedule::ReloadSchedule;
-use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_db::table_ops::access::CONFIG_ATTRIBUTE;
 use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_db::table_ops::{
@@ -24,10 +22,7 @@ use betterlite_db::table_ops::{
     TableOps, TableOpsError, TablePorts, TableSettings,
 };
 use betterlite_db::tool_spend::RetryPause;
-use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
-use betterlite_server_ops::periodic_reloads::config_rows::{
-    ConfigRowsError, DatabaseReloadConfigRows, ReloadConfigRows,
-};
+use betterlite_server_ops::periodic_reloads::config_rows::{ConfigRowsError, ReloadConfigRows};
 use chrono::{DateTime, Utc};
 use deadpool_postgres::Client as PooledClient;
 use deadpool_postgres::Transaction as PooledTransaction;
@@ -35,8 +30,6 @@ use deadpool_postgres::tokio_postgres::Error as PgError;
 use deadpool_postgres::tokio_postgres::error::SqlState;
 use tokio::time::timeout;
 
-use super::DatabaseSettingsReloads;
-use super::evictor::CacheEvictor;
 use crate::deployment_sync::ports::DatabaseHandle;
 
 const CONFIG_ATTRIBUTES: &[&str] = &[CONFIG_ATTRIBUTE, ConfigOverrides::NAME];
@@ -109,36 +102,6 @@ impl ReloadPorts {
             ports: self.table_ports(sink),
             settings: self.settings,
         }
-    }
-}
-
-impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
-    pub async fn reload_beta_headers(&self) {
-        let _guard = self.reloader.lock().await;
-        let table_client = config_client(&self.handle);
-        let operations = self
-            .ports
-            .operations(&table_client, self.ports.failures.as_ref());
-        let view = self.config_view();
-        let evictor = CacheEvictor { cache: &view };
-        let store = TableConfigParamStore {
-            operations: &operations,
-        };
-        let rows = DatabaseReloadConfigRows {
-            client: Some(self.handle.client()),
-            evictor: &evictor,
-            deadlines: ScheduleDeadlines::default(),
-            cache: &view,
-            store: &store,
-        };
-        let bounded = BoundedBetaRows {
-            rows,
-            store: Arc::clone(&self.handle.store),
-            settings: self.ports.settings,
-        };
-        self.periodic_checks
-            .check_beta_headers_reload(&bounded)
-            .await;
     }
 }
 

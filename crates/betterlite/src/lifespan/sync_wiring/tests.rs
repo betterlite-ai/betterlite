@@ -807,10 +807,6 @@ async fn the_object_store_reloads_log_their_database_failures() {
     store.reload_beta_headers().await;
     store.reload_sso_settings().await;
     store.reload_cache_settings().await;
-    store.reload_semantic_filter().await;
-    store.reload_websearch_interception().await;
-    store.reload_vault_config().await;
-    store.reload_cyberark_config().await;
     let text = logs.contents();
     assert!(
         text.contains("guardrail poll could not read the database"),
@@ -828,6 +824,18 @@ async fn the_object_store_reloads_log_their_database_failures() {
         text.contains("CacheSettingsManager::init_cache_settings_in_db - "),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn the_object_store_hook_and_secret_reloads_log_their_database_failures() {
+    let world = world();
+    let store = world.store();
+    let (logs, _guard) = capture_logs();
+    store.reload_semantic_filter().await;
+    store.reload_websearch_interception().await;
+    store.reload_vault_config().await;
+    store.reload_cyberark_config().await;
+    let text = logs.contents();
     assert!(
         text.contains("Error initializing semantic filter settings from DB:"),
         "{text}"
@@ -864,4 +872,6 @@ async fn the_object_store_registers_the_startup_pass_through_routes() {
             .values()
             .any(|params| params.target == ROUTE_TARGET)
     );
+    // significant_drop_tightening cannot see that the assertions read through the guard
+    drop(routes);
 }

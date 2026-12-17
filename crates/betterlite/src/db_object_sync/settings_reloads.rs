@@ -6,6 +6,7 @@ use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::key_user_writes::retry::WriteClock;
+use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::{DEFAULT_QUERY_TIMEOUT, TableSettings};
 use betterlite_db::tool_spend::RetryPause;
@@ -15,16 +16,19 @@ use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use betterlite_server_ops::cache_settings_read::stored::DatabaseCacheConfigStore;
 use betterlite_server_ops::cache_settings_update::manager::{CacheReinit, CacheSettingsManager};
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
+use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
 use betterlite_server_ops::db_settings_reload::SettingsReloader;
 use betterlite_server_ops::db_settings_reload::ports::SemanticFilterReload;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use betterlite_server_ops::periodic_reloads::PeriodicReloadChecks;
+use betterlite_server_ops::periodic_reloads::config_rows::DatabaseReloadConfigRows;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 
-use self::beta_headers::ReloadPorts;
+use self::beta_headers::{BoundedBetaRows, ReloadPorts, config_client};
+use self::evictor::CacheEvictor;
 use self::reconnect::PoolReconnect;
 use self::rows::{availability_snapshot, sso_settings};
 use self::secret_manager::SelectingSecretManager;
@@ -188,6 +192,34 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
         self.prepare_environment(&mut reloader.environment).await;
         reloader.reload_cyberark(self).await;
         self.publish_environment(&reloader.environment).await;
+    }
+
+    pub async fn reload_beta_headers(&self) {
+        let _guard = self.reloader.lock().await;
+        let table_client = config_client(&self.handle);
+        let operations = self
+            .ports
+            .operations(&table_client, self.ports.failures.as_ref());
+        let view = self.config_view();
+        let evictor = CacheEvictor { cache: &view };
+        let store = TableConfigParamStore {
+            operations: &operations,
+        };
+        let rows = DatabaseReloadConfigRows {
+            client: Some(self.handle.client()),
+            evictor: &evictor,
+            deadlines: ScheduleDeadlines::default(),
+            cache: &view,
+            store: &store,
+        };
+        let bounded = BoundedBetaRows {
+            rows,
+            store: Arc::clone(&self.handle.store),
+            settings: self.ports.settings,
+        };
+        self.periodic_checks
+            .check_beta_headers_reload(&bounded)
+            .await;
     }
 
     async fn prepare_environment(&self, environment: &mut RuntimeEnvironment) {
