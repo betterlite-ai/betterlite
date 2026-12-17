@@ -6,14 +6,10 @@ config: |-
       litellm_params:
         model: vertex_ai/imagen-3.0-generate-002
         api_base: "{{upstream}}"
-        vertex_project: oracle-project
-        vertex_location: us-central1
     - model_name: vertex-flash
       litellm_params:
         model: vertex_ai/gemini-2.5-flash-image
         api_base: "{{upstream}}"
-        vertex_project: oracle-project
-        vertex_location: us-central1
   router_settings: {num_retries: 0}
   general_settings:
     master_key: oracle-master
