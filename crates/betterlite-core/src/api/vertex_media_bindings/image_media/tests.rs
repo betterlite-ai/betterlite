@@ -6,7 +6,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use indexmap::IndexMap;
 use rstest::rstest;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::dispatch::tests::support::{MODEL_ID, RecordingLog, Trace, context, deployment};
 use crate::dispatch::{Dispatch, NoRules, error::DispatchError};
@@ -148,13 +148,12 @@ async fn image_generation_dispatch_wires_media_port() {
             label: "inner",
         }),
     };
-    let context = context(None, std::time::SystemTime::UNIX_EPOCH);
-    let error = match dispatch
+    let context = context(None, SystemTime::UNIX_EPOCH);
+    let Err(error) = dispatch
         .execute(Operation::ImageGeneration(request), &context)
         .await
-    {
-        Err(error) => error,
-        Ok(_) => panic!("the selected image media port refuses the call"),
+    else {
+        panic!("the selected image media port refuses the call");
     };
     let DispatchError::Rejected { message, .. } = error else {
         panic!("the image media refusal maps to a rejected dispatch");
