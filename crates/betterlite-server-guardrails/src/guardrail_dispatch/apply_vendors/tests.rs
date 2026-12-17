@@ -17,6 +17,7 @@ use betterlite_config::sections::akto_mirroring::DEFAULT_GUARDRAIL_TIMEOUT;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::grayswan::error::{GraySwanFailure, GraySwanGuardrailAPIError};
+use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
@@ -87,6 +88,38 @@ fn apply_only_overrides_enable_only_apply_guardrail() {
     assert!(!APPLY_ONLY.headers.accepts_call_info);
     assert!(!APPLY_ONLY.streaming.chunk);
     assert!(!APPLY_ONLY.streaming.iterator);
+}
+
+struct PassThroughContract;
+
+impl GuardrailContract for PassThroughContract {}
+
+#[tokio::test]
+async fn apply_contract_live_wraps_the_guard_as_an_apply_only_vendor() {
+    let live = super::contract_live(PassThroughContract, "PassThroughClass");
+    let LiveGuardrail::Vendor(hook) = &live else {
+        panic!("expected a vendor guardrail");
+    };
+    assert_eq!(hook.class_name(), "PassThroughClass");
+    assert_eq!(hook.overrides(), APPLY_ONLY);
+    let mut request_data = Object::new();
+    let outcome = hook
+        .apply_guardrail(
+            GuardrailApiInputs {
+                texts: Some(vec!["kept input".to_owned()]),
+                images: None,
+                tools: None,
+                tool_calls: None,
+                structured_messages: None,
+                model: None,
+                stream_holdback_chars: None,
+            },
+            &mut request_data,
+            GuardrailInputType::Request,
+            None,
+        )
+        .await;
+    assert_eq!(outcome.unwrap().texts, Some(vec!["kept input".to_owned()]));
 }
 
 #[tokio::test]
