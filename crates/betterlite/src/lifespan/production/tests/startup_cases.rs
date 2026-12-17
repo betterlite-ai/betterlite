@@ -586,7 +586,7 @@ async fn build_buffer_redis_uses_a_usage_cache_and_reads_the_flag() {
 async fn jwt_auth_builds_the_handler_from_settings() {
     let startup = detached_startup();
     let config = load_config(JWT_CONFIG, &[("USER_ID_FIELD", "sub")]);
-    let built = GatewayAuthCache::build(&config.sections.auth_cache).unwrap();
+    let built = GatewayAuthCache::build_shared(&config.sections.auth_cache).unwrap();
     let cache = Arc::new(built);
     let handler = startup
         .jwt_auth(&cache, &config, no_agents())

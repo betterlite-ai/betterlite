@@ -50,6 +50,13 @@ impl GatewayAuthCache<AuthCacheArc> {
             redis_ttl: settings.gateway_redis_ttl,
         })
     }
+
+    // the concrete cache the auth-cache and invalidation tests build directly
+    pub fn build(
+        settings: &Settings,
+    ) -> Result<GatewayAuthCache<AuthCacheInstance>, LifespanError> {
+        GatewayAuthCache::<AuthCacheInstance>::build(settings)
+    }
 }
 
 impl GatewayAuthCache<AuthCacheInstance> {

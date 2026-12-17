@@ -139,7 +139,7 @@ pub(super) fn reporter() -> Arc<dyn HealthFailureReporter> {
 
 pub(super) fn gateway_cache() -> Arc<GatewayAuthCache> {
     let config = load_config("", &[]);
-    Arc::new(GatewayAuthCache::build(&config.sections.auth_cache).unwrap())
+    Arc::new(GatewayAuthCache::build_shared(&config.sections.auth_cache).unwrap())
 }
 
 pub(super) fn detached_startup() -> ProductionStartup {
