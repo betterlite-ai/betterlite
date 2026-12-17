@@ -6,30 +6,38 @@ use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
+mod bedrock;
+mod bedrock_assembly;
+mod bedrock_blocks;
+mod bedrock_convert;
+mod bedrock_runtime;
+mod bedrock_stream;
+pub mod lakera;
+mod lakera_v2;
+mod scan_cache;
+#[cfg(test)]
+mod tests;
 
-// ast-grep-ignore: no-one-line-functions - B10302 replaces this stub's body, so live.rs routes Bedrock here now
-pub(super) const fn bedrock(
-    _ports: &ClassPorts,
-    _args: &BedrockArgs,
-    _base: &GuardrailBase,
+pub(super) fn bedrock(
+    ports: &ClassPorts,
+    args: &BedrockArgs,
+    base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
-    Err(ClassBuildError::NotBuilt { kind: "bedrock" })
+    bedrock::build(ports, args, base)
 }
 
-// ast-grep-ignore: no-one-line-functions - B10302 replaces this stub's body, so live.rs routes Lakera here now
-pub(super) const fn lakera(
-    _ports: &ClassPorts,
-    _args: &LakeraArgs,
-    _base: &GuardrailBase,
+pub(super) fn lakera(
+    ports: &ClassPorts,
+    args: &LakeraArgs,
+    base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
-    Err(ClassBuildError::NotBuilt { kind: "lakera" })
+    lakera::build(ports, args, base)
 }
 
-// ast-grep-ignore: no-one-line-functions - B10302 replaces this stub's body, so live.rs routes LakeraV2 here now
-pub(super) const fn lakera_v2(
-    _ports: &ClassPorts,
-    _args: &LakeraV2Args,
-    _base: &GuardrailBase,
+pub(super) fn lakera_v2(
+    ports: &ClassPorts,
+    args: &LakeraV2Args,
+    base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
-    Err(ClassBuildError::NotBuilt { kind: "lakera_v2" })
+    lakera_v2::build(ports, args, base)
 }
