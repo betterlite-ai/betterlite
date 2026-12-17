@@ -36,6 +36,7 @@ where
     Mint(#[source] MintError),
 }
 
+// a minter that blocks on the runtime handle mints on a blocking thread, any other one inline
 pub async fn mint_blocking<Minter>(
     minter: Arc<Minter>,
     endpoint: IAMEndpoint,
@@ -43,6 +44,9 @@ pub async fn mint_blocking<Minter>(
 where
     Minter: TokenMinter + 'static,
 {
+    if !Minter::BLOCKING {
+        return minter.token(&endpoint).map_err(BlockingMintError::Mint);
+    }
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || minter.token(&endpoint));
     tasks
@@ -51,19 +55,6 @@ where
         .ok_or(BlockingMintError::Missing)?
         .map_err(BlockingMintError::Join)?
         .map_err(BlockingMintError::Mint)
-}
-
-pub async fn mint_async<Minter>(
-    minter: &Arc<Minter>,
-    endpoint: &IAMEndpoint,
-) -> Result<Option<SecretString>, BlockingMintError<Minter::Error>>
-where
-    Minter: TokenMinter + 'static,
-{
-    if Minter::BLOCKING {
-        return mint_blocking(Arc::clone(minter), endpoint.clone()).await;
-    }
-    minter.token(endpoint).map_err(BlockingMintError::Mint)
 }
 
 // one minter serves the writer's and the reader's refresh loops
