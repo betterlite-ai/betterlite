@@ -42,6 +42,7 @@ pub(crate) struct Handoff {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Extra {
     Buffer,
+    Usage,
     Database,
     Tracked,
     LegacyLimiter,
@@ -75,6 +76,9 @@ pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
     if setup.extras.contains(&Extra::Buffer) {
         harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
         harness.startup.buffer_redis = Answer::Yes;
+    }
+    if setup.extras.contains(&Extra::Usage) {
+        harness.startup.usage_redis = Answer::Yes;
     }
     if setup.extras.contains(&Extra::Database) {
         harness.startup.database = Answer::Yes;

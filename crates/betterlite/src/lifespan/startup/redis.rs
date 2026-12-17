@@ -8,7 +8,6 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
-use tracing::debug;
 use uuid::Uuid;
 
 use super::Runner;
@@ -72,11 +71,11 @@ pub(super) async fn select_redis(
             factory: &shared.redis_factory,
         })
         .await?;
+    // a router whose response cache already holds a Redis keeps it
     if let Some(redis) = &usage
         && let Some(router) = shared.router.get()
-        && !router.attach_redis(Arc::clone(redis))
     {
-        debug!("router already had a Redis cache attached");
+        let _kept = router.attach_redis(Arc::clone(redis));
     }
     let buffer = if usage.is_some() {
         usage.as_ref().map(Arc::clone)

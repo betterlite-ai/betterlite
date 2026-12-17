@@ -86,6 +86,21 @@ async fn handoff_router_uses_the_handle() {
 }
 
 #[tokio::test]
+async fn handoff_router_takes_usage() {
+    let with_usage = HandoffSetup {
+        extras: &[Extra::Usage],
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_usage).await;
+    let started = handoff.started();
+    let usage = started.usage_redis.as_ref().unwrap();
+    let router = started.router.get().unwrap();
+    let attached = router.redis_cache().unwrap();
+    assert_eq!(address(&attached), address(usage));
+    handoff.stop().await;
+}
+
+#[tokio::test]
 async fn handoff_database_gets_started() {
     let with_database = HandoffSetup {
         extras: &[Extra::Database],
