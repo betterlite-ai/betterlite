@@ -1,5 +1,6 @@
 pub mod builtin;
 pub mod limiter;
+pub mod skills;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

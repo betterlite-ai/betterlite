@@ -11,8 +11,12 @@ use thiserror::Error;
 
 use super::arms;
 use super::error::HookRegistryError;
+use super::kind::HookKind;
 use super::ports::HookPorts;
 use super::spec::{HookSettings, HookSpec};
+use super::wire;
+use crate::mcp_end_user_permission::init;
+use crate::mcp_security::init::initialize_mcp_security;
 use crate::third_party_init_a::decode;
 
 // The four folders whose class tasks build no initializer, so their LiteLLM initialize_guardrail is ported here
@@ -134,11 +138,25 @@ pub fn build_hook_spec(
     guardrail_name: &str,
     ports: &HookPorts,
 ) -> Option<Result<HookSpec, HookRegistryError>> {
-    arms::build(
-        kind,
-        params,
-        guardrail_name,
-        &HookSettings::from_params(params, guardrail_name),
-        ports,
-    )
+    let mut config = HookSettings::from_params(params, guardrail_name);
+    match kind {
+        wire::MCP_END_USER_PERMISSION => {
+            // ast-grep-ignore: no-long-names
+            let args = init::initialize_mcp_end_user_permission(params, Some(guardrail_name));
+            config.default_on = args.default_on;
+            Some(Ok(HookSpec {
+                config,
+                kind: HookKind::McpEndUserPermission(Box::new(args)),
+            }))
+        }
+        wire::MCP_SECURITY => Some(
+            initialize_mcp_security(params, Some(guardrail_name))
+                .map(|args| HookSpec {
+                    config,
+                    kind: HookKind::McpSecurity(Box::new(args)),
+                })
+                .map_err(|error| HookRegistryError::init(kind, error)),
+        ),
+        _other => arms::build(kind, params, guardrail_name, &config, ports),
+    }
 }
