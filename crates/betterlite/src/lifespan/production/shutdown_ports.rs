@@ -24,7 +24,6 @@ pub(super) struct PassAdapter(pub(super) Arc<dyn SpendFlushPassPort>);
 
 impl SpendFlushPass for PassAdapter {
     type Error = JobBodyError;
-
     fn commit_spend_updates(&self, retries: u32) -> ServiceFuture<'_, Result<(), JobBodyError>> {
         self.0.commit_spend_updates(retries)
     }
@@ -34,19 +33,15 @@ pub(super) struct LogsAdapter(pub(super) Arc<dyn SpendLogsPort>);
 
 impl SpendLogsService for LogsAdapter {
     type Error = JobBodyError;
-
     fn recover_parked_logs(&self) -> ServiceFuture<'_, usize> {
         self.0.recover_parked_logs()
     }
-
     fn queued_transactions(&self) -> i64 {
         self.0.queued_transactions()
     }
-
     fn update_spend_logs(&self) -> ServiceFuture<'_, Result<(), JobBodyError>> {
         self.0.update_spend_logs()
     }
-
     fn run_spend_logs(&self) -> ServiceFuture<'_, Result<(), JobBodyError>> {
         self.0.run_spend_logs()
     }
@@ -69,7 +64,6 @@ pub(super) struct BoundedGatewayRequests {
 
 impl GatewayRequestsDatabase for BoundedGatewayRequests {
     type Error = GatewayFlushFailure;
-
     fn execute_upsert<'call>(
         &'call self,
         sql: &'call str,

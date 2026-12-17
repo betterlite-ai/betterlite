@@ -29,24 +29,20 @@ use crate::lifespan::ports::{Env, StepResult, UsageRedisInputs};
 use crate::startup_checks::database_steps::{
     self, DatabaseStepError, RedisWiringInputs, build_redis_wiring,
 };
-
 #[derive(Default)]
 struct MissingTargetsProbe {
     attached: AtomicBool,
 }
-
 impl UsageCacheTarget for MissingTargetsProbe {
     fn attach_redis(&self, _redis: Arc<RedisCache>, _default_ttl: Option<f64>) {
         self.attached.store(true, Ordering::SeqCst);
     }
 }
-
 impl ConfigCacheTarget for MissingTargetsProbe {
     fn replace_redis(&self, _redis: Arc<RedisCache>) {
         self.attached.store(true, Ordering::SeqCst);
     }
 }
-
 #[derive(Debug, Error)]
 #[error("the usage Redis was selected but no cache attachment targets were installed")]
 struct MissingCacheTargets;
@@ -78,7 +74,6 @@ pub(super) async fn attach_usage_redis(
     }
     Ok(selected)
 }
-
 async fn select_initial_cache(
     settings: &CoordinationRedisSettings,
     context: &ResolveContext<'_>,
@@ -107,7 +102,6 @@ async fn select_initial_cache(
     attach_to_caches(kept, enable_auth, attach);
     Ok(Some(Arc::clone(kept)))
 }
-
 async fn select_persisted_cache(
     inputs: UsageRedisInputs<'_>,
     context: &ResolveContext<'_>,
@@ -129,7 +123,6 @@ async fn select_persisted_cache(
     .map_err(|error| StepError::new("select_usage_redis", error))?;
     Ok(persisted.or(current))
 }
-
 fn usage_caches<'caches>(
     targets: Option<&'caches CacheAttachTargets>,
     probe: &'caches MissingTargetsProbe,
@@ -159,7 +152,6 @@ pub(super) async fn build_buffer(
     let built = database_steps::build_buffer_redis(cfg, usage_redis, env, &wiring).await;
     built.map_err(|error| StepError::new("build_buffer_redis", error))
 }
-
 fn redis_wiring(cfg: &Config) -> Result<RedisCacheWiring, DatabaseStepError> {
     let anchor = Instant::now();
     let inputs = RedisWiringInputs {

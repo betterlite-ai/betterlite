@@ -63,7 +63,6 @@ impl ProductionShutdown {
             gateway_deadline: GATEWAY_FLUSH_DEADLINE,
         }
     }
-
     #[must_use]
     pub const fn with_gateway_deadline(mut self, deadline: Duration) -> Self {
         self.gateway_deadline = deadline;
@@ -78,7 +77,6 @@ impl ShutdownSteps for ProductionShutdown {
                 .map_err(|error| StepError::new("remove_model_info_job", error))
         })
     }
-
     fn pause_scheduled_jobs<'run>(&'run self, scheduler: SchedRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
             if let Some(active) = scheduler {
@@ -87,25 +85,21 @@ impl ShutdownSteps for ProductionShutdown {
             Ok(())
         })
     }
-
     fn start_shutdown<'run>(&'run self, state: &'run ShutdownState) -> StepUnit<'run> {
         Box::pin(async move {
             state.start_shutdown();
             Ok::<(), StepError>(())
         })
     }
-
     fn wait_for_drain<'run>(&'run self, state: &'run ShutdownState) -> StepUnit<'run> {
         Box::pin(async move { Ok(state.wait_for_drain(None, false).await).map(|_| ()) })
     }
-
     fn stop_token_refresh<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
         Box::pin(async move {
             running.stop_refresh().await;
             Ok::<(), StepError>(())
         })
     }
-
     fn stop_health_watchdog<'run>(
         &'run self,
         lifecycle: &'run DatabaseLifecycle,
@@ -115,11 +109,9 @@ impl ShutdownSteps for ProductionShutdown {
             Ok::<(), StepError>(())
         })
     }
-
     fn stop_view_setup(&self) -> StepUnit<'_> {
         Box::pin(async { Ok::<(), StepError>(()) })
     }
-
     fn drain_spend_producer<'run>(&'run self, producer: ProducerRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
             if let Some(active) = producer {
@@ -128,7 +120,6 @@ impl ShutdownSteps for ProductionShutdown {
             Ok(())
         })
     }
-
     fn stop_in_flight_jobs<'run>(
         &'run self,
         scheduler: SchedRef<'run>,
@@ -144,42 +135,36 @@ impl ShutdownSteps for ProductionShutdown {
             Ok::<(), StepError>(())
         })
     }
-
     fn flush_spend_counters<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
             flush_spend(runtime, &self.redis_pass, &self.memory_pass).await?;
             Ok(())
         })
     }
-
     fn drain_spend_logs<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
             drain_logs(runtime, &self.spend_logs).await?;
             Ok(())
         })
     }
-
     fn stop_config_sync<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
             stop_deployment_sync(sync, DeploymentSyncStop::Config).await;
             Ok(())
         })
     }
-
     fn stop_auth_invalidation<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
             stop_deployment_sync(sync, DeploymentSyncStop::AuthInvalidation).await;
             Ok(())
         })
     }
-
     fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
         Box::pin(async move {
             running.stop_heartbeat().await;
             Ok::<(), StepError>(())
         })
     }
-
     fn flush_gateway_requests<'run>(
         &'run self,
         db: Db<'run>,
@@ -194,21 +179,18 @@ impl ShutdownSteps for ProductionShutdown {
             Ok::<(), StepError>(())
         })
     }
-
     fn disconnect_database<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
         Box::pin(async move {
             running.close().await;
             Ok::<(), StepError>(())
         })
     }
-
     fn drain_post_call_redis_batches(&self) -> StepUnit<'_> {
         Box::pin(async move {
             drain_redis_batches().await;
             Ok::<(), StepError>(())
         })
     }
-
     fn disconnect_response_cache<'run>(
         &'run self,
         tracker: &'run CacheWriteTracker,
@@ -226,15 +208,12 @@ impl ShutdownSteps for ProductionShutdown {
             Ok::<(), StepError>(())
         })
     }
-
     fn close_jwt_handler(&self, _handler: &JwtHandler) -> StepUnit<'_> {
         Box::pin(async { Ok::<(), StepError>(()) })
     }
-
     fn close_writer_client(&self) -> StepUnit<'_> {
         Box::pin(async { Ok::<(), StepError>(()) })
     }
-
     fn billing_metrics_shutdown<'run>(&'run self, registry: RegistryRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
             if let Some(active) = registry {
@@ -243,7 +222,6 @@ impl ShutdownSteps for ProductionShutdown {
             Ok(())
         })
     }
-
     fn flush_langfuse(&self) -> StepFuture<'_, Option<bool>> {
         Box::pin(async move { Ok::<_, StepError>(Some(flush_langfuse(LANGFUSE_FLUSH_MS).await)) })
     }
