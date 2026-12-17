@@ -22,6 +22,8 @@ scope:
   - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests.rs
   - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests/**
   - docs/deviations/B10370.yaml
+  - crates/betterlite-logging/src/logging_metadata/setup.rs
+  - crates/betterlite-logging/src/logging_metadata/setup/tests.rs
   lint_tables: false
 references:
 - why: LiteLLM's failure hook reads the counter key from the request metadata.
