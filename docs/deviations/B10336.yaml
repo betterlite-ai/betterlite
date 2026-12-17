@@ -4,12 +4,13 @@ deviations:
     why: B342 waits on B8633 and B8633 depends on B8742, and the hook acts only on requests carrying _autorouter_baseline_route, a key no crate writes yet.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/autorouter_baseline_cache.py#L104-L135
   - what: >-
-      An unreadable LITELLM_MAX_ITERATIONS_TTL logs a warning and uses the 3600 second default instead of failing
-      when the hook is built.
+      A LITELLM_MAX_ITERATIONS_TTL that is not a non-negative integer logs a warning and uses the 3600 second default
+      instead of failing when the hook is built.
     why: >-
-      LiteLLM's int(os.getenv(...)) raises at registration for a non-number. The hook is built through an infallible
-      constructor, so the value is read with the shared parser and an unusable one keeps LiteLLM's default; the config
-      loader still reports an invalid value through its own section.
+      LiteLLM's int(os.getenv(...)) raises at registration for a non-number and accepts a negative TTL, which Redis
+      EXPIRE uses to delete the counter. The hook is built through an infallible constructor, so the value is read with
+      the shared parser and an unusable one keeps LiteLLM's default; the config loader still reports an invalid value
+      through its own section.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_iterations_limiter.py#L71-L81
   - what: >-
       A max_iterations in key metadata or agent litellm_params that does not parse as an integer, or a 429 whose
