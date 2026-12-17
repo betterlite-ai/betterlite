@@ -99,7 +99,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::model_armor::tokens::/)'
     - id: old-module-empty
       why: the server-management copy still has code, an error module or tests
-      run: test -z "$(tr -d '[:space:]' < crates/betterlite-server-management/src/model_armor_tokens.rs)" && test ! -e crates/betterlite-server-management/src/model_armor_tokens/error.rs && test ! -e crates/betterlite-server-management/src/model_armor_tokens/tests.rs
+      run: test ! -e crates/betterlite-server-management/src/model_armor_tokens.rs && test ! -e crates/betterlite-server-management/src/model_armor_tokens/error.rs && test ! -e crates/betterlite-server-management/src/model_armor_tokens/tests.rs
     - id: armor-tests
       why: the Model Armor variant is missing, built per request, or answers a hook differently from LiteLLM
       run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::model_armor::tests::/)'
