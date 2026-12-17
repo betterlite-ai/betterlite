@@ -126,11 +126,7 @@ impl Harness {
         }
     }
 
-    fn tokens(
-        &self,
-        credentials: Option<&str>,
-        project: Option<&str>,
-    ) -> Result<VertexArmorTokens, ArmorTokenError> {
+    fn tokens(&self, credentials: Option<&str>, project: Option<&str>) -> VertexArmorTokens {
         let executor = Arc::clone(&self.executor);
         VertexArmorTokens::new(
             credentials.map(SecretString::from),
@@ -168,7 +164,7 @@ fn loaded(token: &str, project: Option<&str>) -> LoadedCredential {
 #[tokio::test]
 async fn tokens_reuses_a_fresh_token_without_a_second_exchange() {
     let harness = Harness::new(vec![Ok(loaded("token-1", Some("credential-project")))]);
-    let tokens = harness.tokens(Some(CREDENTIALS_TEXT), None).unwrap();
+    let tokens = harness.tokens(Some(CREDENTIALS_TEXT), None);
     let first = tokens.access_token().await.unwrap();
     let second = tokens.access_token().await.unwrap();
     assert_eq!(first.0.expose_secret(), "token-1");
@@ -185,8 +181,8 @@ async fn tokens_keeps_one_credential_cache_per_guardrail() {
         Ok(loaded("token-a", Some("project-a"))),
         Ok(loaded("token-b", Some("project-b"))),
     ]);
-    let first = harness.tokens(Some(CREDENTIALS_TEXT), None).unwrap();
-    let second = harness.tokens(Some(CREDENTIALS_TEXT), None).unwrap();
+    let first = harness.tokens(Some(CREDENTIALS_TEXT), None);
+    let second = harness.tokens(Some(CREDENTIALS_TEXT), None);
     let first_access = first.access_token().await.unwrap();
     let second_access = second.access_token().await.unwrap();
     assert_eq!(first_access.0.expose_secret(), "token-a");
@@ -197,7 +193,7 @@ async fn tokens_keeps_one_credential_cache_per_guardrail() {
 #[tokio::test]
 async fn tokens_fills_an_absent_project_from_the_credentials() {
     let harness = Harness::new(vec![Ok(loaded("token", Some("credential-project")))]);
-    let tokens = harness.tokens(Some(CREDENTIALS_TEXT), None).unwrap();
+    let tokens = harness.tokens(Some(CREDENTIALS_TEXT), None);
     let (_token, project) = tokens.access_token().await.unwrap();
     assert_eq!(project.as_deref(), Some("credential-project"));
 }
@@ -205,9 +201,7 @@ async fn tokens_fills_an_absent_project_from_the_credentials() {
 #[tokio::test]
 async fn tokens_passes_the_configured_project_to_the_lookup() {
     let harness = Harness::new(vec![Ok(loaded("token", Some("configured-project")))]);
-    let tokens = harness
-        .tokens(Some(CREDENTIALS_TEXT), Some("configured-project"))
-        .unwrap();
+    let tokens = harness.tokens(Some(CREDENTIALS_TEXT), Some("configured-project"));
     let (_token, project) = tokens.access_token().await.unwrap();
     assert_eq!(project.as_deref(), Some("configured-project"));
     assert_eq!(
@@ -222,7 +216,7 @@ async fn tokens_passes_the_configured_project_to_the_lookup() {
 #[tokio::test]
 async fn tokens_decodes_json_credentials_before_the_lookup() {
     let harness = Harness::new(vec![Ok(loaded("token", Some("quota-project")))]);
-    let tokens = harness.tokens(Some(AUTHORIZED_USER), None).unwrap();
+    let tokens = harness.tokens(Some(AUTHORIZED_USER), None);
     let (_token, project) = tokens.access_token().await.unwrap();
     assert_eq!(project.as_deref(), Some("quota-project"));
     assert_eq!(
@@ -239,7 +233,7 @@ async fn tokens_decodes_json_credentials_before_the_lookup() {
 #[tokio::test]
 async fn tokens_decodes_a_service_account_before_the_lookup() {
     let harness = Harness::new(vec![Ok(loaded("token", Some("key-project")))]);
-    let tokens = harness.tokens(Some(SERVICE_ACCOUNT), None).unwrap();
+    let tokens = harness.tokens(Some(SERVICE_ACCOUNT), None);
     let (_token, project) = tokens.access_token().await.unwrap();
     assert_eq!(project.as_deref(), Some("key-project"));
     assert_eq!(
@@ -256,7 +250,7 @@ async fn tokens_decodes_a_service_account_before_the_lookup() {
 #[tokio::test]
 async fn tokens_hands_a_credentials_path_to_the_decoder() {
     let harness = Harness::new(vec![Ok(loaded("token", Some("file-project")))]);
-    let tokens = harness.tokens(Some("/run/vertex.json"), None).unwrap();
+    let tokens = harness.tokens(Some("/run/vertex.json"), None);
     let (_token, project) = tokens.access_token().await.unwrap();
     assert_eq!(project.as_deref(), Some("file-project"));
     assert_eq!(
@@ -271,7 +265,7 @@ async fn tokens_hands_a_credentials_path_to_the_decoder() {
 #[tokio::test]
 async fn tokens_uses_default_credentials_when_none_are_configured() {
     let harness = Harness::new(vec![Ok(loaded("adc-token", Some("adc-project")))]);
-    let tokens = harness.tokens(None, None).unwrap();
+    let tokens = harness.tokens(None, None);
     let (token, project) = tokens.access_token().await.unwrap();
     assert_eq!(token.expose_secret(), "adc-token");
     assert_eq!(project.as_deref(), Some("adc-project"));
@@ -287,9 +281,8 @@ async fn tokens_uses_default_credentials_when_none_are_configured() {
 #[tokio::test]
 async fn tokens_refuses_unreadable_credentials_with_the_lite_llm_text() {
     let harness = Harness::new(Vec::new());
-    let error = harness
-        .tokens(Some(MALFORMED_AUTHORIZED_USER), None)
-        .unwrap_err();
+    let tokens = harness.tokens(Some(MALFORMED_AUTHORIZED_USER), None);
+    let error = tokens.access_token().await.unwrap_err();
     assert!(matches!(&error, ArmorTokenError::Credentials(_)));
     let rendered = error.to_string();
     assert!(
@@ -304,9 +297,7 @@ async fn tokens_refuses_unreadable_credentials_with_the_lite_llm_text() {
 #[tokio::test]
 async fn tokens_debug_hides_the_credentials_and_the_token() {
     let harness = Harness::new(vec![Ok(loaded("SECRET-ACCESS-TOKEN", Some("project")))]);
-    let tokens = harness
-        .tokens(Some(AUTHORIZED_USER), Some("project"))
-        .unwrap();
+    let tokens = harness.tokens(Some(AUTHORIZED_USER), Some("project"));
     let before = format!("{tokens:?}");
     assert!(before.contains("VertexArmorTokens"), "{before}");
     assert!(before.contains("credentials: true"), "{before}");
@@ -326,7 +317,7 @@ async fn tokens_lookup_errors_hide_the_configured_credentials() {
     let harness = Harness::new(vec![Err(CredentialCacheError::Load(
         CredentialSourceError::MissingProject,
     ))]);
-    let tokens = harness.tokens(Some(AUTHORIZED_USER), None).unwrap();
+    let tokens = harness.tokens(Some(AUTHORIZED_USER), None);
     let error = tokens.access_token().await.unwrap_err();
     assert!(matches!(&error, ArmorTokenError::Lookup(_)));
     let debug = format!("{error:?}");

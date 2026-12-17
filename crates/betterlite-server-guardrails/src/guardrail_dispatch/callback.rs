@@ -26,6 +26,7 @@ use futures_util::future::BoxFuture;
 
 use super::hook_errors::{convert, invalid, proxy_error};
 use super::live::LiveGuardrail;
+use super::ports::StreamParts;
 use crate::failure_hook::lift::call_type_name;
 use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{
@@ -34,12 +35,15 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::guardrails::hook_execution::bridge::{metadata_buckets, write_buckets};
 use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream, IteratorCall};
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
 pub struct LiveCallback {
     pub(super) live: Arc<LiveGuardrail>,
     pub(super) base: Arc<GuardrailBase>,
     pub(super) token: PreCallToken,
     pub(super) scoping: CallbackScoping,
+    pub(super) stream_parts: Arc<StreamParts>,
+    pub(super) clock: Arc<dyn InvocationClock>,
 }
 
 impl LiveCallback {

@@ -1,6 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::callback::LiveCallback;
+use super::live::LiveGuardrail;
+use super::ports::ClassPorts;
+use super::semantic::EmbedderSlot;
+use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
+use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, ClassBuilder};
@@ -11,13 +17,6 @@ use betterlite_guardrails::hook_registry::wire::SEMANTIC_GUARD;
 use futures_util::future::BoxFuture;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::block_in_place;
-
-use super::callback::LiveCallback;
-use super::live::LiveGuardrail;
-use super::ports::ClassPorts;
-use super::semantic::EmbedderSlot;
-use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
-use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};
 
 type Group = Vec<Arc<LiveCallback>>;
 
@@ -44,6 +43,8 @@ impl ClassStore {
                 base: Arc::new(callback.base.clone()),
                 token: self.ports.token.clone(),
                 scoping: callback.scoping,
+                stream_parts: Arc::clone(&self.ports.stream_parts),
+                clock: Arc::clone(&self.ports.clock),
             }));
         }
         Ok(group)

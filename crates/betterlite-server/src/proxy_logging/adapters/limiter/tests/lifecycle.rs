@@ -153,12 +153,15 @@ async fn limiter_second_install_limiter_fails() {
 
 #[tokio::test]
 async fn limiter_register_builtin_hooks_answers_installed_limiter() {
-    let mut harness = testing::proxy_logging().expect("the test logging builds");
-    let logging = Arc::get_mut(&mut harness.logging).expect("the harness owns its logging");
-    logging.builtin_proxy_hooks = support_guardrails::stub_builtins();
+    let harness = testing::proxy_logging().expect("the test logging builds");
+    harness
+        .logging
+        .install_builtin_hooks(support_guardrails::stub_builtins())
+        .expect("the stub builtins install");
     let fixture = support::limiter_fixture();
     let installed = Arc::clone(&fixture.set.callbacks.proxy_hook);
-    logging
+    harness
+        .logging
         .install_limiter(fixture.set)
         .expect("the limiter installs");
     startup::init_callbacks(&harness.logging, Vec::new()).expect("the built-in hooks register");
@@ -180,9 +183,11 @@ async fn limiter_register_builtin_hooks_answers_installed_limiter() {
 
 #[tokio::test]
 async fn limiter_register_builtin_hooks_falls_back_to_builtin_factory() {
-    let mut harness = testing::proxy_logging().expect("the test logging builds");
-    let logging = Arc::get_mut(&mut harness.logging).expect("the harness owns its logging");
-    logging.builtin_proxy_hooks = support_guardrails::stub_builtins();
+    let harness = testing::proxy_logging().expect("the test logging builds");
+    harness
+        .logging
+        .install_builtin_hooks(support_guardrails::stub_builtins())
+        .expect("the stub builtins install");
     startup::init_callbacks(&harness.logging, Vec::new()).expect("the built-in hooks register");
     let mapped = callbacks::get_proxy_hook(&harness.logging, "parallel_request_limiter")
         .expect("the builtin limiter is mapped");

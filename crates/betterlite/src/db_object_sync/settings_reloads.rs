@@ -5,6 +5,7 @@ use std::time::Duration;
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::dual_cache::DualCache;
+use betterlite_db::auth_reconnect::serving::ServingReconnect;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_db::stored_cipher::DbCipher;
@@ -29,7 +30,6 @@ use tokio::time::timeout;
 
 use self::beta_headers::{BoundedBetaRows, ReloadPorts, config_client};
 use self::evictor::CacheEvictor;
-use self::reconnect::PoolReconnect;
 use self::rows::{availability_snapshot, sso_settings};
 use self::secret_manager::SelectingSecretManager;
 use self::semantic_filter::SemanticFilterSlotReload;
@@ -38,7 +38,6 @@ use crate::deployment_sync::ports::DatabaseHandle;
 
 mod beta_headers;
 mod evictor;
-mod reconnect;
 mod rows;
 pub mod secret_manager;
 pub mod semantic_filter;
@@ -79,21 +78,19 @@ pub struct DatabaseSettingsReloads<Memory: MemoryCacheOps> {
     semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
     websearch: Arc<WebsearchCallbacks>,
     semantic_filter: Arc<SemanticFilterSlotReload>,
-    reloader: AsyncMutex<SettingsReloader<PoolReconnect>>,
+    reloader: AsyncMutex<SettingsReloader<Arc<ServingReconnect>>>,
 }
 
 impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
     #[must_use]
     pub fn new(parts: DatabaseSettingsReloadsParts<Memory>) -> Self {
-        let reloader: SettingsReloader<PoolReconnect> = SettingsReloader {
+        let reloader: SettingsReloader<Arc<ServingReconnect>> = SettingsReloader {
             cipher: parts.cipher,
             environment: RuntimeEnvironment::default(),
             control: Box::new(parts.selection),
             warnings: parts.warnings,
             state: OverrideRuntimeState::default(),
-            reconnect: Some(PoolReconnect {
-                store: Arc::clone(&parts.handle.store),
-            }),
+            reconnect: parts.handle.reconnect.as_ref().map(Arc::clone),
             last_websearch: None,
             last_semantic_filter: None,
             semantic_readiness_timeout: DEFAULT_QUERY_TIMEOUT,
