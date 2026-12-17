@@ -109,7 +109,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::policy_engine::/) - test(replays_policy_settings_corpus)'
     - id: runtime-tests
       why: initialization or refresh writes a different registry, ignores guardrail names or loses the no-database path
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::(startup_and_reader_share_state|guardrail_reads_live_names|refresh_reuses_handles|no_database_keeps_config|attachment_failure_keeps_state)$/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/::(startup_and_reader_share_state|guardrail_reads_live_names|refresh_reuses_handles|no_database_keeps_config|attachment_failure_keeps_state)$/)'
     - id: config-corpus
       why: the config decoder has no new corpus or its production replay fails
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/policy_settings)" && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_policy_settings_corpus)'
