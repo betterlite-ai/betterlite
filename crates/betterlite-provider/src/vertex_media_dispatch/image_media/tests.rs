@@ -309,7 +309,7 @@ async fn generation_writes_vertex_request(
         .await
         .unwrap();
     let captured = images.transport.take();
-    assert_eq!(captured.url, "https://vertex.test");
+    assert_eq!(captured.url, "https://vertex.test/");
     assert_eq!(captured.deadline, Duration::from_secs(8));
     assert!(!captured.headers.contains_key("authorization"));
     assert_eq!(body_text(&captured.body), expected_body);
@@ -369,7 +369,7 @@ async fn generation_strips_usage_aliases_from_body() {
 #[case::gemini(
     "vertex_ai/gemini-2.5-flash-image",
     GEMINI_RESPONSE,
-    "https://vertex.test",
+    "https://vertex.test/",
     r#"{"contents":{"role":"USER","parts":[{"inlineData":{"mimeType":"image/gif","data":"R0lGODlh"}},{"text":"garden"}]},"generationConfig":{"response_modalities":["IMAGE"]}}"#
 )]
 #[tokio::test]
