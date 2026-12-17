@@ -64,6 +64,13 @@ pub struct VertexMediaPrepared {
     decode: Decode,
 }
 
+impl VertexMediaPrepared {
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
 pub enum VertexMediaResult {
     Video(Box<VideoObject>),
     Content(Vec<u8>),
