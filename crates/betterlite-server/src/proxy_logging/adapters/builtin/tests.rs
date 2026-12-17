@@ -28,7 +28,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::atomic_counter::value::CounterValueError;
-use betterlite_rate_limit::limiter_records::{CacheCounterValue, ScriptReply};
+use betterlite_rate_limit::limiter_records::CacheCounterValue;
 use betterlite_rate_limit::session_iteration_limits::INCREMENT_ITERATIONS_SCRIPT;
 use betterlite_rate_limit::session_iteration_limits::error::SessionIterationLimitError;
 use betterlite_redact::structured::Payload;
@@ -41,16 +41,12 @@ use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
 use betterlite_redis::redis_client_reuse::store::RedisClientStore;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
-use betterlite_redis::redis_counters::RedisCountersError;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_redis_fixture::server::RedisFixture;
 use indexmap::IndexMap;
-use redis::Value;
 use redis::{Client, cmd};
 
 use super::iterations::{iterations_error, iterations_request, iterations_ttl};
-use super::ports::{HandleDeploymentSnapshot, HandleProviderResolution};
-use super::script::{iteration_script, reply_from_redis};
 use super::{BuiltinHookInputs, BuiltinHooks, builtin_hooks};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
@@ -60,11 +56,15 @@ use crate::guardrails::callback_caps::traits::{
 use crate::proxy_logging::adapters::limiter::shared::CLASS_NAME as LIMITER_CLASS;
 use crate::proxy_logging::adapters::prompt_cache::prompt_cache_hook;
 use crate::proxy_logging::adapters::skills::skills_hook;
+use crate::proxy_logging::session_hooks::router_ports::{
+    HandleDeploymentSnapshot, HandleProviderResolution,
+};
 use crate::proxy_logging::session_hooks::{SessionHookInputs, session_hooks};
 use crate::proxy_logging::startup::{self, PROXY_HOOKS};
 use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_logging::state::callbacks;
 use crate::proxy_logging::testing;
+use crate::proxy_logging::v3_limiter::scripts::script_registrar;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{empty_config, state_for};
@@ -302,16 +302,6 @@ fn port_pair(router: &Arc<RouterHandle>) -> (HandleProviderResolution, HandleDep
         router: Arc::clone(router),
     };
     (resolver, snapshot)
-}
-
-fn assert_non_integer_reply(value: &Value) {
-    let error = reply_from_redis(value).expect_err("the non-integer reply");
-    assert!(matches!(
-        error,
-        RedisCountersError::UnexpectedReply {
-            operation: "max iterations increment"
-        }
-    ));
 }
 
 #[tokio::test]
@@ -614,7 +604,8 @@ async fn builtin_max_iterations_limiter_counts_its_session_in_redis() {
     let inputs = inputs_with(ttl_environment, Arc::new(AgentRegistry::default()));
     let usage_cache = Arc::clone(&inputs.usage_cache);
     usage_cache.attach_redis_cache(Some(redis), None);
-    let script = iteration_script(&usage_cache).expect("the redis counter script");
+    let script = script_registrar(&usage_cache)(INCREMENT_ITERATIONS_SCRIPT)
+        .expect("the redis counter script");
     assert_eq!(script.source(), INCREMENT_ITERATIONS_SCRIPT);
     let hooks = builtin_hooks(inputs);
     let callback = entry_callback(&hooks, "max_iterations_limiter");
@@ -750,17 +741,6 @@ fn builtin_iterations_error_maps_local_count_and_rejection_to_500() {
             detail: rejection.to_string(),
         }
     );
-}
-
-#[test]
-fn builtin_reply_from_redis_reads_an_integer_and_refuses_other_replies() {
-    assert_eq!(
-        reply_from_redis(&Value::Int(7_i64)).expect("the integer reply"),
-        ScriptReply::Int(7_i64)
-    );
-    assert_non_integer_reply(&Value::Nil);
-    assert_non_integer_reply(&Value::BulkString(b"7".to_vec()));
-    assert_non_integer_reply(&Value::SimpleString(String::from("OK")));
 }
 
 #[test]

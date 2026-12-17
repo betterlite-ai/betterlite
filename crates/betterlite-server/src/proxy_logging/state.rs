@@ -13,7 +13,6 @@ use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::adapters::builtin::BuiltinHooks;
 use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
 use crate::proxy_logging::adapters::limiter::legacy::slot::{InstalledLimiter, LimiterSlot};
@@ -164,7 +163,6 @@ pub struct ProxyLogging {
     pub(crate) proxy_hook_mapping: RwLock<BTreeMap<String, Arc<dyn ProxyCallback>>>,
     // install_builtin_hooks stores the built hooks here once; registration reads only this set
     pub(crate) builtin_hooks: OnceCell<BuiltinHooks>,
-    pub(crate) builtin_proxy_hooks: BTreeMap<String, BuiltinProxyHook>,
     pub(crate) service_logging: Option<Arc<dyn ProxyCallback>>,
     hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
     pub(crate) pre_call: RwLock<Option<Arc<PreCallHook>>>,
@@ -206,7 +204,6 @@ impl ProxyLogging {
             proxy_callback_sources: RwLock::new(Vec::new()),
             proxy_hook_mapping: RwLock::new(BTreeMap::new()),
             builtin_hooks: OnceCell::new(),
-            builtin_proxy_hooks: BTreeMap::new(),
             service_logging: parts.service_logging,
             hooks: RwLock::new(live.hooks),
             pre_call: RwLock::new(live.pre_call),

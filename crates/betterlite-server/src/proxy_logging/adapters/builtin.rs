@@ -1,8 +1,6 @@
 mod cache_control;
 mod iterations;
-mod ports;
 mod responses_id;
-mod script;
 mod tests;
 
 use std::collections::BTreeMap;

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,27 +15,28 @@ use betterlite_config::sections::session_iteration_limits::{
 };
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_error::rate_limit::ProxyRateLimitError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limit_window_store::CounterCache;
 use betterlite_rate_limit::session_iteration_limits::error::SessionIterationLimitError;
-use betterlite_rate_limit::session_iteration_limits::{KeyIterations, SessionIterationHandler};
+use betterlite_rate_limit::session_iteration_limits::{
+    INCREMENT_ITERATIONS_SCRIPT, KeyIterations, SessionIterationHandler,
+};
 use indexmap::IndexMap;
 
-use super::ports::{HandleDeploymentSnapshot, HandleProviderResolution};
-use super::script::iteration_script;
-use crate::auth::auth_headers::lowercased_headers;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
 };
+use crate::proxy_logging::adapters::rate_limited_exception;
+use crate::proxy_logging::session_hooks::router_ports::{
+    HandleDeploymentSnapshot, HandleProviderResolution,
+};
 use crate::proxy_logging::v3_limiter::caches::UsageCachePorts;
+use crate::proxy_logging::v3_limiter::scripts::script_registrar;
 use crate::proxy_router::handle::RouterHandle;
 
 const CALLBACK_NAME: &str = "_PROXY_MaxIterationsHandler";
-const RATE_LIMITED_ERROR_TYPE: &str = "throttling_error";
 
 pub(super) struct MaxIterationsHandler {
     handler: SessionIterationHandler,
@@ -52,7 +52,7 @@ impl MaxIterationsHandler {
         environment: &dyn EnvironmentLookup,
     ) -> Self {
         let ttl = iterations_ttl(environment.lookup(TTL_VARIABLE).as_deref());
-        let script = iteration_script(&usage_cache);
+        let script = script_registrar(&usage_cache)(INCREMENT_ITERATIONS_SCRIPT);
         let cache: Arc<dyn CounterCache> = Arc::new(UsageCachePorts { cache: usage_cache });
         let resolver = HandleProviderResolution {
             router: Arc::clone(&router),
@@ -165,20 +165,4 @@ pub(super) fn iterations_error(error: &SessionIterationLimitError) -> ProxyHookE
             detail: invalid.to_string(),
         },
     }
-}
-
-fn rate_limited_exception(limited: &ProxyRateLimitError) -> ProxyException {
-    let headers: BTreeMap<String, String> = limited
-        .headers
-        .as_ref()
-        .map_or_else(BTreeMap::new, lowercased_headers);
-    ProxyException::new(ProxyExceptionInit {
-        message: limited.message.clone(),
-        error_type: String::from(RATE_LIMITED_ERROR_TYPE),
-        param: None,
-        code: ExceptionCode::Status(429_i64),
-        headers,
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })
 }

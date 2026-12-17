@@ -263,12 +263,15 @@ fn legacy_install_rejects_both_kinds_of_replacement() {
 
 #[tokio::test]
 async fn legacy_register_builtin_hooks_answers_legacy_hook() {
-    let mut harness = testing::proxy_logging().expect("the test logging builds");
-    let logging = Arc::get_mut(&mut harness.logging).expect("the harness owns its logging");
-    logging.builtin_proxy_hooks = stub_builtins();
+    let harness = testing::proxy_logging().expect("the test logging builds");
+    harness
+        .logging
+        .install_builtin_hooks(stub_builtins())
+        .expect("the stub builtins install");
     let legacy = fixture();
     let installed = Arc::clone(&legacy.limiter.proxy_hook);
-    logging
+    harness
+        .logging
         .install_legacy_limiter(legacy.limiter)
         .expect("the legacy limiter installs");
     startup::init_callbacks(&harness.logging, Vec::new()).expect("the built-in hooks register");

@@ -13,7 +13,6 @@ use indexmap::IndexMap;
 
 use crate::alerting::runtime::update::RuntimeUpdate;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
-use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::adapters::limiter::legacy::slot::InstalledLimiter;
 use crate::proxy_logging::state::{
     CallbackEntry, ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate, values,
@@ -141,16 +140,6 @@ pub fn init_callbacks(
     Ok(())
 }
 
-fn builtin_hook<'logging>(
-    logging: &'logging ProxyLogging,
-    name: &str,
-) -> Option<&'logging BuiltinProxyHook> {
-    if let Some(hooks) = logging.builtin_hooks.get() {
-        return hooks.entries.get(name);
-    }
-    logging.builtin_proxy_hooks.get(name)
-}
-
 fn installed_limiter_hook(logging: &ProxyLogging) -> Option<Arc<dyn ProxyCallback>> {
     match logging.limiter.inner.get() {
         Some(InstalledLimiter::V3(set)) => Some(Arc::clone(&set.callbacks.proxy_hook)),
@@ -177,7 +166,11 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
         let callback = if let Some(callback) = installed {
             callback
         } else {
-            let Some(builtin) = builtin_hook(logging, name) else {
+            let Some(builtin) = logging
+                .builtin_hooks
+                .get()
+                .and_then(|hooks| hooks.entries.get(name))
+            else {
                 return Err(RegistryError::UnavailableAdapter {
                     name: name.to_owned(),
                 });
