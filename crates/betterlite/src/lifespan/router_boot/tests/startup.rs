@@ -191,6 +191,33 @@ fn resolved_model_secret_reaches_the_installed_router() {
 }
 
 #[test]
+fn merged_deployment_id_follows_pyyaml_key_order() {
+    let source = "model_list:\n  - model_name: base\n    litellm_params: &base\n      api_key: base-key\n      api_base: https://base.example\n      model: openai/gpt-4o\n  - model_name: merged\n    litellm_params:\n      <<: *base\n      api_version: \"2024-01-01\"\n      api_key: own-key\n";
+    let env = BootEnv::new(environment(&[]));
+    let mut config = config_from(source);
+    run_without_cache(&env, &mut config).expect("both deployments install");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 2);
+    let mut expected_params = JsonObject::new();
+    expected_params.insert("api_key".to_owned(), Json::Text("own-key".to_owned()));
+    expected_params.insert(
+        "api_base".to_owned(),
+        Json::Text("https://base.example".to_owned()),
+    );
+    expected_params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    expected_params.insert(
+        "api_version".to_owned(),
+        Json::Text("2024-01-01".to_owned()),
+    );
+    let expected = generate_model_id("merged", &expected_params);
+    assert_eq!(
+        snapshot.models[1].model_info.get("id"),
+        Some(&Json::Text(expected))
+    );
+}
+
+#[test]
 fn deployment_ids_follow_the_file_key_order() {
     let source = "model_list:\n  - model_name: ordered\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: literal-key\n  - model_name: ordered\n    litellm_params:\n      api_key: literal-key\n      model: openai/gpt-4o\n";
     let env = BootEnv::new(environment(&[]));
