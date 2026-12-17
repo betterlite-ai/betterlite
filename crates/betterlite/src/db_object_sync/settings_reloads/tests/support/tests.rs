@@ -40,7 +40,6 @@ use betterlite_server_ops::cache_settings_read::stored::CACHE_CONFIG_ROW_ID;
 use betterlite_server_ops::cache_settings_update::manager::{
     CacheParams, CacheReinit, CacheReinitError, CacheSettingsManager,
 };
-use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::hooks::mcp_semantic_filter::{
     SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterSettings, SemanticToolIndex,
 };
@@ -242,10 +241,10 @@ impl Harness {
         }
     }
 
-    pub(crate) fn reloads<'cache>(
+    pub(crate) fn reloads(
         &self,
-        dual: &'cache DualCache<LocalMemoryOps>,
-    ) -> DatabaseSettingsReloads<'cache, LocalMemoryOps> {
+        dual: &Arc<DualCache<LocalMemoryOps>>,
+    ) -> DatabaseSettingsReloads<LocalMemoryOps> {
         let handle = self.database.as_deref().map_or_else(
             || DatabaseHandle {
                 store: Arc::new(PostgresStore { pool: None }),
@@ -270,10 +269,8 @@ impl Harness {
             cache_reinit: Arc::<RecordingReinit>::clone(&self.cache_reinit),
             cipher: Arc::clone(&self.cipher),
             warnings: Arc::clone(&self.warnings),
-            config_cache: Arc::new(ConfigParamCache {
-                cache: dual,
-                ttl_seconds: 60.0_f64,
-            }),
+            config_cache: Arc::clone(dual),
+            config_ttl_seconds: 60.0_f64,
             clock: Arc::new(SystemWriteClock),
             pause: Arc::new(TokioPause),
             failures: Arc::new(ProxyLoggingFailureSink {
@@ -296,10 +293,10 @@ pub(crate) async fn beta_config(database: &Database) -> Option<JsonData> {
         .map(|param| param.param_value)
 }
 
-pub(crate) fn dual_cache() -> DualCache<LocalMemoryOps> {
+pub(crate) fn dual_cache() -> Arc<DualCache<LocalMemoryOps>> {
     let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| 1_000.0_f64);
     let memory = Arc::new(LocalMemoryOps::new(1024, clock).expect("the memory tier builds"));
-    DualCache::new(
+    Arc::new(DualCache::new(
         memory,
         None,
         DualCacheSettings {
@@ -309,7 +306,7 @@ pub(crate) fn dual_cache() -> DualCache<LocalMemoryOps> {
             max_redis_batch_cache_size: 1000,
             redis_delete_chunk_size: 1000,
         },
-    )
+    ))
 }
 
 pub(crate) fn cipher() -> Arc<DbCipher> {

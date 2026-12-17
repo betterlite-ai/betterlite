@@ -112,15 +112,15 @@ impl ReloadPorts {
     }
 }
 
-impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
+impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
     pub async fn reload_beta_headers(&self) {
         let _guard = self.reloader.lock().await;
         let table_client = config_client(&self.handle);
         let operations = self
             .ports
             .operations(&table_client, self.ports.failures.as_ref());
-        let cache = self.config_cache.as_ref();
-        let evictor = CacheEvictor { cache };
+        let view = self.config_view();
+        let evictor = CacheEvictor { cache: &view };
         let store = TableConfigParamStore {
             operations: &operations,
         };
@@ -128,7 +128,7 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<'_, Memory> {
             client: Some(self.handle.client()),
             evictor: &evictor,
             deadlines: ScheduleDeadlines::default(),
-            cache,
+            cache: &view,
             store: &store,
         };
         let bounded = BoundedBetaRows {

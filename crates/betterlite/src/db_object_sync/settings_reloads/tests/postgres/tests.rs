@@ -361,7 +361,7 @@ async fn disabled_websearch_row_unregisters_the_callback() {
         .database()
         .seed_litellm(r#"{"websearch_interception_params":{"enabled":false}}"#)
         .await;
-    let cache = &reloads.config_cache;
+    let cache = reloads.config_view();
     cache.evict("litellm_settings").await.unwrap();
     reloads.reload_websearch_interception().await;
     assert!(
@@ -406,7 +406,7 @@ async fn stored_semantic_filter_row_rebuilds_the_hook_with_the_router() {
         .database()
         .seed_litellm(r#"{"mcp_semantic_tool_filter":{"enabled":false}}"#)
         .await;
-    let cache = &reloads.config_cache;
+    let cache = reloads.config_view();
     cache.evict("litellm_settings").await.unwrap();
     reloads.reload_semantic_filter().await;
     assert!(!reloads.semantic_filter.is_ready().await);
@@ -526,7 +526,7 @@ async fn both_search_loaders_respect_a_prefetched_miss() {
     harness.close().await;
 }
 
-async fn prefetch_settings(reloads: &DatabaseSettingsReloads<'_, LocalMemoryOps>) {
+async fn prefetch_settings(reloads: &DatabaseSettingsReloads<LocalMemoryOps>) {
     let client = config_client(&reloads.handle);
     let operations = reloads
         .ports
@@ -535,7 +535,7 @@ async fn prefetch_settings(reloads: &DatabaseSettingsReloads<'_, LocalMemoryOps>
         operations: &operations,
     };
     reloads
-        .config_cache
+        .config_view()
         .prefetch(&store, &["litellm_settings".to_owned()])
         .await;
 }
@@ -840,7 +840,7 @@ async fn bounded_beta_rows_preserve_schedule_operations() {
     let operations = reloads
         .ports
         .operations(&client, reloads.ports.failures.as_ref());
-    let cache = reloads.config_cache.as_ref();
+    let cache = &reloads.config_view();
     let rows = BoundedBetaRows {
         rows: DatabaseReloadConfigRows {
             client: Some(reloads.handle.client()),
