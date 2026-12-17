@@ -20,8 +20,6 @@ use betterlite_streaming::streamed_response_assembly::response::Response as Stre
 struct AnthropicSseAssembler;
 #[derive(Default)]
 struct Accumulated {
-    id: String,
-    model: String,
     content: String,
     finish_reason: Option<String>,
 }
@@ -31,18 +29,9 @@ impl Accumulated {
             return;
         };
         match kind {
-            "message_start" => self.start(event),
             "content_block_delta" => self.append(event),
             "message_delta" => self.finish(event),
             _other => {}
-        }
-    }
-    fn start(&mut self, event: &Json) {
-        if let Some(value) = text_at(event, "message", "id") {
-            value.clone_into(&mut self.id);
-        }
-        if let Some(value) = text_at(event, "message", "model") {
-            value.clone_into(&mut self.model);
         }
     }
     fn append(&mut self, event: &Json) {
@@ -84,8 +73,8 @@ impl SseAssembler for AnthropicSseAssembler {
             state.apply(event);
         }
         Some(ResponseRecord {
-            id: state.id,
-            model: state.model,
+            id: String::new(),
+            model: String::new(),
             choices: vec![ChoiceRecord {
                 message: MessageRecord {
                     content: Some(state.content),

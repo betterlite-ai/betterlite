@@ -478,6 +478,19 @@ async fn builtin_bedrock_stream_helpers_assemble_and_replay_chat_and_anthropic_s
         bedrock_assembly::model_response_text_of(&assembled),
         "raw hello"
     );
+    let GuardrailValue::Object(view) = &assembled else {
+        panic!("an assembled stream is a JSON object");
+    };
+    assert_eq!(
+        view.get("id"),
+        Some(&GuardrailValue::Text("msg-1".to_owned()))
+    );
+    assert!(matches!(
+        view.get("choices"),
+        Some(GuardrailValue::Array(choices))
+            if matches!(choices.first(), Some(GuardrailValue::Object(choice))
+                if choice.get("finish_reason") == Some(&GuardrailValue::Text("end_turn".to_owned())))
+    ));
     let frames = bedrock_assembly::error_frames("blocked after headers");
     assert!(
         matches!(frames.first(), Some(StreamChunk::Bytes(bytes)) if String::from_utf8_lossy(bytes).contains("blocked after headers"))
@@ -555,13 +568,12 @@ fn builtin_bedrock_runtime_adapter_stamps_unique_response_ids() {
     assert_ne!(first.response_id, second.response_id);
 }
 
-#[tokio::test]
-async fn builtin_bedrock_refuses_a_flagged_buffered_stream() {
+async fn stream_through(extra: &str) -> (Result<bool, GuardrailFailure>, Vec<StreamItem>, usize) {
     let server = fixture_server(BEDROCK_BLOCK_RESPONSE).await;
     let guardrail = live(
         "bedrock-stream",
         &format!(
-            r#"{{"guardrail":"bedrock","mode":"post_call","default_on":true,"guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","aws_region_name":"us-west-2","aws_bedrock_runtime_endpoint":"{}"}}"#,
+            r#"{{"guardrail":"bedrock","mode":"post_call","default_on":true,{extra}"guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","aws_region_name":"us-west-2","aws_bedrock_runtime_endpoint":"{}"}}"#,
             server.base
         ),
     )
@@ -593,18 +605,23 @@ async fn builtin_bedrock_refuses_a_flagged_buffered_stream() {
         input: input_rx,
         output: output_tx,
     };
-    let handed = hook
-        .streaming_iterator(stream)
-        .await
-        .expect("the buffered stream is replaced with the block reply");
-    let None = handed else {
-        panic!("the guardrail consumed the buffered stream");
+    let handed = match hook.streaming_iterator(stream).await {
+        Ok(None) => Ok(true),
+        Ok(Some(_remaining)) => Ok(false),
+        Err(error) => Err(error),
     };
     let mut emitted = Vec::new();
     while let Some(chunk) = output.recv().await {
         emitted.push(chunk);
     }
-    assert_eq!(server.requests(), 1);
+    (handed, emitted, server.requests())
+}
+
+#[tokio::test]
+async fn builtin_bedrock_refuses_a_flagged_buffered_stream() {
+    let (handed, emitted, requests) = stream_through("").await;
+    assert!(handed.expect("the buffered stream is replaced with the block reply"));
+    assert_eq!(requests, 1);
     assert_eq!(emitted.len(), 1);
     let Some(StreamItem::Json(GuardrailValue::Object(chunk))) = emitted.first() else {
         panic!("the buffered stream is replaced with a chat chunk");
@@ -622,6 +639,14 @@ async fn builtin_bedrock_refuses_a_flagged_buffered_stream() {
         message.get("content"),
         Some(&GuardrailValue::Text("blocked text".to_owned()))
     );
+}
+
+#[tokio::test]
+async fn builtin_bedrock_scans_an_incremental_stream_through_the_unified_hook() {
+    let (handed, emitted, requests) =
+        stream_through(r#""streaming_buffer_until_moderated":false,"#).await;
+    assert!(requests >= 1);
+    assert!(handed.is_err() || !emitted.is_empty());
 }
 
 #[tokio::test]
