@@ -1,5 +1,3 @@
-# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
-
 import asyncio
 from typing import Annotated, Final
 
@@ -11,6 +9,8 @@ from typing_extensions import override
 
 from probes.protocol import Operation, Strict
 from probes.single_candidate import Deployment
+
+# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
 
 SETTINGS: Final = TypeAdapter(dict[str, JsonValue])
 

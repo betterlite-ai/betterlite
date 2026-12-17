@@ -28,8 +28,6 @@ struct Router {
     allowed_fails_policy: Option<CooldownPolicy>,
 }
 
-// This sibling is owned by cooldown_decisions; validating its keys here keeps this section's
-// router_settings view from hiding an unknown nested policy key from the config loader.
 type CooldownPolicy = BTreeMap<CooldownPolicyField, IgnoredAny>;
 
 #[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
