@@ -96,11 +96,6 @@ fn build_error_on(kind: &str, params: &LitellmParams) -> HookRegistryError {
         .expect("build fails")
 }
 
-fn build_error(kind: &str) -> HookRegistryError {
-    let params = test_params(kind);
-    build_error_on(kind, &params)
-}
-
 struct NoPolicies;
 
 impl ToolPolicyLookup for NoPolicies {
@@ -653,16 +648,29 @@ fn initializer_refusal_keeps_its_text() {
 }
 
 #[test]
-fn unbuilt_decision_model() {
-    let error = build_error(wire::DECISION_MODEL);
+fn decision_model_arm() {
+    let params = params_from(
+        r#"{"guardrail":"decision_model","mode":"post_call","decision_model":"judge","checks":[{"name":"risk","instructions":"review"}]}"#,
+    );
+    let kind = wire::DECISION_MODEL;
+    let built = build_hook_spec(kind, &params, "review", &test_ports());
+    let spec = built.unwrap().unwrap();
+    let settings = spec.settings();
+    assert!(settings.switches.records_own_information);
+    assert_eq!(settings.event_hook, Some(params.mode));
+    let hooks = supported_event_hooks(kind);
+    assert_eq!(hooks, &[PreCall, DuringCall, PostCall]);
+    let HookKind::DecisionModel(args) = spec.kind else {
+        panic!("decision model expected");
+    };
+    assert_eq!(args.decision_model, "judge");
+    assert_eq!(args.guardrail_name, "review");
+    let error = build_error_on(kind, &test_params(kind));
+    assert!(matches!(error, HookRegistryError::Init { .. }));
     assert_eq!(
         error.to_string(),
-        "support for the decision_model guardrail is not built yet"
+        "decision_model guardrail requires decision_model in litellm_params"
     );
-    let HookRegistryError::NotBuilt { kind } = error else {
-        panic!("not-built error expected");
-    };
-    assert_eq!(kind, wire::DECISION_MODEL);
 }
 
 #[test]
@@ -791,7 +799,7 @@ fn hook_errors_at_startup() {
         message: "boom".to_owned(),
     });
     let unbuilt = RegistryError::Hook(HookRegistryError::NotBuilt {
-        kind: wire::DECISION_MODEL.to_owned(),
+        kind: "deferred".to_owned(),
     });
     assert!(skips_startup(&init));
     assert!(!skips_startup(&unbuilt));

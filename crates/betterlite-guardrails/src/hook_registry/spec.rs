@@ -42,6 +42,9 @@ impl HookSpec {
     // what every guardrail class's constructor passes to CustomGuardrail
     #[must_use]
     pub fn settings(&self) -> GuardrailSettings {
+        if let HookKind::DecisionModel(args) = &self.kind {
+            return args.settings();
+        }
         GuardrailSettings {
             guardrail_name: Some(self.config.guardrail_name.clone()),
             supported_event_hooks: None,
