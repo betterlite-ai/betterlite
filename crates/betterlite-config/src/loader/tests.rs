@@ -15,6 +15,10 @@ fn load(source: &str) -> Config {
     .expect("a valid config")
 }
 
+fn object_keys(object: &ConfigObject) -> Vec<&str> {
+    object.keys().map(String::as_str).collect()
+}
+
 #[test]
 fn the_document_holds_the_top_level_map_and_general_settings() {
     let config = load(
@@ -59,6 +63,35 @@ fn a_reference_stays_literal_in_the_document_copy() {
         Some(&ConfigValue::Text(String::from(
             "os.environ/B4171_MASTER_KEY"
         )))
+    );
+}
+
+#[test]
+fn nested_objects_keep_the_file_key_order() {
+    let config = load(
+        "litellm_settings:\n  num_retries: 3\n  drop_params: true\ngeneral_settings:\n  master_key: oracle-master\n  enforce_fallback_model_access: true\n",
+    );
+    assert_eq!(
+        object_keys(&config.document.values),
+        ["litellm_settings", "general_settings"]
+    );
+    let Some(ConfigValue::Object(litellm_settings)) =
+        config.document.values.get("litellm_settings")
+    else {
+        panic!("litellm_settings stays an object");
+    };
+    assert_eq!(
+        object_keys(litellm_settings),
+        ["num_retries", "drop_params"]
+    );
+    let Some(ConfigValue::Object(general_settings)) =
+        config.document.values.get("general_settings")
+    else {
+        panic!("general_settings stays an object");
+    };
+    assert_eq!(
+        object_keys(general_settings),
+        ["master_key", "enforce_fallback_model_access"]
     );
 }
 
