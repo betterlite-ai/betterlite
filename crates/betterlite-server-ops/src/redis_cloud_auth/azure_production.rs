@@ -175,15 +175,18 @@ impl<H: AzureIo> SdkAzureGrants<H> {
     }
 
     // a database token passes no credential, so AZURE_CREDENTIAL or the inferred one decides
-    pub(crate) fn with_provider<T>(
+    pub(crate) fn with_provider<T, F>(
         &self,
         environment: &ChainEnvironment,
         scope: &str,
         credential: Option<AzureCredentialType>,
-        use_provider: impl FnOnce(
+        use_provider: F,
+    ) -> Result<T, DefaultChainError>
+    where
+        F: FnOnce(
             &AzureTokenProvider<'_, NativeGrants<'_, ProductionHost>>,
         ) -> Result<T, DefaultChainError>,
-    ) -> Result<T, DefaultChainError> {
+    {
         self.token_through(|native| {
             let request = ProviderRequest {
                 scope: Some(scope),
