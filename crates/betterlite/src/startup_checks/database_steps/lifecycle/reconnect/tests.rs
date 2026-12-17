@@ -4,16 +4,19 @@ use crate::startup_checks::database_steps::lifecycle::postgres::{
     PostgresLifecycle, ServingPoolGeneration,
 };
 use betterlite_db::auth_reconnect::clock::{ReconnectClock, SystemClock};
-use betterlite_db::auth_reconnect::policy::AuthReconnect;
 use betterlite_db::auth_reconnect::probe::writer_is_read_only;
-use betterlite_db::auth_reconnect::request::ReconnectHistory;
+use betterlite_db::auth_reconnect::serving::{ReaderRecreate, ServingReconnect};
 use betterlite_db::auth_reconnect::settings::ReconnectSettings;
+use betterlite_db::database_faults::reconnect::DbReconnect as _;
 use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_ops::database_startup::credentials::MintedCredentials;
+use betterlite_server_ops::database_startup::native::Running;
+use betterlite_server_ops::database_startup::reader::NativePools;
 use betterlite_server_ops::database_startup::refresh::{
     CredentialRefresh, PoolCredentials as _, PoolSide,
 };
+use betterlite_server_ops::database_startup::state::DatabaseState;
 use deadpool_postgres::Client;
 use secrecy::SecretString;
 use std::sync::atomic::Ordering;
@@ -29,15 +32,18 @@ use betterlite_db::db_lifecycle::ProxyStateSink as _;
 use betterlite_db::db_lifecycle::read_only::ReconnectControl as _;
 
 use super::super::start_watchdog;
-use super::{DirectGate, PostgresReconnect};
+use super::ReaderRefresh;
 use crate::proxy_state::{ProxyState, ProxyStateVariable};
+use crate::startup_checks::database_steps::open::finish;
 use crate::startup_checks::database_steps::tests::support::capture_logs;
-use crate::startup_checks::database_steps::tests::{ConfigDatabase, CountingRefresh, load_config};
+use crate::startup_checks::database_steps::tests::{
+    ConfigDatabase, CountingRefresh, lifecycle_inputs, load_config, serving_reconnect,
+};
 
 #[tokio::test]
 async fn reconnect_and_force_recreate_succeed_with_a_writable_database() {
     let database = ConfigDatabase::open(Vec::new()).await;
-    let reconnect = recovery(&database, ReconnectHistory::default());
+    let reconnect = recovery(&database);
     let session = database.handle.store.session().await.unwrap();
     session
         .batch_execute("SET default_transaction_read_only = on")
@@ -64,7 +70,7 @@ async fn reconnect_and_force_recreate_succeed_with_a_writable_database() {
     let unchanged = database.handle.store.session().await.unwrap();
     assert_eq!(backend_pid(&unchanged).await, repaired);
     drop(unchanged);
-    let fresh_policy = recovery(&database, ReconnectHistory::default());
+    let fresh_policy = recovery(&database);
     assert!(fresh_policy.force_recreate("probe", None).await);
 
     let forced = database.handle.store.session().await.unwrap();
@@ -96,10 +102,8 @@ fn engine(database: &ConfigDatabase) -> PostgresLifecycle {
         cancel: CancellationToken::new(),
         reader: None,
         reader_generation: None,
-        reader_refresh: None,
         probe_timeout: Duration::from_secs(5),
         store: Arc::clone(&database.handle.store),
-        serving_pool: Arc::clone(&database.serving),
     }
 }
 
@@ -113,49 +117,47 @@ fn reconnect_settings() -> ReconnectSettings {
     }
 }
 
-fn recovery(
-    database: &ConfigDatabase,
-    history: ReconnectHistory<PostgresStore>,
-) -> PostgresReconnect {
-    reconnect_over(engine(database), history)
-}
-
 fn reconnect_over(
-    lifecycle: PostgresLifecycle,
-    history: ReconnectHistory<PostgresStore>,
-) -> PostgresReconnect {
-    let clock: Arc<dyn ReconnectClock> = Arc::new(SystemClock);
-    PostgresReconnect {
-        url: Some(SecretString::from("postgres://localhost/writer")),
-        policy: AuthReconnect::new(lifecycle, reconnect_settings(), clock, DirectGate, history),
-    }
+    database: &ConfigDatabase,
+    clock: Arc<dyn ReconnectClock>,
+    reader: Option<Arc<dyn ReaderRecreate>>,
+) -> Arc<ServingReconnect> {
+    let availability = &database.handle.availability;
+    serving_reconnect(
+        &database.serving,
+        availability,
+        reconnect_settings(),
+        clock,
+        reader,
+    )
 }
 
-// the writer engine with the replica pool as its reader, recreated through the given refresh
-fn replica_engine(
-    database: &ConfigDatabase,
-    replica: &ConfigDatabase,
-    refresh: Arc<dyn CredentialRefresh>,
-) -> PostgresLifecycle {
+fn recovery(database: &ConfigDatabase) -> Arc<ServingReconnect> {
+    reconnect_over(database, Arc::new(SystemClock), None)
+}
+
+// the writer lifecycle with the replica pool as its probed reader
+fn replica_engine(database: &ConfigDatabase, replica: &ConfigDatabase) -> PostgresLifecycle {
     PostgresLifecycle {
         reader: Some(Arc::clone(&replica.handle.store)),
         reader_generation: Some(Arc::new(ServingPoolGeneration {
             pool: Arc::clone(&replica.serving),
         })),
-        reader_refresh: Some(refresh),
         ..engine(database)
     }
 }
 
-fn reader_refresh(replica: &ConfigDatabase, url: SecretString) -> Arc<dyn CredentialRefresh> {
+fn replica_reader(replica: &ConfigDatabase, url: SecretString) -> Arc<dyn ReaderRecreate> {
     let side = PoolSide::Reader { iam_endpoint: None };
-    MintedCredentials::without_tokens().refresh(Arc::clone(&replica.serving), url, side)
+    let refresh =
+        MintedCredentials::without_tokens().refresh(Arc::clone(&replica.serving), url, side);
+    Arc::new(ReaderRefresh { refresh })
 }
 
 #[tokio::test]
 async fn force_recreate_retires_a_session_held_across_it() {
     let database = ConfigDatabase::open(Vec::new()).await;
-    let reconnect = recovery(&database, ReconnectHistory::default());
+    let reconnect = recovery(&database);
     let held = database.handle.store.session().await.unwrap();
     held.batch_execute("SET default_transaction_read_only = on")
         .await
@@ -193,7 +195,7 @@ async fn assert_fresh_writable_session(store: &PostgresStore, held_pid: i32) {
 // the test recreates the writer while force_recreate waits on the gate, so its own recreate finds a newer generation
 async fn force_recreate_after_a_concurrent_recreate(
     database: &ConfigDatabase,
-    reconnect: Arc<PostgresReconnect>,
+    reconnect: Arc<ServingReconnect>,
 ) -> bool {
     let hold = database
         .serving
@@ -218,7 +220,7 @@ async fn force_recreate_after_a_concurrent_recreate(
 #[tokio::test]
 async fn force_recreate_declines_after_a_concurrent_recreate() {
     let database = ConfigDatabase::open(Vec::new()).await;
-    let reconnect = Arc::new(recovery(&database, ReconnectHistory::default()));
+    let reconnect = recovery(&database);
     assert!(!force_recreate_after_a_concurrent_recreate(&database, reconnect).await);
     assert_eq!(database.serving.observe().generation, 1);
     database.close().await;
@@ -228,11 +230,8 @@ async fn force_recreate_declines_after_a_concurrent_recreate() {
 async fn force_recreate_recreates_the_reader_after_the_writer() {
     let database = ConfigDatabase::open(Vec::new()).await;
     let replica = ConfigDatabase::open(Vec::new()).await;
-    let refresh = reader_refresh(&replica, replica.url.clone());
-    let reconnect = reconnect_over(
-        replica_engine(&database, &replica, refresh),
-        ReconnectHistory::default(),
-    );
+    let reader = replica_reader(&replica, replica.url.clone());
+    let reconnect = reconnect_over(&database, Arc::new(SystemClock), Some(reader));
     assert!(reconnect.force_recreate("probe", None).await);
     assert_eq!(database.serving.observe().generation, 1);
     assert_eq!(replica.serving.observe().generation, 1);
@@ -248,8 +247,9 @@ async fn failed_reader_recreate_routes_reads_to_the_writer() {
     let replica = ConfigDatabase::open(Vec::new()).await;
     let refused =
         SecretString::from("postgres://postgres:postgres@127.0.0.1:1/postgres?sslmode=disable");
-    let lifecycle = replica_engine(&database, &replica, reader_refresh(&replica, refused));
-    let reconnect = reconnect_over(lifecycle.clone(), ReconnectHistory::default());
+    let lifecycle = replica_engine(&database, &replica);
+    let reader = replica_reader(&replica, refused);
+    let reconnect = reconnect_over(&database, Arc::new(SystemClock), Some(reader));
     assert!(Arc::ptr_eq(
         &lifecycle.probe_target().store,
         &replica.handle.store
@@ -278,27 +278,24 @@ async fn declined_writer_recreate_leaves_the_reader() {
     let replica = ConfigDatabase::open(Vec::new()).await;
     let counting = Arc::new(CountingRefresh::default());
     let refresh: Arc<dyn CredentialRefresh> = Arc::<CountingRefresh>::clone(&counting);
-    let reconnect = reconnect_over(
-        replica_engine(&database, &replica, refresh),
-        ReconnectHistory::default(),
-    );
-    assert!(!force_recreate_after_a_concurrent_recreate(&database, Arc::new(reconnect)).await);
+    let reader: Arc<dyn ReaderRecreate> = Arc::new(ReaderRefresh { refresh });
+    let reconnect = reconnect_over(&database, Arc::new(SystemClock), Some(reader));
+    assert!(!force_recreate_after_a_concurrent_recreate(&database, reconnect).await);
     assert_eq!(counting.recreates.load(Ordering::SeqCst), 0);
     assert_eq!(replica.serving.observe().generation, 0);
     database.close().await;
     replica.close().await;
 }
 
-#[derive(Clone)]
 struct TestClock {
-    now: Arc<Mutex<Instant>>,
+    now: Mutex<Instant>,
 }
 
 impl TestClock {
-    fn start() -> Self {
-        Self {
-            now: Arc::new(Mutex::new(Instant::now())),
-        }
+    fn start() -> Arc<Self> {
+        Arc::new(Self {
+            now: Mutex::new(Instant::now()),
+        })
     }
 
     fn advance(&self, elapsed: Duration) {
@@ -321,10 +318,13 @@ async fn read_only_cooldown_follows_the_lifecycle_clock() {
     let database = ConfigDatabase::open(Vec::new()).await;
     let config = load_config("", &[("PRISMA_RECONNECT_COOLDOWN_SECONDS", "5")]);
     let lifecycle = engine(&database);
-    let clock = Arc::new(TestClock::start());
+    let clock = TestClock::start();
     let clock_trait: Arc<dyn ReconnectClock> = Arc::<TestClock>::clone(&clock);
-    let url = Some(SecretString::from("postgres://localhost/writer"));
-    let watchdog = start_watchdog(&config, &lifecycle, clock_trait, url);
+    let settings = config.sections.auth_reconnect;
+    let availability = &database.handle.availability;
+    let shared = Arc::clone(&clock_trait);
+    let reconnect = serving_reconnect(&database.serving, availability, settings, shared, None);
+    let watchdog = start_watchdog(&config, &lifecycle, clock_trait, reconnect);
     assert!(watchdog.read_only.recreate("first", None).await);
     assert_eq!(database.serving.observe().generation, 1);
     assert_eq!(watchdog.read_only.state.lock().unwrap().streak, 1);
@@ -343,16 +343,8 @@ async fn read_only_cooldown_follows_the_lifecycle_clock() {
 #[tokio::test]
 async fn repeated_watchdog_failures_respect_cooldown_and_escalate() {
     let database = ConfigDatabase::open(Vec::new()).await;
-    let reconnect = recovery(&database, ReconnectHistory::default());
-    let after_cooldown = recovery(
-        &database,
-        ReconnectHistory {
-            last_attempt: Some(Instant::now().checked_sub(Duration::from_secs(61)).unwrap()),
-            consecutive_failures: 1,
-            engine_dead: false,
-            failed_repairs: Vec::new(),
-        },
-    );
+    let clock = TestClock::start();
+    let reconnect = reconnect_over(&database, Arc::<TestClock>::clone(&clock), None);
     database.close().await;
     assert!(!reconnect.reconnect("first", None).await);
     assert_eq!(reconnect.policy.snapshot().consecutive_failures, 1);
@@ -362,9 +354,54 @@ async fn repeated_watchdog_failures_respect_cooldown_and_escalate() {
     assert!(!reconnect.force_recreate("forced", None).await);
     assert_eq!(reconnect.policy.snapshot().consecutive_failures, 1);
     assert!(!reconnect.policy.snapshot().engine_dead);
-    assert!(!after_cooldown.force_recreate("read-only", None).await);
-    assert_eq!(after_cooldown.policy.snapshot().consecutive_failures, 2);
-    assert!(after_cooldown.policy.snapshot().engine_dead);
+    clock.advance(Duration::from_secs(61));
+    assert!(!reconnect.force_recreate("read-only", None).await);
+    assert_eq!(reconnect.policy.snapshot().consecutive_failures, 2);
+    assert!(reconnect.policy.snapshot().engine_dead);
+}
+
+fn running_over(database: &ConfigDatabase) -> Running {
+    Running {
+        state: DatabaseState { configured: true },
+        startup: None,
+        heartbeat: None,
+        refresh: None,
+        pool: Some(NativePools {
+            writer: Arc::clone(&database.serving),
+            reader: None,
+        }),
+    }
+}
+
+#[tokio::test]
+async fn watchdog_and_handle_share_one_reconnect() {
+    let database = ConfigDatabase::open(Vec::new()).await;
+    let config = load_config("", &[("PRISMA_HEALTH_WATCHDOG_ENABLED", "false")]);
+    let clock = TestClock::start();
+    let mut inputs = lifecycle_inputs();
+    inputs.clock = Arc::<TestClock>::clone(&clock);
+    inputs.health_check_disabled = true;
+    let running = running_over(&database);
+    let url = Some(database.url.clone());
+    let opened = finish(&config, inputs, running, database.handle.clone(), url)
+        .await
+        .unwrap();
+    let shared = opened.handle.reconnect.as_ref().unwrap();
+    let watchdog = &opened.lifecycle.watchdog.reconnect;
+    assert!(Arc::ptr_eq(shared, watchdog));
+    let mut client = Arc::clone(shared);
+    let retried = client.attempt_db_reconnect("handle read", 10.0_f64, 1.0_f64);
+    assert!(retried.await.unwrap());
+    let cooldown = config.sections.auth_reconnect.cooldown;
+    clock.advance(cooldown.saturating_sub(Duration::from_secs(1)));
+    assert!(!watchdog.force_recreate("watchdog", None).await);
+    assert_eq!(database.serving.observe().generation, 0);
+    clock.advance(Duration::from_secs(1));
+    assert!(watchdog.force_recreate("watchdog", None).await);
+    assert_eq!(database.serving.observe().generation, 1);
+    opened.lifecycle.stop().await;
+    opened.running.shutdown().await;
+    database.close().await;
 }
 
 async fn backend_pid(client: &Client) -> i32 {
