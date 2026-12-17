@@ -34,6 +34,18 @@ macro_rules! held_builder_test {
             assert_eq!(hook.class_name(), $class);
             assert_eq!(hook.overrides(), APPLY_ONLY);
             assert!(hook.overrides().apply_guardrail);
+            let mut request_data = Object::new();
+            let _outcome = hook
+                .apply_guardrail(
+                    GuardrailApiInputs {
+                        texts: Some(vec!["test input".to_owned()]),
+                        ..GuardrailApiInputs::default()
+                    },
+                    &mut request_data,
+                    GuardrailInputType::Request,
+                    None,
+                )
+                .await;
         }
     };
 }
