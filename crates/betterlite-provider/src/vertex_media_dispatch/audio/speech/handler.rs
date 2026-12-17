@@ -94,13 +94,11 @@ impl TextToSpeechConfig for Outgoing {
         BinaryContent::from_response(raw_response)
     }
 }
-
 struct Source<'call, Transport> {
     transport: &'call Transport,
     headers: HeaderMap,
     timeout: Duration,
 }
-
 impl<Transport> ClientSource for Source<'_, Transport>
 where
     Transport: TranscriptionTransport,
@@ -115,7 +113,6 @@ where
         })
     }
 }
-
 impl<Transport> WriteTransport for Source<'_, Transport>
 where
     Transport: TranscriptionTransport,
@@ -139,7 +136,6 @@ where
             .await
     }
 }
-
 fn build_source<'call, Transport>(
     transport: &'call Transport,
     headers: &RequestHeaders,

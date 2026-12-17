@@ -23,7 +23,6 @@ pub struct SpeechInput<'call> {
     pub timeout: Duration,
     pub aspeech: bool,
 }
-
 pub struct SpeechCall<'call, Params> {
     pub model: &'call str,
     pub input: &'call str,
@@ -35,7 +34,6 @@ pub struct SpeechCall<'call, Params> {
     pub timeout: Duration,
     pub mode: ClientKind,
 }
-
 impl<'call> SpeechInput<'call> {
     #[must_use]
     pub fn dispatch<Params>(&self, litellm_params: Params) -> SpeechCall<'call, Params> {
@@ -57,14 +55,12 @@ impl<'call> SpeechInput<'call> {
         }
     }
 }
-
 fn voice_name(voice: Option<&SpeechVoice>) -> Option<&str> {
     match voice? {
         SpeechVoice::Name(name) => Some(name.as_str()),
         SpeechVoice::Options(fields) => fields.get("name")?.as_str(),
     }
 }
-
 pub const SNIFF_AUDIO: fn(&[u8]) -> Option<String> =
     |bytes| sniff_speech_audio(bytes, &AudioDecodeLimits::default()).map(str::to_owned);
 
