@@ -19,7 +19,6 @@ use crate::auth_reconnect::request::ReconnectRequest;
 use crate::auth_reconnect::settings::ReconnectSettings;
 use crate::auth_reconnect::stale::StaleReadEngine;
 use crate::combined_key_read::ports::PlanReconnect;
-use crate::combined_key_read::rows::RECONNECT_REASON;
 use crate::database_faults::reconnect::DbReconnect as _;
 use crate::database_refresh::handle::{
     PoolFuture, PoolHandle as _, PoolProvider as _, PoolTransport,
@@ -29,6 +28,8 @@ use crate::database_refresh::native_recreate::NativePoolRecreate as _;
 use crate::database_replica::availability::Availability;
 use crate::db_lifecycle::read_only::ReconnectControl as _;
 
+// combined_key_read keeps its cached-plan reason private, so the test sends the same text
+const RECONNECT_REASON: &str = "postgres_cached_plan_error";
 const UNREACHABLE: &str =
     "postgresql://betterlite:betterlite@127.0.0.1:1/betterlite?sslmode=disable";
 
