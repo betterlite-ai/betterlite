@@ -125,7 +125,7 @@ deviations: []
 out_of_scope:
   - "Making the Anthropic gateway runtime read this BetaConfigLoader and handing the CatalogService and loader to the server through Shared: B10375."
   - "The object store that takes these values at B10372's sync step: B8613. The sync step itself: B10372."
-  - "The periodic reload job's registration (register_jobs) and the ReloadRowsPort it reads: not planned yet, see B10375's notes."
+  - "The periodic reload job's registration (register_jobs): B10387. The ReloadRowsPort it reads: B10382."
   - "The request path reading a reloaded cost map: ChatExecutor keeps the bundled catalog it was built with (betterlite-openai chat/execution.rs bundled_catalog), so a reload changes only the CatalogService; no task owns a live catalog yet."
 pitfalls:
   - "betterlite-models has its own JitterSource trait (fetch_policy::retry); betterlite-db migration_ledger and betterlite-redis config_sync each define another with the same name, so import the fetch_policy one."
