@@ -26,6 +26,7 @@ pub struct VertexArmorTokens {
 }
 
 impl VertexArmorTokens {
+    #[must_use]
     pub fn new(
         credentials: Option<SecretString>,
         project_id: Option<String>,
