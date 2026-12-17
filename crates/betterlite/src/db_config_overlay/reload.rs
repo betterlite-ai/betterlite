@@ -9,8 +9,9 @@ use betterlite_config::sections::settings::{
 };
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
-use super::environ::{ResolvedConfig, Resolver, Workers, off_runtime, restore_oidc_tokens};
+use super::environ::{ResolvedConfig, Resolver, Workers, off_runtime};
 use super::error::OverlayError;
 use super::pass_through::endpoints_beside_db;
 use super::rows::apply_db_rows;
@@ -31,11 +32,11 @@ pub struct PendingReload {
 
 // _load_yaml_settings_stores: every store takes the file values, and the serving pass-through list stays
 pub fn reload_stores(
-    state: &mut OverlayState,
+    config: &mut ProxyConfigState,
     file_config: &ConfigMap,
 ) -> Result<(), OverlayError> {
     for section in STORE_SECTIONS {
-        if let Some(store) = store_mut(&mut state.config, section) {
+        if let Some(store) = store_mut(config, section) {
             reload_store(store, section, file_config.get(section.name()))?;
         }
     }
@@ -58,26 +59,32 @@ fn reload_store(
 }
 
 // _update_config_from_db's second half: the fetched rows reach the stores, and the environment writes they made come back for the live map
-pub fn apply_stored_rows(
+pub async fn apply_stored_rows(
     state: &mut OverlayState,
     stored: Option<(&OverlayDatabase, [Option<JsonValue>; 4])>,
     env: &mut BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     match stored {
-        Some((backed, rows)) => apply_db_rows(state, rows, backed, env),
+        Some((backed, rows)) => apply_db_rows(state, rows, backed, env).await,
         None => BTreeMap::new(),
     }
 }
 
 // The rest of get_config's sync half: the sections resolve, and the manager starts before its references do
-pub fn prepare_reload(
+pub async fn prepare_reload(
     state: &mut OverlayState,
     file_config: &ConfigMap,
     source: &ConfigSource,
     env: &BTreeMap<String, String>,
 ) -> Result<PendingReload, OverlayError> {
-    let config = resolved_config(state, file_config);
-    let owned = db_owned_values(state);
+    let live = state.live_config();
+    let (config, owned) = {
+        let held = live.lock().await;
+        let resolved = resolved_config(&held, file_config);
+        let owned = db_owned_values(&held);
+        drop(held);
+        (resolved, owned)
+    };
     initialize_secret_manager(state, &config, source, env)?;
     let lookup = state.secrets.lookup.clone();
     Ok(PendingReload {
@@ -113,26 +120,27 @@ pub async fn resolve_reload(
     Ok((values, oidc_cache))
 }
 
-pub fn finish_reload(state: &mut OverlayState, resolved: ResolvedConfig) -> ConfigWithBaseline {
-    let (config, oidc_cache) = resolved;
-    restore_oidc_tokens(&state.secrets.lookup, oidc_cache);
+pub fn finish_reload(config: &mut ProxyConfigState, resolved: ConfigMap) -> ConfigWithBaseline {
     for section in STORE_SECTIONS {
-        let Some(values) = config.get(section.name()).filter(|value| value.is_object()) else {
+        let Some(values) = resolved
+            .get(section.name())
+            .filter(|value| value.is_object())
+        else {
             continue;
         };
-        if let Some(store) = store_mut(&mut state.config, section) {
+        if let Some(store) = store_mut(config, section) {
             store.apply_runtime_values(settings_mapping(Some(values)));
         }
     }
-    state.config.replace_snapshot(&config);
-    ConfigWithBaseline::with_baseline(config.clone(), config)
+    config.replace_snapshot(&resolved);
+    ConfigWithBaseline::with_baseline(resolved.clone(), resolved)
 }
 
 // _config_with_resolved_settings: a section the file has as a mapping, or one its store holds values for, comes from the store
-fn resolved_config(state: &OverlayState, file_config: &ConfigMap) -> ConfigMap {
-    let mut config = file_config.clone();
+fn resolved_config(config: &ProxyConfigState, file_config: &ConfigMap) -> ConfigMap {
+    let mut resolved_file = file_config.clone();
     for section in STORE_SECTIONS {
-        let Some(store) = state.config.settings_store(section) else {
+        let Some(store) = config.settings_store(section) else {
             continue;
         };
         let file_section = file_config.get(section.name());
@@ -157,16 +165,16 @@ fn resolved_config(state: &OverlayState, file_config: &ConfigMap) -> ConfigMap {
             values.insert(PASS_THROUGH_ENDPOINTS.to_owned(), JsonValue::Array(merged));
         }
         let resolved = JsonValue::Object(values.into_iter().collect());
-        config.insert(section.name().to_owned(), resolved);
+        resolved_file.insert(section.name().to_owned(), resolved);
     }
-    config
+    resolved_file
 }
 
 // which values a resolved section still takes from a database row, so the scrub covers them again once their references resolve
-fn db_owned_values(state: &OverlayState) -> Vec<(Section, DbOwnedValues)> {
+fn db_owned_values(config: &ProxyConfigState) -> Vec<(Section, DbOwnedValues)> {
     let mut owned = Vec::new();
     for section in STORE_SECTIONS {
-        let Some(store) = state.config.settings_store(section) else {
+        let Some(store) = config.settings_store(section) else {
             continue;
         };
         let keys: Vec<String> = store

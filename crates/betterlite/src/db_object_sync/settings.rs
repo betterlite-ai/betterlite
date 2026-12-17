@@ -55,6 +55,7 @@ pub(super) async fn apply_safe_overrides(sync: &DbObjectSync, db: &dyn DbObjectS
         Section::LitellmSettings,
         &value,
     )));
-    let mut state = sync.overlay.lock().await;
-    apply_litellm_settings(&mut state, prepared);
+    let state = sync.overlay.lock().await;
+    apply_litellm_settings(&state, prepared).await;
+    drop(state);
 }

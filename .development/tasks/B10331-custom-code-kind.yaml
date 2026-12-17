@@ -88,7 +88,7 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
-    - crates/betterlite-server-guardrails/src/guardrail_dispatch/test_ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/test_ports.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/router_kinds/tests.rs

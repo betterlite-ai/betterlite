@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
+use betterlite_config::sections::settings::SettingsStore;
 use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load_db_object;
@@ -56,7 +57,7 @@ pub struct DbObjectSync {
 impl DbObjectSync {
     // _init_non_llm_objects_in_db: each loader runs only when supported_db_objects allows its kind
     pub async fn sync_non_llm_objects(&self, db: &dyn DbObjectStore) {
-        let general = self.overlay.lock().await.config.general_settings.clone();
+        let general = general_settings(self.overlay.as_ref()).await;
         sync_objects(self, db, &general).await;
         sync_settings(db, &general).await;
         apply_safe_overrides(self, db).await;
@@ -64,7 +65,7 @@ impl DbObjectSync {
 
     // LiteLLM's init entry point for a proxy without the MCP module: the gate, then one debug line and no load
     pub async fn init_mcp_servers_from_db(&self) {
-        let general = self.overlay.lock().await.config.general_settings.clone();
+        let general = general_settings(self.overlay.as_ref()).await;
         if !should_load_db_object(&general, MCP) {
             return;
         }
@@ -74,7 +75,7 @@ impl DbObjectSync {
     // LiteLLM's reload logs nothing here when the module is absent; B9997 puts the registry reload after this gate
     #[cfg_attr(test, mutants::skip)]
     pub async fn reload_mcp_servers_from_db(&self) {
-        let general = self.overlay.lock().await.config.general_settings.clone();
+        let general = general_settings(self.overlay.as_ref()).await;
         if should_load_db_object(&general, MCP) {
             // B9997 replaces this branch with the registry reload; without the MCP module an open gate loads nothing.
         }
@@ -82,7 +83,7 @@ impl DbObjectSync {
 
     // gated like startup, a no-op without a database, and serialized because the body is a read-modify-write of one list
     pub async fn reload_search_tools_from_db(&self) {
-        let general = self.overlay.lock().await.config.general_settings.clone();
+        let general = general_settings(self.overlay.as_ref()).await;
         if !should_load_db_object(&general, SEARCH_TOOLS) {
             return;
         }
@@ -92,6 +93,16 @@ impl DbObjectSync {
         let _reconcile = self.reconcile_lock.lock().await;
         load_search_tools(self, database.as_ref()).await;
     }
+}
+
+async fn general_settings(overlay: &Mutex<OverlayState>) -> SettingsStore {
+    let state = overlay.lock().await;
+    let live = state.live_config();
+    let config = live.lock().await;
+    let settings = config.general_settings.clone();
+    drop(config);
+    drop(state);
+    settings
 }
 
 // B10013's port stands for reload_search_tools_from_db, which logs its own failures, so a completed load is a refresh that succeeded
