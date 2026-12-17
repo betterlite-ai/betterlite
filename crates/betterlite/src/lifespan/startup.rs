@@ -3,26 +3,24 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 
-use betterlite_auth::agent_registry::AgentRegistry;
-use betterlite_auth::jwt_claims::handler::JwtHandler;
+use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_logging::metrics_cleanup::{CleanupError, mark_dead_workers};
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::shared_ports::cache::CacheRuntime;
-use betterlite_server::spend::runtime::SpendRuntime;
-use betterlite_server::spend::startup::SpendProducerHandle;
+use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use betterlite_server_ops::database_startup::native::Running;
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::background_jobs::ModelInfoRefresh;
-use crate::deployment_sync::DeploymentSync;
-use crate::deployment_sync::ports::DatabaseHandle;
+use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::auth_cache::GatewayAuthCache;
@@ -31,8 +29,7 @@ use crate::lifespan::error::LifespanError;
 use crate::lifespan::initialize;
 use crate::lifespan::ports::TracingSession;
 use crate::proxy_state::ProxyState;
-use crate::startup_checks::database_steps::OpenDatabase;
-use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
+use crate::startup_checks::database_steps::{OpenDatabase, lifecycle::DatabaseLifecycle};
 use crate::verbose_levels::plan_verbose_levels;
 
 pub mod boot;
@@ -81,12 +78,19 @@ pub async fn run(inputs: &mut LifespanInputs) -> Result<Started, LifespanError> 
     let prometheus_directory = prometheus_directory(&runner.inputs.environment);
     runner.early(prometheus_directory.as_deref()).await?;
     let config_path = runner.configuration().await?;
-    let startup = Arc::clone(&runner.inputs.startup);
-    startup.configure_timezones(&runner.inputs.config).await?;
+    let (cfg, startup) = (&mut runner.inputs.config, &runner.inputs.startup);
+    if let Some(ConfigValue::Text(raw)) = cfg.document.general_settings.get(HEALTH_DETAILS_SETTING)
+        && let Some(name) = raw.strip_prefix("os.environ/")
+    {
+        let text = runner.inputs.environment.get(name);
+        let details = betterlite_env::flag(name, text.map_or("", String::as_str))?;
+        cfg.sections.health_readiness.allow_public_details = details.unwrap_or(false);
+    }
+    startup.configure_timezones(cfg).await?;
     let tasks = TaskTracker::new();
     let health_cancel = CancellationToken::new();
     startup.configure_runtime(tasks.clone(), health_cancel.clone());
-    let auth_cache = match GatewayAuthCache::build(&runner.inputs.config.sections.auth_cache) {
+    let auth_cache = match GatewayAuthCache::build(&cfg.sections.auth_cache) {
         Ok(built) => Arc::new(built),
         Err(error) => {
             runner::stop_tracked(&tasks, &health_cancel).await;
@@ -222,15 +226,10 @@ impl Runner<'_> {
         if !self.inputs.environment.contains_key(DATABASE_URL) {
             return Ok(None);
         }
-        Ok(self
-            .inputs
+        let inputs = &*self.inputs;
+        Ok(inputs
             .startup
-            .database_setup(
-                &self.inputs.config,
-                &self.inputs.environment,
-                lookup,
-                alerts,
-            )
+            .database_setup(&inputs.config, &inputs.environment, lookup, alerts)
             .await?)
     }
 

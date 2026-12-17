@@ -29,6 +29,7 @@ use super::support::{
 use crate::background_jobs::PROXY_WORKER_HEARTBEAT_JOB_ID;
 use crate::job_scheduler::{BoxFuture, SchedulerState};
 use crate::lifespan::LifespanInputs;
+use crate::lifespan::error::LifespanError;
 use crate::lifespan::ports::{
     Env, ProxyServe, ServeAddress, ServeError, ShutdownSteps, StartupSteps,
 };
@@ -336,6 +337,68 @@ async fn lifespan_resolves_the_refresh_flag_before_scheduling() {
         Some(&JsonValue::Bool(true))
     );
     run_shutdown(&inputs, started).await;
+}
+
+#[tokio::test]
+async fn readiness_details_from_the_startup_environment_override_persisted_false() {
+    let fixture = provision().await;
+    let mut env = startup_database_environment(&fixture);
+    env.extend(environment_map(&[("DETAILS", "true")]));
+    let opened = open_seeded_database(&env).await;
+    let payload = r#"{"allow_public_health_readiness_details": false}"#;
+    execute_sql(&opened.handle.store, SQL_INSERT_UI_SETTINGS, &[&payload]).await;
+    close_database(opened).await;
+    let config = load_config(
+        "general_settings:\n  master_key: sk-test\n  disable_model_info_refresh: true\n  allow_public_health_readiness_details: os.environ/DETAILS\n",
+        &[],
+    );
+    let startup = Arc::new(detached_startup());
+    let mut inputs = lifespan_inputs(config, env, Arc::clone(&startup));
+    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let live = startup.live_general_settings();
+    let key = "allow_public_health_readiness_details";
+    assert!(live.shadows_db_value(key));
+    assert_eq!(live.get(key), Some(&JsonValue::Bool(true)));
+    assert!(inputs.config.sections.health_readiness.allow_public_details);
+    run_shutdown(&inputs, started).await;
+    yield_now().await;
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_readiness_flag_keeps_details_private_without_a_database() {
+    let config = load_config(
+        "general_settings:\n  master_key: sk-test\n  disable_model_info_refresh: true\n  allow_public_health_readiness_details: os.environ/DETAILS\n",
+        &[],
+    );
+    let startup = Arc::new(detached_startup());
+    let mut inputs = lifespan_inputs(config, environment_map(&[]), Arc::clone(&startup));
+    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let live = startup.live_general_settings();
+    assert_eq!(
+        live.get("allow_public_health_readiness_details"),
+        Some(&JsonValue::Bool(false))
+    );
+    run_shutdown(&inputs, started).await;
+}
+
+#[tokio::test]
+async fn invalid_readiness_environment_flag_stops_startup() {
+    let config = load_config(
+        "general_settings:\n  master_key: sk-test\n  allow_public_health_readiness_details: os.environ/DETAILS\n",
+        &[],
+    );
+    let env = environment_map(&[("DETAILS", "invalid")]);
+    let mut inputs = lifespan_inputs(config, env, Arc::new(detached_startup()));
+    let error = startup_lifespan::run(&mut inputs)
+        .await
+        .err()
+        .expect("an invalid boolean must fail startup");
+    assert!(matches!(error, LifespanError::Environment(_)));
+    assert_eq!(
+        error.to_string(),
+        "environment variable DETAILS must be a bool"
+    );
 }
 
 #[tokio::test]
