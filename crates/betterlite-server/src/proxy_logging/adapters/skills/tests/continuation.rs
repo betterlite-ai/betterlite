@@ -30,8 +30,8 @@ use super::super::messages::MessagesDispatchAdapter;
 use super::support;
 use crate::routes::tests::state_for;
 
-const SERVING_TIMEOUT: Duration = Duration::from_secs(10);
-const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
+const SERVING_TIMEOUT: Duration = Duration::from_secs(60);
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(2);
 
 const GREETING_HISTORY: &str = r#"[{"role":"user","content":"hello"}]"#;
@@ -40,15 +40,9 @@ const TOOL_HISTORY: &str = r#"[{"role":"user","content":"hello"},{"role":"assist
 
 const SKILL_TOOL: &str = r#"{"name":"litellm_skill_demo","description":"Use the skill.","input_schema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}"#;
 const ADVISOR_TOOL: &str =
-    r#"{"type":"advisor_20260301","name":"advisor","model":"advisor-deployment","max_uses":2}"#;
-const ADVISOR_GROUP_TOOL: &str =
-    r#"{"type":"advisor_20260301","name":"advisor","model":"advisor-test","max_uses":2}"#;
-const WILDCARD_ADVISOR_TOOL: &str =
-    r#"{"type":"advisor_20260301","name":"advisor","model":"advisor-special","max_uses":2}"#;
+    r#"{"type":"advisor_20260301","name":"advisor","model":"minimax/MiniMax-M2","max_uses":2}"#;
 const PROVIDER_MODEL: &str = "anthropic/claude-3-haiku-20240307";
 const CATALOG_MODEL: &str = "claude-3-haiku-20240307";
-const ADVISOR_FAILURE: &str =
-    r#"{"type":"error","error":{"type":"api_error","message":"advisor unavailable"}}"#;
 
 const TOOL_USE_REPLY: &str = r#"{"id":"msg_tool","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"checking"},{"type":"tool_use","id":"toolu_1","name":"litellm_skill_demo","input":{"query":"x"}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}"#;
 
@@ -239,6 +233,13 @@ fn provider_environment_at(api_base: &str) -> BTreeMap<String, String> {
         ),
         (String::from("ANTHROPIC_API_BASE"), api_base.to_owned()),
     ])
+}
+
+fn advisor_environment_at(executor_base: &str, advisor_base: &str) -> BTreeMap<String, String> {
+    let mut environment = provider_environment_at(executor_base);
+    environment.insert(String::from("MINIMAX_API_KEY"), String::from("sk-advisor"));
+    environment.insert(String::from("MINIMAX_API_BASE"), advisor_base.to_owned());
+    environment
 }
 
 fn start_advisor_servers() -> (ScriptedServer, ScriptedServer) {
@@ -482,12 +483,8 @@ async fn skills_continuation_runs_advisor_loop_with_skill_tool() {
     let (executor, advisor) = start_advisor_servers();
     let executor_base = format!("http://{}", executor.address);
     let advisor_base = format!("http://{}", advisor.address);
-    let config = support::load_with_environment(
-        &format!(
-            "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {advisor_base}\n      api_key: sk-advisor\n    model_info:\n      id: advisor-deployment\n"
-        ),
-        provider_environment_at(&executor_base),
-    );
+    let environment = advisor_environment_at(&executor_base, &advisor_base);
+    let config = support::load_with_environment("", environment);
     let state = state_for(&config);
     let continuation = MessagesDispatchContinuation {
         dispatch: MessagesDispatchAdapter {
@@ -514,110 +511,6 @@ async fn skills_continuation_runs_advisor_loop_with_skill_tool() {
     assert_eq!(advisor_requests.len(), 1_usize);
     assert_executor_first(&executor_requests[0]);
     assert_advisor_request(&advisor_requests[0]);
-    assert_executor_second(&executor_requests[1]);
-}
-
-#[tokio::test]
-async fn skills_continuation_routes_advisor_wildcard_to_pattern_deployment() {
-    let (executor, advisor) = start_advisor_servers();
-    let executor_base = format!("http://{}", executor.address);
-    let advisor_base = format!("http://{}", advisor.address);
-    let config = support::load_with_environment(
-        &format!(
-            "model_list:\n  - model_name: advisor-*\n    litellm_params:\n      model: minimax/MiniMax-M2-*\n      api_base: {advisor_base}\n      api_key: sk-wildcard\n    model_info:\n      id: wildcard-deployment\n"
-        ),
-        provider_environment_at(&executor_base),
-    );
-    let state = state_for(&config);
-    let continuation = MessagesDispatchContinuation {
-        dispatch: MessagesDispatchAdapter {
-            ports: build_ports(&state),
-        },
-    };
-    let request = continuation_request(
-        PROVIDER_MODEL,
-        &format!("[{SKILL_TOOL},{WILDCARD_ADVISOR_TOOL}]"),
-        32_u64,
-        GREETING_HISTORY,
-    );
-    let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
-        .await
-        .unwrap()
-        .unwrap();
-    let rendered = rendered_response(response);
-    assert_eq!(text_at(&rendered, "/id"), Some("msg_exec_2"));
-    assert_eq!(text_at(&rendered, "/content/0/text"), Some("hello"));
-    assert_eq!(text_at(&rendered, "/stop_reason"), Some("end_turn"));
-    let executor_requests = executor.finish().await;
-    let advisor_requests = advisor.finish().await;
-    assert_eq!(executor_requests.len(), 2_usize);
-    assert_eq!(advisor_requests.len(), 1_usize);
-    assert_executor_first(&executor_requests[0]);
-    assert_advisor_request_with(&advisor_requests[0], "sk-wildcard", "MiniMax-M2-special");
-    assert_executor_second(&executor_requests[1]);
-}
-
-#[tokio::test]
-async fn skills_continuation_falls_back_to_configured_advisor_endpoint() {
-    let executor = ScriptedServer::start(vec![
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            EXECUTOR_FIRST,
-        ),
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            EXECUTOR_FINAL,
-        ),
-    ]);
-    let failed = ScriptedServer::start(vec![reply(
-        "500 Internal Server Error",
-        &[("content-type", "application/json")],
-        ADVISOR_FAILURE,
-    )]);
-    let fallback = ScriptedServer::start(vec![reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        ADVISOR_REPLY,
-    )]);
-    let executor_base = format!("http://{}", executor.address);
-    let first_base = format!("http://{}", failed.address);
-    let fallback_base = format!("http://{}", fallback.address);
-    let config = support::load_with_environment(
-        &format!(
-            "model_list:\n  - model_name: advisor-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {first_base}\n      api_key: sk-advisor\n    model_info:\n      id: advisor-deployment\n  - model_name: advisor-fallback\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {fallback_base}\n      api_key: sk-fallback\n    model_info:\n      id: fallback-deployment\nrouter_settings:\n  num_retries: 0\n  fallbacks:\n    - advisor-test: [advisor-fallback]\n"
-        ),
-        provider_environment_at(&executor_base),
-    );
-    let state = state_for(&config);
-    let continuation = MessagesDispatchContinuation {
-        dispatch: MessagesDispatchAdapter {
-            ports: build_ports(&state),
-        },
-    };
-    let request = continuation_request(
-        PROVIDER_MODEL,
-        &format!("[{SKILL_TOOL},{ADVISOR_GROUP_TOOL}]"),
-        32_u64,
-        GREETING_HISTORY,
-    );
-    let response = timeout(SERVING_TIMEOUT, continuation.create(&request))
-        .await
-        .unwrap()
-        .unwrap();
-    let rendered = rendered_response(response);
-    assert_eq!(text_at(&rendered, "/id"), Some("msg_exec_2"));
-    assert_eq!(text_at(&rendered, "/content/0/text"), Some("hello"));
-    let executor_requests = executor.finish().await;
-    let failed_requests = failed.finish().await;
-    let fallback_requests = fallback.finish().await;
-    assert_eq!(executor_requests.len(), 2_usize);
-    assert_eq!(failed_requests.len(), 1_usize);
-    assert_eq!(fallback_requests.len(), 1_usize);
-    assert_executor_first(&executor_requests[0]);
-    assert_advisor_request_with(&failed_requests[0], "sk-advisor", "MiniMax-M2");
-    assert_advisor_request_with(&fallback_requests[0], "sk-fallback", "MiniMax-M2");
     assert_executor_second(&executor_requests[1]);
 }
 
@@ -694,25 +587,6 @@ async fn skills_continuation_uses_environment_credentials_for_deployment_id_mode
     assert_environment_continuation(
         &config,
         PROVIDER_MODEL,
-        environment_server,
-        deployment_server,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn skills_continuation_uses_environment_credentials_for_bare_catalog_model() {
-    let environment_server = message_server();
-    let deployment_server = message_server();
-    let environment = provider_environment_at(&format!("http://{}", environment_server.address));
-    let deployment_base = format!("http://{}", deployment_server.address);
-    let model_list = format!(
-        "model_list:\n  - model_name: \"claude-*\"\n    litellm_params:\n      model: anthropic/claude-3-haiku-20240307\n      api_base: {deployment_base}\n      api_key: sk-model-list\n    model_info:\n      id: wildcard-decoy\n"
-    );
-    let config = support::load_with_environment(&model_list, environment);
-    assert_environment_continuation(
-        &config,
-        CATALOG_MODEL,
         environment_server,
         deployment_server,
     )

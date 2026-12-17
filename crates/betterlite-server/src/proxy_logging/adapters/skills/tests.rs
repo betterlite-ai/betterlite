@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 mod advisor;
-mod classification;
 mod continuation;
 mod database;
 mod sandbox;
@@ -79,13 +78,13 @@ fn skills_building_the_hook_starts_no_python() {
 }
 
 #[test]
-fn skills_advisor_transport_serves_router_models_only() {
+fn skills_advisor_transport_serves_no_routed_models() {
     let state = state_for(&anthropic_config("http://127.0.0.1:1"));
     let ports = build_ports(&state);
     let transport = AdvisorTransport {
         ports: Arc::downgrade(&ports),
     };
-    assert!(transport.serves("messages-test"));
+    assert!(!transport.serves("messages-test"));
     assert!(!transport.serves("unlisted-model"));
 }
 

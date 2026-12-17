@@ -2,7 +2,6 @@ mod advisor;
 pub mod lookup;
 pub mod messages;
 mod repository;
-mod routing;
 pub mod sandbox;
 mod tests;
 use self::advisor::build_ports;

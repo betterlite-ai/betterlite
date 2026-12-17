@@ -1,4 +1,3 @@
-use super::routing::{SkillsRouting, attempt::anthropic_messages};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::routes::anthropic_messages::gateway::GatewayMessagesDispatch;
@@ -22,7 +21,6 @@ use std::sync::{Arc, Weak};
 use uuid::Uuid;
 pub(super) struct AdvisorPorts {
     pub(super) dispatch: Arc<dyn MessagesDispatch>,
-    pub(super) routing: Option<Arc<SkillsRouting>>,
 }
 pub(super) struct AdvisorTransport {
     pub(super) ports: Weak<AdvisorPorts>,
@@ -48,33 +46,23 @@ pub(super) fn build_ports(state: &ServerState) -> Arc<AdvisorPorts> {
         let clock = Arc::new(|| chrono::Utc::now().fixed_offset());
         let dispatch: Arc<dyn MessagesDispatch> =
             Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
-        let routing = Some(SkillsRouting::new(state, Arc::clone(&dispatch)));
-        AdvisorPorts { dispatch, routing }
+        AdvisorPorts { dispatch }
     })
-}
-enum SubCallPath {
-    Dispatch,
-    Routing,
 }
 #[async_trait]
 impl AdvisorSubCalls for AdvisorTransport {
-    fn serves(&self, model: &str) -> bool {
-        let Some(ports) = self.ports.upgrade() else {
-            return false;
-        };
-        ports
-            .routing
-            .as_ref()
-            .is_some_and(|router| router.serves(model))
+    // The gateway dispatches the request model directly; the skills hook builds no router of its own.
+    fn serves(&self, _model: &str) -> bool {
+        false
     }
     async fn executor(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
-        self.forward(&call, SubCallPath::Dispatch).await
+        self.forward(&call).await
     }
     async fn routed(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
-        self.forward(&call, SubCallPath::Routing).await
+        self.forward(&call).await
     }
     async fn direct(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
-        self.forward(&call, SubCallPath::Dispatch).await
+        self.forward(&call).await
     }
 }
 impl AdvisorTransport {
@@ -83,23 +71,14 @@ impl AdvisorTransport {
             .upgrade()
             .ok_or_else(|| unavailable("the advisor transport is detached"))
     }
-    async fn forward(
-        &self,
-        call: &AdvisorSubCall<'_>,
-        path: SubCallPath,
-    ) -> Result<Json, MessagesExecuteError> {
+    async fn forward(&self, call: &AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
         let data = call_map(call)?;
         let ports = self.connected()?;
-        let outcome = match path {
-            SubCallPath::Dispatch => ports.dispatch.dispatch(data).await,
-            SubCallPath::Routing => {
-                let Some(routing) = ports.routing.as_ref() else {
-                    return Err(unavailable("the advisor router is not configured"));
-                };
-                anthropic_messages(routing, data).await
-            }
-        }
-        .map_err(translate_failure)?;
+        let outcome = ports
+            .dispatch
+            .dispatch(data)
+            .await
+            .map_err(translate_failure)?;
         outcome_json(outcome)
     }
 }
@@ -150,15 +129,11 @@ fn translate_failure(error: MessagesCallError) -> MessagesExecuteError {
     }))
 }
 fn outcome_json(outcome: MessagesOutcome) -> Result<Json, MessagesExecuteError> {
-    let body = match outcome {
-        MessagesOutcome::Message { body, .. } => body,
-        MessagesOutcome::Stream { .. } => {
-            return Err(unavailable("the advisor sub-call answered with a stream"));
-        }
+    let MessagesOutcome::Message { body, .. } = outcome else {
+        return Err(unavailable("the advisor sub-call answered with a stream"));
     };
-    let encoded = serde_json::to_string(&body).map_err(TransformError::from)?;
-    let parsed = serde_json::from_str(&encoded).map_err(TransformError::from)?;
-    Ok(parsed)
+    let value = JsonValue::Object(body);
+    Ok(serde_json::from_value::<Json>(value).map_err(TransformError::from)?)
 }
 fn unavailable(message: &str) -> MessagesExecuteError {
     MessagesExecuteError::Raised(Box::new(RaisedException {
