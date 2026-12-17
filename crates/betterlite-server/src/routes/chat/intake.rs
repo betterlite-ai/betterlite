@@ -21,8 +21,7 @@ pub(super) fn intake_for(
     body: &[u8],
 ) -> Result<(ChatRequest, Option<RequestIntakeResult>), IntakeFailure> {
     let (Some(server), Some(_auth)) = (caller.server.as_deref(), caller.auth.as_ref()) else {
-        // authenticated requests strip the untrusted root controls in core intake and replay;
-        // the bare route strips them here before provider dispatch
+        // core intake and replay strip controls when authenticated; the bare route strips them here
         strip_untrusted_root_controls(&mut request.passthrough);
         return Ok((request, None));
     };
