@@ -142,7 +142,10 @@ async fn respond(
         Ok(data) => data,
         Err(response) => return *response,
     };
-    let changed_by = changed_by_header(call.headers);
+    let changed_by = call
+        .headers
+        .get(CHANGED_BY_HEADER)
+        .and_then(|value| value.to_str().ok());
     // B865's wrapper runs the alert, span and cache effects; a regeneration carries no cacheable object, so data is None
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
@@ -246,12 +249,6 @@ async fn regenerate_handler(
                     })
                 })
         })
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn changed_by_header(headers: &HeaderMap) -> Option<&str> {
-    let value = headers.get(CHANGED_BY_HEADER)?;
-    value.to_str().ok()
 }
 
 // The regeneration request rejects router_settings over the one MiB bound before decoding the body.
