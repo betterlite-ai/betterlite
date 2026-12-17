@@ -12,6 +12,7 @@ use super::super::live::LiveGuardrail;
 use super::super::tests::test_ports::ports;
 use super::super::tests::{install, runtime};
 use super::APPLY_ONLY;
+use super::deepkeep::request_timeout;
 use crate::guardrails::callback_caps::traits::{
     HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
 };
@@ -237,12 +238,12 @@ fn apply_deepkeep_timeout_keeps_a_configured_value_and_rejects_a_negative_one(
     #[case] seconds: Option<f64>,
     #[case] expected: Duration,
 ) {
-    assert_eq!(super::deepkeep::request_timeout(seconds).unwrap(), expected);
+    assert_eq!(request_timeout(seconds).unwrap(), expected);
 }
 
 #[test]
 fn apply_deepkeep_negative_timeout_is_an_error_naming_the_field() {
-    let error = super::deepkeep::request_timeout(Some(-1.0_f64)).unwrap_err();
+    let error = request_timeout(Some(-1.0_f64)).unwrap_err();
     assert_eq!(
         error.to_string(),
         "guardrails.0.litellm_params.timeout must be a finite nonnegative number of seconds"
@@ -457,7 +458,7 @@ async fn apply_generic_api_appends_the_endpoint_like_litellm(
     },
     true
 )]
-#[case::invalid_timeout(super::deepkeep::request_timeout(Some(-1.0_f64)).unwrap_err(), true)]
+#[case::invalid_timeout(request_timeout(Some(-1.0_f64)).unwrap_err(), true)]
 #[tokio::test]
 async fn apply_vendor_constructor_errors_skip_startup_only_for_value_and_type_errors(
     #[case] error: ApplyVendorError,
