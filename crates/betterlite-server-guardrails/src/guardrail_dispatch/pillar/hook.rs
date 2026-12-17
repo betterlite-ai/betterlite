@@ -31,6 +31,23 @@ fn context(key: &UserAPIKeyAuth) -> KeyContext {
     }
 }
 
+// The proxy requires a key and a returned request only for pre_call.
+macro_rules! forward_request {
+    ($name:ident<$call:lifetime>, $key:ident: $input:ty => $caller:expr, $output:ty => $finish:expr) => {
+        fn $name<$call>(
+            &$call self,
+            $key: $input,
+            data: &$call mut Object,
+            _call_type: &$call str,
+        ) -> HookFuture<$call, $output> {
+            Box::pin(async move {
+                let caller = $caller;
+                self.0.$name(data, &caller, RECORD).await.map($finish)
+            })
+        }
+    };
+}
+
 impl VendorHook for PillarHook {
     fn class_name(&self) -> &'static str {
         "PillarGuardrail"
@@ -44,30 +61,16 @@ impl VendorHook for PillarHook {
         hooks
     }
 
-    fn pre_call<'call>(
-        &'call self,
-        key: &'call UserAPIKeyAuth,
-        data: &'call mut Object,
-        _call_type: &'call str,
-    ) -> HookFuture<'call, PreCallOutcome> {
-        Box::pin(async move {
-            let scanned = self.0.pre_call(data, &context(key), RECORD).await?;
-            Ok(PreCallOutcome::Data(scanned.clone()))
-        })
-    }
-
-    fn moderation<'call>(
-        &'call self,
-        key: Option<&'call UserAPIKeyAuth>,
-        data: &'call mut Object,
-        _call_type: &'call str,
-    ) -> HookFuture<'call, ()> {
-        Box::pin(async move {
-            let caller = key.map(context).unwrap_or_default();
-            self.0.moderation(data, &caller, RECORD).await?;
-            Ok(())
-        })
-    }
+    forward_request!(
+        pre_call<'call>,
+        key: &'call UserAPIKeyAuth => context(key),
+        PreCallOutcome => |scanned| PreCallOutcome::Data(scanned.clone())
+    );
+    forward_request!(
+        moderation<'call>,
+        key: Option<&'call UserAPIKeyAuth> => key.map(context).unwrap_or_default(),
+        () => |_| ()
+    );
 
     fn post_call_success<'call>(
         &'call self,

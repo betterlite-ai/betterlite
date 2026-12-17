@@ -36,6 +36,21 @@ pub struct PillarGuard {
     catalog: Arc<ModelCatalog>,
 }
 
+// Only the selection event and the debug label differ between the two request hooks.
+macro_rules! request_hook {
+    ($name:ident, $event:ident, $stage:literal) => {
+        pub async fn $name<'data>(
+            &self,
+            data: &'data mut Object,
+            key: &KeyContext,
+            record: RecordApplied,
+        ) -> Result<&'data Object, GuardrailFailure> {
+            self.request_hook(data, key, record, (GuardrailEventHooks::$event, $stage))
+                .await
+        }
+    };
+}
+
 impl PillarGuard {
     pub fn new(
         args: &PillarArgs,
@@ -77,35 +92,8 @@ impl PillarGuard {
         false
     }
 
-    pub async fn pre_call<'data>(
-        &self,
-        data: &'data mut Object,
-        key: &KeyContext,
-        record: RecordApplied,
-    ) -> Result<&'data Object, GuardrailFailure> {
-        self.request_hook(
-            data,
-            key,
-            record,
-            (GuardrailEventHooks::PreCall, "Pre-call"),
-        )
-        .await
-    }
-
-    pub async fn moderation<'data>(
-        &self,
-        data: &'data mut Object,
-        key: &KeyContext,
-        record: RecordApplied,
-    ) -> Result<&'data Object, GuardrailFailure> {
-        self.request_hook(
-            data,
-            key,
-            record,
-            (GuardrailEventHooks::DuringCall, "During-call"),
-        )
-        .await
-    }
+    request_hook!(pre_call, PreCall, "Pre-call");
+    request_hook!(moderation, DuringCall, "During-call");
 
     async fn request_hook<'data>(
         &self,
