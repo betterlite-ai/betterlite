@@ -21,7 +21,6 @@ pub struct ReaderPool {
     pub refresh: Arc<dyn CredentialRefresh>,
 }
 
-// The pools startup serves from: the writer, and the read replica beside it when one is configured.
 pub struct NativePools {
     pub writer: Arc<NativePool>,
     pub reader: Option<ReaderPool>,
