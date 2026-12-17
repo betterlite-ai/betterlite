@@ -1,8 +1,5 @@
 task: B10295
 deviations:
-  - what: bootstrap_secrets returns an Arc<SecretLookup> cloned from the initialized RawSecretManager instead of sharing B10365's one manager cell, so a later reload that swaps the manager on a RawSecretManager does not reach the lookups already handed out.
-    why: B10365's shared manager cell has not landed; the manager state captured at initialization is what every step in this load uses.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7187-L7239
   - what: A non-empty policies key stops startup with "no policy engine is installed for 'policies'"; LiteLLM initializes its policy engine from the configured policies.
     why: The policy runtime is B9320's work, and refusing keeps a deployment that relies on configured policies from starting with them silently inactive.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7122-L7138

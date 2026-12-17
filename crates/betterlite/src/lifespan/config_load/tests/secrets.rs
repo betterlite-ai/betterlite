@@ -4,6 +4,7 @@
 )]
 
 use std::error::Error as _;
+use std::sync::PoisonError;
 
 use super::super::environment::resolve_environment;
 use super::super::error::ConfigLoadError;
@@ -41,7 +42,13 @@ async fn bootstrap_secrets_initializes_the_manager_before_the_overlay_resolves_a
     );
     let secrets =
         bootstrap_secrets(&config, None, &process_env).expect("the vault manager initializes");
-    assert!(secrets.manager.is_some());
+    assert!(
+        secrets
+            .manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    );
     let resolved = resolve_environment(&config, &process_env, secrets.as_ref())
         .await
         .expect("the environment resolves");
@@ -66,6 +73,18 @@ async fn bootstrap_secrets_initializes_the_manager_before_the_overlay_resolves_a
         "{}",
         requests[0]
     );
+    let clone = secrets.as_ref().clone();
+    *clone
+        .manager
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    assert!(
+        secrets
+            .manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -78,7 +97,13 @@ async fn resolve_environment_falls_back_to_the_process_environment_without_a_man
         object(vec![("OPENAI_API_KEY", text("os.environ/OPENAI_API_KEY"))]),
     );
     let secrets = bootstrap_secrets(&config, None, &process_env).expect("bootstrap succeeds");
-    assert!(secrets.manager.is_none());
+    assert!(
+        secrets
+            .manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    );
     let resolved = resolve_environment(&config, &process_env, secrets.as_ref())
         .await
         .expect("the environment resolves");
@@ -113,7 +138,13 @@ async fn bootstrap_secrets_resolves_an_environment_reference_for_the_manager_nam
     );
     let secrets =
         bootstrap_secrets(&config, None, &process_env).expect("the vault manager initializes");
-    assert!(secrets.manager.is_some());
+    assert!(
+        secrets
+            .manager
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    );
     let resolved = resolve_environment(&config, &process_env, secrets.as_ref())
         .await
         .expect("the environment resolves");
@@ -133,7 +164,9 @@ fn bootstrap_secrets_reports_an_invalid_key_management_system() {
     let config =
         config_from("model_list: []\ngeneral_settings:\n  key_management_system: not_a_system\n");
     let process_env = environment(&[]);
-    let error = bootstrap_secrets(&config, None, &process_env).expect_err("the system is refused");
+    let error = bootstrap_secrets(&config, None, &process_env)
+        .err()
+        .expect("the system is refused");
     let ConfigLoadError::SecretsManager(source) = error else {
         panic!("the error is the secret manager error");
     };
