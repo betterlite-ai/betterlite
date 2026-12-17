@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 
 use crate::alerting::runtime::update::RuntimeUpdate;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::proxy_logging::adapters::limiter::legacy::slot::InstalledLimiter;
 use crate::proxy_logging::state::{
     CallbackEntry, ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate, values,
 };
@@ -140,6 +141,14 @@ pub fn init_callbacks(
     Ok(())
 }
 
+fn installed_limiter_hook(logging: &ProxyLogging) -> Option<Arc<dyn ProxyCallback>> {
+    match logging.limiter.inner.get() {
+        Some(InstalledLimiter::V3(set)) => Some(Arc::clone(&set.callbacks.proxy_hook)),
+        Some(InstalledLimiter::Legacy(limiter)) => Some(Arc::clone(&limiter.proxy_hook)),
+        None => None,
+    }
+}
+
 fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
     let usage_cache = logging.internal_usage_cache();
     for (name, requires_database) in PROXY_HOOKS {
@@ -151,10 +160,7 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
             continue;
         }
         let installed = if name == "parallel_request_limiter" {
-            logging
-                .limiter
-                .get()
-                .map(|set| Arc::clone(&set.callbacks.proxy_hook))
+            installed_limiter_hook(logging)
         } else {
             None
         };

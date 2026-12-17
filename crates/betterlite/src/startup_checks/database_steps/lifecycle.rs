@@ -28,6 +28,7 @@ use betterlite_db::db_lifecycle::{
 use betterlite_db::postgres_store::diagnostics::DriverError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_ops::database_startup::reader::ReaderPool;
 use deadpool_postgres::Pool;
 use secrecy::SecretString;
 use std::error::Error;
@@ -38,6 +39,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 pub(super) mod postgres;
 mod reconnect;
+mod replica;
 pub(super) const LIFECYCLE_OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
 type LifecycleViews = Arc<ViewSetup<PostgresLifecycle, HealthChecker<PostgresLifecycle>>>;
 type LifecycleWatchdog =
@@ -223,25 +225,30 @@ fn serving_generation(
         }),
     }
 }
-
+pub(super) struct ServingPools<'running> {
+    pub(super) writer: &'running Arc<NativePool>,
+    pub(super) reader: Option<&'running ReaderPool>,
+}
 pub(super) async fn start(
     config: &Config,
     inputs: LifecycleInputs,
     handle: &DatabaseHandle,
-    serving_pool: &Arc<NativePool>,
+    pools: ServingPools<'_>,
     url: Option<SecretString>,
 ) -> (DatabaseLifecycle, Option<LifecycleDatabaseError>) {
     let tasks = TaskTracker::new();
     let cancel = CancellationToken::new();
-    let writer_generation = serving_generation(inputs.writer_generation, serving_pool);
+    let writer_generation = serving_generation(inputs.writer_generation, pools.writer);
+    let reader = replica::reader_slots(inputs.reader, inputs.reader_generation, pools.reader);
     let database = PostgresLifecycle {
         cancel: cancel.clone(),
         store: Arc::clone(&handle.store),
         availability: Arc::clone(&handle.availability),
-        serving_pool: Arc::clone(serving_pool),
-        reader: inputs.reader,
+        serving_pool: Arc::clone(pools.writer),
+        reader: reader.store,
         generation: Some(writer_generation),
-        reader_generation: inputs.reader_generation,
+        reader_generation: reader.generation,
+        reader_refresh: reader.refresh,
         probe_timeout: LIFECYCLE_OPERATION_TIMEOUT,
     };
     let reports = Reports {
