@@ -17,6 +17,9 @@ use crate::database_url_policy::url_codec::UrlSplitError;
 pub trait TokenMinter: Send + Sync {
     type Error: Error + Send + Sync + 'static;
 
+    // a minter that blocks on the runtime handle sets this, so an async refresh mints it on a blocking thread
+    const BLOCKING: bool = false;
+
     fn token(&self, endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error>;
 }
 
@@ -50,12 +53,27 @@ where
         .map_err(BlockingMintError::Mint)
 }
 
+pub async fn mint_async<Minter>(
+    minter: &Arc<Minter>,
+    endpoint: &IAMEndpoint,
+) -> Result<Option<SecretString>, BlockingMintError<Minter::Error>>
+where
+    Minter: TokenMinter + 'static,
+{
+    if Minter::BLOCKING {
+        return mint_blocking(Arc::clone(minter), endpoint.clone()).await;
+    }
+    minter.token(endpoint).map_err(BlockingMintError::Mint)
+}
+
 // one minter serves the writer's and the reader's refresh loops
 impl<Minter> TokenMinter for Arc<Minter>
 where
     Minter: TokenMinter,
 {
     type Error = Minter::Error;
+
+    const BLOCKING: bool = Minter::BLOCKING;
 
     fn token(&self, endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error> {
         Minter::token(self, endpoint)
@@ -85,6 +103,8 @@ where
     Factory: AzureProviderFactory,
 {
     type Error = DatabaseTokenError<Factory::Error>;
+
+    const BLOCKING: bool = true;
 
     fn token(&self, endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error> {
         let Some(auth) = &self.auth else {

@@ -57,6 +57,8 @@ struct RuntimeMinter {
 impl TokenMinter for RuntimeMinter {
     type Error = FakeError;
 
+    const BLOCKING: bool = true;
+
     fn token(&self, _endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error> {
         self.runtime.block_on(async {
             sleep(Duration::from_millis(10)).await;

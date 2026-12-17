@@ -15,7 +15,7 @@ use crate::database_url_policy::url_codec::UrlSplitError;
 
 use super::clock::RefreshClock;
 use super::endpoint::{WriterEndpoint, WriterEndpointError};
-use super::minting::{BlockingMintError, TokenMinter, assemble_refresh_url, mint_blocking};
+use super::minting::{BlockingMintError, TokenMinter, assemble_refresh_url, mint_async};
 use super::schedule::{
     self, RefreshQuery, RefreshSchedule, is_token_expired, token_refresh_not_needed,
 };
@@ -180,7 +180,7 @@ where
         let Some(target) = endpoint else {
             return Ok(None);
         };
-        mint_blocking(Arc::clone(&self.minter), target.clone())
+        mint_async(&self.minter, target)
             .await
             .map_err(|error| match error {
                 BlockingMintError::Join(source) => RefreshError::MintJoin { source },
