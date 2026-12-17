@@ -9,6 +9,7 @@ mod model_armor;
 mod pillar;
 mod pipeline;
 pub mod ports;
+mod prompt_security;
 mod responses;
 pub mod semantic;
 pub mod stream;

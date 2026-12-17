@@ -5,11 +5,20 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
+use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 
 use super::errors::{GuardrailGateError, HttpException, ProxyHookError};
+use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream, IteratorCall};
+use crate::guardrails::unified_stream::StreamOutput;
+use crate::guardrails::unified_stream::error::StreamLoopError;
+use crate::guardrails::unified_stream_hook::error::StreamHookError;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RequestHooks {
@@ -155,6 +164,34 @@ pub trait ProxyCallback: Send + Sync {
     ) -> Result<Vec<String>, ProxyHookError> {
         Ok(model_names)
     }
+
+    // CustomLogger's async_post_call_streaming_iterator_hook yields every item it gets
+    fn iterator_hook<'stream>(
+        &'stream self,
+        source: ItemStream<'stream>,
+        _call: IteratorCall<'stream>,
+    ) -> HookStream<'stream> {
+        pass_through(source)
+    }
+
+    // CustomGuardrail's apply_guardrail answers the inputs unchanged
+    fn apply_guardrail<'call>(
+        &'call self,
+        inputs: GuardrailApiInputs,
+        _data: &'call mut Object,
+        _input_type: GuardrailInputType,
+    ) -> BoxFuture<'call, Result<GuardrailApiInputs, GuardrailFailure>> {
+        Box::pin(async move { Ok(inputs) })
+    }
+}
+
+// Every upstream item goes on as it came, and an upstream error stays the same error
+#[must_use]
+pub fn pass_through(source: ItemStream<'_>) -> HookStream<'_> {
+    Box::pin(source.map(|item| {
+        item.map(StreamOutput::Item)
+            .map_err(|failure| StreamHookError::Loop(StreamLoopError::Source { source: failure }))
+    }))
 }
 
 pub trait GuardrailCallback: Send + Sync {
@@ -172,6 +209,10 @@ pub trait GuardrailCallback: Send + Sync {
     fn mark_pre_call_hook_ran(&self, data: &mut JsonMap);
     fn skip_flags(&self) -> GuardrailSkipFlags {
         GuardrailSkipFlags::default()
+    }
+    // the CustomGuardrail attribute that keeps an Override iterator from being translated
+    fn mask_response_content(&self) -> bool {
+        false
     }
 }
 

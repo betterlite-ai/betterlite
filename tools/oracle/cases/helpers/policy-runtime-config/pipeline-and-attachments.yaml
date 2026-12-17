@@ -1,0 +1,42 @@
+kind: helper
+name: pipeline-and-attachments
+call:
+  b9320:
+    config:
+      policies:
+        tiered:
+          guardrails:
+            add: [strict, loose]
+          condition:
+            model: gpt-4.*
+          pipeline:
+            steps:
+              - guardrail: strict
+                on_fail: next
+              - guardrail: loose
+                on_pass: modify_response
+                on_error: allow
+                pass_data: true
+                modify_response_message: blocked
+        late:
+          condition:
+            model: [gpt-4o, gpt-4o-mini]
+          pipeline:
+            mode: post_call
+            steps:
+              - guardrail: only
+      policy_attachments:
+        - policy: tiered
+          teams: [eng]
+          keys: [ci-*]
+          models: [gpt-4]
+          tags: [health-*]
+          priority: 3
+          default: true
+        - policy: late
+          scope: "*"
+          priority: -2147483648
+        - policy: tiered
+          priority: 2147483647
+env: {}
+compare: {ignore: []}

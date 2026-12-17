@@ -179,6 +179,7 @@ pub(super) fn success_call_with(litellm_params: &str) -> Arc<SuccessCall> {
         call_details,
         response: Json::Object(IndexMap::new()),
         message_logging_redacted: false,
+        upstream: None,
     })
 }
 
@@ -187,6 +188,7 @@ pub(super) fn success_call_without_params() -> Arc<SuccessCall> {
         call_details: IndexMap::new(),
         response: Json::Object(IndexMap::new()),
         message_logging_redacted: false,
+        upstream: None,
     })
 }
 

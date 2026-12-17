@@ -98,7 +98,7 @@ async fn unchanged_reload_uses_request_time_index_readiness() {
     reloads.reload_semantic_filter().await;
     assert_eq!(runtime.builds(), 2);
     reloads
-        .config_cache
+        .config_view()
         .evict("litellm_settings")
         .await
         .unwrap();
@@ -367,7 +367,7 @@ async fn stalled_semantic_index_does_not_block_a_websearch_reload() {
     assert_eq!(runtime.builds(), 1);
     runtime.stalled.store(true, Ordering::SeqCst);
     reloads
-        .config_cache
+        .config_view()
         .evict("litellm_settings")
         .await
         .unwrap();

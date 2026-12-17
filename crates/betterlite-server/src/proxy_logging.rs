@@ -3,6 +3,7 @@ pub mod ports;
 pub mod session_hooks;
 pub mod startup;
 pub mod state;
+pub mod stream_guardrails;
 pub mod v3_limiter;
 
 #[cfg(any(test, feature = "testing"))]

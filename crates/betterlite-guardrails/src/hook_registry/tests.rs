@@ -191,6 +191,7 @@ fn factories() -> GuardrailFactories {
     &[PreCall, DuringCall, PostCall, LoggingOnly, PreMcpCall, DuringMcpCall, PostMcpCall]
 )]
 #[case::hooks_pillar(wire::PILLAR, &[PreCall, DuringCall, PostCall, PreMcpCall, DuringMcpCall])]
+#[case::hooks_prompt_security(wire::PROMPT_SECURITY, &[PreCall, DuringCall, PostCall])]
 #[case::hooks_promptguard(wire::PROMPTGUARD, &[PreCall, PostCall])]
 #[case::hooks_qostodian_nexus(wire::QOSTODIAN_NEXUS, &[PreCall, PostCall, DuringCall])]
 #[case::hooks_qualifire(wire::QUALIFIRE, &[PreCall, DuringCall, PostCall])]
@@ -665,16 +666,54 @@ fn unbuilt_decision_model() {
 }
 
 #[test]
-fn unbuilt_prompt_security() {
-    let error = build_error(wire::PROMPT_SECURITY);
-    assert_eq!(
-        error.to_string(),
-        "support for the prompt_security guardrail is not built yet"
-    );
-    let HookRegistryError::NotBuilt { kind } = error else {
-        panic!("not-built error expected");
+fn prompt_security_arm() {
+    let spec = build_ok(wire::PROMPT_SECURITY);
+    let HookKind::PromptSecurity(args) = spec.kind else {
+        panic!("Prompt Security spec expected");
     };
-    assert_eq!(kind, wire::PROMPT_SECURITY);
+    assert_eq!(args.guardrail_name, "test-guard");
+    assert_eq!(args.event_hook, spec.config.event_hook);
+    assert_eq!(args.default_on, Some(true));
+    assert_eq!(args.timeout, Some(7.5_f64));
+    assert_eq!(args.api_base.as_deref(), Some("https://guard.example/v1"));
+    assert_eq!(exposed(args.api_key.as_ref()), Some("test-key"));
+    assert_eq!(
+        supported_event_hooks(wire::PROMPT_SECURITY),
+        &[PreCall, DuringCall, PostCall]
+    );
+}
+
+#[test]
+fn prompt_security_arm_scoping() {
+    let params = params_from(
+        r#"{"guardrail":"prompt_security","mode":"pre_call","scan_only_tool_results":true}"#,
+    );
+    let error = build_error_on(wire::PROMPT_SECURITY, &params);
+    assert!(error.to_string().contains("scan_only_tool_results"));
+    assert!(error.skips_startup());
+    let mut ports = test_ports();
+    ports.environment = Arc::new(BTreeMap::from([(
+        "PROMPT_SECURITY_CHECK_TOOL_RESULTS".to_owned(),
+        "yes".to_owned(),
+    )]));
+    let callbacks = factories()
+        .with_hooks(ports)
+        .build(wire::PROMPT_SECURITY, &params, "tool", true)
+        .unwrap();
+    assert_eq!(callbacks.len(), 1);
+    assert_eq!(
+        callbacks[0].base.settings.supported_event_hooks,
+        Some(vec![PreCall, DuringCall, PostCall])
+    );
+}
+
+#[test]
+fn prompt_security_arm_bad_mode() {
+    let params = params_from(
+        r#"{"guardrail":"prompt_security","mode":"pre_call","streaming_transform_mode":"bad"}"#,
+    );
+    let error = build_error_on(wire::PROMPT_SECURITY, &params);
+    assert!(error.to_string().contains("streaming_transform_mode"));
 }
 
 #[test]
