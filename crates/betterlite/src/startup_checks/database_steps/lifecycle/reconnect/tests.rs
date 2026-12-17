@@ -136,17 +136,6 @@ fn recovery(database: &ConfigDatabase) -> Arc<ServingReconnect> {
     reconnect_over(database, Arc::new(SystemClock), None)
 }
 
-// the writer lifecycle with the replica pool as its probed reader
-fn replica_engine(database: &ConfigDatabase, replica: &ConfigDatabase) -> PostgresLifecycle {
-    PostgresLifecycle {
-        reader: Some(Arc::clone(&replica.handle.store)),
-        reader_generation: Some(Arc::new(ServingPoolGeneration {
-            pool: Arc::clone(&replica.serving),
-        })),
-        ..engine(database)
-    }
-}
-
 fn replica_reader(replica: &ConfigDatabase, url: SecretString) -> Arc<dyn ReaderRecreate> {
     let side = PoolSide::Reader { iam_endpoint: None };
     let refresh =
@@ -247,7 +236,13 @@ async fn failed_reader_recreate_routes_reads_to_the_writer() {
     let replica = ConfigDatabase::open(Vec::new()).await;
     let refused =
         SecretString::from("postgres://postgres:postgres@127.0.0.1:1/postgres?sslmode=disable");
-    let lifecycle = replica_engine(&database, &replica);
+    let lifecycle = PostgresLifecycle {
+        reader: Some(Arc::clone(&replica.handle.store)),
+        reader_generation: Some(Arc::new(ServingPoolGeneration {
+            pool: Arc::clone(&replica.serving),
+        })),
+        ..engine(&database)
+    };
     let reader = replica_reader(&replica, refused);
     let reconnect = reconnect_over(&database, Arc::new(SystemClock), Some(reader));
     assert!(Arc::ptr_eq(
