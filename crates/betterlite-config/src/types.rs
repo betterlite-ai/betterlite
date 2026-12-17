@@ -4,8 +4,10 @@ use std::fmt;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secrets::secret_codec::CipherSettings;
 use secrecy::SecretString;
-use serde::Deserialize;
-use serde::de::Error as DeserializeError;
+use serde::de::{DeserializeSeed, Error as DeserializeError, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use serde_json::Number;
+use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy, Spanned, Tagged};
 
 use crate::loader::ConfigError;
 use crate::sections::Sections;
@@ -60,13 +62,28 @@ const MERGE_KEY: &str = "<<";
 
 impl LoadedDocument {
     pub fn from_source(source: &str) -> Result<Self, ConfigError> {
+        // validate with Merge first: LastWins collapses duplicate integer keys before the visitor
+        if let Err(yaml_error) = serde_saphyr::from_str_with_options::<Option<ConfigObject>>(
+            source,
+            serde_saphyr::options! {
+                merge_keys: MergeKeyPolicy::Merge,
+            },
+        ) {
+            return Err(ConfigError::Yaml { source: yaml_error });
+        }
         let options = serde_saphyr::options! {
-            merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
+            duplicate_keys: DuplicateKeyPolicy::LastWins,
+            merge_keys: MergeKeyPolicy::AsOrdinary,
         };
-        let parsed = serde_saphyr::from_str_with_options::<Option<ConfigObject>>(source, options)
-            .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?
-            .unwrap_or_default();
-        let values = flatten_object(parsed)?;
+        let parsed = serde_saphyr::with_deserializer_from_str_with_options(
+            source,
+            options,
+            |deserializer| DocumentSeed(source).deserialize(deserializer),
+        )
+        .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?;
+        let ConfigValue::Object(values) = parsed else {
+            return Ok(Self::default());
+        };
         let general_settings = general_settings_from(&values);
         Ok(Self {
             values,
@@ -76,62 +93,104 @@ impl LoadedDocument {
 }
 
 fn general_settings_from(values: &ConfigObject) -> ConfigObject {
-    match values.get("general_settings") {
-        Some(ConfigValue::Object(settings)) => settings.clone(),
-        Some(
-            ConfigValue::Null
-            | ConfigValue::Bool(_)
-            | ConfigValue::Number(_)
-            | ConfigValue::Text(_)
-            | ConfigValue::List(_),
-        )
-        | None => ConfigObject::default(),
+    let Some(ConfigValue::Object(settings)) = values.get("general_settings") else {
+        return ConfigObject::default();
+    };
+    settings.clone()
+}
+
+struct DocumentSeed<'a>(&'a str);
+
+// ast-grep-ignore: no-custom-serde
+impl<'de> DeserializeSeed<'de> for DocumentSeed<'_> {
+    type Value = ConfigValue;
+
+    // ast-grep-ignore: no-custom-serde
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
     }
 }
 
-fn flatten_value(value: ConfigValue) -> Result<ConfigValue, ConfigError> {
-    match value {
-        ConfigValue::Null => Ok(ConfigValue::Null),
-        ConfigValue::Bool(flag) => Ok(ConfigValue::Bool(flag)),
-        ConfigValue::Number(number) => Ok(ConfigValue::Number(number)),
-        ConfigValue::Text(text) => Ok(ConfigValue::Text(text)),
-        ConfigValue::List(items) => {
-            let flattened = items
-                .into_iter()
-                .map(flatten_value)
-                .collect::<Result<Vec<_>, ConfigError>>()?;
-            Ok(ConfigValue::List(flattened))
+// ast-grep-ignore: no-custom-serde
+impl<'de> Visitor<'de> for DocumentSeed<'_> {
+    type Value = ConfigValue;
+
+    #[cfg_attr(test, mutants::skip)]
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a YAML value")
+    }
+    fn visit_unit<E: DeserializeError>(self) -> Result<Self::Value, E> {
+        Ok(ConfigValue::Null)
+    }
+    fn visit_bool<E: DeserializeError>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(ConfigValue::Bool(value))
+    }
+    fn visit_i64<E: DeserializeError>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(ConfigValue::Number(Number::from(value)))
+    }
+    fn visit_u64<E: DeserializeError>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(ConfigValue::Number(Number::from(value)))
+    }
+    fn visit_f64<E: DeserializeError>(self, value: f64) -> Result<Self::Value, E> {
+        Number::from_f64(value)
+            .map(ConfigValue::Number)
+            .ok_or_else(|| E::custom("non-finite float"))
+    }
+    fn visit_str<E: DeserializeError>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(ConfigValue::Text(value.to_owned()))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(DocumentSeed(self.0))? {
+            items.push(item);
         }
-        ConfigValue::Object(object) => Ok(ConfigValue::Object(flatten_object(object)?)),
+        Ok(ConfigValue::List(items))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut merged = ConfigObject::new();
+        let mut own = ConfigObject::new();
+        while let Some(entry) = map.next_key::<Spanned<Tagged<String>>>()? {
+            let is_merge = entry.value.0 == MERGE_KEY && is_merge_key(self.0, &entry);
+            let key = entry.value.0;
+            let value = map.next_value_seed(DocumentSeed(self.0))?;
+            if is_merge {
+                append_merge::<A::Error>(&mut merged, value)?;
+            } else {
+                if own.contains_key(&key) {
+                    return Err(A::Error::custom(format!("duplicate mapping key: {key}")));
+                }
+                own.insert(key, value);
+            }
+        }
+        merged.extend(own);
+        Ok(ConfigValue::Object(merged))
     }
 }
 
-fn flatten_object(object: ConfigObject) -> Result<ConfigObject, ConfigError> {
-    let mut merged = ConfigObject::new();
-    let mut own = Vec::new();
-    for (key, value) in object {
-        let flattened = flatten_value(value)?;
-        if key == MERGE_KEY {
-            append_merge(&mut merged, flattened)?;
-        } else {
-            own.push((key, flattened));
+fn is_merge_key(source: &str, key: &Spanned<Tagged<String>>) -> bool {
+    match key.value.1.as_deref() {
+        Some(tag) => tag == "tag:yaml.org,2002:merge",
+        None => {
+            let Some(offset) = key.defined.span().byte_offset() else {
+                return false;
+            };
+            let Ok(start) = usize::try_from(offset) else {
+                return false;
+            };
+            source.get(start..start.saturating_add(MERGE_KEY.len())) == Some(MERGE_KEY)
         }
     }
-    for (key, value) in own {
-        merged.insert(key, value);
-    }
-    Ok(merged)
 }
 
-fn append_merge(target: &mut ConfigObject, value: ConfigValue) -> Result<(), ConfigError> {
+fn append_merge<E: DeserializeError>(dst: &mut ConfigObject, value: ConfigValue) -> Result<(), E> {
     match value {
-        ConfigValue::Object(entries) => append_entries(target, entries),
+        ConfigValue::Object(entries) => dst.extend(entries),
         ConfigValue::List(items) => {
             for item in items.into_iter().rev() {
                 let ConfigValue::Object(entries) = item else {
                     return Err(merge_error());
                 };
-                append_entries(target, entries);
+                dst.extend(entries);
             }
         }
         ConfigValue::Null
@@ -142,18 +201,8 @@ fn append_merge(target: &mut ConfigObject, value: ConfigValue) -> Result<(), Con
     Ok(())
 }
 
-fn append_entries(target: &mut ConfigObject, entries: ConfigObject) {
-    for (key, value) in entries {
-        target.insert(key, value);
-    }
-}
-
-fn merge_error() -> ConfigError {
-    ConfigError::Yaml {
-        source: <serde_saphyr::Error as DeserializeError>::custom(
-            "expected a mapping or a sequence of mappings for this merge key",
-        ),
-    }
+fn merge_error<E: DeserializeError>() -> E {
+    E::custom("expected a mapping or a sequence of mappings for this merge key")
 }
 
 #[derive(Debug, Clone)]
