@@ -24,9 +24,13 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::database_startup::native::Running;
+use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -66,6 +70,10 @@ pub struct Started {
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub python_hooks: Arc<PythonHooks>,
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
+    pub proxy_config: Arc<ProxyConfigState>,
+    pub periodic_reloads: Arc<PeriodicReloads>,
+    pub model_reconcile_lock: ModelReconcileLock,
+    pub vantage_loggers: Arc<VantageLoggers>,
     pub prometheus_registry: Arc<CollectorRegistry>,
     pub shutdown: Arc<ShutdownState>,
     pub in_flight: Arc<InFlightRequests>,

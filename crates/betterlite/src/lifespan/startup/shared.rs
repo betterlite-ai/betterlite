@@ -17,9 +17,11 @@ use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::redis_cloud_auth::production::production_cloud_redis_auth;
+use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use tokio::sync::Mutex as AsyncMutex;
@@ -50,6 +52,8 @@ pub(super) struct Shared {
     pub(super) in_flight: Arc<InFlightRequests>,
     pub(super) shutdown: Arc<ShutdownState>,
     pub(super) gateway_requests: Arc<GatewayRequestAccumulator>,
+    pub(super) model_reconcile_lock: ModelReconcileLock,
+    pub(super) vantage_loggers: Arc<VantageLoggers>,
 }
 
 pub(super) struct Resolved {
@@ -139,5 +143,7 @@ pub(super) fn shared(
         shutdown: Arc::new(ShutdownState::new(Arc::clone(&in_flight), drain)),
         in_flight,
         gateway_requests: Arc::new(GatewayRequestAccumulator::default()),
+        model_reconcile_lock: ModelReconcileLock::default(),
+        vantage_loggers: Arc::new(VantageLoggers::default()),
     })
 }

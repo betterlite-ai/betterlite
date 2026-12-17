@@ -10,6 +10,8 @@ use crate::lifespan::tests::handoff_support::{
 };
 use crate::lifespan::tests::position;
 
+const REFERENCE_CONFIG: &str = "general_settings:\n  master_key: sk-test\nenvironment_variables:\n  TARGET_VALUE: os.environ/SOURCE_VALUE\n";
+
 const PROMPT_CONFIG: &str = "general_settings:\n  master_key: sk-test\nprompts:\n  - prompt_id: greeting\n    litellm_params:\n      prompt_integration: dotprompt\n";
 
 #[tokio::test]
@@ -102,8 +104,7 @@ async fn handoff_database_gets_started() {
     let store = started.store_slot.get().unwrap();
     let database = started.database.as_ref().unwrap();
     assert_eq!(address(store), address(&database.store));
-    let entries = handoff.stop().await;
-    assert_eq!(count(&entries, "step FlushGatewayRequests"), 1);
+    handoff.stop().await;
 }
 
 #[tokio::test]
@@ -204,5 +205,69 @@ async fn handoff_tracker_drains_early() {
     let entries = start_handoff(tracked).await.stop().await;
     let drained = position(&entries, "tracked_task_stopped");
     assert!(drained < position(&entries, "step DisconnectResponseCache"));
+}
+
+#[tokio::test]
+async fn handoff_drains_once_each() {
+    let with_database = HandoffSetup {
+        extras: &[Extra::Database],
+        ..PLAIN
+    };
+    let entries = start_handoff(with_database).await.stop().await;
+    assert_eq!(count(&entries, "step FlushGatewayRequests"), 1);
     assert_eq!(count(&entries, "step DrainSpendProducer"), 1);
+}
+
+#[tokio::test]
+async fn handoff_lookup_feeds_overlay() {
+    let environment = [("SOURCE_VALUE", "resolved")];
+    let with_reference = HandoffSetup {
+        config: REFERENCE_CONFIG,
+        environment: &environment,
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_reference).await;
+    let overlay = handoff.started().environment.lock().await;
+    let target = overlay.get("TARGET_VALUE").map(String::as_str);
+    assert_eq!(target, Some("resolved"));
+    drop(overlay);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_sync_values_first() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let config = handoff.pointer("targets config");
+    assert_eq!(config, address(&started.cache.reinit.attach.config));
+    assert_ne!(config, address(&started.spend_counter_cache));
+    assert_ne!(config, address(&started.cli_sso_cache));
+    assert_ne!(config, address(&started.auth_cache.cache));
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_proxy_config_from_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("config.yaml");
+    fs::write(
+        &file,
+        "general_settings:
+  master_key: sk-test
+model_list: []
+",
+    )
+    .unwrap();
+    let path = file.to_str().unwrap();
+    let environment = [("CONFIG_FILE_PATH", path)];
+    let with_file = HandoffSetup {
+        environment: &environment,
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_file).await;
+    let state = &handoff.started().proxy_config;
+    assert_eq!(state.config_file_path, file);
+    let general = state.snapshot.get("general_settings").unwrap();
+    assert_eq!(general.get("master_key").unwrap(), "sk-test");
+    handoff.stop().await;
 }

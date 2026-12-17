@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
+use betterlite_models::source::CatalogProvenance;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
+use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
+use chrono::Utc;
 use rust_decimal::Decimal;
 
 use super::first::First;
@@ -40,11 +43,13 @@ impl Booting<'_, '_> {
         let environment = &self.runner.inputs.environment;
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
+        let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         let booted = Booted {
             loaded,
             redis,
             database,
             stop,
+            reloads: Arc::new(reloads),
         };
         Ok(Startup {
             started: started(first, shared, booted),

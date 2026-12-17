@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use betterlite_auth::jwt_claims::handler::JwtHandler;
+use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 
 use super::first::First;
 use super::loading::Loaded;
@@ -32,6 +33,7 @@ pub(super) struct Booted {
     pub(super) redis: RedisSelection,
     pub(super) database: Option<DatabaseHandle>,
     pub(super) stop: StopParts,
+    pub(super) reloads: Arc<PeriodicReloads>,
 }
 
 pub(super) fn stop_parts(
@@ -97,6 +99,10 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         jwt_signer: shared.jwt_signer,
         python_hooks: shared.python_hooks,
         gateway_requests: shared.gateway_requests,
+        proxy_config: booted.loaded.proxy_config,
+        periodic_reloads: booted.reloads,
+        model_reconcile_lock: shared.model_reconcile_lock,
+        vantage_loggers: shared.vantage_loggers,
         prometheus_registry: shared.prometheus_registry,
         shutdown: shared.shutdown,
         in_flight: shared.in_flight,
