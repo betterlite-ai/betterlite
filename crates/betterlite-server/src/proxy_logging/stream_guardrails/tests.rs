@@ -32,7 +32,8 @@ use super::error::StreamPartsError;
 use super::{StreamGuardrails, StreamParts, install_stream_parts, stream_guardrails, stream_parts};
 use crate::guardrails::callback_caps::caps::IteratorKind;
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback as _, HookOverrides, ProxyCallback,
+    GuardrailCallback as _, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback, RequestHooks,
+    StreamingHooks,
 };
 use crate::guardrails::pipeline_executor::executor::ExecuteSteps;
 use crate::guardrails::pipeline_executor::executor::translation::NoEndpointTranslation;
@@ -57,9 +58,17 @@ fn iterating() -> HookOverrides {
 }
 
 fn applying() -> HookOverrides {
-    let mut hooks = HookOverrides::default();
-    hooks.apply_guardrail = true;
-    hooks
+    HookOverrides {
+        apply_guardrail: true,
+        filter_listed_models: false,
+        request: RequestHooks::default(),
+        post_call: PostCallHooks::default(),
+        headers: HeaderHooks::default(),
+        streaming: StreamingHooks {
+            chunk: false,
+            iterator: false,
+        },
+    }
 }
 
 fn probe(class: &'static str, hooks: HookOverrides) -> Arc<dyn ProxyCallback> {
@@ -290,8 +299,15 @@ async fn stream_guardrails_default_iterator_hook_passes_items_and_upstream_error
 
 #[tokio::test]
 async fn stream_guardrails_default_apply_guardrail_answers_the_inputs_and_masks_nothing() {
-    let mut inputs = GuardrailApiInputs::default();
-    inputs.texts = Some(vec!["kept".to_owned()]);
+    let inputs = GuardrailApiInputs {
+        texts: Some(vec!["kept".to_owned()]),
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages: None,
+        model: None,
+        stream_holdback_chars: None,
+    };
     let mut fields = Object::new();
     let answered = Quiet
         .apply_guardrail(inputs.clone(), &mut fields, GuardrailInputType::Request)

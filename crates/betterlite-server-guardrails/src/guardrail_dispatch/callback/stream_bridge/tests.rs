@@ -27,7 +27,8 @@ use crate::guardrail_dispatch::tests::{PERMISSION, install, runtime};
 use crate::guardrail_dispatch::vendor_hook::{HookFuture, VendorHook};
 use crate::guardrails::callback_caps::caps::IteratorKind;
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback as _, HookOverrides, ProxyCallback as _,
+    GuardrailCallback as _, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback as _,
+    RequestHooks, StreamingHooks,
 };
 use crate::guardrails::proxy_stream_wrapper::env::{ItemStream, IteratorCall};
 use crate::guardrails::proxy_stream_wrapper::error::{StreamWrapError, UpstreamError};
@@ -65,10 +66,17 @@ impl VendorHook for Scripted {
     }
 
     fn overrides(&self) -> HookOverrides {
-        let mut hooks = HookOverrides::default();
-        hooks.streaming.iterator = true;
-        hooks.apply_guardrail = true;
-        hooks
+        HookOverrides {
+            apply_guardrail: true,
+            filter_listed_models: false,
+            request: RequestHooks::default(),
+            post_call: PostCallHooks::default(),
+            headers: HeaderHooks::default(),
+            streaming: StreamingHooks {
+                chunk: false,
+                iterator: true,
+            },
+        }
     }
 
     fn streaming_iterator<'call>(
@@ -157,10 +165,10 @@ fn shout(item: StreamItem) -> StreamItem {
 }
 
 fn named_base(name: &str, mask_response_content: bool) -> Arc<GuardrailBase> {
-    let mut settings = GuardrailSettings::default();
-    settings.guardrail_name = Some(name.to_owned());
-    settings.mask_response_content = mask_response_content;
-    Arc::new(GuardrailBase::new(settings, false).unwrap())
+    let mut base = GuardrailBase::new(GuardrailSettings::default(), false).unwrap();
+    base.settings.guardrail_name = Some(name.to_owned());
+    base.settings.mask_response_content = mask_response_content;
+    Arc::new(base)
 }
 
 fn live_callback(live: Arc<LiveGuardrail>, base: Arc<GuardrailBase>) -> LiveCallback {
@@ -359,8 +367,15 @@ async fn bridge_class_without_an_iterator_passes_through() {
 async fn bridge_apply_guardrail_forwards_to_the_vendor() {
     let (callback, _seen) = shouting(None);
     let mut data = Object::new();
-    let mut inputs = GuardrailApiInputs::default();
-    inputs.texts = Some(vec!["original".to_owned()]);
+    let inputs = GuardrailApiInputs {
+        texts: Some(vec!["original".to_owned()]),
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages: None,
+        model: None,
+        stream_holdback_chars: None,
+    };
     let applied = callback
         .apply_guardrail(inputs, &mut data, GuardrailInputType::Response)
         .await

@@ -388,10 +388,11 @@ struct PostCallBases;
 
 impl GuardrailBases for PostCallBases {
     fn base(&self, callback: &dyn ProxyCallback) -> Option<Arc<GuardrailBase>> {
-        let mut settings = GuardrailSettings::default();
-        settings.guardrail_name = callback.guardrail()?.guardrail_name().map(str::to_owned);
-        settings.event_hook = Some(LitellmParamsMode::One("post_call".to_owned()));
-        GuardrailBase::new(settings, false).ok().map(Arc::new)
+        let name = callback.guardrail()?.guardrail_name().map(str::to_owned);
+        let mut base = GuardrailBase::new(GuardrailSettings::default(), false).ok()?;
+        base.settings.guardrail_name = name;
+        base.settings.event_hook = Some(LitellmParamsMode::One("post_call".to_owned()));
+        Some(Arc::new(base))
     }
 }
 

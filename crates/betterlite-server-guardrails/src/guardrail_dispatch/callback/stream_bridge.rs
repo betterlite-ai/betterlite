@@ -57,11 +57,16 @@ fn vendor_stream<'stream>(
     source: ItemStream<'stream>,
     call: IteratorCall<'stream>,
 ) -> HookStream<'stream> {
+    let IteratorCall {
+        user_api_key_dict,
+        request_data,
+        ..
+    } = call;
     let (feed, input) = mpsc::channel(BRIDGE_CAPACITY);
     let (sink, output) = mpsc::channel(BRIDGE_CAPACITY);
     let vendor = VendorStream {
-        key: call.user_api_key_dict,
-        data: call.request_data,
+        key: user_api_key_dict,
+        data: request_data,
         input,
         output: sink,
     };
