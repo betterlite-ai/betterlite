@@ -182,7 +182,7 @@ where
         )?);
         let target: SharedTarget<P, C> =
             Arc::<PoolGeneration<P, RefreshPort<P, M, C>, C>>::clone(&generation);
-        port.attach(&target);
+        *port.target.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&target));
         Ok(Self {
             generation,
             port,

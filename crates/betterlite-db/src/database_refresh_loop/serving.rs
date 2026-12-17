@@ -121,7 +121,7 @@ where
             last_refresh_time: Mutex::new(None),
         });
         let target: SharedTarget<NativePoolProvider, C> = Arc::<ServingPool>::clone(&generation);
-        port.attach(&target);
+        *port.target.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&target));
         Self {
             generation,
             port,

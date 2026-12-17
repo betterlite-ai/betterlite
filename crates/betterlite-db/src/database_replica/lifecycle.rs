@@ -63,10 +63,7 @@ where
         Box::pin(async move {
             let writer = disconnect_client(&self.writer, timeout).await;
             let reader = disconnect_client(&self.reader, timeout).await;
-            match (writer, reader) {
-                (Err(error), _) => Err(error),
-                (Ok(()), outcome) => outcome,
-            }
+            writer.and(reader)
         })
     }
 

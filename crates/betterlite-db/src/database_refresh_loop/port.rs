@@ -85,7 +85,7 @@ where
     iam_endpoint: Option<IAMEndpoint>,
     pub(crate) url: DatabaseUrlSlot,
     clock: Arc<dyn RefreshClock>,
-    target: RefreshLink<P, C>,
+    pub(super) target: RefreshLink<P, C>,
 }
 
 // The replacement publishes the candidate before and independently of this snapshot.
@@ -120,11 +120,6 @@ where
             clock: config.clock,
             target: Mutex::new(None),
         }
-    }
-
-    pub fn attach(&self, target: &SharedTarget<P, C>) {
-        let weak = Arc::downgrade(target);
-        *self.target.lock().unwrap_or_else(PoisonError::into_inner) = Some(weak);
     }
 
     fn attached(&self) -> Attached<P, M, C> {

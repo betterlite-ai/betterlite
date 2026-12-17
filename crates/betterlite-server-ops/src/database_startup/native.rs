@@ -186,17 +186,17 @@ impl Running {
 
     // RoutingPrismaWrapper stops the writer's refresh task, then the reader's
     pub async fn stop_refresh(&mut self) {
-        if let Some(refresh) = self.refresh.take()
-            && let Err(error) = refresh.stop().await
-        {
-            tracing::error!("the database credential refresh task stopped with an error: {error}");
-        }
-        if let Some(reader) = &self.reader
-            && let Err(error) = reader.refresh.stop().await
-        {
-            tracing::error!(
-                "the read replica credential refresh task stopped with an error: {error}"
-            );
+        let writer = self.refresh.take().map(|refresh| (refresh, "database"));
+        let reader = self
+            .reader
+            .as_ref()
+            .map(|reader| (Arc::clone(&reader.refresh), "read replica"));
+        for (refresh, pool) in writer.into_iter().chain(reader) {
+            if let Err(error) = refresh.stop().await {
+                tracing::error!(
+                    "the {pool} credential refresh task stopped with an error: {error}"
+                );
+            }
         }
     }
 
