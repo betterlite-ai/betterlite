@@ -81,6 +81,9 @@ description: >-
   adds none.
 scope:
   paths:
+    - "crates/betterlite-guardrails/src/tool_permission_responses/stream_assembly.rs"
+    - "crates/betterlite-guardrails/src/tool_permission_responses.rs"
+    - "crates/betterlite-guardrails/src/guardrail_registry/classes.rs"
     - crates/betterlite-server-guardrails/Cargo.toml
     - Cargo.lock
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds.rs
