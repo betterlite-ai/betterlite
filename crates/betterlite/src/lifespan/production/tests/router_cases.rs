@@ -20,7 +20,7 @@ use tokio::task::yield_now;
 use tokio::time::timeout;
 
 use super::super::ProductionStartup;
-use super::super::router::SharedModelListCache;
+use super::super::router::{SharedModelListCache, proxy_environment};
 use super::lifespan_cases::{lifespan_inputs, run_shutdown};
 use super::support::{detached_startup, empty_resources, environment_map, load_config};
 use crate::lifespan::ports::StartupSteps as _;
@@ -95,8 +95,7 @@ async fn run_against_server<F>(
     work: F,
 ) -> (F::Output, Vec<String>)
 where
-    F: Future + Send,
-    F::Output: Send,
+    F: Future,
 {
     timeout(EXCHANGE_TIMEOUT, async {
         tokio::join!(
@@ -253,32 +252,27 @@ async fn runner_refreshes_discovered_limits_into_the_installed_router() {
     let config = refresh_config(&base);
     let startup = Arc::new(detached_startup());
     let handle = installed_router(&startup, &config, false);
-    let mut inputs = lifespan_inputs(config, environment_map(&[]), Arc::clone(&startup));
-    let (launch, requests) = timeout(EXCHANGE_TIMEOUT, async {
-        tokio::join!(
-            startup_lifespan::run(&mut inputs),
-            serve(&listener, 1, 200, ONE_MODEL, ServeMode::Separate)
-        )
-    })
-    .await
-    .expect("the runner and its discovery request finish together");
+    let env = environment_map(&[("LITELLM_MASTER_KEY", "sk-discovery-test")]);
+    let mut inputs = lifespan_inputs(config, env, Arc::clone(&startup));
+    let (launch, requests) = run_against_server(
+        &listener,
+        1,
+        200,
+        ONE_MODEL,
+        startup_lifespan::run(&mut inputs),
+    )
+    .await;
     let started = launch.expect("the lifespan starts");
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /v1/models HTTP/1.1"));
+    let router = handle.get().expect("the router stays installed");
     timeout(EXCHANGE_TIMEOUT, async {
-        loop {
-            if handle
-                .get()
-                .is_some_and(|router| router.discovery.get("dep-1").is_some())
-            {
-                break;
-            }
+        while router.discovery.get("dep-1").is_none() {
             yield_now().await;
         }
     })
     .await
     .expect("the runner refresh discovers the deployment limits");
-    let router = handle.get().expect("the router stays installed");
     let discovered = router
         .discovery
         .get("dep-1")
@@ -335,8 +329,7 @@ async fn router_refresh_caches_successful_lists_with_the_refresh_ttl() {
     let config = refresh_config(&base);
     let startup = detached_startup();
     let cache = Arc::new(RecordingCache::default());
-    let injected: Arc<dyn ModelListCache> = Arc::clone(&cache);
-    install_model_cache(&startup, injected);
+    install_model_cache(&startup, Arc::<RecordingCache>::clone(&cache));
     let handle = installed_router(&startup, &config, false);
     let env = environment_map(&[]);
     let job = startup
@@ -371,8 +364,7 @@ async fn router_refresh_caches_failed_lists_with_the_failure_ttl() {
     let config = refresh_config(&base);
     let startup = detached_startup();
     let cache = Arc::new(RecordingCache::default());
-    let injected: Arc<dyn ModelListCache> = Arc::clone(&cache);
-    install_model_cache(&startup, injected);
+    install_model_cache(&startup, Arc::<RecordingCache>::clone(&cache));
     let handle = installed_router(&startup, &config, false);
     let env = environment_map(&[]);
     let job = startup
@@ -538,4 +530,27 @@ fn shared_model_list_cache_evicts_the_oldest_expiry_at_the_default_limit() {
     assert_eq!(cache.get("k0"), None);
     assert_eq!(cache.get("k1"), Some(model_list("m")));
     assert_eq!(cache.get("k200"), Some(model_list("m")));
+}
+
+#[test]
+fn discovery_only_copies_proxy_inputs() {
+    let expected = environment_map(&[
+        ("AIOHTTP_TRUST_ENV", "1"),
+        ("DISABLE_AIOHTTP_TRUST_ENV", "0"),
+        ("REQUEST_METHOD", "GET"),
+        ("NETRC", "test.netrc"),
+        ("HOME", "/home/test"),
+        ("HTTP_PROXY", "http://one"),
+        ("https_proxy", "http://two"),
+        ("No_Proxy", "example.org"),
+        ("all_proxy", ""),
+    ]);
+    let mut env = expected.clone();
+    env.extend(environment_map(&[
+        ("LITELLM_MASTER_KEY", "sk-test"),
+        ("OPENAI_API_KEY", "sk-provider"),
+        ("DATABASE_URL", "postgres://private"),
+        ("UNRELATED_PROXY", "private"),
+    ]));
+    assert_eq!(proxy_environment(&env), expected);
 }

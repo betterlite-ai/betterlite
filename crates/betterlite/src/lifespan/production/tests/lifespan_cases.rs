@@ -322,15 +322,31 @@ async fn lifespan_retains_persisted_ui_settings_for_serving() {
     let fixture = provision().await;
     let env = startup_database_environment(&fixture);
     let opened = open_seeded_database(&env).await;
-    let payload = r#"{"forward_client_headers_to_llm_api": true}"#;
+    let payload = r#"{"forward_client_headers_to_llm_api": true, "forward_llm_provider_auth_headers": true, "disable_key_generate_for_org_admin": false, "disable_custom_api_keys": false}"#;
     execute_sql(&opened.handle.store, SQL_INSERT_UI_SETTINGS, &[&payload]).await;
     close_database(opened).await;
     let startup = Arc::new(detached_startup());
-    let mut inputs = lifespan_inputs(base_config(), env, Arc::clone(&startup));
+    let config = load_config(
+        "general_settings:\n  master_key: sk-test\n  disable_model_info_refresh: true\n  forward_llm_provider_auth_headers: false\n  disable_key_generate_for_org_admin: true\n  disable_custom_api_keys: true\n",
+        &[],
+    );
+    let mut inputs = lifespan_inputs(config, env, Arc::clone(&startup));
     let started = startup_lifespan::run(&mut inputs).await.unwrap();
     let live = startup.live_general_settings();
     assert_eq!(
         live.get("forward_client_headers_to_llm_api"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(
+        live.get("forward_llm_provider_auth_headers"),
+        Some(&JsonValue::Bool(false))
+    );
+    assert_eq!(
+        live.get("disable_key_generate_for_org_admin"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(
+        live.get("disable_custom_api_keys"),
         Some(&JsonValue::Bool(true))
     );
     assert!(live.get("master_key").is_none());
@@ -343,20 +359,18 @@ async fn lifespan_retains_persisted_ui_settings_for_serving() {
 async fn lifespan_registers_supplied_background_jobs_and_retains_the_scheduler() {
     let fixture = provision().await;
     let mut env = startup_database_environment(&fixture);
-    env.insert(
-        "SCHEDULED_JOB_SHUTDOWN_FINISH_TIMEOUT_SECONDS".to_owned(),
-        "0".to_owned(),
-    );
-    env.insert(
-        "SCHEDULED_JOB_SHUTDOWN_CANCEL_TIMEOUT_SECONDS".to_owned(),
-        "0".to_owned(),
-    );
+    let timeouts = environment_map(&[
+        ("SCHEDULED_JOB_SHUTDOWN_FINISH_TIMEOUT_SECONDS", "0"),
+        ("SCHEDULED_JOB_SHUTDOWN_CANCEL_TIMEOUT_SECONDS", "0"),
+    ]);
+    env.extend(timeouts.clone());
     let startup = Arc::new(detached_startup());
     let mut resources = empty_resources();
     resources.background_jobs = Some(job_inputs(Arc::new(OkTuning)));
     startup.install_resources(resources);
     let mut inputs = lifespan_inputs(base_config(), env, Arc::clone(&startup));
     let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    assert_eq!(started.environment, timeouts);
     let scheduler = started
         .scheduler
         .as_ref()
@@ -413,8 +427,11 @@ fn user_messages() -> Vec<Json> {
 #[tokio::test]
 async fn lifespan_updates_the_shared_prompt_detector_for_serving() {
     let startup = Arc::new(detached_startup());
-    startup.register_prompt_detector(judge_detector()).await;
-    let shared = startup.prompt_detectors();
+    startup
+        .register_prompt_detector(judge_detector())
+        .await
+        .unwrap();
+    assert!(startup.prompt_detectors().await.is_empty());
     let config = load_config(
         "model_list:\n  - model_name: judge\n    litellm_params:\n      model: openai/gpt-4o\ngeneral_settings:\n  master_key: sk-test\n  disable_model_info_refresh: true\nlitellm_settings:\n  prompt_injection_params:\n    llm_api_check: true\n    llm_api_name: judge\n    llm_api_system_prompt: system\n    llm_api_fail_call_string: UNSAFE\n",
         &[],
@@ -429,15 +446,13 @@ async fn lifespan_updates_the_shared_prompt_detector_for_serving() {
         prompt: None,
         input: None,
     };
-    let outcome = {
-        let detectors = shared.read().await;
-        let detector = detectors
-            .first()
-            .expect("the registered detector is retained");
-        detector
-            .moderation(&judge, HookCallType::Completion, &request)
-            .await
-    };
+    let detectors = startup.prompt_detectors().await;
+    let detector = detectors
+        .first()
+        .expect("the registered detector is retained");
+    let outcome = detector
+        .moderation(&judge, HookCallType::Completion, &request)
+        .await;
     let rejection = outcome.expect_err("the unsafe judge verdict rejects the prompt");
     assert!(matches!(rejection, PromptInjectionError::Rejected));
     let calls = judge.calls();

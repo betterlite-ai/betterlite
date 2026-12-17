@@ -93,6 +93,7 @@ async fn background_health_checks_spawn_only_when_enabled() {
 #[tokio::test]
 async fn background_health_checks_probe_live_deployments_without_a_database() {
     let (startup, results) = live_router_startup("dep-1");
+    startup.install_resources(empty_resources());
     startup
         .background_health_checks(None, &background_health_check_config())
         .await
@@ -450,4 +451,31 @@ async fn register_jobs_reports_registration_errors() {
         .err()
         .expect("failing tuning rejects registration");
     assert_eq!(error.step, "register_jobs");
+}
+
+#[test]
+fn live_settings_exclude_coordination_redis_credentials() {
+    let startup = detached_startup();
+    let mut config = load_config("", &[]);
+    let redis = ConfigObject::from([
+        (
+            "password".to_owned(),
+            ConfigValue::Text("literal-password".to_owned()),
+        ),
+        (
+            "sentinel_password".to_owned(),
+            ConfigValue::Text("sentinel-secret".to_owned()),
+        ),
+        (
+            "url".to_owned(),
+            ConfigValue::Text("redis://user:private@cache:6379".to_owned()),
+        ),
+    ]);
+    config_with_general_document(
+        &mut config,
+        ConfigObject::from([("coordination_redis".to_owned(), ConfigValue::Object(redis))]),
+    );
+    let settings = startup.general_settings_store(&config);
+    assert!(settings.resolved().is_empty());
+    assert!(startup.live_general_settings().resolved().is_empty());
 }

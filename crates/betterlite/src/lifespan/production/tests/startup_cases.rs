@@ -649,7 +649,10 @@ pub(super) fn judge_detector() -> PromptInjectionDetection {
 
 async fn startup_with_judge_detector() -> ProductionStartup {
     let startup = detached_startup();
-    startup.register_prompt_detector(judge_detector()).await;
+    startup
+        .register_prompt_detector(judge_detector())
+        .await
+        .unwrap();
     startup
 }
 
@@ -682,8 +685,7 @@ async fn prompt_injection_validates_the_judge_model() {
     assert!(error.to_string().contains("Model List not set"));
     let valid = judge_model_config("judge", params);
     startup.prompt_injection(&valid).await.unwrap();
-    let shared = startup.prompt_detectors();
-    assert_eq!(shared.read().await.len(), 1);
+    assert_eq!(startup.prompt_detectors().await.len(), 1);
     let judge_error = startup
         .prompt_injection(&missing)
         .await
@@ -917,4 +919,28 @@ async fn ui_settings_warns_without_a_database() {
         logs.contents()
             .contains("Could not refresh UI settings from the database")
     );
+}
+
+#[tokio::test]
+async fn serving_snapshots_prevent_mutating_live_detectors() {
+    let startup = startup_with_judge_detector().await;
+    let config = judge_model_config("judge", "");
+    startup.prompt_injection(&config).await.unwrap();
+    let snapshot = startup.prompt_detectors().await;
+    let error = startup
+        .register_prompt_detector(judge_detector())
+        .await
+        .unwrap_err();
+    assert_eq!(error.step, "prompt_injection");
+    let busy = startup.prompt_injection(&config).await.unwrap_err();
+    assert_eq!(busy.step, "prompt_injection");
+    assert_eq!(snapshot.len(), 1);
+    drop(snapshot);
+    startup
+        .register_prompt_detector(judge_detector())
+        .await
+        .unwrap();
+    assert!(startup.prompt_detectors().await.is_empty());
+    startup.prompt_injection(&config).await.unwrap();
+    assert_eq!(startup.prompt_detectors().await.len(), 2);
 }
