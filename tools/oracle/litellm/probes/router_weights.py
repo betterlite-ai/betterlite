@@ -1,3 +1,5 @@
+# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
+
 import asyncio
 from typing import Annotated, Final
 
