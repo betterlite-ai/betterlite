@@ -197,8 +197,8 @@ fn loads_competitor_environment(
 }
 
 #[rstest]
-#[case::policies_list("policies: [strict]\n", "invalid type")]
-#[case::attachments_map("policy_attachments: {policy: strict}\n", "invalid type")]
+#[case::policies_list("policies: [strict]\n", "expected mapping start")]
+#[case::attachments_map("policy_attachments: {policy: strict}\n", "expected sequence start")]
 #[case::unknown_policy_key("policies:\n  strict:\n    colour: red\n", "unknown field `colour`")]
 #[case::unknown_guardrail_key(
     "policies:\n  strict:\n    guardrails: {add: [a], extra: [b]}\n",
@@ -215,6 +215,22 @@ fn loads_competitor_environment(
 #[case::missing_steps(
     "policies:\n  strict:\n    pipeline: {mode: pre_call}\n",
     "must list at least 1 step"
+)]
+#[case::steps_mapping(
+    "policies:\n  strict:\n    pipeline: {steps: {guardrail: a}}\n",
+    "expected sequence start"
+)]
+#[case::unknown_condition_field(
+    "policies:\n  strict:\n    condition: {models: [a]}\n",
+    "unknown field `models`"
+)]
+#[case::unknown_pipeline_field(
+    "policies:\n  strict:\n    pipeline: {steps: [{guardrail: a}], extra: 1}\n",
+    "unknown field `extra`"
+)]
+#[case::unknown_step_field(
+    "policies:\n  strict:\n    pipeline: {steps: [{guardrail: a, pass_date: true}]}\n",
+    "unknown field `pass_date`"
 )]
 #[case::unknown_mode(
     "policies:\n  strict:\n    pipeline: {mode: mid_call, steps: [{guardrail: a}]}\n",

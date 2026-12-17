@@ -369,19 +369,20 @@ async fn no_database_keeps_config() {
     assert!(validation.valid);
     let before = reader(&runtime);
     assert_eq!(policy_names(&before), ["legacy", "strict"]);
-    let registry = before
-        .policies
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    assert_eq!(
-        registry
-            .config_policies
-            .keys()
-            .cloned()
-            .collect::<Vec<String>>(),
-        ["legacy", "strict"]
-    );
-    drop(registry);
+    {
+        let registry = before
+            .policies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(
+            registry
+                .config_policies
+                .keys()
+                .cloned()
+                .collect::<Vec<String>>(),
+            ["legacy", "strict"]
+        );
+    }
     assert_eq!(attachments(&before), [attachment("strict", Some("*"))]);
     let empty = runtime
         .init_policies(&settings("model_list: []\n"))
