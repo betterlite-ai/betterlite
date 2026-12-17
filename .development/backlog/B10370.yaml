@@ -1,0 +1,13 @@
+id: B10370
+milestone: R2 bug fixes
+title: The legacy limiter's failure logger takes the counter key from the authenticated key hash
+status: todo
+depends_on: [B10339]
+file: tasks/B10370-legacy-limiter-failure-key.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
