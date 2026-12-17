@@ -1,3 +1,5 @@
+use std::iter::repeat_n;
+
 use betterlite_models::decisions::Json;
 use betterlite_router::simple_shuffle::Candidate;
 use betterlite_server::routing::router_weights::parse;
@@ -32,7 +34,7 @@ pub(crate) fn run(
     random: &mut InjectedRandom<'_>,
 ) -> Result<ProbeOutput, OperationError> {
     let mut body = input.settings.clone();
-    body.extend(std::iter::repeat_n(' ', input.padding.min(0x0010_0001)));
+    body.extend(repeat_n(' ', input.padding.min(0x0010_0001)));
     let mut output = Output {
         status: 200,
         selected: None,
