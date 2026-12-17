@@ -9,7 +9,7 @@ use crate::guardrail_dispatch::classes::GuardrailClasses;
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::tests::{caller, install, runtime, test_ports::ports};
 use crate::guardrails::callback_caps::traits::{
-    HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
+    HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
 };
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_translation::BedrockGuardrailConfigModel;
@@ -44,11 +44,15 @@ async fn builtin_bedrock_builds_with_its_five_hooks() {
             success: true,
             failure: false,
         },
+        filter_listed_models: false,
+        headers: HeaderHooks {
+            response_headers: false,
+            accepts_call_info: false,
+        },
         streaming: StreamingHooks {
             chunk: false,
             iterator: true,
         },
-        ..HookOverrides::default()
     };
     assert_vendor(&guardrail, "BedrockGuardrail", expected);
 }
@@ -276,7 +280,12 @@ async fn builtin_bedrock_skips_a_session_text_already_scanned() {
     )]);
     let inputs = GuardrailApiInputs {
         texts: Some(vec!["repeat this text".to_owned()]),
-        ..GuardrailApiInputs::default()
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages: None,
+        model: None,
+        stream_holdback_chars: None,
     };
     hook.apply_guardrail(inputs.clone(), &mut data, GuardrailInputType::Request, None)
         .await

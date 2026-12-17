@@ -7,7 +7,7 @@ use super::bedrock_runtime::ProductionHookRuntime;
 use super::bedrock_scan::apply_batch_guardrail;
 use super::bedrock_stream::{RouteView, request_route_of};
 use crate::guardrails::callback_caps::traits::{
-    HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
+    HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::guardrail_hooks::{
@@ -131,11 +131,15 @@ impl VendorHook for BedrockVendor {
                 success: true,
                 failure: false,
             },
+            filter_listed_models: false,
+            headers: HeaderHooks {
+                response_headers: false,
+                accepts_call_info: false,
+            },
             streaming: StreamingHooks {
                 chunk: false,
                 iterator: true,
             },
-            ..HookOverrides::default()
         }
     }
     fn pre_call<'call>(

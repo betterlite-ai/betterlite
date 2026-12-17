@@ -4,7 +4,9 @@ use super::{
 };
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::tests::caller;
-use crate::guardrails::callback_caps::traits::{HookOverrides, PostCallHooks, RequestHooks};
+use crate::guardrails::callback_caps::traits::{
+    HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
+};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
@@ -30,11 +32,24 @@ async fn lakera_guardrail(
 async fn builtin_lakera_builds_with_its_two_hooks() {
     let guardrail = live("lakera", r#"{"guardrail":"lakera","mode":"pre_call"}"#).await;
     let expected = HookOverrides {
+        apply_guardrail: false,
+        filter_listed_models: false,
         request: RequestHooks {
             pre_call: true,
             moderation: true,
         },
-        ..HookOverrides::default()
+        post_call: PostCallHooks {
+            success: false,
+            failure: false,
+        },
+        headers: HeaderHooks {
+            response_headers: false,
+            accepts_call_info: false,
+        },
+        streaming: StreamingHooks {
+            chunk: false,
+            iterator: false,
+        },
     };
     assert_vendor(&guardrail, "lakeraAI_Moderation", expected);
 }
@@ -55,7 +70,16 @@ async fn builtin_lakera_v2_builds_with_its_three_hooks() {
             success: true,
             failure: false,
         },
-        ..HookOverrides::default()
+        apply_guardrail: false,
+        filter_listed_models: false,
+        headers: HeaderHooks {
+            response_headers: false,
+            accepts_call_info: false,
+        },
+        streaming: StreamingHooks {
+            chunk: false,
+            iterator: false,
+        },
     };
     assert_vendor(&guardrail, "LakeraAIGuardrail", expected);
 }
