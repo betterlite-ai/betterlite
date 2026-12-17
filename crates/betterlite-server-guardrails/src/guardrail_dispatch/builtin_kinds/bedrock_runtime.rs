@@ -64,6 +64,7 @@ pub(super) struct ProductionHookRuntime {
     pub(super) clock: Arc<dyn InvocationClock>,
     pub(super) runtime_endpoint: Option<String>,
     pub(super) region_name: Option<String>,
+    pub(super) region: Option<String>,
     pub(super) bearer_token: Option<SecretString>,
     pub(super) now: fn() -> SystemTime,
 }
@@ -81,7 +82,7 @@ impl ProductionHookRuntime {
             environment: ChecksEnvironment {
                 runtime_endpoint: self.runtime_endpoint.as_deref(),
                 region_name: self.region_name.as_deref(),
-                region: self.region_name.as_deref(),
+                region: self.region.as_deref(),
                 bearer_token: self.bearer_token.as_ref(),
             },
             catalog: self.catalog.as_ref(),
@@ -157,7 +158,14 @@ impl GuardrailContract for ProductionHookRuntime {
         input_type: GuardrailInputType,
         logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> Result<GuardrailApiInputs, GuardrailFailure> {
-        apply_batch_guardrail(self, inputs, request_data, input_type, logging_obj).await
+        Box::pin(apply_batch_guardrail(
+            self,
+            inputs,
+            request_data,
+            input_type,
+            logging_obj,
+        ))
+        .await
     }
     fn get_supported_event_hooks(&self) -> Option<Vec<GuardrailEventHooks>> {
         Some(self.guardrail.supported_event_hooks.clone())
@@ -247,7 +255,7 @@ impl HookRuntime for ProductionHookRuntime {
         MetadataGuardrailRecorder.record(data, self.base.settings.guardrail_name.as_deref());
     }
     fn scan(&self, call: ScanCall<'_>) -> impl Future<Output = ScanResult> + Send {
-        scan_call(self, call)
+        Box::pin(scan_call(self, call))
     }
     fn is_raw_sse_stream(&self, chunks: &[StreamChunk]) -> bool {
         let items: Vec<StreamItem> = chunks.iter().cloned().map(chunk_item).collect();
@@ -258,7 +266,11 @@ impl HookRuntime for ProductionHookRuntime {
         chunks: &[StreamChunk],
         raw_sse: bool,
     ) -> impl Future<Output = Option<GuardrailValue>> + Send {
-        bedrock_assembly::assemble(chunks, raw_sse, epoch_seconds(self.clock.now()))
+        Box::pin(bedrock_assembly::assemble(
+            chunks,
+            raw_sse,
+            epoch_seconds(self.clock.now()),
+        ))
     }
     fn model_response_text(&self, response: &GuardrailValue) -> String {
         bedrock_assembly::model_response_text_of(response)
@@ -276,7 +288,7 @@ impl HookRuntime for ProductionHookRuntime {
         bedrock_blocks::block_chat_chunks(block, self.clock.as_ref())
     }
     fn delegate(&self, call: UnifiedCall<'_>) -> impl Future<Output = StreamResult> + Send {
-        bedrock_stream::delegate(self, call)
+        Box::pin(bedrock_stream::delegate(self, call))
     }
     fn elapsed(&self, since: Instant) -> Duration {
         since.elapsed()

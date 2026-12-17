@@ -173,7 +173,14 @@ impl VendorHook for BedrockVendor {
         log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
         Box::pin(async move {
-            apply_batch_guardrail(&self.runtime, inputs, &mut *data, input_type, log).await
+            Box::pin(apply_batch_guardrail(
+                &self.runtime,
+                inputs,
+                &mut *data,
+                input_type,
+                log,
+            ))
+            .await
         })
     }
 }
@@ -225,8 +232,9 @@ pub(in crate::guardrail_dispatch) fn build(
         usage_cache: Arc::clone(&ports.usage_cache),
         routes: Arc::clone(&ports.routes),
         clock: Arc::clone(&ports.clock),
-        runtime_endpoint: args.config.aws_bedrock_runtime_endpoint.clone(),
-        region_name: args.config.aws_region_name.clone(),
+        runtime_endpoint: ports.environment.lookup("AWS_BEDROCK_RUNTIME_ENDPOINT"),
+        region_name: ports.environment.lookup("AWS_REGION_NAME"),
+        region: ports.environment.lookup("AWS_REGION"),
         bearer_token: ports
             .environment
             .lookup("AWS_BEARER_TOKEN_BEDROCK")

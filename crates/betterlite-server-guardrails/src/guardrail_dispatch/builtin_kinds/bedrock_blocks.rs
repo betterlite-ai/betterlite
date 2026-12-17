@@ -16,15 +16,12 @@ use uuid::Uuid;
 pub(super) fn block_sse_chunks(block: &BlockedMessage) -> Result<Vec<Vec<u8>>, HookFailure> {
     let encoded = serde_json::to_value(&block.original_response)
         .map_err(|error| failed(&error.to_string()))?;
-    let message_id = encoded
-        .get("id")
-        .and_then(|value| value.as_str().filter(|id| !id.is_empty()))
-        .unwrap_or("msg_guardrail");
+    let message_id = format!("msg_{}", Uuid::new_v4());
     let original_response: OriginalResponse = blocked_original_response(Some(&encoded));
     let exception = BlockedException {
         message: &block.message,
         model: &block.model,
-        message_id,
+        message_id: &message_id,
         original_response: &original_response,
     };
     build_block_sse_chunks(&exception, false, None).map_err(|error| failed(&error.to_string()))
@@ -42,7 +39,7 @@ pub(super) fn block_chat_chunks(
         "choices": [{
             "index": 0,
             "message": {"role": "assistant", "content": block.message.clone()},
-            "finish_reason": "stop",
+            "finish_reason": "content_filter",
         }],
     });
     let mut body: BTreeMap<String, GuardrailValue> =

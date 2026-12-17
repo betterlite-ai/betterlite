@@ -1,7 +1,6 @@
 use std::time::TryFromFloatSecsError;
 
 use betterlite_bedrock_guardrails::bedrock_transport::BedrockGuardrailError;
-use betterlite_config::loader::ConfigError;
 
 use crate::lakera_v2::error::LakeraV2Error;
 
@@ -17,18 +16,13 @@ pub enum BuiltinBuildError {
     },
     #[error(transparent)]
     LakeraV2(#[from] LakeraV2Error),
-    #[error(transparent)]
-    ScanCache(#[from] ConfigError),
 }
 
 impl BuiltinBuildError {
     #[must_use]
     pub const fn skips_startup(&self) -> bool {
         match self {
-            Self::Bedrock(_)
-            | Self::BedrockTimeout { .. }
-            | Self::LakeraV2(_)
-            | Self::ScanCache(_) => true,
+            Self::Bedrock(_) | Self::BedrockTimeout { .. } | Self::LakeraV2(_) => true,
         }
     }
 }

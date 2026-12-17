@@ -14,23 +14,19 @@ use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::{SystemTime, UNIX_EPOCH};
-pub(super) fn guardrail_to_hook(failure: GuardrailFailure) -> HookFailure {
-    if let GuardrailFailure::ModifyResponse(modify) = &failure {
-        return modify_to_hook(Box::new(modify.as_ref().clone()));
+pub(super) fn guardrail_to_hook(raised: GuardrailFailure) -> HookFailure {
+    let (code, body) = match raised {
+        GuardrailFailure::ModifyResponse(block) => return modify_to_hook(block),
+        GuardrailFailure::Http { status, detail } => (status, GuardrailValue::Text(detail)),
+        GuardrailFailure::HttpObject { status, detail } => {
+            (status, GuardrailValue::Object(detail.into_iter().collect()))
+        }
+        other => return failed(&other.to_string()),
+    };
+    HookFailure::Rejected {
+        status: code,
+        detail: body,
     }
-    if let GuardrailFailure::HttpObject { status, detail } = &failure {
-        return HookFailure::Rejected {
-            status: *status,
-            detail: GuardrailValue::Object(detail.clone().into_iter().collect()),
-        };
-    }
-    if let GuardrailFailure::Http { status, detail } = &failure {
-        return HookFailure::Rejected {
-            status: *status,
-            detail: GuardrailValue::Text(detail.clone()),
-        };
-    }
-    failed(&failure.to_string())
 }
 pub(super) fn hook_to_guardrail(
     failure: HookFailure,
@@ -40,10 +36,7 @@ pub(super) fn hook_to_guardrail(
     match failure {
         HookFailure::ModifyResponse(modify) => modify_to_guardrail(modify, base, data),
         HookFailure::Rejected { status, detail } => rejected_guardrail(status, detail),
-        HookFailure::Failed { message } => GuardrailFailure::Http {
-            status: 500,
-            detail: message,
-        },
+        HookFailure::Failed { message } => rejected_guardrail(500, GuardrailValue::Text(message)),
     }
 }
 

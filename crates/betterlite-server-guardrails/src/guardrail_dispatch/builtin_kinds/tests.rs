@@ -149,6 +149,38 @@ async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime(
 }
 
 #[tokio::test]
+async fn builtin_bedrock_reads_its_endpoint_and_region_from_the_environment() {
+    let server = fixture_server(BEDROCK_BLOCK_RESPONSE).await;
+    let mut class_ports = ports();
+    class_ports.environment = Arc::new(BTreeMap::from([
+        (
+            "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
+            server.base.clone(),
+        ),
+        ("AWS_REGION_NAME".to_owned(), "us-west-2".to_owned()),
+    ]));
+    let (held, store) = runtime(class_ports);
+    install(
+        &held,
+        "bedrock-env",
+        r#"{"guardrail":"bedrock","mode":"pre_call","default_on":true,"guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}"#,
+    )
+    .await;
+    let guardrail = GuardrailClasses::new(held, store)
+        .live("bedrock-env")
+        .await
+        .unwrap();
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut data = lakera_data();
+    let failure = guardrail
+        .pre_call(&caller, &mut data, "completion")
+        .await
+        .expect_err("Bedrock blocks a flagged prompt");
+    assert!(matches!(failure, GuardrailFailure::ModifyResponse(_)));
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test]
 async fn builtin_bedrock_skips_a_disabled_guardrail_before_transport() {
     let server = fixture_server(BEDROCK_BLOCK_RESPONSE).await;
     let guardrail = live(
@@ -528,6 +560,12 @@ fn builtin_bedrock_block_helpers_preserve_block_message_usage_and_time() {
         chunk.get("choices"),
         Some(GuardrailValue::Array(choices))
             if matches!(choices.first(), Some(GuardrailValue::Object(choice))
+                if choice.get("finish_reason") == Some(&GuardrailValue::Text("content_filter".to_owned())))
+    ));
+    assert!(matches!(
+        chunk.get("choices"),
+        Some(GuardrailValue::Array(choices))
+            if matches!(choices.first(), Some(GuardrailValue::Object(choice))
                 if matches!(choice.get("delta"), Some(GuardrailValue::Object(delta))
                     if delta.get("content") == Some(&GuardrailValue::Text("blocked chat".to_owned()))))
     ));
@@ -546,11 +584,14 @@ fn builtin_bedrock_block_helpers_preserve_block_message_usage_and_time() {
             .iter()
             .any(|frame| { String::from_utf8_lossy(frame).contains("blocked message") })
     );
-    assert!(
-        frames
-            .iter()
-            .any(|frame| { String::from_utf8_lossy(frame).contains("msg-original") })
-    );
+    let joined: String = frames
+        .iter()
+        .map(|frame| String::from_utf8_lossy(frame).into_owned())
+        .collect();
+    assert!(joined.contains("\"msg_"));
+    assert!(!joined.contains("msg-original"));
+    let again = bedrock_blocks::block_sse_chunks(&blocked).unwrap();
+    assert_ne!(frames, again);
 }
 
 #[test]
