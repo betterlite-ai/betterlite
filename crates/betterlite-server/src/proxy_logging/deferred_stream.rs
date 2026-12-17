@@ -27,16 +27,19 @@ use futures_util::future::BoxFuture;
 use tokio_util::task::TaskTracker;
 
 use crate::guardrails::callback_caps::traits::ProxyCallback;
-use crate::guardrails::hook_execution::execute::GuardrailBases;
+use crate::guardrails::hook_execution::execute::{GuardrailBases, HookExecution};
 use crate::guardrails::proxy_stream_wrapper::env::{PipelineSource, SharedRequestData};
 use crate::guardrails::proxy_stream_wrapper::serve_log::ParkedStreamLogging;
 use crate::pass_through_logging::response_costing::{ResponseCostService, compute_response_cost};
 use crate::proxy_logging::state::{ProxyLogging, callbacks};
-use crate::proxy_logging::stream_guardrails::stream_guardrails;
+use crate::proxy_logging::stream_guardrails::{stream_guardrails, stream_parts};
 
 // LiteLLM's closure keeps a live reference to the request data that stream guardrails keep writing into
 pub trait DeferredRequestData: Send + Sync {
     fn current(&self) -> RequestData;
+
+    // the metadata buckets the deferred hooks edited, which LiteLLM's shallow merge shares with the request
+    fn write_buckets(&self, buckets: RequestData);
 }
 
 // B250's dispatch_success_handlers over the request's logging object, which the chat and native routes bind
@@ -51,6 +54,8 @@ pub trait DeferredSuccess: Send + Sync {
 pub struct DeferredGuardrails {
     pub callbacks: Vec<Arc<dyn ProxyCallback>>,
     pub pipelines: Box<dyn PipelineSource>,
+    // the execution that records a decorated hook; None until startup installs the stream parts
+    pub hooks: Option<Arc<HookExecution>>,
 }
 
 pub trait DeferredGuardrailSource: Send + Sync {
@@ -65,6 +70,7 @@ impl DeferredGuardrailSource for ProxyLogging {
             DeferredGuardrails {
                 callbacks: listed,
                 pipelines: Box::new(pipelines),
+                hooks: stream_parts(self).map(|parts| Arc::clone(&parts.pipelines.hooks)),
             }
         })
     }
@@ -76,6 +82,13 @@ impl DeferredRequestData for SharedRequestData {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    fn write_buckets(&self, buckets: RequestData) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(buckets);
     }
 }
 

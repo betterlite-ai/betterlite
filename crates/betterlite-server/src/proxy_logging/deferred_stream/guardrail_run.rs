@@ -2,8 +2,13 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
+use betterlite_core::routes::CallType;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_records::sync::sync_log_target;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::ParkedAssembled;
 use betterlite_models::decisions::Json;
@@ -15,11 +20,17 @@ use super::arming::ChatCompletion;
 use super::logged_success;
 use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, GuardrailEvent, ProxyCallback};
+use crate::guardrails::hook_execution::bridge::{merge_metadata, metadata_buckets};
+use crate::guardrails::hook_execution::execute::{
+    CallContext, GuardrailHook, HookAnswer, HookCall, HookExecution,
+};
+use crate::guardrails::hook_execution::own_hook::run_own_hook;
 
 struct Walk<'walk> {
     stream_gated: &'walk BTreeSet<String>,
     key: &'walk UserAPIKeyAuth,
     logging: &'walk Mutex<LoggingState>,
+    hooks: Option<&'walk HookExecution>,
 }
 
 // LiteLLM's _run_deferred_stream_guardrails: audit only, since the client already holds the content
@@ -61,12 +72,59 @@ async fn guarded_response(completion: &ChatCompletion, response: Json) -> Json {
             return response;
         }
     };
+    let before = guardrail_data.clone();
     let walk = Walk {
         stream_gated: &stream_gated,
         key: completion.key.as_ref(),
         logging: completion.logging.as_ref(),
+        hooks: loaded.hooks.as_deref(),
     };
-    walk_callbacks(&loaded.callbacks, &walk, &mut guardrail_data, response).await
+    let guarded = walk_callbacks(&loaded.callbacks, &walk, &mut guardrail_data, response).await;
+    if let Err(error) = write_back(completion, &captured, &before, &guardrail_data) {
+        tracing::warn!("the deferred guardrail metadata was not written back: {error}");
+    }
+    guarded
+}
+
+// The hooks edit metadata dicts the request and its logging object share in LiteLLM, and the decorator syncs records
+fn write_back(
+    completion: &ChatCompletion,
+    captured: &RequestData,
+    before: &JsonMap,
+    after: &JsonMap,
+) -> Result<(), serde_json::Error> {
+    let mut request: JsonMap = serde_json::from_value(serde_json::to_value(captured)?)?;
+    merge_metadata(&mut request, before, after);
+    completion
+        .request_data
+        .write_buckets(metadata_buckets(&request)?);
+    let mut state = completion
+        .logging
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut params: JsonMap = serde_json::from_value(serde_json::to_value(&state.litellm_params)?)?;
+    merge_metadata(&mut params, before, after);
+    for (bucket, value) in metadata_buckets(&params)? {
+        let logged: Json = serde_json::from_value(serde_json::to_value(value)?)?;
+        state.litellm_params.insert(bucket, logged);
+    }
+    let mut target = GuardrailLogTarget {
+        litellm_params: None,
+        model_call_params: None,
+    };
+    if let Some(Json::Object(fields)) = state.model_call_details.get("litellm_params") {
+        let read: OpaqueParams = serde_json::from_value(serde_json::to_value(fields)?)?;
+        target.model_call_params = Some(read.0);
+    }
+    sync_log_target(&metadata_buckets(after)?, &mut target);
+    if let Some(synced) = target.model_call_params {
+        let logged: Json = serde_json::from_value(serde_json::to_value(synced)?)?;
+        state
+            .model_call_details
+            .insert("litellm_params".to_owned(), logged);
+    }
+    drop(state);
+    Ok(())
 }
 
 // The hooks read and edit one copy of the merged request data, as LiteLLM's loop shares guardrail_data
@@ -88,7 +146,7 @@ async fn walk_callbacks(
         if !runs {
             continue;
         }
-        match post_call_success(callback.as_ref(), guardrail_data, walk.key, &current).await {
+        match post_call_success(callback.as_ref(), walk, guardrail_data, &current).await {
             Ok(Some(replacement)) => current = replacement,
             Ok(None) => {}
             Err(error) => hook_failed(callback.as_ref(), &error, walk.logging),
@@ -122,15 +180,44 @@ fn runs_post_call(
 
 async fn post_call_success(
     callback: &dyn ProxyCallback,
+    walk: &Walk<'_>,
     guardrail_data: &mut JsonMap,
-    key: &UserAPIKeyAuth,
     response: &Json,
 ) -> Result<Option<Json>, ProxyHookError> {
     let value: JsonValue = convert(response)?;
-    let replaced = callback
-        .post_call_success(guardrail_data, Some(key), value)
-        .await?;
+    let replaced = match walk.hooks {
+        Some(execution) => {
+            recorded_hook(execution, callback, walk.key, guardrail_data, value).await?
+        }
+        None => {
+            callback
+                .post_call_success(guardrail_data, Some(walk.key), value)
+                .await?
+        }
+    };
     replaced.as_ref().map(convert).transpose()
+}
+
+// The hook inside LiteLLM's @log_guardrail_information, for the classes that carry it
+async fn recorded_hook(
+    execution: &HookExecution,
+    callback: &dyn ProxyCallback,
+    key: &UserAPIKeyAuth,
+    guardrail_data: &mut JsonMap,
+    response: JsonValue,
+) -> Result<Option<JsonValue>, ProxyHookError> {
+    let call = HookCall {
+        callback,
+        hook: GuardrailHook::PostCall(response),
+        context: CallContext {
+            user_api_key_dict: Some(key),
+            call_type: CallType::Acompletion,
+        },
+    };
+    match run_own_hook(execution, call, guardrail_data).await? {
+        HookAnswer::PostCall(answer) => Ok(answer),
+        HookAnswer::PreCall(_) | HookAnswer::DuringCall => Ok(None),
+    }
 }
 
 // A guardrail's HTTPException is a block, which the spend log reports as metadata.guardrail_blocked

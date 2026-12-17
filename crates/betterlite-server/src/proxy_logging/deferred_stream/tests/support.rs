@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::future::ready;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -43,10 +43,16 @@ use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookErro
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, GuardrailEvent, HookOverrides, ProxyCallback,
 };
-use crate::guardrails::hook_execution::execute::GuardrailBases;
+use crate::guardrails::catalog_apply::ports::NoSpans;
+use crate::guardrails::hook_execution::execute::{
+    BalanceError, GuardrailBalancer, GuardrailBases, HookAnswer, HookExecution, UnifiedCall,
+    UnifiedHooks,
+};
 use crate::guardrails::proxy_stream_wrapper::env::{
     PipelineSource, PipelineStop, SharedRequestData,
 };
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
+use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::pre_call::route_type::RouteType;
 
@@ -123,17 +129,19 @@ impl ResponseCostService for FixedCost {
     }
 }
 
-// What one success dispatch received, read off the SuccessRequest
+// What one success dispatch received, and the logging metadata it would build the spend log from
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Dispatched {
     pub(super) response: Json,
     pub(super) cache_hit: Option<bool>,
     pub(super) prefer_async_handlers: bool,
     pub(super) timed: bool,
+    pub(super) metadata: Option<Json>,
+    pub(super) call_params: Option<Json>,
 }
 
-#[derive(Default)]
 pub(super) struct RecordedSuccess {
+    pub(super) state: Arc<Mutex<LoggingState>>,
     pub(super) dispatched: Mutex<Vec<Dispatched>>,
 }
 
@@ -143,11 +151,17 @@ impl DeferredSuccess for RecordedSuccess {
         request: SuccessRequest,
     ) -> BoxFuture<'static, Result<(), SuccessError>> {
         Box::pin(async move {
+            let state = lock(&self.state);
+            let metadata = state.litellm_params.get("metadata").cloned();
+            let call_params = state.model_call_details.get("litellm_params").cloned();
+            drop(state);
             lock(&self.dispatched).push(Dispatched {
                 response: request.result.response().clone(),
                 cache_hit: request.cache_hit,
                 prefer_async_handlers: request.prefer_async_handlers,
                 timed: request.start_time.is_some() || request.end_time.is_some(),
+                metadata,
+                call_params,
             });
             Ok(())
         })
@@ -186,6 +200,17 @@ pub(super) enum Gate {
 pub(super) struct FakeGuard {
     pub(super) name: &'static str,
     pub(super) gate: Gate,
+    pub(super) asked: Mutex<Vec<(GuardrailEvent, JsonMap)>>,
+}
+
+impl FakeGuard {
+    pub(super) fn new(name: &'static str, gate: Gate) -> Self {
+        Self {
+            name,
+            gate,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
 }
 
 impl GuardrailCallback for FakeGuard {
@@ -215,9 +240,10 @@ impl GuardrailCallback for FakeGuard {
 
     fn should_run_guardrail(
         &self,
-        _data: &JsonMap,
-        _event: GuardrailEvent,
+        data: &JsonMap,
+        event: GuardrailEvent,
     ) -> Result<bool, GuardrailGateError> {
+        lock(&self.asked).push((event, data.clone()));
         match self.gate {
             Gate::Run(runs) => Ok(runs),
             Gate::TagMode => Err(GuardrailGateError::TagMode),
@@ -246,10 +272,7 @@ impl Hooked {
             class,
             hooks: HookOverrides::default(),
             native: false,
-            guardrail: Some(FakeGuard {
-                name: class,
-                gate: Gate::Run(true),
-            }),
+            guardrail: Some(FakeGuard::new(class, Gate::Run(true))),
             answer,
             seen: Mutex::new(Vec::new()),
         }
@@ -257,6 +280,14 @@ impl Hooked {
 
     pub(super) fn calls(&self) -> usize {
         lock(&self.seen).len()
+    }
+
+    // what should_run_guardrail was asked, by event and by the request data it read
+    pub(super) fn asked(&self) -> Vec<(GuardrailEvent, JsonMap)> {
+        self.guardrail
+            .as_ref()
+            .map(|guard| lock(&guard.asked).clone())
+            .unwrap_or_default()
     }
 }
 
@@ -295,6 +326,12 @@ impl ProxyCallback for Hooked {
     ) -> Result<Option<JsonValue>, ProxyHookError> {
         lock(&self.seen).push((data.clone(), response));
         data.insert(format!("{}_ran", self.class), JsonValue::Bool(true));
+        let metadata = data
+            .entry("metadata".to_owned())
+            .or_insert_with(|| JsonValue::Object(JsonMap::new()));
+        if let JsonValue::Object(fields) = metadata {
+            fields.insert(format!("{}_checked", self.class), JsonValue::Bool(true));
+        }
         self.answer.clone()
     }
 }
@@ -338,6 +375,7 @@ pub(super) struct FakeSource {
     pub(super) callbacks: Vec<Arc<dyn ProxyCallback>>,
     pub(super) gated: BTreeSet<String>,
     pub(super) streamed_from: Arc<Mutex<Vec<RequestData>>>,
+    pub(super) hooks: Option<Arc<HookExecution>>,
 }
 
 impl DeferredGuardrailSource for FakeSource {
@@ -349,6 +387,7 @@ impl DeferredGuardrailSource for FakeSource {
         Box::pin(ready(DeferredGuardrails {
             callbacks: self.callbacks.clone(),
             pipelines: Box::new(pipelines),
+            hooks: self.hooks.clone(),
         }))
     }
 }
@@ -361,8 +400,55 @@ impl GuardrailBases for FakeBases {
         let event_hook = self.0.get(callback.class_name())?.clone();
         let mut base = GuardrailBase::new(GuardrailSettings::default(), false).ok()?;
         base.settings.event_hook = event_hook;
+        base.settings.guardrail_name = Some(callback.class_name().to_owned());
         Some(Arc::new(base))
     }
+}
+
+const UNUSED: &str = "the deferred stream tests run only a callback's own hook";
+
+// The proxy's hook execution, where only the bases and the record sink matter to a post_call own hook
+struct OwnHooksOnly;
+
+#[async_trait]
+impl UnifiedHooks for OwnHooksOnly {
+    async fn run(&self, _call: UnifiedCall<'_>) -> Result<HookAnswer, ProxyHookError> {
+        Err(ProxyHookError::Other(UNUSED.to_owned()))
+    }
+}
+
+impl GuardrailBalancer for OwnHooksOnly {
+    fn should_use_load_balancing(&self, _guardrail_name: &str) -> bool {
+        false
+    }
+
+    fn available_guardrail(
+        &self,
+        guardrail_name: &str,
+    ) -> Result<Arc<dyn ProxyCallback>, BalanceError> {
+        Err(BalanceError::NoCallback {
+            guardrail_name: guardrail_name.to_owned(),
+        })
+    }
+}
+
+impl InvocationClock for OwnHooksOnly {
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH
+    }
+}
+
+pub(super) fn hook_execution(bases: FakeBases) -> Arc<HookExecution> {
+    Arc::new(HookExecution {
+        unified: Arc::new(OwnHooksOnly),
+        balancer: Arc::new(OwnHooksOnly),
+        bases: Arc::new(bases),
+        recorder: Arc::new(MetadataGuardrailRecorder),
+        metrics: None,
+        sensitive_routing: None,
+        sink: Arc::new(NoSpans),
+        clock: Arc::new(OwnHooksOnly),
+    })
 }
 
 // One request armed over fakes: the parking, the request data and what the completions reach
@@ -372,21 +458,27 @@ pub(super) struct Harness {
     pub(super) success: Arc<RecordedSuccess>,
     pub(super) queue: Arc<RecordedQueue>,
     pub(super) streamed_from: Arc<Mutex<Vec<RequestData>>>,
+    pub(super) hooks: Option<Arc<HookExecution>>,
 }
 
 impl Harness {
     pub(super) fn with_cost(cost: Option<Decimal>) -> Self {
+        let state = Arc::new(Mutex::new(stream_state()));
         Self {
+            success: Arc::new(RecordedSuccess {
+                state: Arc::clone(&state),
+                dispatched: Mutex::new(Vec::new()),
+            }),
             parking: RequestParking {
-                state: Arc::new(Mutex::new(stream_state())),
+                state,
                 parked_job: Mutex::new(None),
                 costs: Arc::new(FixedCost(cost)),
                 tasks: TaskTracker::new(),
             },
             data: SharedRequestData(Arc::new(Mutex::new(RequestData::new()))),
-            success: Arc::new(RecordedSuccess::default()),
             queue: Arc::new(RecordedQueue::default()),
             streamed_from: Arc::new(Mutex::new(Vec::new())),
+            hooks: None,
         }
     }
 
@@ -401,6 +493,7 @@ impl Harness {
             callbacks,
             gated: gated.iter().map(|name| (*name).to_owned()).collect(),
             streamed_from: Arc::clone(&self.streamed_from),
+            hooks: self.hooks.clone(),
         };
         let success: Arc<dyn DeferredSuccess> = Arc::<RecordedSuccess>::clone(&self.success);
         let worker: Arc<dyn StreamLoggingQueue> = Arc::<RecordedQueue>::clone(&self.queue);

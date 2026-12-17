@@ -25,7 +25,9 @@ use serde_json::Number;
 use super::arming::StreamProducer;
 use super::{DeferredGuardrailSource as _, DeferredRequestData as _, has_post_call_guardrails};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
+use crate::guardrails::callback_caps::traits::{
+    GuardrailEvent, ProxyCallback, ProxyCallbackSource,
+};
 use crate::guardrails::proxy_stream_wrapper::error::StreamWrapError;
 use crate::guardrails::proxy_stream_wrapper::serve_log::{
     ParkedStreamLogging, discard_for_failure, fire,
@@ -34,8 +36,8 @@ use crate::pre_call::route_type::RouteType;
 use crate::proxy_logging::state::callbacks::add_guardrail_callbacks;
 use crate::proxy_logging::testing::proxy_logging;
 use support::{
-    FakeBases, FakeGuard, Gate, Harness, Hooked, assembled_response, flagged_job, lock, object,
-    text,
+    FakeBases, FakeGuard, Gate, Harness, Hooked, assembled_response, flagged_job, hook_execution,
+    lock, object, text,
 };
 
 fn replaced() -> JsonValue {
@@ -174,6 +176,9 @@ async fn deferred_native_completion_enqueues_a_parked_job() {
         .collect();
     assert_eq!(kinds, vec![StreamJobKind::Success]);
     assert!(!*lock(&ran));
+    let enqueued = lock(&harness.queue.jobs).pop().expect("the enqueued job");
+    enqueued.work.await;
+    assert!(*lock(&ran));
     assert!(harness.dispatched().is_empty());
 }
 
@@ -266,6 +271,14 @@ async fn deferred_request_data_edited_after_arming_reaches_the_guardrail_run() {
         Some(&JsonValue::String("edit".to_owned()))
     );
     assert_eq!(seen[0].0.get("merged"), Some(&JsonValue::Bool(true)));
+    let asked = hooked.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].0, GuardrailEvent::PostCall);
+    assert_eq!(asked[0].1.get("merged"), Some(&JsonValue::Bool(true)));
+    assert_eq!(
+        asked[0].1.get("late"),
+        Some(&JsonValue::String("edit".to_owned()))
+    );
     let streamed_from = lock(&harness.streamed_from).clone();
     assert_eq!(streamed_from.len(), 1);
     assert_eq!(
@@ -284,10 +297,7 @@ fn not_a_guardrail() -> Hooked {
 
 fn not_selected() -> Hooked {
     let mut hooked = Hooked::named("unselected", Ok(Some(replaced())));
-    hooked.guardrail = Some(FakeGuard {
-        name: "unselected",
-        gate: Gate::Run(false),
-    });
+    hooked.guardrail = Some(FakeGuard::new("unselected", Gate::Run(false)));
     hooked
 }
 
@@ -323,6 +333,12 @@ async fn deferred_guardrail_walk_skips(#[case] skipped: Hooked, #[case] gated: &
     fire(Some(parked(&harness)));
     harness.drain().await;
     assert_eq!(hooked.calls(), 0);
+    assert!(
+        hooked
+            .asked()
+            .iter()
+            .all(|(event, _data)| *event == GuardrailEvent::PostCall)
+    );
     let dispatched = harness.dispatched();
     assert_eq!(dispatched.len(), 1);
     assert_eq!(dispatched[0].response, assembled_response());
@@ -398,10 +414,7 @@ async fn deferred_other_hook_error_is_not_a_block_and_the_walk_goes_on() {
 async fn deferred_gate_error_stops_the_walk_and_still_logs() {
     let harness = Harness::with_cost(None);
     let mut tag_mode = Hooked::named("tagged", Ok(Some(replaced())));
-    tag_mode.guardrail = Some(FakeGuard {
-        name: "tagged",
-        gate: Gate::TagMode,
-    });
+    tag_mode.guardrail = Some(FakeGuard::new("tagged", Gate::TagMode));
     let tagged = Arc::new(tag_mode);
     let later = Arc::new(Hooked::named("later", Ok(Some(replaced()))));
     let listed = vec![callback(&tagged), callback(&later)];
@@ -417,6 +430,88 @@ async fn deferred_gate_error_stops_the_walk_and_still_logs() {
     assert_eq!(tagged.calls(), 0);
     assert_eq!(later.calls(), 0);
     assert_eq!(harness.dispatched()[0].response, assembled_response());
+}
+
+const GUARDRAIL_INFORMATION: &str = "standard_logging_guardrail_information";
+
+fn field<'json>(bucket: Option<&'json Json>, name: &str) -> Option<&'json Json> {
+    let Some(Json::Object(fields)) = bucket else {
+        return None;
+    };
+    fields.get(name)
+}
+
+fn record_count(records: Option<&Json>) -> usize {
+    let Some(Json::List(entries)) = records else {
+        return 0;
+    };
+    entries.len()
+}
+
+// A decorated class writes one record when the proxy's hook execution is installed, and none without it
+#[rstest]
+#[case::recorded(true, 1)]
+#[case::without_installed_hooks(false, 0)]
+#[tokio::test]
+async fn deferred_hook_metadata_and_records_reach_the_logged_state(
+    #[case] installed: bool,
+    #[case] records: usize,
+) {
+    let mut harness = Harness::with_cost(None);
+    if installed {
+        let post_call = Some(LitellmParamsMode::One("post_call".to_owned()));
+        let bases = FakeBases(BTreeMap::from([("myCustomGuardrail", post_call)]));
+        harness.hooks = Some(hook_execution(bases));
+    }
+    let alice = BTreeMap::from([("user".to_owned(), GuardrailValue::Text("alice".to_owned()))]);
+    lock(&harness.data.0).insert("metadata".to_owned(), GuardrailValue::Object(alice));
+    let logged_metadata = object(&[("user", text("alice"))]);
+    lock(&harness.parking.state)
+        .litellm_params
+        .insert("metadata".to_owned(), logged_metadata);
+    let call_params = object(&[("metadata", object(&[]))]);
+    lock(&harness.parking.state)
+        .model_call_details
+        .insert("litellm_params".to_owned(), call_params);
+    let hooked = Arc::new(Hooked::named("myCustomGuardrail", Ok(None)));
+    harness.arm(
+        StreamProducer::ChatWrapper,
+        RouteType::Completion,
+        vec![callback(&hooked)],
+        &[],
+    );
+    assert!(harness.park(assembled_response(), None));
+    fire(Some(parked(&harness)));
+    harness.drain().await;
+    assert_eq!(hooked.calls(), 1);
+    let dispatched = harness.dispatched();
+    assert_eq!(dispatched.len(), 1);
+    assert_eq!(dispatched[0].response, assembled_response());
+    let logged = dispatched[0].metadata.as_ref();
+    assert_eq!(field(logged, "user"), Some(&text("alice")));
+    assert_eq!(
+        field(logged, "myCustomGuardrail_checked"),
+        Some(&Json::Bool(true))
+    );
+    assert_eq!(record_count(field(logged, GUARDRAIL_INFORMATION)), records);
+    let call_metadata = field(dispatched[0].call_params.as_ref(), "metadata");
+    assert_eq!(
+        record_count(field(call_metadata, GUARDRAIL_INFORMATION)),
+        records
+    );
+    let request = harness.data.current();
+    let Some(GuardrailValue::Object(bucket)) = request.get("metadata") else {
+        panic!("the request lost its metadata");
+    };
+    assert_eq!(
+        bucket.get("user"),
+        Some(&GuardrailValue::Text("alice".to_owned()))
+    );
+    assert_eq!(
+        bucket.get("myCustomGuardrail_checked"),
+        Some(&GuardrailValue::Boolean(true))
+    );
+    assert!(!request.contains_key("merged"));
 }
 
 fn usage_fields() -> Json {
@@ -530,7 +625,8 @@ fn deferred_dropped_parking_disarms_the_completion() {
         &[],
     );
     let state = Arc::clone(&harness.parking.state);
-    assert_eq!(Arc::strong_count(&state), 3);
+    // the parking, the armed completion, the recorded success handlers and this test
+    assert_eq!(Arc::strong_count(&state), 4);
     drop(harness);
     assert!(lock(&state).parked.on_complete.is_none());
     assert_eq!(Arc::strong_count(&state), 1);
