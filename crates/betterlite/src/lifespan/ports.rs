@@ -233,8 +233,8 @@ pub trait StartupSteps: Send + Sync {
         &'run self,
         _cfg: &'run Config,
         _env: &'run Env,
-    ) -> StepResult<Option<JobFn>> {
-        Ok(None)
+    ) -> StepFuture<'run, Option<JobFn>> {
+        Box::pin(async { Ok(None::<JobFn>) })
     }
     fn model_info_refresh<'run>(
         &'run self,

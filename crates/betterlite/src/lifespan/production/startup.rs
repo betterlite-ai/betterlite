@@ -52,8 +52,11 @@ fn take_background_job_inputs(
     startup: &ProductionStartup,
 ) -> StepFuture<'_, Option<RegisteredJobs>> {
     Box::pin(async move {
-        let slot = &startup.jobs;
-        let pending = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let pending = {
+            let slot = &startup.resources;
+            let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            held.background_jobs.take()
+        };
         match pending {
             Some(inputs) => register_job_inputs(inputs).await.map(Some),
             None => Ok(None),
@@ -65,33 +68,30 @@ impl StartupSteps for ProductionStartup {
     fn apply_verbose_levels(&self, plan: LevelPlan) {
         super::startup_helpers::apply_verbose_levels(self, plan);
     }
-
     fn configure_timezones<'run>(&'run self, config: &'run Config) -> StepUnit<'run> {
         Box::pin(super::startup_helpers::configure_timezones(self, config))
     }
-
     fn configure_runtime(&self, tasks: TaskTracker, health_cancel: CancellationToken) {
         let mut runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner);
         runtime.tasks = tasks;
         runtime.health_cancel = health_cancel;
     }
-
     fn cache_inputs(&self) -> (Option<Arc<CacheAttachTargets>>, Option<Arc<RedisCache>>) {
-        let targets = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
-        let usage = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-        (targets.clone(), usage.clone())
+        let slot = &self.resources;
+        let resources = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        (
+            resources.cache_targets.clone(),
+            resources.cache_usage.clone(),
+        )
     }
-
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings> {
         CoordinationRedisSettings::from_config(&config_json(&config.document.values))
             .map(|settings| settings.general_settings)
             .map_err(|error| StepError::new("coordination_settings", error))
     }
-
     fn max_budget(&self, config: &Config) -> Decimal {
         config.sections.auth_key_validation.max_budget
     }
-
     fn database_setup<'run>(
         &'run self,
         config: &'run Config,
@@ -103,11 +103,9 @@ impl StartupSteps for ProductionStartup {
             super::startup_helpers::database_setup(self, config, env, lookup, reporter).await
         })
     }
-
     fn migrations<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run> {
         Box::pin(super::startup_helpers::migrate_step(self, db, cfg))
     }
-
     fn password_migration<'run>(&'run self, db: Db<'run>) -> StepFuture<'run, String> {
         Box::pin(async move {
             migrate_passwords(db)
@@ -115,7 +113,6 @@ impl StartupSteps for ProductionStartup {
                 .map_err(|error| StepError::new("password_migration", error))
         })
     }
-
     fn agent_grant_migration<'run>(
         &'run self,
         db: Db<'run>,
@@ -127,14 +124,12 @@ impl StartupSteps for ProductionStartup {
                 .map_err(|error| StepError::new("agent_grant_migration", error))
         })
     }
-
     fn select_usage_redis<'run>(
         &'run self,
         inputs: UsageRedisInputs<'run>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         Box::pin(super::redis::attach_usage_redis(inputs))
     }
-
     fn build_buffer_redis<'run>(
         &'run self,
         usage_redis: Option<&'run Arc<RedisCache>>,
@@ -143,7 +138,6 @@ impl StartupSteps for ProductionStartup {
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         Box::pin(super::redis::build_buffer(usage_redis, cfg, env))
     }
-
     fn jwt_auth<'run>(
         &'run self,
         _cache: &'run Arc<GatewayAuthCache>,
@@ -156,7 +150,6 @@ impl StartupSteps for ProductionStartup {
             Ok(init_jwt_auth(settings, lookup, JwtHandler::default()))
         })
     }
-
     fn install_cli_model<'model>(
         &'model self,
         model: &'model CliModelConfig,
@@ -169,15 +162,12 @@ impl StartupSteps for ProductionStartup {
             Ok::<(), StepError>(())
         })
     }
-
     fn prompt_injection<'run>(&'run self, cfg: &'run Config) -> StepUnit<'run> {
-        Box::pin(async move { super::startup_helpers::attach_prompt_injection(self, cfg) })
+        Box::pin(async move { super::startup_helpers::attach_prompt_injection(self, cfg).await })
     }
-
     fn proxy_budget<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run> {
         Box::pin(async move { super::budget::seed_proxy_budget(self, db, cfg) })
     }
-
     fn warm_spend<'run>(
         &'run self,
         db: Db<'run>,
@@ -189,19 +179,15 @@ impl StartupSteps for ProductionStartup {
             Ok(())
         }))
     }
-
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
         register_job_inputs(inputs)
     }
-
     fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
         take_background_job_inputs(self)
     }
-
     fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run> {
         super::budget::update_team_budgets(self, db, cfg)
     }
-
     fn ui_settings<'run>(
         &'run self,
         db: Db<'run>,
@@ -209,12 +195,10 @@ impl StartupSteps for ProductionStartup {
     ) -> StepFuture<'run, SettingsStore> {
         Box::pin(super::startup_helpers::ui_settings_step(self, db, cfg))
     }
-
     fn general_settings_store(&self, config: &Config) -> SettingsStore {
         let settings = super::startup_helpers::general_settings_store(config);
         self.retain_live_settings(settings)
     }
-
     fn background_health_checks<'run>(
         &'run self,
         db: Option<Db<'run>>,
@@ -222,19 +206,16 @@ impl StartupSteps for ProductionStartup {
     ) -> StepUnit<'run> {
         super::health::background_health_checks(self, db, cfg)
     }
-
     fn adaptive_router_flusher(&self) -> StepUnit<'_> {
         Box::pin(async { Ok::<(), StepError>(()) })
     }
-
     fn router_refresh<'run>(
         &'run self,
         cfg: &'run Config,
         env: &'run Env,
-    ) -> StepResult<Option<JobFn>> {
-        super::router::router_refresh(self, cfg, env)
+    ) -> StepFuture<'run, Option<JobFn>> {
+        Box::pin(super::router::router_refresh(self, cfg, env))
     }
-
     fn model_info_refresh<'run>(
         &'run self,
         request: ModelInfoRefreshRequest<'run>,
@@ -251,7 +232,7 @@ impl StartupSteps for ProductionStartup {
                 .map_err(|error| StepError::new("model_info_refresh", error))?;
             let refresh_job = match refresh {
                 Some(job) => job,
-                None => self.router_refresh(config, env)?.ok_or_else(|| {
+                None => self.router_refresh(config, env).await?.ok_or_else(|| {
                     StepError::new(
                         "model_info_refresh",
                         io::Error::other("no model info refresh operation is available"),
@@ -268,11 +249,9 @@ impl StartupSteps for ProductionStartup {
                 .map_err(|error| StepError::new("model_info_refresh", error))
         })
     }
-
     fn roi_scheduled_sync<'run>(&'run self, _db: Db<'run>, _cfg: &'run Config) -> StepUnit<'run> {
         Box::pin(async { Ok::<(), StepError>(()) })
     }
-
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>> {
         Box::pin(async { Ok::<Option<Box<dyn TracingSession>>, StepError>(None) })
     }

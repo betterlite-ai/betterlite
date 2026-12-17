@@ -5,6 +5,8 @@ use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::{auth_reconnect::clock::SystemClock, db_lifecycle::HealthFailureReporter};
+use betterlite_redact::setting_redaction::is_secret_setting;
+use betterlite_reporting::safe_proxy_config::ConfigObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::ui_settings_state::projection::GeneralSettingsTarget;
 use betterlite_server_management::ui_settings_state::repository::{
@@ -115,24 +117,30 @@ pub(super) async fn migrate_step(
         .map_err(|error| StepError::new("migrations", error))
 }
 
-pub(super) fn attach_prompt_injection(startup: &ProductionStartup, cfg: &Config) -> StepResult<()> {
+pub(super) async fn attach_prompt_injection(
+    startup: &ProductionStartup,
+    cfg: &Config,
+) -> StepResult<()> {
     let names: Vec<String> = cfg
         .model_list
         .iter()
         .map(|item| item.model_name.clone())
         .collect();
     let model_names = (!names.is_empty()).then_some(names.as_slice());
-    let mut detectors = startup
-        .detectors
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    attach_router_to_detectors(&mut detectors, model_names)
+    let mut detectors = startup.detectors.write().await;
+    attach_router_to_detectors(detectors.as_mut_slice(), model_names)
         .map_err(|error| StepError::new("prompt_injection", error))
 }
-
 pub(super) fn general_settings_store(cfg: &Config) -> SettingsStore {
+    let public: ConfigObject = cfg
+        .document
+        .general_settings
+        .iter()
+        .filter(|entry| !is_secret_setting(entry.0.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     let mut settings = SettingsStore::from(Section::GeneralSettings);
-    let general = config_json(&cfg.document.general_settings);
+    let general = config_json(&public);
     settings.load_yaml(settings_mapping(Some(&general)));
     settings
 }

@@ -33,20 +33,16 @@ use crate::lifespan::production::HEALTH_SAVE_DEADLINE_SECONDS;
 use crate::startup_checks::stores::health_probe::DatabaseHealthProbe;
 
 const UNWIRED_MESSAGE: &str = "provider health checks are not wired yet";
-
 struct UnwiredProvider;
-
 #[async_trait]
 impl ProviderHealth for UnwiredProvider {
     async fn check(&self, _request: ProbeRequest) -> Result<ProbeResponse, ProbeFailure> {
         Err(ProbeFailure::internal(String::from(UNWIRED_MESSAGE)))
     }
 }
-
 struct CancellableSleeper {
     cancel: CancellationToken,
 }
-
 impl Sleeper for CancellableSleeper {
     fn sleep(&mut self, duration: Duration) -> impl Future<Output = ()> + Send {
         let cancel = self.cancel.clone();
@@ -59,18 +55,15 @@ impl Sleeper for CancellableSleeper {
         }
     }
 }
-
 fn unconnected_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
     }
 }
-
 struct RouterDeployments {
     router: Arc<RouterHandle>,
 }
-
 impl DeploymentSource for RouterDeployments {
     fn snapshot(&self) -> Option<Vec<DeploymentSpec>> {
         self.router
@@ -78,20 +71,17 @@ impl DeploymentSource for RouterDeployments {
             .map(|router| router.catalog_snapshot().models.clone())
     }
 }
-
 fn deployment_source(steps: &ProductionStartup) -> Arc<dyn DeploymentSource> {
-    let installed = steps
-        .sources
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    installed.unwrap_or_else(|| {
-        Arc::new(RouterDeployments {
-            router: Arc::clone(&steps.router.lock().unwrap_or_else(PoisonError::into_inner)),
-        })
-    })
+    let slot = &steps.resources;
+    let resources = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let installed = resources.deployment_source.clone();
+    let router = resources
+        .router
+        .clone()
+        .unwrap_or_else(|| Arc::new(RouterHandle::default()));
+    drop(resources);
+    installed.unwrap_or_else(|| Arc::new(RouterDeployments { router }))
 }
-
 pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config) {
     let settings = &cfg.sections.health_check_settings;
     let (tasks, cancel) = (steps.tasks(), steps.health_cancel());
@@ -114,7 +104,13 @@ pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config)
             new_id: Arc::new(|| Uuid::new_v4().to_string()),
         })
     });
-    let results = Arc::clone(&steps.health.lock().unwrap_or_else(PoisonError::into_inner));
+    let results = {
+        let slot = &steps.resources;
+        let held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        held.health_results
+            .clone()
+            .unwrap_or_else(|| Arc::new(HealthResultsCache::default()))
+    };
     let cycle = BackgroundHealthLoop::<HealthCheckRows, RedisLockCache> {
         interval_seconds: settings.health_check_interval,
         details: settings.health_check_details,
@@ -132,7 +128,6 @@ pub(super) fn spawn(steps: &ProductionStartup, db: Option<Db<'_>>, cfg: &Config)
     };
     let _handle = tasks.spawn(background_loop(cycle, CancellableSleeper { cancel }));
 }
-
 pub(super) fn background_health_checks<'run>(
     steps: &'run ProductionStartup,
     db: Option<Db<'run>>,

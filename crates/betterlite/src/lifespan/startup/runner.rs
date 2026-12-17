@@ -186,7 +186,7 @@ impl Upstream<'_, '_> {
         startup.background_health_checks(database, config).await?;
         startup.adaptive_router_flusher().await?;
         let env = &self.runner.inputs.environment;
-        let configured_refresh = startup.router_refresh(config, env)?;
+        let configured_refresh = startup.router_refresh(config, env).await?;
         let refresh = startup
             .model_info_refresh(ModelInfoRefreshRequest {
                 config,

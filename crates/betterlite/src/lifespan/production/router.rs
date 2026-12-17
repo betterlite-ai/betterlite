@@ -1,78 +1,121 @@
+use std::collections::BTreeMap;
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::Config;
+use betterlite_context::dynamic_logging_cache::{Clock, lookup_marked, store_marked};
+use betterlite_context::local_ttl_cache::LocalTtlCache;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::compatible_models::{ModelList, ModelListCache};
 use betterlite_router::catalog_updates::catalog::CatalogHandle;
 use betterlite_router::deployment_model_info::refresh::{RefreshContext, refresh_model_info};
+use tokio::task::JoinSet;
 
-use super::ProductionStartup;
+use super::{CredentialSource, IN_MEMORY_CACHE_KIB, ProductionStartup};
 use crate::job_scheduler::{BoxFuture, JobFn};
 use crate::lifespan::error::StepError;
 use crate::lifespan::ports::{Env, StepResult};
 
-const MODEL_LIST_CACHE_LIMIT: usize = 256;
-
-#[derive(Default)]
-pub(super) struct SharedModelListCache {
-    entries: Mutex<Vec<(String, Instant, ModelList)>>,
+struct CacheInner {
+    markers: Option<LocalTtlCache>,
+    values: BTreeMap<String, ModelList>,
 }
 
+pub(super) struct SharedModelListCache(Mutex<CacheInner>);
 impl SharedModelListCache {
-    pub(super) fn get_at(&self, key: &str, now: Instant) -> Option<ModelList> {
-        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let (_stored, expires, list) = entries
-            .iter()
-            .find(|(stored, _expires, _list)| stored.as_str() == key)?;
-        let cached = (*expires > now).then(|| list.clone());
-        drop(entries);
-        cached
-    }
-
-    pub(super) fn set_at(&self, key: &str, list: ModelList, ttl: Duration, now: Instant) {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.retain(|(stored, expires, _list)| *expires > now && stored.as_str() != key);
-        let oldest = entries
-            .iter()
-            .enumerate()
-            .min_by_key(|(_index, (_stored, expires, _list))| *expires)
-            .map(|(index, _entry)| index);
-        if entries.len() >= MODEL_LIST_CACHE_LIMIT
-            && let Some(index) = oldest
-        {
-            entries.swap_remove(index);
-        }
-        let expires = now.checked_add(ttl).unwrap_or(now);
-        entries.push((key.to_owned(), expires, list));
+    pub(super) fn with_clock(clock: Clock) -> Self {
+        let markers = LocalTtlCache::with_clock(None, None, None, IN_MEMORY_CACHE_KIB, clock).ok();
+        let values = BTreeMap::new();
+        Self(Mutex::new(CacheInner { markers, values }))
     }
 }
-
+impl Default for SharedModelListCache {
+    fn default() -> Self {
+        let clock: Clock = Arc::new(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64()
+        });
+        Self::with_clock(clock)
+    }
+}
 impl ModelListCache for SharedModelListCache {
     fn get(&self, key: &str) -> Option<ModelList> {
-        self.get_at(key, Instant::now())
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let CacheInner {
+            markers: marker_slot,
+            values,
+        } = &mut *inner;
+        let markers = marker_slot.as_mut()?;
+        lookup_marked(markers, values, key).ok()?.0
     }
-
     fn set(&self, key: &str, list: ModelList, ttl: Duration) {
-        self.set_at(key, list, ttl, Instant::now());
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let CacheInner {
+            markers: marker_slot,
+            values,
+        } = &mut *inner;
+        let Some(markers) = marker_slot.as_mut() else {
+            return;
+        };
+        let seconds = ttl.as_secs_f64();
+        if let Err(error) = store_marked(markers, values, key.to_owned(), list, Some(seconds)) {
+            tracing::debug!(%error, "the model list cache rejected an entry");
+        }
     }
 }
+async fn resolved_http_client(
+    steps: &ProductionStartup,
+    cfg: &Config,
+    env: &Env,
+) -> StepResult<Arc<ProxiedClient>> {
+    let installed = {
+        let slot = &steps.resources;
+        let held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        held.http_client.clone()
+    };
+    if let Some(client) = installed {
+        return Ok(client);
+    }
+    let trust = cfg.litellm_settings.proxy_trust;
+    let environment = env.clone();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || -> StepResult<Arc<ProxiedClient>> {
+        let policy = Arc::new(
+            ProxyPolicy::resolve(&trust, &environment)
+                .map_err(|error| StepError::new("router_refresh", error))?,
+        );
+        let outbound = ProxiedClient::outbound(&policy)
+            .map_err(|error| StepError::new("router_refresh", error))?;
+        Ok(Arc::new(outbound))
+    });
+    let Some(joined) = tasks.join_next().await else {
+        return Err(StepError::new(
+            "router_refresh",
+            io::Error::other("the outbound client builder did not run"),
+        ));
+    };
+    joined.map_err(|error| StepError::new("router_refresh", error))?
+}
 
-pub(super) fn router_refresh(
+pub(super) async fn router_refresh(
     steps: &ProductionStartup,
     cfg: &Config,
     env: &Env,
 ) -> StepResult<Option<JobFn>> {
-    let resolved = ProxyPolicy::resolve(&cfg.litellm_settings.proxy_trust, env)
-        .map_err(|error| StepError::new("router_refresh", error))?;
-    let policy = Arc::new(resolved);
-    let outbound = ProxiedClient::outbound(&policy)
-        .map_err(|error| StepError::new("router_refresh", error))?;
-    let client = Arc::new(outbound);
-    let router_handle = Arc::clone(&steps.router.lock().unwrap_or_else(PoisonError::into_inner));
-    let credential_source = Arc::clone(&steps.creds.lock().unwrap_or_else(PoisonError::into_inner));
-    let model_cache = Arc::clone(&steps.models.lock().unwrap_or_else(PoisonError::into_inner));
+    let client = resolved_http_client(steps, cfg, env).await?;
+    let slot = &steps.resources;
+    let resources = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let router_handle = resources.router.clone().unwrap_or_default();
+    let default_credentials: CredentialSource = Arc::new(CredentialSnapshot::default);
+    let credential_source = resources.credentials.clone().unwrap_or(default_credentials);
+    let default_cache: Arc<dyn ModelListCache> = Arc::new(SharedModelListCache::default());
+    let model_cache = resources.model_list_cache.clone().unwrap_or(default_cache);
+    drop(resources);
     let refresh: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
         let active_router = Arc::clone(&router_handle);
         let source = Arc::clone(&credential_source);
