@@ -3,6 +3,7 @@ use std::error::Error;
 use std::sync::Arc;
 
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::{JoinError, JoinSet};
 
 use crate::database_tokens::endpoint::IAMEndpoint;
 use crate::database_tokens::provider::AzureProviderFactory;
@@ -16,7 +17,44 @@ use crate::database_url_policy::url_codec::UrlSplitError;
 pub trait TokenMinter: Send + Sync {
     type Error: Error + Send + Sync + 'static;
 
+    // a minter that blocks on the runtime handle sets this, so an async refresh mints it on a blocking thread
+    const BLOCKING: bool = false;
+
     fn token(&self, endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BlockingMintError<MintError>
+where
+    MintError: Error + Send + Sync + 'static,
+{
+    #[error("the blocking database token mint task failed")]
+    Join(#[source] JoinError),
+    #[error("the blocking database token mint task returned no result")]
+    Missing,
+    #[error("the database token could not be minted")]
+    Mint(#[source] MintError),
+}
+
+// a minter that blocks on the runtime handle mints on a blocking thread, any other one inline
+pub async fn mint_blocking<Minter>(
+    minter: Arc<Minter>,
+    endpoint: IAMEndpoint,
+) -> Result<Option<SecretString>, BlockingMintError<Minter::Error>>
+where
+    Minter: TokenMinter + 'static,
+{
+    if !Minter::BLOCKING {
+        return minter.token(&endpoint).map_err(BlockingMintError::Mint);
+    }
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || minter.token(&endpoint));
+    tasks
+        .join_next()
+        .await
+        .ok_or(BlockingMintError::Missing)?
+        .map_err(BlockingMintError::Join)?
+        .map_err(BlockingMintError::Mint)
 }
 
 // one minter serves the writer's and the reader's refresh loops
@@ -25,6 +63,8 @@ where
     Minter: TokenMinter,
 {
     type Error = Minter::Error;
+
+    const BLOCKING: bool = Minter::BLOCKING;
 
     fn token(&self, endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error> {
         Minter::token(self, endpoint)
@@ -54,6 +94,8 @@ where
     Factory: AzureProviderFactory,
 {
     type Error = DatabaseTokenError<Factory::Error>;
+
+    const BLOCKING: bool = true;
 
     fn token(&self, endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error> {
         let Some(auth) = &self.auth else {

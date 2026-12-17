@@ -73,6 +73,7 @@ impl ClassPorts {
         Aim => AIM,
         Aporia => APORIA,
         CatoNetworks => CATO_NETWORKS,
+        DecisionModel => DECISION_MODEL,
         Dynamoai => DYNAMOAI,
         Enkryptai => ENKRYPTAI,
         Javelin => JAVELIN,

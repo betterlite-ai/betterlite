@@ -128,6 +128,7 @@ const SUPPORTED: &[(&str, &[GuardrailEventHooks])] = &[
     (wire::CONDUCT, EMPTY),
     (wire::CROWDSTRIKE_AIDR, PRE_POST),
     (wire::CUSTOM_CODE, FULL_LIFECYCLE),
+    (wire::DECISION_MODEL, PRE_DURING_POST),
     (wire::DEEP_KEEP, PRE_POST_DURING),
     (wire::DYNAMOAI, PRE_POST_DURING),
     (wire::ENKRYPTAI, PRE_POST_DURING),

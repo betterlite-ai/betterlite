@@ -22,6 +22,7 @@ use crate::proxy_logging::adapters::{
 use crate::proxy_logging::ports::{
     LimiterReleasePort, ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
 };
+use crate::proxy_logging::stream_guardrails::StreamParts;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::backend::BackendError;
@@ -129,12 +130,12 @@ pub(crate) struct StartedFlags {
     pub(crate) deprecation: AtomicBool,
 }
 
-struct Core {
+pub(crate) struct Core {
     user_api_key_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     premium_user: bool,
     internal_usage_cache: Arc<DualCache<LocalMemoryOps>>,
     slack_alerting: Arc<AlertRuntime>,
-    capability_cache: Arc<CallbackCache>,
+    pub(crate) capability_cache: Arc<CallbackCache>,
 }
 
 impl Core {
@@ -156,7 +157,7 @@ impl Core {
 }
 
 pub struct ProxyLogging {
-    core: Core,
+    pub(crate) core: Core,
     pub(crate) callbacks: RwLock<Vec<CallbackEntry>>,
     guardrail_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
     proxy_callback_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
@@ -173,6 +174,7 @@ pub struct ProxyLogging {
     pub(crate) request_status_writer: RwLock<Option<Arc<dyn RequestStatusWriter>>>,
     pub(crate) database_present: bool,
     pub(crate) started: StartedFlags,
+    pub(crate) stream_parts: OnceCell<StreamParts>,
 }
 
 impl ProxyLogging {
@@ -194,15 +196,14 @@ impl ProxyLogging {
         } else {
             None
         };
+        let callbacks = parts
+            .configured_callbacks
+            .into_iter()
+            .map(CallbackEntry::Named)
+            .collect();
         Ok(Self {
             core,
-            callbacks: RwLock::new(
-                parts
-                    .configured_callbacks
-                    .into_iter()
-                    .map(CallbackEntry::Named)
-                    .collect(),
-            ),
+            callbacks: RwLock::new(callbacks),
             guardrail_sources: RwLock::new(Vec::new()),
             proxy_callback_sources: RwLock::new(Vec::new()),
             proxy_hook_mapping: RwLock::new(BTreeMap::new()),
@@ -220,6 +221,7 @@ impl ProxyLogging {
             request_status_writer: RwLock::new(parts.request_status_writer),
             database_present: parts.database_present,
             started: StartedFlags::default(),
+            stream_parts: OnceCell::new(),
         })
     }
 

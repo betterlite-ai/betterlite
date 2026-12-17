@@ -129,7 +129,7 @@ fn overlay_with(
         );
     }
     Arc::new(AsyncMutex::new(OverlayState {
-        config,
+        config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(SecretLookup::environment_only()),
         runtime: Arc::new(NoopRuntime),
         startup_pass_through: startup,

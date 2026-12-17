@@ -40,14 +40,12 @@ description: >-
   `cache_reinit` and `cache_settings` (Started.cache's slot, reinit and settings). `cache_writes`, `secrets`,
   `plugins`, `jwt_signer`, `proxy_logging`, `router`, `credentials`, `pass_through`, `periodic_reloads`,
   `deployment_sync`, `auto_router_catalog`, `model_reconcile_lock`, `config_overlay`, `gateway_requests`,
-  `vantage_loggers`, `spend_producer`, `model_read_through` and `failure_alerts` (B10364's DbFailureAlerts), each with
-  Started's type and name.
+  `vantage_loggers`, `spend_producer`, `model_read_through`, `failure_alerts` (B10364's DbFailureAlerts) and
+  `spend_counter_cache` (the cache start attached the usage Redis to), each with Started's type and name.
   `proxy_config: Arc<ProxyConfigState>`, Started's read-only value built from the loaded config. `prompts:
   Arc<tokio::sync::RwLock<InMemoryPromptRegistry>>` (B8672 adapts the prompt writer that takes a Mutex).
-  `guardrails: SharedGuardrails`, a struct in shared.rs with `runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>`
-  (B10286's owned rows) and `router_list: Arc<Vec<RouterGuardrail>>` (Started.router_guardrails, for B8399's
-  GuardrailBalancer); B8613 adds `classes` once B8666's GuardrailClasses is built. `policy_registry` and
-  `attachment_registry` (B3241's two live registries, Arc<std::sync::Mutex<..>>). B10313's `python_hooks`,
+  `guardrails` (runtime, router list and classes), `policy_registry` and `attachment_registry` come with B8613, which
+  fills their Started values after this task. B10313's `python_hooks`,
   `prometheus_registry`, `in_flight` and `shutdown` now come from Started, so the admission and in-flight layers,
   ShutdownState and /metrics use the lifespan's registry (multiprocess when PROMETHEUS_MULTIPROC_DIR is set) and the
   lifespan's stop drains the counter the in-flight layer fills. `environment` becomes a snapshot of Started.environment
@@ -55,8 +53,8 @@ description: >-
   environment-only lookup.
 
   Derived here once: `router_views: Arc<RouterViews>` over the same `router` handle; `agents: Arc<SharedAgents>`
-  (SharedAgents::new over Started.agents, `db` and `proxy_config`); `budget: Arc<BudgetServices>` and
-  `spend_counter_cache` from B10311's `budget_services::production::build` over `db`, `auth_cache`, `bundled_catalog`,
+  (SharedAgents::new over Started.agents, `db` and `proxy_config`); `budget: Arc<BudgetServices>` from B10311's
+  `budget_services::production::build` over `db`, `spend_counter_cache`, `auth_cache`, `bundled_catalog`,
   the server's tracker and `!config.sections.budget_admission_handoff.disable_budget_reservation`; when it fails
   (reservations on without a database) run stops with the error before it binds. `pass_through_logging:
   OnceLock<Arc<PassThroughRuntime>>` (B8931) and `mcp_area: OnceLock<Arc<crate::app::mcp::state::McpState>>` start
@@ -126,8 +124,8 @@ description: >-
 
 
   Tests in server/inputs/tests.rs (names start with `inputs_`): a Shared built from StartupOutputs holds the same Arcs
-  (Arc::ptr_eq) for db, auth_cache, router, proxy_logging, config_overlay, python_hooks, prometheus_registry,
-  failure_alerts and shutdown; a ServerState over that Shared has `virtual_key_auth.central_ports.alerts` Arc::ptr_eq
+  (Arc::ptr_eq) for db, auth_cache, spend_counter_cache, router, proxy_logging, config_overlay, python_hooks,
+  prometheus_registry, failure_alerts and shutdown; a ServerState over that Shared has `virtual_key_auth.central_ports.alerts` Arc::ptr_eq
   with `shared.failure_alerts.alerts`; router_views reads the given handle (installing a router makes current() answer); cache uses the usage
   Redis when given and memory only when not; budget is built once; the in_memory ProxyLogging's parallel_limiter
   answers the installed v3 limiter; spend_producer is the given slot and starts empty;
@@ -226,7 +224,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Everything Started holds and how it is made: B10286 to B10299. The guardrail classes and Shared.guardrails.classes: B8613."
+  - "Everything Started holds and how it is made: B10286 to B10299. The guardrail runtime, router list, classes and policy registries in Started and in Shared: B8613."
   - "general_settings in Shared: B10314. The MCP and vector store registries: B9997 and B9998."
   - "The WebSocket key stage and with_key_auth: B10310. The server-made Shared values, application()'s signature, the logging wiring slot and the health move: B10313. The budget and config field assemblies: B10311 and B10312."
   - "The pass-through stream logging worker: B8640 builds it with PassThroughRuntime when it fills pass_through_logging."
