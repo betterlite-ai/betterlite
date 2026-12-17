@@ -40,6 +40,7 @@ fn api(settings: GenericGuardrailAPISettings, api_base: &str) -> GenericGuardrai
     GenericGuardrailAPI {
         api_key: Some(SecretString::from("secret-token")),
         api_base: api_base.to_owned(),
+        headers: BTreeMap::new(),
         settings,
         provider_params: BTreeMap::new(),
         client: reqwest::Client::default(),
@@ -360,6 +361,7 @@ fn generic_guardrail_headers_omit_the_api_key_when_none_is_configured() {
     let instance = GenericGuardrailAPI {
         api_key: None,
         api_base: "http://example".to_owned(),
+        headers: BTreeMap::new(),
         settings: GenericGuardrailAPISettings::from_optional(None),
         provider_params: BTreeMap::new(),
         client: reqwest::Client::default(),

@@ -1,0 +1,149 @@
+use betterlite_config::sections::deepkeep_firewall::resolve::{required_value, resolve_timeout};
+use betterlite_config::sections::deepkeep_firewall::{
+    Configured, UnreachableFallback, normalize_endpoint,
+};
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::base::UnreachableFallback as ArgsFallback;
+use betterlite_guardrails::deepkeep::error::DeepKeepError;
+use betterlite_guardrails::deepkeep::{DeepKeepGuardrail, InputType, Inputs, RequestContext};
+use betterlite_guardrails::generic_guardrail_api::contract::call_and_trace_ids;
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
+use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
+use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
+use betterlite_guardrails::third_party_init_a::deepkeep::DeepKeepArgs;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use super::super::live::LiveGuardrail;
+use super::super::ports::ClassPorts;
+use super::{decode_rows, encode_rows, shared_environment};
+
+const PREFIX: &str = "guardrails.0.litellm_params";
+const LITELLM_VERSION: &str = "1.105.1";
+
+pub(super) fn build(
+    ports: &ClassPorts,
+    args: &DeepKeepArgs,
+    base: &GuardrailBase,
+) -> Result<LiveGuardrail, ApplyVendorError> {
+    let environment = shared_environment(ports);
+    let api_key = SecretString::from(required_value(
+        args.api_key
+            .as_ref()
+            .map(|key| key.expose_secret().to_owned()),
+        "DEEPKEEP_API_KEY",
+        PREFIX,
+        "api_key",
+        &environment,
+    )?);
+    let api_base = normalize_endpoint(&required_value(
+        args.api_base.clone(),
+        "DEEPKEEP_API_BASE",
+        PREFIX,
+        "api_base",
+        &environment,
+    )?);
+    let deepkeep_firewall_id = required_value(
+        args.firewall_id.clone(),
+        "DEEPKEEP_FIREWALL_ID",
+        PREFIX,
+        "deepkeep_firewall_id",
+        &environment,
+    )?;
+    let timeout = resolve_timeout(args.timeout, PREFIX, &environment)?;
+    let guard = DeepKeepGuardrail {
+        settings: Configured {
+            guardrail_name: args.name.clone(),
+            api_key,
+            api_base,
+            deepkeep_firewall_id,
+            unreachable_fallback: match args.unreachable_fallback {
+                ArgsFallback::FailClosed => UnreachableFallback::FailClosed,
+                ArgsFallback::FailOpen => UnreachableFallback::FailOpen,
+            },
+            timeout,
+        },
+        client: ports.client.client.clone(),
+    };
+    Ok(LiveGuardrail::Vendor(Box::new(DeepKeepHook {
+        guard,
+        base: base.clone(),
+    })))
+}
+
+vendor_hook!(DeepKeepHook { guard: DeepKeepGuardrail, base: GuardrailBase }; "DeepKeepGuardrail";
+(inputs, data, input_type, log) {
+    let body = match data.get("body") {
+        Some(GuardrailValue::Object(fields)) => fields.clone(),
+        _ => Object::new(),
+    };
+    let dynamic_params = self.base.dynamic_request_body_params(&body)?;
+    let request_inputs = Inputs {
+        texts: inputs.texts.clone().unwrap_or_default(),
+        images: inputs.images.as_ref().map(|images| {
+            images
+                .iter()
+                .map(|image| GuardrailValue::Text(image.clone()))
+                .collect()
+        }),
+        tools: inputs.tools.as_deref().map(encoded_rows).transpose()?,
+        tool_calls: inputs.tool_calls.clone(),
+        structured_messages: inputs
+            .structured_messages
+            .as_deref()
+            .map(encoded_rows)
+            .transpose()?,
+        model: inputs.model.clone(),
+    };
+    let (litellm_call_id, litellm_trace_id) = call_and_trace_ids(log.as_deref());
+    let context = RequestContext {
+        request_data: (*data).clone(),
+        input_type: match input_type {
+            GuardrailInputType::Request => InputType::Request,
+            GuardrailInputType::Response => InputType::Response,
+        },
+        litellm_call_id,
+        litellm_trace_id,
+        litellm_version: LITELLM_VERSION.to_owned(),
+        dynamic_params,
+    };
+    match self.guard.apply(request_inputs, context).await {
+        Ok(processed) => Ok(GuardrailApiInputs {
+            texts: Some(processed.texts),
+            images: processed.images.as_deref().map(decoded_rows).transpose()?,
+            tools: processed.tools.as_deref().map(decoded_rows).transpose()?,
+            tool_calls: processed.tool_calls,
+            structured_messages: processed
+                .structured_messages
+                .as_deref()
+                .map(decoded_rows)
+                .transpose()?,
+            model: None,
+            stream_holdback_chars: None,
+        }),
+        Err(DeepKeepError::Blocked { reason }) => Err(GuardrailFailure::GuardrailRaised {
+            guardrail_name: Some("deepkeep".to_owned()),
+            message: reason,
+            wrap_default_message: false,
+            status_code: 400,
+            blocked_content: true,
+        }),
+        Err(error) => Err(GuardrailFailure::Http {
+            status: 500,
+            detail: format!("DeepKeep guardrail API failed: {error}"),
+        }),
+    }
+});
+
+fn encoded_rows<T: Serialize>(rows: &[T]) -> Result<Vec<GuardrailValue>, GuardrailFailure> {
+    encode_rows(rows).map_err(|error| GuardrailFailure::Other(error.to_string()))
+}
+
+fn decoded_rows<T: DeserializeOwned>(rows: &[GuardrailValue]) -> Result<Vec<T>, GuardrailFailure> {
+    decode_rows(rows).map_err(|error| GuardrailFailure::Other(error.to_string()))
+}

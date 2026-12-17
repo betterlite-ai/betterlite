@@ -10,27 +10,25 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::generic_guardrail_api::{
-    DEFAULT_TIMEOUT, GenericGuardrailAPI, GenericGuardrailAPIError,
+use crate::generic_guardrail_api::contract::{
+    GenericApiGuardrail, LITELLM_VERSION as CONTRACT_VERSION,
 };
+use crate::generic_guardrail_api::{DEFAULT_TIMEOUT, GenericGuardrailAPI};
 use crate::generic_guardrail_contracts::{
     GenericGuardrailAPISettings, GuardrailExtraValue, GuardrailInputType,
 };
 use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
-use outcome::{blocked_failure, inputs_from_response};
 
 pub mod init;
-mod outcome;
-mod request;
 mod tests;
 
 pub const GUARDRAIL_NAME: &str = "qostodian_nexus";
 pub const DEFAULT_API_BASE: &str = "http://nexus:8800";
 pub const API_BASE_VARIABLE: &str = "QOSTODIAN_NEXUS_API_BASE";
 pub const GUARDRAIL_PATH: &str = "/beta/litellm_basic_guardrail_api";
-pub const LITELLM_VERSION: &str = "1.105.1";
+pub const LITELLM_VERSION: &str = CONTRACT_VERSION;
 pub const NEXUS_HEADERS: [&str; 4] = [
     "x-qostodian-nexus-identifiers-trace",
     "x-qostodian-nexus-identifiers-source",
@@ -112,6 +110,7 @@ impl QostodianNexus {
             generic: GenericGuardrailAPI {
                 api_key,
                 api_base,
+                headers: BTreeMap::new(),
                 settings,
                 provider_params,
                 client,
@@ -131,18 +130,30 @@ impl GuardrailContract for QostodianNexus {
         input_type: GuardrailInputType,
         logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        let request = request::request_for(
-            self,
-            &inputs,
-            request_data,
-            input_type,
-            logging_obj.as_deref(),
-        );
+        // qohash tests read nexus.generic directly, so the wrapper must see its current settings on each call
+        let guardrail = GenericApiGuardrail {
+            generic: self.generic.clone(),
+            extra_headers: self.extra_headers.clone(),
+        };
         async move {
-            match self.generic.apply_guardrail(request).await {
-                Ok(response) => Ok(inputs_from_response(response)),
-                Err(GenericGuardrailAPIError::Blocked { reason }) => Err(blocked_failure(&reason)),
-                Err(error) => Err(GuardrailFailure::Other(error.to_string())),
+            match guardrail
+                .apply_guardrail(inputs, request_data, input_type, logging_obj)
+                .await
+            {
+                Err(GuardrailFailure::GuardrailRaised {
+                    message,
+                    wrap_default_message,
+                    status_code,
+                    blocked_content,
+                    ..
+                }) => Err(GuardrailFailure::GuardrailRaised {
+                    guardrail_name: Some(GUARDRAIL_NAME.to_owned()),
+                    message,
+                    wrap_default_message,
+                    status_code,
+                    blocked_content,
+                }),
+                outcome => outcome,
             }
         }
     }

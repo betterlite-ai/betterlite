@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{Configured, Entry, OptionalParams, RawExtraHeaders, UnreachableFallback};
@@ -51,7 +53,7 @@ impl Entry {
     }
 }
 
-fn required_value<L>(
+pub fn required_value<L>(
     configured: Option<String>,
     variable: &str,
     prefix: &str,
@@ -77,7 +79,7 @@ where
     Ok(resolved)
 }
 
-fn resolve_fallback<L>(
+pub fn resolve_fallback<L>(
     configured: Option<String>,
     prefix: &str,
     lookup: &L,
@@ -95,6 +97,21 @@ where
         return Ok(UnreachableFallback::default());
     }
     UnreachableFallback::try_from(resolved).map_err(|error| super::yaml_error(&path, error))
+}
+
+pub fn resolve_timeout<L>(
+    configured: Option<f64>,
+    prefix: &str,
+    lookup: &L,
+) -> Result<Duration, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    super::timeout::resolve(
+        configured.map(super::timeout::Seconds::Number),
+        &format!("{prefix}.timeout"),
+        lookup,
+    )
 }
 
 fn validate_extra_headers(

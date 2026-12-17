@@ -1,11 +1,50 @@
-#[derive(Clone, Copy, Debug, thiserror::Error)]
-pub enum ApplyVendorError {}
+use betterlite_config::loader::ConfigError;
+use thiserror::Error;
+
+use crate::akto::error::AktoError;
+use crate::block_code_execution::initializer::InitializerError;
+use crate::crowdstrike_aidr::error::CrowdStrikeError;
+use crate::generic_guardrail_api::contract::GenericApiBuildError;
+use crate::grayswan::construction::GraySwanGuardrailSetupError;
+use crate::hiddenlayer::evaluation::error::EvaluationError;
+use crate::promptguard::error::PromptGuardError;
+use crate::qohash::QostodianNexusError;
+use crate::qualifire::error::QualifireError;
+use crate::singulr::settings::SettingsError;
+use crate::zscaler_ai_guard::error::ZscalerAiGuardError;
+
+// one wrapper variant per error a held apply-only vendor constructor can return
+#[derive(Debug, Error)]
+pub enum ApplyVendorError {
+    #[error(transparent)]
+    Akto(#[from] AktoError),
+    #[error(transparent)]
+    BlockCodeExecution(#[from] InitializerError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    CrowdStrike(#[from] CrowdStrikeError),
+    #[error(transparent)]
+    GenericApi(#[from] GenericApiBuildError),
+    #[error(transparent)]
+    GraySwan(#[from] GraySwanGuardrailSetupError),
+    #[error(transparent)]
+    Hiddenlayer(#[from] EvaluationError),
+    #[error(transparent)]
+    PromptGuard(#[from] PromptGuardError),
+    #[error(transparent)]
+    QostodianNexus(#[from] QostodianNexusError),
+    #[error(transparent)]
+    Qualifire(#[from] QualifireError),
+    #[error(transparent)]
+    Singulr(#[from] SettingsError),
+    #[error(transparent)]
+    Zscaler(#[from] ZscalerAiGuardError),
+}
 
 impl ApplyVendorError {
-    // no value exists until B10303 adds a variant, so a mutant of this body never runs
     #[must_use]
-    #[cfg_attr(test, mutants::skip)]
-    pub const fn skips_startup(self) -> bool {
-        match self {}
+    pub const fn skips_startup(&self) -> bool {
+        true
     }
 }
