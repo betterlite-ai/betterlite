@@ -251,7 +251,7 @@ async fn apply_block_code_execution_verdicts_reach_the_caller() {
         panic!("expected a vendor guardrail");
     };
     let mut inputs = text_inputs();
-    inputs.texts = Some(vec!["```python\nprint(1)\n```".to_owned()]);
+    inputs.texts = Some(vec!["run this ```python\nprint(1)\n```".to_owned()]);
     let Err(GuardrailFailure::ModifyResponse(failure)) = hook
         .apply_guardrail(
             inputs,
@@ -261,7 +261,7 @@ async fn apply_block_code_execution_verdicts_reach_the_caller() {
         )
         .await
     else {
-        panic!("expected a fenced python block to be blocked");
+        panic!("expected a request to run a python block to be blocked");
     };
     assert_eq!(
         failure.message,
