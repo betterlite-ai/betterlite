@@ -30,7 +30,6 @@ use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::adapters::prompt_cache::PromptCacheHook;
 use crate::proxy_logging::adapters::skills::SkillsHook;
 use crate::proxy_logging::session_hooks::{SensitiveRoutingHook, SessionBudgetHook, SessionHooks};
-use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_router::handle::RouterHandle;
 
 pub(super) const PRE_CALL_OVERRIDES: HookOverrides = HookOverrides {
@@ -96,27 +95,6 @@ impl BuiltinHooks {
         if let Some(hooks) = installed {
             hooks.register_loggers(registry);
         }
-    }
-}
-
-impl ProxyLogging {
-    // ast-grep-ignore: no-one-line-functions - B8742 registers the hook loggers with this call
-    pub fn register_builtin_loggers(&self, registry: &mut CallbackRegistry) {
-        BuiltinHooks::register_installed(self.builtin_hooks.get(), registry);
-    }
-
-    #[must_use]
-    pub fn skills_hook(&self) -> Option<Arc<SkillsHook>> {
-        self.builtin_hooks
-            .get()
-            .and_then(|hooks| hooks.skills.as_ref().map(Arc::clone))
-    }
-
-    #[must_use]
-    pub fn sensitive_routing(&self) -> Option<Arc<dyn SensitiveRouting>> {
-        self.builtin_hooks
-            .get()
-            .and_then(BuiltinHooks::sensitive_routing)
     }
 }
 

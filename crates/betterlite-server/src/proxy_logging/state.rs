@@ -12,17 +12,20 @@ use crate::failure_hook::ports::FailureLogging;
 use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
+use crate::guardrails::hook_execution::sensitive_route::SensitiveRouting;
 use crate::guardrails::pre_call_hook::PreCallHook;
 use crate::proxy_logging::adapters::builtin::BuiltinHooks;
 use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
 use crate::proxy_logging::adapters::limiter::legacy::slot::{InstalledLimiter, LimiterSlot};
 use crate::proxy_logging::adapters::limiter::release::V3Release;
+use crate::proxy_logging::adapters::skills::SkillsHook;
 use crate::proxy_logging::adapters::{
     HookParts, LimiterHookSet, RuntimeAlertHooks, limiter, live_hooks,
 };
 use crate::proxy_logging::ports::{
     LimiterReleasePort, ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
 };
+pub use crate::proxy_logging::startup::ProxyLoggingUpdate;
 use crate::proxy_logging::startup::StartedFlags;
 use crate::proxy_logging::stream_guardrails::StreamParts;
 use betterlite_auth::auth_cache::AuthCache;
@@ -31,10 +34,7 @@ use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::alert_settings::args::RawAlertingArgs;
-use betterlite_config::sections::alert_settings::digest::RawAlertTypeConfig;
 use betterlite_config::sections::alert_settings::types::{AlertType, SlackAlertingArgs};
-use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -44,7 +44,6 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
-use betterlite_redis::redis_cache::RedisCache;
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 use tokio::sync::OnceCell;
@@ -98,18 +97,6 @@ impl ProxyLoggingParts {
             request_status_writer: None,
         }
     }
-}
-
-// an absent field leaves the stored value alone
-#[derive(Default)]
-pub struct ProxyLoggingUpdate {
-    pub alerting: Option<Vec<AlertDestination>>,
-    pub alerting_threshold: Option<f64>,
-    pub alert_types: Option<Vec<AlertType>>,
-    pub alerting_args: Option<RawAlertingArgs>,
-    pub alert_to_webhook_url: Option<BTreeMap<AlertType, RawWebhookUrl>>,
-    pub alert_type_config: Option<BTreeMap<AlertType, RawAlertTypeConfig>>,
-    pub redis_cache: Option<Arc<RedisCache>>,
 }
 
 pub struct FailureCall<'call> {
@@ -217,6 +204,23 @@ impl ProxyLogging {
     // ast-grep-ignore: no-one-line-functions - B8742 installs the built hooks with this call
     pub fn install_builtin_hooks(&self, hooks: BuiltinHooks) -> Result<(), RegistryError> {
         hooks.install_into(&self.builtin_hooks)
+    }
+
+    // ast-grep-ignore: no-one-line-functions - B8742 registers the hook loggers with this call
+    pub fn register_builtin_loggers(&self, registry: &mut CallbackRegistry) {
+        BuiltinHooks::register_installed(self.builtin_hooks.get(), registry);
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B9825 reads the installed skills hook through this getter
+    pub fn skills_hook(&self) -> Option<Arc<SkillsHook>> {
+        self.builtin_hooks.get()?.skills.as_ref().map(Arc::clone)
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10341 reads the installed routing object through this getter
+    pub fn sensitive_routing(&self) -> Option<Arc<dyn SensitiveRouting>> {
+        self.builtin_hooks.get()?.sensitive_routing()
     }
 
     #[must_use]

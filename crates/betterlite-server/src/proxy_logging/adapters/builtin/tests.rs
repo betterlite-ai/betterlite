@@ -369,7 +369,7 @@ fn builtin_empty_hooks_answer_no_skills_routing_or_entries() {
     };
     assert!(hooks.skills.is_none());
     assert!(hooks.sensitive_routing().is_none());
-    assert!(hooks.entries.get("cache_control_check").is_none());
+    assert!(!hooks.entries.contains_key("cache_control_check"));
 }
 
 fn assert_every_entry_answers_the_same_arc(
@@ -397,8 +397,8 @@ fn builtin_entry_closures_answer_the_same_arc_twice() {
     let hooks = builtin_hooks(builtin_inputs());
     let cache = memory_usage();
     assert_every_entry_answers_the_same_arc(&hooks, &cache);
-    assert!(hooks.entries.get("parallel_request_limiter").is_none());
-    assert!(hooks.entries.get("autorouter_baseline_cache").is_none());
+    assert!(!hooks.entries.contains_key("parallel_request_limiter"));
+    assert!(!hooks.entries.contains_key("autorouter_baseline_cache"));
 }
 
 #[tokio::test]
@@ -820,9 +820,8 @@ fn builtin_getters_answer_none_before_install_and_installed_objects_after() {
         Arc::as_ptr(&built_skills),
         Arc::as_ptr(&original_skills)
     ));
-    let built_routing = hooks.sensitive_routing().expect("the built routing object");
     assert!(addr_eq(
-        Arc::as_ptr(&built_routing),
+        Arc::as_ptr(&hooks.sensitive_routing().expect("the built routing object")),
         Arc::as_ptr(&original_routing)
     ));
     harness
@@ -942,12 +941,13 @@ fn builtin_callbacks_and_getters_share_the_built_objects() {
         Arc::as_ptr(&installed_skills),
         Arc::as_ptr(&original_skills)
     ));
-    let installed_routing = harness
-        .logging
-        .sensitive_routing()
-        .expect("the installed routing object");
     assert!(addr_eq(
-        Arc::as_ptr(&installed_routing),
+        Arc::as_ptr(
+            &harness
+                .logging
+                .sensitive_routing()
+                .expect("the installed routing object")
+        ),
         Arc::as_ptr(&original_routing)
     ));
 }
