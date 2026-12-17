@@ -31,6 +31,8 @@ use tracing_subscriber::filter::LevelFilter;
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 
+pub mod lifespan;
+
 mod tests;
 
 pub const COLLECTOR_JOB_ROLE: &str = "collector";

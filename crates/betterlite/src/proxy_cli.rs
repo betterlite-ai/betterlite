@@ -8,7 +8,7 @@ mod options;
 mod setup;
 mod style;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
