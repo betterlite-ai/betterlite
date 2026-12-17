@@ -10,7 +10,7 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::super::{HookFuture, VendorHook};
-use super::{Calls, caller, caller_id, identified_caller, recorded, vendor_callback};
+use super::{Calls, caller_id, identified_caller, recorded, vendor_callback};
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{HookOverrides, ProxyCallback as _};
@@ -70,7 +70,10 @@ async fn seam_live_moderation_forwards_the_caller() {
         .unwrap_err();
     assert_eq!(failure.to_string(), "blocked");
     assert_eq!(data.get("masked"), Some(&GuardrailValue::Boolean(true)));
-    assert_eq!(recorded(&calls), vec![("moderation", caller("caller-7"))]);
+    assert_eq!(
+        recorded(&calls),
+        vec![("moderation", Some("caller-7".to_owned()))]
+    );
 }
 
 #[tokio::test]
@@ -91,5 +94,8 @@ async fn seam_callback_moderation_writes_back_and_maps_the_failure() {
         }
     );
     assert_eq!(data.get("masked"), Some(&JsonValue::Bool(true)));
-    assert_eq!(recorded(&calls), vec![("moderation", caller("caller-7"))]);
+    assert_eq!(
+        recorded(&calls),
+        vec![("moderation", Some("caller-7".to_owned()))]
+    );
 }

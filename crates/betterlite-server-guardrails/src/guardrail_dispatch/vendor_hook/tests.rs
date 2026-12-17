@@ -35,7 +35,7 @@ use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use super::super::callback::LiveCallback;
@@ -61,7 +61,10 @@ struct Caller {
     user_id: Option<String>,
 }
 
-fn caller_id(key: &UserAPIKeyAuth) -> Option<String> {
+fn caller_id<K>(key: &K) -> Option<String>
+where
+    K: Serialize,
+{
     let text = serde_json::to_string(key).unwrap();
     serde_json::from_str::<Caller>(&text).unwrap().user_id
 }
@@ -163,11 +166,7 @@ impl VendorHook for Recorder {
         &'call self,
         stream: VendorStream<'call>,
     ) -> HookFuture<'call, Option<VendorStream<'call>>> {
-        let mut caller = None;
-        if let Some(GuardrailValue::Text(id)) = stream.key.get("user_id") {
-            caller = Some(id.clone());
-        }
-        self.note("streaming_iterator", caller);
+        self.note("streaming_iterator", caller_id(stream.key));
         Box::pin(async { Ok(None) })
     }
 
@@ -218,20 +217,19 @@ fn vendor_callback(hook: Box<dyn VendorHook>) -> LiveCallback {
 }
 
 fn pre_call_only_base() -> GuardrailBase {
-    let mut settings = GuardrailSettings::default();
-    settings.default_on = true;
-    settings.event_hook = Some(LitellmParamsMode::One("pre_call".to_owned()));
+    let settings = GuardrailSettings {
+        default_on: true,
+        event_hook: Some(LitellmParamsMode::One("pre_call".to_owned())),
+        ..GuardrailSettings::default()
+    };
     GuardrailBase::new(settings, false).unwrap()
 }
 
 fn texts(text: &str) -> GuardrailApiInputs {
-    let mut inputs = GuardrailApiInputs::default();
-    inputs.texts = Some(vec![text.to_owned()]);
-    inputs
-}
-
-fn caller(id: &str) -> Option<String> {
-    Some(id.to_owned())
+    GuardrailApiInputs {
+        texts: Some(vec![text.to_owned()]),
+        ..GuardrailApiInputs::default()
+    }
 }
 
 #[tokio::test]
@@ -248,7 +246,10 @@ async fn seam_live_pre_call_forwards_the_caller() {
         data.get("call_type"),
         Some(&GuardrailValue::Text("acompletion".to_owned()))
     );
-    assert_eq!(recorded(&calls), vec![("pre_call", caller("caller-7"))]);
+    assert_eq!(
+        recorded(&calls),
+        vec![("pre_call", Some("caller-7".to_owned()))]
+    );
 }
 
 #[tokio::test]
@@ -268,7 +269,7 @@ async fn seam_live_post_call_success_forwards_the_caller() {
     assert_eq!(replaced, Some(GuardrailValue::Array(vec![body])));
     assert_eq!(
         recorded(&calls),
-        vec![("post_call_success", caller("caller-7"))]
+        vec![("post_call_success", Some("caller-7".to_owned()))]
     );
 }
 
@@ -280,7 +281,7 @@ async fn seam_live_streaming_chunk_forwards_the_caller() {
     assert_eq!(chunk.unwrap(), Some("part!".to_owned()));
     assert_eq!(
         recorded(&calls),
-        vec![("streaming_chunk", caller("caller-7"))]
+        vec![("streaming_chunk", Some("caller-7".to_owned()))]
     );
 }
 
@@ -304,7 +305,7 @@ async fn seam_live_streaming_iterator_forwards_the_vendor_stream() {
     assert!(live.streaming_iterator(stream).await.unwrap().is_none());
     assert_eq!(
         recorded(&calls),
-        vec![("streaming_iterator", caller("caller-7"))]
+        vec![("streaming_iterator", Some("caller-7".to_owned()))]
     );
 }
 
@@ -465,7 +466,10 @@ async fn seam_callback_pre_call_passes_the_caller() {
         data.get("call_type"),
         Some(&JsonValue::String("acompletion".to_owned()))
     );
-    assert_eq!(recorded(&calls), vec![("pre_call", caller("caller-7"))]);
+    assert_eq!(
+        recorded(&calls),
+        vec![("pre_call", Some("caller-7".to_owned()))]
+    );
 }
 
 #[tokio::test]
@@ -482,7 +486,7 @@ async fn seam_callback_post_call_success_passes_the_caller() {
     assert_eq!(replaced, Some(JsonValue::Array(vec![answer])));
     assert_eq!(
         recorded(&calls),
-        vec![("post_call_success", caller("caller-7"))]
+        vec![("post_call_success", Some("caller-7".to_owned()))]
     );
 }
 
@@ -504,8 +508,8 @@ async fn seam_callback_streaming_chunk_returns_the_vendor_text() {
     assert_eq!(
         recorded(&calls),
         vec![
-            ("streaming_chunk", caller("caller-7")),
-            ("streaming_chunk", caller("caller-7")),
+            ("streaming_chunk", Some("caller-7".to_owned())),
+            ("streaming_chunk", Some("caller-7".to_owned())),
         ]
     );
 }
@@ -554,7 +558,10 @@ async fn seam_pipeline_pre_call_hands_the_caller_to_the_vendor() {
         })
         .await;
     assert_eq!(pre.unwrap(), PreCallOutcome::Text("vendor".to_owned()));
-    assert_eq!(recorded(&calls), vec![("pre_call", caller("caller-7"))]);
+    assert_eq!(
+        recorded(&calls),
+        vec![("pre_call", Some("caller-7".to_owned()))]
+    );
 }
 
 #[tokio::test]
@@ -580,7 +587,7 @@ async fn seam_pipeline_post_call_success_hands_the_caller_to_the_vendor() {
     assert_eq!(post.unwrap(), Some(GuardrailValue::Array(vec![answer])));
     assert_eq!(
         recorded(&calls),
-        vec![("post_call_success", caller("caller-7"))]
+        vec![("post_call_success", Some("caller-7".to_owned()))]
     );
 }
 
@@ -609,8 +616,10 @@ impl GuardrailContract for Plain {}
 
 #[tokio::test]
 async fn seam_contract_hook_forwards_apply_guardrail() {
-    let mut overrides = HookOverrides::default();
-    overrides.apply_guardrail = true;
+    let overrides = HookOverrides {
+        apply_guardrail: true,
+        ..HookOverrides::default()
+    };
     let hook = ContractHook {
         guard: Checked,
         class_name: "QohashGuardrail",

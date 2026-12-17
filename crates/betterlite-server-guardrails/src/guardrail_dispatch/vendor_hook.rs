@@ -19,7 +19,6 @@ use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use futures_util::future::BoxFuture;
 
-use super::live::LiveGuardrail;
 use super::stream::VendorStream;
 use crate::guardrails::callback_caps::traits::HookOverrides;
 
@@ -108,44 +107,5 @@ impl EnvironmentLookup for SharedEnvironment {
 
     fn system_home(&self) -> Option<PathBuf> {
         self.0.system_home()
-    }
-}
-
-impl LiveGuardrail {
-    pub async fn streaming_chunk(
-        &self,
-        key: &UserAPIKeyAuth,
-        response: &str,
-    ) -> Result<Option<String>, GuardrailFailure> {
-        match self {
-            Self::Vendor(hook) => hook.streaming_chunk(key, response).await,
-            Self::ToolPermission(_)
-            | Self::ToolPolicy(_)
-            | Self::Compression
-            | Self::Presidio(_)
-            | Self::SemanticGuard(_)
-            | Self::VigilGuard(_)
-            | Self::Typesafe(_)
-            | Self::Xecguard(_) => Ok(None),
-        }
-    }
-
-    pub fn should_run_guardrail(
-        &self,
-        base: &GuardrailBase,
-        data: &Object,
-        event: GuardrailEventHooks,
-    ) -> Result<bool, GuardrailSelectionError> {
-        match self {
-            Self::Vendor(hook) => hook.should_run_guardrail(base, data, event),
-            Self::ToolPermission(_)
-            | Self::ToolPolicy(_)
-            | Self::Compression
-            | Self::Presidio(_)
-            | Self::SemanticGuard(_)
-            | Self::VigilGuard(_)
-            | Self::Typesafe(_)
-            | Self::Xecguard(_) => base.should_run_guardrail(data, event, &BTreeSet::new()),
-        }
     }
 }

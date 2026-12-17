@@ -3,12 +3,16 @@ use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::callback::{CallbackSpec, GuardrailCallback};
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
+use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
+use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::presidio_runtime::PresidioGuard;
 use betterlite_guardrails::presidio_streams::assembly::StreamAssembly;
 use betterlite_guardrails::semantic_guard_hook::SemanticGuardrail;
@@ -163,10 +167,13 @@ impl LiveGuardrail {
         Ok(Some(body.clone()))
     }
 
-    pub async fn streaming_iterator<'call, A: StreamAssembly>(
+    pub async fn streaming_iterator<'call, A>(
         &'call self,
         stream: StreamCall<'call, A>,
-    ) -> Result<Option<StreamCall<'call, A>>, GuardrailFailure> {
+    ) -> Result<Option<StreamCall<'call, A>>, GuardrailFailure>
+    where
+        A: StreamAssembly,
+    {
         match (self, stream) {
             (Self::Vendor(hook), StreamCall::Vendor(vendor)) => {
                 let handed = hook.streaming_iterator(vendor).await?;
@@ -213,6 +220,43 @@ impl LiveGuardrail {
             return hook.moderation(key, data, call_type).await;
         }
         Ok(())
+    }
+
+    pub async fn streaming_chunk(
+        &self,
+        key: &UserAPIKeyAuth,
+        response: &str,
+    ) -> Result<Option<String>, GuardrailFailure> {
+        match self {
+            Self::Vendor(hook) => hook.streaming_chunk(key, response).await,
+            Self::ToolPermission(_)
+            | Self::ToolPolicy(_)
+            | Self::Compression
+            | Self::Presidio(_)
+            | Self::SemanticGuard(_)
+            | Self::VigilGuard(_)
+            | Self::Typesafe(_)
+            | Self::Xecguard(_) => Ok(None),
+        }
+    }
+
+    pub fn should_run_guardrail(
+        &self,
+        base: &GuardrailBase,
+        data: &Object,
+        event: GuardrailEventHooks,
+    ) -> Result<bool, GuardrailSelectionError> {
+        match self {
+            Self::Vendor(hook) => hook.should_run_guardrail(base, data, event),
+            Self::ToolPermission(_)
+            | Self::ToolPolicy(_)
+            | Self::Compression
+            | Self::Presidio(_)
+            | Self::SemanticGuard(_)
+            | Self::VigilGuard(_)
+            | Self::Typesafe(_)
+            | Self::Xecguard(_) => base.should_run_guardrail(data, event, &BTreeSet::new()),
+        }
     }
 
     // ast-grep-ignore: no-one-line-functions - the task names this CustomGuardrail default hook and no built class overrides it
