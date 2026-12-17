@@ -137,8 +137,8 @@ out_of_scope:
   - "Building the values: B10378 (reload sources, catalog service, beta loader, config params), B10379 (spend leases), B10380 (deployment sync, port, read-through, cleanup job)."
   - "The config sync group (pass-through, config overlay, runtime overrides): B10377. B10377 edits the same three at-limit functions and the same files, so the two land one after the other."
   - "Reading the group: B8675 passes shared.model_sync.deployment_sync to the config write routes, B379 passes shared.model_sync.auto_router_catalog to its availability route, and B8676's reload routes should build their CatalogReload and BetaHeadersReload over shared.model_sync.cost_map and beta_headers so the routes and the periodic check reload one instance (architect, edges in the planner notes)."
-  - "register_jobs(job_inputs(...)) and the job ports it still needs: not planned in this split; the planner notes list the pieces."
-  - "Installing the SpendRuntime over shared.model_sync.spend_lock: no task owns it yet."
+  - "register_jobs(job_inputs(...)) in start: B10387. The job ports it takes: B10381 (spend balance passes), B10382 (fallback metric, alert sender, reload rows, daily tag commits), B10383 (budget reset phases), B10384 (capture rate, PTU rollup, Prometheus budget), B10385 (FinOps export engines) and B10386 (key rotation and UI session cleanup in the server)."
+  - "Installing the SpendRuntime and the production SpendLogsPort: B10388."
   - "Evicting auto-router catalog entries through the lifespan's DeploymentSync from the team and model delete paths (LiteLLM remove_auto_router_catalog_entries, proxy_server.py L8067-L8071): betterlite-server-management's model_team_assignment AutoRouterCatalog (types.rs L140) has only NoCatalog in production (team_delete/models.rs L14), and no task wires it to DeploymentSync::remove_catalog_entries yet (planner notes)."
 pitfalls:
   - "An eight-line struct literal in outputs(), in_memory() or the Shared builder pushes it past clippy's 40 lines; the Arc clones live in the From impl and offline() for that reason."

@@ -125,8 +125,8 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "Filling the events slot when the server installs its logging wiring, and handing the manager and the slot to the server through Shared: B10375."
-  - "Installing the SpendRuntime itself (SpendRuntimeSettings, the pricing source, the failure and queue sinks, the usage queues) and filling Started.spend_runtime: no task owns it yet (B10298 and B8613 name B8662, whose text does not)."
-  - "The job bodies and registrations that take the manager besides the spend log cleanup: not planned yet, see the planner notes on B10375."
+  - "Installing the SpendRuntime itself (SpendRuntimeSettings, the pricing source, the failure and queue sinks, the usage queues) and filling Started.spend_runtime: B10388."
+  - "The job bodies and registrations that take the manager besides the spend log cleanup: B10381 to B10387."
 pitfalls:
   - "A second PodLockManager anywhere gives the jobs two pod owners, so a reentrant acquire by one does not see the other's lease; build none outside spend_leases."
   - "startup_event gets the usage Redis or the transaction buffer fallback (RedisSelection.buffer), not always RedisSelection.usage; lock with the same one."
