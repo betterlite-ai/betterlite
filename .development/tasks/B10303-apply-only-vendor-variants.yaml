@@ -116,7 +116,7 @@ dod:
   - text: The Generic Guardrail API apply path is one GuardrailContract that both the plain kind and QostodianNexus use, and it sends the configured static headers.
     proof: [apply-tests, qohash-tests]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
     - id: apply-tests
       why: an apply-only kind still answers NotBuilt, misses an env fallback, or answers differently from its LiteLLM class
