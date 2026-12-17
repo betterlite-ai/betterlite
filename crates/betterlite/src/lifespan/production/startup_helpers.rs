@@ -1,22 +1,7 @@
 use std::io;
 use std::sync::{Arc, PoisonError};
 
-use betterlite_config::sections::settings::settings_rules::UI_SETTINGS_FIELDS;
-use betterlite_config::sections::settings::{Section, SettingsStore};
-use betterlite_config::types::Config;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::{auth_reconnect::clock::SystemClock, db_lifecycle::HealthFailureReporter};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server_management::ui_settings_state::projection::GeneralSettingsTarget;
-use betterlite_server_management::ui_settings_state::repository::{
-    DatabaseUiSettingsRepository, UiSettingsRepository,
-};
-use jiff::tz::TimeZoneDatabase;
-use tokio::task::JoinSet;
-use tracing_subscriber::filter::LevelFilter;
-
-use super::{ProductionStartup, PromptDetectors};
-use super::{TimezoneFailure, VERBOSE_TARGETS, config_json_value};
+use super::{ProductionStartup, PromptDetectors, TimezoneFailure, VERBOSE_TARGETS};
 use crate::lifespan::error::StepError;
 use crate::lifespan::ports::{Db, Env, StepResult};
 use crate::proxy_state::ProxyState;
@@ -26,6 +11,16 @@ use crate::startup_checks::database_steps::{
 use crate::startup_checks::detectors::attach_router_to_detectors;
 use crate::startup_checks::ui_settings::sync_ui_settings;
 use crate::verbose_levels::{LevelPlan, LogLevel};
+use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
+use betterlite_config::{types::Config, ui_settings as ui};
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::{auth_reconnect::clock::SystemClock, db_lifecycle::HealthFailureReporter};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_management::ui_settings_state::projection::GeneralSettingsTarget::Store;
+use betterlite_server_management::ui_settings_state::repository::DatabaseUiSettingsRepository;
+use jiff::tz::TimeZoneDatabase;
+use tokio::task::JoinSet;
+use tracing_subscriber::filter::LevelFilter;
 
 pub(super) fn apply_verbose_levels(startup: &ProductionStartup, plan: LevelPlan) {
     let Some(mut targets) = startup.reload.clone_current() else {
@@ -134,21 +129,33 @@ pub(super) async fn attach_prompt_injection(
     Ok(())
 }
 pub(super) fn general_settings_store(cfg: &Config) -> SettingsStore {
-    let general = &cfg.document.general_settings;
-    let values = UI_SETTINGS_FIELDS
-        .into_iter()
-        .chain(["disable_model_info_refresh"])
-        .filter_map(|key| {
-            general
-                .get(key)
-                .map(|value| (key.to_owned(), config_json_value(value)))
-        })
-        .collect();
+    let parts = &cfg.sections;
+    let flag = JsonValue::Bool;
+    let rbac = &parts.management_rbac;
+    let editable = &parts.team_admin_fields.editable_team_fields;
+    let refresh = parts.background_job_settings.disable_model_info_refresh;
+    let mut values = ui::UiSettingsDict::new();
+    for key in cfg.document.general_settings.keys() {
+        let value = match key.as_str() {
+            ui::HEALTH_DETAILS_SETTING => flag(parts.health_readiness.allow_public_details),
+            ui::CLIENT_HEADERS_SETTING => flag(parts.request_headers.forward_client_headers),
+            ui::PROVIDER_HEADERS_SETTING => flag(parts.request_intake.forwarding.general),
+            ui::DISABLE_AGENTS_SETTING => flag(rbac.agents.disabled),
+            ui::TEAM_ADMIN_AGENTS_SETTING => flag(rbac.agents.team_admins_allowed),
+            ui::DISABLE_VECTOR_STORES_SETTING => flag(rbac.vector_stores.disabled),
+            ui::TEAM_ADMIN_VECTOR_STORES => flag(rbac.vector_stores.team_admins_allowed),
+            ui::DISABLE_CUSTOM_KEYS_SETTING => flag(parts.key_access.disable_custom_api_keys),
+            ui::DISABLE_ORG_KEY_GENERATE => flag(parts.org_admin_keys.key_generation_disabled),
+            "disable_model_info_refresh" => JsonValue::from(refresh),
+            "team_admin_editable_team_fields" => JsonValue::from(editable.clone()),
+            _ => continue,
+        };
+        values.insert(key.clone(), value);
+    }
     let mut settings = SettingsStore::from(Section::GeneralSettings);
     settings.load_yaml(values);
     settings
 }
-
 pub(super) async fn ui_settings_step<'run>(
     startup: &'run ProductionStartup,
     db: Db<'run>,
@@ -158,9 +165,7 @@ pub(super) async fn ui_settings_step<'run>(
         store: db.store.as_ref(),
         availability: db.availability.as_ref(),
     };
-    let repository_port: &dyn UiSettingsRepository = &repository;
     let mut settings = general_settings_store(cfg);
-    let target = GeneralSettingsTarget::Store(&mut settings);
-    sync_ui_settings(Some(repository_port), target).await;
+    sync_ui_settings(Some(&repository), Store(&mut settings)).await;
     Ok(startup.retain_live_settings(settings))
 }

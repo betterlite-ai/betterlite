@@ -319,6 +319,54 @@ async fn lifespan_attaches_a_persisted_coordination_redis() {
 }
 
 #[tokio::test]
+async fn lifespan_resolves_the_refresh_flag_before_scheduling() {
+    let pairs = [("DISABLE_REFRESH", "true")];
+    let config = load_config(
+        "general_settings:\n  master_key: sk-test\n  disable_model_info_refresh: os.environ/DISABLE_REFRESH\n",
+        &pairs,
+    );
+    let startup = Arc::new(detached_startup());
+    let mut inputs = lifespan_inputs(config, environment_map(&pairs), Arc::clone(&startup));
+    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    assert!(started.model_info.is_none());
+    assert_eq!(
+        startup
+            .live_general_settings()
+            .get("disable_model_info_refresh"),
+        Some(&JsonValue::Bool(true))
+    );
+    run_shutdown(&inputs, started).await;
+}
+
+#[tokio::test]
+async fn environment_backed_yaml_flags_override_persisted_ui_values() {
+    let fixture = provision().await;
+    let env = startup_database_environment(&fixture);
+    let opened = open_seeded_database(&env).await;
+    let payload = r#"{"forward_llm_provider_auth_headers": true, "disable_key_generate_for_org_admin": false}"#;
+    execute_sql(&opened.handle.store, SQL_INSERT_UI_SETTINGS, &[&payload]).await;
+    let config = load_config(
+        "general_settings:\n  forward_llm_provider_auth_headers: os.environ/FORWARD_AUTH\n  disable_key_generate_for_org_admin: os.environ/DISABLE_KEYS\n",
+        &[("FORWARD_AUTH", "false"), ("DISABLE_KEYS", "true")],
+    );
+    let startup = detached_startup();
+    let settings = startup.ui_settings(&opened.handle, &config).await.unwrap();
+    let live = startup.live_general_settings();
+    assert!(settings.shadows_db_value("forward_llm_provider_auth_headers"));
+    assert!(settings.shadows_db_value("disable_key_generate_for_org_admin"));
+    assert_eq!(
+        live.get("forward_llm_provider_auth_headers"),
+        Some(&JsonValue::Bool(false))
+    );
+    assert_eq!(
+        live.get("disable_key_generate_for_org_admin"),
+        Some(&JsonValue::Bool(true))
+    );
+    close_database(opened).await;
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
 async fn lifespan_retains_persisted_ui_settings_for_serving() {
     let fixture = provision().await;
     let env = startup_database_environment(&fixture);

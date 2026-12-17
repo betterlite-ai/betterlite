@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::env::current_dir;
 use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::settings::settings_rules::UI_SETTINGS_FIELDS;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
@@ -150,9 +152,41 @@ async fn background_health_checks_persist_results_with_a_database() {
 }
 
 #[test]
+fn live_settings_resolve_the_runtime_ui_allowlist() {
+    let config = load_config(
+        "general_settings:
+  allow_public_health_readiness_details: true
+  forward_client_headers_to_llm_api: os.environ/ENABLED
+  forward_llm_provider_auth_headers: os.environ/ENABLED
+  disable_agents_for_internal_users: os.environ/ENABLED
+  allow_agents_for_team_admins: os.environ/ENABLED
+  disable_vector_stores_for_internal_users: os.environ/ENABLED
+  allow_vector_stores_for_team_admins: os.environ/ENABLED
+  disable_custom_api_keys: true
+  disable_key_generate_for_org_admin: os.environ/ENABLED
+  team_admin_editable_team_fields: [max_budget]\n",
+        &[("ENABLED", "true")],
+    );
+    let startup = detached_startup();
+    let settings = startup.general_settings_store(&config);
+    let expected = UI_SETTINGS_FIELDS.map(|key| {
+        let value = if key == "team_admin_editable_team_fields" {
+            JsonValue::Array(vec![JsonValue::String("max_budget".to_owned())])
+        } else {
+            JsonValue::Bool(true)
+        };
+        (key.to_owned(), value)
+    });
+    assert_eq!(settings.resolved(), BTreeMap::from(expected));
+}
+
+#[test]
 fn general_settings_store_omits_secret_values_from_the_live_projection() {
     let startup = detached_startup();
-    let mut config = load_config("", &[]);
+    let mut config = load_config(
+        "general_settings:\n  disable_model_info_refresh: true\n",
+        &[],
+    );
     config_with_general_document(
         &mut config,
         ConfigObject::from([
@@ -259,18 +293,16 @@ async fn model_info_refresh_builds_or_disables(
 
 async fn model_info_refresh_rejects_bad_settings(startup: &ProductionStartup, empty: &Config) {
     let env = environment_map(&[]);
-    let mut malformed = load_config("", &[]);
-    config_with_general_document(
-        &mut malformed,
-        ConfigObject::from([(
-            "disable_model_info_refresh".to_owned(),
-            ConfigValue::Text("yes".to_owned()),
-        )]),
-    );
-    let malformed_settings = startup.general_settings_store(&malformed);
+    let mut malformed_settings = startup.general_settings_store(empty);
+    malformed_settings
+        .insert(
+            "disable_model_info_refresh",
+            JsonValue::String("yes".to_owned()),
+        )
+        .unwrap();
     let error = startup
         .model_info_refresh(ModelInfoRefreshRequest {
-            config: &malformed,
+            config: empty,
             env: &env,
             refresh: None,
             scheduler: None,
