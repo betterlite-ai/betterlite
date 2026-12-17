@@ -106,6 +106,13 @@ fn database_environment(
                 feature: "database token authentication",
             })?;
         applier.apply(launch.environment, toggles)?;
+        // the token port mints only the writer, so a reader that needs its own token would be dropped (B10361)
+        let reader_host = bootstrap.database.database_host_read_replica.as_deref();
+        if bootstrap.reader_url.is_none() && reader_host.is_some_and(|host| !host.is_empty()) {
+            return Err(RunError::Unavailable {
+                feature: "database token authentication for the read replica",
+            });
+        }
     }
     database_env::apply(bootstrap, launch.environment).map_err(|source| RunError::Failure {
         message: source.to_string(),

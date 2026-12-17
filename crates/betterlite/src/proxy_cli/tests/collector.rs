@@ -132,6 +132,52 @@ fn collector_token_auth_writes_the_minted_url_before_startup() {
 }
 
 #[test]
+fn collector_token_auth_refuses_a_read_replica_host_it_cannot_mint() {
+    let collected = collect_on_a_refused_port(
+        &[
+            MASTER_KEY,
+            ("IAM_TOKEN_DB_AUTH", "true"),
+            ("DATABASE_HOST_READ_REPLICA", "replica.internal"),
+            ("DATABASE_USER", "proxy"),
+            ("DATABASE_NAME", "litellm"),
+        ],
+        Some("postgresql://token@db/litellm"),
+    );
+    assert_eq!(collected.outcome.code, ExitCode::from(1));
+    assert!(collected.outcome.stderr.contains(
+        "Error: database token authentication for the read replica is configured but no implementation is installed for it"
+    ));
+    let environment = &collected.outcome.environment;
+    assert!(!environment.contains_key("DATABASE_URL_READ_REPLICA"));
+    assert!(!collected.entries.iter().any(|entry| entry == "jwt_auth"));
+}
+
+#[test]
+fn collector_token_auth_keeps_a_pinned_read_replica_url() {
+    let collected = collect_on_a_refused_port(
+        &[
+            MASTER_KEY,
+            ("IAM_TOKEN_DB_AUTH", "true"),
+            ("DATABASE_HOST_READ_REPLICA", "replica.internal"),
+            (
+                "DATABASE_URL_READ_REPLICA",
+                "postgresql://reader@replica/litellm",
+            ),
+        ],
+        Some("postgresql://token@db/litellm"),
+    );
+    let reader = collected
+        .outcome
+        .environment
+        .get("DATABASE_URL_READ_REPLICA");
+    assert_eq!(
+        reader.map(String::as_str),
+        Some("postgresql://reader@replica/litellm?max_idle_connection_lifetime=60")
+    );
+    assert!(collected.entries.iter().any(|entry| entry == "jwt_auth"));
+}
+
+#[test]
 fn collector_token_auth_without_a_token_port_is_unavailable() {
     let collected =
         collect_on_a_refused_port(&[MASTER_KEY, ("AZURE_POSTGRESQL_AUTH", "true")], None);
