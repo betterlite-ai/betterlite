@@ -143,10 +143,10 @@ pub(crate) fn upstream_exchange(
     request: Option<&UpstreamRequest>,
     response: Option<&UpstreamResponse>,
 ) -> Option<Arc<UpstreamExchange>> {
-    let (request, response) = request.zip(response)?;
+    let (upstream_request, upstream_response) = request.zip(response)?;
     Some(Arc::new(UpstreamExchange {
-        request: request.clone(),
-        status_code: response.status,
+        request: upstream_request.clone(),
+        status_code: upstream_response.status,
     }))
 }
 
