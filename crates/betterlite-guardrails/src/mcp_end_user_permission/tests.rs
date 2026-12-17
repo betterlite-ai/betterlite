@@ -26,13 +26,19 @@ const DIRECT: &str = r#"{"object_permission_id":"perm","mcp_servers":["git"]}"#;
 const REQUEST: &str = r#"{"user_api_key_end_user_id":"sam"}"#;
 
 #[rstest]
-#[case::unset("", true)]
-#[case::null(r#","default_on":null"#, true)]
-#[case::enabled(r#","default_on":true"#, true)]
-#[case::disabled(r#","default_on":false"#, false)]
-fn initializer_keeps_name_mode_and_raw_default(#[case] field: &str, #[case] enabled: bool) {
+#[case::unset("", None, true)]
+#[case::null(r#","default_on":null"#, None, true)]
+#[case::enabled(r#","default_on":true"#, Some(true), true)]
+#[case::disabled(r#","default_on":false"#, Some(false), false)]
+fn initializer_keeps_name_mode_and_raw_default(
+    #[case] field: &str,
+    #[case] raw: Option<bool>,
+    #[case] enabled: bool,
+) {
     let body = format!(r#"{{"guardrail":"mcp_end_user_permission","mode":["pre_call"]{field}}}"#);
     let params = decode_litellm_params(body.as_bytes()).unwrap();
+    assert_eq!(params.raw_default_on, raw);
+    assert_eq!(params.base.fields.default_on, Some(raw.unwrap_or(false)));
     let args = initialize_mcp_end_user_permission(&params, Some("permissions"));
     assert_eq!(args.event_hook, params.mode);
     assert_eq!(args.guardrail_name, "permissions");

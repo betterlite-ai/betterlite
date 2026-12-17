@@ -687,6 +687,8 @@ fn mcp_end_user_permission_arm() {
     )
     .unwrap();
     let params = &entry.litellm_params;
+    assert_eq!(params.raw_default_on, None);
+    assert_eq!(params.base.fields.default_on, Some(false));
     let kind = params.guardrail.as_str();
     let spec = build_hook_spec(kind, params, &entry.guardrail_name, &test_ports())
         .unwrap()
