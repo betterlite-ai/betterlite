@@ -34,6 +34,7 @@ use crate::job_scheduler::BoxFuture;
 use error::LifespanError;
 use ports::ProxyServe;
 use ports::ServeAddress;
+use ports::ServeApp;
 use ports::ShutdownSteps;
 use ports::StartupSteps;
 use shutdown::ShutdownInputs;
@@ -91,15 +92,13 @@ pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> 
         python_hooks,
         ..
     } = inputs;
-    let served = serve
-        .run(
-            config,
-            chat,
-            &environment,
-            ServeAddress { host: &host, port },
-            Arc::clone(&python_hooks),
-        )
-        .await;
+    let app = ServeApp {
+        config,
+        chat,
+        python_hooks: Arc::clone(&python_hooks),
+    };
+    let address = ServeAddress { host: &host, port };
+    let served = serve.run(app, &environment, address).await;
     let steps = ShutdownInputs {
         steps: shutdown.as_ref(),
         python_hooks: python_hooks.as_ref(),

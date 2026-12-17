@@ -12,7 +12,6 @@ use betterlite_guardrails::prompt_injection::hook::{HookCallType, InjectionJudge
 use betterlite_models::billing_text::FormattedPromptData;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
@@ -34,7 +33,7 @@ use crate::job_scheduler::{BoxFuture, SchedulerState};
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::ports::{
-    Env, ProxyServe, ServeAddress, ServeError, ShutdownSteps, StartupSteps,
+    Env, ProxyServe, ServeAddress, ServeApp, ServeError, ShutdownSteps, StartupSteps,
 };
 use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::shutdown::{self as shutdown_lifespan, ShutdownInputs};
@@ -49,11 +48,9 @@ struct NoServe;
 impl ProxyServe for NoServe {
     fn run<'serve>(
         &'serve self,
-        _config: Config,
-        _chat: ChatExecutor,
+        _app: ServeApp,
         _environment: &'serve BTreeMap<String, String>,
         _address: ServeAddress<'serve>,
-        _python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         Box::pin(async { Ok(()) })
     }

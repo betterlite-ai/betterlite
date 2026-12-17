@@ -293,7 +293,7 @@ async fn handoff_proxy_config_from_file() {
     let handoff = start_handoff(with_file).await;
     let state = &handoff.started().proxy_config;
     assert_eq!(state.config_file_path, file);
-    let general = state.snapshot.get("general_settings").unwrap();
+    let general = &state.snapshot["general_settings"];
     assert_eq!(general.get("master_key").unwrap(), "sk-test");
     handoff.stop().await;
 }

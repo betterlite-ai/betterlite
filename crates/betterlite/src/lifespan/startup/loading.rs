@@ -20,7 +20,6 @@ use crate::lifespan::sync_wiring::overlay::proxy_config;
 use crate::lifespan::sync_wiring::values::{SyncValues, sync_values};
 
 pub(super) struct Loaded {
-    pub(super) sync_values: SyncValues,
     pub(super) cache: CacheBoot,
     pub(super) prompts: Prompts,
     pub(super) proxy_config: Arc<ProxyConfigState>,
@@ -34,7 +33,7 @@ pub(super) async fn load(
     config_path: Option<&str>,
 ) -> Result<Loaded, LifespanError> {
     let settings = &runner.inputs.config;
-    let param_cache = settings.sections.config_param_cache.clone();
+    let param_cache = settings.sections.config_param_cache;
     let clock = Arc::clone(&first.clock);
     let values = sync_values(&settings.general_settings, param_cache, clock)?;
     let config_state = file_state(runner, &values, config_path).await?;
@@ -53,7 +52,6 @@ pub(super) async fn load(
     let callbacks = Arc::clone(&shared.callbacks);
     let prompts = load_prompts(&runner.inputs.config, file, callbacks).await?;
     Ok(Loaded {
-        sync_values: values,
         cache,
         prompts,
         proxy_config: config_state,

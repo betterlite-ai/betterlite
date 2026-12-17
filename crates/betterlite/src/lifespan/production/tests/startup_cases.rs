@@ -499,15 +499,8 @@ async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
         .unwrap()
         .expect("the previous cache is kept");
     assert!(Arc::ptr_eq(&selected, &previous));
-    assert_eq!(
-        log.entries(),
-        vec![
-            String::from("spend_counter"),
-            String::from("cli_sso"),
-            String::from("auth"),
-            String::from("config"),
-        ]
-    );
+    let attached = ["spend_counter", "cli_sso", "auth", "config"];
+    assert_eq!(log.entries(), attached);
     select_usage_redis_requires_targets_for_previous_cache(&startup, &previous, &env).await;
 }
 

@@ -16,7 +16,6 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
-use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
@@ -24,7 +23,6 @@ use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
-use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::database_startup::serving::{StartupDatabase, StartupFuture};
@@ -44,7 +42,8 @@ use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
     AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ProxyServe, ServeAddress,
-    ServeError, ShutdownSteps, StartupSteps, StepFuture, TracingSession, UsageRedisInputs,
+    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TracingSession,
+    UsageRedisInputs,
 };
 use crate::proxy_cli::deps::ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,
@@ -297,19 +296,16 @@ impl LifespanRunner for RecordingRunner {
             shutdown.stop_view_setup().await.unwrap();
             let random = StdRng::seed_from_u64(0_u64);
             let chat = chat_executor(&inputs.config, &inputs.environment, random).unwrap();
-            serve
-                .run(
-                    inputs.config,
-                    chat,
-                    &inputs.environment,
-                    ServeAddress {
-                        host: &inputs.host,
-                        port: inputs.port,
-                    },
-                    Arc::clone(&inputs.python_hooks),
-                )
-                .await
-                .unwrap();
+            let app = ServeApp {
+                config: inputs.config,
+                chat,
+                python_hooks: Arc::clone(&inputs.python_hooks),
+            };
+            let address = ServeAddress {
+                host: &inputs.host,
+                port: inputs.port,
+            };
+            serve.run(app, &inputs.environment, address).await.unwrap();
             Ok(())
         })
     }
@@ -655,16 +651,14 @@ pub(crate) struct RecordingServe {
 impl ProxyServe for RecordingServe {
     fn run<'serve>(
         &'serve self,
-        config: Config,
-        _chat: ChatExecutor,
+        app: ServeApp,
         _environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
-        _python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         let ServeAddress { host, port } = address;
         self.recorder.push(format!(
             "serve {host}:{port} models={}",
-            config.model_list.len()
+            app.config.model_list.len()
         ));
         Box::pin(async { Ok(()) })
     }

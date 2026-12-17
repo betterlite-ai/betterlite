@@ -103,14 +103,19 @@ pub struct ServeAddress<'serve> {
     pub port: u16,
 }
 
+// what the server takes over from start
+pub struct ServeApp {
+    pub config: Config,
+    pub chat: ChatExecutor,
+    pub python_hooks: Arc<PythonHooks>,
+}
+
 pub trait ProxyServe: Send + Sync {
     fn run<'serve>(
         &'serve self,
-        config: Config,
-        chat: ChatExecutor,
+        app: ServeApp,
         environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
-        python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>>;
 }
 
@@ -120,12 +125,15 @@ impl ProxyServe for RealProxyServe {
     #[cfg_attr(test, mutants::skip)]
     fn run<'serve>(
         &'serve self,
-        config: Config,
-        chat: ChatExecutor,
+        app: ServeApp,
         _environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
-        python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
+        let ServeApp {
+            config,
+            chat,
+            python_hooks,
+        } = app;
         Box::pin(async move {
             server::run(config, chat, address.host, address.port, python_hooks).await?;
             Ok(())

@@ -49,7 +49,8 @@ pub async fn start(inputs: &mut LifespanInputs) -> Result<Startup, LifespanError
         runner: &mut runner,
         opened: None,
     };
-    match booting.boot(&first).await {
+    // boot's state is about 16 KB, so it lives on the heap instead of in every caller's future
+    match Box::pin(booting.boot(&first)).await {
         Ok(startup) => Ok(startup),
         Err(error) => {
             database::stop_tracked(&tasks, &health_cancel).await;
@@ -195,10 +196,10 @@ fn prometheus_directory(environment: &BTreeMap<String, String>) -> Option<PathBu
 }
 
 fn prometheus_registry(directory: Option<&Path>) -> Result<Arc<CollectorRegistry>, LifespanError> {
-    let Some(directory) = directory else {
+    let Some(folder) = directory else {
         return Ok(Arc::new(CollectorRegistry::default()));
     };
-    let writer = MultiProcessWriter::new(directory.to_path_buf(), process::id())
+    let writer = MultiProcessWriter::new(folder.to_path_buf(), process::id())
         .map_err(|source| LifespanError::Multiprocess { source })?;
     Ok(Arc::new(CollectorRegistry::multiprocess(writer)))
 }

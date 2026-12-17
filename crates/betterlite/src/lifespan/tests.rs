@@ -9,7 +9,6 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::types::Config;
-use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
@@ -24,7 +23,8 @@ use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::feedback;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ProxyServe, ServeAddress, ServeError, ShutdownSteps, StartupSteps,
+    AgentGrantMigration, ProxyServe, ServeAddress, ServeApp, ServeError, ShutdownSteps,
+    StartupSteps,
 };
 use crate::lifespan::startup::{filter, migrations};
 use crate::lifespan::{
@@ -225,13 +225,11 @@ struct FakeServe {
 impl ProxyServe for FakeServe {
     fn run<'serve>(
         &'serve self,
-        config: Config,
-        _chat: ChatExecutor,
+        app: ServeApp,
         environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
-        _python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
-        let models = config.model_list.len();
+        let models = app.config.model_list.len();
         let azure = environment.get("AZURE_API_VERSION");
         let ServeAddress { host, port } = address;
         self.log.push(&format!(

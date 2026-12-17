@@ -152,7 +152,7 @@ impl Handoff {
         prepared.log.entries()
     }
 
-    pub(crate) async fn close(self) {
+    pub(crate) async fn close(&self) {
         finish_run(&self.prepared.recording, Ok(())).await.unwrap();
     }
 }
