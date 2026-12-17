@@ -1,25 +1,59 @@
-use std::sync::PoisonError;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError};
 
+use betterlite_config::types::Config;
+use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
+use betterlite_guardrails::guardrail_registry::handler::{
+    HandlerSettings, InMemoryGuardrailHandler,
+};
+use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
+use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
+use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
+use betterlite_policy::registry::PolicySource;
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_server_guardrails::guardrail_ports::tool_policy::{
+    AuthToolNames, StoreToolPolicies,
+};
+use betterlite_server_ops::policy_runtime::PolicyRuntime;
 
 use super::super::error::ConfigLoadError;
-use super::super::policies::{InitializedPolicies, init_policies};
-use crate::lifespan::router_boot::tests::support::{
-    boolean, config_from, inject, list, number, object, text,
-};
+use super::super::policies::init_policies;
+use crate::lifespan::router_boot::tests::support::{boolean, config_from, inject, number, text};
 
-const MESSAGE: &str = "no policy engine is installed for 'policies'";
+const CONFIGURED: &str = "model_list: []\npolicies:\n  baseline:\n    description: base\n  strict:\n    inherit: baseline\npolicy_attachments:\n  - policy: strict\n    teams: [eng]\n";
 
-fn assert_empty(policies: &InitializedPolicies) {
-    let registry = policies
-        .registry
+fn no_guardrails() -> Arc<GuardrailRuntime<DatabaseGuardrailRows>> {
+    let policies = Arc::new(StoreToolPolicies {
+        registry: Arc::default(),
+    });
+    let names = Arc::new(AuthToolNames::new().expect("the tool routes parse"));
+    let handler = InMemoryGuardrailHandler::new(
+        GuardrailFactories::new(policies, names),
+        Box::new(BTreeMap::<String, String>::new()),
+        HandlerSettings::default(),
+    );
+    let rows = DatabaseGuardrailRows::new(
+        Arc::default(),
+        Arc::default(),
+        redis_config_change_publisher(None),
+    );
+    Arc::new(GuardrailRuntime::new(handler, GuardrailRegistry::new(rows)))
+}
+
+async fn initialized(config: &Config) -> Result<PolicyRuntime, ConfigLoadError> {
+    init_policies(config, no_guardrails(), None).await
+}
+
+fn assert_untouched(runtime: &PolicyRuntime) {
+    let registry = runtime
+        .policies
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     assert!(registry.policies.is_empty());
-    assert!(registry.config_policies.is_empty());
     assert!(!registry.initialized);
     drop(registry);
-    let attachments = policies
+    let attachments = runtime
         .attachments
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -28,77 +62,28 @@ fn assert_empty(policies: &InitializedPolicies) {
     drop(attachments);
 }
 
-async fn refused(value: ConfigValue) -> ConfigLoadError {
-    let mut config = config_from("model_list: []\n");
-    inject(&mut config, "policies", value);
-    init_policies(&config)
-        .await
-        .err()
-        .expect("the policy engine refuses the configured policies")
-}
-
 async fn assert_skipped(value: ConfigValue) {
     let mut config = config_from("model_list: []\n");
     inject(&mut config, "policies", value);
-    let policies = init_policies(&config).await.expect("an inert value skips");
-    assert_empty(&policies);
-}
-
-#[tokio::test]
-async fn a_non_empty_policies_list_stops_startup_with_the_missing_engine_error() {
-    let error = refused(list(vec![object(vec![("policy_name", text("pii"))])])).await;
-    assert!(matches!(
-        &error,
-        ConfigLoadError::MissingPolicyEngine { .. }
-    ));
-    assert_eq!(error.to_string(), MESSAGE);
-}
-
-#[tokio::test]
-async fn a_non_empty_policies_mapping_stops_startup_with_the_missing_engine_error() {
-    let error = refused(object(vec![("pii", object(Vec::new()))])).await;
-    assert_eq!(error.to_string(), MESSAGE);
-}
-
-#[tokio::test]
-async fn a_non_empty_policies_scalar_stops_startup_with_the_missing_engine_error() {
-    let text_error = refused(text("pii")).await;
-    assert_eq!(text_error.to_string(), MESSAGE);
-    let number_error = refused(number(1)).await;
-    assert_eq!(number_error.to_string(), MESSAGE);
+    let runtime = initialized(&config).await.expect("an inert value skips");
+    assert_untouched(&runtime);
 }
 
 #[tokio::test]
 async fn a_missing_policies_key_skips_the_policy_engine() {
-    let config = config_from("model_list: []\n");
-    let policies = init_policies(&config)
+    let runtime = initialized(&config_from("model_list: []\n"))
         .await
         .expect("no policies configured");
-    assert_empty(&policies);
+    assert!(runtime.persistence.is_none());
+    assert_untouched(&runtime);
 }
 
 #[tokio::test]
 async fn empty_or_inert_policies_values_skip_the_policy_engine() {
-    let empty_list = {
-        let mut config = config_from("model_list: []\n");
-        inject(&mut config, "policies", list(Vec::new()));
-        config
-    };
-    assert_empty(
-        &init_policies(&empty_list)
-            .await
-            .expect("an empty list skips"),
-    );
-    let empty_object = {
-        let mut config = config_from("model_list: []\n");
-        inject(&mut config, "policies", object(Vec::new()));
-        config
-    };
-    assert_empty(
-        &init_policies(&empty_object)
-            .await
-            .expect("an empty object skips"),
-    );
+    let runtime = initialized(&config_from("model_list: []\npolicies: {}\n"))
+        .await
+        .expect("an empty mapping skips");
+    assert_untouched(&runtime);
     assert_skipped(ConfigValue::Null).await;
     assert_skipped(boolean(false)).await;
     assert_skipped(text("")).await;
@@ -106,21 +91,46 @@ async fn empty_or_inert_policies_values_skip_the_policy_engine() {
 }
 
 #[tokio::test]
-async fn policies_with_attachments_still_stop_startup_when_the_policies_are_configured() {
-    let mut config = config_from("model_list: []\n");
-    inject(
-        &mut config,
-        "policies",
-        list(vec![object(vec![("policy_name", text("pii"))])]),
-    );
-    inject(
-        &mut config,
-        "policy_attachments",
-        list(vec![object(vec![("policy_name", text("pii"))])]),
-    );
-    let error = init_policies(&config)
+async fn configured_policies_load_into_the_returned_runtime() {
+    let runtime = initialized(&config_from(CONFIGURED))
         .await
-        .err()
-        .expect("the policy engine refuses");
-    assert_eq!(error.to_string(), MESSAGE);
+        .expect("the policies load");
+    let registry = runtime
+        .policies
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let names: Vec<&str> = registry.policies.keys().map(String::as_str).collect();
+    assert_eq!(names, ["baseline", "strict"]);
+    let strict = registry.policies.get("strict").expect("strict loads");
+    assert_eq!(strict.inherit.as_deref(), Some("baseline"));
+    assert_eq!(registry.sources.get("strict"), Some(&PolicySource::Config));
+    drop(registry);
+    let attachments = runtime
+        .attachments
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(attachments.attachments.len(), 1);
+    let attachment = attachments.attachments.first().expect("one attachment");
+    assert_eq!(attachment.policy, "strict");
+    assert_eq!(attachment.teams, Some(vec!["eng".to_owned()]));
+    drop(attachments);
+}
+
+#[tokio::test]
+async fn a_failed_validation_stops_startup() {
+    let config = config_from("model_list: []\npolicies:\n  strict:\n    inherit: missing\n");
+    let error = initialized(&config)
+        .await
+        .map(drop)
+        .expect_err("the unknown parent fails validation");
+    assert!(
+        matches!(error, ConfigLoadError::Policies { .. }),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("the policy engine could not start: "),
+        "{error}"
+    );
 }

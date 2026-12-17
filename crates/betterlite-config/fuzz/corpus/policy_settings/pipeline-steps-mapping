@@ -1,0 +1,6 @@
+policies:
+  tiered:
+    pipeline:
+      mode: pre_call
+      steps:
+        guardrail: strict
