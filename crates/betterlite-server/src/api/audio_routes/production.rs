@@ -5,7 +5,7 @@ mod support;
 mod transcription;
 mod vertex;
 
-use self::support::{AudioContext, call_failure, has_slug};
+use self::support::{AudioContext, has_slug};
 use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
@@ -17,7 +17,7 @@ use betterlite_core::api::transcription_call::dispatch::{
 };
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
 use betterlite_openai::speech::call::{SpeechCall, audio_speech};
 use betterlite_openai::speech::client::SpeechConnection;
@@ -42,9 +42,7 @@ use betterlite_provider::studio_dispatch::MODEL_PREFIX;
 use betterlite_provider::xai_mistral::audio::Audio;
 use betterlite_vertex::token_cache::CredentialCache;
 use indexmap::IndexMap;
-use secrecy::SecretString;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 const OPENAI_MAX_RETRIES: u32 = 2;
 const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
@@ -83,7 +81,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 let reply = audio.speak(request).await;
                 reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
             } else {
-                run_speech(request, speech_connection(deployment), executor).await?
+                run_speech(request, connection_base(deployment), executor).await?
             };
             return Ok(ServedSpeech {
                 content_type: response.content_type,
@@ -173,28 +171,13 @@ fn openai_model<'deployment>(
     }
     Ok(None)
 }
-pub(super) struct ConnectionBase {
-    pub(super) api_key: Option<SecretString>,
-    pub(super) api_base: Option<String>,
-    pub(super) timeout: Duration,
-    pub(super) max_retries: u32,
-}
-pub(super) fn connection_base(deployment: &ChatDeployment) -> ConnectionBase {
+pub(super) fn connection_base(deployment: &ChatDeployment) -> SpeechConnection {
     let api_base = Some(deployment.api_base.clone()).filter(|base| !base.is_empty());
-    ConnectionBase {
+    SpeechConnection {
         api_key: deployment.api_key.clone(),
         api_base,
         timeout: deployment.timeout,
         max_retries: OPENAI_MAX_RETRIES,
-    }
-}
-fn speech_connection(deployment: &ChatDeployment) -> SpeechConnection {
-    let base = connection_base(deployment);
-    SpeechConnection {
-        api_key: base.api_key,
-        api_base: base.api_base,
-        timeout: base.timeout,
-        max_retries: base.max_retries,
         organization: deployment.organization.clone(),
         project: None,
         environment_organization: None,
@@ -265,6 +248,18 @@ fn unsupported(deployment: &ChatDeployment) -> AudioFailure {
     let model = &deployment.litellm_model;
     let reason = format!("betterlite does not serve {model} audio requests yet");
     AudioFailure::Other(generic_failure(reason, None, None, Some(400), None))
+}
+fn call_failure(error: ChatError) -> AudioFailure {
+    if let ChatError::UnknownModel { model } = error {
+        return AudioFailure::Other(generic_failure(
+            format!("no model_list entry is named {model}"),
+            None,
+            Some(String::from("model")),
+            Some(400),
+            None,
+        ));
+    }
+    AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
 }
 fn status_failure(status: StatusError) -> AudioFailure {
     AudioFailure::Other(generic_failure(

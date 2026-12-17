@@ -9,13 +9,12 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::api::rerank_operations::logging;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
-use crate::api::audio_routes::calls::{AudioFailure, generic_failure};
 use crate::state::ServerState;
 
 pub(super) struct Routing {
@@ -113,19 +112,6 @@ pub(super) fn has_slug(model: &str, slugs: &[&str]) -> bool {
         .split('/')
         .next()
         .is_some_and(|slug| slugs.contains(&slug))
-}
-
-pub(super) fn call_failure(error: ChatError) -> AudioFailure {
-    if let ChatError::UnknownModel { model } = error {
-        return AudioFailure::Other(generic_failure(
-            format!("no model_list entry is named {model}"),
-            None,
-            Some(String::from("model")),
-            Some(400),
-            None,
-        ));
-    }
-    AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
 }
 
 // OpenAI and Studio need only the executor. Other providers use the server's shared services.
