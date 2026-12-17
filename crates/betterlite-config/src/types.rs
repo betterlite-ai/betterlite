@@ -188,7 +188,7 @@ fn append_merge<E: DeserializeError>(dst: &mut ConfigObject, value: ConfigValue)
         ConfigValue::List(items) => {
             for item in items.into_iter().rev() {
                 let ConfigValue::Object(entries) = item else {
-                    return Err(merge_error());
+                    return Err(E::custom(MERGE_VALUE_ERROR));
                 };
                 dst.extend(entries);
             }
@@ -196,14 +196,12 @@ fn append_merge<E: DeserializeError>(dst: &mut ConfigObject, value: ConfigValue)
         ConfigValue::Null
         | ConfigValue::Bool(_)
         | ConfigValue::Number(_)
-        | ConfigValue::Text(_) => return Err(merge_error()),
+        | ConfigValue::Text(_) => return Err(E::custom(MERGE_VALUE_ERROR)),
     }
     Ok(())
 }
 
-fn merge_error<E: DeserializeError>() -> E {
-    E::custom("expected a mapping or a sequence of mappings for this merge key")
-}
+const MERGE_VALUE_ERROR: &str = "expected a mapping or a sequence of mappings for this merge key";
 
 #[derive(Debug, Clone)]
 pub struct ModelDeployment {
