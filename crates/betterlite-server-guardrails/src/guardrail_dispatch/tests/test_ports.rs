@@ -28,7 +28,9 @@ use futures_util::future::BoxFuture;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use super::super::ports::{ClassPorts, StreamParts, VertexCredentials, load_stream_parts};
+use super::super::ports::{
+    ClassPortInputs, ClassPorts, StreamParts, VertexCredentials, load_stream_parts,
+};
 use super::super::semantic::EmbedderSlot;
 use crate::guardrails::catalog_apply::ports::NoSpans;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
@@ -128,11 +130,10 @@ pub(in crate::guardrail_dispatch) fn clock() -> Arc<dyn InvocationClock> {
     Arc::new(TestClock)
 }
 
-pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {
+pub(in crate::guardrail_dispatch) fn inputs() -> ClassPortInputs {
     let (client, aws) = outbound();
     let clock = clock();
-    ClassPorts {
-        stream_parts: stream_parts(),
+    ClassPortInputs {
         client,
         tls: TlsPolicy {
             verification: Verification::Enabled,
@@ -170,4 +171,8 @@ pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {
         legacy_guardrails: legacy_guardrails::Settings::default(),
         add_function_to_prompt: false,
     }
+}
+
+pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {
+    inputs().with_stream_parts(stream_parts())
 }

@@ -130,6 +130,19 @@ fn ports() -> ClassPortInputs {
     }
 }
 
+#[test]
+fn guardrail_stream_parts_build_the_bundled_counter_and_redactor() {
+    let parts = super::super::super::guardrail_classes::stream_parts()
+        .expect("the bundled stream services build");
+    assert!(format!("{:?}", parts.counter.engine).contains("Tiktoken"));
+    assert_eq!(
+        parts
+            .redactor
+            .redact_string("api_key='sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"),
+        "REDACTED'"
+    );
+}
+
 pub(crate) fn config_with_lookup(source: &str, pairs: &[(&str, &str)]) -> Config {
     ConfigLoader {
         lookup: environment(pairs),

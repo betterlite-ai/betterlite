@@ -34,7 +34,7 @@ use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrail_dispatch::classes::GuardrailClasses;
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::stream::VendorStream;
-use crate::guardrail_dispatch::tests::test_ports::{clock, ports, stream_parts};
+use crate::guardrail_dispatch::tests::test_ports::{clock, inputs, ports, stream_parts};
 use crate::guardrail_dispatch::tests::{install, runtime};
 use crate::guardrail_dispatch::vendor_hook::{HookFuture, VendorHook};
 use crate::guardrails::callback_caps::caps::IteratorKind;
@@ -451,6 +451,13 @@ fn analyzed(probe: &ProbeServer) -> Vec<String> {
 #[test]
 fn bridge_unix_seconds_uses_the_invocation_clock() {
     assert_eq!(unix_seconds(clock().as_ref()), 0_i64);
+}
+
+#[test]
+fn bridge_class_ports_keep_the_injected_stream_parts() {
+    let parts = stream_parts();
+    let ports = inputs().with_stream_parts(Arc::clone(&parts));
+    assert!(Arc::ptr_eq(&ports.stream_parts, &parts));
 }
 
 #[tokio::test]
