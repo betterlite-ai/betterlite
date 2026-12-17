@@ -15,6 +15,7 @@ use betterlite_db::database_refresh_loop::minting::DatabaseTokenMinter;
 use betterlite_db::database_tokens::provider::{
     AzureProviderFactory, AzureTokenProvider, RdsTokenProvider,
 };
+use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_db::database_tokens::strategy::{
     CONFLICTING_TOKEN_AUTH_MESSAGE, DatabaseTokenError, TokenProviders, resolve,
 };
@@ -165,27 +166,8 @@ pub fn production_token_providers(
     runtime: Handle,
 ) -> Result<TokenProviders<SdkAzureTokens<AzureHttp>>, ProductionTokenError> {
     let toggles = config.sections.database_tokens.toggles;
-    if toggles.iam_token_db_auth && toggles.azure_postgresql_auth {
-        return Err(ProductionTokenError::Strategy {
-            source: DatabaseTokenError::Conflict {
-                message: CONFLICTING_TOKEN_AUTH_MESSAGE,
-            },
-        });
-    }
-    let grants = if toggles.azure_postgresql_auth {
-        let proxy = Arc::new(
-            ProxyPolicy::resolve(&config.litellm_settings.proxy_trust, environment)
-                .map_err(|source| ProductionTokenError::Proxy { source })?,
-        );
-        let http = ProxiedClient::outbound(&proxy)
-            .map_err(|source| ProductionTokenError::Http { source })?;
-        Some(
-            azure_grants(config, environment, &http, &runtime)
-                .map_err(|source| ProductionTokenError::AzureSetup { source })?,
-        )
-    } else {
-        None
-    };
+    reject_conflicting_toggles(toggles)?;
+    let grants = production_azure_grants(config, environment, runtime, toggles)?;
     let azure = Arc::new(SdkAzureTokens {
         grants,
         environment: ChainEnvironment::from_settings(
@@ -210,28 +192,59 @@ pub fn production_credentials(
     runtime: Handle,
 ) -> Result<MintedCredentials<DatabaseTokenMinter<SdkAzureTokens<AzureHttp>>>, ProductionTokenError>
 {
-    let providers = production_token_providers(config, environment, runtime)?;
-    let toggles = config.sections.database_tokens.toggles;
-    let auth =
-        resolve(toggles, &providers).map_err(|source| ProductionTokenError::Strategy { source })?;
-    let writer_token_auth = if config.sections.database_tokens.pooled_database_url {
-        None
-    } else {
-        auth.as_ref().map(|auth| auth.kind())
-    };
-    let reader_token_auth = auth.as_ref().map(|auth| auth.kind());
-    let endpoints = &config.sections.database_urls.endpoints;
-    Ok(MintedCredentials {
-        minter: Arc::new(DatabaseTokenMinter { auth }),
-        writer_token_auth,
-        reader_token_auth,
-        writer_endpoint: WriterEndpoint {
-            host: endpoints.database_host.clone(),
-            port: endpoints.database_port.clone(),
-            user: endpoints.database_user.clone(),
-            name: endpoints.database_name.clone(),
-            schema: endpoints.database_schema.clone(),
-        },
-        clock: Arc::new(SystemClock),
+    production_token_providers(config, environment, runtime).and_then(|providers| {
+        let auth = resolve(config.sections.database_tokens.toggles, &providers)
+            .map_err(|source| ProductionTokenError::Strategy { source })?;
+        let writer_token_auth = if config.sections.database_tokens.pooled_database_url {
+            None
+        } else {
+            auth.as_ref().map(|auth| auth.kind())
+        };
+        let reader_token_auth = auth.as_ref().map(|auth| auth.kind());
+        let endpoints = &config.sections.database_urls.endpoints;
+        Ok(MintedCredentials {
+            minter: Arc::new(DatabaseTokenMinter { auth }),
+            writer_token_auth,
+            reader_token_auth,
+            writer_endpoint: WriterEndpoint {
+                host: endpoints.database_host.clone(),
+                port: endpoints.database_port.clone(),
+                user: endpoints.database_user.clone(),
+                name: endpoints.database_name.clone(),
+                schema: endpoints.database_schema.clone(),
+            },
+            clock: Arc::new(SystemClock),
+        })
     })
+}
+
+fn reject_conflicting_toggles(toggles: TokenToggles) -> Result<(), ProductionTokenError> {
+    if toggles.iam_token_db_auth && toggles.azure_postgresql_auth {
+        return Err(ProductionTokenError::Strategy {
+            source: DatabaseTokenError::Conflict {
+                message: CONFLICTING_TOKEN_AUTH_MESSAGE,
+            },
+        });
+    }
+    Ok(())
+}
+
+fn production_azure_grants(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    runtime: Handle,
+    toggles: TokenToggles,
+) -> Result<Option<Arc<SdkAzureGrants<AzureHttp>>>, ProductionTokenError> {
+    if !toggles.azure_postgresql_auth {
+        return Ok(None);
+    }
+    let proxy = Arc::new(
+        ProxyPolicy::resolve(&config.litellm_settings.proxy_trust, environment)
+            .map_err(|source| ProductionTokenError::Proxy { source })?,
+    );
+    let http =
+        ProxiedClient::outbound(&proxy).map_err(|source| ProductionTokenError::Http { source })?;
+    let grants = azure_grants(config, environment, &http, &runtime)
+        .map_err(|source| ProductionTokenError::AzureSetup { source })?;
+    Ok(Some(grants))
 }

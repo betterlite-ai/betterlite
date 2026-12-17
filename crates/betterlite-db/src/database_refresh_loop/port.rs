@@ -155,30 +155,51 @@ where
             return Ok(None);
         }
         let endpoint = self.endpoint()?;
-        let Some(token) = self
+        let token = self
             .minter
             .token(&endpoint)
-            .map_err(|source| RefreshError::Mint { source })?
-        else {
-            return Ok(None);
-        };
-        self.publish_token(endpoint, token)
+            .map_err(|source| RefreshError::Mint { source })?;
+        self.publish_minted(Some(endpoint), Ok(token))
     }
 
     async fn mint_and_publish_blocking(
         &self,
     ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
-        if self.auth_kind.is_none() {
+        let endpoint = self.endpoint_for_mint()?;
+        let minted = self.mint_blocking(endpoint.as_ref()).await;
+        self.publish_minted(endpoint, minted)
+    }
+
+    async fn mint_blocking(
+        &self,
+        endpoint: Option<&IAMEndpoint>,
+    ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
+        let Some(endpoint) = endpoint else {
             return Ok(None);
-        }
-        let endpoint = self.endpoint()?;
-        let token = mint_blocking(Arc::clone(&self.minter), endpoint.clone())
+        };
+        mint_blocking(Arc::clone(&self.minter), endpoint.clone())
             .await
             .map_err(|error| match error {
                 BlockingMintError::Join(source) => RefreshError::MintJoin { source },
                 BlockingMintError::Mint(source) => RefreshError::Mint { source },
-            })?;
-        let Some(token) = token else {
+            })
+    }
+
+    fn endpoint_for_mint(
+        &self,
+    ) -> Result<Option<IAMEndpoint>, RefreshError<P::Error, C, M::Error>> {
+        self.auth_kind.map(|_| self.endpoint()).transpose()
+    }
+
+    fn publish_minted(
+        &self,
+        endpoint: Option<IAMEndpoint>,
+        minted: Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>>,
+    ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
+        let Some(endpoint) = endpoint else {
+            return Ok(None);
+        };
+        let Some(token) = minted? else {
             return Ok(None);
         };
         self.publish_token(endpoint, token)
