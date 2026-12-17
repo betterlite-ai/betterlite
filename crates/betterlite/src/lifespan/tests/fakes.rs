@@ -197,6 +197,11 @@ impl RecordingStartup {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(opened.fixture);
+        let store = Some(Arc::clone(&opened.database.handle.store));
+        *self
+            .opened_store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = store;
         Ok(Some(opened.database))
     }
 
@@ -289,14 +294,9 @@ impl StartupSteps for RecordingStartup {
 
     fn migrations<'run>(
         &'run self,
-        database: &'run DatabaseHandle,
+        _database: &'run DatabaseHandle,
         _config: &'run Config,
     ) -> BoxFuture<'run, Result<(), StepError>> {
-        let store = Some(Arc::clone(&database.store));
-        *self
-            .opened_store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = store;
         self.log_step(StartupStep::Migrations)
     }
 
