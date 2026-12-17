@@ -14,6 +14,7 @@ use super::error::SyncWiringError;
 use super::values::SyncValues;
 use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
+use crate::db_config_overlay::error::OverlayError;
 use crate::db_config_overlay::port::{OverlayParts, OverlayPortAdapter};
 use crate::db_config_overlay::reload::{finish_reload, reload_stores};
 use crate::db_config_overlay::route_installer::RouteInstaller;
@@ -62,7 +63,7 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
         general
             .insert(PASS_THROUGH_ENDPOINTS, JsonValue::Array(startup.clone()))
             .map_err(|source| SyncWiringError::Overlay {
-                source: source.into(),
+                source: OverlayError::from(source),
             })?;
     }
     let resolved_startup = (inputs.file_config.clone(), OidcTokenCache::default());
