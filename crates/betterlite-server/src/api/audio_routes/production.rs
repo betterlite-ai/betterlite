@@ -13,6 +13,7 @@ use super::calls::{
     TranscriptionCallInput, generic_failure,
 };
 use crate::routing::simple_shuffle::pick_deployment;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
@@ -81,6 +82,30 @@ pub(crate) fn connection_base(deployment: &ChatDeployment) -> SpeechConnection {
         shared_session: None,
     }
 }
+async fn plain_speech(
+    executor: &ChatExecutor,
+    state: Option<&ServerState>,
+    deployment: &ChatDeployment,
+    request: SpeechRequest<'_>,
+    voxtral: bool,
+) -> Result<ServedSpeech, AudioFailure> {
+    let response = if voxtral {
+        let config = &state.ok_or_else(|| unsupported(deployment))?.config;
+        let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
+        let reply = audio.speak(request).await;
+        reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
+    } else {
+        run_speech(request, connection_base(deployment), executor)
+            .await
+            .map_err(speech_failure)?
+    };
+    Ok(ServedSpeech {
+        content_type: response.content_type,
+        body: response.body,
+        model_id: deployment.model_id.clone(),
+        api_base: deployment.api_base.clone(),
+    })
+}
 pub(crate) struct ProductionCalls<Context> {
     pub(crate) executor: Arc<Context>,
     pub(crate) vertex_mint: CredentialCache,
@@ -102,22 +127,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 voice: call.voice,
                 options: call.options,
             };
-            let response = if voxtral.is_some() {
-                let config = &state.ok_or_else(|| unsupported(deployment))?.config;
-                let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
-                let reply = audio.speak(request).await;
-                reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
-            } else {
-                run_speech(request, connection_base(deployment), executor)
-                    .await
-                    .map_err(speech_failure)?
-            };
-            return Ok(ServedSpeech {
-                content_type: response.content_type,
-                body: response.body,
-                model_id: deployment.model_id.clone(),
-                api_base: deployment.api_base.clone(),
-            });
+            return plain_speech(executor, state, deployment, request, voxtral.is_some()).await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         speech::speech(server, call, deployment).await
