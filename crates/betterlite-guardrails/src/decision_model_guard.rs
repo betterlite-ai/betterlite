@@ -5,6 +5,7 @@ mod text;
 mod verdict;
 
 use std::collections::{BTreeMap, HashMap};
+use std::iter::from_fn;
 use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,7 +22,6 @@ use tokio::sync::{Mutex, Semaphore};
 
 use self::call::{CallError, Decisions};
 use self::init::{DecisionModelArgs, StartError};
-use self::text::{chunks, screen_texts};
 use self::verdict::{Scores, Verdict};
 use crate::generic_guardrail_contracts::GuardrailInputType;
 use crate::guardrail_base::GuardrailBase;
@@ -35,7 +35,7 @@ use crate::guardrail_records::record::{
 use crate::hook_registry::wire::DECISION_MODEL;
 
 pub struct DecisionModelGuardrail<C> {
-    pub base: GuardrailBase,
+    base: GuardrailBase,
     args: DecisionModelArgs,
     calls: C,
     questions: Vec<DecisionQuestion>,
@@ -98,9 +98,9 @@ impl<C: Decisions> DecisionModelGuardrail<C> {
         scores: &mut Scores<'_>,
         first_error: &mut Option<CallError<C::Error>>,
     ) {
-        let calls = chunks(text, self.args.max_input_chars).map(|part| self.ask(part, limit));
-        let mut results =
-            stream::iter(calls).buffered(self.args.max_concurrent_decision_calls.get());
+        let mut parts = text::chunks(text, self.args.max_input_chars);
+        let calls = stream::iter(from_fn(|| Some(self.ask(parts.next()?, limit))));
+        let mut results = calls.buffered(self.args.max_concurrent_decision_calls.get());
         while let Some(result) = results.next().await {
             match result {
                 Ok(answers) => scores.add(&answers),
@@ -224,7 +224,7 @@ impl<C: Decisions> GuardrailContract for DecisionModelGuardrail<C> {
         _input_type: GuardrailInputType,
         logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> Result<GuardrailApiInputs, GuardrailFailure> {
-        let texts = screen_texts(&inputs);
+        let texts = text::screen_texts(&inputs);
         if texts.is_empty() {
             return Ok(inputs);
         }
