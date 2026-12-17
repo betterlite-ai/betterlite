@@ -62,30 +62,27 @@ const MERGE_KEY: &str = "<<";
 
 impl LoadedDocument {
     pub fn from_source(source: &str) -> Result<Self, ConfigError> {
-        // validate with Merge first: LastWins collapses duplicate integer keys before the visitor
-        if let Err(yaml_error) = serde_saphyr::from_str_with_options::<Option<ConfigObject>>(
-            source,
-            serde_saphyr::options! {
-                merge_keys: MergeKeyPolicy::Merge,
-            },
-        ) {
+        // validate with default policies first: the visitor parse allows repeated merge keys
+        if let Err(yaml_error) = serde_saphyr::from_str::<Option<ConfigObject>>(source) {
             return Err(ConfigError::Yaml { source: yaml_error });
         }
-        let options = serde_saphyr::options! {
-            duplicate_keys: DuplicateKeyPolicy::LastWins,
-            merge_keys: MergeKeyPolicy::AsOrdinary,
-        };
         // ast-grep-ignore: no-long-names - serde_saphyr's only seed entry point
         let parsed = serde_saphyr::with_deserializer_from_str_with_options(
             source,
-            options,
+            serde_saphyr::options! {
+                duplicate_keys: DuplicateKeyPolicy::LastWins,
+                merge_keys: MergeKeyPolicy::AsOrdinary,
+            },
             |deserializer| DocumentSeed(source).deserialize(deserializer),
         )
         .map_err(|yaml_error| ConfigError::Yaml { source: yaml_error })?;
         let ConfigValue::Object(values) = parsed else {
             return Ok(Self::default());
         };
-        let general_settings = general_settings_from(&values);
+        let mut general_settings = ConfigObject::default();
+        if let Some(ConfigValue::Object(settings)) = values.get("general_settings") {
+            general_settings.clone_from(settings);
+        }
         Ok(Self {
             values,
             general_settings,
@@ -93,21 +90,17 @@ impl LoadedDocument {
     }
 }
 
-fn general_settings_from(values: &ConfigObject) -> ConfigObject {
-    let Some(ConfigValue::Object(settings)) = values.get("general_settings") else {
-        return ConfigObject::default();
-    };
-    settings.clone()
-}
-
-struct DocumentSeed<'a>(&'a str);
+struct DocumentSeed<'source>(&'source str);
 
 // ast-grep-ignore: no-custom-serde
 impl<'de> DeserializeSeed<'de> for DocumentSeed<'_> {
     type Value = ConfigValue;
 
     // ast-grep-ignore: no-custom-serde
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
         deserializer.deserialize_any(self)
     }
 }
@@ -120,34 +113,43 @@ impl<'de> Visitor<'de> for DocumentSeed<'_> {
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a YAML value")
     }
-    fn visit_unit<E: DeserializeError>(self) -> Result<Self::Value, E> {
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
         Ok(ConfigValue::Null)
     }
-    fn visit_bool<E: DeserializeError>(self, value: bool) -> Result<Self::Value, E> {
-        Ok(ConfigValue::Bool(value))
+    fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(ConfigValue::Bool(v))
     }
-    fn visit_i64<E: DeserializeError>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(ConfigValue::Number(Number::from(value)))
+    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(ConfigValue::Number(Number::from(v)))
     }
-    fn visit_u64<E: DeserializeError>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(ConfigValue::Number(Number::from(value)))
+    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(ConfigValue::Number(Number::from(v)))
     }
-    fn visit_f64<E: DeserializeError>(self, value: f64) -> Result<Self::Value, E> {
-        Number::from_f64(value)
+    fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+    where
+        E: DeserializeError,
+    {
+        Number::from_f64(v)
             .map(ConfigValue::Number)
             .ok_or_else(|| E::custom("non-finite float"))
     }
-    fn visit_str<E: DeserializeError>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(ConfigValue::Text(value.to_owned()))
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(ConfigValue::Text(v.to_owned()))
     }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
         let mut items = Vec::new();
         while let Some(item) = seq.next_element_seed(DocumentSeed(self.0))? {
             items.push(item);
         }
         Ok(ConfigValue::List(items))
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
         let mut merged = ConfigObject::new();
         let mut own = ConfigObject::new();
         while let Some(entry) = map.next_key::<Spanned<Tagged<String>>>()? {
@@ -156,10 +158,9 @@ impl<'de> Visitor<'de> for DocumentSeed<'_> {
             let value = map.next_value_seed(DocumentSeed(self.0))?;
             if is_merge {
                 append_merge::<A::Error>(&mut merged, value)?;
+            } else if own.contains_key(&key) {
+                return Err(A::Error::custom(format!("duplicate mapping key: {key}")));
             } else {
-                if own.contains_key(&key) {
-                    return Err(A::Error::custom(format!("duplicate mapping key: {key}")));
-                }
                 own.insert(key, value);
             }
         }
@@ -169,21 +170,22 @@ impl<'de> Visitor<'de> for DocumentSeed<'_> {
 }
 
 fn is_merge_key(source: &str, key: &Spanned<Tagged<String>>) -> bool {
-    match key.value.1.as_deref() {
-        Some(tag) => tag == "tag:yaml.org,2002:merge",
-        None => {
-            let Some(offset) = key.defined.span().byte_offset() else {
-                return false;
-            };
-            let Ok(start) = usize::try_from(offset) else {
-                return false;
-            };
-            source.get(start..start.saturating_add(MERGE_KEY.len())) == Some(MERGE_KEY)
-        }
+    if let Some(tag) = key.value.1.as_deref() {
+        return tag == "tag:yaml.org,2002:merge";
     }
+    let Some(offset) = key.defined.span().byte_offset() else {
+        return false;
+    };
+    let Ok(start) = usize::try_from(offset) else {
+        return false;
+    };
+    source.get(start..start.saturating_add(MERGE_KEY.len())) == Some(MERGE_KEY)
 }
 
-fn append_merge<E: DeserializeError>(dst: &mut ConfigObject, value: ConfigValue) -> Result<(), E> {
+fn append_merge<E>(dst: &mut ConfigObject, value: ConfigValue) -> Result<(), E>
+where
+    E: DeserializeError,
+{
     match value {
         ConfigValue::Object(entries) => dst.extend(entries),
         ConfigValue::List(items) => {
