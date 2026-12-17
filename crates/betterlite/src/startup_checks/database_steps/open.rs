@@ -1,14 +1,18 @@
 use super::lifecycle::postgres::probe_reader;
-use super::lifecycle::{self, LifecycleDatabaseError, LifecycleInputs, ServingPools};
+use super::lifecycle::reconnect::ReaderRefresh;
+use super::lifecycle::{self, LifecycleDatabaseError, LifecycleInputs};
 use super::settings;
 use super::{DatabasePrepareError, DatabaseStepError, OpenDatabase};
 use crate::deployment_sync::ports::DatabaseHandle;
 use betterlite_config::sections::database_startup::startup::StartupSettings;
 use betterlite_config::types::Config;
+use betterlite_db::auth_reconnect::clock::ReconnectClock;
+use betterlite_db::auth_reconnect::serving::{ReaderRecreate, ServingEngine, ServingReconnect};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::DatabaseFailure as _;
 use betterlite_server_ops::database_startup::native::PoolInputs;
 use betterlite_server_ops::database_startup::native::{NativeDatabase, Running};
+use betterlite_server_ops::database_startup::reader::NativePools;
 use betterlite_server_ops::database_startup::refresh::PoolCredentials;
 use betterlite_server_ops::database_startup::tokens::production_credentials;
 use secrecy::SecretString;
@@ -85,11 +89,41 @@ pub(super) async fn start_database(
     }
 }
 
+// one reconnect per opened database, so the watchdog, the object sync reads and the settings reloads share one cooldown and failure count
+fn serving_reconnect(
+    config: &Config,
+    clock: &Arc<dyn ReconnectClock>,
+    serving: &NativePools,
+    availability: &Arc<Availability>,
+    url: Option<SecretString>,
+) -> Arc<ServingReconnect> {
+    let reader = serving
+        .reader
+        .as_ref()
+        .map(|replica| -> Arc<dyn ReaderRecreate> {
+            Arc::new(ReaderRefresh {
+                refresh: Arc::clone(&replica.refresh),
+            })
+        });
+    let engine = ServingEngine {
+        pool: Arc::clone(&serving.writer),
+        availability: Arc::clone(availability),
+        reader,
+    };
+    let settings = config.sections.auth_reconnect;
+    Arc::new(ServingReconnect::new(
+        engine,
+        settings,
+        Arc::clone(clock),
+        url,
+    ))
+}
+
 pub(super) async fn finish(
     config: &Config,
     inputs: LifecycleInputs,
     running: Running,
-    handle: DatabaseHandle,
+    mut handle: DatabaseHandle,
     url: Option<SecretString>,
 ) -> Result<OpenDatabase, DatabaseStepError> {
     let state = Arc::clone(&inputs.state);
@@ -97,11 +131,11 @@ pub(super) async fn finish(
         running.shutdown().await;
         return Err(DatabaseStepError::NoPool);
     };
-    let pools = ServingPools {
-        writer: &serving.writer,
-        reader: serving.reader.as_ref(),
-    };
-    let (lifecycle, failure) = lifecycle::start(config, inputs, &handle, pools, url).await;
+    let reconnect = serving_reconnect(config, &inputs.clock, serving, &handle.availability, url);
+    handle.reconnect = Some(Arc::clone(&reconnect));
+    let reader_pool = serving.reader.as_ref();
+    let (lifecycle, failure) =
+        lifecycle::start(config, inputs, &handle, reader_pool, reconnect).await;
     if let Some(source) = failure {
         if !settings::outage_tolerated(config) || !source.is_connection_failure() {
             lifecycle.stop().await;

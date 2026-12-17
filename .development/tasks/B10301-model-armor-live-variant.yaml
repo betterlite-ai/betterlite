@@ -64,6 +64,11 @@ description: >-
   this task adds none.
 scope:
   paths:
+    - "crates/betterlite-server-guardrails/src/guardrails/hook_execution/execute.rs"
+    - "crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs"
+    - "crates/betterlite-guardrails/src/model_armor/hooks.rs"
+    - "crates/betterlite-guardrails/src/model_armor/config.rs"
+    - "crates/betterlite-guardrails/src/hook_registry/spec.rs"
     - crates/betterlite-server-management/src/model_armor_tokens.rs
     - crates/betterlite-server-management/src/model_armor_tokens/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor.rs

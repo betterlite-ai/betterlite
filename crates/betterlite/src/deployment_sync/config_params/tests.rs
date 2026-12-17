@@ -398,6 +398,7 @@ async fn database_store_reports_the_missing_config_accessor() {
     let handle = DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     };
     let direct = DatabaseConfigParamStore::new(handle.clone());
     assert!(matches!(
