@@ -143,23 +143,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            let reply = VertexAudio::bind(
-                deployment,
-                &server.config.sections.vertex_credential_sources,
-                &server.executor.client,
-                &server.executor.bundled_catalog,
-                &self.vertex_mint,
-            )
-            .transcribe(model, call.data, call.upload, deployment.timeout)
-            .await
-            .map_err(|error| AudioFailure::Other(VertexAudioError::exception(error)))?;
-            let mut answer = transcription::served(reply, deployment)?;
-            answer
-                .response
-                .extra
-                .entry(String::from("usage"))
-                .or_insert_with(Default::default);
-            return Ok(answer);
+            return vertex_transcription(server, deployment, model, call, &self.vertex_mint).await;
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
             let config = &state.ok_or_else(|| unsupported(deployment))?.config;
@@ -183,6 +167,31 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let server = state.ok_or_else(|| unsupported(deployment))?;
         transcription::transcription(server, call, deployment).await
     }
+}
+async fn vertex_transcription(
+    server: &ServerState,
+    deployment: &ChatDeployment,
+    model: &str,
+    call: TranscriptionCallInput<'_>,
+    mint: &CredentialCache,
+) -> Result<ServedTranscription, AudioFailure> {
+    let reply = VertexAudio::bind(
+        deployment,
+        &server.config.sections.vertex_credential_sources,
+        &server.executor.client,
+        &server.executor.bundled_catalog,
+        mint,
+    )
+    .transcribe(model, call.data, call.upload, deployment.timeout)
+    .await
+    .map_err(|error| AudioFailure::Other(VertexAudioError::exception(error)))?;
+    let mut answer = transcription::served(reply, deployment)?;
+    answer
+        .response
+        .extra
+        .entry(String::from("usage"))
+        .or_insert_with(Default::default);
+    Ok(answer)
 }
 async fn openai_transcription(
     executor: &ChatExecutor,
