@@ -6,6 +6,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::str;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
 use axum::routing::post;
@@ -29,6 +30,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc::Sender;
 use tokio::task::{JoinSet, yield_now};
 
+use super::bridge::unix_seconds;
 use crate::guardrail_dispatch::callback::LiveCallback;
 use crate::guardrail_dispatch::classes::GuardrailClasses;
 use crate::guardrail_dispatch::live::LiveGuardrail;
@@ -446,6 +448,25 @@ fn analyzed(probe: &ProbeServer) -> Vec<String> {
         .clone()
 }
 
+#[test]
+fn bridge_unix_seconds_returns_the_current_time() {
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is after the unix epoch")
+        .as_secs();
+    let seconds = unix_seconds();
+    let after = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is after the unix epoch")
+        .as_secs();
+    let lowest = i64::try_from(before).expect("the current time fits in i64");
+    let highest = i64::try_from(after).expect("the current time fits in i64");
+    assert!(
+        (lowest..=highest).contains(&seconds),
+        "{seconds} is outside {lowest}..={highest}"
+    );
+}
+
 #[tokio::test]
 async fn bridge_vendor_rewrites_every_item() {
     let (callback, _seen) = shouting(None);
@@ -702,8 +723,8 @@ async fn bridge_presidio_passes_non_chat_events_through() {
     let mut probe = probe_server().await;
     let params = presidio_params(probe.address);
     let callback = installed_callback("pii", &params).await;
-    let mut data = Object::new();
-    let event = r#"{"type":"response.completed"}"#;
+    let mut data = object(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
+    let event = r#"{"id":"chatcmpl-nonstream","object":"chat.completion","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello Alice"},"finish_reason":"stop"}]}"#;
     let outputs = run_hook(&callback, vec![Ok(json_item(event))], &mut data).await;
     assert_eq!(items_of(&outputs), vec![json_item(event)]);
     let seen = analyzed(&probe);

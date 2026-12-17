@@ -105,15 +105,39 @@ async fn assembly_stream_chunk_builder_assembles_chat_chunks() {
     };
     assert_eq!(text, "Hello Alice");
     assert_eq!(
-        built.extra.get("id").map(RawValue::get),
+        built.extra.get("id").map(|raw| raw.get()),
         Some("\"chatcmpl-1\"")
     );
     assert_eq!(
-        built.extra.get("model").map(RawValue::get),
+        built.extra.get("model").map(|raw| raw.get()),
         Some("\"gpt-test\"")
     );
-    let usage = built.extra.get("usage").map_or("", RawValue::get);
+    let usage = built.extra.get("usage").map_or("", |raw| raw.get());
     assert!(usage.contains("\"total_tokens\""));
+}
+
+#[tokio::test]
+async fn assembly_stream_chunk_builder_counts_request_messages_for_prompt() {
+    let chunks = vec![
+        raw(
+            r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello "},"finish_reason":null}]}"#,
+        ),
+        raw(
+            r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Alice"},"finish_reason":"stop"}]}"#,
+        ),
+    ];
+    let messages = raw(r#"[{"role":"user","content":"hello"}]"#);
+    let built = assembly()
+        .stream_chunk_builder(&chunks, Some(messages.as_ref()))
+        .await
+        .unwrap()
+        .expect("a chat response");
+    let usage: JsonValue =
+        serde_json::from_str(built.extra.get("usage").expect("usage").get()).unwrap();
+    assert_eq!(
+        usage.get("prompt_tokens").and_then(JsonValue::as_i64),
+        Some(8)
+    );
 }
 
 #[tokio::test]
@@ -235,9 +259,12 @@ async fn assembly_assemble_anthropic_sse_stream_restores_identity() {
         .assemble_anthropic_sse_stream(&anthropic_frames(&["Hello ", "Alice"]))
         .await
         .expect("assembled stream");
-    assert_eq!(stream.extra.get("id").map(RawValue::get), Some("\"msg_1\""));
     assert_eq!(
-        stream.extra.get("model").map(RawValue::get),
+        stream.extra.get("id").map(|raw| raw.get()),
+        Some("\"msg_1\"")
+    );
+    assert_eq!(
+        stream.extra.get("model").map(|raw| raw.get()),
         Some("\"claude-test\"")
     );
     let choices = stream.choices.as_deref().expect("choices");
