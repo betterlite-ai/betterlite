@@ -61,7 +61,12 @@ async fn assert_held_builder(params: &str, class: &str) {
         .apply_guardrail(
             GuardrailApiInputs {
                 texts: Some(vec!["test input".to_owned()]),
-                ..GuardrailApiInputs::default()
+                images: None,
+                tools: None,
+                tool_calls: None,
+                structured_messages: None,
+                model: None,
+                stream_holdback_chars: None,
             },
             &mut request_data,
             GuardrailInputType::Request,
@@ -282,7 +287,12 @@ async fn generic_apply(
         .apply_guardrail(
             GuardrailApiInputs {
                 texts: Some(vec!["test input".to_owned()]),
-                ..GuardrailApiInputs::default()
+                images: None,
+                tools: None,
+                tool_calls: None,
+                structured_messages: None,
+                model: None,
+                stream_holdback_chars: None,
             },
             &mut request_data,
             GuardrailInputType::Request,
@@ -375,10 +385,13 @@ fn apply_grayswan_array_rows_and_optional_flags_keep_their_shapes() {
     );
     assert_eq!(super::grayswan::array_rows(None), Vec::new());
     assert_eq!(
-        super::grayswan::optional_flag(Some(true)),
+        Some(true).map_or(GuardrailValue::Null, GuardrailValue::Boolean),
         GuardrailValue::Boolean(true)
     );
-    assert_eq!(super::grayswan::optional_flag(None), GuardrailValue::Null);
+    assert_eq!(
+        None.map_or(GuardrailValue::Null, GuardrailValue::Boolean),
+        GuardrailValue::Null
+    );
 }
 
 #[test]

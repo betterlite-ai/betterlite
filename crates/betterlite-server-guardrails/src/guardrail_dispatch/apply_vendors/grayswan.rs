@@ -91,10 +91,6 @@ pub(super) fn array_rows(value: Option<&GuardrailValue>) -> Vec<GuardrailValue> 
     }
 }
 
-pub(super) fn optional_flag(value: Option<bool>) -> GuardrailValue {
-    value.map_or(GuardrailValue::Null, GuardrailValue::Boolean)
-}
-
 pub(super) fn error_failure(error: &GraySwanGuardrailAPIError) -> GuardrailFailure {
     let status = error.http_status().as_u16();
     let Some(GraySwanFailure::Blocked {
@@ -125,7 +121,13 @@ pub(super) fn error_failure(error: &GraySwanGuardrailAPIError) -> GuardrailFailu
         "violated_rules".to_owned(),
         GuardrailValue::Array(violated_rules.clone()),
     );
-    detail.insert("mutation".to_owned(), optional_flag(*mutation));
-    detail.insert("ipi".to_owned(), optional_flag(*ipi));
+    detail.insert(
+        "mutation".to_owned(),
+        mutation.map_or(GuardrailValue::Null, GuardrailValue::Boolean),
+    );
+    detail.insert(
+        "ipi".to_owned(),
+        ipi.map_or(GuardrailValue::Null, GuardrailValue::Boolean),
+    );
     GuardrailFailure::HttpObject { status, detail }
 }

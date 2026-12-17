@@ -144,17 +144,26 @@ vendor_hook!(DeepKeepHook { guard: DeepKeepGuardrail, base: GuardrailBase }; "De
 pub(super) fn encoded_rows<T: Serialize>(
     rows: &[T],
 ) -> Result<Vec<GuardrailValue>, GuardrailFailure> {
-    rows.iter()
-        .map(|row| serde_json::from_slice(&serde_json::to_vec(row)?))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| GuardrailFailure::Other(error.to_string()))
+    let mut encoded_rows = Vec::with_capacity(rows.len());
+    for row in rows {
+        let serialized =
+            serde_json::to_vec(row).map_err(|error| GuardrailFailure::Other(error.to_string()))?;
+        let value = serde_json::from_slice(&serialized)
+            .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
+        encoded_rows.push(value);
+    }
+    Ok(encoded_rows)
 }
 
 pub(super) fn decoded_rows<T: DeserializeOwned>(
     rows: &[GuardrailValue],
 ) -> Result<Vec<T>, GuardrailFailure> {
     rows.iter()
-        .map(|row| serde_json::from_slice(&serde_json::to_vec(row)?))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| GuardrailFailure::Other(error.to_string()))
+        .map(|value| {
+            let serialized = serde_json::to_vec(value)
+                .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
+            serde_json::from_slice(&serialized)
+                .map_err(|error| GuardrailFailure::Other(error.to_string()))
+        })
+        .collect()
 }
