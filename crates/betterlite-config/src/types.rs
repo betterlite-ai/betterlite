@@ -75,6 +75,7 @@ impl LoadedDocument {
             duplicate_keys: DuplicateKeyPolicy::LastWins,
             merge_keys: MergeKeyPolicy::AsOrdinary,
         };
+        // ast-grep-ignore: no-long-names - serde_saphyr's only seed entry point
         let parsed = serde_saphyr::with_deserializer_from_str_with_options(
             source,
             options,
