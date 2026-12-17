@@ -21,12 +21,12 @@ pub(super) fn build(
 
 vendor_hook!(PromptGuardHook { guard: PromptGuardGuardrail }; "PromptGuardGuardrail";
 (inputs, _data, input_type, _log) {
-    match self.guard.apply_guardrail(inputs, input_type).await {
+    match hook.guard.apply_guardrail(inputs, input_type).await {
         Ok(processed) => Ok(processed),
         Err(error) => {
             let raised = error.raised();
             Err(GuardrailFailure::GuardrailRaised {
-                guardrail_name: Some(self.guard.name.clone()),
+                guardrail_name: Some(hook.guard.name.clone()),
                 message: error.to_string(),
                 wrap_default_message: true,
                 status_code: raised.status,

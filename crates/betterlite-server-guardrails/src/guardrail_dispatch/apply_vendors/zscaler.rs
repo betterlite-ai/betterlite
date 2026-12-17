@@ -30,7 +30,7 @@ vendor_hook!(ZscalerHook { guard: ZscalerAiGuard }; "ZscalerAIGuard";
         texts: inputs.texts.clone().unwrap_or_default(),
         rest: BTreeMap::new(),
     };
-    let outcome = self.guard.apply_guardrail(selected, &*data, input_type).await;
+    let outcome = hook.guard.apply_guardrail(selected, &*data, input_type).await;
     match outcome {
         Ok(_processed) => Ok(inputs),
         Err(error) => {

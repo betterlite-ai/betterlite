@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::super::live::LiveGuardrail;
-use super::super::tests::{install, ports, runtime};
-use super::super::vendor_hook::VendorHook as _;
+use super::super::tests::test_ports::ports;
+use super::super::tests::{install, runtime};
 use super::APPLY_ONLY;
 use axum::Router;
 use axum::extract::State;
@@ -259,8 +259,7 @@ async fn generic_response(
     response
 }
 
-type ApplyOutcome =
-    Result<GuardrailApiInputs, betterlite_guardrails::guardrail_base::failure::GuardrailFailure>;
+type ApplyOutcome = Result<GuardrailApiInputs, GuardrailFailure>;
 
 async fn generic_apply(
     response: &'static str,
@@ -317,9 +316,7 @@ async fn apply_generic_api_forwards_a_blocked_verdict() {
         generic_apply(r#"{"action":"BLOCKED","blocked_reason":"blocked"}"#).await;
     assert!(matches!(
         outcome,
-        Err(
-            betterlite_guardrails::guardrail_base::failure::GuardrailFailure::GuardrailRaised { .. }
-        )
+        Err(GuardrailFailure::GuardrailRaised { .. })
     ));
     server.abort();
 }

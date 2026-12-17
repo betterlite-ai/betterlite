@@ -45,12 +45,12 @@ pub(super) fn build(
 vendor_hook!(BlockCodeHook { guard: Arc<BlockCodeExecutionGuardrail>, sink: Arc<dyn GuardrailSpanSink + Send + Sync> }; "BlockCodeExecutionGuardrail";
 (inputs, data, input_type, log) {
     let mut context = GuardrailRecordContext {
-        base: &self.guard.base,
+        base: &hook.guard.base,
         request_data: data,
         log_target: log,
-        sink: self.sink.as_ref(),
+        sink: hook.sink.as_ref(),
     };
-    match registration::apply_guardrail(&self.guard, inputs, &mut context, input_type) {
+    match registration::apply_guardrail(&hook.guard, inputs, &mut context, input_type) {
         Ok(processed) => Ok(processed),
         Err(ApplyGuardrailError::Guardrail(failure)) => Err(failure),
         Err(ApplyGuardrailError::Record(error)) => {

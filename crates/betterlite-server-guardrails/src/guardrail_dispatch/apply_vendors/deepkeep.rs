@@ -81,7 +81,7 @@ vendor_hook!(DeepKeepHook { guard: DeepKeepGuardrail, base: GuardrailBase }; "De
         Some(GuardrailValue::Object(fields)) => fields.clone(),
         _ => Object::new(),
     };
-    let dynamic_params = self.base.dynamic_request_body_params(&body)?;
+    let dynamic_params = hook.base.dynamic_request_body_params(&body)?;
     let request_inputs = Inputs {
         texts: inputs.texts.clone().unwrap_or_default(),
         images: inputs.images.as_ref().map(|images| {
@@ -133,7 +133,7 @@ vendor_hook!(DeepKeepHook { guard: DeepKeepGuardrail, base: GuardrailBase }; "De
         litellm_version: LITELLM_VERSION.to_owned(),
         dynamic_params,
     };
-    match self.guard.apply(request_inputs, context).await {
+    match hook.guard.apply(request_inputs, context).await {
         Ok(processed) => Ok(GuardrailApiInputs {
             texts: Some(processed.texts),
             images: processed

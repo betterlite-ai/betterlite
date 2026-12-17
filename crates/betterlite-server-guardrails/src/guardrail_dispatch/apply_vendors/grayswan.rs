@@ -37,7 +37,7 @@ pub(super) fn build(
 
 vendor_hook!(GraySwanHook { guard: GraySwanGuardrail }; "GraySwanGuardrail";
 (inputs, data, input_type, log) {
-    let dynamic = self.guard.base.dynamic_request_body_params(&*data)?;
+    let dynamic = hook.guard.base.dynamic_request_body_params(&*data)?;
     let encoded = serde_json::to_vec(&dynamic)
         .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
     let metadata: GraySwanDynamicParams = serde_json::from_slice(&encoded)

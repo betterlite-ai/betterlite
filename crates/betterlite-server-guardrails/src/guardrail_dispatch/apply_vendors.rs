@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -20,7 +18,6 @@ use betterlite_guardrails::zscaler_ai_guard::init::ZscalerArgs;
 
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
-use super::vendor_hook::SharedEnvironment;
 use super::vendor_hook::contract_hook::ContractHook;
 use super::vendor_hook::{HookFuture, VendorHook};
 use crate::guardrails::callback_caps::traits::{
@@ -47,6 +44,7 @@ macro_rules! vendor_hook {
                 $input_type: super::GuardrailInputType,
                 $log: Option<&'call mut super::GuardrailLogTarget>,
             ) -> super::HookFuture<'call, super::GuardrailApiInputs> {
+                let hook = self;
                 Box::pin(async move $body)
             }
         }
@@ -89,10 +87,10 @@ pub(super) const APPLY_ONLY: HookOverrides = HookOverrides {
 };
 
 #[must_use]
-pub(super) fn contract_live<G: GuardrailContract + Send + Sync + 'static>(
-    guard: G,
-    class_name: &'static str,
-) -> LiveGuardrail {
+pub(super) fn contract_live<G>(guard: G, class_name: &'static str) -> LiveGuardrail
+where
+    G: GuardrailContract + Send + Sync + 'static,
+{
     LiveGuardrail::Vendor(Box::new(ContractHook {
         guard,
         class_name,

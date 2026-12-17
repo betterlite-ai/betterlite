@@ -39,7 +39,7 @@ vendor_hook!(SingulrHook { guard: SingulrGuardrail, name: String }; "SingulrGuar
         Err(error) => {
             let blocked_content = matches!(&error, SingulrError::Blocked { .. });
             Err(GuardrailFailure::GuardrailRaised {
-                guardrail_name: Some(self.name.clone()),
+                guardrail_name: Some(hook.name.clone()),
                 message: error.to_string(),
                 wrap_default_message: true,
                 status_code: STATUS_CODE,

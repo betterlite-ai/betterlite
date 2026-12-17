@@ -101,7 +101,7 @@ vendor_hook!(AktoHook { guard: AktoMirroring, event_hook: LitellmParamsMode }; "
             .transpose()
             .map_err(encode_failure)?,
     };
-    match apply_akto(&self.guard, arguments, &*data, input_type, &self.event_hook).await {
+    match apply_akto(&hook.guard, arguments, &*data, input_type, &hook.event_hook).await {
         Ok(_processed) => Ok(inputs),
         Err(ThirdPartyHookError::Rejection { status, detail, .. }) => {
             Err(GuardrailFailure::Http {
