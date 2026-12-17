@@ -609,11 +609,11 @@ fn pin_complexity_model_id_stamps_raw_and_typed_configs() {
         Json::Text("heuristic".to_owned()),
     );
     let mut params = JsonObject::new();
+    params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
     params.insert(
         "complexity_router_config".to_owned(),
         Json::Object(router_config),
     );
-    params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
     let expected = generate_model_id("typed", &params);
     assert_eq!(raw_model_id(&config).as_deref(), Some(expected.as_str()));
     assert_eq!(
@@ -674,11 +674,11 @@ fn complexity_plugin_refusal_keeps_the_pinned_raw_model_id() {
         Json::List(vec![Json::Text("pkg.Plugin".to_owned())]),
     );
     let mut expected_params = JsonObject::new();
+    expected_params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
     expected_params.insert(
         "complexity_router_config".to_owned(),
         Json::Object(plugin_config),
     );
-    expected_params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
     let expected = generate_model_id("complexity", &expected_params);
     assert_eq!(raw_model_id(&config).as_deref(), Some(expected.as_str()));
 }
