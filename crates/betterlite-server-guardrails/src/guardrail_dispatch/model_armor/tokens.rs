@@ -1,4 +1,4 @@
-pub mod error;
+pub(crate) mod error;
 mod tests;
 
 use std::fmt::{Debug, Formatter, Result as FmtResult};
@@ -19,31 +19,27 @@ use tokio_util::task::TaskTracker;
 use error::ArmorTokenError;
 
 // VertexBase.__init__ runs once per ModelArmorGuardrail, so each source keeps its own cache and token
-pub struct VertexArmorTokens {
-    credentials: Option<ConfiguredCredentials>,
+pub(crate) struct VertexArmorTokens {
+    credentials: Option<SecretString>,
     project_id: Option<String>,
     refresh: CredentialRefresh,
 }
 
 impl VertexArmorTokens {
-    pub fn new(
+    #[must_use]
+    pub(crate) fn new(
         credentials: Option<SecretString>,
         project_id: Option<String>,
         clock: Arc<dyn CredentialClock>,
         executor: Arc<dyn CredentialExecutor>,
         tasks: TaskTracker,
-    ) -> Result<Self, ArmorTokenError> {
-        // B1301 owns the "Unable to load vertex credentials" text, so a decode failure wears its error
-        let configured = credentials
-            .map(|secret| ConfiguredCredentials::from_text(secret.expose_secret().to_owned()))
-            .transpose()
-            .map_err(|source| CredentialSourceError::Credentials { source })?;
+    ) -> Self {
         let cache = Arc::new(CredentialCache::new(clock, executor));
-        Ok(Self {
-            credentials: configured,
+        Self {
+            credentials,
             project_id,
             refresh: CredentialRefresh::new(cache, tasks),
-        })
+        }
     }
 }
 
@@ -61,11 +57,18 @@ impl ArmorTokens for VertexArmorTokens {
     type Error = ArmorTokenError;
 
     async fn access_token(&self) -> Result<(SecretString, Option<String>), ArmorTokenError> {
+        // B1301 owns the "Unable to load vertex credentials" text, so a decode failure wears its error
+        let configured = self
+            .credentials
+            .as_ref()
+            .map(|secret| ConfiguredCredentials::from_text(secret.expose_secret().to_owned()))
+            .transpose()
+            .map_err(|source| CredentialSourceError::Credentials { source })?;
         // custom_llm_provider is the literal vertex_ai make_model_armor_request passes
         let access = ensure_access_token(
             VertexCapabilityProvider::VertexAi,
             self.refresh
-                .get_access_token_async(self.credentials.as_ref(), self.project_id.as_deref()),
+                .get_access_token_async(configured.as_ref(), self.project_id.as_deref()),
         )
         .await?;
         Ok((access.token, Some(access.project)))
