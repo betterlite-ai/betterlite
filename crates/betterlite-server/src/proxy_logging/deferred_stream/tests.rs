@@ -523,24 +523,25 @@ async fn deferred_hook_metadata_and_records_reach_the_logged_state(
     assert!(!request.contains_key("merged"));
 }
 
+// request metadata whose record list holds one record named `earlier`
+fn earlier_request_metadata() -> GuardrailValue {
+    let earlier_record = BTreeMap::from([(
+        "guardrail_name".to_owned(),
+        GuardrailValue::Text("earlier".to_owned()),
+    )]);
+    GuardrailValue::Object(BTreeMap::from([(
+        GUARDRAIL_INFORMATION.to_owned(),
+        GuardrailValue::Array(vec![GuardrailValue::Object(earlier_record)]),
+    )]))
+}
+
 #[tokio::test]
 async fn deferred_records_join_the_logged_records_once() {
     let mut harness = Harness::with_cost(None);
     let post_call = Some(LitellmParamsMode::One("post_call".to_owned()));
     let bases = FakeBases(BTreeMap::from([("myCustomGuardrail", post_call)]));
     harness.hooks = Some(hook_execution(bases));
-    let earlier_record = BTreeMap::from([(
-        "guardrail_name".to_owned(),
-        GuardrailValue::Text("earlier".to_owned()),
-    )]);
-    let request_records = BTreeMap::from([(
-        GUARDRAIL_INFORMATION.to_owned(),
-        GuardrailValue::Array(vec![GuardrailValue::Object(earlier_record)]),
-    )]);
-    lock(&harness.data.0).insert(
-        "metadata".to_owned(),
-        GuardrailValue::Object(request_records),
-    );
+    lock(&harness.data.0).insert("metadata".to_owned(), earlier_request_metadata());
     let earlier = object(&[("guardrail_name", text("earlier"))]);
     // a record only the logging object holds, as a pre-call guardrail's sync leaves it
     let logged_only = object(&[("guardrail_name", text("logged-only"))]);
