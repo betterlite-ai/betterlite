@@ -63,18 +63,22 @@ impl MessagesDispatch for MissingModelDispatch {
 
 struct StreamingDispatch;
 
+fn streaming_outcome() -> MessagesOutcome {
+    let items: ItemStream = futures_util::stream::empty().boxed();
+    MessagesOutcome::Stream {
+        source: SharedSource {
+            items,
+            snapshot: None,
+            buffered: None,
+        },
+        hidden: JsonMap::new(),
+    }
+}
+
 #[async_trait]
 impl MessagesDispatch for StreamingDispatch {
     async fn dispatch(&self, _data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
-        let items: ItemStream = futures_util::stream::empty().boxed();
-        Ok(MessagesOutcome::Stream {
-            source: SharedSource {
-                items,
-                snapshot: None,
-                buffered: None,
-            },
-            hidden: JsonMap::new(),
-        })
+        Ok(streaming_outcome())
     }
 }
 
