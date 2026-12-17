@@ -87,13 +87,13 @@ fn resolve(
     let weights = settings.map_or_else(
         || sections?.router_weights.as_ref()?.get(model).cloned(),
         |object| {
-            decode(&Json::Object(object))
+            let mut groups = decode(&Json::Object(object))
                 .inspect_err(
                     |error| tracing::warn!(%error, "ignoring invalid saved router weights"),
                 )
                 .ok()
-                .flatten()
-                .and_then(|mut groups| groups.remove(model))
+                .flatten()?;
+            groups.remove(model)
         },
     );
     let internal = team.zip(config).and_then(|(owner, loaded)| {
