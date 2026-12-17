@@ -9,6 +9,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_scan_cache::ScanCacheStore as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::net::TcpListener;
