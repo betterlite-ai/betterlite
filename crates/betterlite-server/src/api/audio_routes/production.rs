@@ -148,7 +148,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 .response
                 .extra
                 .entry(String::from("usage"))
-                .or_default();
+                .or_insert_with(Default::default);
             return Ok(answer);
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
