@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use rstest::rstest;
 
 use crate::loader::ConfigLoader;
 use crate::types::{Config, LoadedDocument};
@@ -159,19 +160,17 @@ fn merge_lists_take_later_entries_first() {
     );
 }
 
-#[test]
-fn a_merge_value_must_be_a_mapping_or_a_list_of_mappings() {
-    let sources = [
-        "model_list:\n  - model_name: bad\n    litellm_params:\n      <<: literal\n",
-        "model_list:\n  - model_name: bad\n    litellm_params:\n      <<:\n        - literal\n",
-        "model_list:\n  - model_name: bad\n    litellm_params:\n      <<:\n",
-    ];
-    for source in sources {
-        let error = LoadedDocument::from_source(source)
-            .err()
-            .expect("an invalid merge value is rejected");
-        assert_eq!(error.category(), "yaml", "{source}");
-    }
+#[rstest]
+#[case::scalar("model_list:\n  - model_name: bad\n    litellm_params:\n      <<: literal\n")]
+#[case::list_entry(
+    "model_list:\n  - model_name: bad\n    litellm_params:\n      <<:\n        - literal\n"
+)]
+#[case::null("model_list:\n  - model_name: bad\n    litellm_params:\n      <<:\n")]
+fn a_merge_value_must_be_a_mapping_or_a_list_of_mappings(#[case] source: &str) {
+    let error = LoadedDocument::from_source(source)
+        .err()
+        .expect("an invalid merge value is rejected");
+    assert_eq!(error.category(), "yaml", "{source}");
 }
 
 #[test]

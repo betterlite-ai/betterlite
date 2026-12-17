@@ -125,27 +125,19 @@ fn flatten_object(object: ConfigObject) -> Result<ConfigObject, ConfigError> {
 
 fn append_merge(target: &mut ConfigObject, value: ConfigValue) -> Result<(), ConfigError> {
     match value {
-        ConfigValue::Object(entries) => {
-            append_entries(target, entries);
-            Ok(())
+        ConfigValue::Object(entries) => append_entries(target, entries),
+        ConfigValue::List(items) => {
+            for item in items.into_iter().rev() {
+                let ConfigValue::Object(entries) = item else {
+                    return Err(merge_error());
+                };
+                append_entries(target, entries);
+            }
         }
-        ConfigValue::List(items) => append_merge_list(target, items),
         ConfigValue::Null
         | ConfigValue::Bool(_)
         | ConfigValue::Number(_)
-        | ConfigValue::Text(_) => Err(merge_error()),
-    }
-}
-
-fn append_merge_list(
-    target: &mut ConfigObject,
-    items: Vec<ConfigValue>,
-) -> Result<(), ConfigError> {
-    for item in items.into_iter().rev() {
-        let ConfigValue::Object(entries) = item else {
-            return Err(merge_error());
-        };
-        append_entries(target, entries);
+        | ConfigValue::Text(_) => return Err(merge_error()),
     }
     Ok(())
 }
