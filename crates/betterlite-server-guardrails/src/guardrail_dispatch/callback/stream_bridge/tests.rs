@@ -59,6 +59,8 @@ const OPENAI_TEXT_CHUNKS: [&str; 2] = [
     r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello "},"finish_reason":null}]}"#,
     r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"Alice"},"finish_reason":"stop"}]}"#,
 ];
+const ANTHROPIC_TEXT_START: &str =
+    r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#;
 
 type Outputs = Vec<Result<StreamOutput, StreamHookError<StreamWrapError>>>;
 
@@ -295,10 +297,6 @@ fn first_choice(chunk: &Object) -> &GuardrailValue {
     choice
 }
 
-fn json_items(rows: &[&str]) -> Vec<StreamItem> {
-    rows.iter().copied().map(json_item).collect()
-}
-
 fn sse_frames(frames: &[String]) -> String {
     let mut stream = String::new();
     for data in frames {
@@ -328,11 +326,7 @@ fn anthropic_text_stream(value: &str) -> String {
     let delta = format!(
         r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":{quoted}}}}}"#
     );
-    anthropic_stream(
-        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
-        &delta,
-        "end_turn",
-    )
+    anthropic_stream(ANTHROPIC_TEXT_START, &delta, "end_turn")
 }
 
 fn emitted_bytes(items: &[StreamItem]) -> String {
@@ -368,6 +362,12 @@ struct AnonymizedItem {
     entity_type: &'static str,
 }
 
+fn person() -> AnonymizedItem {
+    AnonymizedItem {
+        entity_type: "PERSON",
+    }
+}
+
 #[derive(Serialize)]
 struct AnonymizeReply {
     text: String,
@@ -396,9 +396,7 @@ async fn probe_analyze(
 async fn probe_anonymize(Json(request): Json<AnonymizeRequest>) -> Json<AnonymizeReply> {
     Json(AnonymizeReply {
         text: mask_text(&request.text),
-        items: vec![AnonymizedItem {
-            entity_type: "PERSON",
-        }],
+        items: vec![person()],
     })
 }
 
@@ -549,8 +547,9 @@ async fn bridge_tool_permission_denies_streamed_tool_call() {
     let callback = installed_callback("tools", TOOL_RULES).await;
     let outputs = run_hook(
         &callback,
-        json_items(&OPENAI_TOOL_CHUNKS)
+        OPENAI_TOOL_CHUNKS
             .into_iter()
+            .map(json_item)
             .map(Ok)
             .collect(),
         &mut Object::new(),
@@ -627,8 +626,9 @@ async fn bridge_presidio_masks_entity_in_openai_stream() {
     let mut data = object(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
     let outputs = run_hook(
         &callback,
-        json_items(&OPENAI_TEXT_CHUNKS)
+        OPENAI_TEXT_CHUNKS
             .into_iter()
+            .map(json_item)
             .map(Ok)
             .collect(),
         &mut data,
