@@ -31,6 +31,7 @@ impl EnvironmentLookup for ImageEnvironment<'_> {
     }
 }
 
+// the six image paths are registered once, by the api module that owns their handlers
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let config = &state.config;
@@ -53,6 +54,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             )
             .with_image_media(Arc::new(images)),
         ),
+        // generation resolves with B1102's image_generation kind before the step, so the step must not rewrite it again
         pre_call_generation: image_routes::standalone_step(config, ModelDefaults::default()),
         pre_call_edit: image_routes::standalone_step(config, model_defaults.clone()),
         model_defaults,

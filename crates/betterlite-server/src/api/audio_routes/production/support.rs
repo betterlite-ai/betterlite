@@ -182,6 +182,7 @@ impl SpeechLogger for SilentSpeechLogger {
     }
 }
 
+// OpenAI and Studio need only the executor. Other providers use the server's shared services.
 pub(super) trait AudioContext: Send + Sync {
     fn resources(&self) -> (&ChatExecutor, Option<&ServerState>);
 }

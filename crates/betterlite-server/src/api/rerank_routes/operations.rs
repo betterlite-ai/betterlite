@@ -34,6 +34,7 @@ use self::hosted::{HostedVllmConfig, map_hosted};
 
 pub(super) mod hosted;
 
+// B1013's provider mappings, the way the Python package's Operations answers them
 pub(crate) struct RerankContext<'call> {
     pub(crate) environment: &'call BTreeMap<String, String>,
     pub(crate) cohere: &'call cohere_rerank_settings::Settings,
