@@ -29,7 +29,7 @@ use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
 
 use super::super::error::BudgetServicesError;
-use super::{CatalogBedrock, ProductionBudget, build};
+use super::{CatalogBedrock, ProductionBudget, build, counter_cache};
 
 #[derive(Parser)]
 struct Environment {
@@ -72,6 +72,8 @@ fn production_budget(
         catalog,
         tasks: TaskTracker::new(),
         reservations_enabled,
+        spend_counter_cache: counter_cache(crate::routing::routing_value_store::wall_clock())
+            .unwrap(),
     }
 }
 
@@ -92,6 +94,15 @@ INSERT INTO "LiteLLM_VerificationToken" (token, spend) VALUES ('token-1', 8.0);"
     let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     (fixture, pool)
+}
+
+#[test]
+fn production_budget_keeps_the_given_counter_cache() {
+    let given = counter_cache(crate::routing::routing_value_store::wall_clock()).unwrap();
+    let mut inputs = production_budget(None, bundled_catalog(), false);
+    inputs.spend_counter_cache = Arc::clone(&given);
+    let budget = build(inputs).unwrap();
+    assert!(Arc::ptr_eq(&budget.spend_counter_cache, &given));
 }
 
 #[test]

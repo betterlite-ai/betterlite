@@ -42,8 +42,8 @@ use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_logging::adapters::{LimiterCallbackFactory, LimiterCallbacks};
 
 pub struct V3LimiterCallbacks {
-    pub(crate) batch_store: Arc<dyn BatchEnqueuedTokenStore>,
-    pub(crate) window_size: i64,
+    pub batch_store: Arc<dyn BatchEnqueuedTokenStore>,
+    pub window_size: i64,
 }
 
 impl LimiterCallbackFactory<RateLimitPreCallHook> for V3LimiterCallbacks {
