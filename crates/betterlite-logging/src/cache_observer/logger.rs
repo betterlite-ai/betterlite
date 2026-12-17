@@ -14,7 +14,10 @@ mod tests;
 
 const CALLBACK_NAME: &str = "PromptCacheObserver";
 
-struct InvalidCompletionField;
+struct CompletionFlags {
+    cache_hit: Option<bool>,
+    response_complete: bool,
+}
 
 // LiteLLM's PromptCacheObserver as a CustomLogger over the one observer the builtin hook also carries
 pub struct PromptCacheLogger {
@@ -45,12 +48,10 @@ impl CallbackLogger for PromptCacheLogger {
         else {
             return Ok(());
         };
-        let Ok(cache_hit) = cache_hit_value(details.get("cache_hit")) else {
-            return Ok(());
-        };
-        let Ok(prompt_cache_response_complete) =
-            response_complete(details.get("prompt_cache_response_complete"))
-        else {
+        let Some(flags) = completion_flags(
+            details.get("cache_hit"),
+            details.get("prompt_cache_response_complete"),
+        ) else {
             return Ok(());
         };
         let wire = WireRequest {
@@ -64,9 +65,9 @@ impl CallbackLogger for PromptCacheLogger {
             response: &call.response,
             first_api_call_start_time,
             status_code: upstream.status_code,
-            cache_hit,
+            cache_hit: flags.cache_hit,
             stream: event.stream,
-            prompt_cache_response_complete,
+            prompt_cache_response_complete: flags.response_complete,
         };
         self.observer.async_log_success_event(&success).await;
         Ok(())
@@ -80,22 +81,22 @@ fn first_call_start(value: Option<&Json>) -> Option<DateTime<FixedOffset>> {
     DateTime::parse_from_rfc3339(text.as_str()).ok()
 }
 
-fn cache_hit_value(value: Option<&Json>) -> Result<Option<bool>, InvalidCompletionField> {
-    match value {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Bool(hit)) => Ok(Some(*hit)),
-        Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-            Err(InvalidCompletionField)
-        }
-    }
-}
-
-fn response_complete(value: Option<&Json>) -> Result<bool, InvalidCompletionField> {
-    match value {
-        None | Some(Json::Null) => Ok(false),
-        Some(Json::Bool(complete)) => Ok(*complete),
-        Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-            Err(InvalidCompletionField)
-        }
-    }
+const fn completion_flags(
+    hit_value: Option<&Json>,
+    complete_value: Option<&Json>,
+) -> Option<CompletionFlags> {
+    let cache_hit = match hit_value {
+        None | Some(Json::Null) => None,
+        Some(Json::Bool(hit)) => Some(*hit),
+        Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => return None,
+    };
+    let response_complete = match complete_value {
+        None | Some(Json::Null) => false,
+        Some(Json::Bool(complete)) => *complete,
+        Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => return None,
+    };
+    Some(CompletionFlags {
+        cache_hit,
+        response_complete,
+    })
 }
