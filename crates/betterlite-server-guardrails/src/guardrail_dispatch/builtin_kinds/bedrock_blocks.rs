@@ -10,14 +10,13 @@ use betterlite_bedrock::guardrail_hooks::{
     response::chat_chunk,
 };
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_guardrails::guardrail_message_scope::blocked_usage::OriginalResponse;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 pub(super) fn block_sse_chunks(block: &BlockedMessage) -> Result<Vec<Vec<u8>>, HookFailure> {
     let encoded = serde_json::to_value(&block.original_response)
         .map_err(|error| failed(&error.to_string()))?;
     let message_id = format!("msg_{}", Uuid::new_v4());
-    let original_response: OriginalResponse = blocked_original_response(Some(&encoded));
+    let original_response = blocked_original_response(Some(&encoded));
     let exception = BlockedException {
         message: &block.message,
         model: &block.model,
@@ -30,20 +29,32 @@ pub(super) fn block_chat_chunks(
     block: &BlockedChat,
     clock: &dyn InvocationClock,
 ) -> Result<Vec<StreamChunk>, HookFailure> {
-    let id = Uuid::new_v4();
-    let encoded = serde_json::json!({
-        "id": format!("chatcmpl-{id}"),
-        "object": "chat.completion",
-        "created": epoch_seconds(clock.now()),
-        "model": block.model.clone().unwrap_or_default(),
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": block.message.clone()},
-            "finish_reason": "content_filter",
-        }],
-    });
-    let mut body: BTreeMap<String, GuardrailValue> =
-        serde_json::from_value(encoded).map_err(|error| failed(&error.to_string()))?;
+    let text = |value: &str| GuardrailValue::Text(value.to_owned());
+    let message = GuardrailValue::Object(BTreeMap::from([
+        ("role".to_owned(), text("assistant")),
+        ("content".to_owned(), text(&block.message)),
+    ]));
+    let choice = GuardrailValue::Object(BTreeMap::from([
+        ("index".to_owned(), GuardrailValue::SignedInteger(0_i64)),
+        ("message".to_owned(), message),
+        ("finish_reason".to_owned(), text("content_filter")),
+    ]));
+    let mut body = BTreeMap::from([
+        (
+            "id".to_owned(),
+            text(&format!("chatcmpl-{}", Uuid::new_v4())),
+        ),
+        ("object".to_owned(), text("chat.completion")),
+        (
+            "created".to_owned(),
+            GuardrailValue::SignedInteger(epoch_seconds(clock.now())),
+        ),
+        (
+            "model".to_owned(),
+            text(block.model.as_deref().unwrap_or_default()),
+        ),
+        ("choices".to_owned(), GuardrailValue::Array(vec![choice])),
+    ]);
     if let Some(usage) = &block.usage {
         body.insert("usage".to_owned(), usage.clone());
     }

@@ -3,7 +3,6 @@ use super::super::ports::ClassPorts;
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use crate::guardrails::callback_caps::traits::HookOverrides;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::legacy_guardrails;
@@ -19,7 +18,6 @@ use betterlite_guardrails::third_party_hooks_a::error::ThirdPartyHookError;
 use betterlite_guardrails::third_party_hooks_a::lakera::{
     LakeraGate, LakeraHook, LakeraSelection, LegacyLakeraHooks,
 };
-use betterlite_http::proxy::ProxiedClient;
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use std::collections::BTreeSet;
@@ -30,14 +28,11 @@ pub struct LegacyLakeraVendor {
 impl LegacyLakeraVendor {
     #[must_use]
     pub fn new(
-        params: LegacyLakeraModerationParams,
+        moderation: LegacyLakeraModeration,
         base: GuardrailBase,
         legacy: &legacy_guardrails::Settings,
         add_function_to_prompt: bool,
-        environment: &dyn EnvironmentLookup,
-        client: &ProxiedClient,
     ) -> Self {
-        let moderation = LegacyLakeraModeration::new(params, environment, client.client.clone());
         Self {
             hooks: LegacyLakeraHooks::new(moderation, legacy, add_function_to_prompt),
             base,
@@ -101,7 +96,7 @@ impl VendorHook for LegacyLakeraVendor {
         ))
     }
 }
-pub(in crate::guardrail_dispatch) fn build(
+pub fn build(
     ports: &ClassPorts,
     args: &LakeraArgs,
     base: &GuardrailBase,
@@ -112,13 +107,13 @@ pub(in crate::guardrail_dispatch) fn build(
         api_base: args.api_base.clone(),
         api_key: args.api_key.clone(),
     };
+    let moderation =
+        LegacyLakeraModeration::new(params, &*ports.environment, ports.client.client.clone());
     let vendor = LegacyLakeraVendor::new(
-        params,
+        moderation,
         base.clone(),
         &ports.legacy_guardrails,
         ports.add_function_to_prompt,
-        &*ports.environment,
-        &ports.client,
     );
     Ok(LiveGuardrail::Vendor(Box::new(vendor)))
 }
@@ -127,7 +122,12 @@ fn third_party_failure(error: ThirdPartyHookError) -> GuardrailFailure {
         ThirdPartyHookError::Rejection { status, detail, .. } => {
             rejection_failure(status.as_u16(), detail)
         }
-        other => GuardrailFailure::Http {
+        other @ (ThirdPartyHookError::Failure { .. }
+        | ThirdPartyHookError::ConductMissingPackage(_)
+        | ThirdPartyHookError::Aim(_)
+        | ThirdPartyHookError::Akto(_)
+        | ThirdPartyHookError::Lakera(_)
+        | ThirdPartyHookError::Lasso(_)) => GuardrailFailure::Http {
             status: other.status_code().as_u16(),
             detail: other.to_string(),
         },
@@ -143,7 +143,12 @@ fn rejection_failure(status: u16, detail: GuardrailValue) -> GuardrailFailure {
             status,
             detail: text,
         },
-        other => GuardrailFailure::Http {
+        other @ (GuardrailValue::Null
+        | GuardrailValue::Boolean(_)
+        | GuardrailValue::SignedInteger(_)
+        | GuardrailValue::UnsignedInteger(_)
+        | GuardrailValue::Decimal(_)
+        | GuardrailValue::Array(_)) => GuardrailFailure::Http {
             status,
             detail: serde_json::to_string(&other).unwrap_or_default(),
         },

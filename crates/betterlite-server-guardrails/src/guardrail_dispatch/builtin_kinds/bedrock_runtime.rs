@@ -1,5 +1,5 @@
-use super::bedrock_convert::{chunk_item, convert, epoch_seconds, failed, guardrail_to_hook};
-use super::scan_cache::{SCAN_CACHE_TTL_SECONDS, UsageScanCache};
+use super::bedrock_convert::{chunk_item, convert, epoch_seconds};
+use super::bedrock_scan::{apply_batch_guardrail, scan_call};
 use super::{bedrock_assembly, bedrock_blocks, bedrock_stream};
 use crate::guardrails::unified_guardrail::{
     apply_record::InvocationClock,
@@ -9,7 +9,7 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::guardrail_hooks::{
     chunks::StreamChunk,
     errors::{BlockedChat, BlockedMessage, HookFailure},
-    runtime::{HookRuntime, RoleSelection, ScanCall, ScanSource, UnifiedCall},
+    runtime::{HookRuntime, RoleSelection, ScanCall, UnifiedCall},
 };
 use betterlite_bedrock_guardrails::bedrock_transport::BedrockGuardrail;
 use betterlite_cache::{backend::memory::local::LocalMemoryOps, dual_cache::DualCache};
@@ -19,18 +19,15 @@ use betterlite_config::sections::{
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_guardrails::anthropic_sse::is_raw_sse_stream::is_raw_sse_stream;
-use betterlite_guardrails::bedrock_apply::{ApiInvocation, make_bedrock_api_request};
-use betterlite_guardrails::bedrock_checks::request::{ChecksEnvironment, ChecksScan};
-use betterlite_guardrails::bedrock_incremental_guardrail::batch::{
-    BatchInvocation, apply_guardrail as apply_batch,
-};
+use betterlite_guardrails::bedrock_apply::ApiInvocation;
+use betterlite_guardrails::bedrock_checks::request::ChecksEnvironment;
 use betterlite_guardrails::bedrock_masking::{
     Masking, apply_to_response, extract_masked_texts, update_messages as mask_messages,
 };
 use betterlite_guardrails::bedrock_message_selection::{
     prepare_for_role, reconcile, wire::Message as WireMessage, wire::ModelResponse,
 };
-use betterlite_guardrails::bedrock_records::{Response, Source};
+use betterlite_guardrails::bedrock_records::Response;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::{
     GuardrailBase,
@@ -68,7 +65,7 @@ pub(super) struct ProductionHookRuntime {
     pub(super) now: fn() -> SystemTime,
 }
 impl ProductionHookRuntime {
-    fn invocation<'run>(
+    pub(super) fn invocation<'run>(
         &'run self,
         request_data: &'run mut Object,
         log_target: Option<&'run mut GuardrailLogTarget>,
@@ -89,71 +86,6 @@ impl ProductionHookRuntime {
         }
     }
 }
-pub(super) async fn apply_batch_guardrail(
-    runtime: &ProductionHookRuntime,
-    inputs: GuardrailApiInputs,
-    data: &mut Object,
-    input_type: GuardrailInputType,
-    log: Option<&mut GuardrailLogTarget>,
-) -> Result<GuardrailApiInputs, GuardrailFailure> {
-    let cache = UsageScanCache {
-        cache: Arc::clone(&runtime.usage_cache),
-    };
-    let mut invocation = BatchInvocation {
-        api: runtime.invocation(data, log),
-        cache: &cache,
-        cache_ttl_seconds: SCAN_CACHE_TTL_SECONDS,
-        tool_results_only: false,
-    };
-    Box::pin(apply_batch(
-        &mut invocation,
-        inputs,
-        input_type,
-        &runtime.aws,
-        &runtime.client,
-    ))
-    .await
-}
-async fn scan_call(runtime: &ProductionHookRuntime, call: ScanCall<'_>) -> ScanResult {
-    let ScanCall {
-        source,
-        messages,
-        response,
-        request_data,
-        event,
-    } = call;
-    let wire_messages = messages
-        .map(|items| {
-            convert::<Vec<WireMessage>, _>(items)
-                .ok_or_else(|| failed("the Bedrock scan messages could not be encoded"))
-        })
-        .transpose()?;
-    let wire_response = response
-        .map(|items| {
-            convert::<ModelResponse, _>(items)
-                .ok_or_else(|| failed("the Bedrock scan response could not be decoded"))
-        })
-        .transpose()?;
-    let scan = ChecksScan {
-        source: match source {
-            ScanSource::Input => Source::Input,
-            ScanSource::Output => Source::Output,
-        },
-        messages: wire_messages.as_deref(),
-        response: wire_response.as_ref(),
-        logging_event_type: Some(event),
-    };
-    let mut invocation = runtime.invocation(request_data, None);
-    let scanned = Box::pin(make_bedrock_api_request(
-        &mut invocation,
-        scan,
-        &runtime.aws,
-        &runtime.client,
-    ))
-    .await
-    .map_err(guardrail_to_hook)?;
-    convert(&scanned).ok_or_else(|| failed("the Bedrock guardrail response could not be encoded"))
-}
 impl GuardrailContract for ProductionHookRuntime {
     async fn apply_guardrail(
         &self,
@@ -162,14 +94,7 @@ impl GuardrailContract for ProductionHookRuntime {
         input_type: GuardrailInputType,
         logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> Result<GuardrailApiInputs, GuardrailFailure> {
-        Box::pin(apply_batch_guardrail(
-            self,
-            inputs,
-            request_data,
-            input_type,
-            logging_obj,
-        ))
-        .await
+        apply_batch_guardrail(self, inputs, request_data, input_type, logging_obj).await
     }
     fn get_supported_event_hooks(&self) -> Option<Vec<GuardrailEventHooks>> {
         Some(self.guardrail.supported_event_hooks.clone())
@@ -218,18 +143,20 @@ impl HookRuntime for ProductionHookRuntime {
         updated: &[GuardrailValue],
         indices: Option<&[usize]>,
     ) -> Vec<GuardrailValue> {
-        let base_wire = convert::<Vec<WireMessage>, _>(original);
-        let next_wire = convert::<Vec<WireMessage>, _>(updated);
-        let (Some(base_wire), Some(next_wire)) = (base_wire, next_wire) else {
+        let Some(base_wire) = convert::<Vec<WireMessage>, _>(original) else {
+            return updated.to_vec();
+        };
+        let Some(next_wire) = convert::<Vec<WireMessage>, _>(updated) else {
             return updated.to_vec();
         };
         let merged = reconcile::messages(Some(base_wire.as_slice()), &next_wire, indices);
         convert(&merged).unwrap_or_else(|| updated.to_vec())
     }
     fn update_messages(&self, messages: &[GuardrailValue], scan: &GuardrailValue) -> Values {
-        let wire = convert::<Vec<WireMessage>, _>(messages);
-        let scan_response = convert::<Response, _>(scan);
-        let (Some(wire), Some(scan_response)) = (wire, scan_response) else {
+        let Some(wire) = convert::<Vec<WireMessage>, _>(messages) else {
+            return messages.to_vec();
+        };
+        let Some(scan_response) = convert::<Response, _>(scan) else {
             return messages.to_vec();
         };
         let masking = Masking {

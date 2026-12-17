@@ -3,9 +3,12 @@ use super::super::ports::ClassPorts;
 use super::super::stream::VendorStream;
 use super::super::vendor_hook::{HookFuture, VendorHook};
 use super::bedrock_convert::{chunk_item, hook_to_guardrail, item_chunk};
-use super::bedrock_runtime::{ProductionHookRuntime, apply_batch_guardrail};
+use super::bedrock_runtime::ProductionHookRuntime;
+use super::bedrock_scan::apply_batch_guardrail;
 use super::bedrock_stream::{RouteView, request_route_of};
-use crate::guardrails::callback_caps::traits::HookOverrides;
+use crate::guardrails::callback_caps::traits::{
+    HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
+};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_bedrock::guardrail_hooks::{
     StreamingSettings,
@@ -118,13 +121,22 @@ impl VendorHook for BedrockVendor {
         "BedrockGuardrail"
     }
     fn overrides(&self) -> HookOverrides {
-        let mut hooks = HookOverrides::default();
-        hooks.apply_guardrail = true;
-        hooks.request.pre_call = true;
-        hooks.request.moderation = true;
-        hooks.post_call.success = true;
-        hooks.streaming.iterator = true;
-        hooks
+        HookOverrides {
+            apply_guardrail: true,
+            request: RequestHooks {
+                pre_call: true,
+                moderation: true,
+            },
+            post_call: PostCallHooks {
+                success: true,
+                failure: false,
+            },
+            streaming: StreamingHooks {
+                chunk: false,
+                iterator: true,
+            },
+            ..HookOverrides::default()
+        }
     }
     fn pre_call<'call>(
         &'call self,
@@ -172,16 +184,13 @@ impl VendorHook for BedrockVendor {
         input_type: GuardrailInputType,
         log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
-        Box::pin(async move {
-            Box::pin(apply_batch_guardrail(
-                &self.runtime,
-                inputs,
-                &mut *data,
-                input_type,
-                log,
-            ))
-            .await
-        })
+        Box::pin(apply_batch_guardrail(
+            &self.runtime,
+            inputs,
+            data,
+            input_type,
+            log,
+        ))
     }
 }
 

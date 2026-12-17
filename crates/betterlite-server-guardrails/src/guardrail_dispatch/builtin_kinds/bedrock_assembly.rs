@@ -31,9 +31,7 @@ pub(super) async fn assemble(
     let records = chunks
         .iter()
         .map(|chunk| match chunk {
-            StreamChunk::Json(value) => serde_json::to_value(value)
-                .ok()
-                .and_then(|encoded| serde_json::from_value::<Chunk>(encoded).ok()),
+            StreamChunk::Json(value) => convert::<Chunk, _>(value),
             StreamChunk::Bytes(_) => None,
         })
         .collect::<Option<Vec<_>>>()?;
@@ -65,10 +63,8 @@ async fn assemble_anthropic(chunks: &[StreamChunk], now: i64) -> Option<Guardrai
     convert(&chat)
 }
 pub(super) fn model_response_text_of(response: &GuardrailValue) -> String {
-    match convert::<ResponseRecord, _>(response) {
-        Some(record) => model_response_text(&record),
-        None => String::new(),
-    }
+    convert::<ResponseRecord, _>(response)
+        .map_or_else(String::new, |record| model_response_text(&record))
 }
 pub(super) fn reassemble_sse(response: &GuardrailValue) -> Result<Vec<Vec<u8>>, HookFailure> {
     let Some(record) = convert::<ResponseRecord, _>(response) else {

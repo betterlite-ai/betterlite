@@ -32,6 +32,7 @@ use betterlite_prompts::response_tool_calls::structured::RouteCallTypes;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use futures_util::StreamExt as _;
+use futures_util::stream::iter as chunk_stream;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
@@ -125,13 +126,24 @@ fn applied_guardrail(
 }
 fn stream_flags(runtime: &ProductionHookRuntime) -> StreamFlagSources {
     let params = &runtime.guardrail;
-    let attributes: BTreeMap<String, GuardrailValue> = serde_json::from_value(serde_json::json!({
-        "streaming_buffer_until_moderated": params.buffer_until_moderated,
-        "streaming_sampling_rate": params.streaming_sampling_rate.0,
-        "streaming_end_of_stream_only": params.streaming_end_of_stream_only,
-        "streaming_buffer_release_on_scan": params.buffer_release_on_scan,
-    }))
-    .unwrap_or_default();
+    let attributes = BTreeMap::from([
+        (
+            "streaming_buffer_until_moderated".to_owned(),
+            GuardrailValue::Boolean(params.buffer_until_moderated),
+        ),
+        (
+            "streaming_sampling_rate".to_owned(),
+            GuardrailValue::UnsignedInteger(params.streaming_sampling_rate.0),
+        ),
+        (
+            "streaming_end_of_stream_only".to_owned(),
+            GuardrailValue::Boolean(params.streaming_end_of_stream_only),
+        ),
+        (
+            "streaming_buffer_release_on_scan".to_owned(),
+            GuardrailValue::Boolean(params.buffer_release_on_scan),
+        ),
+    ]);
     StreamFlagSources {
         attributes,
         guardrail_config: BTreeMap::new(),
@@ -162,10 +174,10 @@ pub(super) async fn delegate(
     let buffer_until_moderated_default = call.buffer_until_moderated_default;
     let route = request_route_of(request_data);
     let mut user_api_key_dict = BTreeMap::new();
-    if let Some(route) = route.as_deref() {
+    if let Some(name) = route.as_deref() {
         user_api_key_dict.insert(
             "request_route".to_owned(),
-            GuardrailValue::Text(route.to_owned()),
+            GuardrailValue::Text(name.to_owned()),
         );
     }
     let registry = runtime_registry(runtime);
@@ -183,7 +195,7 @@ pub(super) async fn delegate(
         flags: stream_flags(runtime),
         buffer_until_moderated_default,
     };
-    let source = futures_util::stream::iter(
+    let source = chunk_stream(
         chunks
             .into_iter()
             .map(|chunk| Ok::<StreamItem, Infallible>(chunk_item(chunk))),
