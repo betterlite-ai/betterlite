@@ -7,7 +7,7 @@ const CHAT_COMPLETION_CHUNK: &str = "chat.completion.chunk";
 
 // LiteLLM's MockResponseIterator: one chunk whose delta is the assembled message, with its finish_reason kept.
 #[must_use]
-pub(crate) fn reconstruct_chunk(response: &Object) -> Object {
+pub fn reconstruct_chunk(response: &Object) -> Object {
     let mut chunk = Object::new();
     for key in ["id", "created", "model"] {
         if let Some(value) = response.get(key) {
