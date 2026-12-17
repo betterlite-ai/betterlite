@@ -47,41 +47,6 @@ pub struct LegacyHandler {
     pub(super) stashes: Arc<RequestStashes>,
 }
 
-impl LegacyHandler {
-    async fn settle_post_call(
-        &self,
-        user_api_key_dict: Option<&UserAPIKeyAuth>,
-        mut response: JsonValue,
-    ) -> Result<Option<JsonValue>, ProxyHookError> {
-        let Some(auth) = user_api_key_dict else {
-            return Err(proxy_error(
-                500,
-                String::from("the post-call limiter needs an authenticated key"),
-                BTreeMap::new(),
-            ));
-        };
-        let principal = events::principal_facts(auth);
-        let view = auth.request_quota_view();
-        let mut editable = events::hidden_headers(&response);
-        let hook = PostCallHook {
-            principal: &principal,
-            rpm_limit: view.rpm_limit,
-            tpm_limit: view.tpm_limit,
-            parent_otel_span: None,
-            additional_headers: editable.as_mut(),
-        };
-        post_call_success_hook(&self.admission.handler, self.counters.as_ref(), hook)
-            .await
-            .map_err(|error| proxy_error(500, error.to_string(), BTreeMap::new()))?;
-        let Some(updated) = editable else {
-            return Ok(None);
-        };
-        write_hidden_headers(&mut response, &updated)
-            .map_err(|error| proxy_error(500, error.to_string(), BTreeMap::new()))?;
-        Ok(Some(response))
-    }
-}
-
 #[async_trait]
 impl ProxyCallback for LegacyHandler {
     fn overrides(&self) -> HookOverrides {
@@ -146,9 +111,34 @@ impl ProxyCallback for LegacyHandler {
         &self,
         _data: &mut JsonMap,
         user_api_key_dict: Option<&UserAPIKeyAuth>,
-        response: JsonValue,
+        mut response: JsonValue,
     ) -> Result<Option<JsonValue>, ProxyHookError> {
-        self.settle_post_call(user_api_key_dict, response).await
+        let Some(auth) = user_api_key_dict else {
+            return Err(proxy_error(
+                500,
+                String::from("the post-call limiter needs an authenticated key"),
+                BTreeMap::new(),
+            ));
+        };
+        let principal = events::principal_facts(auth);
+        let view = auth.request_quota_view();
+        let mut editable = events::hidden_headers(&response);
+        let hook = PostCallHook {
+            principal: &principal,
+            rpm_limit: view.rpm_limit,
+            tpm_limit: view.tpm_limit,
+            parent_otel_span: None,
+            additional_headers: editable.as_mut(),
+        };
+        post_call_success_hook(&self.admission.handler, self.counters.as_ref(), hook)
+            .await
+            .map_err(|error| proxy_error(500, error.to_string(), BTreeMap::new()))?;
+        let Some(updated) = editable else {
+            return Ok(None);
+        };
+        write_hidden_headers(&mut response, &updated)
+            .map_err(|error| proxy_error(500, error.to_string(), BTreeMap::new()))?;
+        Ok(Some(response))
     }
 }
 

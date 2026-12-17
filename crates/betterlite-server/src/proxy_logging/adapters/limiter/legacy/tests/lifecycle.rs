@@ -115,7 +115,7 @@ async fn legacy_success_logger_cleans_admission_when_call_id_excluded() {
 }
 
 #[tokio::test]
-async fn legacy_success_logger_retires_admission_without_the_hook() {
+async fn legacy_failed_success_hook_leaves_retirement_to_the_logger() {
     let fixture = fixture();
     let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let hash = hashed_key(&caller_auth);
