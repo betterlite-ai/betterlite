@@ -542,7 +542,7 @@ async fn legacy_failure_logger_without_key_releases_nothing() {
     flush_tasks(&fixture.tasks).await;
     let spoofed = entries(&[("user_api_key", Json::Text(other_hash.clone()))]);
     let error = upstream_error("upstream failed");
-    let _event = deliver_failure(
+    let event = deliver_failure(
         &fixture,
         &error,
         spoofed,
@@ -550,6 +550,7 @@ async fn legacy_failure_logger_without_key_releases_nothing() {
         &delivery_options("call-admitted", &[]),
     )
     .await;
+    assert_eq!(event.payload.metadata.user_api_key_hash, None);
     let key = key_for(&fixture.limiter, &caller_hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
     let other_key = key_for(&fixture.limiter, &other_hash);

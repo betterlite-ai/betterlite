@@ -354,7 +354,7 @@ async fn legacy_proxy_only_failure_releases_the_authenticated_key_not_a_named_on
     assert_eq!(requests_for(&fixture.limiter, &caller_key).await, 1);
     assert_eq!(requests_for(&fixture.limiter, &other_key).await, 1);
     let error = upstream_error("upstream failed");
-    let _event = deliver_failure(
+    let event = deliver_failure(
         &fixture,
         &error,
         failure_metadata_only(&caller_admitted),
@@ -362,6 +362,10 @@ async fn legacy_proxy_only_failure_releases_the_authenticated_key_not_a_named_on
         &delivery_options("call-caller", &[]),
     )
     .await;
+    assert_eq!(
+        event.payload.metadata.user_api_key_hash.as_deref(),
+        Some(caller_hash.as_str())
+    );
     assert_eq!(requests_for(&fixture.limiter, &caller_key).await, 0);
     assert_eq!(requests_for(&fixture.limiter, &other_key).await, 1);
 }
