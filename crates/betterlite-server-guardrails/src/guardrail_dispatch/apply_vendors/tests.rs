@@ -326,16 +326,32 @@ fn apply_vendor_constructor_errors_skip_startup() {
 #[test]
 fn apply_vendor_encoded_values_round_trip_rows_and_optional_fields() {
     let row = vec!["first".to_owned(), "second".to_owned()];
-    let encoded = serde_json::from_slice(&serde_json::to_vec(&row).unwrap()).unwrap();
+    let encoded_rows = row
+        .iter()
+        .map(|value| {
+            serde_json::from_slice::<GuardrailValue>(&serde_json::to_vec(value).unwrap()).unwrap()
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
-        serde_json::from_slice::<Vec<String>>(&serde_json::to_vec(&encoded).unwrap()).unwrap(),
+        encoded_rows
+            .iter()
+            .map(
+                |value| serde_json::from_slice::<String>(&serde_json::to_vec(value).unwrap())
+                    .unwrap()
+            )
+            .collect::<Vec<_>>(),
         row
     );
-    let encoded_rows = super::encode_rows(&row).unwrap();
-    assert_eq!(super::decode_rows::<String>(&encoded_rows).unwrap(), row);
-    assert_eq!(super::encode_optional::<String>(None).unwrap(), None);
     assert_eq!(
-        super::encode_optional(Some(&"header".to_owned())).unwrap(),
+        None::<&String>.map(|value| {
+            serde_json::from_slice::<GuardrailValue>(&serde_json::to_vec(value).unwrap()).unwrap()
+        }),
+        None
+    );
+    assert_eq!(
+        Some(&"header".to_owned()).map(|value| {
+            serde_json::from_slice::<GuardrailValue>(&serde_json::to_vec(value).unwrap()).unwrap()
+        }),
         Some(GuardrailValue::Text("header".to_owned()))
     );
 }

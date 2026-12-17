@@ -23,7 +23,6 @@ use std::sync::Arc;
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
 use super::super::vendor_hook::SharedEnvironment;
-use super::{decode_rows, encode_rows};
 
 const PREFIX: &str = "guardrails.0.litellm_params";
 const LITELLM_VERSION: &str = "1.105.1";
@@ -145,11 +144,17 @@ vendor_hook!(DeepKeepHook { guard: DeepKeepGuardrail, base: GuardrailBase }; "De
 pub(super) fn encoded_rows<T: Serialize>(
     rows: &[T],
 ) -> Result<Vec<GuardrailValue>, GuardrailFailure> {
-    encode_rows(rows).map_err(|error| GuardrailFailure::Other(error.to_string()))
+    rows.iter()
+        .map(|row| serde_json::from_slice(&serde_json::to_vec(row)?))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| GuardrailFailure::Other(error.to_string()))
 }
 
 pub(super) fn decoded_rows<T: DeserializeOwned>(
     rows: &[GuardrailValue],
 ) -> Result<Vec<T>, GuardrailFailure> {
-    decode_rows(rows).map_err(|error| GuardrailFailure::Other(error.to_string()))
+    rows.iter()
+        .map(|row| serde_json::from_slice(&serde_json::to_vec(row)?))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| GuardrailFailure::Other(error.to_string()))
 }

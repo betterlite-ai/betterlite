@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -18,8 +17,6 @@ use betterlite_guardrails::third_party_init_a::deepkeep::DeepKeepArgs;
 use betterlite_guardrails::third_party_init_a::generic_api::GenericApiArgs;
 use betterlite_guardrails::third_party_init_a::grayswan::GraySwanArgs;
 use betterlite_guardrails::zscaler_ai_guard::init::ZscalerArgs;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
@@ -101,22 +98,6 @@ pub(super) fn contract_live<G: GuardrailContract + Send + Sync + 'static>(
         class_name,
         overrides: APPLY_ONLY,
     }))
-}
-
-type JsonResult<T> = Result<T, serde_json::Error>;
-
-pub(super) fn encode_optional<T: Serialize>(
-    value: Option<&T>,
-) -> JsonResult<Option<GuardrailValue>> {
-    value.map(encode).transpose()
-}
-
-pub(super) fn encode_rows<T: Serialize>(rows: &[T]) -> JsonResult<Vec<GuardrailValue>> {
-    rows.iter().map(encode).collect()
-}
-
-pub(super) fn decode_rows<T: DeserializeOwned>(rows: &[GuardrailValue]) -> JsonResult<Vec<T>> {
-    rows.iter().map(decode).collect()
 }
 
 macro_rules! vendor {

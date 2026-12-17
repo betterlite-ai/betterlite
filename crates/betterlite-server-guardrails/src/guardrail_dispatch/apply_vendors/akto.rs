@@ -19,7 +19,6 @@ use betterlite_guardrails::third_party_init_a::akto::AktoArgs;
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
 use super::super::vendor_hook::SharedEnvironment;
-use super::encode_optional;
 
 const PREFIX: &str = "guardrails.0.litellm_params";
 
@@ -83,9 +82,23 @@ vendor_hook!(AktoHook { guard: AktoMirroring, event_hook: LitellmParamsMode }; "
     let arguments = AktoInputs {
         texts: inputs.texts.clone().unwrap_or_default(),
         model: inputs.model.clone(),
-        tools: encode_optional(inputs.tools.as_ref()).map_err(encode_failure)?,
-        tool_calls: encode_optional(inputs.tool_calls.as_ref()).map_err(encode_failure)?,
-        structured_messages: encode_optional(inputs.structured_messages.as_ref())
+        tools: inputs
+            .tools
+            .as_ref()
+            .map(|value| serde_json::from_slice(&serde_json::to_vec(value)?))
+            .transpose()
+            .map_err(encode_failure)?,
+        tool_calls: inputs
+            .tool_calls
+            .as_ref()
+            .map(|value| serde_json::from_slice(&serde_json::to_vec(value)?))
+            .transpose()
+            .map_err(encode_failure)?,
+        structured_messages: inputs
+            .structured_messages
+            .as_ref()
+            .map(|value| serde_json::from_slice(&serde_json::to_vec(value)?))
+            .transpose()
             .map_err(encode_failure)?,
     };
     match apply_akto(&self.guard, arguments, &*data, input_type, &self.event_hook).await {
