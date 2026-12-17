@@ -18,7 +18,6 @@ use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
 use betterlite_logging::logging_pre_post::error::PrePostError;
-use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
@@ -144,13 +143,13 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             .transcribe(model, call.data, call.upload, deployment.timeout)
             .await
             .map_err(|error| AudioFailure::Other(VertexAudioError::exception(error)))?;
-            let mut served = transcription::served(reply, deployment)?;
-            served
+            let mut answer = transcription::served(reply, deployment)?;
+            answer
                 .response
                 .extra
                 .entry(String::from("usage"))
-                .or_insert(Json::Null);
-            return Ok(served);
+                .or_default();
+            return Ok(answer);
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
             let config = &state.ok_or_else(|| unsupported(deployment))?.config;
