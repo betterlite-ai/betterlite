@@ -1,7 +1,7 @@
 mod counter;
 pub(crate) mod credential_cache;
 mod executor;
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

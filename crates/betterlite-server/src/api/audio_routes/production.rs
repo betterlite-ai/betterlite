@@ -57,9 +57,6 @@ pub(crate) struct ProductionCalls<Context> {
     pub(crate) vertex_mint: CredentialCache,
 }
 
-#[cfg(test)]
-pub(crate) use support::test_vertex_mint;
-
 #[async_trait]
 impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {

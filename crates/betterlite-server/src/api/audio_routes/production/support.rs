@@ -1,10 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use betterlite_logging::logging_pre_post::env::{
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
+};
+use betterlite_logging::logging_privacy::request::Decision;
+use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_provider::api::rerank_operations::logging;
+use chrono::Utc;
+use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
 use crate::state::ServerState;
@@ -75,6 +83,37 @@ pub(super) fn has_slug(model: &str, slugs: &[&str]) -> bool {
         .is_some_and(|slug| slugs.contains(&slug))
 }
 
+pub(super) fn call_logging(
+    state: &ServerState,
+    call_type: &str,
+    model: &str,
+) -> Result<LoggingState, LoggingStateError> {
+    logging::logging_state(
+        &state.executor.redactor,
+        call_type,
+        model,
+        "",
+        &IndexMap::new(),
+    )
+}
+
+pub(super) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
+    PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor: &state.executor.redactor,
+        log: &TracingSink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now: Utc::now().fixed_offset(),
+    }
+}
+
 // OpenAI and Studio need only the executor. Other providers use the server's shared services.
 pub(super) trait AudioContext: Send + Sync {
     fn resources(&self) -> (&ChatExecutor, Option<&ServerState>);
@@ -90,58 +129,4 @@ impl AudioContext for ServerState {
     fn resources(&self) -> (&ChatExecutor, Option<&ServerState>) {
         (&self.executor, Some(self))
     }
-}
-
-#[cfg(test)]
-pub(crate) fn test_vertex_mint() -> betterlite_vertex::token_cache::CredentialCache {
-    use std::future::{Future, ready};
-    use std::pin::Pin;
-    use std::sync::Arc;
-    use std::time::SystemTime;
-
-    use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-    use betterlite_vertex::credential_sources::sdk::CredentialClock;
-    use betterlite_vertex::token_cache::CredentialCache;
-    use betterlite_vertex::token_cache::error::CredentialCacheError;
-    use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
-    use betterlite_vertex::token_cache::record::CredentialSnapshot;
-
-    struct FixedClock;
-    impl CredentialClock for FixedClock {
-        fn now(&self) -> SystemTime {
-            SystemTime::UNIX_EPOCH
-        }
-    }
-
-    struct MissingCredentials;
-    impl CredentialExecutor for MissingCredentials {
-        fn load<'borrow>(
-            &'borrow self,
-            _credentials: Option<&'borrow ConfiguredCredentials>,
-            _project: Option<&'borrow str>,
-        ) -> Pin<
-            Box<
-                dyn Future<Output = Result<LoadedCredential, CredentialCacheError>>
-                    + Send
-                    + 'borrow,
-            >,
-        > {
-            Box::pin(ready(Err(CredentialCacheError::MissingCredentials)))
-        }
-
-        fn refresh<'borrow>(
-            &'borrow self,
-            _credential: &'borrow CredentialSnapshot,
-        ) -> Pin<
-            Box<
-                dyn Future<Output = Result<CredentialSnapshot, CredentialCacheError>>
-                    + Send
-                    + 'borrow,
-            >,
-        > {
-            Box::pin(ready(Err(CredentialCacheError::MissingToken)))
-        }
-    }
-
-    CredentialCache::new(Arc::new(FixedClock), Arc::new(MissingCredentials))
 }
