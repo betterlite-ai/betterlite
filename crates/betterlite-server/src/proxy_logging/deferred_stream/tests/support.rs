@@ -277,6 +277,8 @@ pub(super) struct Hooked {
     pub(super) guardrail: Option<FakeGuard>,
     pub(super) answer: Result<Option<JsonValue>, ProxyHookError>,
     pub(super) seen: Mutex<Vec<(JsonMap, JsonValue)>>,
+    // the metadata bucket the hook marks as checked
+    pub(super) bucket: &'static str,
 }
 
 impl Hooked {
@@ -291,6 +293,7 @@ impl Hooked {
             guardrail: Some(FakeGuard::new(class, Gate::Run(true))),
             answer,
             seen: Mutex::new(Vec::new()),
+            bucket: "metadata",
         }
     }
 
@@ -343,7 +346,7 @@ impl ProxyCallback for Hooked {
         lock(&self.seen).push((data.clone(), response));
         data.insert(format!("{}_ran", self.class), JsonValue::Bool(true));
         let metadata = data
-            .entry("metadata".to_owned())
+            .entry(self.bucket.to_owned())
             .or_insert_with(|| JsonValue::Object(JsonMap::new()));
         if let JsonValue::Object(fields) = metadata {
             fields.insert(format!("{}_checked", self.class), JsonValue::Bool(true));

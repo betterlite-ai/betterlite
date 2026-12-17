@@ -523,6 +523,40 @@ async fn deferred_hook_metadata_and_records_reach_the_logged_state(
     assert!(!request.contains_key("merged"));
 }
 
+#[tokio::test]
+async fn deferred_litellm_metadata_edits_keep_the_logged_bucket() {
+    let harness = Harness::with_cost(None);
+    let alice = BTreeMap::from([("user".to_owned(), GuardrailValue::Text("alice".to_owned()))]);
+    lock(&harness.data.0).insert("litellm_metadata".to_owned(), GuardrailValue::Object(alice));
+    lock(&harness.parking.state).litellm_params.insert(
+        "litellm_metadata".to_owned(),
+        object(&[("account_id", beyond_u64())]),
+    );
+    let mut marking = Hooked::named("guard", Ok(None));
+    marking.bucket = "litellm_metadata";
+    let hooked = Arc::new(marking);
+    harness.arm(
+        StreamProducer::ChatWrapper,
+        RouteType::Completion,
+        vec![callback(&hooked)],
+        &[],
+    );
+    assert!(harness.park(assembled_response(), None));
+    fire(Some(parked(&harness)));
+    harness.drain().await;
+    assert_eq!(hooked.calls(), 1);
+    let logged = lock(&harness.parking.state)
+        .litellm_params
+        .get("litellm_metadata")
+        .cloned();
+    assert_eq!(field(logged.as_ref(), "account_id"), Some(&beyond_u64()));
+    assert_eq!(
+        field(logged.as_ref(), "guard_checked"),
+        Some(&Json::Bool(true))
+    );
+    assert_eq!(harness.dispatched().len(), 1);
+}
+
 fn usage_fields() -> Json {
     object(&[
         ("prompt_tokens", Json::Number(Number::from(2_i64))),
@@ -684,6 +718,8 @@ async fn deferred_proxy_logging_loads_the_installed_hooks() {
             .is_some_and(|hooks| Arc::ptr_eq(hooks, &execution))
     );
     let harness = Harness::with_cost(None);
+    let alice = BTreeMap::from([("user".to_owned(), GuardrailValue::Text("alice".to_owned()))]);
+    lock(&harness.data.0).insert("metadata".to_owned(), GuardrailValue::Object(alice));
     harness.arm_with(
         StreamProducer::ChatWrapper,
         RouteType::Completion,
