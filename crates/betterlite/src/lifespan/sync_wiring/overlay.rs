@@ -57,17 +57,7 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
         warned_shadowed: BTreeSet::new(),
         cleanup: CleanupScheduleState::default(),
     };
-    reload_stores(&mut state, inputs.file_config)
-        .map_err(|source| SyncWiringError::Overlay { source })?;
-    if let Some(general) = store_mut(&mut state.config, Section::GeneralSettings) {
-        general
-            .insert(PASS_THROUGH_ENDPOINTS, JsonValue::Array(startup.clone()))
-            .map_err(|source| SyncWiringError::Overlay {
-                source: OverlayError::from(source),
-            })?;
-    }
-    let resolved_startup = (inputs.file_config.clone(), OidcTokenCache::default());
-    let _startup = finish_reload(&mut state, resolved_startup);
+    load_startup_config(&mut state, inputs.file_config, &startup)?;
     let shared = Arc::new(AsyncMutex::new(state));
     let installer = Arc::new(RouteInstaller::new(
         Arc::clone(inputs.pass_through),
@@ -93,6 +83,24 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
         port: Arc::new(adapter),
         installer,
     })
+}
+
+fn load_startup_config(
+    state: &mut OverlayState,
+    file_config: &ConfigMap,
+    startup: &[JsonValue],
+) -> Result<(), SyncWiringError> {
+    reload_stores(state, file_config).map_err(|source| SyncWiringError::Overlay { source })?;
+    if let Some(general) = store_mut(&mut state.config, Section::GeneralSettings) {
+        general
+            .insert(PASS_THROUGH_ENDPOINTS, JsonValue::Array(startup.to_vec()))
+            .map_err(|source| SyncWiringError::Overlay {
+                source: OverlayError::from(source),
+            })?;
+    }
+    let resolved_startup = (file_config.clone(), OidcTokenCache::default());
+    let _startup = finish_reload(state, resolved_startup);
+    Ok(())
 }
 
 // general_settings.pass_through_endpoints as the file wrote it; anything but a list is no startup list
