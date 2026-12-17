@@ -30,12 +30,20 @@ description: >-
   state::auth_key_lookup::failure_hook, B10364, made first with an empty alerts slot; database_setup takes it as its
   health reporter, B8891 fills the slot right after apply_alerting, and B8610 hands it to the server's central checks); `proxy_state: Arc<ProxyState>` (crate::proxy_state, B4172's spend log row counter, made first; database_setup takes this Arc as LifecycleInputs.state (database_steps/lifecycle.rs), and B8770 reads it for /sso/get/ui_settings); `database:
   Option<DatabaseHandle>` (crate::deployment_sync::ports, over the same store and availability Arcs; B8610's `db` is
-  its `store`); `redis_factory: Arc<LiveClientFactory>` (betterlite-redis, `LiveClientFactory::new(Some(source))` over
-  B8501's cloud Redis credential source, made before any Redis client); `usage_redis: Option<Arc<RedisCache>>` (the
+  its `store`); `redis_factory: Arc<LiveClientFactory>` (betterlite-redis, `LiveClientFactory::new(source)` over the
+  Option that B8501's `production_cloud_redis_auth(&config, &environment, chat.client.clone())` answers, made right
+  after the chat executor and before any Redis client); `usage_redis: Option<Arc<RedisCache>>` (the
   client that won: coordination block, database block or the response cache backend); `buffer_redis:
   Option<Arc<RedisCache>>`; `auth_cache: Arc<GatewayAuthCache>` (lifespan/auth_cache.rs, whose `cache` field becomes
   `Arc<AuthCache<DualCache<LocalMemoryOps>>>` so ProxyLogging::new and B8610 take the same Arc); `cache: CacheRuntime`
   (betterlite-server shared_ports: `slot`, `reinit`, `settings`, `usage`); `cache_writes: Arc<CacheWriteTracker>`;
+  `spend_counter_cache: Arc<DualCache<LocalMemoryOps>>` (LiteLLM's module-level spend_counter_cache, L2614, made first
+  with B10311's `counter_cache` in betterlite-server budget_services/production.rs, which becomes public; `build` takes
+  it as `ProductionBudget.spend_counter_cache` instead of making its own and returns that Arc in `Budget`, so
+  B8610's BudgetServices counts in the cache the usage Redis is attached to); `cli_sso_cache: Arc<DualCache<LocalMemoryOps>>`
+  (LiteLLM's one process-wide cli_sso_session_cache, L2615, with coord_redis_boot::attach's
+  CLI_SSO_SESSION_TTL_SECONDS as its memory TTL, made first; B063's CLI login flow takes the usage Redis through
+  B8770's SSO ports, so nothing reads this cache yet);
   `secrets: Arc<SecretLookup>` (betterlite-secret-managers; B10295's bootstrap lookup, and every consumer gets a clone of it so all share B10365's manager cell); `environment: Arc<tokio::sync::Mutex<BTreeMap<String,
   String>>>`; `overlay: Arc<tokio::sync::Mutex<OverlayState>>` (db_config_overlay; the live ProxyConfigState lives inside it); `proxy_config:
   Arc<ProxyConfigState>` (betterlite-server-mcp proxy_config_state, built once from the loaded config, read-only, for
@@ -70,19 +78,38 @@ description: >-
   the `Arc<DeploymentSync>` and the trace session.
 
 
-  Order. Make the tracker, the Redis factory, the empty store slot, the availability and the failure alerts first; then B10295's bootstrap_secrets and resolve_environment, the
-  chat executor, the auth cache and `ProxyLogging::new(Arc::clone(&auth_cache.cache), false,
+  Order. Make the tracker, the empty store slot, the availability, the failure alerts, the spend counter cache and the
+  CLI SSO cache first; then B10295's bootstrap_secrets and resolve_environment, the chat executor, and right after it
+  the Redis factory, still before the first Redis build: B8501's production_cloud_redis_auth
+  (betterlite-server-ops redis_cloud_auth/production.rs) needs the executor's ProxiedClient and the resolved
+  environment, and it is async and fails with CloudRedisAuthSetupError, which LifespanError wraps. Then the auth cache
+  and `ProxyLogging::new(Arc::clone(&auth_cache.cache), false,
   ProxyLoggingParts::new(...))` over the executor's client and the tracker (premium_user is false in open-source
   LiteLLM); the router handle, the callback, plugin, credential and JWT signer values; the Prometheus registry, the
   in-flight counter and ShutdownState. The database and Redis come from the reshaped StartupSteps at B8374's
   positions: pass Started.failure_alerts and Started.secrets to database_setup in place of the startup.rs handle and
-  the environment-only lookup B10294 passes, fill the store slot right after the database opens, call the router's attach_redis again when the
+  the environment-only lookup B10294 passes; hand Started.redis_factory to select_usage_redis and build_buffer_redis,
+  so production/redis.rs's wiring uses it in place of its own `LiveClientFactory::new(None)`; give select_usage_redis
+  the targets boot_cache got (`&cache.reinit.attach`) and its usage Redis in place of what StartupSteps::cache_inputs
+  answers, since nothing installs targets there and a selected Redis would fail with MissingCacheTargets; fill the
+  store slot right after the database opens, call the router's attach_redis again when the
   coordination Redis won (L1400-L1413), and `startup_event(&proxy_logging, Some(router views over the handle), usage_redis)` runs at
   ProxyStartupEvent._initialize_startup_logging (L1415-L1420), after the Redis selection and before the transaction
-  buffer check. Config load runs inside B8374's configuration step, before database_setup (load_config L1298 against _setup_prisma_client L1341), and follows load_config's lines: B10296's boot_cache (L6355-L6377) and start_legacy
-  (L6380-L6388), B10295's start_audit (L6518-L6547), apply_alerting and load_non_llm, B10296's boot_router (L6905-L6992)
-  and start_configured (L7008-L7018), B10295's init_policies and load_prompts (L7027-L7034). B10299's builders run after
-  the database and the router, then the PeriodicReloads, GatewayRequestAccumulator and VantageLoggers, then
+  buffer check. Config load runs inside B8374's configuration step, before database_setup (load_config L1298 against
+  _setup_prisma_client L1341), and follows load_config's lines: B10299's sync_values first, since its config cache is
+  LiteLLM's module-level litellm_config_cache (utils.py L4255-L4258) and must exist before anything can attach a Redis
+  to it; B10296's boot_cache (L6355-L6377) over one `CacheAttachTargets { spend_counter: Started.spend_counter_cache,
+  cli_sso: Started.cli_sso_cache, config: the SyncValues config_cache, auth: auth_cache.cache }`, the four caches
+  _attach_redis_usage_cache backs (L4926-L4962), and a RedisCacheWiring built over Started.redis_factory; start_legacy
+  (L6380-L6388), B10295's start_audit (L6518-L6547), apply_alerting and load_non_llm, B10296's boot_router (L6905-L6992),
+  the place B8613 fills with boot_guardrails, start_configured and init_policies (L7008-L7025), and B10295's
+  The cost-map client ReloadSources needs exists only in betterlite-python (HttpFetch in model_info/fetch.rs, TokioSleep in model_info/reload.rs). Move both into betterlite-core's model_catalog_fetch.rs (this plan declares the module) with the error variants they need, and have betterlite-python import them from there; no copies (architect, 12-17).
+
+
+  load_prompts (L7027-L7034). After the database and the router: the PeriodicReloads and the ReloadSources the job
+  bodies take, made before B10299's other builders since B8613's object store takes both; then build_overlay,
+  build_object_sync with `store: None` (B8613 passes the DatabaseObjectStore there), build_deployment_sync and
+  build_read_through over the same SyncValues; then the GatewayRequestAccumulator and VantageLoggers, then
   `register_jobs(job_inputs(...))`, then the trace session.
 
 
@@ -91,7 +118,11 @@ description: >-
   proxy_hook_selection picks v3: B10316's `v3_limiter` over `proxy_logging.internal_usage_cache()`, the
   rate_limiter_settings section and B10318's `hook_ports` (the router handle, the store, the auth tag cache, that
   AgentRegistry), with B10319's batch limiter set inside; then B10317's
-  `proxy_logging.install_limiter(LimiterHookSet::assemble(&V3LimiterCallbacks::new(...), hook, Arc::new(RequestStashes::default())))`.
+  `proxy_logging.install_limiter(LimiterHookSet::assemble(&factory, hook, Arc::new(RequestStashes::default())))`, where
+  `factory` is the struct literal `V3LimiterCallbacks { batch_store: Arc::clone(&limiter.batch_store), window_size:
+  config.sections.rate_limiter_settings.window_size }`. Make its two fields `pub` in
+  betterlite-server proxy_logging/adapters/limiter.rs (they are pub(crate)); the rules forbid a `new` that only builds
+  the struct.
   When it picks legacy: B10339's `legacy_limiter` over the same usage cache, router handle and tracker, then
   `proxy_logging.install_legacy_limiter(...)`, so init_callbacks finds parallel_request_limiter under either pick.
 
@@ -103,7 +134,10 @@ description: >-
 
 
   Tests in lifespan/handoff_tests.rs (declared from lifespan.rs; names start with `handoff_`) drive start and stop with
-  recording fakes and assert: the factory exists before the first Redis build; the secret lookup before env_overlay;
+  recording fakes and assert: the factory is built after the chat executor and before the first Redis build, and
+  select_usage_redis and build_buffer_redis get Started.redis_factory (Arc::ptr_eq); the secret lookup before env_overlay;
+  sync_values before boot_cache, and the targets boot_cache and select_usage_redis get hold Started.spend_counter_cache,
+  Started.cli_sso_cache, the SyncValues config cache and the auth cache (Arc::ptr_eq);
   the handle before the cache and the router after it; startup_event between the Redis selection and the buffer check;
   install_limiter once, after startup_event and load_non_llm, and install_legacy_limiter in its place when
   LEGACY_MULTI_INSTANCE_RATE_LIMITING is true;
@@ -111,9 +145,11 @@ description: >-
   input; the reporter database_setup gets is Arc::ptr_eq with Started.failure_alerts; the LifecycleInputs.state database_setup passes to open_database is Arc::ptr_eq with Started.proxy_state; an env with PROMETHEUS_MULTIPROC_DIR naming a temporary folder gives that multiprocess_dir, one without it
   gives none and one naming a file stops startup; the tracker drains before the cache disconnect; the gateway
   accumulator and the spend producer drain once each; and run_proxy calls start, serve and stop in that order with the
-  executor start built.
+  executor start built. In budget_services/production/tests.rs, `production_budget_keeps_the_given_counter_cache`:
+  the Budget build returns holds the cache ProductionBudget gave it (Arc::ptr_eq).
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/production/**"
     - crates/betterlite/src/lifespan.rs
     - crates/betterlite/src/lifespan/started.rs
     - crates/betterlite/src/lifespan/started/**
@@ -131,6 +167,14 @@ scope:
     - crates/betterlite/src/collector/lifespan/**
     - crates/betterlite/src/proxy_cli/launch/lifespan.rs
     - crates/betterlite/src/proxy_cli/tests/doubles.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter.rs
+    - crates/betterlite-server/src/budget_services/production.rs
+    - crates/betterlite-server/src/budget_services/production/tests.rs
+    - crates/betterlite-core/src/model_catalog_fetch.rs
+    - crates/betterlite-core/src/model_catalog_fetch/**
+    - crates/betterlite-python/src/model_info/fetch.rs
+    - crates/betterlite-python/src/model_info/reload.rs
+    - crates/betterlite-python/src/model_info/error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1400-L1420
@@ -141,11 +185,15 @@ references:
     why: load_config, whose line order the config load steps follow.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
     why: The module globals this task turns into values made once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4926-L4962
+    why: _attach_redis_usage_cache backs the spend counter, CLI SSO, auth and config caches with the usage Redis.
 dod:
   - text: start and stop run B8374's steps in the same order, Started carries every contract field, and run_proxy is start, serve with the executor start built, and stop.
     proof: [handoff-tests, lifespan-regression]
   - text: Every Started value is made once, in the order the Order paragraph lists, and stop drains the cache write tracker, the spend producer and the gateway accumulator once each.
     proof: [handoff-tests]
+  - text: B10311's build takes Started's spend counter cache instead of making one, so the usage Redis start attaches reaches the budget limiter and settlement.
+    proof: [budget-counter-cache]
 checks:
   optional: []
   commands:
@@ -155,10 +203,14 @@ checks:
     - id: lifespan-regression
       why: the split changed the order or error handling B8374's tests pin, or broke the collector and proxy CLI tests
       run: grep -q 'pub struct Started' crates/betterlite/src/lifespan/started.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^collector::/) | test(/^proxy_cli::/)'
+    - id: budget-counter-cache
+      why: build still makes its own counter cache, so the lifespan cannot attach the usage Redis to it, or the change broke B10311's tests
+      run: grep -q 'fn production_budget_keeps_the_given_counter_cache' crates/betterlite-server/src/budget_services/production/tests.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^budget_services::production::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
   - "Calling B10296's boot_guardrails and start_configured and B10295's init_policies, and the Started fields they fill (guardrail_runtime, router_guardrails, tool_policies, policy_registry, attachment_registry): B8613, which builds the ClassStore boot_guardrails takes. start() keeps their place in the Order for B8613 (architect, 12-17)."
+  - "The DatabaseObjectStore for build_object_sync (B10299's object_store over DatabaseObjectRows and ReloadInputs): B8613, since the rows take the guardrail runtime and the three registries B8613 makes. Until B8613 lands, start passes `store: None`, so the database object loaders and settings reloads stay off, the same gap as the guardrail boot (architect, 12-17)."
   - "GuardrailClasses: B8613. The main.rs switch and the Shared fields: B8610."
   - "McpRegistry and VectorStores in BootRegistries, DbObjectSync and Started: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot. The other seven PROXY_HOOKS objects: B10336, installed by B8742 in application(); autorouter_baseline_cache: B342. The skills hook needs ServerState."
@@ -169,5 +221,5 @@ pitfalls:
   - "lifespan/tests.rs is at the 1000-line cap; declare the handoff tests from lifespan.rs."
 review_level: security
 budget:
-  max_changed_lines: 2100
+  max_changed_lines: 2300
   max_new_expects: 0

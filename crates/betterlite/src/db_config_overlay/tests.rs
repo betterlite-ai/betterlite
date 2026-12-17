@@ -2,6 +2,7 @@
 
 mod environ;
 mod general;
+mod live_config;
 mod pass_through;
 mod port;
 mod reload;

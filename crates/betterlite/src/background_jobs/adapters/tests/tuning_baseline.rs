@@ -237,15 +237,18 @@ fn gate_with_sync(
     secrets: SecretLookup,
     deployment_sync: Arc<DeploymentSync>,
 ) -> TuningBaseline {
-    let mut overlay = overlay_with_general(&json_value("{}"));
+    let overlay = overlay_with_general(&json_value("{}"));
     if let Some(entries) = model_list {
         let mut snapshot = BTreeMap::new();
         let _previous = snapshot.insert(String::from("model_list"), entries.clone());
-        overlay.config.replace_snapshot(&snapshot);
+        let mut config = overlay.config.try_lock().unwrap();
+        config.replace_snapshot(&snapshot);
+        drop(config);
     }
     let handle = DatabaseHandle {
         store: Arc::clone(&database.store),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     };
     TuningBaseline::new(TuningBaselineParts {
         database: handle,
@@ -764,6 +767,7 @@ async fn a_closed_worker_pool_surfaces_a_typed_tuning_error() {
         database: DatabaseHandle {
             store: Arc::clone(&database.store),
             availability: Arc::new(Availability::default()),
+            reconnect: None,
         },
         deployment_sync: SyncHarness::with_rows(Arc::new(DatabaseModelRows)).sync,
         overlay: Arc::new(AsyncMutex::new(overlay_with_general(&json_value("{}")))),

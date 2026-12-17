@@ -329,30 +329,39 @@ pub(super) fn static_aws_provider() -> SharedCredentialsProvider {
     ))
 }
 
-pub(super) struct Reply {
+pub(crate) struct Reply {
     pub url_contains: &'static str,
     pub status: u16,
     pub body: &'static str,
 }
 
-pub(super) struct FakeIo {
+pub(crate) struct FakeIo {
     pub replies: Mutex<VecDeque<Reply>>,
     // each IMDS token request takes the next body, and an empty queue makes the endpoint unreachable
     pub imds_bodies: Mutex<VecDeque<&'static str>>,
     pub requests: Mutex<Vec<String>>,
+    pub forms: Mutex<Vec<Vec<(String, String)>>>,
 }
 
 impl FakeIo {
-    pub(super) fn new(replies: Vec<Reply>, imds_bodies: Vec<&'static str>) -> Self {
+    pub(crate) fn new(replies: Vec<Reply>, imds_bodies: Vec<&'static str>) -> Self {
         Self {
             replies: Mutex::new(VecDeque::from(replies)),
             imds_bodies: Mutex::new(VecDeque::from(imds_bodies)),
             requests: Mutex::new(Vec::new()),
+            forms: Mutex::new(Vec::new()),
         }
     }
 
-    pub(super) fn requests(&self) -> Vec<String> {
+    pub(crate) fn requests(&self) -> Vec<String> {
         self.requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn forms(&self) -> Vec<Vec<(String, String)>> {
+        self.forms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -361,6 +370,12 @@ impl FakeIo {
 
 impl ClientSecretTransport for FakeIo {
     fn send(&self, request: &ClientSecretRequest) -> io::Result<ClientSecretReply> {
+        if !request.form.is_empty() {
+            self.forms
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(request.form.clone());
+        }
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
