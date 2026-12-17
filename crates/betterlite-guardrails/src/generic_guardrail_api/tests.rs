@@ -13,12 +13,19 @@ use secrecy::SecretString;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
+use super::contract::{GenericApiBuildError, GenericApiGuardrail};
 use super::{GenericGuardrailAPI, GenericGuardrailAPIError, extract_user_api_key_metadata};
 use crate::generic_guardrail_contracts::{
     GenericGuardrailAPIMetadata, GenericGuardrailAPIRequest, GenericGuardrailAPIResponse,
     GenericGuardrailAPISettings, GuardrailExtraValue, GuardrailInputType, GuardrailMessage,
     GuardrailOptions, GuardrailResponseAction, UnreachableFallback,
 };
+use crate::guardrail_base::contract::GuardrailContract as _;
+use crate::guardrail_base::inputs::GuardrailApiInputs;
+use crate::guardrail_message_scope::Object;
+use crate::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
+use crate::hiddenlayer::evaluation::error::EvaluationError;
+use crate::hiddenlayer::hiddenlayer_authentication::error::HiddenlayerError;
 
 const DEFAULT_PATH: &str = "/beta/litellm_basic_guardrail_api";
 
@@ -248,6 +255,65 @@ async fn generic_guardrail_apply_guardrail_merges_configured_provider_params() {
         )])
     );
 }
+
+#[tokio::test]
+async fn generic_guardrail_contract_sends_the_extra_body_named_for_this_guardrail() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}{}", listener.local_addr().unwrap(), DEFAULT_PATH);
+    let guard = GenericApiGuardrail {
+        generic: api(GenericGuardrailAPISettings::from_optional(None), &base),
+        extra_headers: Vec::new(),
+        guardrail_name: Some("named-guard".to_owned()),
+    };
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let captured_for_handler = Arc::clone(&captured);
+    let answer = move |body: Bytes| {
+        let captured_for_body = Arc::clone(&captured_for_handler);
+        async move {
+            *captured_for_body.lock().unwrap() = body.to_vec();
+            "{}".to_owned()
+        }
+    };
+    let router = Router::new().route(DEFAULT_PATH, post(answer));
+    let mut server = JoinSet::new();
+    server.spawn(axum::serve(listener, router).into_future());
+    let mut data: Object = serde_json::from_str(
+        r#"{"body":{"guardrails":[{"other-guard":{"extra_body":{"region":"other"}}},{"named-guard":{"extra_body":{"region":"dynamic"}}}]}}"#,
+    )
+    .unwrap();
+    let inputs = GuardrailApiInputs {
+        texts: Some(vec!["hello".to_owned()]),
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages: None,
+        model: None,
+        stream_holdback_chars: None,
+    };
+    guard
+        .apply_guardrail(inputs, &mut data, GuardrailInputType::Request, None)
+        .await
+        .unwrap();
+    let body = captured.lock().unwrap().clone();
+    let captured_params: CapturedProviderParams = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        captured_params.provider_params,
+        BTreeMap::from([(
+            "region".to_owned(),
+            GuardrailExtraValue::Text("dynamic".to_owned())
+        )])
+    );
+}
+
+#[test]
+fn generic_guardrail_build_errors_skip_startup_only_for_value_and_type_errors() {
+    assert!(ApplyVendorError::GenericApi(GenericApiBuildError::MissingApiBase).skips_startup());
+    assert!(
+        !ApplyVendorError::Hiddenlayer(EvaluationError::Auth(HiddenlayerError::MissingApiKey))
+            .skips_startup()
+    );
+}
+
 #[test]
 fn generic_guardrail_error_policy_is_explicit() {
     let settings = GenericGuardrailAPISettings::from_optional(Some(GuardrailOptions {
