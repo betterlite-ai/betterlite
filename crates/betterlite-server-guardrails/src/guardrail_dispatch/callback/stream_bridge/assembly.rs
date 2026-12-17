@@ -91,6 +91,6 @@ impl StreamAssembly for GuardStreamAssembly {
             serde_json::to_string(response).map_err(|source| AssemblyFailure::Record { source })?;
         let record = serde_json::from_str::<ResponseRecord>(&encoded)
             .map_err(|source| AssemblyFailure::Record { source })?;
-        response_chunks(&record)
+        Ok(response_chunks(&record)?)
     }
 }
