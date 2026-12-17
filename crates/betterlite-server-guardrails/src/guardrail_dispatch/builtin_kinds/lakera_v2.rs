@@ -40,6 +40,25 @@ impl LakeraV2Vendor {
         Ok(())
     }
 
+    async fn output_hook(
+        &self,
+        data: &mut Object,
+        response: &mut GuardrailValue,
+    ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
+        let GuardrailValue::Object(mut body) = response.clone() else {
+            return Ok(None);
+        };
+        let suppressed = BTreeSet::new();
+        let mut invocation = self.invocation(GuardrailEventHooks::PostCall);
+        let mut context = self.context(&suppressed, &mut invocation);
+        let outcome: HookOutcome =
+            lakera_post_call(&self.guardrail, data, &mut body, &mut context).await?;
+        MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
+        let updated = GuardrailValue::Object(body);
+        *response = updated.clone();
+        Ok(Some(updated))
+    }
+
     fn invocation(&self, event: GuardrailEventHooks) -> GuardrailInvocation {
         GuardrailInvocation {
             self_recorded: false,
@@ -103,20 +122,7 @@ impl VendorHook for LakeraV2Vendor {
         data: &'call mut Object,
         response: &'call mut GuardrailValue,
     ) -> HookFuture<'call, Option<GuardrailValue>> {
-        Box::pin(async move {
-            let GuardrailValue::Object(mut body) = response.clone() else {
-                return Ok(None);
-            };
-            let suppressed = BTreeSet::new();
-            let mut invocation = self.invocation(GuardrailEventHooks::PostCall);
-            let mut context = self.context(&suppressed, &mut invocation);
-            let outcome: HookOutcome =
-                lakera_post_call(&self.guardrail, data, &mut body, &mut context).await?;
-            MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
-            let updated = GuardrailValue::Object(body);
-            *response = updated.clone();
-            Ok(Some(updated))
-        })
+        Box::pin(self.output_hook(data, response))
     }
 }
 pub(super) fn build(
