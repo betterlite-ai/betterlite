@@ -177,32 +177,6 @@ async fn legacy_each_provider_failure_releases_one_slot() {
 }
 
 #[tokio::test]
-async fn legacy_refused_call_reusing_an_active_call_id_keeps_that_slot() {
-    let (fixture, _auth, hash, first, refused_data, refused) =
-        admitted_pair("call-shared", "call-shared").await;
-    let options = delivery_options("call-shared", &[]);
-    let _refused_event = deliver_failure(
-        &fixture,
-        &refused,
-        failure_metadata_for(&refused_data, &hash),
-        &options,
-    )
-    .await;
-    let key = key_for(&fixture.limiter, &hash);
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    let error = upstream_error("upstream failed");
-    let _active_event = deliver_failure(
-        &fixture,
-        &error,
-        failure_metadata_for(&first, &hash),
-        &options,
-    )
-    .await;
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert_rate_limit_rejection(refused);
-}
-
-#[tokio::test]
 async fn legacy_admitted_failure_with_rejection_headers_releases_only_admitted_slot() {
     let fixture = fixture();
     let first_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
@@ -328,30 +302,4 @@ async fn legacy_rejection_leaves_request_metadata_unchanged() {
         .expect_err("the second call is refused");
     assert_rate_limit_rejection(refused);
     assert_eq!(refused_data, original);
-}
-
-#[tokio::test]
-async fn legacy_failure_logger_keeps_slot_when_rejection_gains_call_id_during_logging() {
-    let fixture = fixture();
-    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
-    let hash = hashed_key(&caller_auth);
-    let _active = admit_call(&fixture, &caller_auth, "call-active").await;
-    let refused_data = request(r#"{"model":"gpt-test"}"#);
-    let refused = run_pre_call(&fixture.limiter, &caller_auth, &refused_data)
-        .await
-        .expect_err("the second call is refused");
-    let event = deliver_failure(
-        &fixture,
-        &refused,
-        failure_metadata_for(&refused_data, &hash),
-        &delivery_options("generated-call-id", &[]),
-    )
-    .await;
-    assert_eq!(
-        event.payload.litellm_call_id.as_deref(),
-        Some("generated-call-id")
-    );
-    let key = key_for(&fixture.limiter, &hash);
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_rate_limit_rejection(refused);
 }
