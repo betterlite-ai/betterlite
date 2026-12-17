@@ -19,7 +19,6 @@ use thiserror::Error;
 use tokio::runtime::Handle;
 
 use super::aws::load_default_provider;
-use super::azure::AzureGrants;
 use super::azure_http::AzureHttp;
 use super::azure_production::{KeptProvider, SdkAzureGrants, TokenCache};
 use super::azure_runtime::{ProductionClock, ProductionHost, ThreadScheduler};

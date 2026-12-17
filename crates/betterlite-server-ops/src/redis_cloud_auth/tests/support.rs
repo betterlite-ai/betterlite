@@ -340,7 +340,7 @@ pub(crate) struct FakeIo {
     // each IMDS token request takes the next body, and an empty queue makes the endpoint unreachable
     pub imds_bodies: Mutex<VecDeque<&'static str>>,
     pub requests: Mutex<Vec<String>>,
-    forms: Mutex<Vec<Vec<(String, String)>>>,
+    pub forms: Mutex<Vec<Vec<(String, String)>>>,
 }
 
 impl FakeIo {

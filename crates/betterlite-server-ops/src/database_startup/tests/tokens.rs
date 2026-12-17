@@ -5,12 +5,19 @@ use crate::database_startup::tokens::SdkAzureTokens;
 use crate::database_startup::tokens::{
     ProductionTokenError, production_credentials, production_token_providers,
 };
+use crate::redis_cloud_auth::tests::production_grants;
+use crate::redis_cloud_auth::tests::production_io;
+use crate::redis_cloud_auth::tests::support::FakeIo;
+use betterlite_azure::azure_default_chain::environment::ChainEnvironment;
 use betterlite_azure::azure_default_chain::error::DefaultChainError;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_db::database_refresh_loop::minting::{DatabaseTokenMinter, TokenMinter};
+use betterlite_config::types::Config;
+use betterlite_db::database_refresh_loop::minting::{DatabaseTokenMinter, mint_blocking};
 use betterlite_db::database_tokens::endpoint::IAMEndpoint;
 use betterlite_db::database_tokens::expiry::TokenAuthKind;
-use betterlite_db::database_tokens::provider::{AzureProviderFactory, AzureTokenProvider};
+use betterlite_db::database_tokens::provider::{
+    AZURE_POSTGRESQL_SCOPE, AzureProviderFactory, AzureTokenProvider,
+};
 use betterlite_db::database_tokens::strategy::{
     DatabaseTokenAuth, DatabaseTokenError, RdsIamTokenAuth,
 };
@@ -53,12 +60,30 @@ fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn config(pairs: &[(&str, &str)]) -> betterlite_config::types::Config {
+fn config(pairs: &[(&str, &str)]) -> Config {
     ConfigLoader {
         lookup: environment(pairs),
     }
     .load("")
     .expect("the test configuration loads")
+}
+
+fn iam_endpoint() -> IAMEndpoint {
+    IAMEndpoint {
+        host: "db.example.com".to_owned(),
+        port: "5432".to_owned(),
+        user: "service".to_owned(),
+        name: "proxy".to_owned(),
+        schema: None,
+    }
+}
+
+fn assert_rds_token(token: &SecretString) {
+    let text = token.expose_secret();
+    assert!(text.contains("db.example.com%3A5432"));
+    assert!(text.contains("DBUser%3Dservice"));
+    assert!(text.contains("X-Amz-Credential%3DAKIAFIXTURE"));
+    assert!(text.contains("Action%3Dconnect"));
 }
 
 #[tokio::test]
@@ -81,56 +106,31 @@ async fn rds_tokens_sign_inside_the_runtime() {
             },
         )),
     });
-    let endpoint = IAMEndpoint {
-        host: "db.example.com".to_owned(),
-        port: "5432".to_owned(),
-        user: "service".to_owned(),
-        name: "proxy".to_owned(),
-        schema: None,
-    };
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || minter.token(&endpoint));
-    let minted = tasks
-        .join_next()
+    let token = mint_blocking(minter, iam_endpoint())
         .await
-        .expect("the blocking mint task was spawned")
-        .expect("the blocking mint task joins")
-        .expect("the RDS provider mints");
-    let token = minted.expect("RDS auth produces a token");
-    assert!(token.expose_secret().contains("db.example.com%3A5432"));
-    assert!(token.expose_secret().contains("DBUser%3Dservice"));
-    assert!(
-        token
-            .expose_secret()
-            .contains("X-Amz-Credential%3DAKIAFIXTURE")
-    );
-    assert!(token.expose_secret().contains("Action%3Dconnect"));
+        .expect("the RDS provider mints")
+        .expect("RDS auth produces a token");
+    assert_rds_token(&token);
 }
 
 #[tokio::test]
 async fn azure_tokens_request_the_postgresql_scope() {
-    use crate::redis_cloud_auth::tests::production_grants;
-    use crate::redis_cloud_auth::tests::production_io;
-    use crate::redis_cloud_auth::tests::support::FakeIo;
-    use betterlite_azure::azure_default_chain::environment::ChainEnvironment;
-    use betterlite_db::database_tokens::provider::AZURE_POSTGRESQL_SCOPE;
-
     let pairs = [
         ("AZURE_CREDENTIAL", "ClientSecretCredential"),
         ("AZURE_CLIENT_ID", "client"),
         ("AZURE_TENANT_ID", "tenant"),
         ("AZURE_CLIENT_SECRET", "secret"),
     ];
-    let variables = environment(&pairs);
-    let settings = config(&pairs);
-    let chain = ChainEnvironment::from_settings(&settings.sections.azure_default_chain, &variables);
+    let chain = ChainEnvironment::from_settings(
+        &config(&pairs).sections.azure_default_chain,
+        &environment(&pairs),
+    );
     let io: Arc<FakeIo> = production_io(
         r#"{"access_token":"azure-test-token","expires_in":3600}"#,
         1,
     );
-    let grants = Arc::new(production_grants(&io, chain.clone()));
     let factory = SdkAzureTokens {
-        grants: Some(grants),
+        grants: Some(Arc::new(production_grants(&io, chain.clone()))),
         environment: chain,
     };
     let provider = factory
@@ -156,19 +156,15 @@ async fn azure_tokens_request_the_postgresql_scope() {
 
 #[tokio::test]
 async fn azure_tokens_refuse_an_incomplete_credential() {
-    use crate::redis_cloud_auth::tests::production_grants;
-    use crate::redis_cloud_auth::tests::production_io;
-    use betterlite_azure::azure_default_chain::environment::ChainEnvironment;
-    use betterlite_db::database_tokens::provider::AZURE_POSTGRESQL_SCOPE;
-
     let pairs = [
         ("AZURE_CREDENTIAL", "ClientSecretCredential"),
         ("AZURE_CLIENT_ID", "client"),
         ("AZURE_CLIENT_SECRET", "secret"),
     ];
-    let variables = environment(&pairs);
-    let settings = config(&pairs);
-    let chain = ChainEnvironment::from_settings(&settings.sections.azure_default_chain, &variables);
+    let chain = ChainEnvironment::from_settings(
+        &config(&pairs).sections.azure_default_chain,
+        &environment(&pairs),
+    );
     let io = production_io(r#"{"access_token":"unused","expires_in":3600}"#, 1);
     let factory = SdkAzureTokens {
         grants: Some(Arc::new(production_grants(&io, chain.clone()))),
@@ -225,37 +221,19 @@ async fn production_credentials_follow_the_token_switches() {
         ("AWS_EC2_METADATA_DISABLED", "true"),
         ("IAM_TOKEN_DB_AUTH", "true"),
     ];
-    let variables = environment(&env);
-    let settings = config(&env);
-    let credentials = production_credentials(&settings, &variables, Handle::current())
+    let credentials = production_credentials(&config(&env), &environment(&env), Handle::current())
         .expect("the RDS strategy resolves");
     assert_eq!(credentials.writer_token_auth, Some(TokenAuthKind::Rds));
     assert_eq!(credentials.reader_token_auth, Some(TokenAuthKind::Rds));
-    let endpoint = IAMEndpoint {
-        host: "db.example.com".to_owned(),
-        port: "5432".to_owned(),
-        user: "service".to_owned(),
-        name: "proxy".to_owned(),
-        schema: None,
-    };
-    let minter = Arc::clone(&credentials.minter);
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || minter.token(&endpoint));
-    let token = tasks
-        .join_next()
+    let token = mint_blocking(Arc::clone(&credentials.minter), iam_endpoint())
         .await
-        .expect("the production mint task was spawned")
-        .expect("the production mint task joins")
         .expect("the production minter resolves RDS credentials")
         .expect("RDS auth produces a token");
-    assert!(token.expose_secret().contains("db.example.com%3A5432"));
-    assert!(token.expose_secret().contains("DBUser%3Dservice"));
-    assert!(
-        token
-            .expose_secret()
-            .contains("X-Amz-Credential%3DAKIAFIXTURE")
-    );
+    assert_rds_token(&token);
+}
 
+#[tokio::test]
+async fn production_credentials_leave_a_pooled_writer_on_its_url() {
     let pooled_env = [
         ("DATABASE_HOST", "db.example.com"),
         ("DATABASE_PORT", "5432"),
@@ -272,7 +250,10 @@ async fn production_credentials_follow_the_token_switches() {
     .expect("pooled writer keeps reader token auth");
     assert_eq!(pooled.writer_token_auth, None);
     assert_eq!(pooled.reader_token_auth, Some(TokenAuthKind::Rds));
+}
 
+#[tokio::test]
+async fn production_credentials_reject_conflicting_switches() {
     let conflict_env = [
         ("IAM_TOKEN_DB_AUTH", "true"),
         ("AZURE_POSTGRESQL_AUTH", "true"),
@@ -288,7 +269,10 @@ async fn production_credentials_follow_the_token_switches() {
             source: DatabaseTokenError::Conflict { .. }
         })
     ));
+}
 
+#[tokio::test]
+async fn production_credentials_without_switches_use_the_password() {
     let no_tokens = production_credentials(&config(&[]), &environment(&[]), Handle::current())
         .expect("no token switches resolve to password auth");
     assert_eq!(no_tokens.writer_token_auth, None);

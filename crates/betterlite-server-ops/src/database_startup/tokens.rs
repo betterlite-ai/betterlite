@@ -201,33 +201,32 @@ pub fn production_credentials(
     runtime: Handle,
 ) -> Result<MintedCredentials<DatabaseTokenMinter<SdkAzureTokens<AzureHttp>>>, ProductionTokenError>
 {
-    production_token_providers(config, environment, runtime).and_then(|providers| {
-        let auth = resolve(config.sections.database_tokens.toggles, &providers)
-            .map_err(|source| ProductionTokenError::Strategy { source })?;
-        let reader_token_auth = auth.as_ref().map(DatabaseTokenAuth::kind);
-        let writer_token_auth = if config.sections.database_tokens.pooled_database_url {
-            None
-        } else {
-            reader_token_auth
-        };
-        let endpoints = &config.sections.database_urls.endpoints;
-        Ok(MintedCredentials {
-            minter: Arc::new(DatabaseTokenMinter { auth }),
-            writer_token_auth,
-            reader_token_auth,
-            writer_endpoint: WriterEndpoint {
-                host: endpoints.database_host.clone(),
-                port: endpoints.database_port.clone(),
-                user: endpoints.database_user.clone(),
-                name: endpoints.database_name.clone(),
-                schema: endpoints.database_schema.clone(),
-            },
-            clock: Arc::new(SystemClock),
-        })
+    let providers = production_token_providers(config, environment, runtime)?;
+    let auth = resolve(config.sections.database_tokens.toggles, &providers)
+        .map_err(|source| ProductionTokenError::Strategy { source })?;
+    let reader_token_auth = auth.as_ref().map(DatabaseTokenAuth::kind);
+    let writer_token_auth = if config.sections.database_tokens.pooled_database_url {
+        None
+    } else {
+        reader_token_auth
+    };
+    let endpoints = &config.sections.database_urls.endpoints;
+    Ok(MintedCredentials {
+        minter: Arc::new(DatabaseTokenMinter { auth }),
+        writer_token_auth,
+        reader_token_auth,
+        writer_endpoint: WriterEndpoint {
+            host: endpoints.database_host.clone(),
+            port: endpoints.database_port.clone(),
+            user: endpoints.database_user.clone(),
+            name: endpoints.database_name.clone(),
+            schema: endpoints.database_schema.clone(),
+        },
+        clock: Arc::new(SystemClock),
     })
 }
 
-fn reject_conflicting_toggles(toggles: TokenToggles) -> Result<(), ProductionTokenError> {
+const fn reject_conflicting_toggles(toggles: TokenToggles) -> Result<(), ProductionTokenError> {
     if toggles.iam_token_db_auth && toggles.azure_postgresql_auth {
         return Err(ProductionTokenError::Strategy {
             source: DatabaseTokenError::Conflict {

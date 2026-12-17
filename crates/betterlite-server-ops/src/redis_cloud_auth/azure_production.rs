@@ -265,7 +265,7 @@ impl<H: AzureIo> AzureGrants for SdkAzureGrants<H> {
                     &self.chain_environment,
                     scope,
                     Some(AzureCredentialType::DefaultAzureCredential),
-                    |provider| provider.token(),
+                    AzureTokenProvider::token,
                 )
                 .map_err(|source| AzureGrantError::DefaultCredential { source })
             })

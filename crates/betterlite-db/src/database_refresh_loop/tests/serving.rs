@@ -4,10 +4,11 @@ use std::time::Duration;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Handle;
 use tokio::task::{JoinSet, yield_now};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tracing::subscriber::set_default;
 
 use crate::database_refresh::access::RefreshTrigger;
+use crate::database_refresh::endpoint::DatabaseUrlSlot;
 use crate::database_refresh::handle::PoolHandle as _;
 use crate::database_refresh::native::NativePoolError;
 use crate::database_refresh::native_recreate::NativePoolRecreate as _;
@@ -52,7 +53,7 @@ impl TokenMinter for RuntimeMinter {
 
     fn token(&self, _endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error> {
         self.runtime.block_on(async {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            sleep(Duration::from_millis(10)).await;
             Ok(Some(self.password.clone()))
         })
     }
@@ -65,6 +66,12 @@ fn expired_url(endpoint: &IAMEndpoint) -> SecretString {
     )
     .to_string();
     SecretString::from(format!("{}?sslmode=disable", endpoint.build_url(&token)))
+}
+
+async fn wait_for_slot_url(slot: &DatabaseUrlSlot, expected: &str) {
+    while slot_url(slot).as_deref() != Some(expected) {
+        yield_now().await;
+    }
 }
 
 #[tokio::test]
@@ -183,14 +190,10 @@ async fn expired_token_schedules_a_refresh_on_a_new_session() {
         .await
         .expect("the expired token does not block the new session");
     drop(session);
-    let _completed = timeout(Duration::from_secs(2), async {
-        loop {
-            if slot_url(&built.port.url).as_deref() == Some(expected.as_str()) {
-                break;
-            }
-            yield_now().await;
-        }
-    })
+    timeout(
+        Duration::from_secs(2),
+        wait_for_slot_url(&built.port.url, &expected),
+    )
     .await
     .expect("the access-triggered refresh completes");
     drop(guard);

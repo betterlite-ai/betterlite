@@ -55,17 +55,16 @@ async fn open_reader(
 ) -> Option<OpenedReader> {
     let mut openings = JoinSet::new();
     openings.spawn_blocking(move || {
-        credentials.reader_url(&configured).and_then(|opening| {
-            NativePoolProvider
-                .build(&opening.url, None)
-                .map(|pool| OpenedReader {
-                    pool: Arc::new(pool),
-                    opening,
-                })
-                .map_err(|error| CredentialError {
-                    source: Arc::new(error),
-                })
-        })
+        let opening = credentials.reader_url(&configured)?;
+        NativePoolProvider
+            .build(&opening.url, None)
+            .map(|pool| OpenedReader {
+                pool: Arc::new(pool),
+                opening,
+            })
+            .map_err(|error| CredentialError {
+                source: Arc::new(error),
+            })
     });
     let opened = match openings.join_next().await {
         Some(Ok(result)) => result,
