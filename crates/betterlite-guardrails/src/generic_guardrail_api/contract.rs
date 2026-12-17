@@ -91,7 +91,14 @@ fn request(
 fn object_at<'data>(data: &'data Object, name: &str) -> Option<&'data Object> {
     match data.get(name) {
         Some(GuardrailValue::Object(entries)) => Some(entries),
-        _ => None,
+        Some(GuardrailValue::Null)
+        | Some(GuardrailValue::Boolean(_))
+        | Some(GuardrailValue::SignedInteger(_))
+        | Some(GuardrailValue::UnsignedInteger(_))
+        | Some(GuardrailValue::Decimal(_))
+        | Some(GuardrailValue::Text(_))
+        | Some(GuardrailValue::Array(_))
+        | None => None,
     }
 }
 
@@ -152,7 +159,12 @@ fn metadata_strings(value: Option<&GuardrailValue>) -> BTreeMap<String, Option<S
         .filter_map(|(name, entry)| match entry {
             GuardrailValue::Text(text) => Some((name.clone(), Some(text.clone()))),
             GuardrailValue::Null => Some((name.clone(), None)),
-            _ => None,
+            GuardrailValue::Boolean(_)
+            | GuardrailValue::SignedInteger(_)
+            | GuardrailValue::UnsignedInteger(_)
+            | GuardrailValue::Decimal(_)
+            | GuardrailValue::Array(_)
+            | GuardrailValue::Object(_) => None,
         })
         .collect()
 }
