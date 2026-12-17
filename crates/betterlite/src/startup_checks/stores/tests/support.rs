@@ -73,6 +73,7 @@ impl Case {
         DatabaseHandle {
             store: Arc::clone(&self.store),
             availability: Arc::new(Availability::default()),
+            reconnect: None,
         }
     }
 

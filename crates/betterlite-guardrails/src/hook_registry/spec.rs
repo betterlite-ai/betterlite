@@ -5,6 +5,7 @@ use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 
 use super::kind::HookKind;
 use crate::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
+use crate::model_armor::config::MODEL_ARMOR_SWITCHES;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HookSettings {
@@ -73,8 +74,11 @@ impl HookSpec {
         if let HookKind::DecisionModel(args) = &self.kind {
             return args.settings();
         }
-        self.config
-            .clone()
-            .into_settings(None, GuardrailSwitches::default())
+        let switches = if matches!(self.kind, HookKind::ModelArmor(_)) {
+            MODEL_ARMOR_SWITCHES
+        } else {
+            GuardrailSwitches::default()
+        };
+        self.config.clone().into_settings(None, switches)
     }
 }

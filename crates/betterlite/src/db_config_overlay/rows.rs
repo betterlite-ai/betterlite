@@ -3,11 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use betterlite_config::sections::settings::settings_store::config_ownership_message;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section, SettingsStore};
 use betterlite_server_management::db_row_decrypt::env::decrypt_and_export_env;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
 use super::error::OverlayError;
 use super::scrub::scrub_remote_modules;
 use super::state::{
-    OverlayDatabase, OverlayState, RuntimeEffect, STORE_SECTIONS, settings_mapping, store_mut,
+    OverlayDatabase, OverlayState, RuntimeEffect, RuntimeSink, STORE_SECTIONS, settings_mapping,
+    store_mut,
 };
 
 // LITELLM_SETTINGS_SAFE_DB_OVERRIDES: the litellm_settings keys a stored row also sets on the running proxy
@@ -60,27 +62,30 @@ pub async fn fetch_db_rows(
 }
 
 // _update_config_from_db's second half: each present row is prepared and applied to its store, and the environment writes come back
-pub fn apply_db_rows(
+pub async fn apply_db_rows(
     state: &mut OverlayState,
     stored: [Option<JsonValue>; 4],
     database: &OverlayDatabase,
     env: &mut BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut written = BTreeMap::new();
+    let live = state.live_config();
+    let mut config = live.lock().await;
     for (section, row) in STORE_SECTIONS.into_iter().zip(stored) {
         let Some(value) = row.filter(|value| !value.is_null()) else {
             continue;
         };
         let prepared = prepare_row(section, &value, database, env, &mut written);
         if section == Section::LitellmSettings {
-            apply_litellm_settings(state, prepared);
+            apply_litellm_values(&mut config, state.runtime.as_ref(), prepared);
             continue;
         }
-        if let Some(store) = store_mut(&mut state.config, section) {
+        if let Some(store) = store_mut(&mut config, section) {
             store.apply_db_row(DbRow::from(section), prepared);
         }
     }
-    warn_shadowed_keys(state);
+    warn_shadowed_keys(&mut state.warned_shadowed, &config);
+    drop(config);
     written
 }
 
@@ -112,16 +117,27 @@ fn prepare_row(
 }
 
 // _apply_litellm_settings_db_values: a safe key the row sets reaches the running proxy with the store's value
-pub fn apply_litellm_settings(state: &mut OverlayState, values: BTreeMap<String, JsonValue>) {
+pub async fn apply_litellm_settings(state: &OverlayState, values: BTreeMap<String, JsonValue>) {
+    let live = state.live_config();
+    let mut config = live.lock().await;
+    apply_litellm_values(&mut config, state.runtime.as_ref(), values);
+    drop(config);
+}
+
+fn apply_litellm_values(
+    config: &mut ProxyConfigState,
+    runtime: &dyn RuntimeSink,
+    values: BTreeMap<String, JsonValue>,
+) {
     let overridden: Vec<&'static str> = SAFE_DB_OVERRIDES
         .into_iter()
         .filter(|key| values.contains_key(*key))
         .collect();
-    let store = &mut state.config.litellm_settings;
+    let store = &mut config.litellm_settings;
     store.apply_db_row(DbRow::LitellmSettings, values);
     for key in overridden {
         if let Some(value) = store.get(key).filter(|value| !value.is_null()) {
-            state.runtime.apply(RuntimeEffect::LitellmSetting {
+            runtime.apply(RuntimeEffect::LitellmSetting {
                 key,
                 value: value.clone(),
             });
@@ -130,20 +146,23 @@ pub fn apply_litellm_settings(state: &mut OverlayState, values: BTreeMap<String,
 }
 
 // _warn_about_shadowed_db_settings: a key warns when it starts being shadowed, and again only after it stopped
-fn warn_shadowed_keys(state: &mut OverlayState) {
+fn warn_shadowed_keys(
+    warned_shadowed: &mut BTreeSet<(&'static str, String)>,
+    config: &ProxyConfigState,
+) {
     let mut warned = BTreeSet::new();
     for section in WARNING_ORDER {
-        let store = state.config.settings_store(section);
+        let store = config.settings_store(section);
         let keys = store
             .map(SettingsStore::shadowed_db_keys)
             .unwrap_or_default();
         for key in keys {
             let shadowed = (section.name(), key.clone());
-            if !state.warned_shadowed.contains(&shadowed) {
+            if !warned_shadowed.contains(&shadowed) {
                 tracing::warn!("{}", config_ownership_message(section, &key, true));
             }
             warned.insert(shadowed);
         }
     }
-    state.warned_shadowed = warned;
+    *warned_shadowed = warned;
 }

@@ -11,7 +11,12 @@ use betterlite_auth::agent_policy::{AgentExecutionMode, AgentResponse, IdentityP
 use betterlite_auth::budget_snapshots::lax_datetime::LaxDateTime;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
+use betterlite_db::auth_reconnect::clock::SystemClock;
+use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
+use betterlite_db::auth_reconnect::settings::ReconnectSettings;
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_refresh::handle::{PoolHandle as _, PoolProvider as _, PoolTransport};
+use betterlite_db::database_refresh::native::NativePoolProvider;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -153,6 +158,7 @@ fn build_harness(store: Arc<PostgresStore>) -> Harness {
         DatabaseHandle {
             store,
             availability,
+            reconnect: None,
         },
         Arc::clone(&guardrails),
         Arc::clone(&policies),
@@ -686,6 +692,67 @@ async fn search_tools_loader_returns_rows_newest_first() {
     assert_search_tools(&tools);
     case.close().await;
 }
+const ONE_SEARCH_TOOL_SEED: &str = r#"INSERT INTO "LiteLLM_SearchToolsTable"
+    ("search_tool_id", "search_tool_name", "litellm_params", "created_at", "updated_at")
+    VALUES ('tool-new', 'web-search', '{"search_provider":"tavily"}'::jsonb,
+     '2026-01-02 00:00:00', '2026-01-03 00:00:00')"#;
+
+const FAIL_FIRST_SEARCH_READ: &str = r#"
+CREATE SEQUENCE read_attempts;
+CREATE FUNCTION read_params(value jsonb) RETURNS jsonb AS $$
+BEGIN
+    IF nextval('read_attempts') = 1 THEN
+        RAISE EXCEPTION 'transient database connection failure' USING ERRCODE = '08006';
+    END IF;
+    RETURN value;
+END;
+$$ LANGUAGE plpgsql;
+ALTER TABLE "LiteLLM_SearchToolsTable" RENAME TO original_search_tools;
+CREATE VIEW "LiteLLM_SearchToolsTable" AS
+    SELECT search_tool_id, search_tool_name, read_params(litellm_params) AS litellm_params,
+        search_tool_info, created_at, updated_at FROM original_search_tools;
+"#;
+
+#[tokio::test]
+async fn search_tools_read_retries_through_the_handle_reconnect() {
+    let case = Case::start().await;
+    case.seed(ONE_SEARCH_TOOL_SEED).await;
+    case.seed(FAIL_FIRST_SEARCH_READ).await;
+    let raw = case.fixture.options.url.expose_secret();
+    let separator = if raw.contains('?') { '&' } else { '?' };
+    let url = SecretString::from(format!("{raw}{separator}sslmode=disable"));
+    let transport = PoolTransport { max_size: Some(2) };
+    let pool = Arc::new(NativePoolProvider.build(&url, Some(&transport)).unwrap());
+    let mut harness = build_harness(Arc::new(pool.store()));
+    let engine = ServingEngine {
+        pool: Arc::clone(&pool),
+        availability: Arc::clone(&harness.rows.database.availability),
+        reader: None,
+    };
+    let reconnect = ServingReconnect::new(
+        engine,
+        ReconnectSettings::default(),
+        Arc::new(SystemClock),
+        Some(url),
+    );
+    harness.rows.database.reconnect = Some(Arc::new(reconnect));
+    let tools = harness.rows.get_all_search_tools_from_db().await.unwrap();
+    assert_eq!(tools.len(), 1);
+    let tool = tools.first().unwrap();
+    assert_eq!(tool.search_tool_id.as_deref(), Some("tool-new"));
+    assert_eq!(tool.search_tool_name, "web-search");
+    let session = case.store.session().await.unwrap();
+    let attempts = session
+        .query_one("SELECT last_value FROM read_attempts", &[])
+        .await
+        .unwrap();
+    assert_eq!(attempts.get::<_, i64>(0), 2);
+    drop(session);
+    drop(harness);
+    pool.close();
+    case.close().await;
+}
+
 #[tokio::test]
 async fn tool_policy_sync_loads_policies_and_blocked_tools() {
     let case = Case::start().await;

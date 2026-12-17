@@ -69,6 +69,7 @@ pub(crate) fn database_handle() -> DatabaseHandle {
     DatabaseHandle {
         store: Arc::new(PostgresStore { pool: None }),
         availability: Arc::new(Availability::default()),
+        reconnect: None,
     }
 }
 
@@ -93,7 +94,7 @@ pub(crate) fn overlay_with_general(general: &JsonValue) -> OverlayState {
         .apply_db_row(DbRow::GeneralSettings, settings_mapping(Some(general)));
     let runtime: Arc<dyn RuntimeSink> = Arc::new(NoopRuntime);
     OverlayState {
-        config,
+        config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(secret_lookup(None)),
         runtime,
         startup_pass_through: Vec::new(),
