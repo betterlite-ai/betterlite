@@ -1,6 +1,8 @@
 id: B10298
 title: Lifespan start and stop halves and the shared values Started carries
 description: >-
+  Cut (architect, 12-17). Several startup values have no production source before B8610, so they leave this task, and where the text below names one of them, or a test of one, it does not apply here. The passthrough ProviderResolver, load_non_llm, pass_through, build_overlay, config_overlay, runtime_overrides and build_object_sync go to B10372; start_audit and the AuditService drain to B10373; the v3 limiter install moves into the server's application() with B10374; ReloadSources, the job bodies, build_deployment_sync, build_read_through, auto_router_catalog, model_read_through and `register_jobs(job_inputs(...))` to B10375; start_legacy waits for a production CallbackRegistry resolver in B10376. Started does not get overlay, config_overlay, runtime_overrides, pass_through, audit, deployment_sync, auto_router_catalog or model_read_through. It does get proxy_config, built by one function that build_overlay in sync_wiring/overlay.rs also calls (move the recipe there, never copy it), periodic_reloads (`PeriodicReloads::new`), model_reconcile_lock and vantage_loggers (both Default), so started() stays within 40 lines. The legacy limiter install, when LEGACY_MULTI_INSTANCE_RATE_LIMITING is true, stays here; otherwise start installs no limiter.
+
   B8374 runs LiteLLM's startup and shutdown in one function, `run_proxy` (crates/betterlite/src/lifespan.rs), and
   keeps nothing startup builds except flags. The server needs those values (B8610 hands them to Shared), the collector
   needs startup and shutdown without the listener, and LiteLLM's later startup steps read values made earlier. With
@@ -139,9 +141,8 @@ description: >-
   sync_values before boot_cache, and the targets boot_cache and select_usage_redis get hold Started.spend_counter_cache,
   Started.cli_sso_cache, the SyncValues config cache and the auth cache (Arc::ptr_eq);
   the handle before the cache and the router after it; startup_event between the Redis selection and the buffer check;
-  install_limiter once, after startup_event and load_non_llm, and install_legacy_limiter in its place when
-  LEGACY_MULTI_INSTANCE_RATE_LIMITING is true;
-  the overlay, object sync and deployment sync share Started.overlay; Started.python_hooks is Arc::ptr_eq with the
+  install_legacy_limiter once, after startup_event, when LEGACY_MULTI_INSTANCE_RATE_LIMITING is true and no limiter
+  otherwise; Started.python_hooks is Arc::ptr_eq with the
   input; the reporter database_setup gets is Arc::ptr_eq with Started.failure_alerts; the LifecycleInputs.state database_setup passes to open_database is Arc::ptr_eq with Started.proxy_state; an env with PROMETHEUS_MULTIPROC_DIR naming a temporary folder gives that multiprocess_dir, one without it
   gives none and one naming a file stops startup; the tracker drains before the cache disconnect; the gateway
   accumulator and the spend producer drain once each; and run_proxy calls start, serve and stop in that order with the
@@ -151,6 +152,7 @@ scope:
   paths:
     - "crates/betterlite/src/lifespan/production/**"
     - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/sync_wiring/overlay.rs
     - crates/betterlite/src/lifespan/started.rs
     - crates/betterlite/src/lifespan/started/**
     - crates/betterlite/src/lifespan/handoff_tests.rs
@@ -222,5 +224,5 @@ pitfalls:
   - "lifespan/tests.rs is at the 1000-line cap; declare the handoff tests from lifespan.rs."
 review_level: security
 budget:
-  max_changed_lines: 2300
+  max_changed_lines: 2450
   max_new_expects: 0
