@@ -125,6 +125,7 @@ fn builtin_build_errors_skip_startup() {
         source: Duration::try_from_secs_f64(f64::NAN).unwrap_err(),
     };
     assert!(ClassBuildError::Builtin(error).skips_startup());
+    assert!(!ClassBuildError::MissingId.skips_startup());
 }
 
 #[tokio::test]
