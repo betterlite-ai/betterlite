@@ -169,7 +169,7 @@ deviations: []
 out_of_scope:
   - "Handing the sync port, the catalog and the read-through to the server (StartupOutputs, Shared, B9947's model_read_through slot): B10375."
   - "The overlay, overlay port, route installer and object sync: B10372. The spend leases: B10379. The reload sources and config params: B10378."
-  - "register_jobs(job_inputs(...)), the rest of JobBodyInputs and JobParts, and the scheduler slot DeploymentSync reschedules on: not planned yet (B10375's notes); B10321 owns the scheduler slot once register_jobs exists."
+  - "register_jobs(job_inputs(...)) and the rest of JobBodyInputs and JobParts: B10387, over the job ports B10381 to B10386 build. The scheduler slot DeploymentSync reschedules on: B10321, after B10387."
 pitfalls:
   - "The first deployment sync pass runs in start, before the server's application() attaches B8742's resolver to the callback registry (B10376's fill_registry). A register_configured on Started.callbacks in that pass answers UnavailableAdapter, so the pass registers no configured callbacks; if it has to, answer blocked with the file and line instead of skipping them."
   - "Two AutoRouterCatalog traits exist; DeploymentSync implements betterlite-server-inference's router_preview_validation::catalog one (catalog.rs L44), not betterlite-server-management's model_team_assignment one."

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::sync::PoisonError;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::sections::callback_settings;
@@ -47,8 +47,8 @@ pub fn register_callback_loggers(
     Ok(())
 }
 
-// litellm/proxy/hooks/__init__.py's PROXY_HOOKS in its order; the bool marks a prisma_client argument
-pub const PROXY_HOOKS: [(&str, bool); 9] = [
+// litellm's PROXY_HOOKS in its order; the bool marks a prisma_client argument, and autorouter_baseline_cache returns with B342
+pub const PROXY_HOOKS: [(&str, bool); 8] = [
     ("parallel_request_limiter", false),
     ("cache_control_check", false),
     ("responses_id_security", false),
@@ -57,8 +57,14 @@ pub const PROXY_HOOKS: [(&str, bool); 9] = [
     ("max_budget_per_session_limiter", false),
     ("sensitive_data_routing", false),
     ("prompt_cache_prediction", false),
-    ("autorouter_baseline_cache", true),
 ];
+
+#[derive(Default)]
+pub(crate) struct StartedFlags {
+    pub(crate) daily_report: AtomicBool,
+    pub(crate) hanging_requests: AtomicBool,
+    pub(crate) deprecation: AtomicBool,
+}
 
 // LiteLLM's startup_event minus _init_litellm_callbacks, which B8742 calls before the listener opens
 pub fn startup_event(
@@ -167,7 +173,11 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
         let callback = if let Some(callback) = installed {
             callback
         } else {
-            let Some(builtin) = logging.builtin_proxy_hooks.get(name) else {
+            let Some(builtin) = logging
+                .builtin_hooks
+                .get()
+                .and_then(|hooks| hooks.entries.get(name))
+            else {
                 return Err(RegistryError::UnavailableAdapter {
                     name: name.to_owned(),
                 });

@@ -7,8 +7,8 @@ use betterlite_models::resolution::{ResolutionError, ResolutionRequest, Resolved
 
 use crate::proxy_router::handle::RouterHandle;
 
-pub(super) struct HandleProviderResolution {
-    pub(super) router: Arc<RouterHandle>,
+pub(crate) struct HandleProviderResolution {
+    pub(crate) router: Arc<RouterHandle>,
 }
 
 impl ProviderResolution for HandleProviderResolution {
@@ -29,8 +29,8 @@ impl ProviderResolution for HandleProviderResolution {
     }
 }
 
-pub(super) struct HandleDeploymentSnapshot {
-    pub(super) router: Arc<RouterHandle>,
+pub(crate) struct HandleDeploymentSnapshot {
+    pub(crate) router: Arc<RouterHandle>,
 }
 
 impl DeploymentSnapshot for HandleDeploymentSnapshot {

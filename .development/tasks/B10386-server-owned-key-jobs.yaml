@@ -1,0 +1,168 @@
+id: B10386
+title: The server runs the expired UI session cleanup as it runs key rotation, over the shared spend lock, and the lifespan's job registration drops both
+description: >-
+  Two of LiteLLM's scheduled jobs act on keys through code that only the server state can build. Key rotation
+  (proxy_server.py L11069-L11111) regenerates due keys through regenerate_key_fn, and the expired UI session cleanup
+  (L11113-L11169, expired_ui_session_key_cleanup_manager.py L50-L118) deletes expired dashboard session keys through
+  delete_verification_tokens and then awaits KeyManagementEventHooks.async_key_deleted_hook. B779 already runs key
+  rotation from the server (betterlite-server routes/key_regenerate/scheduler.rs, a loop on the server's tracker over
+  ServerState), and B10291's lifespan job bodies schedule both again from `register_jobs` (background_jobs/register/spend.rs
+  `locked_env_job` with KEY_ROTATION and UI_CLEANUP), over KeyRegenerator, VerificationTokenDeleter and DeletedKeyHook
+  ports that have no production value and cannot have one before ServerState exists. Keep one owner per job: the
+  server, as B779 chose. This task moves the UI session cleanup into the server next to key rotation, points both at
+  the one spend lock manager, and deletes the second copies from the lifespan.
+
+
+  One interval loop. B779's `spawn_rotation` (betterlite-server-management key_rotation/registration.rs) is
+  APScheduler's interval job: first run one period after start, a missed period runs once, it stops on the server's
+  shutdown token. Move it unchanged to `jobs/interval.rs` as `spawn_interval_job` (declare `pub mod interval;` in
+  jobs.rs) and have key rotation call it from there, with its tests moved too; the UI cleanup uses the same function.
+
+
+  UI cleanup settings. The ui_session_cleanup config section (betterlite-config sections/ui_session_cleanup.rs) reads
+  only LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_BATCH_SIZE. Add `enabled: bool` from
+  LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_ENABLED (default "false", true only when str_to_bool answers True) and
+  `interval_seconds: i64` from LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_INTERVAL_SECONDS (default 86400), the way
+  sections/key_rotation.rs reads LITELLM_KEY_ROTATION_ENABLED and its interval (constants.py L1726-L1731). In
+  betterlite-server-management ui_session_cleanup/registration.rs (declare it in ui_session_cleanup.rs) write the
+  registration decision with LiteLLM's log lines, as key_rotation/registration.rs `register` does for rotation: debug
+  `expired_ui_session_key_cleanup_enabled`, the disabled debug, the "enabled but prisma_client not available" warning
+  without a database, the "Failed to setup expired UI session key cleanup job" warning for an interval that is not
+  positive, and the scheduled debug.
+
+
+  The server job. In betterlite-server routes/key_delete/session_cleanup.rs (declared from routes/key_delete.rs, and
+  installed from the same routes builder the way key_regenerate.rs calls `scheduler::install`) write `install`: when
+  the decision is Ready, spawn_interval_job on the server's tracker and shutdown token runs one cleanup per tick. Each
+  tick builds B2333's `ExpiredUiSessionCleanupManager` over PostgresExpiredSessionKeys on the store, the batch size,
+  SystemCleanupClock, a `PodLockCleanupLock` over `shared.model_sync.spend_lock` (B10375), the deleter and the hook.
+  The deleter is management's `KeyDeleteDeletion` over the same ports the /key/delete route builds in
+  key_delete/http.rs `run_delete` (PostgresKeyDelete, the JWT mappings, AuthStoreInvalidation, PostgresKeyGroups over
+  KeyDeleteState); move that construction into one function in key_delete that both call. The hook dispatches
+  `KeyEvent::Deleted` through KeyEvents over the composition routes/key_update/events.rs already uses
+  (`audit_sink::Slot::parts(state).key_audit()`, the key_event_sinks settings, a SecretSink with its NoSecretManager and
+  its NoEmail); make those `pub(in crate::routes)` there and use them, never a copy. A failed cycle logs
+  "expired UI session key cleanup failed" as the lifespan body did.
+
+
+  Key rotation's lock. B779's rotation_once takes its lock from `wiring::spend_runtime(server)`, the SpendRuntime's
+  leases, so the job runs unlocked until something installs a runtime, which no task does yet. Take it from
+  `shared.model_sync.spend_lock` instead, the one manager B10379 makes and B10375 hands to the server, so rotation, the
+  UI cleanup and the lifespan's locked jobs share LiteLLM's single pod lock owner (db_spend_update_writer.py L468).
+
+
+  Lifespan copies go. In crates/betterlite/src/background_jobs delete the key rotation and UI cleanup job bodies
+  (bodies/jobs/key_rotation.rs, bodies/jobs/ui_session_cleanup.rs), their BackgroundJobHandles fields
+  (inputs.rs), the JobBodyInputs fields only they read (key_regenerator, rotated_hook, key_rotation_settings,
+  rotation_reset_settings, rotation_clock, ui_deleter, deleted_key_hook, ui_cleanup_clock, ui_cleanup_batch_size),
+  `KEY_ROTATION_JOB_ID`, the KEY_ROTATION and UI_CLEANUP registrations with `locked_env_job`, and SharedJobLock's
+  RotationLock and SessionCleanupLock impls (bodies/locks.rs; its CleanupLock impl stays for the spend log cleanup).
+  Their tests go with them, and the test support that builds JobBodyInputs or BackgroundJobHandles drops the fields.
+
+
+  Tests. In betterlite-config sections/ui_session_cleanup/tests.rs, `ui_session_cleanup_reads_the_job_variables`
+  (rstest: unset is disabled with 86400; "true" with 3600 is enabled with 3600; "yes" stays disabled as str_to_bool
+  answers None). In betterlite-server-management jobs/interval/tests.rs the moved spawn tests (names start with
+  `interval_job_`), and in ui_session_cleanup/tests/registration.rs (names start with `registration_`) the four
+  decisions. In betterlite-server routes/key_delete/session_cleanup/tests.rs (names start with `session_cleanup_`), over
+  a test Postgres database and B8610's test ServerState: `session_cleanup_deletes_an_expired_dashboard_key` runs one
+  tick and the expired dashboard-team key is gone while an unexpired one stays, and one key deleted audit record is
+  scheduled when store_audit_logs is on; `session_cleanup_installs_nothing_when_disabled`; and
+  `session_cleanup_locks_with_the_shared_spend_lock` (the lock a tick builds wraps the Arc in
+  shared.model_sync.spend_lock, std::ptr::addr_eq). In routes/key_regenerate tests, `rotation_locks_with_the_shared_spend_lock`
+  the same way for rotation. In crates/betterlite background_jobs/tests/spend.rs,
+  `registration_schedules_neither_key_rotation_nor_ui_cleanup`: with both enabled variables true the scheduler holds
+  neither key_rotation_job nor litellm_expired_ui_session_key_cleanup_job.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/ui_session_cleanup.rs
+    - crates/betterlite-config/src/sections/ui_session_cleanup/**
+    - crates/betterlite-server-management/src/jobs.rs
+    - crates/betterlite-server-management/src/jobs/interval.rs
+    - crates/betterlite-server-management/src/jobs/interval/**
+    - crates/betterlite-server-management/src/key_rotation/registration.rs
+    - crates/betterlite-server-management/src/key_rotation/tests.rs
+    - crates/betterlite-server-management/src/key_rotation/tests/**
+    - crates/betterlite-server-management/src/ui_session_cleanup.rs
+    - crates/betterlite-server-management/src/ui_session_cleanup/registration.rs
+    - crates/betterlite-server-management/src/ui_session_cleanup/tests.rs
+    - crates/betterlite-server-management/src/ui_session_cleanup/tests/**
+    - crates/betterlite-server/src/routes/key_delete.rs
+    - crates/betterlite-server/src/routes/key_delete/http.rs
+    - crates/betterlite-server/src/routes/key_delete/deps.rs
+    - crates/betterlite-server/src/routes/key_delete/session_cleanup.rs
+    - crates/betterlite-server/src/routes/key_delete/session_cleanup/**
+    - crates/betterlite-server/src/routes/key_update/events.rs
+    - crates/betterlite-server/src/routes/key_regenerate/scheduler.rs
+    - crates/betterlite-server/src/routes/key_regenerate/tests.rs
+    - crates/betterlite-server/src/routes/key_regenerate/tests/**
+    - crates/betterlite/src/background_jobs.rs
+    - crates/betterlite/src/background_jobs/inputs.rs
+    - crates/betterlite/src/background_jobs/bodies.rs
+    - crates/betterlite/src/background_jobs/bodies/inputs.rs
+    - crates/betterlite/src/background_jobs/bodies/jobs.rs
+    - crates/betterlite/src/background_jobs/bodies/jobs/key_rotation.rs
+    - crates/betterlite/src/background_jobs/bodies/jobs/ui_session_cleanup.rs
+    - crates/betterlite/src/background_jobs/bodies/locks.rs
+    - crates/betterlite/src/background_jobs/register/spend.rs
+    - crates/betterlite/src/background_jobs/tests/**
+    - crates/betterlite/src/background_jobs/bodies/tests/**
+    - crates/betterlite/src/lifespan/production/tests/support.rs
+    - crates/betterlite/src/lifespan/sync_wiring/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11069-L11111
+    why: The key rotation registration, which B779's server loop already owns.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11113-L11169
+    why: The UI session cleanup registration, its flags, its interval and its warnings.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/expired_ui_session_key_cleanup_manager.py#L50-L118
+    why: One cleanup cycle deletes through delete_verification_tokens and awaits async_key_deleted_hook under the pod lock.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1715-L1731
+    why: The rotation and cleanup variables and their defaults.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L462-L470
+    why: One writer owns the one PodLockManager every locked job reuses.
+dod:
+  - text: The ui_session_cleanup section reads the enabled flag and interval with LiteLLM's defaults, and the registration decision logs as LiteLLM does.
+    proof: [cleanup-settings, cleanup-registration]
+  - text: The server runs the UI session cleanup on the moved interval loop, deleting through the /key/delete ports and dispatching the deleted-key event, and both server jobs lock with the shared spend lock.
+    proof: [session-cleanup, interval-loop, rotation-lock, key-routes-regression]
+  - text: The lifespan's job bodies and registration no longer contain key rotation or the UI session cleanup.
+    proof: [lifespan-jobs]
+checks:
+  optional: []
+  commands:
+    - id: cleanup-settings
+      why: the cleanup flag or interval is not read, or a non-true value enables it
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::ui_session_cleanup::/)'
+    - id: cleanup-registration
+      why: the cleanup registration decision is missing or logs other lines than LiteLLM's
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^ui_session_cleanup::tests::registration::registration_/)'
+    - id: interval-loop
+      why: the interval loop did not move, or key rotation still keeps its own copy
+      run: grep -q 'pub fn spawn_interval_job' crates/betterlite-server-management/src/jobs/interval.rs && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^jobs::interval::/) | test(/^key_rotation::/)'
+    - id: session-cleanup
+      why: the server never runs the cleanup, deletes other keys, skips the event or locks with its own manager
+      run: grep -q 'model_sync.spend_lock' crates/betterlite-server/src/routes/key_delete/session_cleanup.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_delete::session_cleanup::/)'
+    - id: rotation-lock
+      why: key rotation still locks through a SpendRuntime nothing installs
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_regenerate::/) & test(/rotation_locks_with_the_shared_spend_lock$/)'
+    - id: key-routes-regression
+      why: moving the delete ports or the key event pieces broke the key delete, update or regenerate routes
+      run: grep -q 'pub fn spawn_interval_job' crates/betterlite-server-management/src/jobs/interval.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_delete::/) | test(/^routes::key_update::/) | test(/^routes::key_regenerate::/)'
+    - id: lifespan-jobs
+      why: the lifespan still schedules key rotation or the UI cleanup, or removing them broke the job tests
+      run: "! grep -q 'KEY_ROTATION_JOB_ID' crates/betterlite/src/background_jobs.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::/) | test(/^lifespan::production::/) | test(/^lifespan::sync_wiring::/)'"
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The scheduled_job_stagger offset for key_rotation_job and litellm_expired_ui_session_key_cleanup_job: LiteLLM staggers every interval job on its scheduler; B779's server loop takes none and this task keeps that for both (planner decision, report)."
+  - "The /key/delete route's own async_key_deleted_hook call and B779's RotatedSink, which still only logs: no task owns them yet (planner report)."
+  - "The remaining lifespan job inputs and the register_jobs call: B10387."
+pitfalls:
+  - "EXPIRED_UI_SESSION_KEY_CLEANUP_JOB_NAME is litellm_expired_ui_session_key_cleanup_job, both the scheduler id and the lease name; key rotation's lease is litellm_key_rotation_job and its scheduler id key_rotation_job."
+  - "The lifespan's CleanupLock impl on SharedJobLock serves the spend log cleanup; remove only the rotation and session impls."
+  - "routes() can run more than once in tests; install the loop where key_regenerate.rs installs rotation, so a test server builds the same number of loops for both."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

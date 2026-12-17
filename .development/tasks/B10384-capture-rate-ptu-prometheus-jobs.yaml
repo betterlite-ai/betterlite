@@ -1,0 +1,164 @@
+id: B10384
+title: The capture rate, PTU rollup and Prometheus budget jobs reach the live Prometheus logger, the router and the proxy alerts
+description: >-
+  Three scheduled jobs need values that only exist after the lifespan's start returns, while register_jobs runs inside
+  start, as LiteLLM's initialize_scheduled_background_jobs runs inside the startup event. LiteLLM turns callback names
+  into logger instances in ProxyLogging.startup_event (_init_litellm_callbacks, proxy/utils.py L1379-L1415), before the
+  jobs register at proxy_server.py L1503-L1515. In betterlite the server fills the callback registry in application()
+  (B10376's fill_registry over B8742's resolver), the proxy alerts slot is filled by B8891, and the PTU job reads the
+  router. So each of these jobs is decided from config when it registers and resolves the live instance on every run.
+  This task builds the parts; B10387 assembles them into JobParts.
+
+
+  What LiteLLM does. The spend capture rate check (proxy_server.py L11171-L11219) publishes each provider's rate with
+  `PrometheusLogger.set_spend_capture_rate` on every PrometheusLogger the callback manager holds, looked up per run
+  (L11188-L11193; integrations/prometheus.py L2040-L2050), and alerts through `proxy_logging_obj.alerting_handler` at
+  High with failed_tracking_spend. The PTU rollup (L10820-L10860) runs `run_scheduled_ptu_rollup` with the writer's pod
+  lock manager, the same alert and `router=llm_router` (spend_tracking/ptu_flat_cost_rollup.py L602-L650). The
+  Prometheus budget job (L11062-L11067) is added only when `litellm.prometheus_initialize_budget_metrics is True`, and
+  `initialize_budget_metrics_cron_job` (prometheus.py L4537-L4563) schedules the first PrometheusLogger's
+  `initialize_remaining_budget_metrics` (L3823-L3847), which takes the writer's pod lock when Redis is attached.
+
+
+  Prometheus jobs seam. CallbackLogger (betterlite-logging callback_logger.rs) already answers typed capabilities for
+  the one logger that has them, like failure_counter for Prometheus. Add `fn prometheus_jobs(&self) -> Option<&dyn
+  PrometheusJobs> { None }` and the trait in callback_logger/prometheus_jobs.rs (declare `pub mod prometheus_jobs;` in
+  callback_logger.rs): `fn set_spend_capture_rate(&self, api_provider: &str, capture_rate: Option<Decimal>)` and `fn
+  refresh_budget_metrics<'job>(&'job self, target: BudgetRefreshTarget<'job>) -> BoxFuture<'job, ()>`, where
+  BudgetRefreshTarget borrows the PostgresStore, `Option<&PodLockManager<RedisLockCache>>` and the default end-user
+  budget id (types from betterlite-db, so betterlite-logging can name them). In betterlite-server-ops
+  prometheus_hooks/jobs.rs (declare `mod jobs;` in prometheus_hooks.rs) implement it for PrometheusHooks:
+  set_spend_capture_rate calls prometheus_usage's `set_spend_capture_rate` over the hooks' own counters view
+  (HookMetrics), label settings and end-user settings, logging a label error; refresh_budget_metrics builds B3884's
+  `BudgetRefresh` from `budget_gauges(&collectors)` (gauges.rs), a CountGauges literal over the collectors' count handles (as
+  prometheus_budget_refresh/refresh/tests.rs builds one), a `PostgresBudgetPageSource` (postgres_source.rs) over the
+  store, the hooks' budget lookups, the collectors' bounded series tracker, the settings' limits and labels, a budget
+  gauge clock and the lock as BudgetRefreshLock, and awaits `initialize_remaining_budget_metrics`. In hooks.rs the
+  CallbackLogger impl overrides prometheus_jobs with `Some(self)`.
+
+
+  Live lookup. The plan declares `pub mod prometheus_jobs;` in crates/betterlite/src/background_jobs/adapters.rs with
+  an empty file (ptu_rollup is declared there on main), so this task leaves adapters.rs as it is. In
+  crates/betterlite/src/background_jobs/adapters/prometheus_jobs.rs write `PrometheusLoggers { callbacks:
+  Arc<std::sync::RwLock<CallbackRegistry>> }` over Started.callbacks (the server's registry since B10376). Under one
+  read guard it collects the registered loggers whose prometheus_jobs() is Some, in registry order with duplicates
+  (Arc::ptr_eq) removed, and drops the guard before any await. It implements betterlite-server's
+  `CaptureRatePublisher` by calling set_spend_capture_rate on each with the provider's LiteLLM name. Also write
+  `pub fn prometheus_budget(settings: PrometheusBudgetSettings, loggers: Arc<PrometheusLoggers>, store:
+  Arc<PostgresStore>, lock: Arc<PodLockManager<RedisLockCache>>, default_budget_id: Option<String>) -> PrometheusBudget`
+  (background_jobs/inputs.rs): `refresh` is a JobFn when `settings.initialize_budget_metrics` is true and None
+  otherwise; each run takes the first logger with prometheus_jobs, and with none logs "found 0 prometheus loggers" at
+  debug and returns. The lock is B10379's spend leases manager and default_budget_id is
+  `config.sections.end_user_registry.max_end_user_budget_id`.
+
+
+  Proxy alerts. In betterlite-server alerting/job_alerts.rs (declare `pub mod job_alerts;` in alerting.rs) implement
+  `CaptureRateAlert` (spend/capture_rate.rs) and betterlite-db's `OperatorAlert` for B10364's `DbFailureAlerts`
+  (state/auth_key_lookup/failure_hook.rs): each call takes the ProxyAlerts the slot holds at that moment, drops the lock,
+  and awaits its alerting_handler at High with FailedTrackingSpend, the call ProxyAlerts' own OperatorAlert impl makes
+  (betterlite-server-guardrails failure_hook/operator_alert.rs). An empty slot answers Ok, as LiteLLM's alerting_handler
+  does with no alerting set. Reading the slot per call keeps the ProxyAlerts B8891 refills on update_values; this task
+  takes no dependency on B8891.
+
+
+  PTU deployments. ScheduledPtuRollup (betterlite-server-management jobs/ptu/task.rs) takes `deployments:
+  Arc<CatalogSnapshot>`, fixed when built, while LiteLLM reads llm_router on every run, so a model added through the
+  database later never accrues PTU cost. Add `pub trait PtuDeployments: Send + Sync { fn snapshot(&self) ->
+  CatalogSnapshot; }` in jobs/ptu/snapshot.rs, make the field `Arc<dyn PtuDeployments>`, and have `run` take one
+  snapshot per run. Implement it for `Arc<CatalogSnapshot>` for the existing tests, and in
+  crates/betterlite/src/background_jobs/adapters/ptu_rollup.rs write `RouterDeployments { router: Arc<RouterHandle> }`,
+  whose snapshot is `CatalogSnapshot::from_specs` over the installed router's `catalog_snapshot().deployments()` and
+  empty without a router.
+
+
+  Tests. In betterlite-server-ops prometheus_hooks/jobs/tests.rs (names start with `prometheus_jobs_`): setting the
+  capture rate for openai to a value and to None sets litellm_spend_capture_rate to the value and to NaN;
+  refreshing budget metrics over a test Postgres database with one key budget sets its remaining budget gauge. In
+  betterlite background_jobs/adapters/prometheus_jobs/tests.rs (names start with `prometheus_loggers_`): with two
+  recording loggers that answer prometheus_jobs and one that does not, publish reaches both once; the budget JobFn is
+  None when the flag is off; with the flag on and no Prometheus logger a run does nothing; with one, a run calls
+  refresh_budget_metrics once with the store and the lock. In betterlite-server alerting/job_alerts/tests.rs (names
+  start with `job_alerts_`): an empty slot answers Ok for both alerts; after the slot is filled with a ProxyAlerts over a
+  webhook fixture and alert_types holding failed_tracking_spend, a capture rate alert reaches the fixture. In
+  jobs/ptu/tests.rs, `rollup_reads_the_deployments_on_each_run`: a source whose snapshot changes between two runs makes
+  the second run see the new deployment. Update betterlite-server tests/ptu_job.rs and
+  background_jobs/adapters/tests/ptu_rollup.rs to the new field.
+scope:
+  paths:
+    - crates/betterlite-logging/src/callback_logger.rs
+    - crates/betterlite-logging/src/callback_logger/prometheus_jobs.rs
+    - crates/betterlite-server-ops/src/prometheus_hooks.rs
+    - crates/betterlite-server-ops/src/prometheus_hooks/jobs.rs
+    - crates/betterlite-server-ops/src/prometheus_hooks/jobs/**
+    - crates/betterlite-server-ops/src/prometheus_hooks/hooks.rs
+    - crates/betterlite-server/src/alerting.rs
+    - crates/betterlite-server/src/alerting/job_alerts.rs
+    - crates/betterlite-server/src/alerting/job_alerts/**
+    - crates/betterlite-server/tests/ptu_job.rs
+    - crates/betterlite-server-management/src/jobs/ptu/snapshot.rs
+    - crates/betterlite-server-management/src/jobs/ptu/task.rs
+    - crates/betterlite-server-management/src/jobs/ptu/tests.rs
+    - crates/betterlite/src/background_jobs/adapters/prometheus_jobs.rs
+    - crates/betterlite/src/background_jobs/adapters/prometheus_jobs/**
+    - crates/betterlite/src/background_jobs/adapters/ptu_rollup.rs
+    - crates/betterlite/src/background_jobs/adapters/tests/ptu_rollup.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11171-L11219
+    why: The capture rate job publishes to every PrometheusLogger found per run and alerts through alerting_handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus.py#L2040-L2050
+    why: set_spend_capture_rate writes the litellm_spend_capture_rate gauge per api_provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10820-L10860
+    why: The PTU rollup registration with the writer's lock manager, the alert and the router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/ptu_flat_cost_rollup.py#L602-L650
+    why: run_scheduled_ptu_rollup reads the router on each run.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11062-L11067
+    why: The Prometheus budget job is added only when prometheus_initialize_budget_metrics is True.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus.py#L4537-L4563
+    why: The cron job runs the first PrometheusLogger's initialize_remaining_budget_metrics every refresh interval.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus.py#L3823-L3847
+    why: The budget refresh takes the writer's pod lock when Redis is attached.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1379-L1415
+    why: Callback names become logger instances at the startup event, before the jobs register.
+dod:
+  - text: CallbackLogger answers prometheus_jobs, PrometheusHooks implements it over its own collectors, and the capture rate and budget refresh reach the gauges.
+    proof: [prometheus-jobs]
+  - text: The capture rate publisher and the Prometheus budget job find the registered Prometheus loggers in Started.callbacks on every run, and the budget job exists only when the flag is on.
+    proof: [prometheus-loggers]
+  - text: DbFailureAlerts is the capture rate and PTU alert, reading the current ProxyAlerts per call.
+    proof: [job-alerts]
+  - text: The PTU rollup reads the router's deployments on every run.
+    proof: [ptu-deployments, ptu-regression]
+checks:
+  optional: []
+  commands:
+    - id: prometheus-jobs
+      why: the Prometheus logger exposes no job seam, or the seam does not write the capture rate or budget gauges
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^prometheus_hooks::jobs::/)'
+    - id: prometheus-loggers
+      why: the jobs read the loggers once at registration, publish twice to one logger, or schedule the budget job with the flag off
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::prometheus_jobs::/)'
+    - id: job-alerts
+      why: the alerts capture a stale ProxyAlerts, fail on an empty slot or never reach the configured alerting
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^alerting::job_alerts::/)'
+    - id: ptu-deployments
+      why: the PTU rollup still reads the deployments fixed at registration
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^jobs::ptu::tests::rollup_reads_the_deployments_on_each_run$/)'
+    - id: ptu-regression
+      why: the deployments source broke the PTU job, its server integration test or the betterlite adapter tests
+      run: grep -q 'pub trait PtuDeployments' crates/betterlite-server-management/src/jobs/ptu/snapshot.rs && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^jobs::ptu::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'binary(ptu_job)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::tests::ptu_rollup::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Assembling CaptureRate, PtuRollup, the PrometheusBudget and these values into JobParts in start: B10387."
+  - "Registering PrometheusHooks in the callback registry: B8742, B8399 and B111; filling the proxy alerts slot: B8891."
+  - "The capture rate check, the PTU rollup and the budget refresh logic: on main (B1712, B3884, the PTU rollup tasks)."
+pitfalls:
+  - "Started.callbacks is a std RwLock after B10376; hold the read guard only while collecting Arcs, never across set_spend_capture_rate or the refresh await."
+  - "LiteLLM publishes the capture rate to every Prometheus logger but refreshes budgets only on the first; keep both."
+  - "PROMETHEUS_EMIT_BUDGET_METRICS_JOB_NAME (prometheus_emit_budget_metrics) is the lease name and prometheus_budget_metrics_job the job id; B3884's refresh already holds the lease name."
+  - "ProxyAlerts already implements OperatorAlert; DbFailureAlerts delegates to the slot value through it instead of repeating the level and alert type."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

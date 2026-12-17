@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -9,8 +8,6 @@ use betterlite_auth::session_budget::error::SessionBudgetError;
 use betterlite_auth::source_auth::source_identity;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_error::rate_limit::ProxyRateLimitError;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
@@ -19,14 +16,13 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 
 use super::SessionBudgetHook;
-use crate::auth::auth_headers::lowercased_headers;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
 };
+use crate::proxy_logging::adapters::rate_limited_exception;
 
 const CALLBACK_NAME: &str = "_PROXY_MaxBudgetPerSessionHandler";
-const RATE_LIMITED_ERROR_TYPE: &str = "throttling_error";
 
 #[async_trait]
 impl ProxyCallback for SessionBudgetHook {
@@ -137,20 +133,4 @@ pub(super) fn budget_error(agent_id: Option<&str>, error: &SessionBudgetError) -
             ),
         },
     }
-}
-
-fn rate_limited_exception(limited: &ProxyRateLimitError) -> ProxyException {
-    let headers: BTreeMap<String, String> = limited
-        .headers
-        .as_ref()
-        .map_or_else(BTreeMap::new, lowercased_headers);
-    ProxyException::new(ProxyExceptionInit {
-        message: limited.message.clone(),
-        error_type: String::from(RATE_LIMITED_ERROR_TYPE),
-        param: None,
-        code: ExceptionCode::Status(429_i64),
-        headers,
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })
 }
