@@ -41,7 +41,7 @@ steps:
       body: whole
       ignore:
         - {pointer: /created, why: Each proxy timestamps its image reply independently.}
-        - {pointer: /upstream/0/body, why: LiteLLM posts the Imagen edit payload as json.dumps text that the mock records as raw bytes, while betterlite posts standard compact JSON; docs/compatibility.md keeps json.dumps formatting out of scope and the provider tests pin the betterlite body. See docs/deviations/B033.yaml.}
+        - {pointer: /upstream/0/body, why: "LiteLLM posts the Imagen edit payload as json.dumps text that the mock records as raw bytes, while betterlite posts standard compact JSON; docs/compatibility.md keeps json.dumps formatting out of scope and the provider tests pin the betterlite body. See docs/deviations/B033.yaml."}
   - name: edit-short
     request:
       method: POST
@@ -86,4 +86,4 @@ steps:
       body: whole
       ignore:
         - {pointer: /created, why: Each proxy timestamps its image reply independently.}
-        - {pointer: /upstream/0/body, why: LiteLLM posts the Imagen edit payload as json.dumps text that the mock records as raw bytes, while betterlite posts standard compact JSON; docs/compatibility.md keeps json.dumps formatting out of scope and the provider tests pin the betterlite body. See docs/deviations/B033.yaml.}
+        - {pointer: /upstream/0/body, why: "LiteLLM posts the Imagen edit payload as json.dumps text that the mock records as raw bytes, while betterlite posts standard compact JSON; docs/compatibility.md keeps json.dumps formatting out of scope and the provider tests pin the betterlite body. See docs/deviations/B033.yaml."}
