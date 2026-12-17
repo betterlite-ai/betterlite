@@ -15,11 +15,8 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) fn guardrail_to_hook(failure: GuardrailFailure) -> HookFailure {
-    let failure = match failure {
-        GuardrailFailure::ModifyResponse(modify) => return modify_to_hook(modify),
-        other => other,
-    };
     match failure {
+        GuardrailFailure::ModifyResponse(modify) => modify_to_hook(modify),
         GuardrailFailure::HttpObject { status, detail } => HookFailure::Rejected {
             status,
             detail: GuardrailValue::Object(detail.into_iter().collect()),
@@ -28,7 +25,11 @@ pub(super) fn guardrail_to_hook(failure: GuardrailFailure) -> HookFailure {
             status,
             detail: GuardrailValue::Text(detail),
         },
-        other => failed(&other.to_string()),
+        other @ (GuardrailFailure::GuardrailRaised { .. }
+        | GuardrailFailure::BlockedPii { .. }
+        | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Undeliverable(_)
+        | GuardrailFailure::Other(_)) => failed(&other.to_string()),
     }
 }
 pub(super) fn hook_to_guardrail(

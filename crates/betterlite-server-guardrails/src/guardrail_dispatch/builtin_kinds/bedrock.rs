@@ -82,8 +82,9 @@ impl VendorHook for BedrockVendor {
         call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async move {
-            run_input_hook(&self.runtime, data, call_type, InputHook::PreCall)
+            scan_input(&self.runtime, data, call_type, InputHook::PreCall)
                 .await
+                .map_err(|failure| hook_to_guardrail(failure, &self.runtime.base, data))
                 .map(|()| PreCallOutcome::Data(data.clone()))
         })
     }

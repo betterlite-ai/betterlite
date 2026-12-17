@@ -81,13 +81,9 @@ impl VendorHook for LegacyLakeraVendor {
         _call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async move {
-            match self
-                .check(LakeraHook::PreCall, data, GuardrailEventHooks::PreCall)
+            self.check(LakeraHook::PreCall, data, GuardrailEventHooks::PreCall)
                 .await
-            {
-                Ok(()) => Ok(PreCallOutcome::Unchanged),
-                Err(failure) => Err(failure),
-            }
+                .map(|()| PreCallOutcome::Unchanged)
         })
     }
     fn moderation<'call>(
