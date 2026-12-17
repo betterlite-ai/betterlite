@@ -267,6 +267,26 @@ fn header_names_and_values_must_be_valid() {
 }
 
 #[test]
+fn header_map_marks_credential_names_sensitive_in_any_case() {
+    let map = header_map(&headers(&[
+        ("Authorization", "Bearer auth-sentinel"),
+        ("X-Databricks-Token", "dbx-sentinel"),
+        ("X-MCP-Auth", "mcp-sentinel"),
+        ("x-api-key", "api-sentinel"),
+        ("X-Trace", "visible"),
+    ]))
+    .unwrap();
+    assert!(map.get("authorization").unwrap().is_sensitive());
+    assert!(map.get("x-databricks-token").unwrap().is_sensitive());
+    assert!(map.get("x-mcp-auth").unwrap().is_sensitive());
+    assert!(map.get("x-api-key").unwrap().is_sensitive());
+    assert!(!map.get("x-trace").unwrap().is_sensitive());
+    let printed = format!("{map:?}");
+    assert!(!printed.contains("sentinel"), "{printed}");
+    assert!(printed.contains("visible"), "{printed}");
+}
+
+#[test]
 fn headers_that_differ_only_in_case_both_reach_the_request() {
     let key = secret("k");
     let (_, sent) = validate_environment(

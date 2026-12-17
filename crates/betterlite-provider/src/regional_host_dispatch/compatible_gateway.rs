@@ -1,3 +1,4 @@
+use betterlite_openai::request::HeaderEntries;
 use std::collections::BTreeMap;
 
 use betterlite_http::proxy::UpstreamResponse;
@@ -11,13 +12,14 @@ use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as OpenA
 use betterlite_openai::tencent_chat;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
-use http::header::{AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderMap, HeaderValue, Method};
-use secrecy::ExposeSecret as _;
+use http::{HeaderMap, Method};
 use url::Url;
 
 use crate::operation::{ChatCompletion, ChatOperation, OperationError, OperationResult};
-use crate::prepared::body;
+use crate::prepared::body::{
+    self,
+    headers::{compatible_headers, supplied_error},
+};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::logging as regional_logging;
@@ -48,7 +50,9 @@ pub(super) fn prepare(
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let body = compatible_body(regional, &operation.request, deployment, catalog, stream)?;
     let url = complete_url(regional, deployment)?;
-    let headers = authorization(deployment)?;
+    let request = &operation.request;
+    let entries = request.supplied_header_entries().map_err(supplied_error)?;
+    let headers = authorization(deployment, &entries)?;
     let parsed = Url::parse(&url).map_err(|source| {
         failure(format!(
             "the compatible chat url {url} cannot be read: {source}"
@@ -255,21 +259,16 @@ pub(crate) fn gpt_complete_url(api_base: Option<&str>) -> String {
 }
 
 // The arm's key is the deployment's, else litellm.api_key; the OpenAI key and organization never reach these hosts.
-fn authorization(deployment: &Deployment) -> Result<HeaderMap, OperationError> {
+fn authorization(
+    deployment: &Deployment,
+    entries: &HeaderEntries,
+) -> Result<HeaderMap, OperationError> {
     let litellm_key = deployment
         .regional
         .as_deref()
         .and_then(|runtime| runtime.keys.api_key.as_ref());
     let key = deployment.api_key.as_ref().or(litellm_key);
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if let Some(secret) = key {
-        headers.insert(
-            AUTHORIZATION,
-            body::authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
-        );
-    }
-    Ok(headers)
+    compatible_headers(key, entries, false, deployment)
 }
 
 // The OpenAI handler's transform_response: the reply's choices and usage, named for the model the client asked for.

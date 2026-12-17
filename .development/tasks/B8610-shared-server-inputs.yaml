@@ -17,7 +17,7 @@ description: >-
   host, port, startup: StartupOutputs }`. `server::run(inputs: ServerInputs)` replaces the five-argument run, and
   run_with_listener takes the same inputs with its listener. run builds Shared once from `startup` (shared_state's
   production constructor takes StartupOutputs in place of the process environment and the python hooks) and passes it
-  to application() unchanged from B10313. run keeps its own TaskTracker for the request tasks it drains at shutdown;
+  to application() unchanged from B10313. Once the ServerState exists, run awaits `app::start(&state)` before the listener serves, as B10082 assigned to this task (nothing on main calls app::start), so the lines B8891, B8742, B10341 and B9821 add to app::callbacks::start run in production. run keeps its own TaskTracker for the request tasks it drains at shutdown;
   Started.tasks stays the lifespan's, since stop drains it after run returns.
 
 
@@ -185,6 +185,8 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2614-L2617
     why: spend_counter_cache and the one model_max_budget_limiter, built once.
 dod:
+  - text: server::run awaits app::start on the ServerState before the listener serves requests.
+    proof: [start-awaited]
   - text: Shared carries every listed field under its fixed name, each the Started instance or derived once here, with pass_through_logging, mcp_area and spend_producer starting empty, and a failing budget build stops run before it binds.
     proof: [inputs-tests]
   - text: The central checks' alerts slot is the one inside Started's failure_alerts, so the slot B8891 fills during startup is the one the key read hook and the database health reporter read.
@@ -198,6 +200,9 @@ dod:
 checks:
   optional: []
   commands:
+    - id: start-awaited
+      why: nothing awaits app::start, so the callback start lines never run in production
+      run: grep -rq "app::start(" crates/betterlite-server/src/server.rs crates/betterlite-server/src/server
     - id: inputs-tests
       why: a Shared field is missing, built twice or taken from the wrong value, or a budget error lets run bind
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::/)'

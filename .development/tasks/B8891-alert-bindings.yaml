@@ -8,9 +8,22 @@ description: >-
   crates/betterlite-server/src/alerting/bindings.rs and bindings/, with callback.rs, email.rs and
   tests.rs. Do not move a producer here or add a route or timer.
 
-  Provide install(state: &Arc<ServerState>) -> Result<(), AlertBindingError>. B8742's existing
-  app::callbacks::start calls it before init_callbacks and before the listener opens. It gets
-  B8890's runtime from shared.proxy_logging, attaches the legacy email implementation once, and
+  Provide install(state: &Arc<ServerState>) -> Result<(), AlertBindingError>, and call it from
+  app::callbacks::start (crates/betterlite-server/src/app/callbacks.rs) with one line,
+  `crate::alerting::bindings::install(state)?;`, before the listener opens. When B8742's
+  init_callbacks line is already in start, put this line above it, since init_callbacks must find
+  the alert loggers installed. On main start is the stub `fn start(_state) -> Ready<()>` and
+  app::start (app.rs) drops its result, so make it `pub async fn start(state: &Arc<ServerState>) ->
+  Result<(), ServerError>`, add `#[error(transparent)] AlertBindings(#[from] AlertBindingError)`
+  to ServerError in server.rs, make app::start return `Result<(), ServerError>` with
+  `callbacks::start(state).await?`, and make aggregator_start_completes in app/tests.rs assert Ok.
+  Main has no production call to app::start; if server.rs awaits it by the time you start, add `?`
+  to that one call. B8742 makes the same signature change, so keep whatever part of it main
+  already has. Touch nothing else in callbacks.rs, app.rs or server.rs. A test in bindings/tests.rs,
+  `callbacks_start_installs_the_alert_loggers`, builds B8610's test ServerState with alerting
+  [slack] and alert_types [daily_reports], awaits app::callbacks::start and asserts that
+  ProxyLogging's alert_logger_handles holds both loggers. install gets
+  B8890's runtime from state.shared.proxy_logging, attaches the legacy email implementation once, and
   gives ProxyLogging two Arc<dyn CallbackLogger> values through its install_alert_loggers port.
   ProxyLogging, not this adapter, owns the registration predicate: a metrics/outage logger when
   slack or ms_teams is configured and daily_reports, outage_alerts or region_outage_alerts is
@@ -33,7 +46,11 @@ description: >-
 
 
   AlertMetricsLogger implements only the asynchronous success and failure methods of B8740's
-  CallbackLogger. Project LoggerEvent.payload into the typed input B8656's SlackAlertingEvents
+  CallbackLogger. B8656's SlackAlertingEvents and outage ports read no ServerState: they take an
+  Arc<ProxyLogging> and an Arc<RouterViews> when built. Bind them here from
+  `state.shared.proxy_logging` and `state.shared.router_views`, the two Shared fields B8610 adds,
+  and build them per event from the upgraded Weak handle, since a logger that keeps that Arc
+  inside ProxyLogging is a strong cycle. Project LoggerEvent.payload into the typed input B8656's SlackAlertingEvents
   accepts: model_id (empty when absent), start/end seconds, completion token count and response
   kind, error class and status. B8656 still decides daily_reports and APIError gating. Retain the
   distinction between a provider APIError and a proxy exception with a numeric code; do not
@@ -76,12 +93,16 @@ description: >-
   Debug. A fake InvitationCreator proves the production trait binding without needing a remote
   database. Startup attachment is idempotent for the same runtime and dropping the server
   releases the adapters. These are composition tests, not new pure helpers; B116 adds the HTTP
-  oracle coverage after B8742 calls install. Check the two callback identifiers as part of the
+  oracle coverage after this task's start line calls install. Check the two callback identifiers as part of the
   real-registry test so service discovery cannot silently change the health probe's branch.
 scope:
   paths:
     - crates/betterlite-server/src/alerting/bindings.rs
     - crates/betterlite-server/src/alerting/bindings/**
+    - crates/betterlite-server/src/app.rs
+    - crates/betterlite-server/src/app/tests.rs
+    - crates/betterlite-server/src/app/callbacks.rs
+    - crates/betterlite-server/src/server.rs
     - crates/betterlite-server/src/proxy_logging/state/alerts.rs
     - crates/betterlite-server/src/proxy_logging/state/values.rs
     - crates/betterlite/src/lifespan.rs
@@ -124,9 +145,14 @@ dod:
     proof: [binding-tests, startup-alert]
   - text: Every ProxyLogging update_values that changes alerting, alerting_threshold or alert_types leaves a ProxyAlerts that fill_failure_alerts built from the new values in the slot, so a failure after a database settings pass reaches the destinations that pass set.
     proof: [binding-tests]
+  - text: app::callbacks::start calls install once before any init_callbacks line, and start and app::start return its error as ServerError.
+    proof: [start-line]
 checks:
   optional: []
   commands:
+    - id: start-line
+      why: app::callbacks::start never calls install, so no alert logger is in place when init_callbacks runs
+      run: grep -q 'alerting::bindings::install(state)' crates/betterlite-server/src/app/callbacks.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::tests::/) | test(/callbacks_start_installs_the_alert_loggers/)'
     - id: binding-tests
       why: an event adapter, startup attachment or SMTP binding is missing or changes the producer's result
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^alerting::bindings::/)'
@@ -143,7 +169,7 @@ out_of_scope:
   - "Daily metrics, reports and scheduling at L309-L479, L1685-L1718 and L1751-L1824 are B4028; B8656 retains event orchestration at L1685-L1749 and the outage/spend adapters, while B8372 owns spend-job registration."
   - "Spend report methods at L1826-L2023 are B4029; model/deprecation/fallback/management functions at L1040-L1191 and L2025-L2092 are B4030, including the injected replacement for _proxy_llm_router at L80-L83."
   - "The unused methods at L194-L198, L1097-L1098 and L2094-L2109 have no caller at the pin."
-  - "B8399 owns install_alert_loggers and registration on update_values (this task adds only the refill handle beside the two loggers); B8742 owns the single call to install from app::callbacks::start; B8540 owns health route adapters, and B8675 owns the admin mounts."
+  - "B8399 owns install_alert_loggers and registration on update_values (this task adds only the refill handle beside the two loggers); B8742 owns the init_callbacks line below this task's install line in app::callbacks::start; B8540 owns health route adapters, and B8675 owns the admin mounts."
   - "The DbFailureAlerts type and its slot: B10364. Started.failure_alerts and the start order around the one fill call: B10298. apply_alerting: B10295."
   - "Key-created scheduling is B898 and user-invitation scheduling is B797; management event projection is B1228 with B4030 delivery, and customer_spend_alert itself is B4025, called by B069."
 pitfalls:
@@ -154,6 +180,7 @@ pitfalls:
   - "The slow-response callback is a separate success registration even when daily_reports and outage alerts are disabled."
   - "register_alert_loggers returns early unless slack or ms_teams is configured, so a refill placed after that check misses a webhook or email only change."
   - "The enterprise-only BaseEmailLogger is unrelated to legacy SMTP sends, so its absence must not disable a configured legacy email destination."
+  - "server.rs sits near the 300-line limit and B8610 and B8742 add to it too, so the AlertBindings variant and a `?` on an app::start call are all this task adds there."
 review_level: security
 budget:
   max_changed_lines: 1500

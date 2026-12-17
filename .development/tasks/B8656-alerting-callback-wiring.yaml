@@ -2,21 +2,26 @@ id: B8656
 title: SlackAlerting logger events, alerting ports and spend report jobs
 description: >-
   The alerting tasks build their logic behind small traits and leave the real implementations and the background jobs
-  to the composition root. This part writes those implementations over the shared state, builds SlackAlerting's two log
+  to the composition root. This part writes those implementations over handles its callers pass in, builds SlackAlerting's two log
   event methods, supplies the ports and events the spend report jobs run on (B8372 registers them), and gives B3678's event stream rewrite its post call hook. It mounts no
   route.
 
 
-  Code goes in crates/betterlite-server/src/app/callbacks.rs (the area file: mount and mount_public return the router
-  unchanged, start does the work below), app/callbacks/alerting.rs and alerting/ (events.rs, outage.rs, spend.rs,
-  jobs.rs, tests.rs) and app/callbacks/post_call.rs and post_call/ (tests.rs). The skeleton declares catalog, alerting
-  and post_call in app/callbacks.rs; B8655 fills catalog.
+  Code goes in crates/betterlite-server/src/app/callbacks/alerting.rs and alerting/ (events.rs, outage.rs, spend.rs,
+  jobs.rs, tests.rs) and app/callbacks/post_call.rs and post_call/ (tests.rs). app/callbacks.rs already declares
+  alerting and post_call, and this task leaves that file alone: B8891 adds the install line to its start, B8742 the
+  init_callbacks line.
 
 
-  Alerting state comes from B8399's ProxyLogging in `shared.proxy_logging`: `alerting`, `alert_types`, the alerting args,
-  the SlackAlerting value and the internal usage DualCache (LiteLLM builds SlackAlerting over
+  Alerting state comes from B8399's ProxyLogging (crate::proxy_logging::state::ProxyLogging): `alerting`, `alert_types`,
+  the alerting args, the SlackAlerting value and the internal usage DualCache (LiteLLM builds SlackAlerting over
   `internal_usage_cache.dual_cache`, utils.py L1206-L1214). Read them through ProxyLogging's getters on every call,
   since update_values can change them after startup. If one has no getter, say so in the report and do not add it.
+  Nothing here reads ServerState or Shared: SlackAlertingEvents, each port and the post call hook take the handles they
+  use as fields their caller sets, an `Arc<ProxyLogging>`, an `Arc<RouterViews>` (crate::router_views) and, for the
+  spend sources, an `Option<Arc<PostgresStore>>` (betterlite_db::postgres_store::session). B8891 builds the events and
+  outage ports per event from `state.shared.proxy_logging` and `state.shared.router_views`, which B8610 adds to Shared.
+  Tests build these values directly, so this task needs nothing from Shared.
 
 
   events.rs. `SlackAlertingEvents` is SlackAlerting's `async_log_success_event` and `async_log_failure_event`
@@ -32,8 +37,9 @@ description: >-
 
 
   outage.rs. The five B4026 ports. `OutageStore` reads and writes the two record kinds as JSON in the internal usage
-  DualCache, with the TTL when one is given. `OutageDeployments` looks the deployment id up through
-  `shared.router_views.current()` (B8611's DeploymentLookup) and maps it to `OutageDeployment`; no router gives the
+  DualCache, with the TTL when one is given. `OutageDeployments` looks the deployment id up in the router its
+  `RouterViews::current()` returns, through the catalog lookup's `get_deployment` (Router.get_deployment,
+  crates/betterlite-router/src/model_catalog_lookup/lookup.rs), and maps it to `OutageDeployment`; no router gives the
   "no router lookup" case B4026 returns early on. `OutageApiBase` calls B7320's
   `betterlite_models::api_base_lookup::get_api_base` with the deployment's model and litellm_params. `OutageSender` calls
   B4024's send_alert with the message, the level, alert type outage_alerts and empty alerting metadata. The clock is the
@@ -41,21 +47,29 @@ description: >-
 
 
   spend.rs. The B4029 ports. `SpendAlertSender` calls B4024's send_alert. `SpendAlertCache` reads a key and sets it to
-  "SENT" with a TTL in the internal usage DualCache. `SpendReportSource` calls B1725's spend report for a time range.
-  `UserSpendSource` runs B4029's per-user query on `shared.db`; with no database it is not built and B4029's
-  has_database flag is false. `SpendPodLock` calls B1690's PodLockManager acquire with allow_reentrant false; with no
-  Redis and no database the lock is None as in LiteLLM. The clock gives the local date and the UTC date.
+  "SENT" with a TTL in the internal usage DualCache. `SpendAlertClock` gives the local date and the UTC date. The two
+  database sources are on main already and take a clone of the PostgresStore the caller passes:
+  `PostgresSpendReportStore` (spend/estimates/report/postgres.rs) is SpendReports' `source` (B1725's spend report for
+  a time range), and `PgUserSpendSource` (alerting/user_spend_alerts/postgres.rs) is UserSpendAlerts' source. With no
+  database the report source is None, no UserSpendAlerts is built and B4029's has_database flag is false. The pod lock
+  is not here either: B10290's SpendReports takes it through B8372's SpendLockManager port before each run.
   `hours_in_a_day` is the `HOURS_IN_A_DAY` env var as an integer, 24 when unset or not a number.
 
 
-  jobs.rs. The spend report jobs are registered by B8372's _initialize_slack_alerting_jobs step, once at startup, so
-  `start(state)` spawns no spend job. jobs.rs builds the B4029 ports above and runs one job when B8372 asks: B8372
-  calls B4029's `plan_spend_jobs` with the alerting settings, and for each job it gets spawns one task on the server
-  TaskTracker (`shared.http`) that waits the job's first-run offset, runs the job through these ports, then waits its
-  interval and repeats until the server shuts down. A job error is logged and the loop goes on.
+  jobs.rs. B8372's _initialize_slack_alerting_jobs step (crates/betterlite/src/background_jobs/register/alerting.rs)
+  plans the spend report jobs once at startup, and B10290's SpendReports
+  (crates/betterlite/src/background_jobs/adapters/spend_reports.rs) already spawns each one on the TaskTracker it is
+  given, waits its first-run offset and interval, and calls SpendJobRunner (alerting/spend_report_jobs.rs). So jobs.rs
+  spawns, waits and repeats nothing. `pub struct SpendReportTarget { pub logging: Arc<ProxyLogging>, pub db:
+  Option<Arc<PostgresStore>> }` implements `SpendJobTarget`, the port that runner calls and SpendReportsParts.target
+  holds: `weekly_spend_report(time_range)` builds B4029's SpendReports over the ports above
+  with ProxyLogging's current alerting, alert_types and alerting args and calls `send_weekly_spend_report(Some(time_range))`,
+  `monthly_spend_report` calls `send_monthly_spend_report`, and `user_spend_alerts(has_database)` calls UserSpendAlerts'
+  `send_user_spend_alerts(has_database)` and does nothing when no database was given. Both senders log their own errors.
 
 
-  post_call.rs. `ProxyPostCallHook` implements B3678's `PostCallSuccessHook` over `shared.proxy_logging`: it calls
+  post_call.rs. `ProxyPostCallHook` implements B3678's `PostCallSuccessHook` over the `Arc<ProxyLogging>` it holds (the
+  pass-through route part builds it from `state.shared.proxy_logging`): it calls
   B8394's post_call_success_hook with data, user_api_key_dict and the synthetic response, and returns its answer or its
   error unchanged (the hook's Error type is B8390's ProxyHookError). The pass-through route that rewrites a Bedrock
   event stream (common_request_processing.py L3368-L3383) passes this value to `de_anonymize_event_stream`.
@@ -64,12 +78,11 @@ description: >-
   Tests in alerting/tests.rs and post_call/tests.rs use in-memory fakes for ProxyLogging's cache, the router view, the
   sender and the database. Name them after what they prove: success with and without daily_reports; failure with an
   APIError 500 that sends a Minor outage alert on the fifth call and with a non API error that sends nothing; a record
-  written and read back through the cache; a missing router; each spend port; a planned spend job running through the ports (tokio paused clock); the post call hook passing the
+  written and read back through the cache; a missing router; each spend port; each SpendJobTarget method reaching its B4029 report through the ports, and user_spend_alerts doing nothing without a database; the post call hook passing the
   answer and the error through. No oracle case: no route reaches this code, and alerts go to Slack, which the oracle
   cannot see.
 scope:
   paths:
-    - crates/betterlite-server/src/app/callbacks.rs
     - crates/betterlite-server/src/app/callbacks/alerting.rs
     - crates/betterlite-server/src/app/callbacks/alerting/**
     - crates/betterlite-server/src/app/callbacks/post_call.rs
@@ -89,7 +102,7 @@ dod:
     proof: [alerting-tests]
   - text: The outage and spend ports read and write ProxyLogging's internal usage cache, the live router, the database and send_alert, and a missing router or database takes LiteLLM's early return.
     proof: [alerting-tests]
-  - text: A spend report job that B8372 plans runs through these ports and repeats at B4029's interval.
+  - text: The SpendJobTarget that B10290's runner calls sends the weekly, monthly and user spend reports through these ports with the current alerting settings, and runs no user spend pass without a database.
     proof: [alerting-tests]
   - text: The post call hook forwards to ProxyLogging's post_call_success_hook and returns its answer or error unchanged.
     proof: [post-call-tests]
@@ -97,20 +110,21 @@ checks:
   optional: []
   commands:
     - id: alerting-tests
-      why: a log event ignores the alert types, a port reads the wrong store, or a job is not started
+      why: a log event ignores the alert types, a port reads the wrong store, or the spend job target reaches the wrong report
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::alerting::/)'
     - id: post-call-tests
       why: the event stream rewrite gets no post call hook or a changed answer
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::post_call::/)'
 oracle_cases: []
 deviations:
-  - what: Spend report jobs run on the server's task tracker (spawned by B8372's registration) and stop at shutdown, not on APScheduler.
+  - what: Spend report jobs run on the TaskTracker B10290's SpendReports is given (B8372's registration spawns them) and stop at shutdown, not on APScheduler.
     why: betterlite has no scheduler; the intervals and first-run offsets are B4029's, so the send times match.
 out_of_scope:
   - "Outage detection, daily reports and spend report text: B4026, B4028 and B4029. send_alert: B4024."
   - "Registering SlackAlerting as a callback and the daily report and hanging request loops: B8399."
   - "Delivering a call's events to SlackAlertingEvents: B250 and B251 own the logging dispatch, and B8891 owns the concrete adapters."
-  - "Registering the spend report jobs and the fallback statistics cron: B8372."
+  - "Registering the spend report jobs and the fallback statistics cron: B8372. Spawning, timing and locking each spend job: B10290's SpendReports."
+  - "Building these values from ServerState: B8891 for SlackAlertingEvents and the outage ports, the LLM pass-through route part for the post call hook."
   - "The pass-through route that calls de_anonymize_event_stream: the LLM pass-through route part."
 pitfalls:
   - The failure event drops errors from the daily report update and from the whole outage branch, so a broken cache or Slack URL never fails the request.

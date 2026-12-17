@@ -46,7 +46,7 @@ description: >-
   one, as LiteLLM answers false with prisma_client None.
 
   - `job_inputs(...) -> BackgroundJobInputs` over B10290's adapters and B10291's bodies, the same DeploymentSync,
-  DbObjectSync, router handle, gateway accumulator and heartbeat Arcs.
+  DbObjectSync, router handle, gateway accumulator and heartbeat Arcs. SpendReportsParts.target is B8656's SpendReportTarget over the ProxyLogging and the database handle job_inputs receives (nothing on main implements SpendJobTarget for production).
 
 
   Tests in sync_wiring/tests.rs: the overlay, object sync and deployment sync hold one OverlayState Arc and one

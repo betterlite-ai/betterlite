@@ -9,10 +9,11 @@ description: >-
   start at crates/betterlite-server-guardrails/src/guardrail_dispatch/.
 
 
-  Where. prompt_vendors.rs holds `pub mod error;`, one `mod` per file in prompt_vendors/ (aim.rs, aporia.rs, cato.rs,
+  Where. prompt_vendors.rs holds one `mod` per file in prompt_vendors/ (aim.rs, aporia.rs, cato.rs,
   dynamoai.rs, enkryptai.rs, javelin.rs) and `#[cfg(test)] mod tests;`. Declare `mod prompt_vendors;` in
-  guardrail_dispatch.rs, add `#[error(transparent)] PromptVendor(#[from] prompt_vendors::error::PromptVendorError)` to
-  DispatchError, and give the six kinds arms in vendors.rs calling `prompt_vendors::<vendor>::build(self, args,
+  guardrail_dispatch.rs, add `#[error(transparent)] PromptVendor(#[from] PromptVendorError)` to ClassBuildError, with
+  PromptVendorError in betterlite-guardrails guardrail_registry/classes/prompt_vendor_error.rs (declared in classes.rs, with a
+  skips_startup its ClassBuildError arm calls, as B10300's four are; it wraps only types betterlite-guardrails can see), and give the six kinds arms in vendors.rs calling `prompt_vendors::<vendor>::build(self, args,
   base)`. AIM and Cato read the caller's key_alias (and Cato its user_email) from B10300's key arguments and send them
   as their classes do.
 
@@ -30,7 +31,7 @@ description: >-
   DynamoAI: the class from DynamoAiArgs and the client, with the four hooks in dynamoai/guardrail.rs; LiteLLM's
   streaming iterator (dynamoai.py L447-L462) only collects the stream and runs the post-call check, so build it from
   the same call.
-  EnkryptAI: `EnkryptAIGuardrails::new(configured, client, clock, Box::new(Arc::clone(&ports.spans)),
+  EnkryptAI: `EnkryptAIGuardrails::new(configured, client, clock, Box::new(Arc::clone(&ports.sink)),
   ports.strict_modes)`. Port async_pre_call_hook, async_moderation_hook, async_post_call_success_hook and
   async_post_call_streaming_iterator_hook (enkryptai.py L270-L483) into a new enkryptai/hooks.rs in betterlite-guardrails
   over the existing transport and process; apply_guardrail stays the GuardrailContract impl.
@@ -53,7 +54,8 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/prompt_vendors/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/collected.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
-    - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/prompt_vendor_error.rs
     - crates/betterlite-guardrails/src/enkryptai.rs
     - crates/betterlite-guardrails/src/enkryptai/hooks.rs
     - crates/betterlite-guardrails/src/enkryptai/tests.rs
