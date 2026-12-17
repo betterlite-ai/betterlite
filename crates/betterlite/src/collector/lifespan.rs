@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use async_trait::async_trait;
 
 use super::{CollectorLifecycle, LifecycleError};
@@ -16,12 +18,10 @@ pub struct LifespanCollector {
 #[async_trait]
 impl CollectorLifecycle for LifespanCollector {
     async fn startup(&mut self) -> Result<(), LifecycleError> {
-        let startup = startup::start(&mut self.inputs).await;
-        self.started = Some(startup.map(|launched| launched.started).map_err(|source| {
-            LifecycleError::Startup {
-                source: Box::new(source),
-            }
-        })?);
+        let launched = startup::start(&mut self.inputs).await;
+        let boxed = launched.map_err(Box::<dyn Error + Send + Sync>::from);
+        let ready = boxed.map_err(|source| LifecycleError::Startup { source })?;
+        self.started = Some(ready.started);
         Ok(())
     }
 
