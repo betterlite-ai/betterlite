@@ -15,22 +15,22 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) fn guardrail_to_hook(failure: GuardrailFailure) -> HookFailure {
-    match failure {
-        GuardrailFailure::ModifyResponse(modify) => modify_to_hook(modify),
-        GuardrailFailure::HttpObject { status, detail } => HookFailure::Rejected {
-            status,
-            detail: GuardrailValue::Object(detail.into_iter().collect()),
-        },
-        GuardrailFailure::Http { status, detail } => HookFailure::Rejected {
-            status,
-            detail: GuardrailValue::Text(detail),
-        },
-        other @ (GuardrailFailure::GuardrailRaised { .. }
-        | GuardrailFailure::BlockedPii { .. }
-        | GuardrailFailure::SensitiveDataRoute(_)
-        | GuardrailFailure::Undeliverable(_)
-        | GuardrailFailure::Other(_)) => failed(&other.to_string()),
+    if let GuardrailFailure::ModifyResponse(modify) = &failure {
+        return modify_to_hook(Box::new(modify.as_ref().clone()));
     }
+    if let GuardrailFailure::HttpObject { status, detail } = &failure {
+        return HookFailure::Rejected {
+            status: *status,
+            detail: GuardrailValue::Object(detail.clone().into_iter().collect()),
+        };
+    }
+    if let GuardrailFailure::Http { status, detail } = &failure {
+        return HookFailure::Rejected {
+            status: *status,
+            detail: GuardrailValue::Text(detail.clone()),
+        };
+    }
+    failed(&failure.to_string())
 }
 pub(super) fn hook_to_guardrail(
     failure: HookFailure,

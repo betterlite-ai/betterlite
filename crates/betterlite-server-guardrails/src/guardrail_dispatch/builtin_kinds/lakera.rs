@@ -19,6 +19,7 @@ use betterlite_guardrails::third_party_hooks_a::error::ThirdPartyHookError;
 use betterlite_guardrails::third_party_hooks_a::lakera::{
     LakeraGate, LakeraHook, LakeraSelection, LegacyLakeraHooks,
 };
+use futures_util::FutureExt as _;
 use std::collections::BTreeSet;
 pub struct LegacyLakeraVendor {
     hooks: LegacyLakeraHooks,
@@ -80,11 +81,10 @@ impl VendorHook for LegacyLakeraVendor {
         data: &'call mut Object,
         _call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
-        Box::pin(async move {
+        Box::pin(
             self.check(LakeraHook::PreCall, data, GuardrailEventHooks::PreCall)
-                .await
-                .map(|()| PreCallOutcome::Unchanged)
-        })
+                .map(|result| result.map(|()| PreCallOutcome::Unchanged)),
+        )
     }
     fn moderation<'call>(
         &'call self,
