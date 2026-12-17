@@ -57,21 +57,43 @@ impl GuardrailSecrets for TestSecrets {
     }
 }
 
-fn ports() -> ClassPorts {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
-        .expect("the proxy policy resolves");
+fn tool_cache() -> Arc<DualLocalCache> {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
-    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client builds");
-    let environment = BTreeMap::<String, String>::new();
-    let aws = AwsCredentialChain::from_environment(
-        environment.clone(),
-        &client,
-        Arc::new(AwsSecrets::environment_only()),
-    )
-    .expect("the AWS credential chain builds");
-    let (vertex_clock, executor) = credential_parts(&config_from("{}"), &client, &aws);
+    Arc::new(DualLocalCache::new(
+        None,
+        None,
+        &local_ttl_cache::Settings::default(),
+        Arc::new(|| 0.0_f64),
+        Diagnostics {
+            redactor: Arc::new(redactor),
+            emit: Arc::new(|_event| {}),
+        },
+    ))
+}
+
+fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
     let memory =
         LocalMemoryOps::new(1024_i64, Arc::new(|| 0.0_f64)).expect("the usage cache builds");
+    Arc::new(DualCache::new(
+        Arc::new(memory),
+        None,
+        DualCacheSettings::from_environment(&BTreeMap::<String, String>::new()),
+    ))
+}
+
+fn outbound() -> (ProxiedClient, AwsCredentialChain) {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
+        .expect("the proxy policy resolves");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client builds");
+    let secrets = Arc::new(AwsSecrets::environment_only());
+    let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets)
+        .expect("the AWS credential chain builds");
+    (client, aws)
+}
+
+fn ports() -> ClassPorts {
+    let (client, aws) = outbound();
+    let (vertex_clock, executor) = credential_parts(&config_from("{}"), &client, &aws);
     ClassPorts {
         client,
         tls: TlsPolicy {
@@ -89,22 +111,9 @@ fn ports() -> ClassPorts {
         clock: Arc::new(TestClock),
         sink: Arc::new(NoSpans),
         embedder: Arc::new(EmbedderSlot::new()),
-        tool_cache: Arc::new(DualLocalCache::new(
-            None,
-            None,
-            &local_ttl_cache::Settings::default(),
-            Arc::new(|| 0.0_f64),
-            Diagnostics {
-                redactor: Arc::new(redactor),
-                emit: Arc::new(|_event| {}),
-            },
-        )),
-        usage_cache: Arc::new(DualCache::new(
-            Arc::new(memory),
-            None,
-            DualCacheSettings::from_environment(&environment),
-        )),
-        environment: Arc::new(environment),
+        tool_cache: tool_cache(),
+        usage_cache: usage_cache(),
+        environment: Arc::new(BTreeMap::<String, String>::new()),
         strict_modes: false,
         aws,
         vertex: VertexCredentials {

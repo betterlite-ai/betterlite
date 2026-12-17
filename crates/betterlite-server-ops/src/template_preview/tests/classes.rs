@@ -83,9 +83,25 @@ impl CredentialExecutor for Offline {
     }
 }
 
-fn ports() -> ClassPorts {
+fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
+    let memory = LocalMemoryOps::new(1024_i64, Arc::new(|| 0.0_f64)).unwrap();
+    Arc::new(DualCache::new(
+        Arc::new(memory),
+        None,
+        DualCacheSettings::from_environment(&BTreeMap::<String, String>::new()),
+    ))
+}
+
+fn outbound() -> (ProxiedClient, AwsCredentialChain) {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let cache = DualLocalCache::new(
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let secrets = Arc::new(AwsSecrets::environment_only());
+    let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets).unwrap();
+    (client, aws)
+}
+
+fn tool_cache() -> Arc<DualLocalCache> {
+    Arc::new(DualLocalCache::new(
         None,
         None,
         &local_ttl_cache::Settings::default(),
@@ -94,16 +110,11 @@ fn ports() -> ClassPorts {
             redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
             emit: Arc::new(drop),
         },
-    );
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let environment = BTreeMap::<String, String>::new();
-    let aws = AwsCredentialChain::from_environment(
-        environment.clone(),
-        &client,
-        Arc::new(AwsSecrets::environment_only()),
-    )
-    .unwrap();
-    let memory = LocalMemoryOps::new(1024_i64, Arc::new(|| 0.0_f64)).unwrap();
+    ))
+}
+
+fn ports() -> ClassPorts {
+    let (client, aws) = outbound();
     ClassPorts {
         client,
         tls: TlsPolicy {
@@ -117,17 +128,13 @@ fn ports() -> ClassPorts {
         token: PreCallToken("preview".to_owned()),
         secrets: Arc::new(Offline),
         embedder: Arc::default(),
-        tool_cache: Arc::new(cache),
+        tool_cache: tool_cache(),
         presidio: presidio_runtime::Settings::default(),
         xecguard: xecguard_runtime::Settings::default(),
         clock: Arc::new(Offline),
         sink: Arc::new(NoSpans),
-        usage_cache: Arc::new(DualCache::new(
-            Arc::new(memory),
-            None,
-            DualCacheSettings::from_environment(&environment),
-        )),
-        environment: Arc::new(environment),
+        usage_cache: usage_cache(),
+        environment: Arc::new(BTreeMap::<String, String>::new()),
         strict_modes: false,
         aws,
         vertex: VertexCredentials {

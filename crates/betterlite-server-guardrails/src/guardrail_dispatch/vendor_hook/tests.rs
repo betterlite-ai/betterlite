@@ -522,14 +522,8 @@ fn seam_callback_should_run_guardrail_routes_through_the_vendor() {
     assert_eq!(recorded(&calls).len(), 2);
 }
 
-#[tokio::test]
-async fn seam_pipeline_hooks_hand_the_caller_to_the_vendor() {
-    let (held, store) = runtime(ports());
-    let classes = GuardrailClasses::new(held, store);
-    let (calls, hook) = recorder();
-    let callback = vendor_callback(hook);
-    let handle: &dyn PipelineGuardrail = &callback;
-    let key = UserApiKey::from([
+fn pipeline_caller() -> UserApiKey {
+    UserApiKey::from([
         (
             "user_id".to_owned(),
             GuardrailValue::Text("caller-7".to_owned()),
@@ -538,7 +532,17 @@ async fn seam_pipeline_hooks_hand_the_caller_to_the_vendor() {
             "hash".to_owned(),
             GuardrailValue::Text("token-id".to_owned()),
         ),
-    ]);
+    ])
+}
+
+#[tokio::test]
+async fn seam_pipeline_pre_call_hands_the_caller_to_the_vendor() {
+    let (held, store) = runtime(ports());
+    let classes = GuardrailClasses::new(held, store);
+    let (calls, hook) = recorder();
+    let callback = vendor_callback(hook);
+    let handle: &dyn PipelineGuardrail = &callback;
+    let key = pipeline_caller();
     let mut data = BTreeMap::new();
     let pre = classes
         .pre_call(OwnPreCall {
@@ -550,6 +554,18 @@ async fn seam_pipeline_hooks_hand_the_caller_to_the_vendor() {
         })
         .await;
     assert_eq!(pre.unwrap(), PreCallOutcome::Text("vendor".to_owned()));
+    assert_eq!(recorded(&calls), vec![("pre_call", caller("caller-7"))]);
+}
+
+#[tokio::test]
+async fn seam_pipeline_post_call_success_hands_the_caller_to_the_vendor() {
+    let (held, store) = runtime(ports());
+    let classes = GuardrailClasses::new(held, store);
+    let (calls, hook) = recorder();
+    let callback = vendor_callback(hook);
+    let handle: &dyn PipelineGuardrail = &callback;
+    let key = pipeline_caller();
+    let mut data = BTreeMap::new();
     let answer = GuardrailValue::Text("answer".to_owned());
     let mut response = Some(answer.clone());
     let post = classes
@@ -564,10 +580,7 @@ async fn seam_pipeline_hooks_hand_the_caller_to_the_vendor() {
     assert_eq!(post.unwrap(), Some(GuardrailValue::Array(vec![answer])));
     assert_eq!(
         recorded(&calls),
-        vec![
-            ("pre_call", caller("caller-7")),
-            ("post_call_success", caller("caller-7")),
-        ]
+        vec![("post_call_success", caller("caller-7"))]
     );
 }
 

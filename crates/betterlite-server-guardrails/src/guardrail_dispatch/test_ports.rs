@@ -84,18 +84,39 @@ impl SecretLookup for TestSecrets {
     }
 }
 
-pub(super) fn ports() -> ClassPorts {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+fn tool_cache() -> Arc<DualLocalCache> {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-    let environment = BTreeMap::<String, String>::new();
-    let aws = AwsCredentialChain::from_environment(
-        environment.clone(),
-        &client,
-        Arc::new(AwsSecrets::environment_only()),
-    )
-    .unwrap();
+    Arc::new(DualLocalCache::new(
+        None,
+        None,
+        &local_ttl_cache::Settings::default(),
+        Arc::new(|| 0.0_f64),
+        Diagnostics {
+            redactor: Arc::new(redactor),
+            emit: Arc::new(|_event| {}),
+        },
+    ))
+}
+
+fn usage_cache() -> Arc<DualCache<LocalMemoryOps>> {
     let memory = LocalMemoryOps::new(1024_i64, Arc::new(|| 0.0_f64)).unwrap();
+    Arc::new(DualCache::new(
+        Arc::new(memory),
+        None,
+        DualCacheSettings::from_environment(&BTreeMap::<String, String>::new()),
+    ))
+}
+
+fn outbound() -> (ProxiedClient, AwsCredentialChain) {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let secrets = Arc::new(AwsSecrets::environment_only());
+    let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets).unwrap();
+    (client, aws)
+}
+
+pub(super) fn ports() -> ClassPorts {
+    let (client, aws) = outbound();
     ClassPorts {
         client,
         tls: TlsPolicy {
@@ -116,22 +137,9 @@ pub(super) fn ports() -> ClassPorts {
         clock: Arc::new(TestClock),
         sink: Arc::new(NoSpans),
         embedder: Arc::new(EmbedderSlot::new()),
-        tool_cache: Arc::new(DualLocalCache::new(
-            None,
-            None,
-            &local_ttl_cache::Settings::default(),
-            Arc::new(|| 0.0_f64),
-            Diagnostics {
-                redactor: Arc::new(redactor),
-                emit: Arc::new(|_event| {}),
-            },
-        )),
-        usage_cache: Arc::new(DualCache::new(
-            Arc::new(memory),
-            None,
-            DualCacheSettings::from_environment(&environment),
-        )),
-        environment: Arc::new(environment),
+        tool_cache: tool_cache(),
+        usage_cache: usage_cache(),
+        environment: Arc::new(BTreeMap::<String, String>::new()),
         strict_modes: false,
         aws,
         vertex: VertexCredentials {
