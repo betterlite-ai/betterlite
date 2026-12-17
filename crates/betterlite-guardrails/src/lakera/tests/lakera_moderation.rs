@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::sections::guardrail_params::records::LakeraCategoryThresholds;
 use reqwest::StatusCode;
 
@@ -6,6 +8,7 @@ use crate::lakera::response::LakeraModerationResponse;
 use crate::lakera::{LegacyLakeraModeration, LegacyLakeraModerationParams};
 
 fn moderation(thresholds: Option<LakeraCategoryThresholds>) -> LegacyLakeraModeration {
+    let env = BTreeMap::new();
     LegacyLakeraModeration::new(
         LegacyLakeraModerationParams {
             moderation_check: None,
@@ -13,8 +16,8 @@ fn moderation(thresholds: Option<LakeraCategoryThresholds>) -> LegacyLakeraModer
             api_base: None,
             api_key: None,
         },
-        |_key| String::new(),
-        reqwest::Client::default,
+        &env,
+        reqwest::Client::default(),
     )
 }
 

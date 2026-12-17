@@ -1,3 +1,4 @@
+use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::guardrail_params::records::LakeraCategoryThresholds;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -50,26 +51,24 @@ impl LegacyLakeraModeration {
     #[must_use]
     pub fn new(
         params: LegacyLakeraModerationParams,
-        get_env: fn(&str) -> String,
-        build_client: fn() -> reqwest::Client,
+        env: &dyn EnvironmentLookup,
+        client: reqwest::Client,
     ) -> Self {
-        let api_key = params
-            .api_key
-            .unwrap_or_else(|| SecretString::from(get_env("LAKERA_API_KEY")));
-        let api_base = params.api_base.unwrap_or_else(|| {
-            let from_env = get_env("LAKERA_API_BASE");
-            if from_env.is_empty() {
-                DEFAULT_API_BASE.to_owned()
-            } else {
-                from_env
-            }
+        let api_key = params.api_key.unwrap_or_else(|| {
+            SecretString::from(env.lookup("LAKERA_API_KEY").unwrap_or_default())
         });
+        let api_base = params
+            .api_base
+            .unwrap_or_else(|| match env.lookup("LAKERA_API_BASE") {
+                Some(base) if !base.is_empty() => base,
+                Some(_) | None => DEFAULT_API_BASE.to_owned(),
+            });
         Self {
             moderation_check: params.moderation_check.unwrap_or(DEFAULT_MODERATION_CHECK),
             category_thresholds: params.category_thresholds,
             api_base,
             api_key,
-            async_handler: build_client(),
+            async_handler: client,
         }
     }
 

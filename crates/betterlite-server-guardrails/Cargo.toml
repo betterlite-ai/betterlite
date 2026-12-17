@@ -15,6 +15,7 @@ betterlite-a2a = { path = "../betterlite-a2a" }
 betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
+betterlite-bedrock-guardrails = { path = "../betterlite-bedrock-guardrails" }
 betterlite-cache = { path = "../betterlite-cache" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
