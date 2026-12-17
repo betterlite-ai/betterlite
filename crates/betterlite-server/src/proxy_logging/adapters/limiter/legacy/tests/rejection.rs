@@ -238,6 +238,8 @@ async fn legacy_rejected_call_leaves_admission_empty() {
         .await
         .expect_err("the zero limit refuses the call");
     assert_eq!(admitted_count(&fixture.limiter, "call-refused"), 0_usize);
+    let counts = fixture.limiter.handler.admitted.counts.lock();
+    assert!(counts.is_ok_and(|entries| entries.is_empty()));
 }
 
 #[tokio::test]
