@@ -58,6 +58,8 @@ description: >-
   tool permission booted-proxy stream case.
 scope:
   paths:
+    - "crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/tests.rs"
+    - "crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/callbacks.rs"
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs
