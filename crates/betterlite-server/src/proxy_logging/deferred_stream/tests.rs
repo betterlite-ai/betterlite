@@ -43,8 +43,7 @@ fn replaced() -> JsonValue {
 }
 
 fn callback(hooked: &Arc<Hooked>) -> Arc<dyn ProxyCallback> {
-    let listed: Arc<dyn ProxyCallback> = Arc::clone(hooked);
-    listed
+    Arc::clone(hooked)
 }
 
 fn parked(harness: &Harness) -> &dyn ParkedStreamLogging {
@@ -398,12 +397,12 @@ async fn deferred_other_hook_error_is_not_a_block_and_the_walk_goes_on() {
 #[tokio::test]
 async fn deferred_gate_error_stops_the_walk_and_still_logs() {
     let harness = Harness::with_cost(None);
-    let mut tagged = Hooked::named("tagged", Ok(Some(replaced())));
-    tagged.guardrail = Some(FakeGuard {
+    let mut tag_mode = Hooked::named("tagged", Ok(Some(replaced())));
+    tag_mode.guardrail = Some(FakeGuard {
         name: "tagged",
         gate: Gate::TagMode,
     });
-    let tagged = Arc::new(tagged);
+    let tagged = Arc::new(tag_mode);
     let later = Arc::new(Hooked::named("later", Ok(Some(replaced()))));
     let listed = vec![callback(&tagged), callback(&later)];
     harness.arm(
@@ -452,10 +451,10 @@ fn deferred_discard_for_failure_bills_the_failure_row(
     assert!(harness.park(billed_response(), None));
     let error = StreamWrapError::from(blocked());
     assert!(discard_for_failure(Some(parked(&harness)), &error));
-    let Json::Object(usage) = usage_fields() else {
+    let Json::Object(fields) = usage_fields() else {
         panic!("the usage fixture is an object");
     };
-    let usage = usage_from_mapping(&usage).unwrap();
+    let usage = usage_from_mapping(&fields).unwrap();
     assert_eq!(
         harness.call_detail("combined_usage_object"),
         Some(usage_json(&usage))

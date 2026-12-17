@@ -79,7 +79,7 @@ async fn walk_callbacks(
     let mut current = response;
     for callback in callbacks {
         let runs = match runs_post_call(callback.as_ref(), walk.stream_gated, guardrail_data) {
-            Ok(runs) => runs,
+            Ok(selected) => selected,
             Err(error) => {
                 tracing::error!("Error in deferred streaming guardrail initialization: {error}");
                 return current;

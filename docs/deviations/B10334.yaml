@@ -1,0 +1,9 @@
+task: B10334
+deviations:
+  - what: A Job parked on a chat stream's completion runs its own logging work when the deferred call fires. LiteLLM's chat closure takes exactly two arguments, so a one-argument call raises a TypeError inside the fired task and that log is lost.
+    why: Nothing in LiteLLM parks a coroutine on a CustomStreamWrapper closure on purpose, and dropping a log no setup can rely on is lost data.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3477
+  - what: '"Error in deferred streaming success logging" is logged when the deferred success dispatch itself fails, for the chat and the native completion alike. LiteLLM logs it only when asyncio.create_task raises, and a dispatch that fails inside the task leaves an unretrieved task exception.'
+    why: A tracker spawn cannot fail, so the line would never print; reporting the dispatch failure keeps the error visible instead of losing it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3615
+kept_bugs: []
