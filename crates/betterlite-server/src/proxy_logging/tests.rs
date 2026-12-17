@@ -44,6 +44,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
 use crate::proxy_logging::adapters::BuiltinProxyHook;
+use crate::proxy_logging::adapters::builtin::BuiltinHooks;
 use crate::proxy_logging::ports::ScheduledAlertTasks;
 use crate::proxy_logging::startup::{self, PROXY_HOOKS, register_callback_loggers};
 use crate::proxy_logging::state::alerts::{self, AlertLoggers};
@@ -435,26 +436,36 @@ fn stub_callback(name: &str) -> Arc<dyn ProxyCallback> {
     Arc::new(StubCallback::new(name))
 }
 
-fn stub_builtins() -> BTreeMap<String, BuiltinProxyHook> {
+fn stub_builtin_entries() -> BTreeMap<String, BuiltinProxyHook> {
     PROXY_HOOKS
         .iter()
         .map(|(name, _requires_database)| {
-            let factory: BuiltinProxyHook =
-                Arc::new(|_: &Arc<DualCache<LocalMemoryOps>>| stub_callback(name));
+            let label = *name;
+            let factory: BuiltinProxyHook = Arc::new(
+                move |_: &Arc<DualCache<LocalMemoryOps>>| -> Arc<dyn ProxyCallback> {
+                    stub_callback(label)
+                },
+            );
             ((*name).to_owned(), factory)
         })
         .collect()
 }
 
-fn parts_with_builtins() -> ProxyLoggingParts {
-    let mut parts = default_parts();
-    parts.builtin_proxy_hooks = stub_builtins();
-    parts
+fn stub_builtins() -> BuiltinHooks {
+    BuiltinHooks::new(stub_builtin_entries(), Vec::new())
+}
+
+fn build_with_builtins(parts: ProxyLoggingParts) -> ProxyLogging {
+    let logging = build(parts);
+    logging
+        .install_builtin_hooks(stub_builtins())
+        .expect("the stub builtin hooks install");
+    logging
 }
 
 #[tokio::test]
 async fn init_callbacks_registers_the_open_source_hooks() {
-    let logging = build(parts_with_builtins());
+    let logging = build_with_builtins(default_parts());
     startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
     assert!(callbacks::get_proxy_hook(&logging, "parallel_request_limiter").is_some());
     assert!(callbacks::get_proxy_hook(&logging, "prompt_cache_prediction").is_some());
@@ -464,19 +475,19 @@ async fn init_callbacks_registers_the_open_source_hooks() {
 
 #[tokio::test]
 async fn init_callbacks_registers_the_database_hook_with_a_database() {
-    let mut parts = parts_with_builtins();
+    let mut parts = default_parts();
     parts.database_present = true;
-    let logging = build(parts);
+    let logging = build_with_builtins(parts);
     startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
-    assert!(callbacks::get_proxy_hook(&logging, "autorouter_baseline_cache").is_some());
-    assert_eq!(callbacks::callbacks(&logging).await.len(), 9);
+    assert!(callbacks::get_proxy_hook(&logging, "autorouter_baseline_cache").is_none());
+    assert_eq!(callbacks::callbacks(&logging).await.len(), 8);
 }
 
 #[tokio::test]
 async fn init_callbacks_replaces_configured_callbacks_in_place() {
-    let mut parts = parts_with_builtins();
+    let mut parts = default_parts();
     parts.configured_callbacks = vec!["custom".to_owned(), "otel".to_owned()];
-    let logging = build(parts);
+    let logging = build_with_builtins(parts);
     let custom = stub_callback("custom_instance");
     startup::init_callbacks(&logging, vec![("custom".to_owned(), custom)])
         .expect("the callbacks initialize");
@@ -502,11 +513,12 @@ async fn init_callbacks_builds_usage_cache_hooks_from_the_internal_cache() {
         *captured.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(cache));
         stub_callback("prompt_cache_prediction")
     });
-    let mut parts = parts_with_builtins();
-    parts
-        .builtin_proxy_hooks
-        .insert("prompt_cache_prediction".to_owned(), factory);
-    let logging = build(parts);
+    let mut entries = stub_builtin_entries();
+    let _previous = entries.insert("prompt_cache_prediction".to_owned(), factory);
+    let logging = build(default_parts());
+    logging
+        .install_builtin_hooks(BuiltinHooks::new(entries, Vec::new()))
+        .expect("the stub builtin hooks install");
     startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
     let observed = seen
         .lock()

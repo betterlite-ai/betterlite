@@ -12,12 +12,18 @@ use crate::failure_hook::ports::FailureLogging;
 use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
+use crate::guardrails::hook_execution::sensitive_route::SensitiveRouting;
 use crate::guardrails::pre_call_hook::PreCallHook;
+#[cfg(test)]
+use crate::proxy_logging::adapters::BuiltinProxyHook;
+use crate::proxy_logging::adapters::ProxyLoggingParts as PartsDefinition;
+use crate::proxy_logging::adapters::builtin::BuiltinHooks;
 use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
 use crate::proxy_logging::adapters::limiter::legacy::slot::{InstalledLimiter, LimiterSlot};
 use crate::proxy_logging::adapters::limiter::release::V3Release;
+use crate::proxy_logging::adapters::skills::SkillsHook;
 use crate::proxy_logging::adapters::{
-    BuiltinProxyHook, HookParts, LimiterHookSet, RuntimeAlertHooks, assemble_hooks, limiter,
+    HookParts, LimiterHookSet, RuntimeAlertHooks, assemble_hooks, limiter,
 };
 use crate::proxy_logging::ports::{
     LimiterReleasePort, ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
@@ -28,17 +34,15 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::alert_settings::args::RawAlertingArgs;
 use betterlite_config::sections::alert_settings::digest::RawAlertTypeConfig;
 use betterlite_config::sections::alert_settings::types::{AlertType, SlackAlertingArgs};
 use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
-use betterlite_logging::hanging_requests::clock::Clock;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::error::RegistryError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
 use betterlite_redis::redis_cache::RedisCache;
@@ -46,11 +50,12 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, PoisonError, RwLock};
 use tokio::sync::OnceCell;
-use tokio_util::task::TaskTracker;
 pub(crate) enum CallbackEntry {
     Named(String),
     Built(Arc<dyn ProxyCallback>),
 }
+
+pub type ProxyLoggingParts = PartsDefinition;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProxyLoggingError {
@@ -60,44 +65,6 @@ pub enum ProxyLoggingError {
     Alerts(#[from] AlertRuntimeError<TransportError>),
     #[error("the parallel request limiter is already installed")]
     LimiterAlreadyInstalled,
-}
-
-pub struct ProxyLoggingParts {
-    pub runtime: RuntimeOptions,
-    pub database_present: bool,
-    pub configured_callbacks: Vec<String>,
-    pub builtin_proxy_hooks: BTreeMap<String, BuiltinProxyHook>,
-    pub service_logging: Option<Arc<dyn ProxyCallback>>,
-    pub hook_parts: Option<HookParts>,
-    pub scheduled_alerts: Option<Arc<dyn ScheduledAlertTasks>>,
-    pub redis_attachments: Vec<Arc<dyn RedisAttachment>>,
-    pub request_status_writer: Option<Arc<dyn RequestStatusWriter>>,
-}
-
-impl ProxyLoggingParts {
-    // LiteLLM's __init__ defaults; the caller overrides the fields load_config changes
-    #[must_use]
-    pub fn new(
-        environment: Arc<dyn EnvironmentLookup + Send + Sync>,
-        client: ProxiedClient,
-        clock: Clock,
-        tasks: TaskTracker,
-    ) -> Self {
-        let mut runtime = RuntimeOptions::standalone(environment, client, clock, tasks);
-        // LiteLLM's __init__ leaves alerting None until a config sets it
-        runtime.alerting = None;
-        Self {
-            runtime,
-            database_present: false,
-            configured_callbacks: Vec::new(),
-            builtin_proxy_hooks: BTreeMap::new(),
-            service_logging: None,
-            hook_parts: None,
-            scheduled_alerts: None,
-            redis_attachments: Vec::new(),
-            request_status_writer: None,
-        }
-    }
 }
 
 // an absent field leaves the stored value alone
@@ -162,6 +129,8 @@ pub struct ProxyLogging {
     guardrail_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
     proxy_callback_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
     pub(crate) proxy_hook_mapping: RwLock<BTreeMap<String, Arc<dyn ProxyCallback>>>,
+    pub(crate) builtin_hooks: OnceCell<BuiltinHooks>,
+    #[cfg(test)]
     pub(crate) builtin_proxy_hooks: BTreeMap<String, BuiltinProxyHook>,
     pub(crate) service_logging: Option<Arc<dyn ProxyCallback>>,
     hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
@@ -207,7 +176,9 @@ impl ProxyLogging {
             guardrail_sources: RwLock::new(Vec::new()),
             proxy_callback_sources: RwLock::new(Vec::new()),
             proxy_hook_mapping: RwLock::new(BTreeMap::new()),
-            builtin_proxy_hooks: parts.builtin_proxy_hooks,
+            builtin_hooks: OnceCell::new(),
+            #[cfg(test)]
+            builtin_proxy_hooks: BTreeMap::new(),
             service_logging: parts.service_logging,
             hooks: RwLock::new(hooks),
             pre_call: RwLock::new(pre_call),
@@ -288,6 +259,26 @@ impl ProxyLogging {
         if let Some(loggers) = self.limiter.loggers() {
             limiter::register_phased_loggers(registry, loggers);
         }
+    }
+    // ast-grep-ignore: no-one-line-functions - B8742 installs the built hooks with this call
+    pub fn install_builtin_hooks(&self, hooks: BuiltinHooks) -> Result<(), RegistryError> {
+        hooks.install_into(&self.builtin_hooks)
+    }
+    // ast-grep-ignore: no-one-line-functions - B8742 registers the hook loggers with this call
+    pub fn register_builtin_loggers(&self, registry: &mut CallbackRegistry) {
+        BuiltinHooks::register_installed(self.builtin_hooks.get(), registry);
+    }
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B9825 reads the installed skills hook through this getter
+    pub fn skills_hook(&self) -> Option<Arc<SkillsHook>> {
+        self.builtin_hooks.get().and_then(BuiltinHooks::skills_hook)
+    }
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10341 reads the installed routing hook through this getter
+    pub fn sensitive_routing(&self) -> Option<Arc<dyn SensitiveRouting>> {
+        self.builtin_hooks
+            .get()
+            .and_then(BuiltinHooks::sensitive_routing)
     }
     #[must_use]
     pub fn parallel_limiter(&self) -> LimiterReleasePort<V3Release> {

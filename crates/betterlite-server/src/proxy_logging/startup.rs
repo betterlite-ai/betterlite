@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 
 use crate::alerting::runtime::update::RuntimeUpdate;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::adapters::limiter::legacy::slot::InstalledLimiter;
 use crate::proxy_logging::state::{
     CallbackEntry, ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate, values,
@@ -47,8 +48,8 @@ pub fn register_callback_loggers(
     Ok(())
 }
 
-// litellm/proxy/hooks/__init__.py's PROXY_HOOKS in its order; the bool marks a prisma_client argument
-pub const PROXY_HOOKS: [(&str, bool); 9] = [
+// litellm's PROXY_HOOKS in its order; the bool marks a prisma_client argument, and autorouter_baseline_cache returns with B342
+pub const PROXY_HOOKS: [(&str, bool); 8] = [
     ("parallel_request_limiter", false),
     ("cache_control_check", false),
     ("responses_id_security", false),
@@ -57,7 +58,6 @@ pub const PROXY_HOOKS: [(&str, bool); 9] = [
     ("max_budget_per_session_limiter", false),
     ("sensitive_data_routing", false),
     ("prompt_cache_prediction", false),
-    ("autorouter_baseline_cache", true),
 ];
 
 // LiteLLM's startup_event minus _init_litellm_callbacks, which B8742 calls before the listener opens
@@ -141,6 +141,28 @@ pub fn init_callbacks(
     Ok(())
 }
 
+#[cfg(test)]
+fn builtin_hook<'logging>(
+    logging: &'logging ProxyLogging,
+    name: &str,
+) -> Option<&'logging BuiltinProxyHook> {
+    if let Some(hooks) = logging.builtin_hooks.get() {
+        return hooks.entry(name);
+    }
+    logging.builtin_proxy_hooks.get(name)
+}
+
+#[cfg(not(test))]
+fn builtin_hook<'logging>(
+    logging: &'logging ProxyLogging,
+    name: &str,
+) -> Option<&'logging BuiltinProxyHook> {
+    if let Some(hooks) = logging.builtin_hooks.get() {
+        return hooks.entry(name);
+    }
+    None
+}
+
 fn installed_limiter_hook(logging: &ProxyLogging) -> Option<Arc<dyn ProxyCallback>> {
     match logging.limiter.inner.get() {
         Some(InstalledLimiter::V3(set)) => Some(Arc::clone(&set.callbacks.proxy_hook)),
@@ -167,7 +189,7 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
         let callback = if let Some(callback) = installed {
             callback
         } else {
-            let Some(builtin) = logging.builtin_proxy_hooks.get(name) else {
+            let Some(builtin) = builtin_hook(logging, name) else {
                 return Err(RegistryError::UnavailableAdapter {
                     name: name.to_owned(),
                 });
