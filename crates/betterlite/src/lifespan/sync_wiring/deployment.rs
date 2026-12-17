@@ -84,10 +84,9 @@ pub fn sync_ports(inputs: &DeploymentInputs<'_>) -> DeploymentSyncPorts {
     }
 }
 
-#[must_use]
-pub fn reconcile_data(inputs: &DeploymentInputs<'_>) -> ReconcileData {
-    let effects = GeneralSettingsEffects {
-        // the scheduler exists only after register_jobs, which needs this DeploymentSync first
+// _update_general_settings: the scheduler exists only after register_jobs, which needs this DeploymentSync first
+fn general_effects(inputs: &DeploymentInputs<'_>) -> GeneralSettingsEffects {
+    GeneralSettingsEffects {
         scheduler: None,
         cache: Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(inputs.auth_cache),
         plugins: Arc::clone(inputs.plugins),
@@ -96,14 +95,18 @@ pub fn reconcile_data(inputs: &DeploymentInputs<'_>) -> ReconcileData {
         timezone: inputs.jobs.timezone.clone(),
         timezones: inputs.jobs.timezones.clone(),
         job: Arc::clone(inputs.cleanup_job),
-    };
+    }
+}
+
+#[must_use]
+pub fn reconcile_data(inputs: &DeploymentInputs<'_>) -> ReconcileData {
     ReconcileData {
         cipher: Arc::clone(&inputs.values.cipher),
         warnings: Arc::clone(&inputs.values.warnings),
         environment: Arc::clone(inputs.environment),
         secrets: inputs.secrets.clone(),
         installer: Arc::<RouteInstaller>::clone(&inputs.overlay.installer),
-        effects,
+        effects: general_effects(inputs),
     }
 }
 

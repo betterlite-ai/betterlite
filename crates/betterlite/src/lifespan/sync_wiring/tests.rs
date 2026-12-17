@@ -161,7 +161,17 @@ impl CredentialExecutor for NoCredentials {
                 + 'borrow,
         >,
     > {
-        Box::pin(async { Err(CredentialCacheError::MissingCredentials) })
+        Box::pin(async {
+            Ok(VertexCredentialSnapshot {
+                token: None,
+                state: None,
+                expires_at: None,
+                expired: None,
+                valid: None,
+                quota_project_id: None,
+                project_id: None,
+            })
+        })
     }
 }
 
@@ -804,18 +814,38 @@ async fn the_object_store_reloads_log_their_database_failures() {
     store.reload_vault_config().await;
     store.reload_cyberark_config().await;
     let text = logs.contents();
-    for expected in [
-        "guardrail poll could not read the database",
-        "Error in _check_and_reload_anthropic_beta_headers:",
-        "ProxyConfig:_init_sso_settings_in_db - ",
-        "CacheSettingsManager::init_cache_settings_in_db - ",
-        "Error initializing semantic filter settings from DB:",
-        "Error initializing web search interception settings from DB:",
-        "Error loading Hashicorp Vault config override from DB:",
-        "Error loading CyberArk config override from DB:",
-    ] {
-        assert!(text.contains(expected), "{expected} is missing from {text}");
-    }
+    assert!(
+        text.contains("guardrail poll could not read the database"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Error in _check_and_reload_anthropic_beta_headers:"),
+        "{text}"
+    );
+    assert!(
+        text.contains("ProxyConfig:_init_sso_settings_in_db - "),
+        "{text}"
+    );
+    assert!(
+        text.contains("CacheSettingsManager::init_cache_settings_in_db - "),
+        "{text}"
+    );
+    assert!(
+        text.contains("Error initializing semantic filter settings from DB:"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Error initializing web search interception settings from DB:"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Error loading Hashicorp Vault config override from DB:"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Error loading CyberArk config override from DB:"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
