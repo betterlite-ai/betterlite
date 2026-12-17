@@ -33,11 +33,13 @@ use crate::guardrails::proxy_stream_wrapper::serve_log::{
     ParkedStreamLogging, discard_for_failure, fire,
 };
 use crate::pre_call::route_type::RouteType;
+use crate::proxy_logging::state::ProxyLogging;
 use crate::proxy_logging::state::callbacks::add_guardrail_callbacks;
+use crate::proxy_logging::stream_guardrails::install_stream_parts;
 use crate::proxy_logging::testing::proxy_logging;
 use support::{
     FakeBases, FakeGuard, Gate, Harness, Hooked, assembled_response, flagged_job, hook_execution,
-    lock, object, text,
+    installed_parts, lock, object, text,
 };
 
 fn replaced() -> JsonValue {
@@ -441,6 +443,11 @@ fn field<'json>(bucket: Option<&'json Json>, name: &str) -> Option<&'json Json> 
     fields.get(name)
 }
 
+// a client id no i64, u64 or f64 holds exactly
+fn beyond_u64() -> Json {
+    Json::Number(Number::from_str("123456789012345678901234567890").unwrap())
+}
+
 fn record_count(records: Option<&Json>) -> usize {
     let Some(Json::List(entries)) = records else {
         return 0;
@@ -465,11 +472,11 @@ async fn deferred_hook_metadata_and_records_reach_the_logged_state(
     }
     let alice = BTreeMap::from([("user".to_owned(), GuardrailValue::Text("alice".to_owned()))]);
     lock(&harness.data.0).insert("metadata".to_owned(), GuardrailValue::Object(alice));
-    let logged_metadata = object(&[("user", text("alice"))]);
+    let logged_metadata = object(&[("user", text("alice")), ("account_id", beyond_u64())]);
     lock(&harness.parking.state)
         .litellm_params
         .insert("metadata".to_owned(), logged_metadata);
-    let call_params = object(&[("metadata", object(&[]))]);
+    let call_params = object(&[("metadata", object(&[("account_id", beyond_u64())]))]);
     lock(&harness.parking.state)
         .model_call_details
         .insert("litellm_params".to_owned(), call_params);
@@ -489,12 +496,14 @@ async fn deferred_hook_metadata_and_records_reach_the_logged_state(
     assert_eq!(dispatched[0].response, assembled_response());
     let logged = dispatched[0].metadata.as_ref();
     assert_eq!(field(logged, "user"), Some(&text("alice")));
+    assert_eq!(field(logged, "account_id"), Some(&beyond_u64()));
     assert_eq!(
         field(logged, "myCustomGuardrail_checked"),
         Some(&Json::Bool(true))
     );
     assert_eq!(record_count(field(logged, GUARDRAIL_INFORMATION)), records);
     let call_metadata = field(dispatched[0].call_params.as_ref(), "metadata");
+    assert_eq!(field(call_metadata, "account_id"), Some(&beyond_u64()));
     assert_eq!(
         record_count(field(call_metadata, GUARDRAIL_INFORMATION)),
         records
@@ -654,4 +663,38 @@ async fn deferred_proxy_logging_loads_its_callbacks() {
         .collect();
     assert_eq!(names, vec!["listed"]);
     assert!(loaded.pipelines.gated_names(&Vec::new()).is_empty());
+    assert!(loaded.hooks.is_none());
+}
+
+// Startup's installed hook execution is what records a decorated post-call hook in the deferred run
+#[tokio::test]
+async fn deferred_proxy_logging_loads_the_installed_hooks() {
+    let proxy = proxy_logging().unwrap();
+    let post_call = Some(LitellmParamsMode::One("post_call".to_owned()));
+    let bases = FakeBases(BTreeMap::from([("myCustomGuardrail", post_call)]));
+    let execution = hook_execution(bases);
+    install_stream_parts(&proxy.logging, installed_parts(&execution)).unwrap();
+    let hooked = Arc::new(Hooked::named("myCustomGuardrail", Ok(None)));
+    add_guardrail_callbacks(&proxy.logging, Arc::new(Listed(vec![callback(&hooked)])));
+    let loaded = proxy.logging.load().await;
+    assert!(
+        loaded
+            .hooks
+            .as_ref()
+            .is_some_and(|hooks| Arc::ptr_eq(hooks, &execution))
+    );
+    let harness = Harness::with_cost(None);
+    harness.arm_with(
+        StreamProducer::ChatWrapper,
+        RouteType::Completion,
+        Arc::<ProxyLogging>::clone(&proxy.logging),
+    );
+    assert!(harness.park(assembled_response(), None));
+    fire(Some(parked(&harness)));
+    harness.drain().await;
+    assert_eq!(hooked.calls(), 1);
+    let dispatched = harness.dispatched();
+    assert_eq!(dispatched.len(), 1);
+    let logged = dispatched[0].metadata.as_ref();
+    assert_eq!(record_count(field(logged, GUARDRAIL_INFORMATION)), 1);
 }

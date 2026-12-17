@@ -2,13 +2,10 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_core::routes::CallType;
-use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
-use betterlite_guardrails::guardrail_records::sync::sync_log_target;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::ParkedAssembled;
 use betterlite_models::decisions::Json;
@@ -25,6 +22,9 @@ use crate::guardrails::hook_execution::execute::{
     CallContext, GuardrailHook, HookAnswer, HookCall, HookExecution,
 };
 use crate::guardrails::hook_execution::own_hook::run_own_hook;
+
+// the buckets bridge::merge_metadata carries from the hook data
+const LOGGED_BUCKETS: [&str; 2] = ["metadata", "litellm_metadata"];
 
 struct Walk<'walk> {
     stream_gated: &'walk BTreeSet<String>,
@@ -102,28 +102,30 @@ fn write_back(
         .logging
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let mut params: JsonMap = serde_json::from_value(serde_json::to_value(&state.litellm_params)?)?;
-    merge_metadata(&mut params, before, after);
-    for (bucket, value) in metadata_buckets(&params)? {
-        let logged: Json = serde_json::from_value(serde_json::to_value(value)?)?;
-        state.litellm_params.insert(bucket, logged);
-    }
-    let mut target = GuardrailLogTarget {
-        litellm_params: None,
-        model_call_params: None,
-    };
-    if let Some(Json::Object(fields)) = state.model_call_details.get("litellm_params") {
-        let read: OpaqueParams = serde_json::from_value(serde_json::to_value(fields)?)?;
-        target.model_call_params = Some(read.0);
-    }
-    sync_log_target(&metadata_buckets(after)?, &mut target);
-    if let Some(synced) = target.model_call_params {
-        let logged: Json = serde_json::from_value(serde_json::to_value(synced)?)?;
-        state
-            .model_call_details
-            .insert("litellm_params".to_owned(), logged);
+    merge_logged_buckets(&mut state.litellm_params, before, after)?;
+    if let Some(Json::Object(call_params)) = state.model_call_details.get_mut("litellm_params") {
+        merge_logged_buckets(call_params, before, after)?;
     }
     drop(state);
+    Ok(())
+}
+
+// Only the changed fields move, as Json, so an untouched number keeps every digit the client sent
+fn merge_logged_buckets(
+    params: &mut IndexMap<String, Json>,
+    before: &JsonMap,
+    after: &JsonMap,
+) -> Result<(), serde_json::Error> {
+    let mut buckets = JsonMap::new();
+    for bucket in LOGGED_BUCKETS {
+        if let Some(value) = params.get(bucket) {
+            buckets.insert(bucket.to_owned(), serde_json::to_value(value)?);
+        }
+    }
+    merge_metadata(&mut buckets, before, after);
+    for (bucket, value) in buckets {
+        params.insert(bucket, serde_json::from_value(value)?);
+    }
     Ok(())
 }
 

@@ -13,7 +13,10 @@ use betterlite_core::cost::recording::PortFailure;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
+use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
+use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -33,6 +36,7 @@ use betterlite_policy::response_retrieval::PolicyPipelines;
 use betterlite_redact::secret::Redactor;
 use chrono::DateTime;
 use futures_util::future::BoxFuture;
+use futures_util::stream;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
@@ -48,13 +52,25 @@ use crate::guardrails::hook_execution::execute::{
     BalanceError, GuardrailBalancer, GuardrailBases, HookAnswer, HookExecution, UnifiedCall,
     UnifiedHooks,
 };
+use crate::guardrails::pipeline_execution::PipelineExecution;
+use crate::guardrails::pipeline_executor::executor::PipelineExecutor;
+use crate::guardrails::pipeline_executor::hooks::{
+    HookFuture, OwnGuardrailHooks, OwnPostCall, OwnPreCall, PipelineUnifiedHooks,
+    RegisteredGuardrails, StepGuardrail,
+};
+use crate::guardrails::pipeline_slots::streaming::{PipelineCallbacks, StreamingSupport};
+use crate::guardrails::post_call_hooks::chunk::StreamTranslation;
 use crate::guardrails::proxy_stream_wrapper::env::{
-    PipelineSource, PipelineStop, SharedRequestData,
+    HookStream, ItemStream, IteratorCall, PipelineSource, PipelineStop, SharedRequestData,
 };
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
+use crate::guardrails::unified_guardrail::hooks::{
+    CallResponse, GuardrailToRun, HookRequest, InputCall,
+};
 use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::pre_call::route_type::RouteType;
+use crate::proxy_logging::stream_guardrails::{CallbackContract, StreamParts, StreamTranslations};
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -407,7 +423,7 @@ impl GuardrailBases for FakeBases {
 
 const UNUSED: &str = "the deferred stream tests run only a callback's own hook";
 
-// The proxy's hook execution, where only the bases and the record sink matter to a post_call own hook
+// The proxy's hook execution and stream parts, where only the bases and the record sink matter to a post_call own hook
 struct OwnHooksOnly;
 
 #[async_trait]
@@ -435,6 +451,91 @@ impl GuardrailBalancer for OwnHooksOnly {
 impl InvocationClock for OwnHooksOnly {
     fn now(&self) -> SystemTime {
         SystemTime::UNIX_EPOCH
+    }
+}
+
+// The pipeline side of the installed parts never runs: no request names a pipeline
+impl PipelineUnifiedHooks for OwnHooksOnly {
+    fn run_pre_call<'scope, 'call>(
+        &'scope self,
+        _call: InputCall<'call, StepGuardrail<'call>>,
+    ) -> HookFuture<'call, Result<(), GuardrailFailure>>
+    where
+        'scope: 'call,
+    {
+        Box::pin(ready(Err(GuardrailFailure::Other(UNUSED.to_owned()))))
+    }
+
+    fn run_post_call_success<'scope, 'call>(
+        &'scope self,
+        _guardrail: Option<&'call GuardrailToRun<StepGuardrail<'call>>>,
+        _request: HookRequest<'call>,
+        _response: CallResponse,
+    ) -> HookFuture<'call, Result<Option<GuardrailValue>, GuardrailFailure>>
+    where
+        'scope: 'call,
+    {
+        // no step reaches a registered guardrail, so an untouched response is a safe answer
+        let untouched: Option<GuardrailValue> = None;
+        Box::pin(async move { Ok(untouched) })
+    }
+}
+
+impl OwnGuardrailHooks for OwnHooksOnly {
+    fn pre_call<'hook>(
+        &'hook self,
+        _call: OwnPreCall<'hook>,
+    ) -> HookFuture<'hook, Result<PreCallOutcome, GuardrailFailure>> {
+        Box::pin(ready(Err(GuardrailFailure::Other(UNUSED.to_owned()))))
+    }
+
+    fn post_call_success<'hook>(
+        &'hook self,
+        _call: OwnPostCall<'hook>,
+    ) -> HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>> {
+        Box::pin(ready(Err(GuardrailFailure::Other(UNUSED.to_owned()))))
+    }
+}
+
+impl StreamTranslations for OwnHooksOnly {
+    fn route_translation(&self, _request_route: Option<&str>) -> StreamTranslation {
+        StreamTranslation::Absent
+    }
+
+    fn iterator_hook<'stream>(
+        &'stream self,
+        _guardrail: CallbackContract,
+        _source: ItemStream<'stream>,
+        _call: IteratorCall<'stream>,
+        _request_route: Option<&'stream str>,
+    ) -> HookStream<'stream> {
+        Box::pin(stream::empty())
+    }
+}
+
+impl PipelineCallbacks for OwnHooksOnly {
+    fn find_guardrail_callback(&self, _guardrail_name: &str) -> Option<StreamingSupport> {
+        None
+    }
+}
+
+// What startup installs on the proxy, carrying the given hook execution
+pub(super) fn installed_parts(hooks: &Arc<HookExecution>) -> StreamParts {
+    let executor = PipelineExecutor {
+        lookup: Arc::new(RegisteredGuardrails(Vec::new())),
+        unified: Arc::new(OwnHooksOnly),
+        own_hooks: Arc::new(OwnHooksOnly),
+        pre_call_token: PreCallToken("deferred".to_owned()),
+        record_applied: |_data: &mut RequestData, _guardrail_name: &str| {},
+    };
+    StreamParts {
+        pipelines: Arc::new(PipelineExecution {
+            executor: Arc::new(executor),
+            hooks: Arc::clone(hooks),
+        }),
+        translations: Arc::new(OwnHooksOnly),
+        deployments: None,
+        pipeline_callbacks: Arc::new(OwnHooksOnly),
     }
 }
 
@@ -495,6 +596,15 @@ impl Harness {
             streamed_from: Arc::clone(&self.streamed_from),
             hooks: self.hooks.clone(),
         };
+        self.arm_with(producer, route_type, Arc::new(source));
+    }
+
+    pub(super) fn arm_with(
+        &self,
+        producer: StreamProducer,
+        route_type: RouteType,
+        guardrails: Arc<dyn DeferredGuardrailSource>,
+    ) {
         let success: Arc<dyn DeferredSuccess> = Arc::<RecordedSuccess>::clone(&self.success);
         let worker: Arc<dyn StreamLoggingQueue> = Arc::<RecordedQueue>::clone(&self.queue);
         arm_deferred_stream_dispatch(StreamArm {
@@ -502,7 +612,7 @@ impl Harness {
             route_type,
             key: caller_key(),
             request_data: Arc::new(self.data.clone()),
-            guardrails: Arc::new(source),
+            guardrails,
             success,
             worker,
             parking: &self.parking,
