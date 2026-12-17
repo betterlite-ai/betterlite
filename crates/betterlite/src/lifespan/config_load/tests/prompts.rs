@@ -130,31 +130,30 @@ async fn the_returned_callbacks_manager_shares_the_callback_registry() {
         .first()
         .expect("the prompt identity is registered")
         .clone();
-    {
-        let mut success_registry = callbacks.write().await;
-        let _first = success_registry.register(
-            identity.clone(),
-            CallbackSink::Tracing,
-            CallbackList::Success,
-        );
-        let _second = success_registry.register(
-            identity.clone(),
-            CallbackSink::Tracing,
-            CallbackList::Failure,
-        );
-        assert_eq!(
-            success_registry
-                .list_identities(CallbackList::Success)
-                .len(),
-            1
-        );
-        assert_eq!(
-            success_registry
-                .list_identities(CallbackList::Failure)
-                .len(),
-            1
-        )
-    };
+    let mut success_registry = callbacks.write().await;
+    let _first = success_registry.register(
+        identity.clone(),
+        CallbackSink::Tracing,
+        CallbackList::Success,
+    );
+    let _second = success_registry.register(
+        identity.clone(),
+        CallbackSink::Tracing,
+        CallbackList::Failure,
+    );
+    assert_eq!(
+        success_registry
+            .list_identities(CallbackList::Success)
+            .len(),
+        1
+    );
+    assert_eq!(
+        success_registry
+            .list_identities(CallbackList::Failure)
+            .len(),
+        1
+    );
+    drop(success_registry);
     let mut remover = loaded.callbacks.lock().await;
     remover.remove_callback_from_all_lists(&client);
     drop(remover);
