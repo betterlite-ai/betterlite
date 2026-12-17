@@ -1,6 +1,6 @@
 mod counter;
-mod credential_cache;
 pub mod executor;
+mod pins;
 pub(crate) mod tests;
 
 use std::collections::BTreeMap;
@@ -8,17 +8,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
-use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as EmbeddingSettings;
 use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_core::operation::embedding::EmbeddingCall;
-use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatchError, pin};
+use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatchError};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::decisions::{Extra, Json};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::vertex::VertexChatDispatch;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::vertex_dispatch::execution::{LegacyEncodingError, LegacyState};
 use betterlite_provider::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
@@ -35,15 +33,14 @@ use betterlite_vertex::credential_sources::sdk::{
 use betterlite_vertex::gemini_http::call::{Clients, VertexLlm};
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_refresh::CredentialRefresh;
-use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
-pub(crate) use credential_cache::vertex_credential_cache;
-
 use super::provider_call::vertex_entry;
+use crate::state::ServerState;
 use counter::RuntimeTextCounter;
 use executor::VertexCredentialExecutor;
+use pins::{pin_deployment, pinned_deployments};
 
 #[derive(Debug, Error)]
 #[rustfmt::skip]
@@ -162,74 +159,7 @@ pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &Embeddi
         let Some(entry) = pinned.get(&chat.model_id) else {
             continue;
         };
-        let (project, project_alias, project_secondary) =
-            aliased_text(&entry.pins.options, ["vertex_project", "vertex_ai_project"]);
-        chat.vertex_project = project;
-        chat.vertex_project_alias = project_alias;
-        chat.vertex_project_secondary = project_secondary;
-        let (location, location_alias, location_secondary) = aliased_text(
-            &entry.pins.options,
-            ["vertex_location", "vertex_ai_location"],
-        );
-        chat.vertex_location = location;
-        chat.vertex_location_alias = location_alias;
-        chat.vertex_location_secondary = location_secondary;
-        let (credentials, credentials_alias, credentials_secondary) =
-            aliased_credentials(&entry.pins.credentials);
-        chat.vertex_credentials = credentials;
-        chat.vertex_credentials_alias = credentials_alias;
-        chat.vertex_credentials_secondary = credentials_secondary;
-        chat.base_model = entry
-            .params
-            .get("base_model")
-            .filter(|value| **value != Json::Null)
-            .cloned();
-    }
-}
-
-// both values of a pinned pair stay reachable: the first is the one the handler reads, the second the pop leaves in the options
-#[rustfmt::skip] fn aliased_text(options: &Extra, [primary, secondary]: [&'static str; 2]) -> (Option<String>, Option<&'static str>, Option<(&'static str, String)>) {
-    let first = options.get(primary).and_then(option_text);
-    let other = options.get(secondary).and_then(option_text);
-    match (first, other) {
-        (Some(text), rest) => (Some(text), Some(primary), rest.map(|remaining| (secondary, remaining))),
-        (None, Some(text)) => (Some(text), Some(secondary), None),
-        (None, None) => (None, None, None),
-    }
-}
-
-// the primary credential is the one the handler reads, and the secondary is the one a truthy primary leaves behind
-#[rustfmt::skip] fn aliased_credentials(credentials: &[(&'static str, ConfiguredCredentials)]) -> (Option<SecretString>, Option<&'static str>, Option<(&'static str, SecretString)>) {
-    let first = credential_value(credentials, "vertex_credentials");
-    let other = credential_value(credentials, "vertex_ai_credentials");
-    match (first, other) {
-        (Some(value), rest) => (Some(value), Some("vertex_credentials"), rest.map(|remaining| ("vertex_ai_credentials", remaining))),
-        (None, Some(value)) => (Some(value), Some("vertex_ai_credentials"), None),
-        (None, None) => (None, None, None),
-    }
-}
-
-fn credential_value(
-    credentials: &[(&'static str, ConfiguredCredentials)],
-    name: &str,
-) -> Option<SecretString> {
-    credentials
-        .iter()
-        .find(|(alias, _)| *alias == name)
-        .map(|(_, found)| SecretString::from(credential_text(found)))
-}
-
-fn option_text(value: &Json) -> Option<String> {
-    let Json::Text(text) = value else {
-        return None;
-    };
-    Some(text.clone())
-}
-
-fn credential_text(credentials: &ConfiguredCredentials) -> String {
-    match credentials {
-        ConfiguredCredentials::Text(text) => text.expose_secret().to_owned(),
-        ConfiguredCredentials::Source(source) => source.document(),
+        pin_deployment(chat, entry);
     }
 }
 
@@ -254,6 +184,15 @@ pub fn credential_parts(
     (clock, executor)
 }
 
+pub(crate) fn vertex_credential_cache(state: &ServerState) -> CredentialCache {
+    let (clock, executor) = credential_parts(
+        &state.config,
+        &state.executor.client,
+        &state.shared.aws_credentials,
+    );
+    CredentialCache::new(clock, executor)
+}
+
 // the media cache's 600-second entries need a clock that advances, so the fetcher reads the wall clock
 pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
     Arc::new(|| {
@@ -261,37 +200,4 @@ pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
             .duration_since(UNIX_EPOCH)
             .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
     })
-}
-
-// The core pins plus the raw litellm_params they were read from, for the values the core pin drops.
-pub(crate) struct DeploymentPins {
-    pub(crate) pins: Pinned,
-    pub(crate) params: Extra,
-}
-
-pub(crate) fn pinned_deployments(
-    deployments: &[ChatDeployment],
-    embedding: &EmbeddingSettings,
-) -> Result<BTreeMap<String, DeploymentPins>, VertexEmbeddingSetupError> {
-    let mut pinned = BTreeMap::new();
-    for (deployment, params) in deployments.iter().zip(&embedding.deployments) {
-        let DeploymentProvider::Unsupported { model } = &deployment.provider else {
-            continue;
-        };
-        if !(model.starts_with("vertex_ai/") || model.starts_with("vertex_ai_beta/")) {
-            continue;
-        }
-        let pins = pin(&params.0).map_err(|source| VertexEmbeddingSetupError::Pinned {
-            model_name: deployment.model_group.clone(),
-            source,
-        })?;
-        pinned.insert(
-            deployment.model_id.clone(),
-            DeploymentPins {
-                pins,
-                params: params.0.clone(),
-            },
-        );
-    }
-    Ok(pinned)
 }

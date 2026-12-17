@@ -3,10 +3,10 @@ mod speech;
 mod studio;
 mod support;
 mod transcription;
+mod vertex;
 
 use self::support::{
     AudioContext, has_slug, run_speech, transcription_connection, transcription_request,
-    vertex_speech,
 };
 use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
@@ -37,7 +37,6 @@ use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_provider::compatible_providers_m_z::audio;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;
-use betterlite_provider::vertex_media_dispatch::audio::Audio as VertexAudio;
 use betterlite_provider::xai_mistral::audio::Audio;
 use betterlite_vertex::token_cache::CredentialCache;
 use indexmap::IndexMap;
@@ -115,7 +114,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            return vertex_speech(server, deployment, model, call, &self.vertex_mint).await;
+            return vertex::speech(server, deployment, model, call, &self.vertex_mint).await;
         }
         let voxtral = deployment.litellm_model.strip_prefix("mistral/");
         if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
@@ -141,17 +140,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            let sources = &server.config.sections.vertex_credential_sources;
-            let (client, catalog) = (&server.executor.client, &server.executor.bundled_catalog);
-            let audio = VertexAudio::bind(deployment, sources, client, catalog, &self.vertex_mint);
-            let pending = audio.transcribe(model, call.data, call.upload, deployment.timeout);
-            let reply = pending
-                .await
-                .map_err(|error| AudioFailure::Other(error.exception()));
-            let mut answer = transcription::served(reply?, deployment)?;
-            let usage = answer.response.extra.entry(String::from("usage"));
-            usage.or_insert_with(Default::default);
-            return Ok(answer);
+            let audio = vertex::bind(server, deployment, &self.vertex_mint);
+            return vertex::transcription(&audio, deployment, model, call).await;
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
             let config = &state.ok_or_else(|| unsupported(deployment))?.config;
