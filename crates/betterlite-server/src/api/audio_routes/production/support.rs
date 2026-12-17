@@ -3,61 +3,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
-use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_openai::speech::call::{SpeechCall, audio_speech};
-use betterlite_openai::speech::client::SpeechConnection;
-use betterlite_openai::speech::error::SpeechError;
-use betterlite_openai::speech::logging::{SpeechLogRecord, SpeechLogger};
-use betterlite_openai::speech::request::SpeechRequest;
-use betterlite_openai::speech::result::SpeechResponse;
-use betterlite_openai::transcription::call::TranscriptionRequest;
-use betterlite_openai::transcription::client::TranscriptionConnection;
-use betterlite_openai::transcription::config::{TranscriptionFamily, map_openai_params};
+use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_provider::api::rerank_operations::logging;
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
-use crate::api::audio_routes::calls::TranscriptionCallInput;
+use crate::api::audio_routes::calls::{AudioFailure, generic_failure};
 use crate::state::ServerState;
-
-pub(super) fn transcription_connection(deployment: &ChatDeployment) -> TranscriptionConnection {
-    TranscriptionConnection {
-        api_key: deployment.api_key.clone(),
-        environment_api_key: None,
-        api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
-        timeout: deployment.timeout,
-        max_retries: super::OPENAI_MAX_RETRIES,
-        shared_session: None,
-    }
-}
-
-pub(super) fn transcription_request<'model>(
-    model: &'model str,
-    call: &TranscriptionCallInput<'_>,
-) -> TranscriptionRequest<'model> {
-    let family = if model.contains("gpt-4o") {
-        TranscriptionFamily::Gpt
-    } else {
-        TranscriptionFamily::Whisper
-    };
-    let mut params = call.data.clone();
-    params.shift_remove("model");
-    TranscriptionRequest {
-        model,
-        family: Some(family),
-        optional_params: map_openai_params(family, &params),
-        atranscription: true,
-    }
-}
 
 pub(super) struct Routing {
     pub(super) environment: BTreeMap<String, String>,
@@ -156,30 +115,17 @@ pub(super) fn has_slug(model: &str, slugs: &[&str]) -> bool {
         .is_some_and(|slug| slugs.contains(&slug))
 }
 
-pub(super) async fn run_speech(
-    request: SpeechRequest<'_>,
-    connection: SpeechConnection,
-    executor: &ChatExecutor,
-) -> Result<SpeechResponse, SpeechError> {
-    let mut logger = SilentSpeechLogger;
-    let future = audio_speech(
-        SpeechCall {
-            request,
-            connection,
-            aspeech: true,
-        },
-        &mut logger,
-        &executor.client,
-    )?;
-    future.await
-}
-
-struct SilentSpeechLogger;
-
-impl SpeechLogger for SilentSpeechLogger {
-    fn pre_call(&mut self, _record: SpeechLogRecord<'_>) -> Result<(), PrePostError> {
-        Ok(())
+pub(super) fn call_failure(error: ChatError) -> AudioFailure {
+    if let ChatError::UnknownModel { model } = error {
+        return AudioFailure::Other(generic_failure(
+            format!("no model_list entry is named {model}"),
+            None,
+            Some(String::from("model")),
+            Some(400),
+            None,
+        ));
     }
+    AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
 }
 
 // OpenAI and Studio need only the executor. Other providers use the server's shared services.
