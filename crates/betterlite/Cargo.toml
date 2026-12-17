@@ -48,6 +48,7 @@ betterlite-server-mcp = { path = "../betterlite-server-mcp" }
 betterlite-server-ops = { path = "../betterlite-server-ops" }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-server-spend = { path = "../betterlite-server-spend" }
+betterlite-vertex = { path = "../betterlite-vertex" }
 betterlite-websearch = { path = "../betterlite-websearch" }
 chrono = { workspace = true, features = ["clock"] }
 clap = { version = "4.6.7", features = ["derive", "env", "string"] }
@@ -85,7 +86,6 @@ betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server = { path = "../betterlite-server", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
-betterlite-vertex = { path = "../betterlite-vertex" }
 deadpool-postgres.workspace = true
 jiff-tzdb = "0.1.9"
 mutants = "0.0.4"

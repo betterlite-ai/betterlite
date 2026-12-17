@@ -1,0 +1,87 @@
+use std::path::Path;
+use std::sync::{Arc, PoisonError};
+
+use betterlite_auth::agent_registry::AgentRegistry;
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_config::loader::EnvironmentLookup;
+use betterlite_config::types::Config;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_server::server_registries::PassThroughState;
+use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
+use betterlite_vertex::credential_sources::sdk::CredentialClock;
+use betterlite_vertex::token_cache::executor::CredentialExecutor;
+
+use super::error::ConfigLoadError;
+use super::values::{config_map, credential_entries, model_json};
+use crate::boot_registries::BootRegistries;
+use crate::config_boot::config_values::credential_list;
+use crate::config_boot::error::ConfigBootError;
+use crate::config_boot::non_llm::load_non_llm_configs;
+
+pub struct NonLlmInputs<'config> {
+    pub config: &'config Config,
+    pub config_file_path: Option<&'config Path>,
+    pub clock: Arc<dyn CredentialClock>,
+    pub executor: Arc<dyn CredentialExecutor>,
+    pub resolve_provider: ProviderResolver,
+    pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+}
+
+pub struct LoadedNonLlm {
+    pub agents: Arc<AgentRegistry>,
+    pub pass_through: Arc<PassThroughState>,
+}
+
+fn field_type(field: &'static str, expected: &'static str) -> ConfigLoadError {
+    ConfigLoadError::ConfigBoot(Box::new(ConfigBootError::FieldType { field, expected }))
+}
+
+fn vertex_config(config: &Config) -> Result<Option<JsonObject>, ConfigLoadError> {
+    let Some(value) = config.document.values.get("default_vertex_config") else {
+        return Ok(None);
+    };
+    let ConfigValue::Object(fields) = value else {
+        if matches!(value, ConfigValue::Null) {
+            return Ok(None);
+        }
+        return Err(field_type("default_vertex_config", "a mapping"));
+    };
+    Ok(Some(
+        fields
+            .iter()
+            .map(|(key, field)| (key.clone(), model_json(field)))
+            .collect(),
+    ))
+}
+
+pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, ConfigLoadError> {
+    let raw = config_map(inputs.config);
+    let items =
+        credential_list(&raw).map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
+    let snapshot = CredentialSnapshot::new(credential_entries(items));
+    let agents = Arc::new(AgentRegistry::default());
+    let state = Arc::new(PassThroughState::new(
+        inputs.clock,
+        inputs.executor,
+        inputs.resolve_provider,
+        snapshot,
+        inputs.environment,
+    ));
+    let vertex = vertex_config(inputs.config)?;
+    {
+        let mut router = state
+            .credentials
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        router.set_default_vertex_config(vertex)?;
+    }
+    let registries = BootRegistries::new(Arc::clone(&agents));
+    load_non_llm_configs(&raw, inputs.config_file_path, &registries)
+        .await
+        .map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
+    Ok(LoadedNonLlm {
+        agents,
+        pass_through: state,
+    })
+}
