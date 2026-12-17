@@ -22,26 +22,27 @@ pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 type SessionFuture<'connector> =
     Pin<Box<dyn Future<Output = Result<(Client, JoinHandle<()>), Error>> + Send + 'connector>>;
 
+pub type RefreshCheck = Arc<dyn Fn() + Send + Sync>;
+
 // deadpool's Manager keeps the Config it was built with, so each new session reads the options current at that moment instead.
 #[derive(Clone)]
 pub struct NativeConnector {
     pub(crate) current: Arc<Mutex<Arc<NativeConnectionOptions>>>,
     pub(crate) sessions: TaskTracker,
-    refresh_check: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+    refresh_check: Arc<Mutex<Option<RefreshCheck>>>,
 }
 
 impl Connect for NativeConnector {
     fn connect(&self, _built_with: &Config) -> SessionFuture<'_> {
         let options = Arc::clone(&self.current.lock().unwrap_or_else(PoisonError::into_inner));
-        let refresh_check = Arc::clone(&self.refresh_check);
+        let check = self
+            .refresh_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         Box::pin(async move {
-            let check = refresh_check
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            drop(refresh_check);
-            if let Some(check) = check {
-                check();
+            if let Some(refresh) = check {
+                refresh();
             }
             let (client, connection) = options.config.connect(options.tls.clone()).await?;
             // the session's wrapper aborts this task when deadpool drops the session
@@ -71,11 +72,11 @@ pub trait NativeUrlSwitch: Send + Sync {
         url: &'pool SecretString,
     ) -> PoolFuture<'pool, (), NativePoolError>;
 
-    fn install_refresh_check(&self, check: Arc<dyn Fn() + Send + Sync>);
+    fn install_refresh_check(&self, check: RefreshCheck);
 }
 
 impl NativeUrlSwitch for NativePool {
-    fn install_refresh_check(&self, check: Arc<dyn Fn() + Send + Sync>) {
+    fn install_refresh_check(&self, check: RefreshCheck) {
         *self
             .connector
             .refresh_check

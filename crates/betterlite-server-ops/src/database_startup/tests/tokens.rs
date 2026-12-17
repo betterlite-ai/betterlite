@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::database_startup::tokens::SdkAzureTokens;
 use crate::database_startup::tokens::{
-    ProductionTokenError, SdkRdsTokens, production_credentials, production_token_providers,
+    ProductionTokenError, production_credentials, production_token_providers,
 };
 use betterlite_azure::azure_default_chain::error::DefaultChainError;
 use betterlite_config::loader::ConfigLoader;
@@ -17,6 +17,7 @@ use betterlite_db::database_tokens::strategy::{
 use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 use tokio::runtime::Handle;
+use tokio::task::JoinSet;
 
 struct UnusedAzureFactory;
 
@@ -68,16 +69,15 @@ async fn rds_tokens_sign_inside_the_runtime() {
         ("AWS_REGION", "us-east-1"),
         ("AWS_REGION_NAME", "us-east-1"),
         ("AWS_EC2_METADATA_DISABLED", "true"),
+        ("IAM_TOKEN_DB_AUTH", "true"),
     ];
-    let config = config(&pairs);
+    let providers =
+        production_token_providers(&config(&pairs), &environment(&pairs), Handle::current())
+            .expect("the RDS providers build from production settings");
     let minter = Arc::new(DatabaseTokenMinter {
         auth: Some(DatabaseTokenAuth::<UnusedAzureFactory>::Rds(
             RdsIamTokenAuth {
-                provider: Arc::new(SdkRdsTokens {
-                    inputs: config.sections.rds_credentials.credentials.clone(),
-                    environment: environment(&pairs),
-                    runtime: Handle::current(),
-                }),
+                provider: providers.rds,
             },
         )),
     });
@@ -88,8 +88,12 @@ async fn rds_tokens_sign_inside_the_runtime() {
         name: "proxy".to_owned(),
         schema: None,
     };
-    let minted = tokio::task::spawn_blocking(move || minter.token(&endpoint))
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || minter.token(&endpoint));
+    let minted = tasks
+        .join_next()
         .await
+        .expect("the blocking mint task was spawned")
         .expect("the blocking mint task joins")
         .expect("the RDS provider mints");
     let token = minted.expect("RDS auth produces a token");
@@ -117,9 +121,9 @@ async fn azure_tokens_request_the_postgresql_scope() {
         ("AZURE_TENANT_ID", "tenant"),
         ("AZURE_CLIENT_SECRET", "secret"),
     ];
-    let environment = environment(&pairs);
-    let config = config(&pairs);
-    let chain = ChainEnvironment::from_settings(&config.sections.azure_default_chain, &environment);
+    let variables = environment(&pairs);
+    let settings = config(&pairs);
+    let chain = ChainEnvironment::from_settings(&settings.sections.azure_default_chain, &variables);
     let io: Arc<FakeIo> = production_io(
         r#"{"access_token":"azure-test-token","expires_in":3600}"#,
         1,
@@ -132,13 +136,15 @@ async fn azure_tokens_request_the_postgresql_scope() {
     let provider = factory
         .build(AZURE_POSTGRESQL_SCOPE)
         .expect("the client secret provider builds");
-    let provider = tokio::task::spawn_blocking(move || provider.token())
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || provider.token());
+    let token = tasks
+        .join_next()
         .await
-        .expect("the Azure mint task joins");
-    assert_eq!(
-        provider.expect("the Azure token mints").expose_secret(),
-        "azure-test-token"
-    );
+        .expect("the Azure mint task was spawned")
+        .expect("the Azure mint task joins")
+        .expect("the Azure token mints");
+    assert_eq!(token.expose_secret(), "azure-test-token");
     let forms = io.forms();
     assert_eq!(forms.len(), 1);
     assert!(
@@ -158,8 +164,8 @@ async fn production_azure_tokens_prepare_the_configured_provider() {
         ("AZURE_CLIENT_SECRET", "secret"),
     ];
     let settings = config(&pairs);
-    let environment = environment(&pairs);
-    let providers = production_token_providers(&settings, &environment, Handle::current())
+    let variables = environment(&pairs);
+    let providers = production_token_providers(&settings, &variables, Handle::current())
         .expect("the Azure grants are prepared from production settings");
     providers
         .azure
@@ -187,9 +193,9 @@ async fn production_credentials_follow_the_token_switches() {
         ("AWS_EC2_METADATA_DISABLED", "true"),
         ("IAM_TOKEN_DB_AUTH", "true"),
     ];
-    let environment = environment(&env);
-    let config = config(&env);
-    let credentials = production_credentials(&config, &environment, Handle::current())
+    let variables = environment(&env);
+    let settings = config(&env);
+    let credentials = production_credentials(&settings, &variables, Handle::current())
         .expect("the RDS strategy resolves");
     assert_eq!(credentials.writer_token_auth, Some(TokenAuthKind::Rds));
     assert_eq!(credentials.reader_token_auth, Some(TokenAuthKind::Rds));
@@ -201,8 +207,12 @@ async fn production_credentials_follow_the_token_switches() {
         schema: None,
     };
     let minter = Arc::clone(&credentials.minter);
-    let token = tokio::task::spawn_blocking(move || minter.token(&endpoint))
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || minter.token(&endpoint));
+    let token = tasks
+        .join_next()
         .await
+        .expect("the production mint task was spawned")
         .expect("the production mint task joins")
         .expect("the production minter resolves RDS credentials")
         .expect("RDS auth produces a token");

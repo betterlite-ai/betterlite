@@ -329,7 +329,7 @@ pub(super) fn static_aws_provider() -> SharedCredentialsProvider {
     ))
 }
 
-pub(super) struct Reply {
+pub(crate) struct Reply {
     pub url_contains: &'static str,
     pub status: u16,
     pub body: &'static str,

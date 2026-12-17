@@ -1,26 +1,30 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use aws_config::BehaviorVersion;
+use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
+use aws_smithy_async::time::SharedTimeSource;
+use aws_smithy_runtime_api::client::http::SharedHttpClient;
+use aws_types::os_shim_internal::Fs;
 use betterlite_azure::azure_default_chain::environment::ChainEnvironment;
 use betterlite_azure::azure_default_chain::error::DefaultChainError;
-use betterlite_azure::azure_default_chain::provider::{
-    ProviderRequest, get_azure_ad_token_provider,
-};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::Config;
 use betterlite_db::database_refresh_loop::clock::SystemClock;
 use betterlite_db::database_refresh_loop::endpoint::WriterEndpoint;
 use betterlite_db::database_refresh_loop::minting::DatabaseTokenMinter;
 use betterlite_db::database_tokens::provider::{
-    AzureProviderFactory, AzureTokenProvider, RdsTokenProvider,
+    AzureProviderCache, AzureProviderFactory, AzureTokenProvider, RdsTokenProvider,
 };
 use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_db::database_tokens::strategy::{
-    CONFLICTING_TOKEN_AUTH_MESSAGE, DatabaseTokenError, TokenProviders, resolve,
+    CONFLICTING_TOKEN_AUTH_MESSAGE, DatabaseTokenAuth, DatabaseTokenError, TokenProviders, resolve,
 };
+use betterlite_db::rds_credentials::error::RdsCredentialsError;
 use betterlite_db::rds_credentials::secrets::EnvironmentSecrets;
-use betterlite_db::rds_credentials::{RdsCredentialInputs, RdsEndpoint, RdsSources};
+use betterlite_db::rds_credentials::{
+    RdsCredentialInputs, RdsEndpoint, RdsSources, generate_iam_auth_token,
+};
+use betterlite_http::aws_duplex::AwsDuplexClient;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -57,55 +61,57 @@ pub enum ProductionTokenError {
     },
 }
 
+// the filesystem, HTTP client, clock and sleep every RDS mint hands to the AWS credential chain
+pub struct AwsSources {
+    filesystem: Fs,
+    client: SharedHttpClient,
+    clock: SharedTimeSource,
+    sleep: SharedAsyncSleep,
+}
+
+impl AwsSources {
+    fn from_proxied(client: &ProxiedClient) -> Self {
+        Self {
+            filesystem: Fs::real(),
+            client: SharedHttpClient::new(AwsDuplexClient::from_proxied(client)),
+            clock: SharedTimeSource::default(),
+            sleep: SharedAsyncSleep::new(TokioSleep::new()),
+        }
+    }
+}
+
 pub struct SdkRdsTokens {
     pub inputs: RdsCredentialInputs,
     pub environment: BTreeMap<String, String>,
     pub runtime: Handle,
+    pub sources: Option<AwsSources>,
 }
 
+// no signer is kept, so every mint loads fresh credentials from a role or a web identity token
 impl RdsTokenProvider for SdkRdsTokens {
-    fn mint(
-        &self,
-        endpoint: &RdsEndpoint<'_>,
-    ) -> Result<SecretString, betterlite_db::rds_credentials::error::RdsCredentialsError> {
-        self.runtime.block_on(async {
-            let sdk = aws_config::defaults(BehaviorVersion::latest()).load().await;
-            let Some(client) = sdk.http_client() else {
-                return Err(
-                    betterlite_db::rds_credentials::error::RdsCredentialsError::NoCredentials,
-                );
-            };
-            let Some(clock) = sdk.time_source() else {
-                return Err(
-                    betterlite_db::rds_credentials::error::RdsCredentialsError::NoCredentials,
-                );
-            };
-            let Some(sleep) = sdk.sleep_impl() else {
-                return Err(
-                    betterlite_db::rds_credentials::error::RdsCredentialsError::NoCredentials,
-                );
-            };
-            let lookup = SecretLookup::environment_only();
-            let secrets = EnvironmentSecrets {
-                lookup: &lookup,
-                environment: &self.environment,
-            };
-            let sources = RdsSources {
-                secrets: &secrets,
-                environment: &self.environment,
-                filesystem: Default::default(),
-                client,
-                clock,
-                sleep,
-            };
-            betterlite_db::rds_credentials::generate_iam_auth_token(
-                endpoint,
-                None,
-                &self.inputs,
-                sources,
-            )
-            .await
-        })
+    fn mint(&self, endpoint: &RdsEndpoint<'_>) -> Result<SecretString, RdsCredentialsError> {
+        let Some(aws) = &self.sources else {
+            return Err(RdsCredentialsError::NoCredentials);
+        };
+        let lookup = SecretLookup::environment_only();
+        let secrets = EnvironmentSecrets {
+            lookup: &lookup,
+            environment: &self.environment,
+        };
+        let sources = RdsSources {
+            secrets: &secrets,
+            environment: &self.environment,
+            filesystem: aws.filesystem.clone(),
+            client: aws.client.clone(),
+            clock: aws.clock.clone(),
+            sleep: aws.sleep.clone(),
+        };
+        self.runtime.block_on(generate_iam_auth_token(
+            endpoint,
+            None,
+            &self.inputs,
+            sources,
+        ))
     }
 }
 
@@ -124,14 +130,9 @@ impl<H: AzureIo> AzureTokenProvider for SdkAzureTokenProvider<H> {
     type Error = DefaultChainError;
 
     fn token(&self) -> Result<SecretString, Self::Error> {
-        let request = ProviderRequest {
-            scope: Some(&self.scope),
-            credential: None,
-            environment: &self.environment,
-            grants: self.grants.as_ref(),
-        };
-        let provider = get_azure_ad_token_provider(&request)?;
-        Ok(provider.token()?.token)
+        self.grants
+            .chain_token(&self.environment, &self.scope, None)
+            .map(|chain| chain.token)
     }
 }
 
@@ -145,13 +146,7 @@ impl<H: AzureIo> AzureProviderFactory for SdkAzureTokens<H> {
                 message: "the Azure token provider is not configured".to_owned(),
             });
         };
-        let request = ProviderRequest {
-            scope: Some(scope),
-            credential: None,
-            environment: &self.environment,
-            grants: grants.as_ref(),
-        };
-        let _validated = get_azure_ad_token_provider(&request)?;
+        grants.check_chain(&self.environment, scope)?;
         Ok(Arc::new(SdkAzureTokenProvider {
             grants: Arc::clone(grants),
             environment: self.environment.clone(),
@@ -167,7 +162,18 @@ pub fn production_token_providers(
 ) -> Result<TokenProviders<SdkAzureTokens<AzureHttp>>, ProductionTokenError> {
     let toggles = config.sections.database_tokens.toggles;
     reject_conflicting_toggles(toggles)?;
-    let grants = production_azure_grants(config, environment, runtime, toggles)?;
+    let client = production_client(config, environment, toggles)?;
+    let grants = match client.as_ref().filter(|_| toggles.azure_postgresql_auth) {
+        Some(http) => Some(
+            azure_grants(config, environment, http, &runtime)
+                .map_err(|source| ProductionTokenError::AzureSetup { source })?,
+        ),
+        None => None,
+    };
+    let sources = client
+        .as_ref()
+        .filter(|_| toggles.iam_token_db_auth)
+        .map(AwsSources::from_proxied);
     let azure = Arc::new(SdkAzureTokens {
         grants,
         environment: ChainEnvironment::from_settings(
@@ -179,10 +185,11 @@ pub fn production_token_providers(
         inputs: config.sections.rds_credentials.credentials.clone(),
         environment: environment.clone(),
         runtime,
+        sources,
     });
     Ok(TokenProviders {
         rds,
-        azure: Arc::new(betterlite_db::database_tokens::provider::AzureProviderCache::new(azure)),
+        azure: Arc::new(AzureProviderCache::new(azure)),
     })
 }
 
@@ -195,12 +202,12 @@ pub fn production_credentials(
     production_token_providers(config, environment, runtime).and_then(|providers| {
         let auth = resolve(config.sections.database_tokens.toggles, &providers)
             .map_err(|source| ProductionTokenError::Strategy { source })?;
+        let reader_token_auth = auth.as_ref().map(DatabaseTokenAuth::kind);
         let writer_token_auth = if config.sections.database_tokens.pooled_database_url {
             None
         } else {
-            auth.as_ref().map(|auth| auth.kind())
+            reader_token_auth
         };
-        let reader_token_auth = auth.as_ref().map(|auth| auth.kind());
         let endpoints = &config.sections.database_urls.endpoints;
         Ok(MintedCredentials {
             minter: Arc::new(DatabaseTokenMinter { auth }),
@@ -229,22 +236,19 @@ fn reject_conflicting_toggles(toggles: TokenToggles) -> Result<(), ProductionTok
     Ok(())
 }
 
-fn production_azure_grants(
+fn production_client(
     config: &Config,
     environment: &BTreeMap<String, String>,
-    runtime: Handle,
     toggles: TokenToggles,
-) -> Result<Option<Arc<SdkAzureGrants<AzureHttp>>>, ProductionTokenError> {
-    if !toggles.azure_postgresql_auth {
+) -> Result<Option<ProxiedClient>, ProductionTokenError> {
+    if !(toggles.iam_token_db_auth || toggles.azure_postgresql_auth) {
         return Ok(None);
     }
     let proxy = Arc::new(
         ProxyPolicy::resolve(&config.litellm_settings.proxy_trust, environment)
             .map_err(|source| ProductionTokenError::Proxy { source })?,
     );
-    let http =
-        ProxiedClient::outbound(&proxy).map_err(|source| ProductionTokenError::Http { source })?;
-    let grants = azure_grants(config, environment, &http, &runtime)
-        .map_err(|source| ProductionTokenError::AzureSetup { source })?;
-    Ok(Some(grants))
+    ProxiedClient::outbound(&proxy)
+        .map(Some)
+        .map_err(|source| ProductionTokenError::Http { source })
 }

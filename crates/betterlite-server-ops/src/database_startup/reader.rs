@@ -8,6 +8,7 @@ use betterlite_db::database_replica::lifecycle::connect_outcome;
 use betterlite_db::db_lifecycle::replica_fallback::initialize_reader;
 use betterlite_db::worker_heartbeat::{ProxyWorkerHeartbeat, SystemWorkerIdentity};
 use secrecy::SecretString;
+use tokio::task::JoinSet;
 
 use super::heartbeat::HeartbeatTask;
 use super::refresh::{
@@ -38,6 +39,10 @@ pub(super) struct OpenedPools {
     pub(super) refresh: Arc<dyn CredentialRefresh>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the reader opening task returned no result")]
+struct ReaderTaskMissing;
+
 struct OpenedReader {
     pool: Arc<NativePool>,
     opening: ReaderOpening,
@@ -48,7 +53,8 @@ async fn open_reader(
     credentials: Arc<dyn PoolCredentials>,
     configured: SecretString,
 ) -> Option<OpenedReader> {
-    let opened = tokio::task::spawn_blocking(move || {
+    let mut openings = JoinSet::new();
+    openings.spawn_blocking(move || {
         credentials.reader_url(&configured).and_then(|opening| {
             NativePoolProvider
                 .build(&opening.url, None)
@@ -60,12 +66,16 @@ async fn open_reader(
                     source: Arc::new(error),
                 })
         })
-    })
-    .await
-    .map_err(|source| CredentialError {
-        source: Arc::new(source),
-    })
-    .and_then(|result| result);
+    });
+    let opened = match openings.join_next().await {
+        Some(Ok(result)) => result,
+        Some(Err(source)) => Err(CredentialError {
+            source: Arc::new(source),
+        }),
+        None => Err(CredentialError {
+            source: Arc::new(ReaderTaskMissing),
+        }),
+    };
     let label = opened
         .as_ref()
         .ok()

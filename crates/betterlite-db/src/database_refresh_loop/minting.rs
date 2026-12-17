@@ -3,6 +3,7 @@ use std::error::Error;
 use std::sync::Arc;
 
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::{JoinError, JoinSet};
 
 use crate::database_tokens::endpoint::IAMEndpoint;
 use crate::database_tokens::provider::AzureProviderFactory;
@@ -20,14 +21,16 @@ pub trait TokenMinter: Send + Sync {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum BlockingMintError<Error>
+pub enum BlockingMintError<MintError>
 where
-    Error: std::error::Error + Send + Sync + 'static,
+    MintError: Error + Send + Sync + 'static,
 {
     #[error("the blocking database token mint task failed")]
-    Join(#[source] tokio::task::JoinError),
+    Join(#[source] JoinError),
+    #[error("the blocking database token mint task returned no result")]
+    Missing,
     #[error("the database token could not be minted")]
-    Mint(#[source] Error),
+    Mint(#[source] MintError),
 }
 
 pub async fn mint_blocking<Minter>(
@@ -37,8 +40,12 @@ pub async fn mint_blocking<Minter>(
 where
     Minter: TokenMinter + 'static,
 {
-    tokio::task::spawn_blocking(move || minter.token(&endpoint))
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || minter.token(&endpoint));
+    tasks
+        .join_next()
         .await
+        .ok_or(BlockingMintError::Missing)?
         .map_err(BlockingMintError::Join)?
         .map_err(BlockingMintError::Mint)
 }

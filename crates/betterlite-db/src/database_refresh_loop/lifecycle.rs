@@ -8,6 +8,7 @@ use tokio::runtime::Handle;
 use tokio::sync::Notify;
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::sleep;
+use tokio_util::task::TaskTracker;
 
 use crate::database_refresh::access::RefreshTrigger as _;
 use crate::database_refresh::generation::{GenerationError, GenerationOptions, PoolGeneration};
@@ -44,6 +45,8 @@ where
     pub generation: Arc<G>,
     pub port: Arc<RefreshPort<P, M, C>>,
     pub task: Mutex<Option<LoopTask>>,
+    // refreshes a session opened with an expired token schedules; stop waits for them
+    pub access_refreshes: TaskTracker,
 }
 
 enum LoopStep {
@@ -187,6 +190,7 @@ where
             generation,
             port,
             task: Mutex::new(None),
+            access_refreshes: TaskTracker::new(),
         })
     }
 }
@@ -243,7 +247,9 @@ where
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        self.access_refreshes.close();
         let Some(task) = taken else {
+            self.access_refreshes.wait().await;
             return Ok(());
         };
         task.stop.notify_one();
@@ -255,6 +261,7 @@ where
                 return Err(error);
             }
         }
+        self.access_refreshes.wait().await;
         let prefix = self.generation.log_prefix();
         let label = self.generation.credential_label();
         tracing::info!("{prefix}Stopped {label} refresh background task");

@@ -16,6 +16,7 @@ use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use tokio::runtime::Handle;
 
 pub(super) fn pool_inputs(
     environment: &BTreeMap<String, String>,
@@ -53,6 +54,39 @@ pub(super) async fn probe_lifecycle_reader(
     }
 }
 
+// a caller that passes no credentials gets the production minters for the configured token switches
+fn resolve_credentials(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    supplied: Option<Arc<dyn PoolCredentials>>,
+) -> Result<Arc<dyn PoolCredentials>, DatabasePrepareError> {
+    if let Some(given) = supplied {
+        return Ok(given);
+    }
+    let minted = production_credentials(config, environment, Handle::current())?;
+    let resolved: Arc<dyn PoolCredentials> = Arc::new(minted);
+    Ok(resolved)
+}
+
+async fn start_database(
+    config: &Config,
+    startup: StartupSettings,
+    pools: PoolInputs,
+    reader_up: bool,
+) -> Result<Option<Running>, DatabaseStepError> {
+    let database = NativeDatabase::packaged(startup, pools).map_err(DatabasePrepareError::from)?;
+    match database.with_reader_status(reader_up).start().await {
+        Ok(running) => Ok(Some(running)),
+        Err(error) if settings::outage_tolerated(config) && error.is_connection_failure() => {
+            tracing::warn!(
+                "database connection failed before setup; continuing without a database because allow_requests_on_db_unavailable is enabled"
+            );
+            Ok(None)
+        }
+        Err(error) => Err(DatabaseStepError::Start(Box::new(error))),
+    }
+}
+
 pub async fn open_database(
     config: &Config,
     environment: &BTreeMap<String, String>,
@@ -66,27 +100,11 @@ pub async fn open_database(
     };
     startup.database_url = Some(url.clone());
     startup.direct_url = settings::environment_url(environment, "DIRECT_URL");
-    let credentials = match credentials {
-        Some(credentials) => Some(credentials),
-        None => Some(Arc::new(
-            production_credentials(config, environment, tokio::runtime::Handle::current())
-                .map_err(DatabasePrepareError::from)?,
-        ) as Arc<dyn PoolCredentials>),
-    };
-    let pools = pool_inputs(environment, credentials, &availability);
+    let resolved = resolve_credentials(config, environment, credentials)?;
+    let pools = pool_inputs(environment, Some(resolved), &availability);
     let reader = probe_lifecycle_reader(&inputs, &pools).await;
-    let database = NativeDatabase::packaged(startup, pools).map_err(DatabasePrepareError::from)?;
-    let mut running = match database.with_reader_status(reader.up).start().await {
-        Ok(running) => running,
-        Err(error)
-            if super::settings::outage_tolerated(config) && error.is_connection_failure() =>
-        {
-            tracing::warn!(
-                "database connection failed before setup; continuing without a database because allow_requests_on_db_unavailable is enabled"
-            );
-            return Ok(None);
-        }
-        Err(error) => return Err(DatabaseStepError::Start(Box::new(error))),
+    let Some(mut running) = start_database(config, startup, pools, reader.up).await? else {
+        return Ok(None);
     };
     let Some(serving) = &running.pool else {
         running.close().await;

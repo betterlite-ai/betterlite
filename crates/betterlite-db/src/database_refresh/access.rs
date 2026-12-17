@@ -92,14 +92,12 @@ where
     };
     let prefix = generation.options.log_prefix.as_str();
     let label = generation.token_label();
-    if !refresh_if_expired(port.as_ref(), || {
+    let _expired = refresh_if_expired(port.as_ref(), || {
         tracing::warn!(
             "{prefix}{label} expired during database access - proactive refresh may have failed. Scheduling async refresh; the current request may fail and be retried with the fresh token."
         );
         schedule_refresh(generation, Arc::clone(port));
-    }) {
-        return Ok(handle);
-    }
+    });
     Ok(handle)
 }
 
@@ -124,8 +122,7 @@ where
     let Some(port) = &generation.refresh else {
         return Ok(handle);
     };
-    let expired = refresh_if_expired(port.as_ref(), || {});
-    if !expired {
+    if !port.token_expired() {
         return Ok(handle);
     }
     let prefix = generation.options.log_prefix.as_str();

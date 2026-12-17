@@ -2,6 +2,7 @@ use std::error::Error;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use secrecy::{ExposeSecret, SecretString};
+use tokio::task::JoinError;
 
 use crate::database_refresh::access::{RefreshFuture, RefreshTrigger};
 use crate::database_refresh::endpoint::DatabaseUrlSlot;
@@ -57,8 +58,10 @@ where
     #[error("the blocking database token mint task failed")]
     MintJoin {
         #[source]
-        source: tokio::task::JoinError,
+        source: JoinError,
     },
+    #[error("the blocking database token mint task returned no result")]
+    MintMissing,
     #[error("the refreshed database URL could not be assembled")]
     Url {
         #[source]
@@ -162,7 +165,7 @@ where
         self.publish_minted(Some(endpoint), Ok(token))
     }
 
-    async fn mint_and_publish_blocking(
+    pub(super) async fn mint_and_publish_blocking(
         &self,
     ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
         let endpoint = self.auth_kind.map(|_| self.endpoint()).transpose()?;
@@ -174,13 +177,14 @@ where
         &self,
         endpoint: Option<&IAMEndpoint>,
     ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
-        let Some(endpoint) = endpoint else {
+        let Some(target) = endpoint else {
             return Ok(None);
         };
-        mint_blocking(Arc::clone(&self.minter), endpoint.clone())
+        mint_blocking(Arc::clone(&self.minter), target.clone())
             .await
             .map_err(|error| match error {
                 BlockingMintError::Join(source) => RefreshError::MintJoin { source },
+                BlockingMintError::Missing => RefreshError::MintMissing,
                 BlockingMintError::Mint(source) => RefreshError::Mint { source },
             })
     }
@@ -190,32 +194,33 @@ where
         endpoint: Option<IAMEndpoint>,
         minted: Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>>,
     ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
-        let Some(endpoint) = endpoint else {
+        let Some(target) = endpoint else {
             return Ok(None);
         };
         let Some(token) = minted? else {
             return Ok(None);
         };
-        self.publish_token(endpoint, token)
+        self.publish_token(&target, &token)
     }
 
     fn endpoint(&self) -> Result<IAMEndpoint, RefreshError<P::Error, C, M::Error>> {
-        match &self.iam_endpoint {
-            Some(endpoint) => Ok(endpoint.clone()),
-            None => self
-                .writer_endpoint
-                .to_iam_endpoint()
-                .map_err(RefreshError::Endpoint),
-        }
+        self.iam_endpoint.as_ref().map_or_else(
+            || {
+                self.writer_endpoint
+                    .to_iam_endpoint()
+                    .map_err(RefreshError::Endpoint)
+            },
+            |configured| Ok(configured.clone()),
+        )
     }
 
     fn publish_token(
         &self,
-        endpoint: IAMEndpoint,
-        token: SecretString,
+        endpoint: &IAMEndpoint,
+        token: &SecretString,
     ) -> Result<Option<SecretString>, RefreshError<P::Error, C, M::Error>> {
         let previous = self.url.snapshot();
-        let url = assemble_refresh_url(&endpoint, &token, previous.as_ref())
+        let url = assemble_refresh_url(endpoint, token, previous.as_ref())
             .map_err(|source| RefreshError::Url { source })?;
         drop(self.url.publish(Some(url.clone())));
         Ok(Some(url))

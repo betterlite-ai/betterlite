@@ -91,14 +91,16 @@ async fn prepare_environment(
         let applier = Arc::clone(parts.tokens.as_ref().ok_or(RunError::Unavailable {
             feature: "database token authentication",
         })?);
-        let variables = environment.clone();
-        let prepared = tokio::task::spawn_blocking(move || {
-            applier.apply(&mut variables, toggles)?;
-            Ok::<_, PortError>(variables)
-        })
-        .await
-        .map_err(failure)??;
-        *environment = prepared;
+        let mut prepared = environment.clone();
+        let mut appliers = JoinSet::new();
+        appliers.spawn_blocking(move || {
+            applier.apply(&mut prepared, toggles)?;
+            Ok::<_, PortError>(prepared)
+        });
+        *environment = appliers
+            .join_next()
+            .await
+            .ok_or_else(|| failure("the database token task returned no result"))???;
     }
     if environment
         .get("USE_AWS_KMS")

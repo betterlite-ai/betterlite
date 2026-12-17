@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use futures_util::FutureExt as _;
+use futures_util::future::OptionFuture;
 use secrecy::SecretString;
 use tokio::time::timeout as time_limit;
 use tokio_util::task::TaskTracker;
@@ -11,7 +12,7 @@ use crate::database_refresh::access::{RefreshTrigger as _, refresh_if_expired};
 use crate::database_refresh::endpoint::DatabaseUrlSlot;
 use crate::database_refresh::generation::{log_prefix, token_label};
 use crate::database_refresh::native::{NativePool, NativePoolError, NativePoolProvider};
-use crate::database_refresh::native_connect::{CONNECT_LIMIT, NativeUrlSwitch as _};
+use crate::database_refresh::native_connect::{CONNECT_LIMIT, NativeUrlSwitch as _, RefreshCheck};
 use crate::database_refresh::native_recreate::NativePoolRecreate as _;
 use crate::database_refresh::replacement::ReplacementError;
 use crate::database_replica::lifecycle::{ReaderRecreateError, reader_url};
@@ -104,16 +105,16 @@ fn expiry_check<M, C>(
     refreshes: TaskTracker,
     prefix: String,
     label: &'static str,
-) -> Arc<dyn Fn() + Send + Sync>
+) -> RefreshCheck
 where
     M: TokenMinter + 'static,
     C: Error + Send + Sync + 'static,
 {
-    let port = Arc::downgrade(port);
+    let weak_port = Arc::downgrade(port);
     Arc::new(move || {
-        if let Some(port) = port.upgrade() {
-            let _expired = refresh_if_expired(port.as_ref(), || {
-                spawn_refresh(&port, &refreshes, &prefix, label);
+        if let Some(strong_port) = weak_port.upgrade() {
+            let _expired = refresh_if_expired(strong_port.as_ref(), || {
+                spawn_refresh(&strong_port, &refreshes, &prefix, label);
             });
         }
     })
@@ -162,26 +163,28 @@ where
             minter: config.minter,
         }));
         let access_refreshes = TaskTracker::new();
-        let generation = Arc::new(ServingPool {
-            pool: Arc::clone(&pool),
-            log_prefix: log_prefix(&settings.log_prefix),
-            token_auth: settings.token_auth,
-            last_refresh_time: Mutex::new(None),
-        });
+        let prefix = log_prefix(&settings.log_prefix);
         if settings.token_auth.is_some() {
             pool.install_refresh_check(expiry_check(
                 &port,
-                access_refreshes,
-                generation.log_prefix.clone(),
-                token_label(generation.token_auth),
+                access_refreshes.clone(),
+                prefix.clone(),
+                token_label(settings.token_auth),
             ));
         }
+        let generation = Arc::new(ServingPool {
+            pool,
+            log_prefix: prefix,
+            token_auth: settings.token_auth,
+            last_refresh_time: Mutex::new(None),
+        });
         let target: SharedTarget<NativePoolProvider, C> = Arc::<ServingPool>::clone(&generation);
         *port.target.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&target));
         Self {
             generation,
             port,
             task: Mutex::new(None),
+            access_refreshes,
         }
     }
 
@@ -190,7 +193,12 @@ where
         let slot = &self.port.url;
         let previous = slot.snapshot();
         let serving = self.generation.as_ref();
-        let minted = serving.token_auth.is_some().then(|| self.port.minted_url());
+        let minted = OptionFuture::from(
+            serving
+                .token_auth
+                .map(|_| self.port.mint_and_publish_blocking()),
+        )
+        .await;
         let url = reader_url(minted, token_label(serving.token_auth), previous.as_ref())?;
         let _held = RefreshTarget::<NativePoolError, C>::hold(serving).await;
         let replaced = RefreshTarget::<NativePoolError, C>::replace_held(serving, &url).await;

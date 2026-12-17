@@ -53,6 +53,8 @@ use super::{CountingRefresh, close_opened, environment_map, load_config, provisi
 use super::{lifecycle_inputs, stalled_handle, stalled_pool, unreachable_pool};
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::proxy_state::ProxyStateVariable;
+use betterlite_db::database_tokens::strategy::DatabaseTokenError;
+use betterlite_server_ops::database_startup::tokens::ProductionTokenError;
 
 const REQUEST_TOLERATED: &str = "general_settings:\n  allow_requests_on_db_unavailable: true\n";
 const PRE_CONNECT_WARNING: &str = "database connection failed before setup; continuing without a database because allow_requests_on_db_unavailable is enabled";
@@ -911,17 +913,15 @@ async fn open_database_fails_on_conflicting_token_switches() {
         lifecycle_inputs(),
     )
     .await;
-    let Err(DatabaseStepError::Prepare(DatabasePrepareError::TokenAuth(error))) = result else {
-        panic!("conflicting database token switches fail during preparation");
-    };
-    let DatabasePrepareError::TokenAuth(
-        betterlite_server_ops::database_startup::tokens::ProductionTokenError::Strategy {
-            source:
-                betterlite_db::database_tokens::strategy::DatabaseTokenError::Conflict { message },
+    let Err(DatabaseStepError::Prepare(DatabasePrepareError::TokenAuth(
+        ProductionTokenError::Strategy {
+            source: DatabaseTokenError::Conflict { message },
         },
-    ) = error
+    ))) = result
     else {
-        panic!("the prepare error keeps the token conflict cause");
+        panic!(
+            "conflicting database token switches fail during preparation with the conflict cause"
+        );
     };
     assert!(message.contains("IAM_TOKEN_DB_AUTH and AZURE_POSTGRESQL_AUTH are both enabled"));
 }
