@@ -474,7 +474,6 @@ async fn shutdown_calls_the_stop_steps_once() {
         heartbeat: None,
         refresh: Some(refresh),
         pool: None,
-        reader: None,
     };
     running.shutdown().await;
     assert_eq!(refresh_impl.starts.load(Ordering::SeqCst), 0);

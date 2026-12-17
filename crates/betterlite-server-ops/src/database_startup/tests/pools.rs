@@ -201,8 +201,9 @@ async fn reader_pool_opens_and_refreshes_run_writer_then_reader() {
     let reader_url = reader.options.url.clone();
     let started = start_pools(&writer_url, Some(&reader_url), plain()).await;
     let running = started.running.as_ref().expect("both pools open");
-    let writer_pool = Arc::clone(running.pool.as_ref().expect("the writer pool"));
-    let reader_pool = Arc::clone(&running.reader.as_ref().expect("the reader pool").pool);
+    let pools = running.pool.as_ref().expect("the serving pools");
+    let writer_pool = Arc::clone(&pools.writer);
+    let reader_pool = Arc::clone(&pools.reader.as_ref().expect("the reader pool").pool);
     assert_eq!(database_of(&writer_pool).await, fixture_name(&writer));
     assert_eq!(database_of(&reader_pool).await, fixture_name(&reader));
     assert_eq!(started.events(), vec!["start [writer]", "start [reader]"]);
@@ -231,7 +232,13 @@ async fn reader_pool_opens_and_refreshes_run_writer_then_reader() {
     assert_eq!(alone.opened(), vec![opened("", &writer_url)]);
     assert_eq!(alone.events(), vec!["start "]);
     let lone = alone.running.expect("the writer opens alone");
-    assert!(lone.reader.is_none());
+    assert!(
+        lone.pool
+            .as_ref()
+            .expect("the writer pool")
+            .reader
+            .is_none()
+    );
     lone.shutdown().await;
     writer.close_async().await.unwrap();
     reader.close_async().await.unwrap();
@@ -256,7 +263,14 @@ async fn malformed_reader_url_falls_back_to_writer_only() {
     let running = started
         .running
         .expect("a reader that cannot be built never fails start");
-    assert!(running.reader.is_none());
+    assert!(
+        running
+            .pool
+            .as_ref()
+            .expect("the writer pool")
+            .reader
+            .is_none()
+    );
     running.shutdown().await;
     writer.close_async().await.unwrap();
 }
@@ -285,7 +299,14 @@ async fn refused_reader_marks_the_reader_unavailable() {
             .load(Ordering::SeqCst)
     );
     let running = started.running.expect("a refused reader never fails start");
-    assert!(running.reader.is_some());
+    assert!(
+        running
+            .pool
+            .as_ref()
+            .expect("the writer pool")
+            .reader
+            .is_some()
+    );
     running.shutdown().await;
     writer.close_async().await.unwrap();
 }
@@ -361,7 +382,14 @@ async fn token_reader_opens_on_a_pre_minted_url() {
     let running = started
         .running
         .expect("the writer opens whether the replica takes the token or not");
-    assert!(running.reader.is_some());
+    assert!(
+        running
+            .pool
+            .as_ref()
+            .expect("the writer pool")
+            .reader
+            .is_some()
+    );
     running.shutdown().await;
     writer.close_async().await.unwrap();
     reader.close_async().await.unwrap();
@@ -399,7 +427,8 @@ async fn default_credentials_recreate_each_pool_on_its_url() {
         .start()
         .await
         .expect("both pools open");
-    let replica = running.reader.as_ref().expect("the reader pool");
+    let pools = running.pool.as_ref().expect("the serving pools");
+    let replica = pools.reader.as_ref().expect("the reader pool");
     replica
         .refresh
         .recreate()
@@ -407,7 +436,7 @@ async fn default_credentials_recreate_each_pool_on_its_url() {
         .expect("the reader reopens on its configured URL");
     assert_eq!(replica.pool.observe().generation, 1);
     assert_eq!(database_of(&replica.pool).await, fixture_name(&reader));
-    let writer_pool = running.pool.as_ref().expect("the writer pool");
+    let writer_pool = &pools.writer;
     let writer_refresh = running.refresh.as_ref().expect("the writer refresh");
     writer_refresh
         .recreate()

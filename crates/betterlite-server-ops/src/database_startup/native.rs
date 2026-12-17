@@ -5,7 +5,6 @@ use betterlite_config::sections::database_startup::startup::{
     StartupSettings, build_request_log_indexes, check_schema_diff, setup_database,
 };
 use betterlite_db::database_refresh::handle::PoolHandle as _;
-use betterlite_db::database_refresh::native::NativePool;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::DatabaseFailure;
 use betterlite_db::migration_deploy::catalog::Migration;
@@ -16,7 +15,7 @@ use secrecy::SecretString;
 
 use super::credentials::MintedCredentials;
 use super::heartbeat::HeartbeatTask;
-use super::reader::{PoolPlan, ReaderPool, open_pools};
+use super::reader::{NativePools, PoolPlan, open_pools};
 use super::refresh::{CredentialRefresh, PoolCredentials};
 use super::serving::{ServingStartup, Startup, StartupDatabase, StartupError, StartupFuture};
 use super::state::DatabaseState;
@@ -137,7 +136,6 @@ where
                 heartbeat: None,
                 refresh: None,
                 pool: None,
-                reader: None,
             });
         };
         let opened = match open_pools(&self.pools, url, self.reader_connected).await {
@@ -152,8 +150,7 @@ where
             startup: Some(startup),
             heartbeat: Some(opened.heartbeat),
             refresh: Some(opened.refresh),
-            pool: Some(opened.writer),
-            reader: opened.reader,
+            pool: Some(opened.pools),
         })
     }
 
@@ -170,8 +167,7 @@ pub struct Running {
     pub startup: Option<Startup>,
     pub heartbeat: Option<HeartbeatTask>,
     pub refresh: Option<Arc<dyn CredentialRefresh>>,
-    pub pool: Option<Arc<NativePool>>,
-    pub reader: Option<ReaderPool>,
+    pub pool: Option<NativePools>,
 }
 
 impl Running {
@@ -188,8 +184,9 @@ impl Running {
     pub async fn stop_refresh(&mut self) {
         let writer = self.refresh.take().map(|refresh| (refresh, "database"));
         let reader = self
-            .reader
+            .pool
             .as_ref()
+            .and_then(|pools| pools.reader.as_ref())
             .map(|reader| (Arc::clone(&reader.refresh), "read replica"));
         for (refresh, pool) in writer.into_iter().chain(reader) {
             if let Err(error) = refresh.stop().await {
@@ -204,11 +201,11 @@ impl Running {
         if let Some(startup) = self.startup.take() {
             startup.shutdown().await;
         }
-        if let Some(pool) = self.pool.take() {
-            pool.close();
-        }
-        if let Some(reader) = self.reader.take() {
-            reader.pool.close();
+        if let Some(pools) = self.pool.take() {
+            pools.writer.close();
+            if let Some(reader) = pools.reader {
+                reader.pool.close();
+            }
         }
     }
 

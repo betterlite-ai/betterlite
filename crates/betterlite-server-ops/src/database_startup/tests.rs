@@ -526,7 +526,6 @@ async fn shutdown_drains() {
         heartbeat: Some(heartbeat_task),
         refresh: Some(erased_refresh),
         pool: None,
-        reader: None,
     };
     let (log_file, guard) = capture_log();
     // the build is never released, so only an abort lets shutdown end before the paused clock's deadline

@@ -33,6 +33,7 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::DatabaseFailure as _;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_ops::database_startup::native::Running;
+use betterlite_server_ops::database_startup::reader::NativePools;
 use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
 use betterlite_server_ops::database_startup::serving::{Startup, StartupOutcome};
 use betterlite_server_ops::database_startup::state::DatabaseState;
@@ -96,8 +97,10 @@ fn closed_pool_running(
         }),
         heartbeat: None,
         refresh: Some(refresh),
-        pool: Some(pool),
-        reader: None,
+        pool: Some(NativePools {
+            writer: pool,
+            reader: None,
+        }),
     };
     (running, handle)
 }
@@ -488,7 +491,7 @@ async fn writer_generation_starts_with_the_opened_pool() {
     let observed = bound.lock().unwrap().take().unwrap();
     assert!(Arc::ptr_eq(
         &observed,
-        opened.running.pool.as_ref().unwrap()
+        &opened.running.pool.as_ref().unwrap().writer
     ));
     let session = opened.handle.store.session().await.unwrap();
     drop(session);
@@ -762,7 +765,7 @@ async fn reader_only_start_registers_one_worker_after_recovery_and_deregisters_i
     let flags = Arc::new(Availability::default());
     let opened = open_while_writer_refuses(&writer, &reader, &flags).await;
     assert!(flags.writer_unavailable.load(Ordering::SeqCst));
-    let pool = opened.running.pool.as_ref().unwrap();
+    let pool = &opened.running.pool.as_ref().unwrap().writer;
     control.batch_execute(r#"INSERT INTO "LiteLLM_ProxyWorkerHeartbeat" VALUES ('stale', 'old', NOW() - INTERVAL '1 day')"#).await.unwrap();
     assert_eq!(
         pool.count_live_workers(180.0).await.unwrap(),
@@ -851,7 +854,8 @@ async fn open_database_opens_the_read_replica_from_the_environment() {
     .await
     .unwrap()
     .unwrap();
-    let reader = opened.running.reader.as_ref().expect("the replica opens");
+    let pools = opened.running.pool.as_ref().unwrap();
+    let reader = pools.reader.as_ref().expect("the replica opens");
     assert_eq!(current_database(&reader.pool.store()).await, replica_name);
     assert_eq!(current_database(opened.client().reader).await, replica_name);
     assert!(
@@ -884,7 +888,7 @@ async fn open_database_opens_no_read_replica_for_an_empty_url() {
     .await
     .unwrap()
     .unwrap();
-    assert!(alone.running.reader.is_none());
+    assert!(alone.running.pool.as_ref().unwrap().reader.is_none());
     assert!(ptr::eq(alone.client().reader, alone.handle.store.as_ref()));
     close_opened(alone, writer).await;
 }

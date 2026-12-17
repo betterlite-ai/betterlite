@@ -21,6 +21,12 @@ pub struct ReaderPool {
     pub refresh: Arc<dyn CredentialRefresh>,
 }
 
+// The pools startup serves from: the writer, and the read replica beside it when one is configured.
+pub struct NativePools {
+    pub writer: Arc<NativePool>,
+    pub reader: Option<ReaderPool>,
+}
+
 pub(super) struct PoolPlan {
     pub(super) credentials: Arc<dyn PoolCredentials>,
     pub(super) reader_url: Option<SecretString>,
@@ -28,10 +34,9 @@ pub(super) struct PoolPlan {
 }
 
 pub(super) struct OpenedPools {
-    pub(super) writer: Arc<NativePool>,
+    pub(super) pools: NativePools,
     pub(super) heartbeat: HeartbeatTask,
     pub(super) refresh: Arc<dyn CredentialRefresh>,
-    pub(super) reader: Option<ReaderPool>,
 }
 
 struct OpenedReader {
@@ -150,9 +155,11 @@ fn start_refreshes(
         started.refresh.start();
     }
     OpenedPools {
-        writer,
+        pools: NativePools {
+            writer,
+            reader: replica,
+        },
         heartbeat,
         refresh,
-        reader: replica,
     }
 }
