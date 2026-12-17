@@ -39,16 +39,17 @@ const GREETING_HISTORY: &str = r#"[{"role":"user","content":"hello"}]"#;
 const TOOL_HISTORY: &str = r#"[{"role":"user","content":"hello"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_prior","name":"litellm_skill_demo","input":{"query":"ready"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_prior","content":"skill ready"}]}]"#;
 
 const SKILL_TOOL: &str = r#"{"name":"litellm_skill_demo","description":"Use the skill.","input_schema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}"#;
-const ADVISOR_TOOL: &str =
-    r#"{"type":"advisor_20260301","name":"advisor","model":"minimax/MiniMax-M2","max_uses":2}"#;
+const ADVISOR_TOOL: &str = r#"{"type":"advisor_20260301","name":"advisor","model":"anthropic/claude-3-haiku-20240307","max_uses":2}"#;
 const PROVIDER_MODEL: &str = "anthropic/claude-3-haiku-20240307";
 const CATALOG_MODEL: &str = "claude-3-haiku-20240307";
+const EXECUTOR_MODEL: &str = "minimax/MiniMax-M2";
+const EXECUTOR_FRAGMENT: &str = "MiniMax-M2";
 
 const TOOL_USE_REPLY: &str = r#"{"id":"msg_tool","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"checking"},{"type":"tool_use","id":"toolu_1","name":"litellm_skill_demo","input":{"query":"x"}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}"#;
 
 const EXECUTOR_FIRST: &str = r#"{"id":"msg_exec_1","type":"message","role":"assistant","model":"MiniMax-M2","content":[{"type":"text","text":"working"},{"type":"tool_use","id":"toolu_adv","name":"advisor","input":{"question":"what now?"}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}"#;
 
-const ADVISOR_REPLY: &str = r#"{"id":"msg_adv_1","type":"message","role":"assistant","model":"MiniMax-M2","content":[{"type":"text","text":"guidance"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}"#;
+const ADVISOR_REPLY: &str = r#"{"id":"msg_adv_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"guidance"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}"#;
 
 const EXECUTOR_FINAL: &str = r#"{"id":"msg_exec_2","type":"message","role":"assistant","model":"MiniMax-M2","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":2}}"#;
 
@@ -236,9 +237,18 @@ fn provider_environment_at(api_base: &str) -> BTreeMap<String, String> {
 }
 
 fn advisor_environment_at(executor_base: &str, advisor_base: &str) -> BTreeMap<String, String> {
-    let mut environment = provider_environment_at(executor_base);
-    environment.insert(String::from("MINIMAX_API_KEY"), String::from("sk-advisor"));
-    environment.insert(String::from("MINIMAX_API_BASE"), advisor_base.to_owned());
+    let mut environment = BTreeMap::from([
+        (
+            String::from("MINIMAX_API_KEY"),
+            String::from("sk-environment"),
+        ),
+        (String::from("MINIMAX_API_BASE"), executor_base.to_owned()),
+    ]);
+    environment.insert(
+        String::from("ANTHROPIC_API_KEY"),
+        String::from("sk-advisor"),
+    );
+    environment.insert(String::from("ANTHROPIC_API_BASE"), advisor_base.to_owned());
     environment
 }
 
@@ -345,7 +355,7 @@ fn assert_executor_first(request: &Request) {
         body.pointer("/max_tokens").and_then(JsonValue::as_u64),
         Some(32_u64)
     );
-    assert!(text_at(&body, "/model").is_some_and(|model| model.contains(CATALOG_MODEL)));
+    assert!(text_at(&body, "/model").is_some_and(|model| model.contains(EXECUTOR_FRAGMENT)));
     assert_eq!(text_at(&body, "/tools/0/name"), Some("litellm_skill_demo"));
     assert_eq!(text_at(&body, "/tools/1/name"), Some("advisor"));
     assert!(
@@ -366,7 +376,7 @@ fn assert_advisor_body(body: &JsonValue) {
 }
 
 fn assert_advisor_request(request: &Request) {
-    assert_advisor_request_with(request, "sk-advisor", "MiniMax-M2");
+    assert_advisor_request_with(request, "sk-advisor", CATALOG_MODEL);
 }
 
 fn assert_advisor_request_with(request: &Request, api_key: &str, model_fragment: &str) {
@@ -391,7 +401,7 @@ fn assert_executor_second(request: &Request) {
         body.pointer("/max_tokens").and_then(JsonValue::as_u64),
         Some(32_u64)
     );
-    assert!(text_at(&body, "/model").is_some_and(|model| model.contains(CATALOG_MODEL)));
+    assert!(text_at(&body, "/model").is_some_and(|model| model.contains(EXECUTOR_FRAGMENT)));
     assert_executor_second_tools(&body);
     assert_executor_second_messages(&body);
 }
@@ -492,7 +502,7 @@ async fn skills_continuation_runs_advisor_loop_with_skill_tool() {
         },
     };
     let request = continuation_request(
-        PROVIDER_MODEL,
+        EXECUTOR_MODEL,
         &format!("[{SKILL_TOOL},{ADVISOR_TOOL}]"),
         32_u64,
         GREETING_HISTORY,
