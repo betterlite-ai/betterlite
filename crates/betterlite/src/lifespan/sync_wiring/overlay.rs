@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_config::sections::includes::ConfigMap;
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::settings::{JsonValue, Section};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use betterlite_server::server_registries::PassThroughState;
@@ -19,7 +19,9 @@ use crate::db_config_overlay::reload::{finish_reload, reload_stores};
 use crate::db_config_overlay::route_installer::RouteInstaller;
 use crate::db_config_overlay::runtime_sink::{DatabaseConfigRows, LiveRuntimeSink};
 use crate::db_config_overlay::source::ConfigSource;
-use crate::db_config_overlay::state::{OverlayDatabase, OverlayState, PASS_THROUGH_ENDPOINTS};
+use crate::db_config_overlay::state::{
+    OverlayDatabase, OverlayState, PASS_THROUGH_ENDPOINTS, store_mut,
+};
 
 const GENERAL_SETTINGS: &str = "general_settings";
 
@@ -56,6 +58,13 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
     };
     reload_stores(&mut state, inputs.file_config)
         .map_err(|source| SyncWiringError::Overlay { source })?;
+    if let Some(general) = store_mut(&mut state.config, Section::GeneralSettings) {
+        general
+            .insert(PASS_THROUGH_ENDPOINTS, JsonValue::Array(startup.clone()))
+            .map_err(|source| SyncWiringError::Overlay {
+                source: source.into(),
+            })?;
+    }
     let resolved_startup = (inputs.file_config.clone(), OidcTokenCache::default());
     let _startup = finish_reload(&mut state, resolved_startup);
     let shared = Arc::new(AsyncMutex::new(state));
