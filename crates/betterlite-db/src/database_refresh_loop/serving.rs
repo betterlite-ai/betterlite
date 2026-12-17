@@ -5,8 +5,9 @@ use chrono::{DateTime, Utc};
 use futures_util::FutureExt as _;
 use secrecy::SecretString;
 use tokio::time::timeout as time_limit;
+use tokio_util::task::TaskTracker;
 
-use crate::database_refresh::access::RefreshTrigger as _;
+use crate::database_refresh::access::{RefreshTrigger as _, refresh_if_expired};
 use crate::database_refresh::endpoint::DatabaseUrlSlot;
 use crate::database_refresh::generation::{log_prefix, token_label};
 use crate::database_refresh::native::{NativePool, NativePoolError, NativePoolProvider};
@@ -118,12 +119,36 @@ where
             clock: config.clock,
             minter: config.minter,
         }));
+        let access_refreshes = TaskTracker::new();
         let generation = Arc::new(ServingPool {
-            pool,
+            pool: Arc::clone(&pool),
             log_prefix: log_prefix(&settings.log_prefix),
             token_auth: settings.token_auth,
             last_refresh_time: Mutex::new(None),
         });
+        if settings.token_auth.is_some() {
+            let refresh_port = Arc::downgrade(&port);
+            let prefix = generation.log_prefix.clone();
+            let label = token_label(generation.token_auth);
+            pool.connector.install_refresh_check(Arc::new(move || {
+                let Some(port) = refresh_port.upgrade() else {
+                    return;
+                };
+                let refresh_tasks = access_refreshes.clone();
+                let task_prefix = prefix.clone();
+                let _expired = refresh_if_expired(port.as_ref(), || {
+                    tracing::warn!(
+                        "{prefix}{label} expired during database access - proactive refresh may have failed. Scheduling async refresh; the current request may fail and be retried with the fresh token."
+                    );
+                    let refresh = Arc::clone(&port);
+                    refresh_tasks.spawn(async move {
+                        if let Err(error) = refresh.refresh().await {
+                            tracing::error!("{task_prefix}Background {label} refresh failed: {error}");
+                        }
+                    });
+                });
+            }));
+        }
         let target: SharedTarget<NativePoolProvider, C> = Arc::<ServingPool>::clone(&generation);
         *port.target.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&target));
         Self {

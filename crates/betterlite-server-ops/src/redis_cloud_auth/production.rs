@@ -73,12 +73,12 @@ pub async fn production_cloud_redis_auth(
     Ok(cloud_redis_auth(&config.sections.redis_credentials, &deps))
 }
 
-fn azure_grants(
+pub(crate) fn azure_grants(
     config: &Config,
     environment: &BTreeMap<String, String>,
     http: &ProxiedClient,
     runtime: &Handle,
-) -> Result<Arc<dyn AzureGrants>, CloudRedisAuthSetupError> {
+) -> Result<Arc<SdkAzureGrants<AzureHttp>>, CloudRedisAuthSetupError> {
     let azure_http = Arc::new(AzureHttp {
         runtime: runtime.clone(),
         client: http.clone(),

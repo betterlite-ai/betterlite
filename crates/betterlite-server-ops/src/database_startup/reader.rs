@@ -44,21 +44,28 @@ struct OpenedReader {
 }
 
 // the reader is opt-in, so one that cannot be built leaves the deployment writer-only until a restart
-fn open_reader(
-    credentials: &dyn PoolCredentials,
-    configured: &SecretString,
+async fn open_reader(
+    credentials: Arc<dyn PoolCredentials>,
+    configured: SecretString,
 ) -> Option<OpenedReader> {
-    let opened = credentials.reader_url(configured).and_then(|opening| {
-        NativePoolProvider
-            .build(&opening.url, None)
-            .map(|pool| OpenedReader {
-                pool: Arc::new(pool),
-                opening,
-            })
-            .map_err(|error| CredentialError {
-                source: Arc::new(error),
-            })
-    });
+    let opened = tokio::task::spawn_blocking(move || {
+        credentials.reader_url(&configured).and_then(|opening| {
+            NativePoolProvider
+                .build(&opening.url, None)
+                .map(|pool| OpenedReader {
+                    pool: Arc::new(pool),
+                    opening,
+                })
+                .map_err(|error| CredentialError {
+                    source: Arc::new(error),
+                })
+        })
+    })
+    .await
+    .map_err(|source| CredentialError {
+        source: Arc::new(source),
+    })
+    .and_then(|result| result);
     let label = opened
         .as_ref()
         .ok()
@@ -93,10 +100,10 @@ pub(super) async fn open_pools(
         .build(url, None)
         .map(Arc::new)
         .map_err(|source| StartupError::Pool { source })?;
-    let reader = plan
-        .reader_url
-        .as_ref()
-        .and_then(|configured| open_reader(plan.credentials.as_ref(), configured));
+    let reader = match plan.reader_url.as_ref() {
+        Some(configured) => open_reader(Arc::clone(&plan.credentials), configured.clone()).await,
+        None => None,
+    };
     let reader_pool = reader.as_ref().map(|opened| opened.pool.as_ref());
     let connected = first_sessions(&plan.availability, &writer, reader_pool, reader_connected)
         .await

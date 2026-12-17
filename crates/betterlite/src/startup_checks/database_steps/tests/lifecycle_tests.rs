@@ -46,7 +46,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use super::super::finish;
-use super::super::{DatabaseStepError, OpenDatabase, open_database};
+use super::super::{DatabasePrepareError, DatabaseStepError, OpenDatabase, open_database};
 use super::super::{lifecycle, settings};
 use super::support::capture_logs;
 use super::{CountingRefresh, close_opened, environment_map, load_config, provision_fixture};
@@ -891,4 +891,37 @@ async fn open_database_opens_no_read_replica_for_an_empty_url() {
     assert!(alone.running.pool.as_ref().unwrap().reader.is_none());
     assert!(ptr::eq(alone.client().reader, alone.handle.store.as_ref()));
     close_opened(alone, writer).await;
+}
+
+#[tokio::test]
+async fn open_database_fails_on_conflicting_token_switches() {
+    let pairs = [
+        (
+            "DATABASE_URL",
+            "postgresql://user:password@db.example.com/proxy",
+        ),
+        ("IAM_TOKEN_DB_AUTH", "true"),
+        ("AZURE_POSTGRESQL_AUTH", "true"),
+    ];
+    let result = open_database(
+        &load_config("", &pairs),
+        &environment_map(&pairs),
+        None,
+        Arc::new(Availability::default()),
+        lifecycle_inputs(),
+    )
+    .await;
+    let Err(DatabaseStepError::Prepare(DatabasePrepareError::TokenAuth(error))) = result else {
+        panic!("conflicting database token switches fail during preparation");
+    };
+    let DatabasePrepareError::TokenAuth(
+        betterlite_server_ops::database_startup::tokens::ProductionTokenError::Strategy {
+            source:
+                betterlite_db::database_tokens::strategy::DatabaseTokenError::Conflict { message },
+        },
+    ) = error
+    else {
+        panic!("the prepare error keeps the token conflict cause");
+    };
+    assert!(message.contains("IAM_TOKEN_DB_AUTH and AZURE_POSTGRESQL_AUTH are both enabled"));
 }

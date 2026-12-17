@@ -19,6 +19,30 @@ pub trait TokenMinter: Send + Sync {
     fn token(&self, endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error>;
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum BlockingMintError<Error>
+where
+    Error: std::error::Error + Send + Sync + 'static,
+{
+    #[error("the blocking database token mint task failed")]
+    Join(#[source] tokio::task::JoinError),
+    #[error("the database token could not be minted")]
+    Mint(#[source] Error),
+}
+
+pub async fn mint_blocking<Minter>(
+    minter: Arc<Minter>,
+    endpoint: IAMEndpoint,
+) -> Result<Option<SecretString>, BlockingMintError<Minter::Error>>
+where
+    Minter: TokenMinter + 'static,
+{
+    tokio::task::spawn_blocking(move || minter.token(&endpoint))
+        .await
+        .map_err(BlockingMintError::Join)?
+        .map_err(BlockingMintError::Mint)
+}
+
 // one minter serves the writer's and the reader's refresh loops
 impl<Minter> TokenMinter for Arc<Minter>
 where

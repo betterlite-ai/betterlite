@@ -20,6 +20,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::JoinSet;
 
 use super::args::Cli;
+use super::deps::ports::PortError;
 use super::deps::{CliParts, Ports};
 use super::error::RunError;
 use super::style::YELLOW;
@@ -87,10 +88,17 @@ async fn prepare_environment(
         }
     }
     if toggles.iam_token_db_auth || toggles.azure_postgresql_auth {
-        let applier = parts.tokens.as_deref().ok_or(RunError::Unavailable {
+        let applier = Arc::clone(parts.tokens.as_ref().ok_or(RunError::Unavailable {
             feature: "database token authentication",
-        })?;
-        applier.apply(environment, toggles)?;
+        })?);
+        let variables = environment.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            applier.apply(&mut variables, toggles)?;
+            Ok::<_, PortError>(variables)
+        })
+        .await
+        .map_err(failure)??;
+        *environment = prepared;
     }
     if environment
         .get("USE_AWS_KMS")

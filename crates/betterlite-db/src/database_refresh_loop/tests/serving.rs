@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::runtime::Handle;
 use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 use tracing::subscriber::set_default;
@@ -11,8 +12,10 @@ use crate::database_refresh::handle::PoolHandle as _;
 use crate::database_refresh::native::NativePoolError;
 use crate::database_refresh::native_recreate::NativePoolRecreate as _;
 use crate::database_refresh::replacement::ReplacementError;
+use crate::database_refresh_loop::minting::TokenMinter;
 use crate::database_refresh_loop::minting::{NoTokenMinter, assemble_refresh_url};
 use crate::database_refresh_loop::port::RefreshError;
+use crate::database_refresh_loop::tests::fixtures::fakes::FakeError;
 use crate::database_refresh_loop::tests::fixtures::fakes::{lock, secret, slot_url, utc};
 use crate::database_refresh_loop::tests::fixtures::logs::capture_logs;
 use crate::database_refresh_loop::tests::fixtures::postgres::{
@@ -20,6 +23,7 @@ use crate::database_refresh_loop::tests::fixtures::postgres::{
     session_database, writer_endpoint_from,
 };
 use crate::database_tokens::endpoint::parse_iam_endpoint_from_url;
+use crate::database_tokens::endpoint::{IAMEndpoint, QUOTE_SET};
 use crate::database_tokens::expiry::TokenAuthKind;
 
 // the minter sits behind an Arc as MintedCredentials shares it, so the forwarding impl is the one that mints
@@ -36,6 +40,31 @@ fn password_spec(
             password: raw_password(minted_from.expose_secret()),
         }),
     }
+}
+
+struct RuntimeMinter {
+    runtime: Handle,
+    password: SecretString,
+}
+
+impl TokenMinter for RuntimeMinter {
+    type Error = FakeError;
+
+    fn token(&self, _endpoint: &IAMEndpoint) -> Result<Option<SecretString>, Self::Error> {
+        self.runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Ok(Some(self.password.clone()))
+        })
+    }
+}
+
+fn expired_url(endpoint: &IAMEndpoint) -> SecretString {
+    let token = percent_encoding::utf8_percent_encode(
+        "db.example.com:5432/?Action=connect&X-Amz-Date=20200101T000000Z&X-Amz-Expires=900&DBUser=betterlite",
+        QUOTE_SET,
+    )
+    .to_string();
+    SecretString::from(format!("{}?sslmode=disable", endpoint.build_url(&token)))
 }
 
 #[tokio::test]
@@ -98,6 +127,75 @@ async fn serving_refresh_keeps_sessions_when_the_minted_url_is_refused() {
     assert_eq!(session_database(&store).await, idle);
     assert_eq!(built.generation.pool.observe().generation, 0);
     assert_eq!(*lock(&built.generation.last_refresh_time), None);
+    built.generation.pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn refresh_mints_through_spawn_blocking() {
+    let fixture = database_fixture().await;
+    let endpoint = writer_endpoint_from(fixture.options.url.expose_secret())
+        .to_iam_endpoint()
+        .unwrap();
+    let url = expired_url(&endpoint);
+    let expected = format!("{}?sslmode=disable", endpoint.build_url("fresh-password"));
+    let built = serving_loop(ServingSpec {
+        url,
+        token_auth: Some(TokenAuthKind::Rds),
+        iam_endpoint: Some(endpoint),
+        endpoint: writer_endpoint_from(fixture.options.url.expose_secret()),
+        minter: RuntimeMinter {
+            runtime: Handle::current(),
+            password: secret("fresh-password"),
+        },
+    });
+    RefreshTrigger::refresh(built.port.as_ref())
+        .await
+        .expect("a blocking signer can use the current-thread runtime handle");
+    assert_eq!(slot_url(&built.port.url), Some(expected));
+    built.generation.pool.close();
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn expired_token_schedules_a_refresh_on_a_new_session() {
+    let fixture = database_fixture().await;
+    let endpoint = writer_endpoint_from(fixture.options.url.expose_secret())
+        .to_iam_endpoint()
+        .unwrap();
+    let url = expired_url(&endpoint);
+    let expected = format!("{}?sslmode=disable", endpoint.build_url("fresh-password"));
+    let built = serving_loop(ServingSpec {
+        url,
+        token_auth: Some(TokenAuthKind::Rds),
+        iam_endpoint: Some(endpoint),
+        endpoint: writer_endpoint_from(fixture.options.url.expose_secret()),
+        minter: PasswordMinter {
+            password: secret("fresh-password"),
+        },
+    });
+    let (logs, subscriber) = capture_logs();
+    let guard = set_default(subscriber);
+    let session = built
+        .generation
+        .pool
+        .session()
+        .await
+        .expect("the expired token does not block the new session");
+    drop(session);
+    let _completed = timeout(Duration::from_secs(2), async {
+        loop {
+            if slot_url(&built.port.url).as_deref() == Some(expected.as_str()) {
+                break;
+            }
+            yield_now().await;
+        }
+    })
+    .await
+    .expect("the access-triggered refresh completes");
+    drop(guard);
+    assert_eq!(logs.count("expired during database access"), 1);
+    assert_eq!(logs.count("refreshed successfully"), 1);
     built.generation.pool.close();
     fixture.close_async().await.unwrap();
 }

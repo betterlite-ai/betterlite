@@ -27,12 +27,22 @@ type SessionFuture<'connector> =
 pub struct NativeConnector {
     pub(crate) current: Arc<Mutex<Arc<NativeConnectionOptions>>>,
     pub(crate) sessions: TaskTracker,
+    refresh_check: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 }
 
 impl Connect for NativeConnector {
     fn connect(&self, _built_with: &Config) -> SessionFuture<'_> {
         let options = Arc::clone(&self.current.lock().unwrap_or_else(PoisonError::into_inner));
+        let refresh_check = Arc::clone(&self.refresh_check);
         Box::pin(async move {
+            let check = refresh_check
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            drop(refresh_check);
+            if let Some(check) = check {
+                check();
+            }
             let (client, connection) = options.config.connect(options.tls.clone()).await?;
             // the session's wrapper aborts this task when deadpool drops the session
             let task = self.sessions.spawn(connection.unwrap_or_else(
@@ -48,6 +58,7 @@ pub(super) fn native_manager(options: NativeConnectionOptions) -> (Manager, Nati
     let connector = NativeConnector {
         current: Arc::new(Mutex::new(Arc::new(options))),
         sessions: TaskTracker::new(),
+        refresh_check: Arc::new(Mutex::new(None)),
     };
     let manager = Manager::from_connect(built_with, connector.clone(), ManagerConfig::default());
     (manager, connector)
@@ -59,9 +70,19 @@ pub trait NativeUrlSwitch: Send + Sync {
         &'pool self,
         url: &'pool SecretString,
     ) -> PoolFuture<'pool, (), NativePoolError>;
+
+    fn install_refresh_check(&self, check: Arc<dyn Fn() + Send + Sync>);
 }
 
 impl NativeUrlSwitch for NativePool {
+    fn install_refresh_check(&self, check: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .connector
+            .refresh_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(check);
+    }
+
     fn switch_url<'pool>(
         &'pool self,
         url: &'pool SecretString,
