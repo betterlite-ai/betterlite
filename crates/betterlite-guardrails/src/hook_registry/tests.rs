@@ -21,12 +21,13 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tracing::subscriber::set_default;
 use tracing_subscriber::fmt;
 
+use super::arms;
 use super::error::HookRegistryError;
 use super::hooks::supported_event_hooks;
 use super::kind::HookKind;
 use super::kinds::build_hook_spec;
 use super::ports::HookPorts;
-use super::spec::HookSpec;
+use super::spec::{HookSettings, HookSpec};
 use super::wire;
 use crate::guardrail_registry::build::GuardrailFactories;
 use crate::guardrail_registry::callback::CallbackSpec;
@@ -649,15 +650,13 @@ fn initializer_refusal_keeps_its_text() {
 
 #[test]
 fn decision_model_arm() {
-    let params = params_from(
-        r#"{"guardrail":"decision_model","mode":"post_call","decision_model":"judge","checks":[{"name":"risk","instructions":"review"}]}"#,
-    );
+    let body = r#"{"guardrail":"decision_model","mode":"post_call","decision_model":"judge","checks":[{"name":"risk","instructions":"review"}]}"#;
+    let params = params_from(body);
     let kind = wire::DECISION_MODEL;
-    let built = build_hook_spec(kind, &params, "review", &test_ports());
-    let spec = built.unwrap().unwrap();
-    let settings = spec.settings();
-    assert!(settings.switches.records_own_information);
-    assert_eq!(settings.event_hook, Some(params.mode));
+    let spec = build_hook_spec(kind, &params, "review", &test_ports())
+        .unwrap()
+        .unwrap();
+    assert!(spec.settings().switches.records_own_information);
     let hooks = supported_event_hooks(kind);
     assert_eq!(hooks, &[PreCall, DuringCall, PostCall]);
     let HookKind::DecisionModel(args) = spec.kind else {
@@ -794,15 +793,14 @@ fn mcp_security_arm_reports_missing_name() {
 
 #[test]
 fn hook_errors_at_startup() {
-    let init = RegistryError::Hook(HookRegistryError::Init {
-        kind: wire::AIM.to_owned(),
-        message: "boom".to_owned(),
-    });
-    let unbuilt = RegistryError::Hook(HookRegistryError::NotBuilt {
-        kind: "deferred".to_owned(),
-    });
-    assert!(skips_startup(&init));
-    assert!(!skips_startup(&unbuilt));
+    let kind = wire::MCP_SECURITY;
+    let params = test_params(kind);
+    let config = HookSettings::from_params(&params, "test");
+    let result = arms::build(kind, &params, "test", &config, &test_ports());
+    let deferred = result.unwrap().err().unwrap();
+    assert!(!skips_startup(&RegistryError::Hook(deferred)));
+    let invalid = build_error_on(wire::DECISION_MODEL, &params);
+    assert!(skips_startup(&RegistryError::Hook(invalid)));
 }
 
 #[test]

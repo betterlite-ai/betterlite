@@ -161,3 +161,14 @@ fn semaphore_capacity() {
             .contains("max_concurrent_decision_calls")
     );
 }
+
+#[test]
+fn unknown_mode_is_a_start_error() {
+    let mut config = params("");
+    config.mode = LitellmParamsMode::Many(vec!["pre_call".to_owned(), "wrong".to_owned()]);
+    let error = initialize_decision_model(&config, "guard").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "'wrong' is not a valid GuardrailEventHooks"
+    );
+}

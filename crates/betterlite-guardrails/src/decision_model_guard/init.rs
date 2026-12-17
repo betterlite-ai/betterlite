@@ -14,11 +14,21 @@ use thiserror::Error;
 use tokio::sync::Semaphore;
 
 use crate::guardrail_base::error::GuardrailBaseError;
-use crate::guardrail_base::settings::GuardrailSettings;
+use crate::guardrail_base::hooks::validate_event_hook;
+use crate::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use crate::hook_registry::hooks::supported_event_hooks;
+use crate::hook_registry::spec::HookSettings;
 use crate::hook_registry::wire::DECISION_MODEL;
 
 mod tests;
+
+const SWITCHES: GuardrailSwitches = GuardrailSwitches {
+    use_native_during_call_hook: false,
+    use_native_lifecycle_hooks: false,
+    records_own_information: true,
+    uses_apply_guardrail_interface: true,
+    deny_text_on_error: false,
+};
 
 #[derive(Debug, Error)]
 pub enum StartError {
@@ -121,15 +131,16 @@ impl DecisionModelArgs {
 
     #[must_use]
     pub fn settings(&self) -> GuardrailSettings {
-        let mut settings = GuardrailSettings::default();
-        settings.switches.records_own_information = true;
-        settings.switches.uses_apply_guardrail_interface = true;
-        settings.guardrail_name = Some(self.guardrail_name.clone());
-        settings.supported_event_hooks = Some(supported_event_hooks(DECISION_MODEL).to_vec());
-        settings.event_hook = Some(self.event_hook.clone());
-        settings.default_on = self.default_on;
-        settings.timeout = self.timeout;
-        settings
+        let config = HookSettings {
+            guardrail_name: self.guardrail_name.clone(),
+            event_hook: self.event_hook.clone(),
+            default_on: self.default_on,
+            timeout: self.timeout,
+        };
+        config.into_settings(
+            Some(supported_event_hooks(DECISION_MODEL).to_vec()),
+            SWITCHES,
+        )
     }
 }
 
@@ -165,7 +176,14 @@ pub fn initialize_decision_model(
     };
     let mut args = DecisionModelArgs::new(guardrail_name, model, checks.clone())?;
     let fields = &params.base.fields;
-    args.event_hook = params.mode.clone();
+    args.event_hook.clone_from(&params.mode);
+    if let Err(error @ GuardrailBaseError::UnknownEventHook { .. }) = validate_event_hook(
+        Some(&params.mode),
+        supported_event_hooks(DECISION_MODEL),
+        &SWITCHES,
+    ) {
+        return Err(StartError::Hook(error));
+    }
     args.default_on = fields.default_on.unwrap_or_default();
     args.timeout = fields.timeout;
     if matches!(
