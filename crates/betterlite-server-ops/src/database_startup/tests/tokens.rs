@@ -224,6 +224,11 @@ async fn production_credentials_follow_the_token_switches() {
     let credentials = production_credentials(&config(&env), &environment(&env), Handle::current())
         .expect("the RDS strategy resolves");
     assert_eq!(credentials.writer_token_auth, Some(TokenAuthKind::Rds));
+    assert_eq!(
+        credentials.writer_endpoint.host.as_deref(),
+        Some("db.example.com")
+    );
+    assert_eq!(credentials.writer_endpoint.port, "5432");
     assert_eq!(credentials.reader_token_auth, Some(TokenAuthKind::Rds));
     let token = mint_blocking(Arc::clone(&credentials.minter), iam_endpoint())
         .await
