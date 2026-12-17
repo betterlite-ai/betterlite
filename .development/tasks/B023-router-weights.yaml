@@ -20,6 +20,7 @@ description: 'Finish router settings compatibility with typed scoped weights and
   path).'
 scope:
   paths:
+  - "tools/oracle/src/routing_component_oracle/tests/routing_component_oracle_boundaries.rs"
   - crates/betterlite-server-inference/src/router_weights.rs
   - crates/betterlite-server-inference/src/router_weights/**
   - crates/betterlite-server/src/routes.rs
