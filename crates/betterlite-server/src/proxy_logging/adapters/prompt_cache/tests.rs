@@ -248,8 +248,8 @@ async fn prompt_cache_hook_proxy_callback_leaves_request_data_unchanged() {
 #[tokio::test]
 async fn prompt_cache_hook_answers_proxy_callback_and_logger_on_one_object() {
     let hook: Arc<PromptCacheHook> = Arc::new(prompt_cache_hook(memory_usage()));
-    let proxy: Arc<dyn ProxyCallback> = Arc::clone(&hook);
-    let logger: Arc<dyn CallbackLogger> = Arc::clone(&hook);
+    let proxy: Arc<dyn ProxyCallback> = Arc::<PromptCacheHook>::clone(&hook);
+    let logger: Arc<dyn CallbackLogger> = Arc::<PromptCacheHook>::clone(&hook);
     assert_eq!(Arc::strong_count(&hook), 3);
     assert_eq!(proxy.class_name(), "PromptCacheObserver");
     assert_eq!(logger.callback_name(), "PromptCacheObserver");

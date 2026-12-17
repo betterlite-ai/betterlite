@@ -165,7 +165,7 @@ impl ObservationParser for FakeParser {
 fn logger_over(fake: &Arc<FakeCache>, parser: &Arc<FakeParser>, now: f64) -> PromptCacheLogger {
     let cache: Arc<FakeCache> = Arc::clone(fake);
     let cache_port: Arc<dyn ObservationCache> = cache;
-    let parser_port: Arc<dyn ObservationParser> = Arc::clone(parser);
+    let parser_port: Arc<dyn ObservationParser> = Arc::<FakeParser>::clone(parser);
     PromptCacheLogger {
         observer: Arc::new(PromptCacheObserver {
             cache: cache_port,
@@ -476,12 +476,12 @@ async fn prompt_cache_logger_foreign_payload_stores_nothing() {
     let cache = Arc::new(FakeCache::new(false));
     let parser = FakeParser::new(Some(evidence()));
     let logger = logger_over(&cache, &parser, NOW);
-    let logged = payload_replacing(
+    let foreign_payload = payload_replacing(
         r#""call_type":"anthropic_messages""#,
         r#""call_type":"completion""#,
     );
     let event = Arc::new(LoggerEvent {
-        payload: Arc::new(logged),
+        payload: Arc::new(foreign_payload),
         dynamic_params: Arc::new(Json::Object(IndexMap::new())),
         litellm_metadata: Arc::new(IndexMap::new()),
         stream: false,
