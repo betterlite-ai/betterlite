@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
+use betterlite_auth::auth_limit_inputs::account::account_limits;
 use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -25,7 +26,6 @@ use betterlite_rate_limit::legacy_completion_accounting::success_event::{
     SuccessEvent, log_success_event,
 };
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::error::LegacyRateLimitError;
-use betterlite_rate_limit::windowed_admission::SlotIdGenerator;
 
 use super::super::convert::write_hidden_headers;
 use super::super::error::proxy_error;
@@ -46,7 +46,6 @@ pub struct LegacyHandler {
     pub(super) counters: Arc<dyn CounterCache>,
     pub(super) catalog: Arc<HandleDeploymentLimitCatalog>,
     pub(super) admitted: AdmittedCalls,
-    pub(super) call_ids: Arc<dyn SlotIdGenerator>,
 }
 
 #[async_trait]
@@ -101,27 +100,18 @@ impl ProxyCallback for LegacyHandler {
                 JsonValue::Object(request.metadata),
             );
         }
-        let known = data
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
+        let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
+        // the loggers find a request by the user_api_key in its metadata, and LiteLLM releases nothing without one
+        let key = account_limits(user_api_key_dict).hashed_api_key;
         if let Err(error) = outcome {
-            // a refused request reusing an admitted id must not release that request's slot when it fails
-            if let Some(refused) = known {
-                self.admitted.refuse(&refused);
+            if let Some(refused_key) = key {
+                self.admitted.refuse(refused_key, call_id);
             }
             return Err(admission_error(error));
         }
-        // the failure logger finds the admission by this id, and LiteLLM's proxy always sets one
-        let call_id = known.unwrap_or_else(|| {
-            let assigned = self.call_ids.next_slot_id();
-            let _previous = data.insert(
-                String::from("litellm_call_id"),
-                JsonValue::String(assigned.clone()),
-            );
-            assigned
-        });
-        self.admitted.admit(&call_id);
+        if let Some(admitted_key) = key {
+            self.admitted.admit(admitted_key, call_id);
+        }
         Ok(PreCallReturn::Unchanged)
     }
 
@@ -176,6 +166,7 @@ impl CallbackLogger for LegacyHandler {
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
         let call_id = events::json_text(call.call_details.get("litellm_call_id"));
+        let key = events::json_text(event.litellm_metadata.get("user_api_key"));
         let metadata = events::success_metadata(&event.litellm_metadata);
         let model_group = events::model_group(&call);
         let response = events::completion_response(&call.response);
@@ -190,8 +181,10 @@ impl CallbackLogger for LegacyHandler {
         };
         log_success_event(&self.admission.handler, self.counters.as_ref(), &success).await;
         // LiteLLM settles the request count in this logger alone, so its admission ends here
-        if let Some(known) = call_id {
-            let _settled = self.admitted.settle(known, Settlement::Success);
+        if let Some(settled_key) = key {
+            let _settled = self
+                .admitted
+                .settle(settled_key, call_id, Settlement::Success);
         }
         Ok(())
     }
@@ -202,13 +195,19 @@ impl CallbackLogger for LegacyHandler {
             .litellm_call_id
             .as_deref()
             .unwrap_or(payload.id.as_str());
-        if !self.admitted.settle(call_id, Settlement::Failure) {
-            return Ok(());
-        }
         let (user_api_key, global_max_parallel_requests) =
             events::failure_metadata(&event.litellm_metadata);
+        let Some(key) = user_api_key else {
+            return Ok(());
+        };
+        if !self
+            .admitted
+            .settle(key, Some(call_id), Settlement::Failure)
+        {
+            return Ok(());
+        }
         let failure = FailureEvent {
-            user_api_key,
+            user_api_key: Some(key),
             global_max_parallel_requests,
             // the admission count already proves admission, so the failure message must not skip the release
             exception: "",

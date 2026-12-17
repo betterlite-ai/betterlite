@@ -141,7 +141,7 @@ pub(super) fn hidden_headers(response: &JsonValue) -> Option<AdditionalHeaders> 
     let existing = additional.and_then(JsonValue::as_object);
     Some(
         existing
-            .and_then(|fields| object_from_map(fields).ok())
+            .and_then(|headers| object_from_map(headers).ok())
             .unwrap_or_default(),
     )
 }

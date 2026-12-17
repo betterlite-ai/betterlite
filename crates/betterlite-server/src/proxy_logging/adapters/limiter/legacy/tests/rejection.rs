@@ -3,15 +3,17 @@
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::LegacyCacheValue;
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::support::{
     LegacyFixture, admit, admitted_count, assert_rate_limit_rejection, auth, deliver_failure,
     delivery_options, exception, failure_metadata_for, fixture, flush_tasks, hashed_key, key_for,
-    read_entry, request, requests_for, run_pre_call, upstream_error,
+    read_entry, request, requests_for, run_pre_call, unnamed_admissions, upstream_error,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::adapters::limiter::error::proxy_error;
@@ -238,8 +240,89 @@ async fn legacy_rejected_call_leaves_admission_empty() {
         .await
         .expect_err("the zero limit refuses the call");
     assert_eq!(admitted_count(&fixture.limiter, "call-refused"), 0_usize);
-    let counts = fixture.limiter.handler.admitted.counts.lock();
-    assert!(counts.is_ok_and(|entries| entries.is_empty()));
+    let hash = hashed_key(&caller_auth);
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (0_usize, 0_usize)
+    );
+}
+
+struct KeysSharingACallId {
+    fixture: LegacyFixture,
+    admitted_hash: String,
+    admitted_failure: (ProxyHookError, IndexMap<String, Json>),
+    busy_hash: String,
+    refused_failure: (ProxyHookError, IndexMap<String, Json>),
+}
+
+// key A runs call-shared, key B is busy with call-busy and is refused when it reuses call-shared
+async fn keys_sharing_a_call_id() -> KeysSharingACallId {
+    let fixture = fixture();
+    let admitted_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let busy_auth = auth(r#"{"api_key":"key-2","max_parallel_requests":1}"#);
+    let admitted_hash = hashed_key(&admitted_auth);
+    let busy_hash = hashed_key(&busy_auth);
+    let _busy = admit_call(&fixture, &busy_auth, "call-busy").await;
+    let shared = admit_call(&fixture, &admitted_auth, "call-shared").await;
+    let refused_data = request(r#"{"model":"gpt-test","litellm_call_id":"call-shared"}"#);
+    let refused = run_pre_call(&fixture.limiter, &busy_auth, &refused_data)
+        .await
+        .expect_err("the busy key refuses the shared call id");
+    let admitted_metadata = failure_metadata_for(&shared, &admitted_hash);
+    let refused_metadata = failure_metadata_for(&refused_data, &busy_hash);
+    KeysSharingACallId {
+        fixture,
+        admitted_hash,
+        admitted_failure: (upstream_error("upstream failed"), admitted_metadata),
+        busy_hash,
+        refused_failure: (refused, refused_metadata),
+    }
+}
+
+#[tokio::test]
+async fn legacy_admitted_failure_first_with_another_key_sharing_its_call_id() {
+    let KeysSharingACallId {
+        fixture,
+        admitted_hash,
+        admitted_failure,
+        busy_hash,
+        refused_failure,
+    } = keys_sharing_a_call_id().await;
+    let options = delivery_options("call-shared", &[]);
+    let admitted_key = key_for(&fixture.limiter, &admitted_hash);
+    let busy_key = key_for(&fixture.limiter, &busy_hash);
+    let (admitted_error, admitted_metadata) = admitted_failure;
+    let _admitted = deliver_failure(&fixture, &admitted_error, admitted_metadata, &options).await;
+    assert_eq!(requests_for(&fixture.limiter, &admitted_key).await, 0);
+    assert_eq!(requests_for(&fixture.limiter, &busy_key).await, 1);
+    let (refused_error, refused_metadata) = refused_failure;
+    let _refused = deliver_failure(&fixture, &refused_error, refused_metadata, &options).await;
+    assert_eq!(requests_for(&fixture.limiter, &admitted_key).await, 0);
+    assert_eq!(requests_for(&fixture.limiter, &busy_key).await, 1);
+    assert_eq!(admitted_count(&fixture.limiter, "call-busy"), 1_usize);
+}
+
+#[tokio::test]
+async fn legacy_refused_failure_first_with_another_key_sharing_its_call_id() {
+    let KeysSharingACallId {
+        fixture,
+        admitted_hash,
+        admitted_failure,
+        busy_hash,
+        refused_failure,
+    } = keys_sharing_a_call_id().await;
+    let options = delivery_options("call-shared", &[]);
+    let admitted_key = key_for(&fixture.limiter, &admitted_hash);
+    let busy_key = key_for(&fixture.limiter, &busy_hash);
+    let (refused_error, refused_metadata) = refused_failure;
+    let _refused = deliver_failure(&fixture, &refused_error, refused_metadata, &options).await;
+    assert_eq!(requests_for(&fixture.limiter, &admitted_key).await, 1);
+    assert_eq!(requests_for(&fixture.limiter, &busy_key).await, 1);
+    let (admitted_error, admitted_metadata) = admitted_failure;
+    let _admitted = deliver_failure(&fixture, &admitted_error, admitted_metadata, &options).await;
+    assert_eq!(requests_for(&fixture.limiter, &admitted_key).await, 0);
+    assert_eq!(requests_for(&fixture.limiter, &busy_key).await, 1);
+    assert_eq!(admitted_count(&fixture.limiter, "call-busy"), 1_usize);
 }
 
 #[tokio::test]

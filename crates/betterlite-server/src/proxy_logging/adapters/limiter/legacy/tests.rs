@@ -564,7 +564,7 @@ async fn legacy_success_logger_ignores_an_event_without_user_api_key() {
 }
 
 #[tokio::test]
-async fn legacy_failure_logger_skips_release_without_key_and_clears_admission() {
+async fn legacy_failure_logger_without_key_releases_and_settles_nothing() {
     let fixture = fixture();
     let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
@@ -586,7 +586,7 @@ async fn legacy_failure_logger_skips_release_without_key_and_clears_admission() 
         .await
         .expect("the failure logs");
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 0_usize);
+    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 1_usize);
 }
 
 #[tokio::test]

@@ -342,11 +342,21 @@ pub(super) async fn expect_success_counters(limiter: &LegacyLimiter, hash: &str,
 
 pub(super) fn admitted_count(limiter: &LegacyLimiter, call_id: &str) -> usize {
     let admitted = &limiter.handler.admitted;
-    let counts = admitted
-        .counts
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    counts.get(call_id).map_or(0_usize, |entry| entry.admitted)
+    let keys = admitted.keys.lock().unwrap_or_else(PoisonError::into_inner);
+    keys.values()
+        .filter_map(|calls| calls.named.get(call_id))
+        .map(|counts| counts.admitted)
+        .sum()
+}
+
+// admissions without a call id under one key, and how many keys the handler still tracks
+pub(super) fn unnamed_admissions(limiter: &LegacyLimiter, key: &str) -> (usize, usize) {
+    let admitted = &limiter.handler.admitted;
+    let keys = admitted.keys.lock().unwrap_or_else(PoisonError::into_inner);
+    let unnamed = keys
+        .get(key)
+        .map_or(0_usize, |calls| calls.unnamed.admitted);
+    (unnamed, keys.len())
 }
 
 pub(super) fn exception(error: ProxyHookError) -> ProxyException {

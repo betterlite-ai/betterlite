@@ -30,7 +30,6 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::verbose::{
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::{
     LegacyHandlerFields, LegacyRateLimitHandler,
 };
-use betterlite_rate_limit::windowed_admission::UuidSlotIds;
 use indexmap::IndexMap;
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
@@ -116,7 +115,6 @@ fn wire_limiter(
         counters,
         catalog: Arc::clone(&catalog),
         admitted: AdmittedCalls::default(),
-        call_ids: Arc::new(UuidSlotIds),
     });
     let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);

@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::LegacyCacheValue;
@@ -12,7 +11,7 @@ use super::support::{
     LegacyFixture, admit, admitted_count, auth, decision, deliver_failure, delivered_event,
     delivery_options, details, entries, exception, failure_metadata_for, fixture, flush_tasks,
     hashed_key, key_for, payload_for_call, read_entry, request, requests_for, response,
-    run_pre_call, run_pre_call_with_callbacks, success_call, upstream_error,
+    run_pre_call, run_pre_call_with_callbacks, success_call, unnamed_admissions, upstream_error,
 };
 use crate::proxy_logging::adapters::limiter::support_guardrails::rejecting_guardrail;
 
@@ -264,14 +263,9 @@ async fn legacy_success_drops_a_pending_reused_id_refusal() {
     )
     .await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert!(
-        fixture
-            .limiter
-            .handler
-            .admitted
-            .counts
-            .lock()
-            .is_ok_and(|counts| counts.is_empty())
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (0_usize, 0_usize)
     );
 }
 
@@ -285,26 +279,49 @@ async fn legacy_failure_logger_releases_call_without_id_when_logging_assigns_one
         .await
         .expect("the pre-call walk admits the request");
     flush_tasks(&fixture.tasks).await;
-    let assigned = admitted
-        .get("litellm_call_id")
-        .and_then(JsonValue::as_str)
-        .expect("the admission assigns a call id")
-        .to_owned();
-    let other = admit_data(&fixture, &caller_auth, r#"{"model":"gpt-test"}"#).await;
-    assert_ne!(
-        other.get("litellm_call_id"),
-        admitted.get("litellm_call_id")
+    assert_eq!(admitted, idless);
+    let _other = admit_data(&fixture, &caller_auth, r#"{"model":"gpt-test"}"#).await;
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (2_usize, 1_usize)
     );
-    assert_eq!(admitted_count(&fixture.limiter, &assigned), 1_usize);
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
     let _event = deliver_failure(
         &fixture,
         &upstream_error("upstream failed"),
         failure_metadata_for(&admitted, &hash),
-        &delivery_options(&assigned, &[]),
+        &delivery_options("logger-assigned-id", &[]),
     )
     .await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(admitted_count(&fixture.limiter, &assigned), 0_usize);
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (1_usize, 1_usize)
+    );
+}
+
+#[tokio::test]
+async fn legacy_repeated_successes_of_requests_without_call_id_leave_no_entries() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
+    let hash = hashed_key(&caller_auth);
+    let _first = admit_data(&fixture, &caller_auth, r#"{"model":"gpt-test"}"#).await;
+    let _second = admit_data(&fixture, &caller_auth, r#"{"model":"gpt-test"}"#).await;
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (2_usize, 1_usize)
+    );
+    log_success(&fixture, "mcp-tool-first", &hash, &[]).await;
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (1_usize, 1_usize)
+    );
+    log_success(&fixture, "mcp-tool-second", &hash, &[]).await;
+    assert_eq!(
+        unnamed_admissions(&fixture.limiter, &hash),
+        (0_usize, 0_usize)
+    );
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }

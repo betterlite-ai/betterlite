@@ -162,7 +162,7 @@ impl ProxyCallback for RejectingGuardrail {
         HookOverrides::default()
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "RejectingGuardrail"
     }
 
