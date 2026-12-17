@@ -91,13 +91,15 @@ fn request(
 fn object_at<'data>(data: &'data Object, name: &str) -> Option<&'data Object> {
     match data.get(name) {
         Some(GuardrailValue::Object(entries)) => Some(entries),
-        Some(GuardrailValue::Null)
-        | Some(GuardrailValue::Boolean(_))
-        | Some(GuardrailValue::SignedInteger(_))
-        | Some(GuardrailValue::UnsignedInteger(_))
-        | Some(GuardrailValue::Decimal(_))
-        | Some(GuardrailValue::Text(_))
-        | Some(GuardrailValue::Array(_))
+        Some(
+            GuardrailValue::Null
+            | GuardrailValue::Boolean(_)
+            | GuardrailValue::SignedInteger(_)
+            | GuardrailValue::UnsignedInteger(_)
+            | GuardrailValue::Decimal(_)
+            | GuardrailValue::Text(_)
+            | GuardrailValue::Array(_),
+        )
         | None => None,
     }
 }
@@ -116,7 +118,13 @@ fn text_array(value: Option<&GuardrailValue>) -> Option<Vec<String>> {
         .iter()
         .filter_map(|item| match item {
             GuardrailValue::Text(name) => Some(name.clone()),
-            _ => None,
+            GuardrailValue::Null
+            | GuardrailValue::Boolean(_)
+            | GuardrailValue::SignedInteger(_)
+            | GuardrailValue::UnsignedInteger(_)
+            | GuardrailValue::Decimal(_)
+            | GuardrailValue::Array(_)
+            | GuardrailValue::Object(_) => None,
         })
         .collect();
     (!names.is_empty()).then_some(names)
