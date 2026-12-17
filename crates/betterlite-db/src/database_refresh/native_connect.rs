@@ -22,17 +22,28 @@ pub const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 type SessionFuture<'connector> =
     Pin<Box<dyn Future<Output = Result<(Client, JoinHandle<()>), Error>> + Send + 'connector>>;
 
+pub type RefreshCheck = Arc<dyn Fn() + Send + Sync>;
+
 // deadpool's Manager keeps the Config it was built with, so each new session reads the options current at that moment instead.
 #[derive(Clone)]
 pub struct NativeConnector {
     pub(crate) current: Arc<Mutex<Arc<NativeConnectionOptions>>>,
     pub(crate) sessions: TaskTracker,
+    refresh_check: Arc<Mutex<Option<RefreshCheck>>>,
 }
 
 impl Connect for NativeConnector {
     fn connect(&self, _built_with: &Config) -> SessionFuture<'_> {
         let options = Arc::clone(&self.current.lock().unwrap_or_else(PoisonError::into_inner));
+        let check = self
+            .refresh_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         Box::pin(async move {
+            if let Some(refresh) = check {
+                refresh();
+            }
             let (client, connection) = options.config.connect(options.tls.clone()).await?;
             // the session's wrapper aborts this task when deadpool drops the session
             let task = self.sessions.spawn(connection.unwrap_or_else(
@@ -48,6 +59,7 @@ pub(super) fn native_manager(options: NativeConnectionOptions) -> (Manager, Nati
     let connector = NativeConnector {
         current: Arc::new(Mutex::new(Arc::new(options))),
         sessions: TaskTracker::new(),
+        refresh_check: Arc::new(Mutex::new(None)),
     };
     let manager = Manager::from_connect(built_with, connector.clone(), ManagerConfig::default());
     (manager, connector)
@@ -59,9 +71,19 @@ pub trait NativeUrlSwitch: Send + Sync {
         &'pool self,
         url: &'pool SecretString,
     ) -> PoolFuture<'pool, (), NativePoolError>;
+
+    fn install_refresh_check(&self, check: RefreshCheck);
 }
 
 impl NativeUrlSwitch for NativePool {
+    fn install_refresh_check(&self, check: RefreshCheck) {
+        *self
+            .connector
+            .refresh_check
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(check);
+    }
+
     fn switch_url<'pool>(
         &'pool self,
         url: &'pool SecretString,
