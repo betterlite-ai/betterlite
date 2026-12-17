@@ -1,6 +1,7 @@
 pub mod callbacks;
 pub mod correlation;
 pub mod events;
+pub mod parked_stream;
 pub mod pricing;
 pub mod types;
 pub mod updates;
@@ -21,6 +22,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use self::correlation::{CorrelationOwnership, CorrelationSetup, apply_correlation};
+use self::parked_stream::{ParkedAssembled, ParkedStream};
 use self::types::{
     CallbackPolicy, CostState, DeferredLogging, DynamicCallbacks, Messages, RequestLoggingFlags,
 };
@@ -103,6 +105,7 @@ pub struct LoggingState {
     pub shadow_eval_request_snapshot: Option<Arc<GuardrailRequestSnapshot>>,
     pub correlation: CorrelationOwnership,
     pub deferred: DeferredLogging,
+    pub parked: ParkedStream,
     pub callback_policy: CallbackPolicy,
     // the request's OTel slot, captured once so the four logging handlers can re-enter it off the request task
     pub request_slot: Option<Arc<RequestSlot>>,
@@ -193,9 +196,22 @@ impl LoggingState {
             streamed_anthropic_message_id: None,
             shadow_eval_request_snapshot: None,
             deferred: DeferredLogging::default(),
+            parked: ParkedStream::default(),
             callback_policy: init.callback_policy,
             request_slot: ACTIVE_REQUEST_SLOT.try_with(Arc::clone).ok(),
         })
+    }
+
+    // CustomStreamWrapper parks instead of scheduling only while post-call guardrails armed a completion
+    pub fn park_assembled(&mut self, response: Json, cache_hit: Option<bool>) -> bool {
+        if self.parked.on_complete.is_none() {
+            return false;
+        }
+        self.parked.assembled = Some(ParkedAssembled {
+            response,
+            cache_hit,
+        });
+        true
     }
 }
 
