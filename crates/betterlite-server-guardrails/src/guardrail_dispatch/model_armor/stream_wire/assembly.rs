@@ -47,7 +47,7 @@ pub(super) fn assemble_chat(chunks: &[Chunk]) -> Option<Assembly> {
         records.push(serde_json::from_str::<SteamChunk>(&encoded).ok()?);
     }
     let counter = CollectedCounter::bundled()?;
-    let response = assemble_collected(&records, &counter, unix_seconds()).ok()?;
+    let response = assemble_collected(&records, &counter, unix_seconds()).ok()??;
     let response_json = serde_json::to_string(&response).ok()?;
     let value: GuardrailValue = serde_json::from_str(&response_json).ok()?;
     match response {
@@ -106,7 +106,7 @@ pub(super) fn assemble_anthropic(chunks: &[Chunk]) -> Option<Assembly> {
         records.push(anthropic_record(event, &mut converter, now)?);
     }
     let counter = CollectedCounter::bundled()?;
-    let response = assemble_collected(&records, &counter, now).ok()?;
+    let response = assemble_collected(&records, &counter, now).ok()??;
     let Response::Chat(chat) = response else {
         return None;
     };

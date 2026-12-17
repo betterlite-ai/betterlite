@@ -249,9 +249,9 @@ pub(super) async fn armor_for(
     let sink = Arc::new(RecordingSink::default());
     let executor = Arc::new(FakeExecutor::scripted(tokens));
     let mut settings = ports();
-    let sink_port: Arc<dyn GuardrailSpanSink + Send + Sync> = Arc::clone(&sink);
+    let sink_port: Arc<dyn GuardrailSpanSink + Send + Sync> = sink.clone();
     settings.sink = sink_port;
-    let executor_port: Arc<dyn CredentialExecutor> = Arc::clone(&executor);
+    let executor_port: Arc<dyn CredentialExecutor> = executor.clone();
     settings.vertex.executor = executor_port;
     let (held, store) = runtime(settings);
     install(&held, "armor", &params).await;

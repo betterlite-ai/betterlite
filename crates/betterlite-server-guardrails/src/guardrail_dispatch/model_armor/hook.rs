@@ -56,7 +56,7 @@ impl HookState {
         }
     }
 
-    const fn context<'call>(
+    fn context<'call>(
         &'call mut self,
         sink: &'call (dyn GuardrailSpanSink + Sync),
         log_target: Option<&'call mut GuardrailLogTarget>,
@@ -101,7 +101,7 @@ fn hook_failure(error: HookError<ArmorTokenError>) -> GuardrailFailure {
 }
 
 impl ModelArmorVendor {
-    const fn hooks(&self) -> ModelArmorHooks<'_, VertexArmorTokens> {
+    fn hooks(&self) -> ModelArmorHooks<'_, VertexArmorTokens> {
         ModelArmorHooks {
             guardrail: &self.guardrail,
             transport: &self.transport,
@@ -138,7 +138,7 @@ macro_rules! forward_request_hook {
         ) -> HookFuture<'call, $output> {
             Box::pin(async move {
                 self.run_request_hook(data, call_type, $phase).await?;
-                $result
+                $result(data)
             })
         }
     };
@@ -177,14 +177,14 @@ impl VendorHook for ModelArmorVendor {
         &'call UserAPIKeyAuth,
         PreCallOutcome,
         RequestPhase::PreCall,
-        Ok(PreCallOutcome::Data(data.clone()))
+        |data| Ok(PreCallOutcome::Data(data.clone()))
     );
     forward_request_hook!(
         moderation,
         Option<&'call UserAPIKeyAuth>,
         (),
         RequestPhase::Moderation,
-        Ok(())
+        |_data| Ok(())
     );
 
     fn post_call_success<'call>(

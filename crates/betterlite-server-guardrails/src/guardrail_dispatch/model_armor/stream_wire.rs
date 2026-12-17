@@ -71,14 +71,14 @@ impl<'wire> ArmorStreamWire<'wire> {
     }
 }
 
-pub(super) const fn from_stream_item(item: StreamItem) -> Chunk {
+pub(super) fn from_stream_item(item: StreamItem) -> Chunk {
     match item {
         StreamItem::Json(value) => Chunk::Json(value),
         StreamItem::Bytes(bytes) => Chunk::Bytes(bytes),
     }
 }
 
-pub(super) const fn to_stream_item(chunk: Chunk) -> StreamItem {
+pub(super) fn to_stream_item(chunk: Chunk) -> StreamItem {
     match chunk {
         Chunk::Json(value) => StreamItem::Json(value),
         Chunk::Bytes(bytes) => StreamItem::Bytes(bytes),

@@ -750,7 +750,7 @@ async fn armor_stream_rewrites_sanitized_chat_response() {
     assert_eq!(at(body, "id"), Some(&text("chatcmpl-1")));
     assert_eq!(
         at(body, "created"),
-        Some(&GuardrailValue::SignedInteger(1700000000))
+        Some(&GuardrailValue::SignedInteger(1_700_000_000))
     );
     assert_eq!(at(body, "model"), Some(&text("gpt-4o")));
     assert!(matches!(at(body, "usage"), Some(GuardrailValue::Object(_))));
