@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::sync::{Mutex, PoisonError};
 
 // a callback that never comes leaves its id behind, so past this many ids the oldest admission is forgotten
@@ -21,6 +22,7 @@ pub(super) struct KeyCalls {
 #[derive(Debug, Default)]
 pub(super) struct Ledger {
     pub(super) keys: BTreeMap<String, KeyCalls>,
+    tracked: usize,
     admissions: u64,
 }
 
@@ -45,20 +47,27 @@ pub(super) struct AdmittedCalls {
 
 impl AdmittedCalls {
     pub(super) fn admit(&self, key: &str, call_id: Option<&str>) {
-        let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        let ledger = &mut *guard;
         let order = ledger.admissions;
         ledger.admissions = order.wrapping_add(1_u64);
         let calls = ledger.keys.entry(key.to_owned()).or_default();
-        let counts = call_id.map_or(&mut calls.unnamed, |known| {
-            calls.named.entry(known.to_owned()).or_insert(CallCounts {
-                admitted: 0_usize,
-                refused: 0_usize,
-                order,
-            })
-        });
+        let counts = match call_id {
+            None => &mut calls.unnamed,
+            Some(known) => match calls.named.entry(known.to_owned()) {
+                Entry::Occupied(held) => held.into_mut(),
+                Entry::Vacant(fresh) => {
+                    ledger.tracked = ledger.tracked.saturating_add(1_usize);
+                    fresh.insert(CallCounts {
+                        admitted: 0_usize,
+                        refused: 0_usize,
+                        order,
+                    })
+                }
+            },
+        };
         counts.admitted = counts.admitted.saturating_add(1_usize);
-        let tracked: usize = ledger.keys.values().map(|held| held.named.len()).sum();
-        if tracked > self.capacity {
+        if ledger.tracked > self.capacity {
             let oldest = ledger
                 .keys
                 .iter()
@@ -73,7 +82,7 @@ impl AdmittedCalls {
                 ledger.forget(&evicted_key, Some(evicted_id.as_str()));
             }
         }
-        drop(ledger);
+        drop(guard);
     }
 
     // a refusal counts only where its failure would land on a request of the same key still in flight
@@ -91,39 +100,14 @@ impl AdmittedCalls {
         drop(ledger);
     }
 
-    // answers whether the logged request held an admission of this key
+    // a failure settles a pending refusal before it releases anything
     pub(super) fn settle(&self, key: &str, logged: Logged<'_>) -> bool {
         let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
-        let settled = ledger.settle(key, logged);
-        drop(ledger);
-        settled
-    }
-
-    // a callback without user_api_key releases no counter, yet its request is over when one key alone holds its id
-    pub(super) fn retire(&self, logged: Logged<'_>) {
-        let Some(call_id) = logged.call_id else {
-            return;
-        };
-        let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut holders = ledger
-            .keys
-            .iter()
-            .filter(|(_held_key, held)| held.named.contains_key(call_id))
-            .map(|(held_key, _held)| held_key.clone());
-        if let (Some(only), None) = (holders.next(), holders.next()) {
-            let _settled = ledger.settle(&only, logged);
-        }
-        drop(ledger);
-    }
-}
-
-impl Ledger {
-    // a failure settles a pending refusal first; an unknown id falls back to the id-less count only for MCP tool calls
-    fn settle(&mut self, key: &str, logged: Logged<'_>) -> bool {
-        let Some(calls) = self.keys.get_mut(key) else {
+        let Some(calls) = ledger.keys.get_mut(key) else {
             return false;
         };
         let named = logged.call_id.and_then(|known| calls.named.get_mut(known));
+        // only an MCP tool call can be the id-less precheck; a late callback of anything else must not free its slot
         let counts = if let Some(found) = named {
             found
         } else if logged.call_id.is_none() || logged.tool_call {
@@ -141,18 +125,43 @@ impl Ledger {
         counts.admitted = counts.admitted.saturating_sub(1_usize);
         if counts.admitted == 0_usize {
             counts.refused = 0_usize;
-            self.forget(key, logged.call_id);
+            ledger.forget(key, logged.call_id);
         }
+        drop(ledger);
         true
     }
 
-    // ends a finished or evicted id, and the key once nothing of it is in flight
+    // a callback without user_api_key releases no counter, yet its request is over when one key alone holds its id
+    pub(super) fn retire(&self, logged: Logged<'_>) {
+        let Some(call_id) = logged.call_id else {
+            return;
+        };
+        let ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut holders = ledger
+            .keys
+            .iter()
+            .filter(|(_held_key, held)| held.named.contains_key(call_id))
+            .map(|(held_key, _held)| held_key.clone());
+        let only = match (holders.next(), holders.next()) {
+            (Some(holder), None) => Some(holder),
+            (Some(_), Some(_)) | (None, _) => None,
+        };
+        drop(ledger);
+        if let Some(holder) = only {
+            let _settled = self.settle(&holder, logged);
+        }
+    }
+}
+
+impl Ledger {
     fn forget(&mut self, key: &str, call_id: Option<&str>) {
         let Some(calls) = self.keys.get_mut(key) else {
             return;
         };
-        if let Some(known) = call_id {
-            let _removed = calls.named.remove(known);
+        if let Some(known) = call_id
+            && calls.named.remove(known).is_some()
+        {
+            self.tracked = self.tracked.saturating_sub(1_usize);
         }
         if calls.named.is_empty() && calls.unnamed.admitted == 0_usize {
             let _emptied = self.keys.remove(key);
