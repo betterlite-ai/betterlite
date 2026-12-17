@@ -17,6 +17,7 @@ use betterlite_core::guardrails::model_armor::streams::wire::{
 };
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_guardrails::anthropic_sse::error::AnthropicSseError;
+use betterlite_guardrails::anthropic_sse::error_frames::anthropic_sse_error_frames;
 use betterlite_guardrails::anthropic_sse::is_anthropic_sse_stream::is_anthropic_sse_stream;
 use betterlite_guardrails::anthropic_sse::is_sse_error_stream::is_sse_error_stream;
 use betterlite_guardrails::model_armor::config::ModelArmorGuardrail;
@@ -84,10 +85,6 @@ pub(super) const fn to_stream_item(chunk: Chunk) -> StreamItem {
     }
 }
 
-fn stream_items(chunks: &[Chunk]) -> Vec<StreamItem> {
-    chunks.iter().cloned().map(to_stream_item).collect()
-}
-
 fn verdict(armor: &GuardrailValue) -> SanitizeResponse {
     serde_json::to_string(armor)
         .ok()
@@ -99,11 +96,13 @@ impl StreamWire for ArmorStreamWire<'_> {
     type Failure = StreamFailure;
 
     fn is_anthropic_sse(&self, chunks: &[Chunk]) -> bool {
-        is_anthropic_sse_stream(&stream_items(chunks))
+        let items: Vec<StreamItem> = chunks.iter().cloned().map(to_stream_item).collect();
+        is_anthropic_sse_stream(&items)
     }
 
     fn is_sse_error(&self, chunks: &[Chunk]) -> bool {
-        is_sse_error_stream(&stream_items(chunks))
+        let items: Vec<StreamItem> = chunks.iter().cloned().map(to_stream_item).collect();
+        is_sse_error_stream(&items)
     }
 
     fn assemble_chat(&self, chunks: &[Chunk]) -> impl Future<Output = Option<Assembly>> + Send {
@@ -178,7 +177,8 @@ impl StreamWire for ArmorStreamWire<'_> {
     }
 
     fn anthropic_error_frames(&self, message: &str) -> Result<Vec<Chunk>, StreamFailure> {
-        errors::anthropic_frames(message)
+        let frames = anthropic_sse_error_frames(message).map_err(StreamFailure::Anthropic)?;
+        Ok(frames.into_iter().map(Chunk::Bytes).collect())
     }
 
     fn responses_error_items(&self, error: &HttpError) -> Option<Vec<Chunk>> {

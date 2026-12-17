@@ -9,7 +9,6 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_message_scope::Object;
-use betterlite_guardrails::guardrail_records::error::GuardrailRecordError;
 use betterlite_guardrails::guardrail_records::invocation::{
     GuardrailHookName, GuardrailInvocation,
 };
@@ -37,16 +36,54 @@ pub(super) struct ModelArmorVendor {
     pub(super) sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
 }
 
-fn invocation_failure(error: GuardrailRecordError) -> GuardrailFailure {
-    GuardrailFailure::Other(error.to_string())
+struct HookState {
+    invocation: GuardrailInvocation,
+    suppressed: BTreeSet<String>,
 }
 
-fn start_invocation(
-    hook: GuardrailHookName,
-    data: &Object,
-    inputs: Option<&GuardrailApiInputs>,
-) -> Result<GuardrailInvocation, GuardrailFailure> {
-    GuardrailInvocation::begin(hook, data, inputs, SystemTime::now()).map_err(invocation_failure)
+impl HookState {
+    fn begin(
+        hook: GuardrailHookName,
+        data: &Object,
+        inputs: Option<&GuardrailApiInputs>,
+    ) -> Result<Self, GuardrailFailure> {
+        match GuardrailInvocation::begin(hook, data, inputs, SystemTime::now()) {
+            Ok(invocation) => Ok(Self {
+                invocation,
+                suppressed: BTreeSet::new(),
+            }),
+            Err(error) => Err(GuardrailFailure::Other(error.to_string())),
+        }
+    }
+
+    const fn context<'call>(
+        &'call mut self,
+        sink: &'call (dyn GuardrailSpanSink + Sync),
+        log_target: Option<&'call mut GuardrailLogTarget>,
+    ) -> HookContext<'call> {
+        HookContext {
+            suppressed: &self.suppressed,
+            invocation: &mut self.invocation,
+            sink,
+            log_target,
+            model_call_details: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RequestPhase {
+    PreCall,
+    Moderation,
+}
+
+impl RequestPhase {
+    const fn hook_name(self) -> GuardrailHookName {
+        match self {
+            Self::PreCall => GuardrailHookName::PreCall,
+            Self::Moderation => GuardrailHookName::Moderation,
+        }
+    }
 }
 
 fn hook_failure(error: HookError<ArmorTokenError>) -> GuardrailFailure {
@@ -72,6 +109,22 @@ impl ModelArmorVendor {
             skip_unscannable_attachments: self.skip_unscannable_attachments,
             clock: SystemTime::now,
         }
+    }
+
+    async fn run_request_hook(
+        &self,
+        data: &mut Object,
+        call_type: &str,
+        phase: RequestPhase,
+    ) -> Result<(), GuardrailFailure> {
+        let mut state = HookState::begin(phase.hook_name(), data, None)?;
+        let mut context = state.context(self.sink.as_ref(), None);
+        let hooks = self.hooks();
+        let outcome = match phase {
+            RequestPhase::PreCall => hooks.pre_call(data, Some(call_type), &mut context).await,
+            RequestPhase::Moderation => hooks.moderation(data, Some(call_type), &mut context).await,
+        };
+        outcome.map_err(hook_failure)
     }
 }
 
@@ -110,19 +163,8 @@ impl VendorHook for ModelArmorVendor {
         call_type: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async move {
-            let mut invocation = start_invocation(GuardrailHookName::PreCall, data, None)?;
-            let suppressed = BTreeSet::new();
-            let mut context = HookContext {
-                suppressed: &suppressed,
-                invocation: &mut invocation,
-                sink: self.sink.as_ref(),
-                log_target: None,
-                model_call_details: None,
-            };
-            self.hooks()
-                .pre_call(data, Some(call_type), &mut context)
-                .await
-                .map_err(hook_failure)?;
+            self.run_request_hook(data, call_type, RequestPhase::PreCall)
+                .await?;
             Ok(PreCallOutcome::Data(data.clone()))
         })
     }
@@ -134,19 +176,8 @@ impl VendorHook for ModelArmorVendor {
         call_type: &'call str,
     ) -> HookFuture<'call, ()> {
         Box::pin(async move {
-            let mut invocation = start_invocation(GuardrailHookName::Moderation, data, None)?;
-            let suppressed = BTreeSet::new();
-            let mut context = HookContext {
-                suppressed: &suppressed,
-                invocation: &mut invocation,
-                sink: self.sink.as_ref(),
-                log_target: None,
-                model_call_details: None,
-            };
-            self.hooks()
-                .moderation(data, Some(call_type), &mut context)
+            self.run_request_hook(data, call_type, RequestPhase::Moderation)
                 .await
-                .map_err(hook_failure)
         })
     }
 
@@ -158,15 +189,8 @@ impl VendorHook for ModelArmorVendor {
     ) -> HookFuture<'call, Option<GuardrailValue>> {
         Box::pin(async move {
             let mut call = call_response::parse(response);
-            let mut invocation = start_invocation(GuardrailHookName::PostCallSuccess, data, None)?;
-            let suppressed = BTreeSet::new();
-            let mut context = HookContext {
-                suppressed: &suppressed,
-                invocation: &mut invocation,
-                sink: self.sink.as_ref(),
-                log_target: None,
-                model_call_details: None,
-            };
+            let mut state = HookState::begin(GuardrailHookName::PostCallSuccess, data, None)?;
+            let mut context = state.context(self.sink.as_ref(), None);
             self.hooks()
                 .post_call_success(data, &mut call, &mut context)
                 .await
@@ -206,16 +230,9 @@ impl VendorHook for ModelArmorVendor {
         log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
         Box::pin(async move {
-            let mut invocation =
-                start_invocation(GuardrailHookName::ApplyGuardrail, data, Some(&inputs))?;
-            let suppressed = BTreeSet::new();
-            let mut context = HookContext {
-                suppressed: &suppressed,
-                invocation: &mut invocation,
-                sink: self.sink.as_ref(),
-                log_target: log,
-                model_call_details: None,
-            };
+            let mut state =
+                HookState::begin(GuardrailHookName::ApplyGuardrail, data, Some(&inputs))?;
+            let mut context = state.context(self.sink.as_ref(), log);
             self.hooks()
                 .apply_guardrail(inputs, data, input_type, &mut context)
                 .await

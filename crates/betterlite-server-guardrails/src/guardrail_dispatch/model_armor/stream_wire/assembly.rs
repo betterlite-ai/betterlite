@@ -8,6 +8,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::api::responses_tool_namespaces::values::Fields;
 use betterlite_core::guardrails::model_armor::streams::assembly::Assembly;
 use betterlite_core::guardrails::model_armor::streams::chunk::Chunk;
+use betterlite_core::guardrails::streaming_rewrite::shapes::StreamItem;
 use betterlite_guardrails::anthropic_sse::sse_stream::{
     anthropic_message_start, joined_sse_stream, parsed_sse_events,
 };
@@ -17,7 +18,7 @@ use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::streamed_response_assembly::records::Chunk as SteamChunk;
 use betterlite_streaming::streamed_response_assembly::response::Response;
 
-use super::stream_items;
+use super::to_stream_item;
 
 struct ZeroReasoning;
 
@@ -36,11 +37,6 @@ fn unix_seconds() -> i64 {
     i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
 }
 
-fn assemble_records(records: &[SteamChunk], now: i64) -> Option<Response> {
-    let counter = CollectedCounter::bundled()?;
-    assemble_collected(records, &counter, now).ok()?
-}
-
 pub(super) fn assemble_chat(chunks: &[Chunk]) -> Option<Assembly> {
     let mut records = Vec::with_capacity(chunks.len());
     for chunk in chunks {
@@ -50,7 +46,8 @@ pub(super) fn assemble_chat(chunks: &[Chunk]) -> Option<Assembly> {
         let encoded = serde_json::to_string(fields).ok()?;
         records.push(serde_json::from_str::<SteamChunk>(&encoded).ok()?);
     }
-    let response = assemble_records(&records, unix_seconds())?;
+    let counter = CollectedCounter::bundled()?;
+    let response = assemble_collected(&records, &counter, unix_seconds()).ok()?;
     let response_json = serde_json::to_string(&response).ok()?;
     let value: GuardrailValue = serde_json::from_str(&response_json).ok()?;
     match response {
@@ -94,7 +91,7 @@ fn restore_anthropic_identity(body: &mut GuardrailValue, message_start: &Fields)
 }
 
 pub(super) fn assemble_anthropic(chunks: &[Chunk]) -> Option<Assembly> {
-    let items = stream_items(chunks);
+    let items: Vec<StreamItem> = chunks.iter().cloned().map(to_stream_item).collect();
     let joined = joined_sse_stream(&items)?;
     let events = parsed_sse_events(&joined);
     let message_start = anthropic_message_start(&events)?;
@@ -108,7 +105,8 @@ pub(super) fn assemble_anthropic(chunks: &[Chunk]) -> Option<Assembly> {
     for event in &events {
         records.push(anthropic_record(event, &mut converter, now)?);
     }
-    let response = assemble_records(&records, now)?;
+    let counter = CollectedCounter::bundled()?;
+    let response = assemble_collected(&records, &counter, now).ok()?;
     let Response::Chat(chat) = response else {
         return None;
     };

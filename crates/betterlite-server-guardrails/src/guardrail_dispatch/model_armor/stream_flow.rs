@@ -2,36 +2,29 @@ use std::collections::BTreeSet;
 
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_core::guardrails::model_armor::streams::chunk::Chunk;
-use betterlite_core::guardrails::model_armor::streams::errors::StreamError;
 use betterlite_core::guardrails::model_armor::streams::hook::{
     StreamHook, StreamSettings, buffered_stream,
 };
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
-use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::model_armor::config::ModelArmorGuardrail;
 use tokio::sync::mpsc::{Receiver, Sender};
 
 use super::hook::ModelArmorVendor;
-use super::stream_wire::{ArmorStreamWire, StreamFailure, from_stream_item, to_stream_item};
-
-fn selection_failure(error: GuardrailSelectionError) -> GuardrailFailure {
-    GuardrailFailure::Other(error.to_string())
-}
-
-fn stream_failure(error: StreamError<StreamFailure>) -> GuardrailFailure {
-    GuardrailFailure::Other(error.to_string())
-}
+use super::stream_wire::{ArmorStreamWire, from_stream_item, to_stream_item};
 
 pub(super) fn selected(
     guardrail: &ModelArmorGuardrail,
     data: &Object,
 ) -> Result<bool, GuardrailFailure> {
-    guardrail
+    match guardrail
         .base
         .should_run_guardrail(data, GuardrailEventHooks::PostCall, &BTreeSet::new())
-        .map_err(selection_failure)
+    {
+        Ok(allowed) => Ok(allowed),
+        Err(error) => Err(GuardrailFailure::Other(error.to_string())),
+    }
 }
 
 pub(super) async fn collect(mut input: Receiver<StreamItem>) -> Vec<Chunk> {
@@ -71,7 +64,7 @@ pub(super) async fn run(
         .guardrail_name
         .as_deref()
         .unwrap_or_default();
-    buffered_stream(StreamHook {
+    let result = buffered_stream(StreamHook {
         wire: &wire,
         request_data: data,
         guardrail_name,
@@ -81,6 +74,9 @@ pub(super) async fn run(
         },
         chunks,
     })
-    .await
-    .map_err(stream_failure)
+    .await;
+    match result {
+        Ok(ready) => Ok(ready),
+        Err(error) => Err(GuardrailFailure::Other(error.to_string())),
+    }
 }
