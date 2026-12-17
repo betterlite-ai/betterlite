@@ -2,6 +2,7 @@ mod call_response;
 mod hook;
 mod stream_flow;
 mod stream_wire;
+mod tests;
 pub mod tokens;
 
 use std::sync::Arc;
