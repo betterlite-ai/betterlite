@@ -22,18 +22,18 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
-use betterlite_openai::speech::{
-    client::SpeechConnection, error::SpeechError, request::SpeechRequest,
-};
+use betterlite_openai::speech::client::SpeechConnection;
+use betterlite_openai::speech::error::SpeechError;
+use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::transcription::call::{
     TranscriptionCall, TranscriptionRequest, audio_transcriptions, finish_transcription,
 };
+use betterlite_openai::transcription::error::TranscriptionError;
 use betterlite_openai::transcription::logging::{
     TranscriptionLogger, TranscriptionPostCall, TranscriptionPreCall,
 };
-use betterlite_openai::transcription::{
-    error::TranscriptionError, reply::TranscriptionReply, transport::TranscriptionTransport,
-};
+use betterlite_openai::transcription::reply::TranscriptionReply;
+use betterlite_openai::transcription::transport::TranscriptionTransport;
 use betterlite_provider::compatible_providers_m_z::audio;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::studio_dispatch::MODEL_PREFIX;

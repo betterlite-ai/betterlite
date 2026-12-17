@@ -1,5 +1,5 @@
 mod counter;
-pub(crate) mod credential_cache;
+mod credential_cache;
 pub mod executor;
 pub(crate) mod tests;
 
@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::state::ServerState;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as EmbeddingSettings;
@@ -18,23 +17,31 @@ use betterlite_core::vertex_embedding_dispatch::{Pinned, VertexEmbeddingDispatch
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_openai::chat::deployment::vertex::VertexChatDispatch;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_provider::vertex_dispatch::execution::LegacyEncodingError;
+use betterlite_provider::vertex_dispatch::execution::{LegacyEncodingError, LegacyState};
+use betterlite_provider::vertex_dispatch::runtime::{CatalogLookup, VertexChatRuntime};
 use betterlite_provider::vertex_embedding_binding::calls::VertexEmbeddingCalls;
+use betterlite_provider::vertex_partner_dispatch::ProductionHandlers;
 use betterlite_redact::error::RedactionError;
+use betterlite_streaming::collected_assembly::silent::silent_hooks;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_vertex::credential_sources::sdk::{
     CredentialClock, GoogleAuth, HttpPolicy, SystemClock,
 };
+use betterlite_vertex::gemini_http::call::{Clients, VertexLlm};
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_refresh::CredentialRefresh;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
+pub(crate) use credential_cache::vertex_credential_cache;
+
+use super::provider_call::vertex_entry;
 use counter::RuntimeTextCounter;
 use executor::VertexCredentialExecutor;
 
@@ -48,6 +55,7 @@ pub enum VertexEmbeddingSetupError {
     #[error("the vertex logging redactor could not be built: {source}")] Redactor { #[source] source: RedactionError },
 }
 
+// None when no deployment is a vertex_ai one, so a config without Vertex builds no credential or tokenizer state
 pub fn vertex_embedding_calls(
     config: &Config,
     chat: &ChatExecutor,
@@ -78,8 +86,42 @@ pub fn vertex_embedding_calls(
     })))
 }
 
-pub(crate) use credential_cache::vertex_chat_runtime;
+// The vertex chat composition one ChatExecutor shares: the credential, cache and counter state its leaves read.
+pub fn vertex_chat_runtime(
+    config: &Config,
+    chat: &ChatExecutor,
+    tasks: &TaskTracker,
+    aws: &AwsCredentialChain,
+) -> Result<Option<Arc<dyn VertexChatDispatch>>, VertexEmbeddingSetupError> {
+    if chat
+        .deployments
+        .iter()
+        .any(|deployment| vertex_entry(deployment).is_some())
+    {
+        let mesh = vertex_mesh(config, chat, tasks, aws)?;
+        return chat_composition(mesh, config, chat).map(Some);
+    }
+    Ok(None)
+}
 
+fn chat_composition(
+    mesh: VertexMesh,
+    config: &Config,
+    chat: &ChatExecutor,
+) -> Result<Arc<dyn VertexChatDispatch>, VertexEmbeddingSetupError> {
+    let hooks = silent_hooks().map_err(|source| VertexEmbeddingSetupError::Redactor { source })?;
+    #[rustfmt::skip]
+    let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
+        catalog: Arc::clone(&mesh.catalog), capabilities: CatalogLookup { catalog: Arc::clone(&mesh.catalog) },
+        llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
+        transport: chat.client.clone(), fetcher: super::chat_fetcher(config, &chat.client)?, counter: Arc::new(mesh.counter),
+        hooks, partner: ProductionHandlers { credentials: CredentialCache::new(mesh.clock, mesh.executor) },
+        legacy: LegacyState::new(mesh.catalog.as_ref()).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
+    });
+    Ok(runtime)
+}
+
+// The credential, cache and counter state a Vertex chat or embedding dispatch built at startup shares.
 struct VertexMesh {
     catalog: Arc<ModelCatalog>,
     transport: Arc<ProxiedClient>,
@@ -111,6 +153,7 @@ fn vertex_mesh(
     Ok(mesh)
 }
 
+// The builder owns the only model-list zip; the pins fill the deployment seam by id.
 pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &EmbeddingSettings) {
     let Ok(pinned) = pinned_deployments(deployments, embedding) else {
         return;
@@ -143,6 +186,8 @@ pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &Embeddi
             .cloned();
     }
 }
+
+// both values of a pinned pair stay reachable: the first is the one the handler reads, the second the pop leaves in the options
 #[rustfmt::skip] fn aliased_text(options: &Extra, [primary, secondary]: [&'static str; 2]) -> (Option<String>, Option<&'static str>, Option<(&'static str, String)>) {
     let first = options.get(primary).and_then(option_text);
     let other = options.get(secondary).and_then(option_text);
@@ -152,6 +197,8 @@ pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &Embeddi
         (None, None) => (None, None, None),
     }
 }
+
+// the primary credential is the one the handler reads, and the secondary is the one a truthy primary leaves behind
 #[rustfmt::skip] fn aliased_credentials(credentials: &[(&'static str, ConfiguredCredentials)]) -> (Option<SecretString>, Option<&'static str>, Option<(&'static str, SecretString)>) {
     let first = credential_value(credentials, "vertex_credentials");
     let other = credential_value(credentials, "vertex_ai_credentials");
@@ -207,15 +254,7 @@ pub fn credential_parts(
     (clock, executor)
 }
 
-pub(crate) fn vertex_credential_cache(state: &ServerState) -> CredentialCache {
-    let (clock, executor) = credential_parts(
-        &state.config,
-        &state.executor.client,
-        &state.shared.aws_credentials,
-    );
-    CredentialCache::new(clock, executor)
-}
-
+// the media cache's 600-second entries need a clock that advances, so the fetcher reads the wall clock
 pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
     Arc::new(|| {
         SystemTime::now()
@@ -224,6 +263,7 @@ pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
     })
 }
 
+// The core pins plus the raw litellm_params they were read from, for the values the core pin drops.
 pub(crate) struct DeploymentPins {
     pub(crate) pins: Pinned,
     pub(crate) params: Extra,

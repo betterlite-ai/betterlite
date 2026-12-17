@@ -21,11 +21,9 @@ use betterlite_openai::speech::error::SpeechError;
 use betterlite_openai::speech::logging::{SpeechLogRecord, SpeechLogger};
 use betterlite_openai::speech::request::SpeechRequest;
 use betterlite_openai::speech::result::SpeechResponse;
-use betterlite_openai::transcription::{
-    call::TranscriptionRequest,
-    client::TranscriptionConnection,
-    config::{TranscriptionFamily, map_openai_params},
-};
+use betterlite_openai::transcription::call::TranscriptionRequest;
+use betterlite_openai::transcription::client::TranscriptionConnection;
+use betterlite_openai::transcription::config::{TranscriptionFamily, map_openai_params};
 use betterlite_provider::api::rerank_operations::logging;
 use betterlite_provider::vertex_media_dispatch::audio::{
     Audio as VertexAudio, AudioError as VertexAudioError,
@@ -129,13 +127,6 @@ fn environment(state: &ServerState) -> BTreeMap<String, String> {
     environment
 }
 
-pub(super) fn has_slug(model: &str, slugs: &[&str]) -> bool {
-    model
-        .split('/')
-        .next()
-        .is_some_and(|slug| slugs.contains(&slug))
-}
-
 pub(super) fn call_logging(
     state: &ServerState,
     call_type: &str,
@@ -165,6 +156,13 @@ pub(super) fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
         logger_fn: None,
         now: Utc::now().fixed_offset(),
     }
+}
+
+pub(super) fn has_slug(model: &str, slugs: &[&str]) -> bool {
+    model
+        .split('/')
+        .next()
+        .is_some_and(|slug| slugs.contains(&slug))
 }
 
 pub(super) async fn run_speech(
