@@ -90,35 +90,30 @@ pub(super) async fn scan_call(
     runtime: &ProductionHookRuntime,
     call: ScanCall<'_>,
 ) -> Result<GuardrailValue, HookFailure> {
-    let ScanCall {
-        source,
-        messages,
-        response,
-        request_data,
-        event,
-    } = call;
-    let wire_messages = messages
+    let wire_messages = call
+        .messages
         .map(|items| {
             convert::<Vec<WireMessage>, _>(items)
                 .ok_or_else(|| failed("the Bedrock scan messages could not be encoded"))
         })
         .transpose()?;
-    let wire_response = response
+    let wire_response = call
+        .response
         .map(|items| {
             convert::<ModelResponse, _>(items)
                 .ok_or_else(|| failed("the Bedrock scan response could not be decoded"))
         })
         .transpose()?;
     let scan = ChecksScan {
-        source: match source {
+        source: match call.source {
             ScanSource::Input => Source::Input,
             ScanSource::Output => Source::Output,
         },
         messages: wire_messages.as_deref(),
         response: wire_response.as_ref(),
-        logging_event_type: Some(event),
+        logging_event_type: Some(call.event),
     };
-    let mut invocation = runtime.invocation(request_data, None);
+    let mut invocation = runtime.invocation(call.request_data, None);
     let scanned = Box::pin(make_bedrock_api_request(
         &mut invocation,
         scan,
