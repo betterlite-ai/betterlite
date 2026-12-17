@@ -1,11 +1,20 @@
+mod apply_vendors;
+pub mod builtin_kinds;
 pub mod callback;
 pub mod classes;
 pub mod error;
+pub mod hook_errors;
 pub mod live;
+mod model_armor;
+mod pillar;
 mod pipeline;
+pub mod ports;
 mod responses;
 pub mod semantic;
 pub mod stream;
+#[cfg(test)]
+pub(super) mod test_ports;
 mod tests;
+pub mod vendor_hook;
 mod vendors;
 mod vigil;

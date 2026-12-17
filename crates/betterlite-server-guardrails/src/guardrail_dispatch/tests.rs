@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::future::pending;
 use std::sync::{Arc, Mutex};
 
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation,
@@ -34,6 +35,7 @@ use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_semantic::{EmbedError, Vector};
 use futures_util::future::BoxFuture;
 
+pub(super) use self::live_hooks::NoAssembly;
 use self::management::TestRows;
 use super::classes::{ClassStore, GuardrailClasses};
 use super::live::LiveGuardrail;
@@ -106,12 +108,16 @@ pub(super) fn runtime(ports: ClassPorts) -> (Arc<GuardrailRuntime<TestRows>>, Ar
     (Arc::new(runtime), classes)
 }
 
-const PERMISSION: &str = r#"{"guardrail":"tool_permission","mode":["pre_call","post_call"],"default_on":true,"run_in_parallel":true,"scan_raw_request":true}"#;
+pub(super) const PERMISSION: &str = r#"{"guardrail":"tool_permission","mode":["pre_call","post_call"],"default_on":true,"run_in_parallel":true,"scan_raw_request":true}"#;
 const POLICY: &str = r#"{"guardrail":"tool_policy","mode":"pre_call"}"#;
 const SEMANTIC: &str = concat!(
     r#"{"guardrail":"semantic_guard","mode":"pre_call","embedding_model":"guard-model","#,
     r#""custom_routes":[{"route_name":"alerts","utterances":["example"]}]}"#
 );
+
+pub(super) fn caller() -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
+}
 
 pub(super) fn row_named(id: &str, name: &str, params: &str) -> Guardrail {
     Guardrail {
@@ -138,7 +144,7 @@ async fn install_named(runtime: &GuardrailRuntime<TestRows>, id: &str, name: &st
         .unwrap();
 }
 
-async fn install(runtime: &GuardrailRuntime<TestRows>, id: &str, params: &str) {
+pub(super) async fn install(runtime: &GuardrailRuntime<TestRows>, id: &str, params: &str) {
     install_named(runtime, id, &format!("guard-{id}"), params).await;
 }
 
