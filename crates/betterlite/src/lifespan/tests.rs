@@ -632,7 +632,8 @@ async fn a_prometheus_directory_that_cannot_be_listed_is_logged() {
         logs.contents()
             .contains("Failed to clean the Prometheus multiprocess folder")
     );
-    outcome.result.unwrap();
+    let refused = outcome.result.err();
+    assert!(matches!(refused, Some(LifespanError::Multiprocess { .. })));
 }
 
 #[tokio::test]
