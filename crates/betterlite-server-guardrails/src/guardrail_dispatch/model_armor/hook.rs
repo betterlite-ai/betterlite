@@ -177,14 +177,16 @@ impl VendorHook for ModelArmorVendor {
         &'call UserAPIKeyAuth,
         PreCallOutcome,
         RequestPhase::PreCall,
-        |data| Ok(PreCallOutcome::Data(data.clone()))
+        |data: &mut Object| -> Result<PreCallOutcome, GuardrailFailure> {
+            Ok(PreCallOutcome::Data(data.clone()))
+        }
     );
     forward_request_hook!(
         moderation,
         Option<&'call UserAPIKeyAuth>,
         (),
         RequestPhase::Moderation,
-        |_data| Ok(())
+        |_data: &mut Object| -> Result<(), GuardrailFailure> { Ok(()) }
     );
 
     fn post_call_success<'call>(
