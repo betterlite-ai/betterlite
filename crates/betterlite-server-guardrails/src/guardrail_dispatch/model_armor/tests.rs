@@ -659,7 +659,7 @@ async fn armor_each_guardrail_keeps_its_own_token_source() {
     let params = config(&fixture.endpoint, Some(CREDENTIALS), &[]);
     let executor = Arc::new(FakeExecutor::scripted(vec!["token-a", "token-b"]));
     let mut settings = ports();
-    let executor_port: Arc<dyn CredentialExecutor> = Arc::clone(&executor);
+    let executor_port: Arc<dyn CredentialExecutor> = Arc::<FakeExecutor>::clone(&executor);
     settings.vertex.executor = executor_port;
     let (held, store) = runtime(settings);
     install(&held, "first", &params).await;

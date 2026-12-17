@@ -4,6 +4,7 @@ mod emit;
 mod errors;
 mod output;
 
+use std::future::{Future, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -104,12 +105,15 @@ impl StreamWire for ArmorStreamWire<'_> {
         is_sse_error_stream(&items)
     }
 
-    async fn assemble_chat(&self, chunks: &[Chunk]) -> Option<Assembly> {
-        assembly::assemble_chat(chunks)
+    fn assemble_chat(&self, chunks: &[Chunk]) -> impl Future<Output = Option<Assembly>> + Send {
+        ready(assembly::assemble_chat(chunks))
     }
 
-    async fn assemble_anthropic(&self, chunks: &[Chunk]) -> Option<Assembly> {
-        assembly::assemble_anthropic(chunks)
+    fn assemble_anthropic(
+        &self,
+        chunks: &[Chunk],
+    ) -> impl Future<Output = Option<Assembly>> + Send {
+        ready(assembly::assemble_anthropic(chunks))
     }
 
     fn model_text(&self, body: &GuardrailValue) -> Result<String, StreamFailure> {
