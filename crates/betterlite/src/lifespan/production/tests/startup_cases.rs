@@ -737,7 +737,7 @@ async fn proxy_budget_reports_a_missing_budget_duration() {
         .expect_err("a max_budget needs a duration");
     assert_eq!(error.step, "proxy_budget");
     assert!(error.to_string().contains("budget_duration"));
-    drop(missing.document.values.remove("litellm_settings"));
+    drop(missing.document.values.shift_remove("litellm_settings"));
     let missing_block_error = startup
         .proxy_budget(&handle, &missing)
         .await
