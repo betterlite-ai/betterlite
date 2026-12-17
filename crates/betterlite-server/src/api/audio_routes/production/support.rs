@@ -46,9 +46,10 @@ pub(super) fn transcription_request<'model>(
     model: &'model str,
     call: &TranscriptionCallInput<'_>,
 ) -> TranscriptionRequest<'model> {
-    let family = match model.contains("gpt-4o") {
-        true => TranscriptionFamily::Gpt,
-        false => TranscriptionFamily::Whisper,
+    let family = if model.contains("gpt-4o") {
+        TranscriptionFamily::Gpt
+    } else {
+        TranscriptionFamily::Whisper
     };
     let mut params = call.data.clone();
     params.shift_remove("model");
