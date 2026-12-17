@@ -60,7 +60,7 @@ async fn oversized_router_settings_are_rejected_before_decode() {
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let text = String::from_utf8_lossy(&body);
+    let text = String::from_utf8(body.to_vec()).unwrap();
     assert!(
         text.contains("router settings exceed one MiB"),
         "got {text}"

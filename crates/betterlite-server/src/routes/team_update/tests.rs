@@ -230,28 +230,34 @@ async fn team_router_weights_accept_own_config_deployment_and_reject_foreign_or_
     assert!(stored.unwrap_or_default().contains("dep-team-a"));
     let foreign =
         br#"{"team_id":"team-b","router_settings":{"weights":{"public":{"dep-team-a":1}}}}"#;
-    let response = Box::pin(update_team_handler(
+    let foreign_response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
         Some(Extension(caller_context(PROXY_ADMIN))),
         HeaderMap::new(),
         Bytes::from_static(foreign),
     ))
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(foreign_response.status(), StatusCode::BAD_REQUEST);
     let oversized = format!(
         r#"{{"team_id":"team-a","router_settings":{{"weights":{{"public":{{"dep-team-a":1}}}},"pad":"{}"}}}}"#,
         "x".repeat(MAX_ROUTER_SETTINGS_BYTES)
     );
-    let response = Box::pin(update_team_handler(
+    let oversized_response = Box::pin(update_team_handler(
         State(Arc::new(TeamUpdateRouteState::build(&state))),
         Some(Extension(caller_context(PROXY_ADMIN))),
         HeaderMap::new(),
         Bytes::from(oversized.into_bytes()),
     ))
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert!(String::from_utf8_lossy(&body).contains("router settings exceed one MiB"));
+    assert_eq!(oversized_response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(oversized_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(
+        String::from_utf8(body.to_vec())
+            .unwrap()
+            .contains("router settings exceed one MiB")
+    );
     database.close().await;
 }
 

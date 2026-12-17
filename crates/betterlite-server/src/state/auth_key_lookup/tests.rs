@@ -301,9 +301,8 @@ async fn member_key_generates_a_key() {
     fixture.close_async().await.expect("the fixture closes");
 }
 
-// Key generation reads the configured team deployment by its public name for its own team and hides it from another.
-#[tokio::test]
-async fn key_generation_reads_configured_team_deployments_for_weights() {
+// The admin key, two teams and the config-only deployment the key generation weights tests validate against.
+async fn weights_fixture() -> (PostgresFixture, Router) {
     let fixture = database().await;
     seed(
         &fixture,
@@ -323,14 +322,19 @@ async fn key_generation_reads_configured_team_deployments_for_weights() {
     let text = format!(
         "general_settings:\n  master_key: {MASTER_KEY}\n{database_line}model_list:\n  - model_name: public\n    litellm_params: {{model: openai/public-upstream, api_key: k}}\n    model_info: {{id: dep-team-a, team_id: team-a, team_public_model_name: public}}\n"
     );
-    let state = state_for(
-        &ConfigLoader {
-            lookup: BTreeMap::<String, String>::new(),
-        }
-        .load(&text)
-        .expect("the test config loads"),
-    );
-    let app = application(&state);
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&text)
+    .expect("the test config loads");
+    let state = state_for(&config);
+    (fixture, application(&state))
+}
+
+// Key generation reads the configured team deployment by its public name for its own team and hides it from another.
+#[tokio::test]
+async fn key_generation_reads_configured_team_deployments_for_weights() {
+    let (fixture, app) = weights_fixture().await;
     let own = post(
         &app,
         "/key/generate",

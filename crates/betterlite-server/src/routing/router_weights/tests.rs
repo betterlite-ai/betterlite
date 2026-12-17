@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::future::pending;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,6 +39,7 @@ use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_postgres::NoTls;
 
@@ -126,7 +128,8 @@ async fn router_weights_boundaries() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (started, observed) = oneshot::channel();
-    let server = tokio::spawn(async move {
+    let mut server = JoinSet::new();
+    server.spawn(async move {
         let Ok((mut stream, _)) = listener.accept().await else {
             return;
         };
@@ -153,7 +156,7 @@ async fn router_weights_boundaries() {
         if started.send(()).is_err() {
             return;
         }
-        std::future::pending::<()>().await;
+        pending::<()>().await;
     });
     let connection: tokio_postgres::Config = format!("postgresql://user:password@{address}/db")
         .parse()
@@ -179,7 +182,7 @@ async fn router_weights_boundaries() {
             diagnostics: TracingDiagnostics,
         },
     );
-    let (pending, stop) = abortable(validate_settings_weights(
+    let (validation, stop) = abortable(validate_settings_weights(
         Some(&settings),
         Some("red"),
         Some(&models),
@@ -192,11 +195,11 @@ async fn router_weights_boundaries() {
             .expect("the server sees the query");
         stop.abort();
     };
-    let ((), outcome) = tokio::join!(cancel, pending);
+    let ((), outcome) = tokio::join!(cancel, validation);
     let Err(_aborted) = outcome else {
         panic!("the cancelled validation resolved instead of stopping");
     };
-    server.abort();
+    server.abort_all();
     let invalid: Json = serde_json::from_str(r#"{"weights":{"public":{"dep":0}}}"#).unwrap();
     let rejected = validate_settings_weights(Some(&invalid), Some("red"), None, Some(&set.catalog))
         .await

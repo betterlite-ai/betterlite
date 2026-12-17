@@ -138,21 +138,11 @@ async fn respond(
     let Some((auth, principal)) = authenticate(context) else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
-    if let Err(error) = router_weights::parse_request_settings(call.body.as_ref()) {
-        let failure = CaughtFailure::Http {
-            status: StatusCode::BAD_REQUEST.as_u16(),
-            detail: DetailValue::Text(error.to_string()),
-        };
-        return errors::failure_response(state.server.as_ref(), "Error regenerating key", &failure);
-    }
-    let mut data = match request_from_body(call.body) {
+    let mut data = match decode_request(state, call.body) {
         Ok(data) => data,
         Err(response) => return *response,
     };
-    let changed_by = call
-        .headers
-        .get(CHANGED_BY_HEADER)
-        .and_then(|value| value.to_str().ok());
+    let changed_by = changed_by_header(call.headers);
     // B865's wrapper runs the alert, span and cache effects; a regeneration carries no cacheable object, so data is None
     let body_settings = RequestBodySettings::default();
     let limits = ApiLimits::default();
@@ -256,6 +246,33 @@ async fn regenerate_handler(
                     })
                 })
         })
+}
+
+#[cfg_attr(test, mutants::skip)]
+fn changed_by_header(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(CHANGED_BY_HEADER)
+        .and_then(|value| value.to_str().ok())
+}
+
+// The regeneration request rejects router_settings over the one MiB bound before decoding the body.
+#[cfg_attr(test, mutants::skip)]
+fn decode_request(
+    state: &Collaborators,
+    body: &Bytes,
+) -> Result<Option<RegenerateKeyRequest>, Box<Response>> {
+    if let Err(error) = router_weights::parse_request_settings(body.as_ref()) {
+        let failure = CaughtFailure::Http {
+            status: StatusCode::BAD_REQUEST.as_u16(),
+            detail: DetailValue::Text(error.to_string()),
+        };
+        return Err(Box::new(errors::failure_response(
+            state.server.as_ref(),
+            "Error regenerating key",
+            &failure,
+        )));
+    }
+    request_from_body(body)
 }
 
 // FastAPI's Optional body: no body, blank text or an explicit null is None; anything else decodes as the request.

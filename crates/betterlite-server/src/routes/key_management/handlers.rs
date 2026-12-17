@@ -60,27 +60,14 @@ pub(super) async fn generate(
     Extension(tasks): Extension<TaskTracker>,
     body: Bytes,
 ) -> Response {
-    let Some(context) = caller else {
+    let Some(Extension(AuthContext { principal })) = caller else {
         return unauthenticated();
     };
-    let principal = context.0.principal;
     let Ok(auth) = default_management_auth(principal.source_key.0.as_ref()) else {
         return internal_response();
     };
     let service = uri.path() == SERVICE_ACCOUNT_GENERATE_PATH;
-    if let Err(error) = router_weights::parse_request_settings(body.as_ref()) {
-        let failure = CaughtFailure::Http {
-            status: StatusCode::BAD_REQUEST.as_u16(),
-            detail: DetailValue::Text(error.to_string()),
-        };
-        let route = if service {
-            RouteError::Service(failure)
-        } else {
-            RouteError::Normal(caught_proxy(&state.server, &failure))
-        };
-        return render(route);
-    }
-    let data = match decode(&body) {
+    let data = match decode_request(&state, service, body.as_ref()) {
         Ok(data) => data,
         Err(response) => return *response,
     };
@@ -207,7 +194,24 @@ fn failure(call: &Call<'_>, service: bool, message: String) -> ManagementFailure
     management_failure(error)
 }
 
-fn decode(body: &[u8]) -> Result<GenerateKeyRequest, Box<Response>> {
+// Both generate routes reject router_settings values over the one MiB bound before decoding either request shape.
+fn decode_request(
+    state: &KeyManagementState,
+    service: bool,
+    body: &[u8],
+) -> Result<GenerateKeyRequest, Box<Response>> {
+    if let Err(error) = router_weights::parse_request_settings(body) {
+        let failure = CaughtFailure::Http {
+            status: StatusCode::BAD_REQUEST.as_u16(),
+            detail: DetailValue::Text(error.to_string()),
+        };
+        let route = if service {
+            RouteError::Service(failure)
+        } else {
+            RouteError::Normal(caught_proxy(&state.server, &failure))
+        };
+        return Err(Box::new(render(route)));
+    }
     decode_key_request(body)
         .and_then(|value| GenerateKeyRequest::read(&value))
         .map_err(|error| {

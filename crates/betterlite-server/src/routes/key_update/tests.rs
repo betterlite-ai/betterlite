@@ -123,7 +123,7 @@ async fn oversized_router_settings_are_rejected_before_decode() {
         r#"{{"key":"sk-target","router_settings":{{"weights":{{"g":{{"d":1}}}},"pad":"{}"}}}}"#,
         "x".repeat(MAX_ROUTER_SETTINGS_BYTES)
     );
-    let response = update_handler(
+    let response = Box::pin(update_handler(
         State(Arc::new(UpdateState::build(&state))),
         (
             Some(Extension(admin_context())),
@@ -132,11 +132,15 @@ async fn oversized_router_settings_are_rejected_before_decode() {
             HeaderMap::new(),
         ),
         Bytes::from(oversized.into_bytes()),
-    )
+    ))
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    assert!(String::from_utf8_lossy(&body).contains("router settings exceed one MiB"));
+    assert!(
+        String::from_utf8(body.to_vec())
+            .unwrap()
+            .contains("router settings exceed one MiB")
+    );
     fixture.close_async().await.unwrap();
 }
 
