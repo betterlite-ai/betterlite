@@ -163,6 +163,7 @@ description: >-
   tests, oracle cases and the fuzz corpus sit outside the changed-line budget.
 scope:
   paths:
+  - "crates/betterlite-http/src/proxy/model_info/tests.rs"
   - crates/betterlite-core/src/cost/completion/lookup.rs
   - crates/betterlite-core/src/cost/completion/resolver.rs
   - crates/betterlite-core/src/cost/completion/tool_source.rs
@@ -185,6 +186,8 @@ scope:
   - tools/oracle/helpers/b9966/**
   - tools/oracle/cases/helpers/huggingface-config-metadata/**
   - "tools/oracle/fuzz/corpus/helper_case/b9966-*"
+  - crates/betterlite-config/src/sections/full_model_metadata.rs
+  - crates/betterlite-config/src/sections/full_model_metadata/tests.rs
   lint_tables: false
 references:
 - url: >-
