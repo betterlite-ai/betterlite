@@ -12,20 +12,13 @@ mod transport;
 use std::collections::BTreeMap;
 use std::future::pending;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
 
-use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::records::{
     Guardrail, GuardrailDefinitionLocation,
 };
-use betterlite_config::sections::{local_ttl_cache, presidio_runtime, xecguard_runtime};
-use betterlite_config::tls::{TlsPolicy, Verification};
-use betterlite_config::types::ProxyTrust;
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
 use betterlite_db::tool_records::records::ToolInputPolicy;
-use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
 use betterlite_guardrails::guardrail_registry::callback::{
     CallbackScoping, CallbackSpec, GuardrailCallback,
@@ -36,30 +29,18 @@ use betterlite_guardrails::guardrail_registry::handler::{
 use betterlite_guardrails::guardrail_registry::integrations::CompressionKind;
 use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
-use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_guardrails::hook_registry::ports::HookPorts;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
-use betterlite_http::proxy::ProxiedClient;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_semantic::{EmbedError, Vector};
 use futures_util::future::BoxFuture;
-use secrecy::SecretString;
 
 use self::management::TestRows;
 use super::classes::{ClassStore, GuardrailClasses};
-use super::live::{ClassPorts, LiveGuardrail};
-use super::semantic::{EmbedderSlot, GuardEmbedder};
+use super::live::LiveGuardrail;
+use super::ports::ClassPorts;
+use super::semantic::GuardEmbedder;
+use super::test_ports::{TestSecrets, ports};
 use crate::guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies};
-use crate::guardrails::catalog_apply::ports::NoSpans;
-use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
-
-struct TestClock;
-
-impl InvocationClock for TestClock {
-    fn now(&self) -> SystemTime {
-        SystemTime::UNIX_EPOCH
-    }
-}
 
 #[derive(Default)]
 struct Embeddings {
@@ -91,62 +72,7 @@ impl GuardEmbedder for Embeddings {
     }
 }
 
-struct TestSecrets {
-    presidio: bool,
-    vendor: bool,
-}
-
-impl SecretLookup for TestSecrets {
-    fn get_secret_str(&self, name: &str) -> Option<SecretString> {
-        let value = match name {
-            "PRESIDIO_ANALYZER_API_BASE" | "PRESIDIO_ANONYMIZER_API_BASE" if self.presidio => {
-                "https://example.test"
-            }
-            "TYPESAFE_API_KEY" | "VIGIL_GUARD_API_KEY" if self.vendor => "from-lookup",
-            "TYPESAFE_API_BASE" | "VIGIL_GUARD_URL" if self.vendor => "https://lookup.test/",
-            _ => return None,
-        };
-        Some(SecretString::from(value))
-    }
-}
-
-fn ports() -> ClassPorts {
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    ClassPorts {
-        client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
-        tls: TlsPolicy {
-            verification: Verification::Enabled,
-            ca_file: None,
-            certificate: None,
-            http2: false,
-            ecdh_curve: None,
-            user_agent: "betterlite".to_owned(),
-        },
-        token: PreCallToken("test-token".to_owned()),
-        secrets: Arc::new(TestSecrets {
-            presidio: true,
-            vendor: false,
-        }),
-        presidio: presidio_runtime::Settings::default(),
-        xecguard: xecguard_runtime::Settings::default(),
-        clock: Arc::new(TestClock),
-        sink: Arc::new(NoSpans),
-        embedder: Arc::new(EmbedderSlot::new()),
-        tool_cache: Arc::new(DualLocalCache::new(
-            None,
-            None,
-            &local_ttl_cache::Settings::default(),
-            Arc::new(|| 0.0_f64),
-            Diagnostics {
-                redactor: Arc::new(redactor),
-                emit: Arc::new(|_event| {}),
-            },
-        )),
-    }
-}
-
-fn runtime(ports: ClassPorts) -> (Arc<GuardrailRuntime<TestRows>>, Arc<ClassStore>) {
+pub(super) fn runtime(ports: ClassPorts) -> (Arc<GuardrailRuntime<TestRows>>, Arc<ClassStore>) {
     let mut store = ToolPolicyRegistry {
         input_policies: BTreeMap::new(),
         output_policies: BTreeMap::new(),
@@ -187,7 +113,7 @@ const SEMANTIC: &str = concat!(
     r#""custom_routes":[{"route_name":"alerts","utterances":["example"]}]}"#
 );
 
-fn row_named(id: &str, name: &str, params: &str) -> Guardrail {
+pub(super) fn row_named(id: &str, name: &str, params: &str) -> Guardrail {
     Guardrail {
         guardrail_id: Some(id.to_owned()),
         guardrail_name: name.to_owned(),
@@ -200,7 +126,7 @@ fn row_named(id: &str, name: &str, params: &str) -> Guardrail {
     }
 }
 
-fn row(id: &str, params: &str) -> Guardrail {
+pub(super) fn row(id: &str, params: &str) -> Guardrail {
     row_named(id, &format!("guard-{id}"), params)
 }
 

@@ -7,13 +7,19 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::guardrail_identity::item::CallbackArgs;
-use betterlite_config::sections::{local_ttl_cache, presidio_runtime, xecguard_runtime};
+use betterlite_config::sections::{
+    legacy_guardrails, local_ttl_cache, presidio_runtime, xecguard_runtime,
+};
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
@@ -21,9 +27,12 @@ use betterlite_guardrails::guardrail_startup::error::StartupError;
 use betterlite_guardrails::guardrail_startup::legacy::{LegacyCallbackStarter, LegacyPlan};
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
+use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
 use betterlite_server_guardrails::guardrail_dispatch::classes::ClassStore;
-use betterlite_server_guardrails::guardrail_dispatch::live::ClassPorts;
+use betterlite_server_guardrails::guardrail_dispatch::ports::{ClassPorts, VertexCredentials};
 use betterlite_server_guardrails::guardrail_dispatch::semantic::EmbedderSlot;
 use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
 use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
@@ -52,8 +61,19 @@ fn ports() -> ClassPorts {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
         .expect("the proxy policy resolves");
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
+    let client = ProxiedClient::outbound(&Arc::new(policy)).expect("the client builds");
+    let environment = BTreeMap::<String, String>::new();
+    let aws = AwsCredentialChain::from_environment(
+        environment.clone(),
+        &client,
+        Arc::new(AwsSecrets::environment_only()),
+    )
+    .expect("the AWS credential chain builds");
+    let (vertex_clock, executor) = credential_parts(&config_from("{}"), &client, &aws);
+    let memory =
+        LocalMemoryOps::new(1024_i64, Arc::new(|| 0.0_f64)).expect("the usage cache builds");
     ClassPorts {
-        client: ProxiedClient::outbound(&Arc::new(policy)).expect("the client builds"),
+        client,
         tls: TlsPolicy {
             verification: Verification::Enabled,
             ca_file: None,
@@ -79,6 +99,26 @@ fn ports() -> ClassPorts {
                 emit: Arc::new(|_event| {}),
             },
         )),
+        usage_cache: Arc::new(DualCache::new(
+            Arc::new(memory),
+            None,
+            DualCacheSettings::from_environment(&environment),
+        )),
+        environment: Arc::new(environment),
+        strict_modes: false,
+        aws,
+        vertex: VertexCredentials {
+            clock: vertex_clock,
+            executor,
+        },
+        catalog: Arc::new(ModelCatalog::default()),
+        routes: Arc::new(RouteCatalog {
+            source: String::new(),
+            call_types: Vec::new(),
+            routes: Vec::new(),
+        }),
+        legacy_guardrails: legacy_guardrails::Settings::default(),
+        add_function_to_prompt: false,
     }
 }
 

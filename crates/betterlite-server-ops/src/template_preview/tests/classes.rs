@@ -1,12 +1,21 @@
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_cache::{
+    backend::memory::local::LocalMemoryOps,
+    dual_cache::{DualCache, DualCacheSettings},
+};
 use betterlite_config::{
     proxy::ProxyPolicy,
-    sections::{local_ttl_cache, presidio_runtime, xecguard_runtime},
+    sections::{
+        legacy_guardrails, local_ttl_cache, presidio_runtime,
+        vertex_credential_sources::credential_source::ConfiguredCredentials, xecguard_runtime,
+    },
     tls::{TlsPolicy, Verification},
     types::ProxyTrust,
 };
 use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_core::routes::catalog::RouteCatalog;
 use betterlite_guardrails::{
     guardrail_deployment::markers::PreCallToken,
     guardrail_registry::{
@@ -19,15 +28,26 @@ use betterlite_guardrails::{
     hook_initializers::secret_lookup::SecretLookup,
 };
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup as AwsSecrets;
 use betterlite_server_guardrails::{
     guardrail_dispatch::{
         classes::{ClassStore, GuardrailClasses},
-        live::ClassPorts,
+        ports::{ClassPorts, VertexCredentials},
     },
     guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies},
     guardrails::{catalog_apply::ports::NoSpans, unified_guardrail::apply_record::InvocationClock},
 };
+use betterlite_vertex::{
+    credential_sources::sdk::CredentialClock,
+    token_cache::{
+        error::CredentialCacheError,
+        executor::{CredentialExecutor, LoadedCredential},
+        record::CredentialSnapshot,
+    },
+};
+use futures_util::future::BoxFuture;
 use secrecy::SecretString;
 
 struct Offline;
@@ -40,6 +60,26 @@ impl SecretLookup for Offline {
 impl InvocationClock for Offline {
     fn now(&self) -> SystemTime {
         SystemTime::UNIX_EPOCH
+    }
+}
+impl CredentialClock for Offline {
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH
+    }
+}
+impl CredentialExecutor for Offline {
+    fn load<'borrow>(
+        &'borrow self,
+        _credentials: Option<&'borrow ConfiguredCredentials>,
+        _project: Option<&'borrow str>,
+    ) -> BoxFuture<'borrow, Result<LoadedCredential, CredentialCacheError>> {
+        Box::pin(async { Err(CredentialCacheError::MissingCredentials) })
+    }
+    fn refresh<'borrow>(
+        &'borrow self,
+        _credential: &'borrow CredentialSnapshot,
+    ) -> BoxFuture<'borrow, Result<CredentialSnapshot, CredentialCacheError>> {
+        Box::pin(async { Err(CredentialCacheError::MissingCredentials) })
     }
 }
 
@@ -55,8 +95,17 @@ fn ports() -> ClassPorts {
             emit: Arc::new(drop),
         },
     );
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let environment = BTreeMap::<String, String>::new();
+    let aws = AwsCredentialChain::from_environment(
+        environment.clone(),
+        &client,
+        Arc::new(AwsSecrets::environment_only()),
+    )
+    .unwrap();
+    let memory = LocalMemoryOps::new(1024_i64, Arc::new(|| 0.0_f64)).unwrap();
     ClassPorts {
-        client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
+        client,
         tls: TlsPolicy {
             verification: Verification::Enabled,
             ca_file: None,
@@ -73,6 +122,26 @@ fn ports() -> ClassPorts {
         xecguard: xecguard_runtime::Settings::default(),
         clock: Arc::new(Offline),
         sink: Arc::new(NoSpans),
+        usage_cache: Arc::new(DualCache::new(
+            Arc::new(memory),
+            None,
+            DualCacheSettings::from_environment(&environment),
+        )),
+        environment: Arc::new(environment),
+        strict_modes: false,
+        aws,
+        vertex: VertexCredentials {
+            clock: Arc::new(Offline),
+            executor: Arc::new(Offline),
+        },
+        catalog: Arc::new(ModelCatalog::default()),
+        routes: Arc::new(RouteCatalog {
+            source: String::new(),
+            call_types: Vec::new(),
+            routes: Vec::new(),
+        }),
+        legacy_guardrails: legacy_guardrails::Settings::default(),
+        add_function_to_prompt: false,
     }
 }
 
