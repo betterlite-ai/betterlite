@@ -346,7 +346,7 @@ pub(super) fn admitted_count(limiter: &LegacyLimiter, call_id: &str) -> usize {
         .counts
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    counts.get(call_id).copied().unwrap_or_default()
+    counts.get(call_id).map_or(0_usize, |entry| entry.admitted)
 }
 
 pub(super) fn exception(error: ProxyHookError) -> ProxyException {

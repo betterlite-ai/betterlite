@@ -176,21 +176,57 @@ async fn legacy_calls_sharing_a_key_release_only_their_own_slots() {
 }
 
 #[tokio::test]
-async fn legacy_refused_call_reusing_an_active_call_id_releases_through_the_shared_entry() {
-    let (fixture, _auth, hash, _first, refused_data, refused) =
+async fn legacy_refused_call_reusing_an_active_call_id_keeps_that_slot() {
+    let (fixture, _auth, hash, first, refused_data, refused) =
         admitted_pair("call-shared", "call-shared").await;
     assert_eq!(admitted_count(&fixture.limiter, "call-shared"), 1_usize);
-    let _event = deliver_failure(
+    let options = delivery_options("call-shared", &[]);
+    let _refused_event = deliver_failure(
         &fixture,
         &refused,
         failure_metadata_for(&refused_data, &hash),
-        &delivery_options("call-shared", &[]),
+        &options,
     )
     .await;
     let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    assert_eq!(admitted_count(&fixture.limiter, "call-shared"), 1_usize);
+    let error = upstream_error("upstream failed");
+    let _active_event = deliver_failure(
+        &fixture,
+        &error,
+        failure_metadata_for(&first, &hash),
+        &options,
+    )
+    .await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
     assert_eq!(admitted_count(&fixture.limiter, "call-shared"), 0_usize);
     assert_rate_limit_rejection(refused);
+}
+
+#[tokio::test]
+async fn legacy_active_failure_before_a_reused_id_refusal_failure_releases_once() {
+    let (fixture, _auth, hash, first, refused_data, refused) =
+        admitted_pair("call-shared", "call-shared").await;
+    let options = delivery_options("call-shared", &[]);
+    let error = upstream_error("upstream failed");
+    let _active_event = deliver_failure(
+        &fixture,
+        &error,
+        failure_metadata_for(&first, &hash),
+        &options,
+    )
+    .await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    assert_eq!(admitted_count(&fixture.limiter, "call-shared"), 1_usize);
+    let refused_metadata = failure_metadata_for(&refused_data, &hash);
+    let _refused_event =
+        deliver_failure(&fixture, &refused, refused_metadata.clone(), &options).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+    assert_eq!(admitted_count(&fixture.limiter, "call-shared"), 0_usize);
+    let _repeated = deliver_failure(&fixture, &refused, refused_metadata, &options).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
 
 #[tokio::test]

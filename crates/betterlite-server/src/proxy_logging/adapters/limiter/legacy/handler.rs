@@ -101,24 +101,28 @@ impl ProxyCallback for LegacyHandler {
                 JsonValue::Object(request.metadata),
             );
         }
-        let Err(error) = outcome else {
-            let known = data
-                .get("litellm_call_id")
-                .and_then(JsonValue::as_str)
-                .map(str::to_owned);
-            // the failure logger finds the admission by this id, and LiteLLM's proxy always sets one
-            let call_id = known.unwrap_or_else(|| {
-                let assigned = self.call_ids.next_slot_id();
-                let _previous = data.insert(
-                    String::from("litellm_call_id"),
-                    JsonValue::String(assigned.clone()),
-                );
-                assigned
-            });
-            self.admitted.admit(&call_id);
-            return Ok(PreCallReturn::Unchanged);
-        };
-        Err(admission_error(error))
+        let known = data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
+        if let Err(error) = outcome {
+            // a refused request reusing an admitted id must not release that request's slot when it fails
+            if let Some(refused) = known {
+                self.admitted.refuse(&refused);
+            }
+            return Err(admission_error(error));
+        }
+        // the failure logger finds the admission by this id, and LiteLLM's proxy always sets one
+        let call_id = known.unwrap_or_else(|| {
+            let assigned = self.call_ids.next_slot_id();
+            let _previous = data.insert(
+                String::from("litellm_call_id"),
+                JsonValue::String(assigned.clone()),
+            );
+            assigned
+        });
+        self.admitted.admit(&call_id);
+        Ok(PreCallReturn::Unchanged)
     }
 
     async fn post_call_success(
@@ -187,7 +191,7 @@ impl CallbackLogger for LegacyHandler {
         log_success_event(&self.admission.handler, self.counters.as_ref(), &success).await;
         // LiteLLM settles the request count in this logger alone, so its admission ends here
         if let Some(known) = call_id {
-            let _settled = self.admitted.settle(known);
+            self.admitted.finish(known);
         }
         Ok(())
     }
@@ -198,7 +202,7 @@ impl CallbackLogger for LegacyHandler {
             .litellm_call_id
             .as_deref()
             .unwrap_or(payload.id.as_str());
-        if !self.admitted.settle(call_id) {
+        if !self.admitted.fail(call_id) {
             return Ok(());
         }
         let (user_api_key, global_max_parallel_requests) =

@@ -12,7 +12,7 @@ use super::support::{
     LegacyFixture, admit, admitted_count, auth, decision, deliver_failure, delivered_event,
     delivery_options, details, entries, exception, failure_metadata_for, fixture, flush_tasks,
     hashed_key, key_for, payload_for_call, read_entry, request, requests_for, response,
-    run_pre_call_with_callbacks, success_call, upstream_error,
+    run_pre_call, run_pre_call_with_callbacks, success_call, upstream_error,
 };
 use crate::proxy_logging::adapters::limiter::support_guardrails::rejecting_guardrail;
 
@@ -242,11 +242,49 @@ async fn legacy_delayed_success_leaves_reused_call_id_slot_to_its_own_failure() 
 }
 
 #[tokio::test]
+async fn legacy_success_drops_a_pending_reused_id_refusal() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let hash = hashed_key(&caller_auth);
+    let wire = r#"{"model":"gpt-test","litellm_call_id":"shared-call"}"#;
+    let _active = admit_data(&fixture, &caller_auth, wire).await;
+    let mut refused_data = request(wire);
+    let refused = admit(&mut refused_data, &caller_auth, &fixture.limiter)
+        .await
+        .expect_err("the reused id is refused at the cap");
+    log_success(&fixture, "shared-call", &hash, &[]).await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+    assert_eq!(admitted_count(&fixture.limiter, "shared-call"), 0_usize);
+    let _event = deliver_failure(
+        &fixture,
+        &refused,
+        failure_metadata_for(&refused_data, &hash),
+        &delivery_options("shared-call", &[]),
+    )
+    .await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+    assert!(
+        fixture
+            .limiter
+            .handler
+            .admitted
+            .counts
+            .lock()
+            .is_ok_and(|counts| counts.is_empty())
+    );
+}
+
+#[tokio::test]
 async fn legacy_failure_logger_releases_call_without_id_when_logging_assigns_one() {
     let fixture = fixture();
     let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
     let hash = hashed_key(&caller_auth);
-    let admitted = admit_data(&fixture, &caller_auth, r#"{"model":"gpt-test"}"#).await;
+    let idless = request(r#"{"model":"gpt-test"}"#);
+    let admitted = run_pre_call(&fixture.limiter, &caller_auth, &idless)
+        .await
+        .expect("the pre-call walk admits the request");
+    flush_tasks(&fixture.tasks).await;
     let assigned = admitted
         .get("litellm_call_id")
         .and_then(JsonValue::as_str)
