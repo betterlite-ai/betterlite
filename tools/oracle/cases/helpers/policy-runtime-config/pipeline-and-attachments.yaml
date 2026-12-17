@@ -35,6 +35,8 @@ call:
           default: true
         - policy: late
           scope: "*"
-          priority: -1
+          priority: -2147483648
+        - policy: tiered
+          priority: 2147483647
 env: {}
 compare: {ignore: []}
