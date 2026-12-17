@@ -17,6 +17,10 @@ pub(crate) fn address_of<T: ?Sized>(value: &T) -> usize {
     ptr::from_ref(value).cast::<()>().addr()
 }
 
+pub(crate) fn count(entries: &[String], wanted: &str) -> usize {
+    entries.iter().filter(|entry| *entry == wanted).count()
+}
+
 pub(crate) struct Handoff {
     pub(crate) startup: Result<Startup, LifespanError>,
     prepared: Prepared,

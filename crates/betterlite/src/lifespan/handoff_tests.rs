@@ -4,16 +4,9 @@ use std::fs;
 
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::tests::handoff_support::{
-    HandoffSetup, PLAIN, address, run_proxy_entries, start_handoff,
+    HandoffSetup, PLAIN, address, count, run_proxy_entries, start_handoff,
 };
-
-fn position(entries: &[String], wanted: &str) -> usize {
-    entries.iter().position(|entry| entry == wanted).unwrap()
-}
-
-fn count(entries: &[String], wanted: &str) -> usize {
-    entries.iter().filter(|entry| *entry == wanted).count()
-}
+use crate::lifespan::tests::position;
 
 #[tokio::test]
 async fn handoff_serves_between_halves() {

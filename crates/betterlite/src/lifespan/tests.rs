@@ -205,7 +205,7 @@ fn called(outcome: &Outcome, entry: &str) -> bool {
     outcome.entries.iter().any(|item| item.as_str() == entry)
 }
 
-fn position(entries: &[String], entry: &str) -> usize {
+pub(super) fn position(entries: &[String], entry: &str) -> usize {
     entries
         .iter()
         .position(|item| item.as_str() == entry)
