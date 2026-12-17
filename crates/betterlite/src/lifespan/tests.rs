@@ -33,6 +33,7 @@ use crate::lifespan::{
 
 mod config_source_cases;
 mod fakes;
+pub(super) mod handoff_support;
 mod initialize_cases;
 mod lifecycle_cases;
 mod support;
@@ -341,8 +342,8 @@ impl Harness {
         }
     }
 
-    async fn run(self) -> Outcome {
-        let (handle, stderr_handle) = (self.output.clone(), self.stderr.clone());
+    fn prepare(self) -> Prepared {
+        let (output, stderr) = (self.output.clone(), self.stderr.clone());
         let recording = Arc::new(self.startup);
         let shared = Arc::clone(&recording);
         let startup: Arc<dyn StartupSteps> = shared;
@@ -354,15 +355,15 @@ impl Harness {
         let semantic_filter = self
             .filter
             .map(|filter| -> Arc<dyn SemanticFilterStartup> { Arc::new(filter) });
-        let output: Box<dyn Write + Send + Sync> = Box::new(self.output);
-        let stderr: Box<dyn Write + Send + Sync> = Box::new(self.stderr);
+        let writer: Box<dyn Write + Send + Sync> = Box::new(self.output);
+        let errors: Box<dyn Write + Send + Sync> = Box::new(self.stderr);
         let inputs = LifespanInputs {
             config: self.config,
             environment: self.environment,
             host: "127.0.0.1".to_owned(),
             port: 4000,
-            output,
-            stderr,
+            output: writer,
+            stderr: errors,
             python_hooks: Arc::new(PythonHooks::new(None)),
             startup_hooks,
             semantic_filter,
@@ -372,14 +373,33 @@ impl Harness {
             shutdown,
             serve,
         };
-        let finished = finish_run(&recording, run_proxy(inputs).await).await;
-        Outcome {
-            result: finished,
-            entries: self.log.entries(),
-            output: handle.text(),
-            stderr: stderr_handle.text(),
+        Prepared {
+            inputs,
+            recording,
+            log: self.log,
+            output,
+            stderr,
         }
     }
+
+    async fn run(self) -> Outcome {
+        let prepared = self.prepare();
+        let finished = finish_run(&prepared.recording, run_proxy(prepared.inputs).await).await;
+        Outcome {
+            result: finished,
+            entries: prepared.log.entries(),
+            output: prepared.output.text(),
+            stderr: prepared.stderr.text(),
+        }
+    }
+}
+
+struct Prepared {
+    inputs: LifespanInputs,
+    recording: Arc<RecordingStartup>,
+    log: Log,
+    output: OutputBuffer,
+    stderr: OutputBuffer,
 }
 
 struct Outcome {
@@ -391,21 +411,6 @@ struct Outcome {
 
 fn base_harness() -> Harness {
     Harness::new(BASE_CONFIG)
-}
-
-pub(super) async fn run_for_handoff() -> Vec<String> {
-    let outcome = base_harness().run().await;
-    outcome.result.unwrap();
-    outcome.entries
-}
-
-pub(super) async fn run_for_handoff_with_buffer() -> Vec<String> {
-    let mut harness = Harness::new(BASE_CONFIG);
-    harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
-    harness.startup.buffer_redis = Answer::Yes;
-    let outcome = harness.run().await;
-    outcome.result.unwrap();
-    outcome.entries
 }
 
 fn no_database_harness() -> Harness {

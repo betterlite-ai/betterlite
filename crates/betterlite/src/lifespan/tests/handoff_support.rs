@@ -1,0 +1,106 @@
+use std::ptr;
+use std::sync::Arc;
+
+use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
+
+use super::{Answer, BASE_CONFIG, Harness, Prepared, finish_run};
+use crate::lifespan::error::LifespanError;
+use crate::lifespan::shutdown::{self, ShutdownInputs};
+use crate::lifespan::started::Started;
+use crate::lifespan::startup::{self, Startup};
+
+pub(crate) fn address<T: ?Sized>(value: &Arc<T>) -> usize {
+    Arc::as_ptr(value).cast::<()>().addr()
+}
+
+pub(crate) fn address_of<T: ?Sized>(value: &T) -> usize {
+    ptr::from_ref(value).cast::<()>().addr()
+}
+
+pub(crate) struct Handoff {
+    pub(crate) startup: Result<Startup, LifespanError>,
+    prepared: Prepared,
+}
+
+pub(crate) struct HandoffSetup<'setup> {
+    pub(crate) environment: &'setup [(&'setup str, &'setup str)],
+    pub(crate) buffer: bool,
+    pub(crate) database: bool,
+    pub(crate) tracked: bool,
+}
+
+pub(crate) const PLAIN: HandoffSetup<'static> = HandoffSetup {
+    environment: &[],
+    buffer: false,
+    database: false,
+    tracked: false,
+};
+
+pub(crate) async fn run_proxy_entries() -> Vec<String> {
+    let outcome = Harness::new(BASE_CONFIG).run().await;
+    outcome.result.unwrap();
+    outcome.entries
+}
+
+pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
+    let mut harness = Harness::new(BASE_CONFIG);
+    for (key, value) in setup.environment {
+        harness
+            .environment
+            .insert((*key).to_owned(), (*value).to_owned());
+    }
+    if setup.buffer {
+        harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
+        harness.startup.buffer_redis = Answer::Yes;
+    }
+    if setup.database {
+        harness.startup.database = Answer::Yes;
+        harness
+            .environment
+            .insert("DATABASE_URL".to_owned(), "postgres://fixture".to_owned());
+    }
+    harness.startup.track_worker_task = setup.tracked;
+    let mut prepared = harness.prepare();
+    let startup = startup::start(&mut prepared.inputs).await;
+    Handoff { startup, prepared }
+}
+
+impl Handoff {
+    pub(crate) fn started(&self) -> &Started {
+        &self.startup.as_ref().unwrap().started
+    }
+
+    pub(crate) fn entries(&self) -> Vec<String> {
+        self.prepared.log.entries()
+    }
+
+    pub(crate) fn pointer(&self, name: &str) -> usize {
+        let prefix = format!("{name} ");
+        let entries = self.prepared.recording.pointers.entries();
+        let found = entries
+            .iter()
+            .find_map(|entry| entry.strip_prefix(prefix.as_str()))
+            .unwrap();
+        found.parse().unwrap()
+    }
+
+    pub(crate) fn input_hooks(&self) -> usize {
+        address(&self.prepared.inputs.python_hooks)
+    }
+
+    pub(crate) async fn stop(self) -> Vec<String> {
+        let Self { startup, prepared } = self;
+        let started = startup.unwrap().started;
+        let inputs = ShutdownInputs {
+            steps: prepared.inputs.shutdown.as_ref(),
+            python_hooks: prepared.inputs.python_hooks.as_ref(),
+        };
+        let stopped = shutdown::stop(inputs, started).await;
+        finish_run(&prepared.recording, stopped).await.unwrap();
+        prepared.log.entries()
+    }
+
+    pub(crate) async fn close(self) {
+        finish_run(&self.prepared.recording, Ok(())).await.unwrap();
+    }
+}

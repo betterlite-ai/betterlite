@@ -1,11 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use betterlite_config::types::Config;
-use betterlite_logging::logging_service_events::clock::SystemClock as EventSystemClock;
-use betterlite_logging::logging_service_events::sink::TracingSink;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server_ops::coord_redis_boot::attach::{
     ConfigCacheTarget, UsageAttach, UsageCacheTarget, UsageCaches,
@@ -19,15 +17,13 @@ use betterlite_server_ops::coord_redis_boot::settings::CoordinationRedisSettings
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use serde_json::Number;
 use thiserror::Error;
-use uuid::Uuid;
 
 use super::config_json;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::error::StepError;
 use crate::lifespan::ports::{Env, StepResult, UsageRedisInputs};
-use crate::startup_checks::database_steps::{
-    self, DatabaseStepError, RedisWiringInputs, build_redis_wiring,
-};
+use crate::lifespan::startup::redis::redis_wiring;
+use crate::startup_checks::database_steps;
 #[derive(Default)]
 struct MissingTargetsProbe {
     attached: AtomicBool,
@@ -146,24 +142,10 @@ pub(super) async fn build_buffer(
     usage_redis: Option<&Arc<RedisCache>>,
     cfg: &Config,
     env: &Env,
-    factory: Arc<betterlite_redis::redis_live_client::LiveClientFactory>,
+    factory: Arc<LiveClientFactory>,
 ) -> StepResult<Option<Arc<RedisCache>>> {
     let wiring =
         redis_wiring(cfg, factory).map_err(|error| StepError::new("build_buffer_redis", error))?;
     let built = database_steps::build_buffer_redis(cfg, usage_redis, env, &wiring).await;
     built.map_err(|error| StepError::new("build_buffer_redis", error))
-}
-pub(crate) fn redis_wiring(
-    cfg: &Config,
-    factory: Arc<betterlite_redis::redis_live_client::LiveClientFactory>,
-) -> Result<RedisCacheWiring, DatabaseStepError> {
-    let anchor = Instant::now();
-    let inputs = RedisWiringInputs {
-        factory,
-        sink: Arc::new(TracingSink),
-        success_clock: Arc::new(EventSystemClock),
-        call_ids: Arc::new(|| Uuid::new_v4().to_string()),
-        breaker_clock: Arc::new(move || anchor.elapsed()),
-    };
-    build_redis_wiring(cfg, inputs)
 }

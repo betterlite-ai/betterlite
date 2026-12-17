@@ -12,14 +12,13 @@ use betterlite_config::sections::database_startup::startup::StartupSettings;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::database_tokens::settings::TokenToggles;
-use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
@@ -41,8 +40,8 @@ use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ModelInfoRefreshRequest, ProxyServe, ServeAddress, ServeError,
-    ShutdownSteps, StartupSteps, StepFuture, TracingSession, UsageRedisInputs,
+    AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ProxyServe, ServeAddress,
+    ServeError, ShutdownSteps, StartupSteps, StepFuture, TracingSession, UsageRedisInputs,
 };
 use crate::proxy_cli::deps::ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,
@@ -351,12 +350,7 @@ impl StartupSteps for RecordingStartup {
 
     fn database_setup<'run>(
         &'run self,
-        _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>,
-        _lookup: &'run SecretLookup,
-        _reporter: Arc<dyn HealthFailureReporter>,
-        _state: Arc<crate::proxy_state::ProxyState>,
-        _availability: Arc<betterlite_db::database_replica::availability::Availability>,
+        _inputs: DatabaseSetupInputs<'run>,
     ) -> StepFuture<'run, Option<OpenDatabase>> {
         self.recorder.push("database_setup".to_owned());
         Box::pin(async { Ok(None) })
@@ -401,7 +395,8 @@ impl StartupSteps for RecordingStartup {
         build_buffer_redis,
         _usage_redis: Option<&'run Arc<RedisCache>>,
         _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>
+        _environment: &'run BTreeMap<String, String>,
+        _factory: &'run Arc<LiveClientFactory>
     );
 
     fn jwt_auth<'run>(

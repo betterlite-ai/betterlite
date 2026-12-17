@@ -2,7 +2,8 @@ use rust_decimal::Decimal;
 
 use super::fakes::StartupStep;
 use crate::lifespan::LifespanError;
-use crate::lifespan::ports::{ServeError, ShutdownStep};
+use crate::lifespan::ports::ServeError;
+use crate::lifespan::ports::shutdown_step::ShutdownStep;
 
 use super::{
     Answer, Harness, Langfuse, TRACING_CONFIG, assert_entries, base_harness, called, capture_logs,
@@ -16,6 +17,7 @@ const DATABASE_SEQUENCE: &[&str] = &[
     "password_migration",
     "agent_grant_migration",
     "select_usage_redis",
+    "startup_event",
     "jwt_auth memory=60.0 redis=None",
     "step PromptInjection",
     "step BackgroundJobs",
@@ -53,6 +55,7 @@ const DATABASE_SEQUENCE: &[&str] = &[
 const NO_DATABASE_SEQUENCE: &[&str] = &[
     "apply_verbose_levels None",
     "select_usage_redis",
+    "startup_event",
     "jwt_auth memory=60.0 redis=None",
     "step PromptInjection",
     "step BackgroundHealthChecks",

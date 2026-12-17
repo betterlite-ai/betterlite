@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_guardrails::prompt_injection::error::PromptInjectionError;
@@ -20,12 +22,12 @@ use secrecy::ExposeSecret as _;
 use serde_json::Number;
 use tokio::task::yield_now;
 
-use super::doubles::{AttachLog, recording_targets, test_shutdown};
+use super::doubles::test_shutdown;
 use super::startup_cases::judge_detector;
 use super::support::{
-    OkTuning, buffer_enabled_config, config_with_general, detached_startup, empty_resources,
-    environment_map, execute_sql, job_inputs, load_config, provision, redis_factory, refused_port,
-    refused_redis_environment, reporter, secret_lookup, set_general_settings,
+    OkTuning, config_with_general, detached_startup, empty_resources, environment_map, execute_sql,
+    job_inputs, load_config, provision, refused_port, refused_redis_environment, secret_lookup,
+    set_general_settings, setup_inputs,
 };
 use crate::background_jobs::PROXY_WORKER_HEARTBEAT_JOB_ID;
 use crate::job_scheduler::{BoxFuture, SchedulerState};
@@ -36,10 +38,10 @@ use crate::lifespan::ports::{
 };
 use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::shutdown::{self as shutdown_lifespan, ShutdownInputs};
-use crate::lifespan::startup::{self as startup_lifespan, Started};
+use crate::lifespan::started::Started;
+use crate::lifespan::startup as startup_lifespan;
 use crate::startup_checks::database_steps::OpenDatabase;
 
-const CACHE_TARGETS: [&str; 3] = ["spend_counter", "cli_sso", "config"];
 const SQL_INSERT_UI_SETTINGS: &str = r#"INSERT INTO "LiteLLM_UISettings" (id, ui_settings, updated_at) VALUES ('ui_settings', $1::text::jsonb, now())"#;
 
 struct NoServe;
@@ -83,12 +85,13 @@ fn configured_redis(port: u16) -> ConfigValue {
     ConfigValue::Object(block)
 }
 
-fn install_targets(startup: &ProductionStartup) -> AttachLog {
-    let (targets, log) = recording_targets();
-    let mut resources = empty_resources();
-    resources.cache_targets = Some(targets);
-    startup.install_resources(resources);
-    log
+fn attached(cache: &DualCache<LocalMemoryOps>) -> Option<Arc<RedisCache>> {
+    cache
+        .redis_cache
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(Arc::clone)
 }
 
 pub(super) fn lifespan_inputs(
@@ -120,7 +123,7 @@ pub(super) fn lifespan_inputs(
 }
 
 pub(super) async fn run_shutdown(inputs: &LifespanInputs, started: Started) {
-    shutdown_lifespan::run(
+    shutdown_lifespan::stop(
         ShutdownInputs {
             steps: inputs.shutdown.as_ref(),
             python_hooks: inputs.python_hooks.as_ref(),
@@ -143,7 +146,7 @@ async fn open_seeded_database(env: &Env) -> OpenDatabase {
     let config = load_config("", &[]);
     let lookup = secret_lookup();
     startup
-        .database_setup(&config, env, &lookup, reporter())
+        .database_setup(setup_inputs(&config, env, &lookup))
         .await
         .unwrap()
         .expect("the database opens")
@@ -174,7 +177,6 @@ fn assert_redis_endpoint(cache: &RedisCache, port: u16) {
 async fn lifespan_attaches_a_configured_coordination_redis() {
     let port = refused_port().address.port();
     let startup = Arc::new(detached_startup());
-    let log = install_targets(&startup);
     let mut config = base_config();
     set_general_values(
         &mut config,
@@ -184,7 +186,7 @@ async fn lifespan_attaches_a_configured_coordination_redis() {
         ],
     );
     let mut inputs = lifespan_inputs(config, environment_map(&[]), Arc::clone(&startup));
-    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
     let usage = started
         .usage_redis
         .as_ref()
@@ -195,7 +197,10 @@ async fn lifespan_attaches_a_configured_coordination_redis() {
         .as_ref()
         .expect("the buffer borrows the usage Redis");
     assert!(Arc::ptr_eq(usage, buffer));
-    assert_eq!(log.entries(), CACHE_TARGETS);
+    let spend = attached(&started.spend_counter_cache).expect("the spend counters use it");
+    let sso = attached(&started.cli_sso_cache).expect("the CLI SSO cache uses it");
+    assert!(Arc::ptr_eq(&spend, usage));
+    assert!(Arc::ptr_eq(&sso, usage));
     let live = startup.live_general_settings();
     assert_eq!(
         live.get("disable_model_info_refresh"),
@@ -208,7 +213,6 @@ async fn lifespan_attaches_a_configured_coordination_redis() {
 async fn lifespan_builds_an_environment_transaction_buffer() {
     let port = refused_port().address.port();
     let startup = Arc::new(detached_startup());
-    let log = install_targets(&startup);
     let mut config = base_config();
     set_general_values(
         &mut config,
@@ -216,55 +220,38 @@ async fn lifespan_builds_an_environment_transaction_buffer() {
     );
     let env = refused_redis_environment(port);
     let mut inputs = lifespan_inputs(config, env, Arc::clone(&startup));
-    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
     assert!(started.usage_redis.is_none());
     let buffer = started
         .buffer_redis
         .as_ref()
         .expect("the flag builds a buffer from REDIS_*");
     assert_redis_endpoint(buffer, port);
-    assert!(log.entries().is_empty());
+    assert!(attached(&started.spend_counter_cache).is_none());
     run_shutdown(&inputs, started).await;
 }
 
-#[tokio::test]
-async fn lifespan_borrows_the_previous_usage_redis_for_transaction_buffer() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lifespan_borrows_the_response_cache_redis_for_transaction_buffer() {
     let port = refused_port().address.port();
     let startup = Arc::new(detached_startup());
-    let previous = startup
-        .build_buffer_redis(
-            None,
-            &buffer_enabled_config(),
-            &refused_redis_environment(port),
-            &redis_factory(),
-        )
-        .await
-        .unwrap()
-        .expect("the buffer client builds");
-    let (targets, log) = recording_targets();
-    let mut resources = empty_resources();
-    resources.cache_targets = Some(targets);
-    resources.cache_usage = Some(Arc::clone(&previous));
-    startup.install_resources(resources);
-    let mut config = base_config();
-    set_general_values(
-        &mut config,
-        &[("use_redis_transaction_buffer", ConfigValue::Bool(true))],
+    let source = format!(
+        "general_settings:\n  master_key: sk-test\n  disable_model_info_refresh: true\n  use_redis_transaction_buffer: true\nlitellm_settings:\n  cache: true\n  cache_params:\n    type: redis\n    url: redis://127.0.0.1:{port}\n"
     );
+    let config = load_config(&source, &[]);
     let mut inputs = lifespan_inputs(config, environment_map(&[]), Arc::clone(&startup));
-    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
     let usage = started
         .usage_redis
         .as_ref()
-        .expect("the previous usage Redis is kept");
-    assert!(Arc::ptr_eq(usage, &previous));
+        .expect("the response cache Redis is kept");
     let buffer = started
         .buffer_redis
         .as_ref()
         .expect("the buffer borrows the kept usage Redis");
-    assert!(Arc::ptr_eq(buffer, &previous));
-    assert_redis_endpoint(usage, port);
-    assert_eq!(log.entries(), CACHE_TARGETS);
+    assert!(Arc::ptr_eq(buffer, usage));
+    let spend = attached(&started.spend_counter_cache).expect("the spend counters use it");
+    assert!(Arc::ptr_eq(&spend, usage));
     run_shutdown(&inputs, started).await;
 }
 
@@ -278,14 +265,13 @@ async fn lifespan_attaches_a_persisted_coordination_redis() {
     set_general_settings(&opened.handle.store, &row).await;
     close_database(opened).await;
     let startup = Arc::new(detached_startup());
-    let log = install_targets(&startup);
     let mut config = base_config();
     set_general_values(
         &mut config,
         &[("use_redis_transaction_buffer", ConfigValue::Bool(true))],
     );
     let mut inputs = lifespan_inputs(config, env, Arc::clone(&startup));
-    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
     let usage = started
         .usage_redis
         .as_ref()
@@ -296,7 +282,8 @@ async fn lifespan_attaches_a_persisted_coordination_redis() {
         .as_ref()
         .expect("the buffer borrows the usage Redis");
     assert!(Arc::ptr_eq(usage, buffer));
-    assert_eq!(log.entries(), CACHE_TARGETS);
+    let spend = attached(&started.spend_counter_cache).expect("the spend counters use it");
+    assert!(Arc::ptr_eq(&spend, usage));
     run_shutdown(&inputs, started).await;
     yield_now().await;
     fixture.close_async().await.unwrap();
@@ -311,8 +298,8 @@ async fn lifespan_resolves_the_refresh_flag_before_scheduling() {
     );
     let startup = Arc::new(detached_startup());
     let mut inputs = lifespan_inputs(config, environment_map(&pairs), Arc::clone(&startup));
-    let started = startup_lifespan::run(&mut inputs).await.unwrap();
-    assert!(started.model_info.is_none());
+    let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
+    assert!(started.stop.model_info.is_none());
     assert_eq!(
         startup
             .live_general_settings()
@@ -337,7 +324,7 @@ async fn readiness_details_from_the_startup_environment_override_persisted_false
     );
     let startup = Arc::new(detached_startup());
     let mut inputs = lifespan_inputs(config, env, Arc::clone(&startup));
-    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
     let live = startup.live_general_settings();
     let key = "allow_public_health_readiness_details";
     assert!(live.shadows_db_value(key));
@@ -356,7 +343,7 @@ async fn missing_readiness_flag_keeps_details_private_without_a_database() {
     );
     let startup = Arc::new(detached_startup());
     let mut inputs = lifespan_inputs(config, environment_map(&[]), Arc::clone(&startup));
-    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
     let live = startup.live_general_settings();
     assert_eq!(
         live.get("allow_public_health_readiness_details"),
@@ -373,7 +360,7 @@ async fn invalid_readiness_environment_flag_stops_startup() {
     );
     let env = environment_map(&[("DETAILS", "invalid")]);
     let mut inputs = lifespan_inputs(config, env, Arc::new(detached_startup()));
-    let error = startup_lifespan::run(&mut inputs)
+    let error = startup_lifespan::start(&mut inputs)
         .await
         .err()
         .expect("an invalid boolean must fail startup");
@@ -426,7 +413,7 @@ async fn lifespan_retains_persisted_ui_settings_for_serving() {
         &[],
     );
     let mut inputs = lifespan_inputs(config, env, Arc::clone(&startup));
-    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
     let live = startup.live_general_settings();
     assert_eq!(
         live.get("forward_client_headers_to_llm_api"),
@@ -464,9 +451,10 @@ async fn lifespan_registers_supplied_background_jobs_and_retains_the_scheduler()
     resources.background_jobs = Some(job_inputs(Arc::new(OkTuning)));
     startup.install_resources(resources);
     let mut inputs = lifespan_inputs(base_config(), env, Arc::clone(&startup));
-    let started = startup_lifespan::run(&mut inputs).await.unwrap();
-    assert_eq!(started.shutdown_environment, timeouts);
+    let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
+    assert_eq!(started.stop.environment, timeouts);
     let scheduler = started
+        .stop
         .scheduler
         .as_ref()
         .expect("the runner retains the registered scheduler");
@@ -532,7 +520,7 @@ async fn lifespan_updates_the_shared_prompt_detector_for_serving() {
         &[],
     );
     let mut inputs = lifespan_inputs(config, environment_map(&[]), Arc::clone(&startup));
-    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let started = startup_lifespan::start(&mut inputs).await.unwrap().started;
     assert!(startup.live_general_settings().get("master_key").is_none());
     let judge = RecordingJudge::default();
     let prompt = user_messages();

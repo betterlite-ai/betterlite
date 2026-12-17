@@ -1,0 +1,72 @@
+use std::sync::Arc;
+
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use super::first::First;
+use super::shared::Shared;
+use super::{DATABASE_URL, Runner, migrations};
+use crate::lifespan::error::LifespanError;
+use crate::lifespan::ports::DatabaseSetupInputs;
+use crate::startup_checks::database_steps::OpenDatabase;
+
+pub(super) async fn stop_tracked(tasks: &TaskTracker, cancel: &CancellationToken) {
+    cancel.cancel();
+    tasks.close();
+    tasks.wait().await;
+}
+
+pub(super) async fn close_opened(opened: OpenDatabase) {
+    let OpenDatabase {
+        running,
+        handle,
+        lifecycle,
+        ..
+    } = opened;
+    lifecycle.stop().await;
+    running.shutdown().await;
+    drop(handle);
+}
+
+// _setup_prisma_client: the store slot fills right after the open, before migrations read the database
+pub(super) async fn open(
+    runner: &Runner<'_>,
+    first: &First,
+    shared: &Shared,
+    opened: &mut Option<OpenDatabase>,
+) -> Result<(), LifespanError> {
+    let inputs = &*runner.inputs;
+    if !inputs.environment.contains_key(DATABASE_URL) {
+        return Ok(());
+    }
+    let setup = DatabaseSetupInputs {
+        config: &inputs.config,
+        env: &inputs.environment,
+        lookup: shared.secrets.as_ref(),
+        reporter: Arc::clone(&first.failure_alerts),
+        state: Arc::clone(&first.proxy_state),
+        availability: Arc::clone(&first.availability),
+    };
+    *opened = inputs.startup.database_setup(setup).await?;
+    let Some(database) = opened.as_ref() else {
+        return Ok(());
+    };
+    if first
+        .store_slot
+        .set(Arc::clone(&database.handle.store))
+        .is_err()
+    {
+        tracing::warn!("the database store slot was already filled");
+    }
+    inputs
+        .startup
+        .migrations(&database.handle, &inputs.config)
+        .await?;
+    migrations::run(
+        inputs.startup.as_ref(),
+        &database.handle,
+        Arc::clone(&shared.agents),
+    )
+    .await;
+    Ok(())
+}

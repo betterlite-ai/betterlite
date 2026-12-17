@@ -1,73 +1,170 @@
-use super::tests::{run_for_handoff, run_for_handoff_with_buffer};
+#![cfg(test)]
 
-#[tokio::test]
-async fn handoff_run_proxy_serves_between_start_and_stop() {
-    let entries = run_for_handoff().await;
-    let served = entries
-        .iter()
-        .position(|entry| entry.starts_with("serve "))
-        .unwrap();
-    let shutdown = entries
-        .iter()
-        .position(|entry| entry.starts_with("step PauseScheduledJobs"))
-        .unwrap();
+use std::fs;
 
-    assert!(served < shutdown);
-    assert!(
-        entries[..served]
-            .iter()
-            .any(|entry| entry == "jwt_auth memory=60.0 redis=None")
-    );
-    assert!(
-        entries[shutdown..]
-            .iter()
-            .any(|entry| entry == "flush_langfuse")
-    );
+use crate::lifespan::error::LifespanError;
+use crate::lifespan::tests::handoff_support::{
+    HandoffSetup, PLAIN, address, run_proxy_entries, start_handoff,
+};
+
+fn position(entries: &[String], wanted: &str) -> usize {
+    entries.iter().position(|entry| entry == wanted).unwrap()
+}
+
+fn count(entries: &[String], wanted: &str) -> usize {
+    entries.iter().filter(|entry| *entry == wanted).count()
 }
 
 #[tokio::test]
-async fn handoff_installs_shared_cache_targets_before_redis_selection_and_startup_event() {
-    let entries = run_for_handoff().await;
-    let installed = entries
-        .iter()
-        .position(|entry| entry == "install_cache_inputs")
-        .unwrap();
-    let selected = entries
-        .iter()
-        .position(|entry| entry.starts_with("select_usage_redis"))
-        .unwrap();
-    let startup_event = entries
-        .iter()
-        .position(|entry| entry == "startup_event")
-        .unwrap();
-
-    assert!(installed < selected);
-    assert!(selected < startup_event);
+async fn handoff_serves_between_halves() {
+    let entries = run_proxy_entries().await;
+    let served = position(&entries, "serve 127.0.0.1:4000 models=0 azure=None");
+    assert!(position(&entries, "model_info_refresh") < served);
+    assert!(served < position(&entries, "step PauseScheduledJobs"));
+    assert_eq!(entries.last().map(String::as_str), Some("flush_langfuse"));
 }
 
 #[tokio::test]
-async fn handoff_redis_steps_share_the_factory_and_run_startup_event_before_buffer_build() {
-    let entries = run_for_handoff_with_buffer().await;
-    let selected = entries
-        .iter()
-        .find(|entry| entry.starts_with("select_usage_redis"))
-        .unwrap();
-    let buffer_factory = entries
-        .iter()
-        .find(|entry| entry.starts_with("buffer_factory="))
-        .unwrap();
-    let startup_event = entries
-        .iter()
-        .position(|entry| entry == "startup_event")
-        .unwrap();
-    let buffer_build = entries
-        .iter()
-        .position(|entry| entry == "build_buffer_redis")
-        .unwrap();
+async fn handoff_redis_factory_is_one() {
+    let buffered = HandoffSetup {
+        buffer: true,
+        ..PLAIN
+    };
+    let handoff = start_handoff(buffered).await;
+    let factory = address(&handoff.started().redis_factory);
+    assert_eq!(handoff.pointer("select_usage_redis factory"), factory);
+    assert_eq!(handoff.pointer("build_buffer_redis factory"), factory);
+    handoff.stop().await;
+}
 
+#[tokio::test]
+async fn handoff_targets_are_started() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    let spend = address(&started.spend_counter_cache);
+    assert_eq!(handoff.pointer("targets spend_counter"), spend);
+    let sso = address(&started.cli_sso_cache);
+    assert_eq!(handoff.pointer("targets cli_sso"), sso);
+    let auth = address(&started.auth_cache.cache);
+    assert_eq!(handoff.pointer("targets auth"), auth);
+    let config = address(&started.cache.reinit.attach.config);
+    assert_eq!(handoff.pointer("targets config"), config);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_event_follows_buffer() {
+    let buffered = HandoffSetup {
+        buffer: true,
+        ..PLAIN
+    };
+    let handoff = start_handoff(buffered).await;
+    let entries = handoff.entries();
+    let event = position(&entries, "startup_event");
+    assert!(position(&entries, "select_usage_redis") < event);
+    assert!(position(&entries, "build_buffer_redis") < event);
+    assert!(event < position(&entries, "jwt_auth memory=60.0 redis=None"));
+    let started = handoff.started();
+    let logging = address(&started.proxy_logging);
+    assert_eq!(handoff.pointer("startup_event logging"), logging);
     assert_eq!(
-        selected.strip_prefix("select_usage_redis factory="),
-        buffer_factory.strip_prefix("buffer_factory=")
+        handoff.pointer("startup_event router"),
+        address(&started.router)
     );
-    assert!(startup_event < buffer_build);
+    let buffer = started.buffer_redis.as_ref().unwrap();
+    assert_eq!(handoff.pointer("startup_event redis"), address(buffer));
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_router_uses_the_handle() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    assert!(started.router.get().is_some());
+    let cache_router = address(&started.cache.reinit.env.router);
+    assert_eq!(cache_router, address(&started.router));
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_database_gets_started() {
+    let with_database = HandoffSetup {
+        database: true,
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_database).await;
+    let started = handoff.started();
+    let alerts = address(&started.failure_alerts);
+    assert_eq!(handoff.pointer("database_setup reporter"), alerts);
+    let state = address(&started.proxy_state);
+    assert_eq!(handoff.pointer("database_setup state"), state);
+    let availability = address(&started.availability);
+    assert_eq!(handoff.pointer("database_setup availability"), availability);
+    let secrets = address(&started.secrets);
+    assert_eq!(handoff.pointer("database_setup lookup"), secrets);
+    let store = started.store_slot.get().unwrap();
+    let database = started.database.as_ref().unwrap();
+    assert_eq!(address(store), address(&database.store));
+    let entries = handoff.stop().await;
+    assert_eq!(count(&entries, "step FlushGatewayRequests"), 1);
+}
+
+#[tokio::test]
+async fn handoff_hooks_are_the_input() {
+    let handoff = start_handoff(PLAIN).await;
+    let hooks = address(&handoff.started().python_hooks);
+    assert_eq!(hooks, handoff.input_hooks());
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_prometheus_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap();
+    let environment = [("PROMETHEUS_MULTIPROC_DIR", path)];
+    let with_folder = HandoffSetup {
+        environment: &environment,
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_folder).await;
+    let registry = &handoff.started().prometheus_registry;
+    assert_eq!(registry.multiprocess_dir(), Some(folder.path()));
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_no_prometheus_folder() {
+    let handoff = start_handoff(PLAIN).await;
+    let registry = &handoff.started().prometheus_registry;
+    assert_eq!(registry.multiprocess_dir(), None);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_prometheus_file_stops() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("metrics");
+    fs::write(&file, "").unwrap();
+    let path = file.to_str().unwrap();
+    let environment = [("PROMETHEUS_MULTIPROC_DIR", path)];
+    let with_file = HandoffSetup {
+        environment: &environment,
+        ..PLAIN
+    };
+    let handoff = start_handoff(with_file).await;
+    let error = handoff.startup.as_ref().err();
+    assert!(matches!(error, Some(LifespanError::Multiprocess { .. })));
+    handoff.close().await;
+}
+
+#[tokio::test]
+async fn handoff_tracker_drains_early() {
+    let tracked = HandoffSetup {
+        tracked: true,
+        ..PLAIN
+    };
+    let entries = start_handoff(tracked).await.stop().await;
+    let drained = position(&entries, "tracked_task_stopped");
+    assert!(drained < position(&entries, "step DisconnectResponseCache"));
+    assert_eq!(count(&entries, "step DrainSpendProducer"), 1);
 }

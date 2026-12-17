@@ -5,7 +5,8 @@ use betterlite_logging::metrics_cleanup::mark_worker_exit;
 use betterlite_server_management::python_hooks::PythonHooks;
 
 use crate::lifespan::error::{LifespanError, StepError};
-use crate::lifespan::ports::{ShutdownStep, ShutdownSteps};
+use crate::lifespan::ports::ShutdownSteps;
+use crate::lifespan::ports::shutdown_step::ShutdownStep;
 use crate::lifespan::started::Started;
 
 const LANGFUSE_INCOMPLETE: &str = "Langfuse shutdown flush incomplete: a channel did not finish within 10000ms or a batch was rejected (see the export errors above); remaining spans are left to the background exporter";
@@ -21,10 +22,10 @@ pub struct ShutdownInputs<'steps> {
     pub python_hooks: &'steps PythonHooks,
 }
 
-pub async fn run(inputs: ShutdownInputs<'_>, started: Started) -> Result<(), LifespanError> {
+pub async fn stop(inputs: ShutdownInputs<'_>, started: Started) -> Result<(), LifespanError> {
     let mut runner = Runner { inputs, started };
     let mut first = runner.sequence().await.err();
-    if let Some(tracing) = runner.started.tracing.take() {
+    if let Some(tracing) = runner.started.stop.tracing.take() {
         match tracing.close().await {
             Ok(()) => {}
             Err(error) if first.is_none() => first = Some(LifespanError::Step(error)),
@@ -36,7 +37,7 @@ pub async fn run(inputs: ShutdownInputs<'_>, started: Started) -> Result<(), Lif
     runner.inputs.python_hooks.shutdown().await;
     mark_worker_exit(
         process::id(),
-        runner.started.prometheus_directory.as_deref(),
+        runner.started.stop.prometheus_directory.as_deref(),
     );
     first.map_or(Ok(()), Err)
 }
@@ -78,17 +79,17 @@ impl Runner<'_> {
 
     async fn start_steps(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
-        if let Some(job) = self.started.model_info.as_mut() {
-            step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.scheduler.as_mut()));
+        if let Some(job) = self.started.stop.model_info.as_mut() {
+            step!(RemoveModelInfoJob => steps.remove_info_job(job, self.started.stop.scheduler.as_mut()));
         }
-        step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.scheduler.as_mut()));
+        step!(PauseScheduledJobs => steps.pause_scheduled_jobs(self.started.stop.scheduler.as_mut()));
         step!(StartShutdown => steps.start_shutdown(&self.started.shutdown));
         step!(WaitForDrain => steps.wait_for_drain(&self.started.shutdown));
         Ok(())
     }
 
     async fn stop_worker_tasks(&self) {
-        self.started.health_cancel.cancel();
+        self.started.stop.health_cancel.cancel();
         self.started.tasks.close();
         self.started.tasks.wait().await;
     }
@@ -99,17 +100,17 @@ impl Runner<'_> {
         if database {
             self.database_spend_steps().await?;
         }
-        step!(StopConfigSync => steps.stop_config_sync(self.started.deployment_sync.as_ref()));
-        step!(StopAuthInvalidation => steps.stop_auth_invalidation(self.started.deployment_sync.as_ref()));
+        step!(StopConfigSync => steps.stop_config_sync(self.started.stop.deployment_sync.as_ref()));
+        step!(StopAuthInvalidation => steps.stop_auth_invalidation(self.started.stop.deployment_sync.as_ref()));
         Ok(())
     }
 
     async fn database_early_steps(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
-        if let Some(running) = self.started.running.as_mut() {
+        if let Some(running) = self.started.stop.running.as_mut() {
             step!(StopTokenRefresh => steps.stop_token_refresh(running));
         }
-        if let Some(lifecycle) = self.started.lifecycle.as_ref() {
+        if let Some(lifecycle) = self.started.stop.lifecycle.as_ref() {
             step!(StopHealthWatchdog => steps.stop_health_watchdog(lifecycle));
         }
         step!(StopViewSetup => steps.stop_view_setup());
@@ -118,8 +119,8 @@ impl Runner<'_> {
 
     async fn database_spend_steps(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
-        let scheduler = self.started.scheduler.as_mut();
-        let environment = self.started.shutdown_environment.clone();
+        let scheduler = self.started.stop.scheduler.as_mut();
+        let environment = self.started.stop.environment.clone();
         step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, &environment));
         let runtime = self.started.spend_runtime.get();
         step!(FlushSpendCounters => steps.flush_spend_counters(runtime));
@@ -129,14 +130,14 @@ impl Runner<'_> {
 
     async fn shutdown_database(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
-        if let Some(running) = self.started.running.as_mut() {
+        if let Some(running) = self.started.stop.running.as_mut() {
             step!(DeregisterHeartbeat => steps.deregister_heartbeat(running));
         }
         if let Some(handle) = self.started.database.as_ref() {
             step!(FlushGatewayRequests => steps.flush_gateway_requests(handle, &self.started.gateway_requests));
         }
         tracing::debug!("Disconnecting from Prisma");
-        let Some(running) = self.started.running.as_mut() else {
+        let Some(running) = self.started.stop.running.as_mut() else {
             return Ok(());
         };
         step!(DisconnectDatabase => steps.disconnect_database(running));
@@ -151,9 +152,9 @@ impl Runner<'_> {
         }
         step!(DrainPostCallRedisBatches => steps.drain_post_call_redis_batches());
         step!(DisconnectResponseCache => steps.disconnect_response_cache(&self.started.cache_writes, &self.started.cache));
-        step!(CloseJwtHandler => steps.close_jwt_handler(&self.started.jwt_handler));
+        step!(CloseJwtHandler => steps.close_jwt_handler(&self.started.stop.jwt_handler));
         step!(CloseWriterClient => steps.close_writer_client());
-        step!(BillingMetricsShutdown => steps.billing_metrics_shutdown(self.started.billing_registry.as_ref()));
+        step!(BillingMetricsShutdown => steps.billing_metrics_shutdown(self.started.stop.billing_registry.as_ref()));
         Ok(())
     }
 

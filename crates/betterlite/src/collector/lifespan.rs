@@ -2,8 +2,9 @@ use async_trait::async_trait;
 
 use super::{CollectorLifecycle, LifecycleError};
 use crate::lifespan::LifespanInputs;
+use crate::lifespan::shutdown::{self, ShutdownInputs};
 use crate::lifespan::started::Started;
-use crate::lifespan::{self, startup};
+use crate::lifespan::startup;
 
 mod tests;
 
@@ -15,8 +16,8 @@ pub struct LifespanCollector {
 #[async_trait]
 impl CollectorLifecycle for LifespanCollector {
     async fn startup(&mut self) -> Result<(), LifecycleError> {
-        let started = lifespan::start(&mut self.inputs).await;
-        self.started = Some(started.map(|result| result.started).map_err(|source| {
+        let startup = startup::start(&mut self.inputs).await;
+        self.started = Some(startup.map(|launched| launched.started).map_err(|source| {
             LifecycleError::Startup {
                 source: Box::new(source),
             }
@@ -28,14 +29,14 @@ impl CollectorLifecycle for LifespanCollector {
         let Some(started) = self.started.take() else {
             return Ok(());
         };
-        lifespan::stop(
-            self.inputs.shutdown.as_ref(),
-            self.inputs.python_hooks.as_ref(),
-            started,
-        )
-        .await
-        .map_err(|source| LifecycleError::Shutdown {
-            source: Box::new(source),
-        })
+        let inputs = ShutdownInputs {
+            steps: self.inputs.shutdown.as_ref(),
+            python_hooks: self.inputs.python_hooks.as_ref(),
+        };
+        shutdown::stop(inputs, started)
+            .await
+            .map_err(|source| LifecycleError::Shutdown {
+                source: Box::new(source),
+            })
     }
 }

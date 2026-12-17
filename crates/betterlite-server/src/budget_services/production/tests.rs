@@ -30,6 +30,7 @@ use tokio_util::task::TaskTracker;
 
 use super::super::error::BudgetServicesError;
 use super::{CatalogBedrock, ProductionBudget, build, counter_cache};
+use crate::routing::routing_value_store::wall_clock;
 
 #[derive(Parser)]
 struct Environment {
@@ -72,8 +73,7 @@ fn production_budget(
         catalog,
         tasks: TaskTracker::new(),
         reservations_enabled,
-        spend_counter_cache: counter_cache(crate::routing::routing_value_store::wall_clock())
-            .unwrap(),
+        spend_counter_cache: counter_cache(wall_clock()).unwrap(),
     }
 }
 
@@ -98,7 +98,7 @@ INSERT INTO "LiteLLM_VerificationToken" (token, spend) VALUES ('token-1', 8.0);"
 
 #[test]
 fn production_budget_keeps_the_given_counter_cache() {
-    let given = counter_cache(crate::routing::routing_value_store::wall_clock()).unwrap();
+    let given = counter_cache(wall_clock()).unwrap();
     let mut inputs = production_budget(None, bundled_catalog(), false);
     inputs.spend_counter_cache = Arc::clone(&given);
     let budget = build(inputs).unwrap();

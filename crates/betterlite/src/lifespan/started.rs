@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -12,9 +11,11 @@ use betterlite_db::gateway_request_tracking::gateway_request_accumulator::Gatewa
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
 use betterlite_server::credentials::registry::CredentialRegistry;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
@@ -26,63 +27,64 @@ use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
-use tokio::sync::RwLock as AsyncRwLock;
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::ports::Env;
-use crate::lifespan::ports::TracingSession;
+use crate::lifespan::ports::{Env, TracingSession};
 use crate::proxy_state::ProxyState;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use tokio::sync::Mutex as AsyncMutex;
 
-// Values produced by startup and shared with serving and shutdown.
+// each Arc here is the one instance startup made; later code clones it
 pub struct Started {
+    pub tasks: TaskTracker,
+    pub store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
+    pub availability: Arc<Availability>,
+    pub failure_alerts: Arc<DbFailureAlerts>,
+    pub proxy_state: Arc<ProxyState>,
     pub database: Option<DatabaseHandle>,
-    pub model_info: Option<ModelInfoRefresh>,
-    pub tracing: Option<Box<dyn TracingSession>>,
-    pub prometheus_directory: Option<PathBuf>,
+    pub redis_factory: Arc<LiveClientFactory>,
+    pub usage_redis: Option<Arc<RedisCache>>,
+    pub buffer_redis: Option<Arc<RedisCache>>,
     pub auth_cache: Arc<GatewayAuthCache>,
-    pub proxy_logging: Arc<ProxyLogging>,
+    pub cache: CacheRuntime,
+    pub cache_writes: Arc<CacheWriteTracker>,
+    pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
+    pub cli_sso_cache: Arc<DualCache<LocalMemoryOps>>,
+    pub secrets: Arc<SecretLookup>,
+    pub environment: Arc<AsyncMutex<Env>>,
+    pub router: Arc<RouterHandle>,
     pub callbacks: Arc<AsyncRwLock<CallbackRegistry>>,
+    pub proxy_logging: Arc<ProxyLogging>,
+    pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
+    pub agents: Arc<AgentRegistry>,
     pub plugins: Arc<PluginRegistry>,
     pub credentials: Arc<CredentialRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
-    pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub python_hooks: Arc<PythonHooks>,
-    pub failure_alerts: Arc<DbFailureAlerts>,
-    pub store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
-    pub availability: Arc<Availability>,
-    pub secrets: Arc<SecretLookup>,
-    pub environment: Arc<AsyncMutex<Env>>,
-    pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
-    pub cli_sso_cache: Arc<DualCache<LocalMemoryOps>>,
-    pub redis_factory: Arc<LiveClientFactory>,
-    pub(crate) sync_values: crate::lifespan::sync_wiring::values::SyncValues,
-    pub(crate) running: Option<Running>,
-    pub(crate) lifecycle: Option<DatabaseLifecycle>,
-    pub proxy_state: Arc<ProxyState>,
-    pub agents: Arc<AgentRegistry>,
-    pub jwt_handler: JwtHandler,
-    pub tasks: TaskTracker,
-    pub health_cancel: CancellationToken,
-    pub usage_redis: Option<Arc<RedisCache>>,
-    pub buffer_redis: Option<Arc<RedisCache>>,
-    pub scheduler: Option<ProxyScheduler>,
-    pub shutdown: Arc<ShutdownState>,
-    pub prometheus_registry: Arc<betterlite_prometheus::collector_registry::CollectorRegistry>,
-    pub in_flight: Arc<InFlightRequests>,
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
-    pub cache_writes: Arc<CacheWriteTracker>,
-    pub cache: CacheRuntime,
-    pub router: Arc<RouterHandle>,
-    pub deployment_sync: Option<Arc<DeploymentSync>>,
+    pub prometheus_registry: Arc<CollectorRegistry>,
+    pub shutdown: Arc<ShutdownState>,
+    pub in_flight: Arc<InFlightRequests>,
     pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
     pub spend_runtime: Arc<OnceLock<Arc<SpendRuntime>>>,
-    pub billing_registry: Option<Arc<ActiveRecorderRegistry>>,
-    pub(crate) shutdown_environment: BTreeMap<String, String>,
+    pub(crate) stop: StopParts,
+}
+
+// what only stop reads
+pub(crate) struct StopParts {
+    pub(crate) running: Option<Running>,
+    pub(crate) lifecycle: Option<DatabaseLifecycle>,
+    pub(crate) scheduler: Option<ProxyScheduler>,
+    pub(crate) model_info: Option<ModelInfoRefresh>,
+    pub(crate) tracing: Option<Box<dyn TracingSession>>,
+    pub(crate) jwt_handler: JwtHandler,
+    pub(crate) health_cancel: CancellationToken,
+    pub(crate) deployment_sync: Option<Arc<DeploymentSync>>,
+    pub(crate) billing_registry: Option<Arc<ActiveRecorderRegistry>>,
+    pub(crate) prometheus_directory: Option<PathBuf>,
+    pub(crate) environment: Env,
 }

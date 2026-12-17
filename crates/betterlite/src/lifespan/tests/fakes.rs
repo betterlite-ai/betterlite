@@ -13,8 +13,10 @@ use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
+use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
@@ -38,10 +40,12 @@ use crate::verbose_levels::LevelPlan;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 
 use super::super::error::StepError;
+use super::super::ports::shutdown_step::ShutdownStep;
 use super::super::ports::{
-    AgentGrantMigration, ModelInfoRefreshRequest, ShutdownStep, ShutdownSteps, StartupSteps,
+    AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ShutdownSteps, StartupSteps,
     StepFuture, StepUnit, TracingSession, UsageRedisInputs,
 };
+use super::handoff_support::{address, address_of};
 use super::support;
 use super::{Answer, GrantAnswer, Langfuse, Log};
 
@@ -118,6 +122,7 @@ impl TracingSession for FakeTracing {
 
 pub(super) struct RecordingStartup {
     pub(super) log: Log,
+    pub(super) pointers: Log,
     pub(super) database: Answer,
     pub(super) model_info: Answer,
     pub(super) usage_redis: Answer,
@@ -137,6 +142,7 @@ impl RecordingStartup {
     pub(super) fn new(log: &Log) -> Self {
         Self {
             log: log.clone(),
+            pointers: Log::default(),
             database: Answer::No,
             model_info: Answer::No,
             usage_redis: Answer::No,
@@ -161,6 +167,10 @@ impl RecordingStartup {
             .unwrap_or_else(PoisonError::into_inner)
             .contains(&step);
         Box::pin(async move { recorded_step(fails, "startup step") })
+    }
+
+    fn point(&self, name: &str, address: usize) {
+        self.pointers.push(&format!("{name} {address}"));
     }
 
     fn next_grant(&self) -> Option<GrantAnswer> {
@@ -227,21 +237,18 @@ impl StartupSteps for RecordingStartup {
         });
     }
 
-    fn install_cache_inputs(
-        &self,
-        _targets: Arc<betterlite_server::shared_ports::cache::CacheAttachTargets>,
-        _usage_redis: Option<Arc<RedisCache>>,
-    ) {
-        self.log.push("install_cache_inputs");
-    }
-
     fn startup_event<'run>(
         &'run self,
-        _logging: &'run betterlite_server::proxy_logging::state::ProxyLogging,
-        _router: Arc<betterlite_server::proxy_router::handle::RouterHandle>,
-        _usage_redis: Option<Arc<RedisCache>>,
+        logging: &'run ProxyLogging,
+        router: Arc<RouterHandle>,
+        usage_redis: Option<Arc<RedisCache>>,
     ) -> StepUnit<'run> {
         self.log.push("startup_event");
+        self.point("startup_event logging", address_of(logging));
+        self.point("startup_event router", address(&router));
+        if let Some(redis) = &usage_redis {
+            self.point("startup_event redis", address(redis));
+        }
         Box::pin(async { Ok(()) })
     }
 
@@ -261,14 +268,19 @@ impl StartupSteps for RecordingStartup {
 
     fn database_setup<'run>(
         &'run self,
-        config: &'run Config,
-        env: &'run BTreeMap<String, String>,
-        _lookup: &'run SecretLookup,
-        reporter: Arc<dyn HealthFailureReporter>,
-        _state: Arc<crate::proxy_state::ProxyState>,
-        _availability: Arc<betterlite_db::database_replica::availability::Availability>,
+        inputs: DatabaseSetupInputs<'run>,
     ) -> StepFuture<'run, Option<OpenDatabase>> {
         self.log.push("database_setup");
+        self.point("database_setup reporter", address(&inputs.reporter));
+        self.point("database_setup state", address(&inputs.state));
+        self.point("database_setup availability", address(&inputs.availability));
+        self.point("database_setup lookup", address_of(inputs.lookup));
+        let DatabaseSetupInputs {
+            config,
+            env,
+            reporter,
+            ..
+        } = inputs;
         Box::pin(self.open_recording_database(config, env, reporter))
     }
 
@@ -307,10 +319,14 @@ impl StartupSteps for RecordingStartup {
         inputs: UsageRedisInputs<'run>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         let usage = self.usage_redis;
-        self.log.push(&format!(
-            "select_usage_redis factory={:p}",
-            Arc::as_ptr(inputs.factory)
-        ));
+        self.log.push("select_usage_redis");
+        self.point("select_usage_redis factory", address(inputs.factory));
+        if let Some(targets) = inputs.targets {
+            self.point("targets spend_counter", address(&targets.spend_counter));
+            self.point("targets cli_sso", address(&targets.cli_sso));
+            self.point("targets config", address(&targets.config));
+            self.point("targets auth", address(&targets.auth));
+        }
         Box::pin(redis_answer(usage))
     }
 
@@ -319,10 +335,9 @@ impl StartupSteps for RecordingStartup {
         _usage_redis: Option<&'run Arc<RedisCache>>,
         _config: &'run Config,
         _environment: &'run BTreeMap<String, String>,
-        factory: &'run Arc<betterlite_redis::redis_live_client::LiveClientFactory>,
+        factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
-        self.log
-            .push(&format!("buffer_factory={:p}", Arc::as_ptr(factory)));
+        self.point("build_buffer_redis factory", address(factory));
         self.redis_step("build_buffer_redis", self.buffer_redis)
     }
 

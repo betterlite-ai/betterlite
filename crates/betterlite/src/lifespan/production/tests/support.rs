@@ -84,8 +84,9 @@ use crate::job_scheduler::{
     BoxFuture, JobFn, JobSpec, ProxyScheduler, SystemClock as JobSystemClock,
 };
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::ports::{Env, StartupSteps as _};
+use crate::lifespan::ports::{DatabaseSetupInputs, Env, StartupSteps as _};
 use crate::lifespan::production::{ProductionStartup, StartupResources};
+use crate::proxy_state::ProxyState;
 use crate::scheduled_job_stagger::NextRunTime;
 use crate::startup_checks::database_steps::{OpenDatabase, RedisWiringInputs, build_redis_wiring};
 use crate::startup_checks::error::StartupCheckError;
@@ -137,6 +138,21 @@ pub(super) fn reporter() -> Arc<dyn HealthFailureReporter> {
     Arc::new(DbFailureAlerts::default())
 }
 
+pub(super) fn setup_inputs<'run>(
+    config: &'run Config,
+    env: &'run Env,
+    lookup: &'run SecretLookup,
+) -> DatabaseSetupInputs<'run> {
+    DatabaseSetupInputs {
+        config,
+        env,
+        lookup,
+        reporter: reporter(),
+        state: Arc::new(ProxyState::default()),
+        availability: Arc::new(Availability::default()),
+    }
+}
+
 pub(super) fn gateway_cache() -> Arc<GatewayAuthCache> {
     let config = load_config("", &[]);
     Arc::new(GatewayAuthCache::build_shared(&config.sections.auth_cache).unwrap())
@@ -179,7 +195,7 @@ pub(super) async fn open_fixture() -> (PostgresFixture, OpenDatabase) {
     let startup = detached_startup();
     let lookup = secret_lookup();
     let opened = startup
-        .database_setup(&config, &environment, &lookup, reporter())
+        .database_setup(setup_inputs(&config, &environment, &lookup))
         .await
         .unwrap()
         .expect("the database opens");

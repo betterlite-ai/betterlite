@@ -1,3 +1,4 @@
+use std::future;
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::proxy_state::ProxyState;
@@ -14,8 +15,10 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
+use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::router_views::RouterViews;
 use betterlite_server::server::error::ChatSetupError;
 use betterlite_server::server::{self, ServerError};
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
@@ -35,59 +38,7 @@ use crate::job_scheduler::{BoxFuture, JobFn, ProxyScheduler};
 use crate::startup_checks::database_steps::{OpenDatabase, lifecycle::DatabaseLifecycle};
 use crate::verbose_levels::LevelPlan;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShutdownStep {
-    RemoveModelInfoJob,
-    PauseScheduledJobs,
-    StartShutdown,
-    WaitForDrain,
-    StopTokenRefresh,
-    StopHealthWatchdog,
-    StopViewSetup,
-    DrainSpendProducer,
-    StopInFlightJobs,
-    FlushSpendCounters,
-    DrainSpendLogs,
-    StopConfigSync,
-    StopAuthInvalidation,
-    DeregisterHeartbeat,
-    FlushGatewayRequests,
-    DisconnectDatabase,
-    DrainPostCallRedisBatches,
-    DisconnectResponseCache,
-    CloseJwtHandler,
-    CloseWriterClient,
-    BillingMetricsShutdown,
-}
-
-impl ShutdownStep {
-    #[must_use]
-    pub const fn tolerated_message(self) -> Option<&'static str> {
-        match self {
-            Self::StopTokenRefresh => Some("Error stopping token refresh task"),
-            Self::StopHealthWatchdog => Some("Error stopping DB health watchdog task"),
-            Self::StopViewSetup => Some("Error stopping the spend view setup task"),
-            Self::StopInFlightJobs => Some("Error stopping in-flight scheduled jobs"),
-            Self::FlushSpendCounters => Some("Error flushing spend counters on shutdown"),
-            Self::DrainSpendLogs => Some("Error flushing spend logs queue on shutdown"),
-            Self::RemoveModelInfoJob
-            | Self::PauseScheduledJobs
-            | Self::StartShutdown
-            | Self::WaitForDrain
-            | Self::DrainSpendProducer
-            | Self::StopConfigSync
-            | Self::StopAuthInvalidation
-            | Self::DeregisterHeartbeat
-            | Self::FlushGatewayRequests
-            | Self::DisconnectDatabase
-            | Self::DrainPostCallRedisBatches
-            | Self::DisconnectResponseCache
-            | Self::CloseJwtHandler
-            | Self::CloseWriterClient
-            | Self::BillingMetricsShutdown => None,
-        }
-    }
-}
+pub mod shutdown_step;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentGrantMigration {
@@ -129,6 +80,15 @@ pub struct UsageRedisInputs<'run> {
     pub factory: &'run Arc<LiveClientFactory>,
 }
 
+pub struct DatabaseSetupInputs<'run> {
+    pub config: &'run Config,
+    pub env: &'run Env,
+    pub lookup: &'run SecretLookup,
+    pub reporter: Arc<dyn HealthFailureReporter>,
+    pub state: Arc<ProxyState>,
+    pub availability: Arc<Availability>,
+}
+
 pub struct ModelInfoRefreshRequest<'run> {
     pub config: &'run Config,
     pub env: &'run Env,
@@ -161,7 +121,8 @@ impl ProxyServe for RealProxyServe {
     fn run<'serve>(
         &'serve self,
         config: Config,
-        environment: &'serve BTreeMap<String, String>,
+        chat: ChatExecutor,
+        _environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
         python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
@@ -185,42 +146,23 @@ pub trait StartupSteps: Send + Sync {
         TimeZoneDatabase::bundled()
     }
     fn configure_runtime(&self, _tasks: TaskTracker, _health_cancel: CancellationToken) {}
-    fn cache_inputs(&self) -> (Option<Arc<CacheAttachTargets>>, Option<Arc<RedisCache>>) {
-        (None, None)
-    }
-    fn install_cache_inputs(
-        &self,
-        _targets: Arc<CacheAttachTargets>,
-        _usage_redis: Option<Arc<RedisCache>>,
-    ) {
-    }
     fn startup_event<'run>(
         &'run self,
         logging: &'run ProxyLogging,
         router: Arc<RouterHandle>,
         usage_redis: Option<Arc<RedisCache>>,
     ) -> StepUnit<'run> {
-        Box::pin(async move {
-            betterlite_server::proxy_logging::startup::startup_event(
-                logging,
-                Some(Arc::new(betterlite_server::router_views::RouterViews {
-                    handle: router,
-                })),
-                usage_redis,
-            )
-            .map_err(|error| StepError::new("startup_event", error))
-        })
+        let views = Arc::new(RouterViews { handle: router });
+        let started = startup_event(logging, Some(views), usage_redis);
+        Box::pin(future::ready(
+            started.map_err(|error| StepError::new("startup_event", error)),
+        ))
     }
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings>;
     fn max_budget(&self, config: &Config) -> Decimal;
     fn database_setup<'run>(
         &'run self,
-        config: &'run Config,
-        env: &'run Env,
-        lookup: &'run SecretLookup,
-        reporter: Arc<dyn HealthFailureReporter>,
-        state: Arc<ProxyState>,
-        availability: Arc<Availability>,
+        inputs: DatabaseSetupInputs<'run>,
     ) -> StepFuture<'run, Option<OpenDatabase>>;
     fn migrations<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
     fn password_migration<'run>(&'run self, db: Db<'run>) -> StepFuture<'run, String>;

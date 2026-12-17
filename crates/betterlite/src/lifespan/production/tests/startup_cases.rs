@@ -30,7 +30,7 @@ use super::support::{
     buffer_default_config, buffer_disabled_config, buffer_enabled_config, capture_logs,
     config_with_general, config_with_general_document, config_with_litellm, detached_startup,
     empty_handle, environment_map, gateway_cache, load_config, no_agents, redis_factory,
-    refused_port, refused_redis_environment, reporter, secret_lookup,
+    refused_port, refused_redis_environment, secret_lookup, setup_inputs,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
@@ -242,7 +242,7 @@ async fn database_setup_without_url_caches_master_key_and_tolerates_flag() {
     ]);
     let lookup = secret_lookup();
     let opened = startup
-        .database_setup(&config, &env, &lookup, reporter())
+        .database_setup(setup_inputs(&config, &env, &lookup))
         .await
         .unwrap();
     assert!(opened.is_none());
@@ -252,7 +252,7 @@ async fn database_setup_without_url_caches_master_key_and_tolerates_flag() {
     );
     let configured = load_config("general_settings:\n  master_key: sk-config-key\n", &[]);
     let configured_open = startup
-        .database_setup(&configured, &env, &lookup, reporter())
+        .database_setup(setup_inputs(&configured, &env, &lookup))
         .await
         .unwrap();
     assert!(configured_open.is_none());
@@ -264,7 +264,7 @@ async fn database_setup_without_url_caches_master_key_and_tolerates_flag() {
         "sk-config-key"
     );
     let cleared = startup
-        .database_setup(&config, &environment_map(&[]), &lookup, reporter())
+        .database_setup(setup_inputs(&config, &environment_map(&[]), &lookup))
         .await
         .unwrap();
     assert!(cleared.is_none());
@@ -282,7 +282,7 @@ async fn database_setup_reports_an_unresolvable_secret_reference() {
     let env = environment_map(&[("LITELLM_MASTER_KEY", "os.environ/oidc/secret")]);
     let lookup = secret_lookup();
     let error = startup
-        .database_setup(&config, &env, &lookup, reporter())
+        .database_setup(setup_inputs(&config, &env, &lookup))
         .await
         .err()
         .expect("the OIDC reference cannot be resolved");
@@ -331,7 +331,7 @@ async fn migrations_use_the_cached_master_key_first() {
     let env = environment_map(&[("LITELLM_MASTER_KEY", "sk-previous")]);
     let lookup = secret_lookup();
     let opened = startup
-        .database_setup(&empty, &env, &lookup, reporter())
+        .database_setup(setup_inputs(&empty, &env, &lookup))
         .await
         .unwrap();
     assert!(opened.is_none());
@@ -895,7 +895,7 @@ async fn default_team_budgets_accepts_valid_and_cached_settings(
     let env = environment_map(&[("LITELLM_MASTER_KEY", "sk-env")]);
     let lookup = secret_lookup();
     let opened = startup
-        .database_setup(&load_config("", &[]), &env, &lookup, reporter())
+        .database_setup(setup_inputs(&load_config("", &[]), &env, &lookup))
         .await
         .unwrap();
     assert!(opened.is_none());
