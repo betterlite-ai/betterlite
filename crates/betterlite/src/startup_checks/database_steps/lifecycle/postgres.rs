@@ -16,7 +16,6 @@ use betterlite_db::db_lifecycle::{LifecycleDatabase, LifecycleFuture};
 use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_server_ops::database_startup::refresh::CredentialRefresh;
 use deadpool_postgres::Pool;
 use std::convert::Infallible;
 use std::future::Future;
@@ -90,11 +89,9 @@ pub(super) struct PostgresLifecycle {
     pub(super) store: Arc<PostgresStore>,
     pub(super) cancel: CancellationToken,
     pub(super) availability: Arc<Availability>,
-    pub(super) serving_pool: Arc<NativePool>,
     pub(super) reader: Option<Arc<PostgresStore>>,
     pub(super) generation: Option<Arc<dyn ProbeGeneration>>,
     pub(super) reader_generation: Option<Arc<dyn ProbeGeneration>>,
-    pub(super) reader_refresh: Option<Arc<dyn CredentialRefresh>>,
     pub(super) probe_timeout: Duration,
 }
 impl From<WriterProbeError> for LifecycleDatabaseError {
@@ -246,29 +243,6 @@ impl PostgresLifecycle {
             .ok_or(LifecycleDatabaseError::Timeout)?
             .map_err(|_elapsed| LifecycleDatabaseError::Timeout)?
             .map_err(LifecycleDatabaseError::from)
-    }
-
-    pub(super) async fn repair_writer(
-        &self,
-        expected_generation: Option<u64>,
-    ) -> Result<bool, LifecycleDatabaseError> {
-        let Some(hold) = self.serving_pool.acquire_recreate_gate(None).await else {
-            return Ok(false);
-        };
-        let recreated = self
-            .serving_pool
-            .recreate_locked(expected_generation)
-            .await?;
-        if !recreated {
-            return Ok(false);
-        }
-        let read_only =
-            database_operation(read_only_probe(self.serving_pool.observe().pool)).await?;
-        if read_only {
-            return Err(LifecycleDatabaseError::ReadOnly);
-        }
-        drop(hold);
-        Ok(true)
     }
 }
 mod tests;

@@ -831,6 +831,7 @@ impl Harness {
         DatabaseHandle {
             store: Arc::new(PostgresStore { pool: None }),
             availability: Arc::new(Availability::default()),
+            reconnect: None,
         }
     }
 

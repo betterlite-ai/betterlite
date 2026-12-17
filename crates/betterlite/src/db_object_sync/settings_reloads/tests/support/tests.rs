@@ -20,7 +20,12 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::anthropic_beta_config::matrix::{BetaMatrix, BetaNode};
+use betterlite_db::auth_reconnect::clock::SystemClock;
+use betterlite_db::auth_reconnect::serving::{ServingEngine, ServingReconnect};
+use betterlite_db::auth_reconnect::settings::ReconnectSettings;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_refresh::handle::{PoolProvider as _, PoolTransport};
+use betterlite_db::database_refresh::native::NativePoolProvider;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::gateway_request_tracking::GatewayRequestClock;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
@@ -107,10 +112,32 @@ impl Database {
             .resolve()
             .await
             .expect("the fixture provisions");
-        let pool = fixture_pool(&fixture, 4);
+        let raw = fixture.options.url.expose_secret();
+        let separator = if raw.contains('?') { '&' } else { '?' };
+        let native_url = SecretString::from(format!("{raw}{separator}sslmode=disable"));
+        let transport = PoolTransport { max_size: Some(4) };
+        let pool = Arc::new(
+            NativePoolProvider
+                .build(&native_url, Some(&transport))
+                .expect("the native pool builds"),
+        );
+        let availability = Arc::new(Availability::default());
+        // the retry tests reach the pool the reconnect probes, and the fixture URL lets the attempt run
+        let engine = ServingEngine {
+            pool: Arc::clone(&pool),
+            availability: Arc::clone(&availability),
+            reader: None,
+        };
+        let reconnect = ServingReconnect::new(
+            engine,
+            ReconnectSettings::default(),
+            Arc::new(SystemClock),
+            Some(native_url),
+        );
         let handle = DatabaseHandle {
-            store: Arc::new(PostgresStore { pool: Some(pool) }),
-            availability: Arc::new(Availability::default()),
+            store: Arc::new(pool.store()),
+            availability,
+            reconnect: Some(Arc::new(reconnect)),
         };
         Self { fixture, handle }
     }
@@ -249,6 +276,7 @@ impl Harness {
             || DatabaseHandle {
                 store: Arc::new(PostgresStore { pool: None }),
                 availability: Arc::new(Availability::default()),
+                reconnect: None,
             },
             |database| database.handle.clone(),
         );

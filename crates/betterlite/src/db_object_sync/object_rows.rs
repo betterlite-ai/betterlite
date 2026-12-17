@@ -35,7 +35,6 @@ use betterlite_server_mcp::agent_credentials::kill_switch::serialize_agent_kill_
 use betterlite_server_mcp::agent_rows::listing::{
     AgentListError, get_all_agents_from_db as list_agents_from_db,
 };
-use betterlite_server_ops::db_settings_reload::ports::NoReconnect;
 use betterlite_server_ops::tool_policy_routes::state::STATEMENT_DEADLINE;
 use chrono::Utc;
 use serde_json::{from_str, to_string};
@@ -208,7 +207,8 @@ impl DatabaseObjectRows {
             Some(self.database.client()),
             redis_config_change_publisher(None),
         );
-        SearchToolRegistry::get_all_search_tools_from_db(&table, None::<&mut NoReconnect>)
+        let mut reconnect = self.database.reconnect.as_ref().map(Arc::clone);
+        SearchToolRegistry::get_all_search_tools_from_db(&table, reconnect.as_mut())
             .await
             .map_err(DbObjectStoreError::from)
     }
@@ -223,7 +223,8 @@ impl DatabaseObjectRows {
                 canceller: &canceller,
             },
         };
-        refresh_tool_policy(&store, None::<&mut NoReconnect>)
+        let mut reconnect = self.database.reconnect.as_ref().map(Arc::clone);
+        refresh_tool_policy(&store, reconnect.as_mut())
             .await
             .map_err(DbObjectStoreError::from)
     }

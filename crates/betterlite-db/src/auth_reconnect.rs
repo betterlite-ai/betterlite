@@ -4,6 +4,7 @@ pub mod lock;
 pub mod policy;
 pub mod probe;
 pub mod request;
+pub mod serving;
 pub mod settings;
 pub mod stale;
 
