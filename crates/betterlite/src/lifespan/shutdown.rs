@@ -120,8 +120,8 @@ impl Runner<'_> {
     async fn database_spend_steps(&mut self) -> Result<(), LifespanError> {
         let steps = self.inputs.steps;
         let scheduler = self.started.stop.scheduler.as_mut();
-        let environment = self.started.stop.environment.clone();
-        step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, &environment));
+        let environment = &self.started.stop.environment;
+        step!(StopInFlightJobs => steps.stop_in_flight_jobs(scheduler, environment));
         let runtime = self.started.spend_runtime.get();
         step!(FlushSpendCounters => steps.flush_spend_counters(runtime));
         step!(DrainSpendLogs => steps.drain_spend_logs(runtime));

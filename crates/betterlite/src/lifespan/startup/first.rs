@@ -4,7 +4,6 @@
 )]
 
 use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock;
@@ -12,6 +11,7 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server::budget_services::production::counter_cache;
+use betterlite_server::routing::routing_value_store::wall_clock;
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 use betterlite_server_ops::coord_redis_boot::attach::CLI_SSO_SESSION_TTL_SECONDS;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -36,11 +36,7 @@ pub(super) struct First {
 }
 
 pub(super) fn made_first() -> Result<First, LifespanError> {
-    let clock: Clock = Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
-    });
+    let clock = wall_clock();
     let spend_counter_cache = counter_cache(Arc::clone(&clock))
         .map_err(|error| StepError::new("spend_counter_cache", error))?;
     let cli_sso_memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, Arc::clone(&clock))
