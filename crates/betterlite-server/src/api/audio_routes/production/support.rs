@@ -9,95 +9,6 @@ use secrecy::ExposeSecret as _;
 
 use crate::state::ServerState;
 
-pub(super) mod vertex {
-    use betterlite_core::api::transcription_call::dispatch::TranscriptionAnswer;
-    use betterlite_error::proxy_exception::ProxyException;
-    use betterlite_logging::logging_pre_post::context::LogContext;
-    use betterlite_logging::logging_pre_post::env::{
-        DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
-    };
-    use betterlite_logging::logging_privacy::request::Decision;
-    use betterlite_openai::chat::deployment::ChatDeployment;
-    use betterlite_openai::speech::request::SpeechRequest;
-    use betterlite_openai::speech::result::SpeechResponse;
-    use betterlite_provider::api::rerank_operations::logging;
-    use betterlite_provider::vertex_media_dispatch::audio::AudioError;
-    use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
-    use chrono::Utc;
-    use indexmap::IndexMap;
-
-    use super::super::super::calls::TranscriptionCallInput;
-    use super::super::super::calls::{AudioFailure, generic_failure};
-    use crate::state::ServerState;
-
-    pub(crate) async fn speech(
-        server: &ServerState,
-        deployment: &ChatDeployment,
-        request: SpeechRequest<'_>,
-        mint: &dyn MintAccessToken,
-    ) -> Result<SpeechResponse, AudioFailure> {
-        let mut logging = call_logging(server, "speech", request.model).map_err(|error| {
-            AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
-        })?;
-        let mut log = LogContext {
-            state: &mut logging,
-            env: &pre_post_env(server),
-        };
-        server
-            .vertex_speech(deployment, request, &mut log, mint)
-            .await
-            .map_err(AudioFailure::Other)
-    }
-
-    pub(crate) async fn transcribe(
-        server: &ServerState,
-        deployment: &ChatDeployment,
-        model: &str,
-        call: TranscriptionCallInput<'_>,
-        mint: &dyn MintAccessToken,
-    ) -> Result<TranscriptionAnswer, Box<ProxyException>> {
-        server
-            .vertex_audio(deployment, mint)
-            .transcribe(model, call.data, call.upload, deployment.timeout)
-            .await
-            .map_err(AudioError::exception)
-    }
-
-    fn call_logging(
-        state: &ServerState,
-        call_type: &str,
-        model: &str,
-    ) -> Result<
-        betterlite_logging::logging_state::LoggingState,
-        betterlite_logging::logging_state::LoggingStateError,
-    > {
-        logging::logging_state(
-            &state.executor.redactor,
-            call_type,
-            model,
-            "",
-            &IndexMap::new(),
-        )
-    }
-
-    fn pre_post_env(state: &ServerState) -> PrePostEnv<'_> {
-        PrePostEnv {
-            debug: DebugSettings::default(),
-            globals: GlobalFlags::default(),
-            decision: Decision {
-                content: false,
-                key_info: false,
-            },
-            redactor: &state.executor.redactor,
-            log: &TracingSink,
-            input_callbacks: &[],
-            sentry: None,
-            logger_fn: None,
-            now: Utc::now().fixed_offset(),
-        }
-    }
-}
-
 pub(super) struct Routing {
     pub(super) environment: BTreeMap<String, String>,
     names: BTreeSet<String>,
@@ -182,7 +93,7 @@ impl AudioContext for ServerState {
 }
 
 #[cfg(test)]
-pub(crate) fn test_vertex_mint() -> CredentialCache {
+pub(crate) fn test_vertex_mint() -> betterlite_vertex::token_cache::CredentialCache {
     use std::future::{Future, ready};
     use std::pin::Pin;
     use std::sync::Arc;

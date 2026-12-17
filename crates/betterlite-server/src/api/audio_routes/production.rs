@@ -79,7 +79,9 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             };
             let response = if vertex.is_some() {
                 let server = state.ok_or_else(|| unsupported(deployment))?;
-                support::vertex::speech(server, deployment, request, &self.vertex_mint).await?
+                server
+                    .vertex_speech_call(deployment, request, &self.vertex_mint)
+                    .await?
             } else if voxtral.is_some() {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
                 let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
@@ -109,10 +111,10 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            let reply =
-                support::vertex::transcribe(server, deployment, model, call, &self.vertex_mint)
-                    .await
-                    .map_err(AudioFailure::Other)?;
+            let reply = server
+                .vertex_transcription_call(deployment, model, call, &self.vertex_mint)
+                .await
+                .map_err(AudioFailure::Other)?;
             return transcription::served(reply, deployment);
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
