@@ -321,6 +321,24 @@ async fn generation_writes_vertex_request(
 }
 
 #[tokio::test]
+async fn generation_keeps_vertex_credentials_out_of_the_imagen_parameters() {
+    let images = fixture_port(Wire::new(200, IMAGEN_RESPONSE));
+    let mut pinned = deployment("vertex_ai/imagen-3.0-generate-002");
+    pinned.vertex_credentials = Some(SecretString::from(
+        r#"{"type": "service_account", "private_key": "secret"}"#,
+    ));
+    images
+        .generate(pinned, "a red bike", &ImageParams::new())
+        .await
+        .unwrap();
+    let captured = images.transport.take();
+    assert_eq!(
+        body_text(&captured.body),
+        r#"{"instances":[{"prompt":"a red bike"}],"parameters":{"sampleCount":1}}"#
+    );
+}
+
+#[tokio::test]
 async fn generation_strips_usage_aliases_from_body() {
     let response = r#"{"candidates":[{"content":{"parts":[{"inlineData":{"data":"YWJj"}}]}}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":8,"totalTokenCount":12,"promptTokensDetails":[{"modality":"TEXT","tokenCount":4}]}}"#;
     let images = fixture_port(Wire::new(200, response));
