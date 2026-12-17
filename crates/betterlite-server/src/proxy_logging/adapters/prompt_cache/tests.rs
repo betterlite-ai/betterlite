@@ -5,6 +5,7 @@ use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_anthropic::cache_plan::parse_prompt;
 use betterlite_anthropic::cache_prediction_targets::scope::cache_scope;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -12,6 +13,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, Ttl};
 use betterlite_core::routes::CallType;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::cache_observer::{CacheObservation, ObservationCache as _};
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::event::{
