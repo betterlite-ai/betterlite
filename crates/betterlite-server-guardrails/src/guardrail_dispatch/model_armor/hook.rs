@@ -126,16 +126,22 @@ impl ModelArmorVendor {
         };
         outcome.map_err(hook_failure)
     }
+}
 
-    async fn pre_call_phase(
-        &self,
-        data: &mut Object,
-        call_type: &str,
-    ) -> Result<PreCallOutcome, GuardrailFailure> {
-        self.run_request_hook(data, call_type, RequestPhase::PreCall)
-            .await?;
-        Ok(PreCallOutcome::Data(data.clone()))
-    }
+macro_rules! forward_request_hook {
+    ($name:ident, $key:ty, $output:ty, $phase:expr, $result:expr) => {
+        fn $name<'call>(
+            &'call self,
+            _key: $key,
+            data: &'call mut Object,
+            call_type: &'call str,
+        ) -> HookFuture<'call, $output> {
+            Box::pin(async move {
+                self.run_request_hook(data, call_type, $phase).await?;
+                $result
+            })
+        }
+    };
 }
 
 impl VendorHook for ModelArmorVendor {
@@ -166,26 +172,20 @@ impl VendorHook for ModelArmorVendor {
         }
     }
 
-    fn pre_call<'call>(
-        &'call self,
-        _key: &'call UserAPIKeyAuth,
-        data: &'call mut Object,
-        call_type: &'call str,
-    ) -> HookFuture<'call, PreCallOutcome> {
-        Box::pin(self.pre_call_phase(data, call_type))
-    }
-
-    fn moderation<'call>(
-        &'call self,
-        _key: Option<&'call UserAPIKeyAuth>,
-        data: &'call mut Object,
-        call_type: &'call str,
-    ) -> HookFuture<'call, ()> {
-        Box::pin(async move {
-            self.run_request_hook(data, call_type, RequestPhase::Moderation)
-                .await
-        })
-    }
+    forward_request_hook!(
+        pre_call,
+        &'call UserAPIKeyAuth,
+        PreCallOutcome,
+        RequestPhase::PreCall,
+        Ok(PreCallOutcome::Data(data.clone()))
+    );
+    forward_request_hook!(
+        moderation,
+        Option<&'call UserAPIKeyAuth>,
+        (),
+        RequestPhase::Moderation,
+        Ok(())
+    );
 
     fn post_call_success<'call>(
         &'call self,
