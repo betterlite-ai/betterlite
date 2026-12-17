@@ -58,6 +58,9 @@ description: >-
   tool permission booted-proxy stream case.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/guardrail_boot/tests/support.rs"
+    - "crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/tests.rs"
+    - "crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/callbacks.rs"
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/stream_bridge/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs
@@ -69,6 +72,8 @@ scope:
     - crates/betterlite-bedrock/src/invoke_events.rs
     - crates/betterlite-bedrock/src/invoke_events/ids.rs
     - crates/betterlite/src/lifespan/guardrail_classes.rs
+    - crates/betterlite-server-ops/src/template_preview/tests/classes.rs
+    - crates/betterlite/src/lifespan/guardrail_boot.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/presidio.py#L1423-L1530
