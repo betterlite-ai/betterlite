@@ -33,14 +33,6 @@ struct LakeraV2Vendor {
     suppressed: BTreeSet<String>,
 }
 impl LakeraV2Vendor {
-    async fn input_hook(&self, data: &mut Object) -> Result<(), GuardrailFailure> {
-        let mut invocation = self.invocation(GuardrailEventHooks::DuringCall);
-        let mut context = self.context(&mut invocation);
-        let outcome = lakera_during_call(&self.guardrail, data, &mut context).await?;
-        MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
-        Ok(())
-    }
-
     fn invocation(&self, event: GuardrailEventHooks) -> GuardrailInvocation {
         GuardrailInvocation {
             self_recorded: false,
@@ -77,41 +69,52 @@ impl VendorHook for LakeraV2Vendor {
     fn pre_call<'call>(
         &'call self,
         _key: &'call UserAPIKeyAuth,
-        data: &'call mut Object,
-        _call_type: &'call str,
+        request: &'call mut Object,
+        _route: &'call str,
     ) -> HookFuture<'call, PreCallOutcome> {
         Box::pin(async move {
-            let mut invocation = self.invocation(GuardrailEventHooks::PreCall);
-            let mut context = self.context(&mut invocation);
-            let outcome = lakera_pre_call(&self.guardrail, data, &mut context).await?;
-            MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
-            Ok(PreCallOutcome::Data(data.clone()))
+            let mut before = self.invocation(GuardrailEventHooks::PreCall);
+            let mut hook_context = self.context(&mut before);
+            let applied = lakera_pre_call(&self.guardrail, request, &mut hook_context)
+                .await
+                .map(|outcome| outcome.applied_guardrail)?;
+            MetadataGuardrailRecorder.record(request, applied.as_deref());
+            Ok(PreCallOutcome::Data(request.clone()))
         })
     }
-    fn moderation<'call>(
-        &'call self,
-        _key: Option<&'call UserAPIKeyAuth>,
-        data: &'call mut Object,
-        _call_type: &'call str,
-    ) -> HookFuture<'call, ()> {
-        Box::pin(self.input_hook(data))
-    }
-    fn post_call_success<'call>(
-        &'call self,
-        _: Option<&'call UserAPIKeyAuth>,
-        data: &'call mut Object,
-        response: &'call mut GuardrailValue,
-    ) -> BoxFuture<'call, Result<Option<GuardrailValue>, GuardrailFailure>> {
+    fn moderation<'hook>(
+        &'hook self,
+        _auth: Option<&'hook UserAPIKeyAuth>,
+        payload: &'hook mut Object,
+        _kind: &'hook str,
+    ) -> HookFuture<'hook, ()> {
         Box::pin(async move {
-            let GuardrailValue::Object(body) = &mut *response else {
+            let outcome = lakera_during_call(
+                &self.guardrail,
+                payload,
+                &mut self.context(&mut self.invocation(GuardrailEventHooks::DuringCall)),
+            )
+            .await?;
+            MetadataGuardrailRecorder.record(payload, outcome.applied_guardrail.as_deref());
+            Ok(())
+        })
+    }
+    fn post_call_success<'run>(
+        &'run self,
+        _: Option<&'run UserAPIKeyAuth>,
+        original: &'run mut Object,
+        reply: &'run mut GuardrailValue,
+    ) -> BoxFuture<'run, Result<Option<GuardrailValue>, GuardrailFailure>> {
+        Box::pin(async move {
+            let GuardrailValue::Object(body) = &mut *reply else {
                 return Ok(None);
             };
-            let mut invocation = self.invocation(GuardrailEventHooks::PostCall);
-            let mut context = self.context(&mut invocation);
-            let outcome: HookOutcome =
-                lakera_post_call(&self.guardrail, data, body, &mut context).await?;
-            MetadataGuardrailRecorder.record(data, outcome.applied_guardrail.as_deref());
-            Ok(Some(response.clone()))
+            let mut after = self.invocation(GuardrailEventHooks::PostCall);
+            let mut hook_context = self.context(&mut after);
+            let result: HookOutcome =
+                lakera_post_call(&self.guardrail, original, body, &mut hook_context).await?;
+            MetadataGuardrailRecorder.record(original, result.applied_guardrail.as_deref());
+            Ok(Some(reply.clone()))
         })
     }
 }

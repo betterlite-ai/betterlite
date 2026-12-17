@@ -11,7 +11,7 @@ use super::super::tests::{install, runtime, test_ports::ports};
 use super::super::{classes::GuardrailClasses, live::LiveGuardrail};
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use axum::Router;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_bedrock::guardrail_hooks::chunks::StreamChunk;
 use betterlite_bedrock::guardrail_hooks::errors::{BlockedChat, BlockedMessage};
@@ -35,8 +35,8 @@ use betterlite_guardrails::guardrail_registry::classes::builtin_error::BuiltinBu
 use betterlite_guardrails::guardrail_scan_cache::ScanCacheStore as _;
 use betterlite_prompts::response_tool_calls::structured::RouteCallTypes as _;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -148,8 +148,7 @@ async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime(
     assert!(matches!(failure, GuardrailFailure::ModifyResponse(_)));
 }
 
-#[tokio::test]
-async fn builtin_bedrock_reads_its_endpoint_and_region_from_the_environment() {
+async fn bedrock_authorization(region_variable: &str, region: &str) -> String {
     let server = fixture_server(BEDROCK_BLOCK_RESPONSE).await;
     let mut class_ports = ports();
     class_ports.environment = Arc::new(BTreeMap::from([
@@ -157,7 +156,7 @@ async fn builtin_bedrock_reads_its_endpoint_and_region_from_the_environment() {
             "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
             server.base.clone(),
         ),
-        ("AWS_REGION_NAME".to_owned(), "us-west-2".to_owned()),
+        (region_variable.to_owned(), region.to_owned()),
     ]));
     let (held, store) = runtime(class_ports);
     install(
@@ -178,6 +177,15 @@ async fn builtin_bedrock_reads_its_endpoint_and_region_from_the_environment() {
         .expect_err("Bedrock blocks a flagged prompt");
     assert!(matches!(failure, GuardrailFailure::ModifyResponse(_)));
     assert_eq!(server.requests(), 1);
+    server.authorizations().join("\n")
+}
+
+#[tokio::test]
+async fn builtin_bedrock_reads_its_endpoint_and_region_from_the_environment() {
+    let authorization = bedrock_authorization("AWS_REGION_NAME", "eu-west-1").await;
+    assert!(authorization.contains("/eu-west-1/"));
+    let from_region = bedrock_authorization("AWS_REGION", "ap-south-1").await;
+    assert!(from_region.contains("/ap-south-1/"));
 }
 
 #[tokio::test]
@@ -744,11 +752,16 @@ struct LakeraServer {
     base: String,
     task: JoinHandle<()>,
     requests: Arc<AtomicUsize>,
+    authorizations: Arc<Mutex<Vec<String>>>,
 }
 
 impl LakeraServer {
     fn requests(&self) -> usize {
         self.requests.load(Ordering::SeqCst)
+    }
+
+    fn authorizations(&self) -> Vec<String> {
+        self.authorizations.lock().unwrap().clone()
     }
 }
 
@@ -765,8 +778,16 @@ async fn fixture_server(response: &'static str) -> LakeraServer {
     let address = listener.local_addr().unwrap();
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
-    let router = Router::new().fallback(move || {
+    let authorizations = Arc::new(Mutex::new(Vec::new()));
+    let signed = Arc::clone(&authorizations);
+    let router = Router::new().fallback(move |headers: HeaderMap| {
         seen.fetch_add(1, Ordering::SeqCst);
+        let authorization = headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        signed.lock().unwrap().push(authorization);
         async move { (StatusCode::OK, response) }
     });
     let task = tokio::spawn(async move {
@@ -776,6 +797,7 @@ async fn fixture_server(response: &'static str) -> LakeraServer {
         base: format!("http://{address}"),
         task,
         requests,
+        authorizations,
     }
 }
 
