@@ -130,7 +130,7 @@ async fn handoff_prompts_reach_started() {
 }
 
 #[tokio::test]
-async fn handoff_legacy_limiter_swaps_in() {
+async fn handoff_legacy_limiter_swaps() {
     let legacy = HandoffSetup {
         extras: &[Extra::LegacyLimiter],
         ..PLAIN
