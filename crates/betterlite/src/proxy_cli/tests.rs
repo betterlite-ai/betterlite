@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 mod collector;
-mod doubles;
+pub(crate) mod doubles;
 mod flags;
 mod hooks;
 mod launch;

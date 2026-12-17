@@ -1,0 +1,9 @@
+task: B10297
+deviations:
+  - what: The collector runs as the proxy CLI's collector subcommand, so the proxy's options (--config, --host, --port and the rest) resolve first and reach the lifespan through WORKER_CONFIG, the same way they reach the proxy.
+    why: LiteLLM's python -m litellm.proxy.collector reads only the environment, and its startup then reads a config only from CONFIG_FILE_PATH or WORKER_CONFIG. Going through run_cli keeps one config path for the proxy and the collector, which the task asks for.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/collector.py#L196-L216
+  - what: With IAM_TOKEN_DB_AUTH or AZURE_POSTGRESQL_AUTH on, a reader configured through DATABASE_HOST_READ_REPLICA and no DATABASE_URL_READ_REPLICA stops the collector with "database token authentication for the read replica is configured but no implementation is installed for it" instead of minting the reader token URL into DATABASE_URL_READ_REPLICA. A pinned DATABASE_URL_READ_REPLICA still works.
+    why: The CLI's token port (TokenAuthApplier in proxy_cli/deps/ports.rs) mints only the writer URL, and the production RDS and Azure providers come from B10361, so nothing here can mint a reader token. Startup opens the reader only from DATABASE_URL_READ_REPLICA (B10358), so going on would drop the reader silently. The reader mint belongs with B10361's EnvironmentTokens, over betterlite_db's token-aware build_reader_url.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_url_settings.py#L451-L512
+kept_bugs: []
