@@ -15,7 +15,7 @@ use crate::guardrail_base::GuardrailBase;
 use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
-use crate::guardrail_base::settings::GuardrailSettings;
+use crate::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use crate::guardrail_message_scope::Object;
 use crate::guardrail_selection::gate::GuardrailSelection as _;
 
@@ -48,16 +48,9 @@ impl GuardrailContract for GenericApiGuardrail {
         log_target: Option<&mut GuardrailLogTarget>,
     ) -> Result<GuardrailApiInputs, GuardrailFailure> {
         let log = log_target.as_deref();
-        let selector = GuardrailBase {
-            settings: GuardrailSettings {
-                guardrail_name: self.guardrail_name.clone(),
-                ..GuardrailSettings::default()
-            },
-            mode: None,
-        };
         let empty = Object::new();
-        let dynamic =
-            selector.dynamic_request_body_params(object_at(data, "body").unwrap_or(&empty))?;
+        let dynamic = dynamic_selector(self.guardrail_name.clone())
+            .dynamic_request_body_params(object_at(data, "body").unwrap_or(&empty))?;
         let req = request(self, &inputs, data, kind, log, dynamic);
         match self.generic.apply_guardrail(req).await {
             Ok(response) => Ok(inputs_from_response(response)),
@@ -68,6 +61,33 @@ impl GuardrailContract for GenericApiGuardrail {
                 "Generic Guardrail API failed: {error}"
             ))),
         }
+    }
+}
+
+// LiteLLM reads the dynamic extra_body through the guardrail's name alone
+fn dynamic_selector(guardrail_name: Option<String>) -> GuardrailBase {
+    GuardrailBase {
+        settings: GuardrailSettings {
+            guardrail_name,
+            supported_event_hooks: None,
+            event_hook: None,
+            default_on: false,
+            mask_request_content: false,
+            mask_response_content: false,
+            violation_message_template: None,
+            end_session_after_n_fails: None,
+            on_violation: None,
+            realtime_violation_message: None,
+            on_sensitive_data: None,
+            sensitive_data_route_to_model: None,
+            sticky_session_routing: true,
+            run_in_parallel: false,
+            scan_raw_request: false,
+            only_scan_new_messages: false,
+            timeout: None,
+            switches: GuardrailSwitches::default(),
+        },
+        mode: None,
     }
 }
 

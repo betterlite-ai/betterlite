@@ -39,8 +39,12 @@ vendor_hook!(GraySwanHook { guard: GraySwanGuardrail }; "GraySwanGuardrail";
     let dynamic = hook.guard.base.dynamic_request_body_params(&*data)?;
     let encoded = serde_json::to_vec(&dynamic)
         .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
-    let metadata: GraySwanDynamicParams = serde_json::from_slice(&encoded)
-        .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
+    let metadata: GraySwanDynamicParams =
+        serde_path_to_error::deserialize(&mut serde_json::Deserializer::from_slice(&encoded))
+            .map_err(|error| GuardrailFailure::Http {
+                status: 400,
+                detail: format!("extra_body.{}: {}", error.path(), error.inner()),
+            })?;
     let gray_input = GraySwanInput {
         texts: inputs.texts.clone().unwrap_or_default(),
         tool_calls: inputs.tool_calls.clone().unwrap_or_default(),

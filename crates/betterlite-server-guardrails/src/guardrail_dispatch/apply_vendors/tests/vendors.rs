@@ -159,6 +159,42 @@ async fn apply_grayswan_fixture_verdict_reaches_the_caller(
 }
 
 #[tokio::test]
+async fn apply_grayswan_sends_the_dynamic_policy_id() {
+    let fixture = Fixture::serve(r#"{"violation":0.1}"#).await;
+    let base = &fixture.base;
+    let live = held_vendor(&format!(
+        r#"{{"guardrail":"grayswan","mode":"pre_call","api_base":"{base}","api_key":"test-key"}}"#
+    ))
+    .await;
+    let mut data: Object = serde_json::from_str(
+        r#"{"guardrails":[{"guard-apply-test":{"extra_body":{"policy_id":"dynamic-policy"}}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(apply_text(&live, &mut data).await, Ok(text_inputs()));
+    assert_eq!(
+        fixture.first().field("policy_id"),
+        GuardrailValue::Text("dynamic-policy".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn apply_grayswan_rejects_a_dynamic_value_of_the_wrong_type_naming_the_field() {
+    let live = held_vendor(
+        r#"{"guardrail":"grayswan","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+    )
+    .await;
+    let mut data: Object = serde_json::from_str(
+        r#"{"guardrails":[{"guard-apply-test":{"extra_body":{"policy_id":7}}}]}"#,
+    )
+    .unwrap();
+    let Err(GuardrailFailure::Http { status, detail }) = apply_text(&live, &mut data).await else {
+        panic!("expected a 400 naming the extra_body field");
+    };
+    assert_eq!(status, 400);
+    assert!(detail.starts_with("extra_body.policy_id: invalid type"));
+}
+
+#[tokio::test]
 async fn apply_hiddenlayer_fixture_verdicts_reach_the_caller() {
     let allowing = Fixture::serve(r#"{"evaluation":{"action":"Allow"}}"#).await;
     let base = &allowing.base;
