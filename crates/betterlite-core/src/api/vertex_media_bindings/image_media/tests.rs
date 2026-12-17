@@ -8,10 +8,12 @@ use rstest::rstest;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::dispatch::tests::support::deployment;
+use crate::dispatch::tests::support::{MODEL_ID, RecordingLog, Trace, context, deployment};
+use crate::dispatch::{Dispatch, NoRules, error::DispatchError};
+use crate::operation::Operation;
 use crate::operation::image_edit::{ImageEditCall, ImageEditFiles, ImageEditResult};
 use crate::operation::image_generation::{
-    ImageGenerationCall, ImageGenerationResult, ImageRouteFailure,
+    ImageGenerationCall, ImageGenerationRequest, ImageGenerationResult, ImageRouteFailure,
 };
 
 struct Backend {
@@ -115,4 +117,47 @@ async fn edit_uses_media_or_inner(#[case] handled: bool, #[case] message: &str) 
         .err()
         .unwrap();
     assert_eq!(failure.message, message);
+}
+
+#[tokio::test]
+async fn image_generation_dispatch_wires_media_port() {
+    let trace = Trace::default();
+    let deployment = deployment(MODEL_ID, Duration::from_secs(8));
+    let model_id = deployment.model_id.clone();
+    let dispatch = Arc::new(
+        Dispatch::new(
+            vec![deployment],
+            Arc::new(NoRules),
+            Arc::new(RecordingLog::new(trace)),
+        )
+        .with_image_media(Arc::new(Backend {
+            handled: true,
+            status: 501,
+            label: "media",
+        })),
+    );
+    let request = ImageGenerationRequest {
+        call_id: String::from("img-1"),
+        model_id,
+        prompt: String::from("garden"),
+        optional_params: IndexMap::new(),
+        dispatch: Arc::clone(&dispatch),
+        calls: Arc::new(Backend {
+            handled: false,
+            status: 502,
+            label: "inner",
+        }),
+    };
+    let context = context(None, std::time::SystemTime::UNIX_EPOCH);
+    let error = match dispatch
+        .execute(Operation::ImageGeneration(request), &context)
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("the selected image media port refuses the call"),
+    };
+    let DispatchError::Rejected { message, .. } = error else {
+        panic!("the image media refusal maps to a rejected dispatch");
+    };
+    assert_eq!(message, "media generate");
 }
