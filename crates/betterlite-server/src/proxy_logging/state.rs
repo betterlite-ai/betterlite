@@ -142,10 +142,6 @@ pub struct ProxyLogging {
     pub(crate) stream_parts: OnceCell<StreamParts>,
 }
 
-fn named_callbacks(configured: Vec<String>) -> Vec<CallbackEntry> {
-    configured.into_iter().map(CallbackEntry::Named).collect()
-}
-
 impl ProxyLogging {
     pub fn new(
         user_api_key_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
@@ -165,7 +161,8 @@ impl ProxyLogging {
         } else {
             None
         };
-        let callbacks = named_callbacks(parts.configured_callbacks);
+        let configured = parts.configured_callbacks;
+        let callbacks = configured.into_iter().map(CallbackEntry::Named).collect();
         Ok(Self {
             core,
             callbacks: RwLock::new(callbacks),
@@ -269,7 +266,6 @@ impl ProxyLogging {
         self.builtin_hooks.get().and_then(BuiltinHooks::skills_hook)
     }
     #[must_use]
-    // ast-grep-ignore: no-one-line-functions - B10341 reads the installed routing hook through this getter
     pub fn sensitive_routing(&self) -> Option<Arc<dyn SensitiveRouting>> {
         self.builtin_hooks
             .get()
