@@ -32,7 +32,21 @@ pub(super) enum ProtectError {
 
 impl From<ProtectError> for GuardrailFailure {
     fn from(error: ProtectError) -> Self {
-        Self::Other(error.to_string())
+        let detail = error.to_string();
+        let status = match &error {
+            ProtectError::Status(code) => code.as_u16(),
+            ProtectError::Request(source) | ProtectError::Body(ReadError::Failed(source))
+                if source.is_timeout() =>
+            {
+                StatusCode::REQUEST_TIMEOUT.as_u16()
+            }
+            ProtectError::Header(_)
+            | ProtectError::Headers(_)
+            | ProtectError::Request(_)
+            | ProtectError::Body(_)
+            | ProtectError::Decode(_) => return Self::Other(detail),
+        };
+        Self::Http { status, detail }
     }
 }
 
