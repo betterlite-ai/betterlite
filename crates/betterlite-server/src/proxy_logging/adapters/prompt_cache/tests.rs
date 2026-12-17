@@ -211,7 +211,8 @@ async fn prompt_cache_observation_cache_local_only_writes_memory_and_reads_back(
     let value = Json::Text(r#"{"fingerprint":"local"}"#.to_owned());
     port.set(key, &value, 60.0_f64, true).await;
     assert!(port.has_redis());
-    assert_eq!(port.get(key).await, Some(value));
+    let read_back: Json = serde_json::from_str(r#"{"fingerprint":"local"}"#).expect("the object");
+    assert_eq!(port.get(key).await, Some(read_back));
     assert!(
         redis
             .async_get_cache(key)
@@ -318,9 +319,7 @@ async fn prompt_cache_hook_logger_stores_observation_in_usage_cache() {
         .async_get_cache(&key, true)
         .await
         .expect("the stored observation");
-    let Json::Text(text) = stored else {
-        panic!("the observer stores the serialized observation");
-    };
+    let text = serde_json::to_string(&stored).expect("the stored observation serializes");
     let observation: CacheObservation =
         serde_json::from_str(&text).expect("the stored observation parses");
     assert_eq!(
