@@ -114,6 +114,18 @@ fn nested_objects_keep_the_file_key_order() {
 }
 
 #[test]
+fn document_preserves_signed_and_float_values() {
+    let document = LoadedDocument::from_source("negative: -3\nfraction: 1.5\n")
+        .expect("scalar values are valid YAML");
+    assert!(
+        matches!(document.values.get("negative"), Some(ConfigValue::Number(number)) if number.as_i64() == Some(-3))
+    );
+    assert!(
+        matches!(document.values.get("fraction"), Some(ConfigValue::Number(number)) if number.as_f64() == Some(1.5))
+    );
+}
+
+#[test]
 fn merge_keys_follow_pyyaml_order() {
     let config = load(
         "model_list:\n  - model_name: base\n    litellm_params: &base\n      api_key: base-key\n      api_base: https://base.example\n      model: openai/gpt-4o\n  - model_name: merged\n    litellm_params:\n      <<: *base\n      api_version: \"2024-01-01\"\n      api_key: own-key\n",
