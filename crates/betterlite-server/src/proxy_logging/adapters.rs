@@ -1,5 +1,6 @@
 pub mod builtin;
 pub mod limiter;
+pub mod prompt_cache;
 pub mod skills;
 
 use std::collections::BTreeMap;

@@ -39,8 +39,8 @@ pub enum ConfigLoadError {
     Prompts(#[from] Box<InitPromptsError>),
     #[error(transparent)]
     VertexDefault(#[from] Box<CredentialError>),
-    #[error("no policy engine is installed for 'policies'")]
-    MissingPolicyEngine {
+    #[error("the policy engine could not start: {source}")]
+    Policies {
         #[source]
         source: Box<ConfigBootError>,
     },

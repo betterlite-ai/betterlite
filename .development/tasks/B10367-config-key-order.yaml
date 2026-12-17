@@ -26,6 +26,7 @@ description: >-
   LoadedDocument.values keeps its keys in file order.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/production/tests/startup_cases.rs"
     - crates/betterlite-reporting/Cargo.toml
     - Cargo.lock
     - crates/betterlite-reporting/src/safe_proxy_config.rs

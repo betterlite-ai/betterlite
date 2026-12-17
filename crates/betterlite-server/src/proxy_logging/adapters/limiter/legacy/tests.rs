@@ -16,6 +16,7 @@ use betterlite_auth::rejection_provider::{DeploymentSnapshot as _, ProviderResol
 use betterlite_cache::dual_cache::Ttl;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::{CallbackList, CallbackPhase};
 use betterlite_models::decisions::Json;
@@ -44,11 +45,11 @@ use crate::proxy_logging::testing;
 use crate::proxy_router::handle::RouterHandle;
 use support::{
     admit, assert_global_cap_rejection, assert_header, assert_rate_limit_rejection, auth, count,
-    decision, delivered_event, details, entries, exception, expect_success_counters,
-    failure_metadata_for, failure_metadata_only, fixture, fixture_with, flush_tasks, hashed_key,
+    decision, deliver_failure, delivered_event, delivery_options, details, entries, exception,
+    expect_success_counters, failure_metadata_only, fixture, fixture_with, flush_tasks, hashed_key,
     install_default_router, key_for, memory_cache, minute_counter, payload, payload_for_call,
     plain_delivery, read_counter, read_entry, request, requests_for, response, success_call, text,
-    v3_set,
+    upstream_error, v3_set,
 };
 
 #[tokio::test]
@@ -115,7 +116,7 @@ async fn legacy_failed_call_frees_the_slot() {
         .await
         .expect_err("the second concurrent call is refused");
     assert_eq!(exception(refused).code, "429");
-    let metadata = failure_metadata_for(&data, &hash);
+    let metadata = failure_metadata_only(&data);
     let mut failed = payload_for_call("call-admitted", Some("upstream failed"));
     failed.id = String::from("chatcmpl-response");
     fixture
@@ -524,26 +525,36 @@ async fn legacy_success_logger_ignores_an_event_without_user_api_key() {
 #[tokio::test]
 async fn legacy_failure_logger_without_key_releases_nothing() {
     let fixture = fixture();
-    let auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
+    let caller_hash = hashed_key(&caller_auth);
+    let other_hash = hash_token("sk-other");
+    let other_auth = auth(&format!(
+        r#"{{"api_key":"{other_hash}","max_parallel_requests":1}}"#
+    ));
     let mut data = request(r#"{"model":"gpt-test","litellm_call_id":"call-admitted"}"#);
-    admit(&mut data, &auth, &fixture.limiter)
+    admit(&mut data, &caller_auth, &fixture.limiter)
         .await
         .expect("the call admits");
-    flush_tasks(&fixture.tasks).await;
-    let missing = Arc::new(delivered_event(
-        payload_for_call("call-admitted", Some("other")),
-        failure_metadata_only(&data),
-        &plain_delivery(),
-        &fixture,
-    ));
-    fixture
-        .limiter
-        .failure
-        .async_log_failure_event(missing)
+    let mut other_data = request(r#"{"model":"gpt-test","litellm_call_id":"call-other"}"#);
+    admit(&mut other_data, &other_auth, &fixture.limiter)
         .await
-        .expect("the failure logs");
-    let key = key_for(&fixture.limiter, &hashed_key(&auth));
+        .expect("the other call admits");
+    flush_tasks(&fixture.tasks).await;
+    let spoofed = entries(&[("user_api_key", Json::Text(other_hash.clone()))]);
+    let error = upstream_error("upstream failed");
+    let event = deliver_failure(
+        &fixture,
+        &error,
+        spoofed,
+        None,
+        &delivery_options("call-admitted", &[]),
+    )
+    .await;
+    assert_eq!(event.payload.metadata.user_api_key_hash, None);
+    let key = key_for(&fixture.limiter, &caller_hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    let other_key = key_for(&fixture.limiter, &other_hash);
+    assert_eq!(requests_for(&fixture.limiter, &other_key).await, 1);
 }
 
 #[tokio::test]
@@ -556,7 +567,7 @@ async fn legacy_failure_logger_releases_key_and_global_slots() {
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
-    let mut metadata = failure_metadata_for(&data, &hash);
+    let mut metadata = failure_metadata_only(&data);
     let _previous = metadata.insert(
         String::from("global_max_parallel_requests"),
         Json::Number(Number::from(5_i64)),

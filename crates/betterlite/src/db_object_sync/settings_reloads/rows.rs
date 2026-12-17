@@ -92,7 +92,7 @@ impl RowDecoder for OverrideRow {
 }
 
 #[async_trait]
-impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory> {
+impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<Memory> {
     async fn litellm_settings(&self) -> Result<Option<JsonValue>, ConfigReadError> {
         let client = config_client(&self.handle);
         let operations = self.ports.operations(&client, self.ports.failures.as_ref());
@@ -100,7 +100,7 @@ impl<Memory: MemoryCacheOps> SettingsRows for DatabaseSettingsReloads<'_, Memory
             operations: &operations,
         };
         let row = self
-            .config_cache
+            .config_view()
             .get(&store, LITELLM_SETTINGS_PARAM)
             .await
             .map_err(cache_failure)?;

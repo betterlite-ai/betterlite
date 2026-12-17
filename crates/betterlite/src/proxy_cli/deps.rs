@@ -2,6 +2,7 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 use betterlite_http::health_probe::HealthTransport;
+use betterlite_server_ops::collector::server::SpendEventHandler;
 use rand::rngs::StdRng;
 
 use crate::diagnostic_commands::ProcessLauncher;
@@ -116,6 +117,7 @@ pub struct CliParts {
     pub startup: Option<Arc<dyn StartupSteps>>,
     pub shutdown: Option<Arc<dyn ShutdownSteps>>,
     pub serve: Option<Arc<dyn ProxyServe>>,
+    pub collector_handler: Option<Arc<dyn SpendEventHandler>>,
 }
 
 pub(crate) struct Ports<'run> {
