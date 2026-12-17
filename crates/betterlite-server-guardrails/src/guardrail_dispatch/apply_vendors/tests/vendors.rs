@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::grayswan::error::GRAYSWAN_BLOCK_ERROR_MSG;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -7,7 +9,10 @@ use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::fixture::Fixture;
-use super::{ApplyOutcome, apply_text, held_vendor, held_vendor_with_environment, text_inputs};
+use super::{
+    ApplyOutcome, GuardrailInputType, LiveGuardrail, apply_text, held_vendor,
+    held_vendor_with_environment, text_inputs,
+};
 
 #[rstest]
 #[case::allowed(r#"{"data":{"guardrailsResult":{"Allowed":true}}}"#, Ok(text_inputs()))]
@@ -208,12 +213,12 @@ async fn apply_grayswan_rejects_a_dynamic_value_of_the_wrong_type_naming_the_fie
 }
 
 #[rstest]
-#[case::object(r#"{"metadata":{"team":"a"}}"#, true)]
-#[case::null(r#"{"metadata":null}"#, false)]
+#[case::object(r#"{"metadata":{"team":"a"}}"#, Some(r#"{"team":"a"}"#))]
+#[case::null(r#"{"metadata":null}"#, None)]
 #[tokio::test]
 async fn apply_grayswan_sends_dynamic_metadata_and_drops_a_null_one(
     #[case] extra_body: &str,
-    #[case] sent: bool,
+    #[case] sent: Option<&str>,
 ) {
     let fixture = Fixture::serve(r#"{"violation":0.1}"#).await;
     let base = &fixture.base;
@@ -229,7 +234,47 @@ async fn apply_grayswan_sends_dynamic_metadata_and_drops_a_null_one(
     let GuardrailValue::Object(fields) = fixture.first().body else {
         panic!("the request body is not a JSON object");
     };
-    assert_eq!(fields.contains_key("metadata"), sent);
+    assert_eq!(
+        fields.get("metadata").cloned(),
+        sent.map(|metadata| serde_json::from_str::<GuardrailValue>(metadata).unwrap())
+    );
+}
+
+#[tokio::test]
+async fn apply_block_code_execution_verdicts_reach_the_caller() {
+    let live = held_vendor(r#"{"guardrail":"block_code_execution","mode":"pre_call"}"#).await;
+    assert_eq!(
+        apply_text(&live, &mut Object::new()).await,
+        Ok(text_inputs())
+    );
+    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
+        panic!("expected a vendor guardrail");
+    };
+    let mut inputs = text_inputs();
+    inputs.texts = Some(vec!["```python\nprint(1)\n```".to_owned()]);
+    let Err(GuardrailFailure::ModifyResponse(failure)) = hook
+        .apply_guardrail(
+            inputs,
+            &mut Object::new(),
+            GuardrailInputType::Request,
+            None,
+        )
+        .await
+    else {
+        panic!("expected a fenced python block to be blocked");
+    };
+    assert_eq!(
+        failure.message,
+        "Content blocked: executable code block detected (language: python)"
+    );
+    assert_eq!(failure.guardrail_name, Some("guard-apply-test".to_owned()));
+    assert_eq!(
+        failure.detection_info,
+        BTreeMap::from([(
+            "language".to_owned(),
+            GuardrailValue::Text("python".to_owned())
+        )])
+    );
 }
 
 #[tokio::test]
@@ -302,8 +347,17 @@ async fn apply_crowdstrike_fixture_verdicts_reach_the_caller() {
     };
     assert_eq!(status, 400);
     assert_eq!(
-        detail["error"],
-        GuardrailValue::Text("Violated CrowdStrike AIDR guardrail policy".to_owned())
+        detail,
+        IndexMap::from([
+            (
+                "error".to_owned(),
+                GuardrailValue::Text("Violated CrowdStrike AIDR guardrail policy".to_owned()),
+            ),
+            (
+                "guardrail_name".to_owned(),
+                GuardrailValue::Text("guard-apply-test".to_owned()),
+            ),
+        ])
     );
 }
 
@@ -332,15 +386,16 @@ async fn apply_promptguard_fixture_verdicts_reach_the_caller() {
     ))
     .await;
     let Err(GuardrailFailure::GuardrailRaised {
+        guardrail_name,
         message,
         wrap_default_message,
         status_code,
         blocked_content,
-        ..
     }) = apply_text(&blocked, &mut Object::new()).await
     else {
         panic!("expected a raised PromptGuard block");
     };
+    assert_eq!(guardrail_name, Some("guard-apply-test".to_owned()));
     assert_eq!(
         message,
         "Blocked by PromptGuard: injection (confidence=0.9, event_id=e1)"

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::super::live::LiveGuardrail;
 use super::super::tests::test_ports::ports;
-use super::super::tests::{install, runtime};
+use super::super::tests::{install, row, runtime};
 use super::APPLY_ONLY;
 use super::deepkeep::request_timeout;
 use crate::guardrails::callback_caps::traits::{
@@ -19,6 +19,7 @@ use crate::guardrails::callback_caps::traits::{
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::akto_mirroring::DEFAULT_GUARDRAIL_TIMEOUT;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
 use betterlite_guardrails::akto::error::AktoError;
 use betterlite_guardrails::block_code_execution::initializer::InitializerError;
 use betterlite_guardrails::crowdstrike_aidr::error::CrowdStrikeError;
@@ -34,6 +35,7 @@ use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
+use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use betterlite_guardrails::hiddenlayer::evaluation::error::EvaluationError;
 use betterlite_guardrails::hiddenlayer::hiddenlayer_authentication::error::HiddenlayerError;
 use betterlite_guardrails::hiddenlayer::hiddenlayer_authentication::token::JwtError;
@@ -249,6 +251,31 @@ fn apply_deepkeep_negative_timeout_is_an_error_naming_the_field() {
         "guardrails.0.litellm_params.timeout must be a finite nonnegative number of seconds"
     );
     assert!(matches!(error, ApplyVendorError::InvalidTimeout { .. }));
+}
+
+#[tokio::test]
+async fn apply_deepkeep_missing_secret_fails_startup() {
+    let (held, _store) = runtime(ports());
+    let error = held
+        .handler()
+        .write()
+        .await
+        .initialize_guardrail(
+            row(
+                "apply-test",
+                r#"{"guardrail":"deepkeep","mode":"pre_call"}"#,
+            ),
+            GuardrailDefinitionLocation::Config,
+        )
+        .unwrap_err();
+    let RegistryError::Class(cause) = error else {
+        panic!("expected a class build error");
+    };
+    let ClassBuildError::ApplyVendor(vendor) = *cause else {
+        panic!("expected an apply vendor error");
+    };
+    assert!(matches!(vendor, ApplyVendorError::DeepKeepSecrets(_)));
+    assert!(!vendor.skips_startup());
 }
 
 async fn generic_apply(reply: &'static str, suffix: &str) -> (ApplyOutcome, Fixture) {
