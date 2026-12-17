@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_types,
+    reason = "Started carries the store slot and the spend slots that stay empty until their owners fill them"
+)]
+
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 

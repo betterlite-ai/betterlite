@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_types,
+    reason = "Started's spend slots stay empty until the spend runtime fills them"
+)]
+
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 

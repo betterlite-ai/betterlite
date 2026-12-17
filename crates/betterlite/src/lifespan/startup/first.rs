@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_types,
+    reason = "start makes the store slot empty, and the database open fills it once"
+)]
+
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
