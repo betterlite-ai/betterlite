@@ -22,7 +22,6 @@ use betterlite_openai::files::error::StatusError;
 use betterlite_openai::speech::client::SpeechConnection;
 use betterlite_openai::speech::error::SpeechError;
 use betterlite_openai::speech::request::SpeechRequest;
-use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_openai::transcription::call::{
     TranscriptionCall, TranscriptionRequest, audio_transcriptions, finish_transcription,
 };
@@ -93,7 +92,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 };
                 server
                     .vertex_speech(deployment, request, &mut log, &self.vertex_mint)
-                    .await?
+                    .await
+                    .map_err(AudioFailure::Other)?
             } else if voxtral.is_some() {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
                 let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
