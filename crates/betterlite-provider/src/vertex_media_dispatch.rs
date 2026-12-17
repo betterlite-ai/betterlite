@@ -51,7 +51,7 @@ pub enum Fetch {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Decode {
+pub enum Decode {
     Created(String),
     Edited,
     Fetched(Fetch),
@@ -59,16 +59,9 @@ pub(crate) enum Decode {
 
 #[derive(Clone, Debug)]
 pub struct VertexMediaPrepared {
-    url: String,
-    body: Object,
-    decode: Decode,
-}
-
-impl VertexMediaPrepared {
-    #[must_use]
-    pub fn url(&self) -> &str {
-        &self.url
-    }
+    pub url: String,
+    pub body: Object,
+    pub decode: Decode,
 }
 
 pub enum VertexMediaResult {

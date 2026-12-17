@@ -45,7 +45,7 @@ fn create_uses_image_reader() {
     let mut image = Cursor::new(b"GIF89a".to_vec());
     let prepared = created_prepared(&mut image);
     assert_eq!(
-        prepared.url(),
+        prepared.url,
         "https://vertex.test/models/chosen:predictLongRunning"
     );
     assert!(
@@ -88,7 +88,7 @@ fn edit_uses_prefetched_video() {
         }))
         .unwrap();
     assert_eq!(
-        prepared.url(),
+        prepared.url,
         "https://vertex.test/models/veo:predictLongRunning"
     );
     assert!(
@@ -118,7 +118,7 @@ fn fetches_operation(#[case] operation: Fetch, #[case] download: bool) {
         })
         .unwrap();
     assert_eq!(
-        prepared.url(),
+        prepared.url,
         "https://vertex.test/models/veo:fetchPredictOperation"
     );
     assert_eq!(
