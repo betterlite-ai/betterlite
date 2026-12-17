@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::EnvironmentLookup as _;
@@ -16,7 +17,8 @@ use betterlite_guardrails::third_party_init_a::generic_api::GenericApiArgs;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::{contract_live, shared_environment};
+use super::super::vendor_hook::SharedEnvironment;
+use super::contract_live;
 
 const API_BASE_VARIABLE: &str = "GENERIC_GUARDRAIL_API_BASE";
 
@@ -25,7 +27,7 @@ pub(super) fn build(
     args: &GenericApiArgs,
     _base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let api_base = args
         .api_base
         .clone()

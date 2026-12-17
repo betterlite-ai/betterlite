@@ -5,17 +5,18 @@ use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::Appl
 use betterlite_guardrails::singulr::error::{STATUS_CODE, SingulrError};
 use betterlite_guardrails::singulr::init::SingulrArgs;
 use betterlite_guardrails::singulr::{SingulrGuardrail, SingulrLoggingObject};
+use std::sync::Arc;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::shared_environment;
+use super::super::vendor_hook::SharedEnvironment;
 
 pub(super) fn build(
     ports: &ClassPorts,
     args: &SingulrArgs,
     _base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let guard = SingulrGuardrail::new(args, &environment, ports.client.client.clone())?;
     Ok(LiveGuardrail::Vendor(Box::new(SingulrHook {
         guard,

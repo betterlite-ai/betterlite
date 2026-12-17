@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_guardrails::generic_guardrail_contracts::GenericGuardrailAPISettings;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -8,14 +9,15 @@ use betterlite_guardrails::qohash::{QostodianNexus, QostodianNexusParams};
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::{contract_live, shared_environment};
+use super::super::vendor_hook::SharedEnvironment;
+use super::contract_live;
 
 pub(super) fn build(
     ports: &ClassPorts,
     args: &QohashArgs,
     _base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let provider_params = match &args.provider_params {
         Some(params) => params.0.clone(),
         None => BTreeMap::new(),

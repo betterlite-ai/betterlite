@@ -12,7 +12,8 @@ use secrecy::ExposeSecret as _;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::{contract_live, shared_environment};
+use super::super::vendor_hook::SharedEnvironment;
+use super::contract_live;
 
 pub(super) fn build(
     ports: &ClassPorts,
@@ -36,7 +37,7 @@ pub(super) fn build(
             },
             timeout: args.timeout,
         },
-        &shared_environment(ports),
+        &SharedEnvironment(Arc::clone(&ports.environment)),
         Dependencies {
             client: ports.client.client.clone(),
             sink: Box::new(Arc::clone(&ports.sink)),

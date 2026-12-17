@@ -18,10 +18,12 @@ use betterlite_guardrails::third_party_init_a::deepkeep::DeepKeepArgs;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::sync::Arc;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::{decode_rows, encode_rows, shared_environment};
+use super::super::vendor_hook::SharedEnvironment;
+use super::{decode_rows, encode_rows};
 
 const PREFIX: &str = "guardrails.0.litellm_params";
 const LITELLM_VERSION: &str = "1.105.1";
@@ -31,7 +33,7 @@ pub(super) fn build(
     args: &DeepKeepArgs,
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let api_key = SecretString::from(required_value(
         args.api_key
             .as_ref()

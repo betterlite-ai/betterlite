@@ -3,17 +3,18 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
 use betterlite_guardrails::promptguard::PromptGuardGuardrail;
 use betterlite_guardrails::promptguard::init::PromptGuardArgs;
+use std::sync::Arc;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::shared_environment;
+use super::super::vendor_hook::SharedEnvironment;
 
 pub(super) fn build(
     ports: &ClassPorts,
     args: &PromptGuardArgs,
     _base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let guard = PromptGuardGuardrail::new(args.clone(), &environment, ports.client.client.clone())?;
     Ok(LiveGuardrail::Vendor(Box::new(PromptGuardHook { guard })))
 }

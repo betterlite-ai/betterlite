@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -252,9 +254,12 @@ async fn generic_response(
     response
 }
 
-async fn generic_fixture(
+type ApplyOutcome =
+    Result<GuardrailApiInputs, betterlite_guardrails::guardrail_base::failure::GuardrailFailure>;
+
+async fn generic_apply(
     response: &'static str,
-) -> (String, Arc<Mutex<Vec<HeaderMap>>>, JoinHandle<()>) {
+) -> (ApplyOutcome, Arc<Mutex<Vec<HeaderMap>>>, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -264,16 +269,7 @@ async fn generic_fixture(
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    (format!("http://{address}"), calls, server)
-}
-
-type ApplyOutcome =
-    Result<GuardrailApiInputs, betterlite_guardrails::guardrail_base::failure::GuardrailFailure>;
-
-async fn generic_apply(
-    response: &'static str,
-) -> (ApplyOutcome, Arc<Mutex<Vec<HeaderMap>>>, JoinHandle<()>) {
-    let (api_base, calls, server) = generic_fixture(response).await;
+    let api_base = format!("http://{address}");
     let params = format!(
         r#"{{"guardrail":"generic_guardrail_api","mode":"pre_call","api_base":"{api_base}","headers":{{"x-static-test":"present"}}}}"#
     );
@@ -330,8 +326,11 @@ fn apply_vendor_constructor_errors_skip_startup() {
 #[test]
 fn apply_vendor_encoded_values_round_trip_rows_and_optional_fields() {
     let row = vec!["first".to_owned(), "second".to_owned()];
-    let encoded = super::encode(&row).unwrap();
-    assert_eq!(super::decode::<Vec<String>>(&encoded).unwrap(), row);
+    let encoded = serde_json::from_slice(&serde_json::to_vec(&row).unwrap()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Vec<String>>(&serde_json::to_vec(&encoded).unwrap()).unwrap(),
+        row
+    );
     let encoded_rows = super::encode_rows(&row).unwrap();
     assert_eq!(super::decode_rows::<String>(&encoded_rows).unwrap(), row);
     assert_eq!(super::encode_optional::<String>(None).unwrap(), None);

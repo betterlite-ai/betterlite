@@ -103,20 +103,7 @@ pub(super) fn contract_live<G: GuardrailContract + Send + Sync + 'static>(
     }))
 }
 
-#[must_use]
-pub(super) fn shared_environment(ports: &ClassPorts) -> SharedEnvironment {
-    SharedEnvironment(Arc::clone(&ports.environment))
-}
-
 type JsonResult<T> = Result<T, serde_json::Error>;
-
-pub(super) fn encode<T: Serialize>(value: &T) -> JsonResult<GuardrailValue> {
-    serde_json::from_slice(&serde_json::to_vec(value)?)
-}
-
-pub(super) fn decode<T: DeserializeOwned>(value: &GuardrailValue) -> JsonResult<T> {
-    serde_json::from_slice(&serde_json::to_vec(value)?)
-}
 
 pub(super) fn encode_optional<T: Serialize>(
     value: Option<&T>,

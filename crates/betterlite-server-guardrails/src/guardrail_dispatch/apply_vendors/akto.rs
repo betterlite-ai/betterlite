@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::akto_mirroring::{
@@ -17,7 +18,8 @@ use betterlite_guardrails::third_party_init_a::akto::AktoArgs;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::{encode_optional, shared_environment};
+use super::super::vendor_hook::SharedEnvironment;
+use super::encode_optional;
 
 const PREFIX: &str = "guardrails.0.litellm_params";
 
@@ -26,7 +28,7 @@ pub(super) fn build(
     args: &AktoArgs,
     _base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let (api_base, api_key) = resolve_connection(
         args.akto_base_url.clone(),
         args.akto_api_key.clone(),

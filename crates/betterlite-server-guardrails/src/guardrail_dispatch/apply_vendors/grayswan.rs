@@ -14,17 +14,18 @@ use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::Appl
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::third_party_init_a::grayswan::GraySwanArgs;
 use indexmap::IndexMap;
+use std::sync::Arc;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::{decode, encode, shared_environment};
+use super::super::vendor_hook::SharedEnvironment;
 
 pub(super) fn build(
     ports: &ClassPorts,
     args: &GraySwanArgs,
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let guard = GraySwanGuardrail::new(
         args.clone(),
         base.clone(),
@@ -37,8 +38,9 @@ pub(super) fn build(
 vendor_hook!(GraySwanHook { guard: GraySwanGuardrail }; "GraySwanGuardrail";
 (inputs, data, input_type, log) {
     let dynamic = self.guard.base.dynamic_request_body_params(&*data)?;
-    let metadata: GraySwanDynamicParams = encode(&dynamic)
-        .and_then(|value| decode(&value))
+    let encoded = serde_json::to_vec(&dynamic)
+        .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
+    let metadata: GraySwanDynamicParams = serde_json::from_slice(&encoded)
         .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
     let (request_history, tools) = match input_type {
         GuardrailInputType::Response => (

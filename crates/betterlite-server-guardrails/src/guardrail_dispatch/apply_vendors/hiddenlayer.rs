@@ -11,14 +11,15 @@ use uuid::Uuid;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::{contract_live, shared_environment};
+use super::super::vendor_hook::SharedEnvironment;
+use super::contract_live;
 
 pub(super) fn build(
     ports: &ClassPorts,
     params: &LitellmParams,
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let instance = initialize_guardrail(
         params,
         base.settings.guardrail_name.as_deref(),

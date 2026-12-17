@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -11,14 +12,14 @@ use indexmap::IndexMap;
 
 use super::super::live::LiveGuardrail;
 use super::super::ports::ClassPorts;
-use super::shared_environment;
+use super::super::vendor_hook::SharedEnvironment;
 
 pub(super) fn build(
     ports: &ClassPorts,
     args: &ZscalerArgs,
     _base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
-    let environment = shared_environment(ports);
+    let environment = SharedEnvironment(Arc::clone(&ports.environment));
     let guard = ZscalerAiGuard::new(args.clone(), &environment, ports.client.client.clone())?;
     Ok(LiveGuardrail::Vendor(Box::new(ZscalerHook { guard })))
 }
