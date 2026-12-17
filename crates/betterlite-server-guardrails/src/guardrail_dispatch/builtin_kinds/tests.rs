@@ -73,6 +73,91 @@ async fn builtin_bedrock_blocks_a_flagged_prompt_through_its_production_runtime(
 }
 
 #[tokio::test]
+async fn builtin_bedrock_blocks_a_flagged_prompt_in_moderation() {
+    let server = bedrock_server().await;
+    let guardrail = live(
+        "bedrock-moderation",
+        &format!(
+            r#"{{"guardrail":"bedrock","mode":"during_call","default_on":true,"guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","aws_region_name":"us-west-2","aws_bedrock_runtime_endpoint":"{}"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let mut data = lakera_data();
+    let failure = guardrail
+        .moderation(None, &mut data, "completion")
+        .await
+        .expect_err("Bedrock moderation blocks a flagged prompt");
+    assert!(matches!(failure, GuardrailFailure::ModifyResponse(_)));
+}
+
+#[tokio::test]
+async fn builtin_bedrock_masks_a_flagged_prompt_through_its_production_runtime() {
+    let server = bedrock_server_with_response(
+        r#"{"action":"NONE","outputs":[{"text":"sanitized prompt"}],"usage":{"textUnits":1}}"#,
+    )
+    .await;
+    let guardrail = live(
+        "bedrock-mask",
+        &format!(
+            r#"{{"guardrail":"bedrock","mode":"pre_call","default_on":true,"mask_request_content":true,"guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","aws_region_name":"us-west-2","aws_bedrock_runtime_endpoint":"{}"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut data = lakera_data();
+    guardrail
+        .pre_call(&caller, &mut data, "completion")
+        .await
+        .expect("the passing scan returns the masked request");
+    let GuardrailValue::Array(messages) = data.get("messages").unwrap() else {
+        panic!("the request messages remain an array");
+    };
+    let GuardrailValue::Object(message) = messages.first().unwrap() else {
+        panic!("the request message remains an object");
+    };
+    assert_eq!(
+        message.get("content"),
+        Some(&GuardrailValue::Text("sanitized prompt".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn builtin_bedrock_masks_a_response_through_its_production_runtime() {
+    let server = bedrock_server_with_response(
+        r#"{"action":"NONE","outputs":[{"text":"sanitized response"}],"usage":{"textUnits":1}}"#,
+    )
+    .await;
+    let guardrail = live(
+        "bedrock-response-mask",
+        &format!(
+            r#"{{"guardrail":"bedrock","mode":"post_call","default_on":true,"mask_response_content":true,"guardrailIdentifier":"identifier","guardrailVersion":"1","aws_access_key_id":"AKIAIOSFODNN7EXAMPLE","aws_secret_access_key":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","aws_region_name":"us-west-2","aws_bedrock_runtime_endpoint":"{}"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let mut data = lakera_data();
+    let mut response: GuardrailValue = serde_json::from_str(
+        r#"{"id":"response-id","model":"model","choices":[{"message":{"role":"assistant","content":"original response"}}]}"#,
+    )
+    .unwrap();
+    let updated = guardrail
+        .post_call_success(None, &mut data, Some(&mut response))
+        .await
+        .expect("the response scan succeeds");
+    assert_eq!(updated.as_ref(), Some(&response));
+    assert!(matches!(
+        &response,
+        GuardrailValue::Object(fields)
+            if matches!(fields.get("choices"), Some(GuardrailValue::Array(choices))
+                if matches!(choices.first(), Some(GuardrailValue::Object(choice))
+                    if matches!(choice.get("message"), Some(GuardrailValue::Object(message))
+                        if message.get("content") == Some(&GuardrailValue::Text("sanitized response".to_owned())))))
+    ));
+}
+
+#[tokio::test]
 async fn builtin_bedrock_scan_cache_round_trips_hashes_with_litellm_ttl() {
     let cache = UsageScanCache {
         cache: ports().usage_cache,
@@ -153,14 +238,16 @@ async fn lakera_server(response: &'static str) -> LakeraServer {
 }
 
 async fn bedrock_server() -> LakeraServer {
+    bedrock_server_with_response(
+        r#"{"action":"GUARDRAIL_INTERVENED","outputs":[{"text":"blocked text"}],"assessments":[{"topicPolicy":{"topics":[{"name":"denied","type":"DENY","action":"BLOCKED"}]}}],"usage":{"textUnits":7}}"#,
+    )
+    .await
+}
+
+async fn bedrock_server_with_response(response: &'static str) -> LakeraServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let router = Router::new().fallback(|| async {
-        (
-            StatusCode::OK,
-            r#"{"action":"GUARDRAIL_INTERVENED","outputs":[{"text":"blocked text"}],"assessments":[{"topicPolicy":{"topics":[{"name":"denied","type":"DENY","action":"BLOCKED"}]}}],"usage":{"textUnits":7}}"#,
-        )
-    });
+    let router = Router::new().fallback(move || async move { (StatusCode::OK, response) });
     let task = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
@@ -234,4 +321,64 @@ async fn builtin_lakera_v2_blocks_a_flagged_prompt_in_pre_call() {
         failure,
         GuardrailFailure::HttpObject { status: 400, .. }
     ));
+}
+
+#[tokio::test]
+async fn builtin_lakera_v2_passes_a_clean_prompt() {
+    let server = lakera_server(r#"{"flagged":false,"breakdown":[],"payload":[]}"#).await;
+    let guardrail = live(
+        "lakera-v2-clean",
+        &format!(
+            r#"{{"guardrail":"lakera_v2","mode":"pre_call","api_base":"{}","api_key":"test-key"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut data = lakera_data();
+    guardrail
+        .pre_call(&caller, &mut data, "completion")
+        .await
+        .expect("a clean Lakera v2 answer passes");
+}
+
+#[tokio::test]
+async fn builtin_lakera_v2_masks_pii_from_a_flagged_prompt() {
+    let server = lakera_server(
+        r#"{"flagged":true,"breakdown":[{"detected":true,"detector_type":"pii/email"}],"payload":[{"message_id":0,"start":6,"end":19,"detector_type":"pii/email"}]}"#,
+    )
+    .await;
+    let guardrail = live(
+        "lakera-v2-mask",
+        &format!(
+            r#"{{"guardrail":"lakera_v2","mode":"pre_call","api_base":"{}","api_key":"test-key"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let mut message = BTreeMap::new();
+    message.insert("role".to_owned(), GuardrailValue::Text("user".to_owned()));
+    message.insert(
+        "content".to_owned(),
+        GuardrailValue::Text("email a@example.com".to_owned()),
+    );
+    let mut data = BTreeMap::from([(
+        "messages".to_owned(),
+        GuardrailValue::Array(vec![GuardrailValue::Object(message)]),
+    )]);
+    guardrail
+        .pre_call(&caller, &mut data, "completion")
+        .await
+        .expect("PII-only responses are masked");
+    let GuardrailValue::Array(messages) = data.get("messages").unwrap() else {
+        panic!("the request messages remain an array");
+    };
+    let GuardrailValue::Object(message) = messages.first().unwrap() else {
+        panic!("the request message remains an object");
+    };
+    assert_eq!(
+        message.get("content"),
+        Some(&GuardrailValue::Text("email [MASKED EMAIL]".to_owned()))
+    );
 }
