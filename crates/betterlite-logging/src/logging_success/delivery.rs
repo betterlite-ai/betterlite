@@ -8,7 +8,7 @@ use super::request_redaction::should_redact_message_logging;
 use super::types::SuccessMode;
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
-use crate::callback_logger::event::{LoggerEvent, SuccessCall};
+use crate::callback_logger::event::{LoggerEvent, SuccessCall, UpstreamExchange};
 use crate::dynamic_callbacks::DynamicCallback;
 use crate::logging_state::LoggingState;
 use crate::logging_state::callbacks::{CallbackKind, should_run_callback};
@@ -125,10 +125,21 @@ fn success_call(state: &LoggingState, plan: &DeliveryPlan) -> SuccessCall {
         .model_call_details
         .get(ASYNC_STREAM_RESPONSE_KEY)
         .map_or_else(|| plan.prepared.result.response().clone(), Clone::clone);
+    let upstream = state
+        .upstream_request
+        .as_ref()
+        .zip(state.httpx_response.as_ref())
+        .map(|(request, reply)| {
+            Arc::new(UpstreamExchange {
+                request: request.clone(),
+                status_code: reply.status,
+            })
+        });
     SuccessCall {
         call_details: state.model_call_details.clone(),
         response,
         message_logging_redacted: plan.redaction.message_logging_redacted(),
+        upstream,
     }
 }
 
