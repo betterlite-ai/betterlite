@@ -15,6 +15,7 @@ use super::kind::HookKind;
 use super::ports::HookPorts;
 use super::spec::{HookSettings, HookSpec};
 use super::wire;
+use crate::decision_model_guard::init::initialize_decision_model;
 use crate::guardrail_registry::error::RegistryError;
 use crate::mcp_end_user_permission::init;
 use crate::mcp_security::init::initialize_mcp_security;
@@ -144,6 +145,14 @@ pub fn build_hook_spec(
 ) -> Option<Result<HookSpec, HookRegistryError>> {
     let mut config = HookSettings::from_params(params, guardrail_name);
     match kind {
+        wire::DECISION_MODEL => Some(
+            initialize_decision_model(params, guardrail_name)
+                .map(|args| HookSpec {
+                    config,
+                    kind: HookKind::DecisionModel(Box::new(args)),
+                })
+                .map_err(|error| HookRegistryError::init(kind, error)),
+        ),
         wire::MCP_END_USER_PERMISSION => {
             // ast-grep-ignore: no-long-names
             let args = init::initialize_mcp_end_user_permission(params, Some(guardrail_name));
