@@ -22,9 +22,7 @@ use crate::proxy_logging::adapters::limiter::legacy::LegacyLimiter;
 use crate::proxy_logging::adapters::limiter::legacy::slot::{InstalledLimiter, LimiterSlot};
 use crate::proxy_logging::adapters::limiter::release::V3Release;
 use crate::proxy_logging::adapters::skills::SkillsHook;
-use crate::proxy_logging::adapters::{
-    HookParts, LimiterHookSet, RuntimeAlertHooks, assemble_hooks, limiter,
-};
+use crate::proxy_logging::adapters::{LimiterHookSet, RuntimeAlertHooks, assemble_hooks, limiter};
 use crate::proxy_logging::ports::{
     LimiterReleasePort, ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
 };
