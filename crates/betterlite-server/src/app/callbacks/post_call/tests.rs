@@ -172,7 +172,7 @@ impl ProxyHooks for CapturingHooks {
 async fn the_post_call_hook_hands_the_request_data_and_key_to_the_proxy_hooks() {
     let harness = proxy_logging().unwrap();
     let hooks = Arc::new(CapturingHooks::default());
-    let installed: Arc<dyn ProxyHooks> = Arc::clone(&hooks);
+    let installed = Arc::clone(&hooks);
     install_hooks_service(&harness.logging, installed);
     let hook = ProxyPostCallHook {
         logging: harness.logging,
