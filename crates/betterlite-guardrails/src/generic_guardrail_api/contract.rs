@@ -11,10 +11,13 @@ use crate::generic_guardrail_contracts::headers::{
 use crate::generic_guardrail_contracts::{
     GenericGuardrailAPIRequest, GenericGuardrailAPIResponse, GuardrailInputType,
 };
+use crate::guardrail_base::GuardrailBase;
 use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use crate::guardrail_base::settings::GuardrailSettings;
 use crate::guardrail_message_scope::Object;
+use crate::guardrail_selection::gate::GuardrailSelection as _;
 
 pub const GENERIC_GUARDRAIL_NAME: &str = "generic_guardrail_api";
 pub const LITELLM_VERSION: &str = "1.105.1";
@@ -33,6 +36,7 @@ pub enum GenericApiBuildError {
 pub struct GenericApiGuardrail {
     pub generic: GenericGuardrailAPI,
     pub extra_headers: Vec<String>,
+    pub guardrail_name: Option<String>,
 }
 
 impl GuardrailContract for GenericApiGuardrail {
@@ -44,7 +48,17 @@ impl GuardrailContract for GenericApiGuardrail {
         log_target: Option<&mut GuardrailLogTarget>,
     ) -> Result<GuardrailApiInputs, GuardrailFailure> {
         let log = log_target.as_deref();
-        let req = request(self, &inputs, data, kind, log);
+        let selector = GuardrailBase {
+            settings: GuardrailSettings {
+                guardrail_name: self.guardrail_name.clone(),
+                ..GuardrailSettings::default()
+            },
+            mode: None,
+        };
+        let empty = Object::new();
+        let dynamic =
+            selector.dynamic_request_body_params(object_at(data, "body").unwrap_or(&empty))?;
+        let req = request(self, &inputs, data, kind, log, dynamic);
         match self.generic.apply_guardrail(req).await {
             Ok(response) => Ok(inputs_from_response(response)),
             Err(GenericGuardrailAPIError::Blocked { reason }) => {
@@ -63,6 +77,7 @@ fn request(
     data: &Object,
     kind: GuardrailInputType,
     log: Option<&GuardrailLogTarget>,
+    provider_params: Object,
 ) -> GenericGuardrailAPIRequest {
     let (litellm_call_id, litellm_trace_id) = call_and_trace_ids(log);
     // metadata values are strings in LiteLLM's TypedDict, so a value of another type names no field it reads
@@ -82,7 +97,7 @@ fn request(
             Some(guard.extra_headers.as_slice()),
         ),
         litellm_version: Some(LITELLM_VERSION.to_owned()),
-        provider_params: None,
+        provider_params: Some(provider_params),
         tool_calls: inputs.tool_calls.clone(),
         model: inputs.model.clone(),
     }

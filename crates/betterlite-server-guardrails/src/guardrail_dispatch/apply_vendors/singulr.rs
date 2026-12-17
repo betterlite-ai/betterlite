@@ -1,4 +1,4 @@
-use betterlite_guardrails::generic_guardrail_api::contract::log_text;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
@@ -25,11 +25,17 @@ pub(super) fn build(
 }
 
 vendor_hook!(SingulrHook { guard: SingulrGuardrail, name: String }; "SingulrGuardrail";
-(hook, inputs, data, input_type, log) {
-    let call_type = log_text(log.as_deref(), "call_type");
-    let logging = log
-        .is_some()
-        .then_some(SingulrLoggingObject { call_type: call_type.as_deref() });
+(hook, inputs, data, input_type, _log) {
+    let call_type = match data.get("litellm_logging_obj") {
+        Some(GuardrailValue::Object(logging_obj)) => Some(match logging_obj.get("call_type") {
+            Some(GuardrailValue::Text(name)) => Some(name.clone()),
+            _ => None,
+        }),
+        _ => None,
+    };
+    let logging = call_type
+        .as_ref()
+        .map(|name| SingulrLoggingObject { call_type: name.as_deref() });
     match hook
         .guard
         .apply_guardrail(inputs, &*data, input_type, logging.as_ref())

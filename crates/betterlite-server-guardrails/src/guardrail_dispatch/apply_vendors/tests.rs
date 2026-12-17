@@ -1,8 +1,10 @@
 #![cfg(test)]
 
+mod fixture;
+mod vendors;
+
 use std::collections::BTreeMap;
-use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::super::live::LiveGuardrail;
@@ -12,23 +14,36 @@ use super::APPLY_ONLY;
 use crate::guardrails::callback_caps::traits::{
     HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
 };
-use axum::Router;
-use axum::extract::State;
-use axum::http::HeaderMap;
-use axum::routing::post;
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::akto_mirroring::DEFAULT_GUARDRAIL_TIMEOUT;
+use betterlite_config::sections::deepkeep_firewall::resolve::resolve_timeout;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_guardrails::akto::error::AktoError;
+use betterlite_guardrails::block_code_execution::initializer::InitializerError;
+use betterlite_guardrails::crowdstrike_aidr::error::CrowdStrikeError;
+use betterlite_guardrails::generic_guardrail_api::contract::GenericApiBuildError;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
+use betterlite_guardrails::grayswan::construction::GraySwanGuardrailSetupError;
 use betterlite_guardrails::grayswan::error::{GraySwanFailure, GraySwanGuardrailAPIError};
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
+use betterlite_guardrails::hiddenlayer::evaluation::error::EvaluationError;
+use betterlite_guardrails::promptguard::error::PromptGuardError;
+use betterlite_guardrails::qohash::QostodianNexusError;
+use betterlite_guardrails::qualifire::error::QualifireError;
 use betterlite_guardrails::qualifire::wire::{BlockDetail, QualifireResponse};
-use tokio::net::TcpListener;
-use tokio::task::JoinSet;
+use betterlite_guardrails::singulr::settings::SettingsError;
+use betterlite_guardrails::zscaler_ai_guard::error::ZscalerAiGuardError;
+use indexmap::IndexMap;
+use rstest::rstest;
+
+use fixture::Fixture;
+
+type ApplyOutcome = Result<GuardrailApiInputs, GuardrailFailure>;
 
 async fn held_vendor(params: &str) -> Arc<LiveGuardrail> {
     held_vendor_with_environment(params, &[]).await
@@ -53,6 +68,31 @@ async fn held_vendor_with_environment(
         .unwrap()
 }
 
+fn text_inputs() -> GuardrailApiInputs {
+    GuardrailApiInputs {
+        texts: Some(vec!["test input".to_owned()]),
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages: None,
+        model: None,
+        stream_holdback_chars: None,
+    }
+}
+
+async fn apply_text(live: &LiveGuardrail, request_data: &mut Object) -> ApplyOutcome {
+    let LiveGuardrail::Vendor(hook) = live else {
+        panic!("expected a vendor guardrail");
+    };
+    hook.apply_guardrail(
+        text_inputs(),
+        request_data,
+        GuardrailInputType::Request,
+        None,
+    )
+    .await
+}
+
 async fn assert_held_builder(params: &str, class: &str) {
     let live = held_vendor(params).await;
     let LiveGuardrail::Vendor(hook) = live.as_ref() else {
@@ -61,23 +101,7 @@ async fn assert_held_builder(params: &str, class: &str) {
     assert_eq!(hook.class_name(), class);
     assert_eq!(hook.overrides(), APPLY_ONLY);
     assert!(hook.overrides().apply_guardrail);
-    let mut request_data = Object::new();
-    let _outcome = hook
-        .apply_guardrail(
-            GuardrailApiInputs {
-                texts: Some(vec!["test input".to_owned()]),
-                images: None,
-                tools: None,
-                tool_calls: None,
-                structured_messages: None,
-                model: None,
-                stream_holdback_chars: None,
-            },
-            &mut request_data,
-            GuardrailInputType::Request,
-            None,
-        )
-        .await;
+    let _outcome = apply_text(&live, &mut Object::new()).await;
 }
 
 #[test]
@@ -119,369 +143,281 @@ async fn apply_contract_live_wraps_the_guard_as_an_apply_only_vendor() {
     };
     assert_eq!(hook.class_name(), "PassThroughClass");
     assert_eq!(hook.overrides(), APPLY_ONLY);
-    let mut request_data = Object::new();
-    let outcome = hook
-        .apply_guardrail(
-            GuardrailApiInputs {
-                texts: Some(vec!["kept input".to_owned()]),
-                images: None,
-                tools: None,
-                tool_calls: None,
-                structured_messages: None,
-                model: None,
-                stream_holdback_chars: None,
-            },
-            &mut request_data,
-            GuardrailInputType::Request,
-            None,
-        )
-        .await;
-    assert_eq!(outcome.unwrap().texts, Some(vec!["kept input".to_owned()]));
-}
-
-#[tokio::test]
-async fn apply_akto_held_guardrail_builds_with_the_akto_class() {
-    assert_held_builder(
-        r#"{"guardrail":"akto","mode":"pre_call","akto_base_url":"http://127.0.0.1:1","akto_api_key":"test-key"}"#,
-        "AktoGuardrail",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_block_code_execution_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"block_code_execution","mode":"pre_call"}"#,
-        "BlockCodeExecutionGuardrail",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_crowdstrike_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"crowdstrike_aidr","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
-        "CrowdStrikeAIDRHandler",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_deepkeep_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"deepkeep","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","deepkeep_firewall_id":"firewall"}"#,
-        "DeepKeepGuardrail",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_generic_api_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"generic_guardrail_api","mode":"pre_call","api_base":"http://127.0.0.1:1"}"#,
-        "GenericGuardrailAPI",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_grayswan_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"grayswan","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
-        "GraySwanGuardrail",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_hiddenlayer_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","version":1}"#,
-        "HiddenlayerGuardrail",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_hiddenlayer_v2_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","version":2}"#,
-        "HiddenlayerGuardrailV2",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_promptguard_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"promptguard","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
-        "PromptGuardGuardrail",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_qostodian_nexus_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"qostodian_nexus","mode":"pre_call"}"#,
-        "QostodianNexus",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_qualifire_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"qualifire","mode":"pre_call"}"#,
-        "QualifireGuardrail",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_singulr_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"singulr","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
-        "SingulrGuardrail",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_zscaler_held_guardrail_builds_with_its_class() {
-    assert_held_builder(
-        r#"{"guardrail":"zscaler_ai_guard","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
-        "ZscalerAIGuard",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn apply_akto_uses_environment_fallbacks_for_held_args() {
-    let live = held_vendor_with_environment(
-        r#"{"guardrail":"akto","mode":"pre_call"}"#,
-        &[
-            ("AKTO_GUARDRAIL_API_BASE", "http://127.0.0.1:1"),
-            ("AKTO_API_KEY", "environment-key"),
-        ],
-    )
-    .await;
-    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
-        panic!("expected a vendor guardrail");
-    };
-    assert_eq!(hook.class_name(), "AktoGuardrail");
-}
-
-#[test]
-fn apply_akto_timeout_uses_the_default_for_nonpositive_values() {
-    let default = DEFAULT_GUARDRAIL_TIMEOUT;
     assert_eq!(
-        super::akto::guardrail_timeout(Some(1)),
-        Duration::from_secs(1)
+        apply_text(&live, &mut Object::new()).await,
+        Ok(text_inputs())
     );
-    assert_eq!(super::akto::guardrail_timeout(Some(0)), default);
-    assert_eq!(super::akto::guardrail_timeout(Some(-1)), default);
-    assert_eq!(super::akto::guardrail_timeout(None), default);
 }
 
+#[rstest]
+#[case::akto(
+    r#"{"guardrail":"akto","mode":"pre_call","akto_base_url":"http://127.0.0.1:1","akto_api_key":"test-key"}"#,
+    "AktoGuardrail"
+)]
+#[case::block_code_execution(
+    r#"{"guardrail":"block_code_execution","mode":"pre_call"}"#,
+    "BlockCodeExecutionGuardrail"
+)]
+#[case::crowdstrike(
+    r#"{"guardrail":"crowdstrike_aidr","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+    "CrowdStrikeAIDRHandler"
+)]
+#[case::deepkeep(
+    r#"{"guardrail":"deepkeep","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","deepkeep_firewall_id":"firewall"}"#,
+    "DeepKeepGuardrail"
+)]
+#[case::generic_api(
+    r#"{"guardrail":"generic_guardrail_api","mode":"pre_call","api_base":"http://127.0.0.1:1"}"#,
+    "GenericGuardrailAPI"
+)]
+#[case::grayswan(
+    r#"{"guardrail":"grayswan","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+    "GraySwanGuardrail"
+)]
+#[case::hiddenlayer(
+    r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","version":1}"#,
+    "HiddenlayerGuardrail"
+)]
+#[case::hiddenlayer_v2(
+    r#"{"guardrail":"hiddenlayer","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key","version":2}"#,
+    "HiddenlayerGuardrailV2"
+)]
+#[case::promptguard(
+    r#"{"guardrail":"promptguard","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+    "PromptGuardGuardrail"
+)]
+#[case::qostodian_nexus(
+    r#"{"guardrail":"qostodian_nexus","mode":"pre_call"}"#,
+    "QostodianNexus"
+)]
+#[case::qualifire(r#"{"guardrail":"qualifire","mode":"pre_call"}"#, "QualifireGuardrail")]
+#[case::singulr(
+    r#"{"guardrail":"singulr","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+    "SingulrGuardrail"
+)]
+#[case::zscaler(
+    r#"{"guardrail":"zscaler_ai_guard","mode":"pre_call","api_base":"http://127.0.0.1:1","api_key":"test-key"}"#,
+    "ZscalerAIGuard"
+)]
 #[tokio::test]
-async fn apply_deepkeep_uses_environment_fallbacks_for_held_args() {
-    let live = held_vendor_with_environment(
-        r#"{"guardrail":"deepkeep","mode":"pre_call"}"#,
-        &[
-            ("DEEPKEEP_API_BASE", "http://127.0.0.1:1"),
-            ("DEEPKEEP_API_KEY", "environment-key"),
-            ("DEEPKEEP_FIREWALL_ID", "environment-firewall"),
-        ],
-    )
-    .await;
-    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
-        panic!("expected a vendor guardrail");
-    };
-    assert_eq!(hook.class_name(), "DeepKeepGuardrail");
+async fn apply_held_guardrail_builds_with_its_class(#[case] params: &str, #[case] class: &str) {
+    assert_held_builder(params, class).await;
 }
 
-async fn generic_response(
-    State((response, calls)): State<(&'static str, Arc<Mutex<Vec<HeaderMap>>>)>,
-    headers: HeaderMap,
-) -> &'static str {
-    calls.lock().unwrap().push(headers);
-    response
-}
-
-type ApplyOutcome = Result<GuardrailApiInputs, GuardrailFailure>;
-
-async fn generic_apply(
-    response: &'static str,
-) -> (
-    ApplyOutcome,
-    Arc<Mutex<Vec<HeaderMap>>>,
-    JoinSet<io::Result<()>>,
+#[rstest]
+#[case::positive(Some(1), Duration::from_secs(1))]
+#[case::zero(Some(0), DEFAULT_GUARDRAIL_TIMEOUT)]
+#[case::unset(None, DEFAULT_GUARDRAIL_TIMEOUT)]
+fn apply_akto_timeout_uses_the_default_for_zero_and_unset(
+    #[case] seconds: Option<i64>,
+    #[case] expected: Duration,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let app = Router::new()
-        .route("/beta/litellm_basic_guardrail_api", post(generic_response))
-        .with_state((response, Arc::clone(&calls)));
-    let mut server = JoinSet::new();
-    server.spawn(axum::serve(listener, app).into_future());
-    let api_base = format!("http://{address}");
-    let params = format!(
-        r#"{{"guardrail":"generic_guardrail_api","mode":"pre_call","api_base":"{api_base}","headers":{{"x-static-test":"present"}}}}"#
+    assert_eq!(super::akto::guardrail_timeout(seconds).unwrap(), expected);
+}
+
+#[test]
+fn apply_akto_negative_timeout_is_an_error_naming_the_field() {
+    let error = super::akto::guardrail_timeout(Some(-1)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "guardrails.0.litellm_params.guardrail_timeout must be a nonnegative number of seconds"
     );
-    let live = held_vendor(&params).await;
-    let LiveGuardrail::Vendor(hook) = live.as_ref() else {
-        panic!("expected a vendor guardrail");
-    };
-    let mut request_data = Object::new();
-    let outcome = hook
-        .apply_guardrail(
-            GuardrailApiInputs {
-                texts: Some(vec!["test input".to_owned()]),
-                images: None,
-                tools: None,
-                tool_calls: None,
-                structured_messages: None,
-                model: None,
-                stream_holdback_chars: None,
-            },
-            &mut request_data,
-            GuardrailInputType::Request,
-            None,
-        )
-        .await;
-    (outcome, calls, server)
+    assert!(matches!(error, ApplyVendorError::NegativeTimeout { .. }));
+}
+
+#[test]
+fn apply_deepkeep_timeout_keeps_a_configured_value_and_rejects_a_negative_one() {
+    let environment = BTreeMap::<String, String>::new();
+    assert_eq!(
+        resolve_timeout(Some(2.5_f64), "guardrails.0.litellm_params", &environment).unwrap(),
+        Duration::from_secs_f64(2.5_f64)
+    );
+    assert!(resolve_timeout(Some(-1.0_f64), "guardrails.0.litellm_params", &environment).is_err());
+}
+
+async fn generic_apply(reply: &'static str, suffix: &str) -> (ApplyOutcome, Fixture) {
+    let fixture = Fixture::serve(reply).await;
+    let base = &fixture.base;
+    let live = held_vendor(&format!(
+        r#"{{"guardrail":"generic_guardrail_api","mode":"pre_call","api_base":"{base}{suffix}","api_key":"test-key","headers":{{"x-static-test":"present"}},"provider_specific_params":{{"region":"static","kept":"yes"}}}}"#
+    ))
+    .await;
+    let mut data: Object = serde_json::from_str(
+        r#"{"body":{"guardrails":[{"guard-apply-test":{"extra_body":{"region":"dynamic"}}}]}}"#,
+    )
+    .unwrap();
+    let outcome = apply_text(&live, &mut data).await;
+    (outcome, fixture)
 }
 
 #[tokio::test]
-async fn apply_generic_api_forwards_an_allowed_verdict_and_static_headers() {
-    let (outcome, calls, mut server) =
-        generic_apply(r#"{"action":"NONE","texts":["test input"]}"#).await;
-    assert_eq!(outcome.unwrap().texts, Some(vec!["test input".to_owned()]));
-    assert_eq!(calls.lock().unwrap()[0]["x-static-test"], "present");
-    server.abort_all();
+async fn apply_generic_api_sends_headers_and_merged_provider_params() {
+    let (outcome, fixture) = generic_apply(r#"{"action":"NONE","texts":["test input"]}"#, "").await;
+    assert_eq!(outcome, Ok(text_inputs()));
+    let seen = fixture.first();
+    assert_eq!(seen.headers["x-static-test"], "present");
+    assert_eq!(seen.headers["x-api-key"], "test-key");
+    assert_eq!(seen.headers["content-type"], "application/json");
+    assert_eq!(
+        seen.field("additional_provider_specific_params"),
+        serde_json::from_str::<GuardrailValue>(r#"{"region":"dynamic","kept":"yes"}"#).unwrap()
+    );
 }
 
+#[rstest]
+#[case::reason(r#"{"action":"BLOCKED","blocked_reason":"blocked"}"#, "blocked")]
+#[case::no_reason(r#"{"action":"BLOCKED"}"#, "Content violates policy")]
 #[tokio::test]
-async fn apply_generic_api_forwards_a_blocked_verdict() {
-    let (outcome, _calls, mut server) =
-        generic_apply(r#"{"action":"BLOCKED","blocked_reason":"blocked"}"#).await;
-    assert!(matches!(
+async fn apply_generic_api_raises_a_blocked_verdict(
+    #[case] reply: &'static str,
+    #[case] message: &str,
+) {
+    let (outcome, _fixture) = generic_apply(reply, "").await;
+    assert_eq!(
         outcome,
-        Err(GuardrailFailure::GuardrailRaised { .. })
-    ));
-    server.abort_all();
-}
-
-#[test]
-fn apply_vendor_constructor_errors_skip_startup() {
-    let error = ApplyVendorError::Config(ConfigError::MissingEnvironment {
-        variable: "API_KEY".to_owned(),
-        path: "guardrails.0.api_key".to_owned(),
-    });
-    assert!(error.skips_startup());
-}
-
-#[test]
-fn apply_vendor_encoded_values_round_trip_rows_and_optional_fields() {
-    let row = vec!["first".to_owned(), "second".to_owned()];
-    let encoded_rows = row
-        .iter()
-        .map(|value| {
-            serde_json::from_slice::<GuardrailValue>(&serde_json::to_vec(value).unwrap()).unwrap()
+        Err(GuardrailFailure::GuardrailRaised {
+            guardrail_name: Some("generic_guardrail_api".to_owned()),
+            message: message.to_owned(),
+            wrap_default_message: false,
+            status_code: 400,
+            blocked_content: true,
         })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        encoded_rows
-            .iter()
-            .map(
-                |value| serde_json::from_slice::<String>(&serde_json::to_vec(value).unwrap())
-                    .unwrap()
-            )
-            .collect::<Vec<_>>(),
-        row
-    );
-    assert_eq!(
-        None::<&String>.map(|value| {
-            serde_json::from_slice::<GuardrailValue>(&serde_json::to_vec(value).unwrap()).unwrap()
-        }),
-        None
-    );
-    assert_eq!(
-        Some(&"header".to_owned()).map(|value| {
-            serde_json::from_slice::<GuardrailValue>(&serde_json::to_vec(value).unwrap()).unwrap()
-        }),
-        Some(GuardrailValue::Text("header".to_owned()))
     );
 }
 
-#[test]
-fn apply_deepkeep_encoded_rows_preserve_each_value() {
-    let input = vec!["first".to_owned(), "second".to_owned()];
-    let encoded = input
-        .iter()
-        .map(|row| serde_json::from_slice(&serde_json::to_vec(row).unwrap()).unwrap())
-        .collect::<Vec<GuardrailValue>>();
-    let decoded = encoded
-        .iter()
-        .map(|value| serde_json::from_slice(&serde_json::to_vec(value).unwrap()).unwrap())
-        .collect::<Vec<String>>();
-    assert_eq!(decoded, input);
+#[rstest]
+#[case::bare("", "/beta/litellm_basic_guardrail_api")]
+#[case::trailing_slash("/", "/beta/litellm_basic_guardrail_api")]
+#[case::endpoint(
+    "/beta/litellm_basic_guardrail_api",
+    "/beta/litellm_basic_guardrail_api"
+)]
+#[case::endpoint_with_trailing_slash(
+    "/beta/litellm_basic_guardrail_api/",
+    "/beta/litellm_basic_guardrail_api/beta/litellm_basic_guardrail_api"
+)]
+#[tokio::test]
+async fn apply_generic_api_appends_the_endpoint_like_litellm(
+    #[case] suffix: &str,
+    #[case] path: &str,
+) {
+    let (_outcome, fixture) =
+        generic_apply(r#"{"action":"NONE","texts":["test input"]}"#, suffix).await;
+    assert_eq!(fixture.first().path, path);
 }
 
-#[test]
-fn apply_grayswan_array_rows_and_optional_flags_keep_their_shapes() {
-    let rows = GuardrailValue::Array(vec![GuardrailValue::Text("row".to_owned())]);
-    assert_eq!(
-        super::grayswan::array_rows(Some(&rows)),
-        vec![GuardrailValue::Text("row".to_owned())]
-    );
-    assert_eq!(super::grayswan::array_rows(None), Vec::new());
-    assert_eq!(
-        Some(true).map_or(GuardrailValue::Null, GuardrailValue::Boolean),
-        GuardrailValue::Boolean(true)
-    );
-    assert_eq!(
-        None.map_or(GuardrailValue::Null, GuardrailValue::Boolean),
-        GuardrailValue::Null
-    );
+#[rstest]
+#[case::akto(ApplyVendorError::Akto(AktoError::ResponseTooLarge { limit: 1 }))]
+#[case::block_code_execution(ApplyVendorError::BlockCodeExecution(
+    InitializerError::MissingGuardrailName
+))]
+#[case::config(ApplyVendorError::Config(ConfigError::MissingEnvironment {
+    variable: "API_KEY".to_owned(),
+    path: "guardrails.0.api_key".to_owned(),
+}))]
+#[case::crowdstrike(ApplyVendorError::CrowdStrike(CrowdStrikeError::Blocked {
+    guardrail_name: None
+}))]
+#[case::generic_api(ApplyVendorError::GenericApi(GenericApiBuildError::MissingApiBase))]
+#[case::grayswan(ApplyVendorError::GraySwan(GraySwanGuardrailSetupError::Timeout {
+    seconds: -1.0_f64,
+    source: Duration::try_from_secs_f64(-1.0_f64).unwrap_err(),
+}))]
+#[case::hiddenlayer(ApplyVendorError::Hiddenlayer(EvaluationError::Shape {
+    field: "evaluation"
+}))]
+#[case::promptguard(ApplyVendorError::PromptGuard(PromptGuardError::MissingCredentials))]
+#[case::qostodian_nexus(ApplyVendorError::QostodianNexus(
+    QostodianNexusError::UnrepresentableTimeout {
+        source: Duration::try_from_secs_f64(-1.0_f64).unwrap_err(),
+    }
+))]
+#[case::qualifire(ApplyVendorError::Qualifire(QualifireError::ResponseTooLarge { limit: 1 }))]
+#[case::singulr(ApplyVendorError::Singulr(SettingsError::PlainHttp {
+    api_base: "http://example.test".to_owned(),
+}))]
+#[case::zscaler(ApplyVendorError::Zscaler(ZscalerAiGuardError::DetectorShape))]
+#[case::negative_timeout(ApplyVendorError::NegativeTimeout {
+    path: "guardrails.0.litellm_params.guardrail_timeout".to_owned(),
+})]
+fn apply_vendor_constructor_errors_skip_startup(#[case] error: ApplyVendorError) {
+    assert!(error.skips_startup());
+    assert!(ClassBuildError::ApplyVendor(error).skips_startup());
 }
 
-#[test]
-fn apply_grayswan_block_details_keep_detection_fields() {
+#[rstest]
+#[case::flags(
+    Some(true),
+    Some(false),
+    GuardrailValue::Boolean(true),
+    GuardrailValue::Boolean(false)
+)]
+#[case::no_flags(None, None, GuardrailValue::Null, GuardrailValue::Null)]
+fn apply_grayswan_block_details_keep_detection_fields(
+    #[case] mutation: Option<bool>,
+    #[case] ipi: Option<bool>,
+    #[case] mutation_value: GuardrailValue,
+    #[case] ipi_value: GuardrailValue,
+) {
     let error = GraySwanGuardrailAPIError::from_failure(GraySwanFailure::Blocked {
         reason: "blocked".to_owned(),
         violation_location: "input",
         violation: 0.9_f64,
         violated_rules: vec![GuardrailValue::Text("rule".to_owned())],
-        mutation: Some(true),
-        ipi: Some(false),
+        mutation,
+        ipi,
     });
-    let GuardrailFailure::HttpObject { status, detail } = super::grayswan::error_failure(&error)
-    else {
-        panic!("expected a structured blocked failure");
-    };
-    assert_eq!(status, 400);
-    assert_eq!(detail["mutation"], GuardrailValue::Boolean(true));
-    assert_eq!(detail["ipi"], GuardrailValue::Boolean(false));
+    assert_eq!(
+        super::grayswan::error_failure(&error),
+        GuardrailFailure::HttpObject {
+            status: 400,
+            detail: IndexMap::from([
+                (
+                    "error".to_owned(),
+                    GuardrailValue::Text("Blocked by Gray Swan Guardrail".to_owned()),
+                ),
+                (
+                    "violation_location".to_owned(),
+                    GuardrailValue::Text("input".to_owned()),
+                ),
+                ("violation".to_owned(), GuardrailValue::Decimal(0.9_f64)),
+                (
+                    "violated_rules".to_owned(),
+                    GuardrailValue::Array(vec![GuardrailValue::Text("rule".to_owned())]),
+                ),
+                ("mutation".to_owned(), mutation_value),
+                ("ipi".to_owned(), ipi_value),
+            ]),
+        }
+    );
 }
 
 #[test]
 fn apply_qualifire_block_details_keep_the_response_values() {
     let detail = super::qualifire::blocked_detail(BlockDetail {
-        error: "blocked".to_owned(),
+        error: "Violated guardrail policy".to_owned(),
         qualifire_response: QualifireResponse {
             score: GuardrailValue::Decimal(0.9_f64),
             status: GuardrailValue::Text("flagged".to_owned()),
         },
     });
-    assert_eq!(detail["error"], GuardrailValue::Text("blocked".to_owned()));
-    let GuardrailValue::Object(response) = &detail["qualifire_response"] else {
-        panic!("expected Qualifire response fields");
-    };
     assert_eq!(
-        response["status"],
-        GuardrailValue::Text("flagged".to_owned())
+        detail,
+        IndexMap::from([
+            (
+                "error".to_owned(),
+                GuardrailValue::Text("Violated guardrail policy".to_owned()),
+            ),
+            (
+                "qualifire_response".to_owned(),
+                GuardrailValue::Object(BTreeMap::from([
+                    ("score".to_owned(), GuardrailValue::Decimal(0.9_f64)),
+                    (
+                        "status".to_owned(),
+                        GuardrailValue::Text("flagged".to_owned()),
+                    ),
+                ])),
+            ),
+        ])
     );
 }

@@ -40,6 +40,8 @@ pub enum ApplyVendorError {
     Singulr(#[from] SettingsError),
     #[error(transparent)]
     Zscaler(#[from] ZscalerAiGuardError),
+    #[error("{path} must be a nonnegative number of seconds")]
+    NegativeTimeout { path: String },
 }
 
 impl ApplyVendorError {
@@ -57,7 +59,8 @@ impl ApplyVendorError {
             | Self::QostodianNexus(_)
             | Self::Qualifire(_)
             | Self::Singulr(_)
-            | Self::Zscaler(_) => true,
+            | Self::Zscaler(_)
+            | Self::NegativeTimeout { .. } => true,
         }
     }
 }

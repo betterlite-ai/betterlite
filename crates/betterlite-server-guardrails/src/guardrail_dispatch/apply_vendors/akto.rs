@@ -59,7 +59,7 @@ pub(super) fn build(
                 ArgsFallback::FailClosed => UnreachableFallback::FailClosed,
                 ArgsFallback::FailOpen => UnreachableFallback::FailOpen,
             },
-            timeout: guardrail_timeout(args.guardrail_timeout),
+            timeout: guardrail_timeout(args.guardrail_timeout)?,
         },
         ports.client.client.clone(),
     )?;
@@ -69,10 +69,13 @@ pub(super) fn build(
     })))
 }
 
-pub(super) const fn guardrail_timeout(seconds: Option<i64>) -> Duration {
+pub(super) fn guardrail_timeout(seconds: Option<i64>) -> Result<Duration, ApplyVendorError> {
     match seconds {
-        Some(positive @ 1..) => Duration::from_secs(positive.unsigned_abs()),
-        Some(_) | None => section::DEFAULT_GUARDRAIL_TIMEOUT,
+        Some(positive @ 1..) => Ok(Duration::from_secs(positive.unsigned_abs())),
+        Some(0) | None => Ok(section::DEFAULT_GUARDRAIL_TIMEOUT),
+        Some(_) => Err(ApplyVendorError::NegativeTimeout {
+            path: format!("{PREFIX}.guardrail_timeout"),
+        }),
     }
 }
 

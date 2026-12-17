@@ -1,0 +1,9 @@
+task: B10303
+deviations:
+  - what: An Akto guardrail added through the API with a negative guardrail_timeout fails to build with an error naming litellm_params.guardrail_timeout, where LiteLLM keeps the negative value and passes it to every request (akto.py L323).
+    why: This matches B3751's config path, which rejects the same value while loading the akto_mirroring section, because Duration cannot hold a negative number of seconds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/akto/akto.py#L118
+  - what: A held GraySwan guardrail sends no request_history and no tools on a response scan, where LiteLLM's _post_call_context sends the scoped, translated conversation and the request tools.
+    why: The VendorHook seam gives the hook no skip flags, no global skip defaults and no translation registry, so post_call_context can't run here, and copying the raw messages and tools would skip LiteLLM's scope and translation rules.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/grayswan/grayswan.py#L613-L667
+kept_bugs: []

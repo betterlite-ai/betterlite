@@ -134,6 +134,7 @@ impl GuardrailContract for QostodianNexus {
         let guardrail = GenericApiGuardrail {
             generic: self.generic.clone(),
             extra_headers: self.extra_headers.clone(),
+            guardrail_name: Some(self.guardrail_name.clone()),
         };
         async move {
             match guardrail
@@ -180,10 +181,16 @@ where
                 .filter(|base| !base.is_empty())
         })
         .unwrap_or_else(|| DEFAULT_API_BASE.to_owned());
-    if supplied.ends_with(GUARDRAIL_PATH) {
-        supplied
+    guardrail_endpoint(&supplied)
+}
+
+// LiteLLM keeps a base that already ends with the endpoint and strips trailing slashes only before appending it
+#[must_use]
+pub fn guardrail_endpoint(api_base: &str) -> String {
+    if api_base.ends_with(GUARDRAIL_PATH) {
+        api_base.to_owned()
     } else {
-        format!("{}{GUARDRAIL_PATH}", supplied.trim_end_matches('/'))
+        format!("{}{GUARDRAIL_PATH}", api_base.trim_end_matches('/'))
     }
 }
 

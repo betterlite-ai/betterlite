@@ -10,7 +10,7 @@ use betterlite_guardrails::generic_guardrail_contracts::{
 };
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
-use betterlite_guardrails::qohash::GUARDRAIL_PATH;
+use betterlite_guardrails::qohash::guardrail_endpoint;
 use betterlite_guardrails::third_party_init_a::generic_api::GenericApiArgs;
 
 use super::super::live::LiveGuardrail;
@@ -22,17 +22,15 @@ const API_BASE_VARIABLE: &str = "GENERIC_GUARDRAIL_API_BASE";
 pub(super) fn build(
     ports: &ClassPorts,
     args: &GenericApiArgs,
-    _base: &GuardrailBase,
+    base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
     let api_base = args
         .api_base
         .clone()
-        .filter(|base| !base.is_empty())
+        .filter(|value| !value.is_empty())
         .or_else(|| ports.environment.lookup(API_BASE_VARIABLE))
-        .filter(|base| !base.is_empty())
+        .filter(|value| !value.is_empty())
         .ok_or(GenericApiBuildError::MissingApiBase)?;
-    let trimmed = api_base.trim_end_matches('/');
-    let root = trimmed.strip_suffix(GUARDRAIL_PATH).unwrap_or(trimmed);
     if args.streaming_sampling_rate == Some(0) {
         return Err(ApplyVendorError::GenericApi(
             GenericApiBuildError::InvalidSamplingRate,
@@ -41,7 +39,7 @@ pub(super) fn build(
     let guard = GenericApiGuardrail {
         generic: GenericGuardrailAPI {
             api_key: args.api_key.clone(),
-            api_base: format!("{root}{GUARDRAIL_PATH}"),
+            api_base: guardrail_endpoint(&api_base),
             headers: args.headers.clone().unwrap_or_default(),
             settings: GenericGuardrailAPISettings::from_optional(Some(GuardrailOptions {
                 provider_params: None,
@@ -62,6 +60,7 @@ pub(super) fn build(
                 .map_err(GenericApiBuildError::UnrepresentableTimeout)?,
         },
         extra_headers: args.extra_headers.clone().unwrap_or_default(),
+        guardrail_name: base.settings.guardrail_name.clone(),
     };
     Ok(contract_live(guard, "GenericGuardrailAPI"))
 }

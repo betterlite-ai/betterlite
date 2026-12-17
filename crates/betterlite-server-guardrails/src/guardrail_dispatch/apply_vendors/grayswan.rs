@@ -1,5 +1,4 @@
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::grayswan::GraySwanGuardrail;
 use betterlite_guardrails::grayswan::error::{
     GRAYSWAN_BLOCK_ERROR_MSG, GraySwanFailure, GraySwanGuardrailAPIError,
@@ -42,19 +41,12 @@ vendor_hook!(GraySwanHook { guard: GraySwanGuardrail }; "GraySwanGuardrail";
         .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
     let metadata: GraySwanDynamicParams = serde_json::from_slice(&encoded)
         .map_err(|error| GuardrailFailure::Other(error.to_string()))?;
-    let (request_history, tools) = match input_type {
-        GuardrailInputType::Response => (
-            array_rows(data.get("messages")),
-            array_rows(data.get("tools")),
-        ),
-        GuardrailInputType::Request => (Vec::new(), Vec::new()),
-    };
     let gray_input = GraySwanInput {
         texts: inputs.texts.clone().unwrap_or_default(),
         tool_calls: inputs.tool_calls.clone().unwrap_or_default(),
-        tools,
+        tools: Vec::new(),
         metadata,
-        request_history,
+        request_history: Vec::new(),
     };
     let outcome = hook
         .guard
@@ -83,13 +75,6 @@ vendor_hook!(GraySwanHook { guard: GraySwanGuardrail }; "GraySwanGuardrail";
         Err(error) => Err(error_failure(&error)),
     }
 });
-
-pub(super) fn array_rows(value: Option<&GuardrailValue>) -> Vec<GuardrailValue> {
-    match value {
-        Some(GuardrailValue::Array(rows)) => rows.clone(),
-        _ => Vec::new(),
-    }
-}
 
 pub(super) fn error_failure(error: &GraySwanGuardrailAPIError) -> GuardrailFailure {
     let status = error.http_status().as_u16();
