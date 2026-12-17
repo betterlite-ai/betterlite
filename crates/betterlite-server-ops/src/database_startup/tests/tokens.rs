@@ -165,6 +165,26 @@ async fn production_credentials_follow_the_token_switches() {
         .expect("the RDS strategy resolves");
     assert_eq!(credentials.writer_token_auth, Some(TokenAuthKind::Rds));
     assert_eq!(credentials.reader_token_auth, Some(TokenAuthKind::Rds));
+    let endpoint = IAMEndpoint {
+        host: "db.example.com".to_owned(),
+        port: "5432".to_owned(),
+        user: "service".to_owned(),
+        name: "proxy".to_owned(),
+        schema: None,
+    };
+    let minter = Arc::clone(&credentials.minter);
+    let token = tokio::task::spawn_blocking(move || minter.token(&endpoint))
+        .await
+        .expect("the production mint task joins")
+        .expect("the production minter resolves RDS credentials")
+        .expect("RDS auth produces a token");
+    assert!(token.expose_secret().contains("db.example.com%3A5432"));
+    assert!(token.expose_secret().contains("DBUser%3Dservice"));
+    assert!(
+        token
+            .expose_secret()
+            .contains("X-Amz-Credential%3DAKIAFIXTURE")
+    );
 
     let pooled_env = [
         ("DATABASE_HOST", "db.example.com"),
