@@ -109,7 +109,7 @@ description: >-
   L7008-L7018), call `GuardrailClasses::new(Arc::clone(&started.guardrail_runtime), Arc::clone(&store))` once; it cannot
   fail. Wrap it in an Arc, hand `classes.callbacks()` (a live source that reads the
   handler on every call) to B8399's `add_guardrail_callbacks` on the one ProxyLogging, and keep it in
-  `Started.guardrail_classes`. The lifespan never calls init_callbacks.
+  `Started.guardrail_classes`. The lifespan never calls init_callbacks. This task also builds Started.guardrail_runtime, router_guardrails, tool_policies, policy_registry and attachment_registry: in start(), right after the ClassStore, it calls B10296's boot_guardrails with that store, then start_configured (L7008-L7018) and B10295's init_policies (L7027-L7031), the place B10298 leaves for them.
 
 
   Shared. Add `guardrail_classes` to B8610's StartupOutputs (server/inputs.rs) and to `Started::outputs` (lifespan/handoff.rs),
@@ -209,5 +209,5 @@ pitfalls:
   - "A second GuardrailClasses or ClassPorts built anywhere later splits the callback cache between ProxyLogging and the policy routes."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0

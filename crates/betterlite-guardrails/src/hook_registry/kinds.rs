@@ -15,8 +15,12 @@ use super::kind::HookKind;
 use super::ports::HookPorts;
 use super::spec::{HookSettings, HookSpec};
 use super::wire;
+use crate::guardrail_registry::error::RegistryError;
 use crate::mcp_end_user_permission::init;
 use crate::mcp_security::init::initialize_mcp_security;
+use crate::prompt_security_conversation::{
+    initialize::initialize_prompt_security, tool_results_enabled,
+};
 use crate::third_party_init_a::decode;
 
 // The four folders whose class tasks build no initializer, so their LiteLLM initialize_guardrail is ported here
@@ -157,6 +161,32 @@ pub fn build_hook_spec(
                 })
                 .map_err(|error| HookRegistryError::init(kind, error)),
         ),
+        wire::PROMPT_SECURITY => Some(prompt_security(params, config, ports)),
         _other => arms::build(kind, params, guardrail_name, &config, ports),
     }
+}
+
+fn prompt_security(
+    params: &LitellmParams,
+    config: HookSettings,
+    ports: &HookPorts,
+) -> Result<HookSpec, HookRegistryError> {
+    let args = initialize_prompt_security(params, Some(&config.guardrail_name))
+        .map_err(|error| HookRegistryError::init(wire::PROMPT_SECURITY, error))?;
+    // The registry checks scoping before the vendor class exists.
+    if params.base.fields.scan_only_tool_results == Some(true)
+        && !tool_results_enabled(ports.environment.as_ref())
+            .map_err(|error| HookRegistryError::init(wire::PROMPT_SECURITY, error))?
+    {
+        return Err(HookRegistryError::init(
+            wire::PROMPT_SECURITY,
+            RegistryError::ScanOnlyUnsupported {
+                guardrail_name: config.guardrail_name,
+            },
+        ));
+    }
+    Ok(HookSpec {
+        config,
+        kind: HookKind::PromptSecurity(Box::new(args)),
+    })
 }
