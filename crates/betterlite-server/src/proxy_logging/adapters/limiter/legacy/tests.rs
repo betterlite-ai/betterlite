@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-mod admissions;
 mod construction;
 mod facts;
 mod lifecycle;
@@ -116,11 +115,13 @@ async fn legacy_failed_call_frees_the_slot() {
         .expect_err("the second concurrent call is refused");
     assert_eq!(exception(refused).code, "429");
     let metadata = failure_metadata_for(&data, &hash);
+    let mut failed = payload_for_call("call-admitted", Some("upstream failed"));
+    failed.id = String::from("chatcmpl-response");
     fixture
         .limiter
         .failure
         .async_log_failure_event(Arc::new(delivered_event(
-            payload_for_call("call-admitted", Some("upstream failed")),
+            failed,
             metadata,
             &plain_delivery(),
             &fixture,
@@ -129,6 +130,9 @@ async fn legacy_failed_call_frees_the_slot() {
         .expect("the failure logs");
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-admitted")).get().is_none());
+    assert!(stashes.slot(Some("call-refused")).get().is_none());
     admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the failed call frees the slot");
@@ -323,7 +327,7 @@ fn legacy_hook_reports_overrides_and_logger_flags() {
     let overrides = hook.overrides();
     assert!(overrides.request.pre_call);
     assert!(overrides.post_call.success);
-    assert!(overrides.post_call.failure);
+    assert!(!overrides.post_call.failure);
     assert!(!hook.is_base_logger());
     assert!(!hook.enforces_request_content());
     assert!(!hook.use_native_lifecycle_hooks());
@@ -424,8 +428,8 @@ async fn legacy_success_hook_and_logger_clean_admission() {
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
-    let admissions = &fixture.limiter.handler.admissions;
-    assert_ne!(admissions.active_count(), 0_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-success")).get().is_some());
     let _updated = fixture
         .limiter
         .proxy_hook
@@ -436,7 +440,7 @@ async fn legacy_success_hook_and_logger_clean_admission() {
         )
         .await
         .expect("the post-call runs");
-    assert_eq!(admissions.active_count(), 0_usize);
+    assert!(stashes.slot(Some("call-success")).get().is_some());
     let call = success_call(
         details(r#"{"litellm_call_id":"call-success"}"#),
         decision(r#"{"object":"chat.completion","usage":{"total_tokens":0}}"#),
@@ -453,7 +457,7 @@ async fn legacy_success_hook_and_logger_clean_admission() {
         .async_log_success_call(Arc::new(event), call)
         .await
         .expect("the success logs");
-    assert_eq!(admissions.active_count(), 0_usize);
+    assert!(stashes.slot(Some("call-success")).get().is_none());
 }
 
 #[tokio::test]
@@ -584,7 +588,8 @@ async fn legacy_failure_logger_skips_release_without_key_and_clears_admission() 
         .await
         .expect("the failure logs");
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-admitted")).get().is_none());
 }
 
 #[tokio::test]
@@ -620,7 +625,8 @@ async fn legacy_failure_logger_releases_key_and_global_slots() {
         read_entry(&fixture.limiter, "global_max_parallel_requests").await,
         Some(LegacyCacheValue::Count(-1))
     );
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-admitted")).get().is_none());
 }
 
 #[tokio::test]

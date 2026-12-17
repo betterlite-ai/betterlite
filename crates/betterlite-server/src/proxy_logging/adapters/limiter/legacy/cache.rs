@@ -26,7 +26,7 @@ impl LegacyUsageCache for LegacyDualCache {
         keys: &[Option<String>],
         _parent_otel_span: Option<&ParentOtelSpan>,
     ) -> Result<Option<Vec<Option<LegacyCacheValue>>>, UsageCacheError> {
-        let (requested, slots) = keys
+        let (requested, slots): (Vec<String>, Vec<usize>) = keys
             .iter()
             .enumerate()
             .filter_map(|(index, entry)| entry.as_ref().map(|present| (present.clone(), index)))

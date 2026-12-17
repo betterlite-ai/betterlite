@@ -41,11 +41,10 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cach
 };
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::verbose::VerboseConsole;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use chrono::{DateTime, FixedOffset, TimeDelta};
+use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use super::super::admissions::{ADMISSION_REQUEST_KEY, LegacyAdmissions, prune};
 use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::super::{
     CLASS_NAME, LegacyLimiter, LegacyLimiterInputs, legacy_limiter, legacy_limiter_with_ports,
@@ -96,36 +95,6 @@ pub(super) struct FixedLegacyClock {
 impl LegacyClock for FixedLegacyClock {
     fn now(&self) -> DateTime<FixedOffset> {
         self.now
-    }
-}
-
-pub(super) struct ManualLegacyClock {
-    now: Mutex<DateTime<FixedOffset>>,
-}
-
-impl ManualLegacyClock {
-    pub(super) fn new(now: DateTime<FixedOffset>) -> Self {
-        Self {
-            now: Mutex::new(now),
-        }
-    }
-
-    pub(super) fn set(&self, now: DateTime<FixedOffset>) {
-        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = now;
-    }
-
-    pub(super) fn advance(&self, seconds: i64) {
-        let current = self.now();
-        let next = current
-            .checked_add_signed(TimeDelta::seconds(seconds))
-            .expect("the manual clock does not overflow");
-        self.set(next);
-    }
-}
-
-impl LegacyClock for ManualLegacyClock {
-    fn now(&self) -> DateTime<FixedOffset> {
-        *self.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -241,15 +210,6 @@ pub(super) fn system_fixture(set_verbose: bool) -> LegacyFixture {
 
 pub(super) fn fixture() -> LegacyFixture {
     fixture_with(Arc::new(RouterHandle::new(None)))
-}
-
-pub(super) fn fixture_with_clock(clock: Arc<dyn LegacyClock>) -> LegacyFixture {
-    fixture_with_ports(
-        Arc::new(RouterHandle::new(None)),
-        false,
-        clock,
-        recording_console(),
-    )
 }
 
 pub(super) async fn flush_tasks(tasks: &TaskTracker) {
@@ -438,28 +398,6 @@ pub(super) fn failure_metadata_for(data: &JsonMap, hash: &str) -> IndexMap<Strin
     let mut metadata = failure_metadata_only(data);
     let _previous = metadata.insert(String::from("user_api_key"), Json::Text(hash.to_owned()));
     metadata
-}
-
-pub(super) fn admission_token(data: &JsonMap) -> Option<String> {
-    data.get(ADMISSION_REQUEST_KEY)
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned)
-}
-
-pub(super) fn set_admission_token(data: &mut JsonMap, token: &str) {
-    let _inserted = data.insert(
-        ADMISSION_REQUEST_KEY.to_owned(),
-        JsonValue::String(token.to_owned()),
-    );
-}
-
-impl LegacyAdmissions {
-    pub(super) fn active_count(&self) -> usize {
-        let now = self.clock.now();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        prune(&mut state, now);
-        state.entries.len()
-    }
 }
 
 pub(super) async fn admit(
@@ -674,17 +612,13 @@ pub(super) async fn deliver_failure(
         options,
         fixture,
     ));
-    deliver_event(fixture, Arc::clone(&event)).await;
-    event
-}
-
-pub(super) async fn deliver_event(fixture: &LegacyFixture, event: Arc<LoggerEvent>) {
     fixture
         .limiter
         .failure
-        .async_log_failure_event(event)
+        .async_log_failure_event(Arc::clone(&event))
         .await
         .expect("the failure logs");
+    event
 }
 
 pub(super) fn upstream_error(message: &str) -> ProxyHookError {

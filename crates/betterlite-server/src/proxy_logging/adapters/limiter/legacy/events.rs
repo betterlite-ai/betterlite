@@ -6,10 +6,9 @@ use betterlite_auth::session_token_codec::record::SessionRecord;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
+use betterlite_logging::callback_logger::event::SuccessCall;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
-use betterlite_rate_limit::legacy_completion_accounting::failure_event::FailureEvent;
 use betterlite_rate_limit::legacy_completion_accounting::response_tokens::{
     CompletionResponse, ResponseUsage,
 };
@@ -24,8 +23,6 @@ use serde_json::Number;
 
 use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
 use crate::spend::log_payload::metadata::row_json;
-
-use super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 
 #[must_use]
 pub(super) fn whole_i64(number: &Number) -> Option<i64> {
@@ -142,7 +139,11 @@ pub(super) fn hidden_headers(response: &JsonValue) -> Option<AdditionalHeaders> 
     };
     let additional = hidden.get("additional_headers");
     let existing = additional.and_then(JsonValue::as_object);
-    Some(existing.and_then(object_from_map).unwrap_or_default())
+    Some(
+        existing
+            .and_then(|fields| object_from_map(fields).ok())
+            .unwrap_or_default(),
+    )
 }
 
 fn response_usage(fields: &IndexMap<String, Json>) -> Option<ResponseUsage> {
@@ -190,28 +191,4 @@ fn metadata_map(value: Option<&Json>) -> Option<BTreeMap<String, JsonData>> {
             .map(|(name, item)| (name.clone(), row_json(item.clone())))
             .collect(),
     )
-}
-
-pub(super) fn is_payload_rejection(event: &LoggerEvent) -> bool {
-    let text = event.payload.error_str.as_deref().unwrap_or_default();
-    let code = event
-        .payload
-        .error_information
-        .as_ref()
-        .and_then(|information| information.error_code.as_ref())
-        .and_then(|code| code.as_deref());
-    text.contains(RATE_LIMIT_REJECTION_MESSAGE) && code == Some("429")
-}
-
-pub(super) fn failure_event(
-    user_api_key: Option<&str>,
-    global_max_parallel_requests: Option<i64>,
-) -> FailureEvent<'_> {
-    FailureEvent {
-        user_api_key,
-        global_max_parallel_requests,
-        // the released admission already proves admission, so the failure message must not skip the release
-        exception: "",
-        parent_otel_span: None,
-    }
 }

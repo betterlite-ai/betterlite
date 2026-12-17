@@ -1,4 +1,3 @@
-mod admissions;
 pub mod cache;
 pub mod catalog;
 mod console;
@@ -30,18 +29,17 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::verbose::{
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::{
     LegacyHandlerFields, LegacyRateLimitHandler,
 };
-use betterlite_rate_limit::windowed_admission::UuidSlotIds;
 use indexmap::IndexMap;
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 
-use self::admissions::LegacyAdmissions;
 use self::cache::LegacyDualCache;
 use self::catalog::HandleDeploymentLimitCatalog;
 use self::console::{BoundedVerboseConsole, MAX_PENDING_VERBOSE_LINES};
 use self::handler::LegacyHandler;
 use self::ports::{HandleDeploymentSnapshot, HandleProviderResolution};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_router::handle::RouterHandle;
 
 pub const CLASS_NAME: &str = "_PROXY_MaxParallelRequestsHandler";
@@ -95,10 +93,6 @@ fn legacy_limiter_with_ports(
     let catalog = Arc::new(HandleDeploymentLimitCatalog {
         router: Arc::clone(&inputs.router),
     });
-    let registry = Arc::new(LegacyAdmissions::new(
-        Arc::clone(&clock),
-        Arc::new(UuidSlotIds),
-    ));
     let handler = build_handler(inputs.router, usage, inputs.set_verbose, clock, verbose);
     let limit_port: Arc<dyn DeploymentLimitCatalog + Send + Sync> =
         Arc::<HandleDeploymentLimitCatalog>::clone(&catalog);
@@ -107,20 +101,19 @@ fn legacy_limiter_with_ports(
         tasks: inputs.tasks.as_ref().clone(),
         catalog: Some(limit_port),
     };
-    wire_limiter(admission, counters, catalog, registry)
+    wire_limiter(admission, counters, catalog)
 }
 
 fn wire_limiter(
     admission: LegacyAdmission,
     counters: Arc<dyn CounterCache>,
     catalog: Arc<HandleDeploymentLimitCatalog>,
-    registry: Arc<LegacyAdmissions>,
 ) -> LegacyLimiter {
     let object = Arc::new(LegacyHandler {
         admission,
         counters,
         catalog: Arc::clone(&catalog),
-        admissions: registry,
+        stashes: Arc::new(RequestStashes::default()),
     });
     let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);

@@ -9,9 +9,9 @@ use rstest::rstest;
 
 use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::support::{
-    LegacyFixture, admission_token, admit, assert_rate_limit_rejection, auth, deliver_failure,
-    delivery_options, exception, failure_metadata_for, fixture, flush_tasks, hashed_key, key_for,
-    read_entry, request, requests_for, run_pre_call, upstream_error,
+    LegacyFixture, admit, assert_rate_limit_rejection, auth, deliver_failure, delivery_options,
+    exception, failure_metadata_for, fixture, flush_tasks, hashed_key, key_for, read_entry,
+    request, requests_for, run_pre_call, upstream_error,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::adapters::limiter::error::proxy_error;
@@ -109,23 +109,29 @@ async fn legacy_failure_logger_frees_slot_when_admitted_payload_fields_are_exclu
     assert_eq!(event.payload.id, "call-admitted");
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-admitted")).get().is_none());
 }
 
+#[rstest]
+#[case::error_fields_kept(&["messages"])]
+#[case::error_str_excluded(&["error_str"])]
+#[case::error_information_excluded(&["error_information"])]
+#[case::every_error_field_excluded(&[
+    "messages",
+    "response",
+    "error_str",
+    "error_information",
+    "litellm_call_id",
+    "hidden_params",
+])]
 #[tokio::test]
-async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payload_fields() {
+async fn legacy_own_rejection_and_its_failure_logger_release_nothing(#[case] fields: &[&str]) {
     let (fixture, _auth, hash, _first, refused_data, refused) =
         admitted_pair("call-first", "call-refused").await;
     assert_rate_limit_rejection(refused.clone());
     let metadata = failure_metadata_for(&refused_data, &hash);
-    let excluded_fields = excluded(&[
-        "messages",
-        "response",
-        "error_str",
-        "error_information",
-        "litellm_call_id",
-        "hidden_params",
-    ]);
+    let excluded_fields = excluded(fields);
     let event = deliver_failure(
         &fixture,
         &refused,
@@ -133,12 +139,46 @@ async fn legacy_failure_logger_keeps_slot_for_rejected_call_with_excluded_payloa
         &delivery_options("call-refused", &excluded_fields),
     )
     .await;
-    assert!(event.payload.error_str.is_none());
-    assert!(event.payload.error_information.is_none());
-    assert!(event.payload.litellm_call_id.is_none());
+    assert_eq!(event.payload.id, "call-refused");
+    assert_eq!(
+        event.payload.error_str.is_none(),
+        fields.contains(&"error_str")
+    );
+    assert_eq!(
+        event.payload.error_information.is_none(),
+        fields.contains(&"error_information")
+    );
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 1_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-first")).get().is_some());
+    assert!(stashes.slot(Some("call-refused")).get().is_none());
+}
+
+#[tokio::test]
+async fn legacy_calls_sharing_a_key_release_only_their_own_slots() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
+    let hash = hashed_key(&caller_auth);
+    let first = admit_call(&fixture, &caller_auth, "call-first").await;
+    let second = admit_call(&fixture, &caller_auth, "call-second").await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
+    let error = upstream_error("upstream failed");
+    let first_options = delivery_options("call-first", &[]);
+    let first_metadata = failure_metadata_for(&first, &hash);
+    let _failed = deliver_failure(&fixture, &error, first_metadata.clone(), &first_options).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-first")).get().is_none());
+    assert!(stashes.slot(Some("call-second")).get().is_some());
+    let _repeated = deliver_failure(&fixture, &error, first_metadata, &first_options).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    let second_options = delivery_options("call-second", &[]);
+    let second_metadata = failure_metadata_for(&second, &hash);
+    let _other = deliver_failure(&fixture, &error, second_metadata, &second_options).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+    assert!(stashes.slot(Some("call-second")).get().is_none());
 }
 
 #[tokio::test]
@@ -149,7 +189,8 @@ async fn legacy_rejected_call_leaves_admission_empty() {
     let _refused = run_pre_call(&fixture.limiter, &caller_auth, &data)
         .await
         .expect_err("the zero limit refuses the call");
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-refused")).get().is_none());
 }
 
 #[tokio::test]
@@ -157,8 +198,8 @@ async fn legacy_admitted_call_keeps_admission_without_failure_callback() {
     let fixture = fixture();
     let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
     let _admitted = admit_call(&fixture, &caller_auth, "call-admitted").await;
-    assert_ne!(fixture.limiter.handler.admissions.active_count(), 0_usize);
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 1_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-admitted")).get().is_some());
 }
 
 #[tokio::test]
@@ -190,7 +231,9 @@ async fn legacy_admitted_failure_with_rejection_headers_releases_only_admitted_s
     assert_eq!(requests_for(&fixture.limiter, &second_key).await, 0);
     let first_key = key_for(&fixture.limiter, &first_hash);
     assert_eq!(requests_for(&fixture.limiter, &first_key).await, 1);
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 1_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-first")).get().is_some());
+    assert!(stashes.slot(Some("call-second")).get().is_none());
 }
 
 #[rstest]
@@ -220,7 +263,8 @@ async fn legacy_failure_logger_releases_slot_for_provider_error_messages(
     assert!(error_str.contains(message));
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-admitted")).get().is_none());
 }
 
 #[tokio::test]
@@ -249,7 +293,10 @@ async fn legacy_global_rejection_failure_keeps_global_and_key_counts() {
     );
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 2_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("global-1")).get().is_some());
+    assert!(stashes.slot(Some("global-2")).get().is_some());
+    assert!(stashes.slot(Some("global-3")).get().is_none());
 }
 
 #[tokio::test]
@@ -274,7 +321,6 @@ async fn legacy_rejection_keeps_remaining_metadata_written_before_failure() {
         metadata.get("litellm-key-remaining-requests-gpt-test"),
         Some(&JsonValue::Null)
     );
-    assert!(admission_token(&data).is_none());
 }
 
 #[tokio::test]
@@ -286,27 +332,15 @@ async fn legacy_rejection_leaves_request_metadata_unchanged() {
         .await
         .expect("the first call admits");
     flush_tasks(&fixture.tasks).await;
-    let mut refused_data = request(
+    let original = request(
         r#"{"model":"gpt-test","metadata":{"trace":"kept"},"litellm_metadata":{"team":"kept"}}"#,
     );
+    let mut refused_data = original.clone();
     let refused = admit(&mut refused_data, &auth, &fixture.limiter)
         .await
         .expect_err("the second call is refused");
     assert_rate_limit_rejection(refused);
-    let Some(JsonValue::Object(metadata)) = refused_data.get("metadata") else {
-        panic!("the refused request keeps its metadata");
-    };
-    assert_eq!(metadata.len(), 1);
-    assert_eq!(
-        metadata.get("trace").and_then(JsonValue::as_str),
-        Some("kept")
-    );
-    let Some(JsonValue::Object(nested)) = refused_data.get("litellm_metadata") else {
-        panic!("the refused request keeps its litellm_metadata");
-    };
-    assert_eq!(nested.len(), 1);
-    assert_eq!(nested.get("team").and_then(JsonValue::as_str), Some("kept"));
-    assert!(admission_token(&refused_data).is_none());
+    assert_eq!(refused_data, original);
 }
 
 #[tokio::test]
@@ -333,25 +367,6 @@ async fn legacy_failure_logger_keeps_slot_when_rejection_gains_call_id_during_lo
     );
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 1_usize);
-}
-
-#[tokio::test]
-async fn legacy_failure_logger_releases_admitted_call_despite_payload_call_id() {
-    let fixture = fixture();
-    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":1}"#);
-    let hash = hashed_key(&caller_auth);
-    let admitted = admit_call(&fixture, &caller_auth, "call-admitted").await;
-    let error = upstream_error("upstream failed");
-    let event = deliver_failure(
-        &fixture,
-        &error,
-        failure_metadata_for(&admitted, &hash),
-        &delivery_options("unknown-call", &[]),
-    )
-    .await;
-    assert_eq!(event.payload.id, "unknown-call");
-    let key = key_for(&fixture.limiter, &hash);
-    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert_eq!(fixture.limiter.handler.admissions.active_count(), 0_usize);
+    let stashes = &fixture.limiter.handler.stashes;
+    assert!(stashes.slot(Some("call-active")).get().is_some());
 }
