@@ -42,3 +42,17 @@ fn invalid_config_weights_drop_with_warning(#[case] weights: &str) {
         .unwrap();
     assert!(config.sections.router_weights.is_none());
 }
+
+#[test]
+fn weights_do_not_hide_unknown_router_policy_fields() {
+    let lookup = BTreeMap::new();
+    let invalid = ConfigLoader { lookup: lookup.clone() }.load(
+        "router_settings:\n  weights: {g: {a: 1}}\n  allowed_fails_policy:\n    RetryPolicyAllowedFails: 1",
+    );
+    assert!(invalid.is_err());
+
+    let valid = ConfigLoader { lookup }.load(
+        "router_settings:\n  weights: {g: {a: 1}}\n  allowed_fails_policy:\n    RateLimitErrorAllowedFails: 1",
+    );
+    valid.unwrap();
+}

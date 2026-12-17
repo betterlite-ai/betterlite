@@ -24,6 +24,34 @@ pub struct Raw {
 #[derive(Debug, Deserialize)]
 struct Router {
     weights: Option<Source>,
+    #[serde(default)]
+    allowed_fails_policy: Option<CooldownPolicy>,
+}
+
+// This sibling is owned by cooldown_decisions; validating its keys here keeps this section's
+// router_settings view from hiding an unknown nested policy key from the config loader.
+type CooldownPolicy = BTreeMap<CooldownPolicyField, IgnoredAny>;
+
+#[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+enum CooldownPolicyField {
+    #[serde(rename = "ContentPolicyViolationErrorAllowedFails")]
+    ContentPolicyViolation,
+    #[serde(rename = "BadRequestErrorAllowedFails")]
+    BadRequest,
+    #[serde(rename = "AuthenticationErrorAllowedFails")]
+    Authentication,
+    #[serde(rename = "TimeoutErrorAllowedFails")]
+    Timeout,
+    #[serde(rename = "RateLimitErrorAllowedFails")]
+    RateLimit,
+    #[serde(rename = "InternalServerErrorAllowedFails")]
+    InternalServer,
+    #[serde(rename = "ServiceUnavailableErrorAllowedFails")]
+    ServiceUnavailable,
+    #[serde(rename = "BadGatewayErrorAllowedFails")]
+    BadGateway,
+    #[serde(rename = "NotFoundErrorAllowedFails")]
+    NotFound,
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,7 +69,11 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let Some(source) = self.router_settings.and_then(|router| router.weights) else {
+        let Some(router) = self.router_settings else {
+            return Ok(None);
+        };
+        let _known_cooldown_policy = router.allowed_fails_policy;
+        let Some(source) = router.weights else {
             return Ok(None);
         };
         tracing::warn!(
