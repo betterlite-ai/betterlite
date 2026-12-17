@@ -310,7 +310,7 @@ fn sse_frames(frames: &[String]) -> String {
 }
 
 fn anthropic_stream(block_start: &str, delta: &str, stop_reason: &str) -> String {
-    let frames = vec![
+    let frames = [
         r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}"#.to_owned(),
         block_start.to_owned(),
         delta.to_owned(),

@@ -50,7 +50,10 @@ struct Bridge<'stream, Raw> {
     failure: Option<HookFailure>,
 }
 
-impl<'stream, Raw: OutputItem> Bridge<'stream, Raw> {
+impl<Raw> Bridge<'_, Raw>
+where
+    Raw: OutputItem,
+{
     async fn next_output(&mut self) -> Option<Result<StreamOutput, HookFailure>> {
         while let Some(event) = poll_fn(|context| self.poll_event(context)).await {
             match event {
@@ -123,10 +126,13 @@ impl<'stream, Raw: OutputItem> Bridge<'stream, Raw> {
 }
 
 // Feeds the hook's input until the source ends, fails, or the hook stops reading
-pub(super) async fn pump_source<Target: FeedEvent>(
+pub(super) async fn pump_source<Target>(
     mut source: ItemStream<'_>,
     feed: Sender<Target>,
-) -> Option<StreamLoopError<StreamWrapError>> {
+) -> Option<StreamLoopError<StreamWrapError>>
+where
+    Target: FeedEvent,
+{
     while let Some(next) = source.next().await {
         let item = match next {
             Ok(item) => item,
@@ -143,11 +149,14 @@ pub(super) async fn pump_source<Target: FeedEvent>(
     None
 }
 
-pub(super) fn bridge_stream<'stream, Raw: OutputItem>(
+pub(super) fn bridge_stream<'stream, Raw>(
     run: BridgeRun<'stream>,
     pump: BridgePump<'stream>,
     output: Receiver<Raw>,
-) -> HookStream<'stream> {
+) -> HookStream<'stream>
+where
+    Raw: OutputItem,
+{
     let bridge = Bridge {
         run: Some(run),
         pump: Some(pump),

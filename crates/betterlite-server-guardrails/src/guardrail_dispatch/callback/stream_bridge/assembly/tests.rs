@@ -118,7 +118,7 @@ async fn assembly_stream_chunk_builder_assembles_chat_chunks() {
 
 #[tokio::test]
 async fn assembly_stream_chunk_builder_counts_request_messages_for_prompt() {
-    let chunks = vec![
+    let chunks = [
         raw(
             r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello "},"finish_reason":null}]}"#,
         ),
@@ -150,7 +150,7 @@ async fn assembly_stream_chunk_builder_handles_empty_text_and_bad_input() {
             .unwrap()
             .is_none()
     );
-    let text = vec![raw(
+    let text = [raw(
         r#"{"id":"chatcmpl-text","object":"text_completion","created":1700000000,"model":"gpt-test","choices":[{"index":0,"text":"Hello"}]}"#,
     )];
     assert!(

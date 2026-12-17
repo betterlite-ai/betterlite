@@ -7,9 +7,7 @@ use uuid::Uuid;
 
 // Startup builds the shared services once; a missing tokenizer or redactor stops startup with the error returned.
 pub fn stream_parts() -> Result<Arc<StreamParts>, StreamPartsError> {
-    let built = load_stream_parts(Uuid::new_v4);
-    if let Err(error) = &built {
+    load_stream_parts(Uuid::new_v4).inspect_err(|error| {
         tracing::error!(%error, "guardrail stream services could not be built");
-    }
-    built
+    })
 }

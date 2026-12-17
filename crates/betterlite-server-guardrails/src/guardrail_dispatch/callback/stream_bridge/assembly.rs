@@ -13,7 +13,7 @@ use betterlite_guardrails::presidio_streams::assembly::StreamAssembly;
 use betterlite_guardrails::tool_permission_responses::reconstruct::reconstruct_chunk;
 use serde_json::value::RawValue;
 
-use super::records::{AssemblyFailure, anthropic_response, chunk_response};
+use self::records::{AssemblyFailure, anthropic_response, chunk_response};
 use crate::guardrail_dispatch::ports::StreamParts;
 use crate::guardrails::responses_translation::block_events::guardrail_json::to_guardrail;
 
@@ -91,6 +91,6 @@ impl StreamAssembly for GuardStreamAssembly {
             serde_json::to_string(response).map_err(|source| AssemblyFailure::Record { source })?;
         let record = serde_json::from_str::<ResponseRecord>(&encoded)
             .map_err(|source| AssemblyFailure::Record { source })?;
-        Ok(response_chunks(&record)?)
+        response_chunks(&record).map_err(AssemblyFailure::Sse)
     }
 }
