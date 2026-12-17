@@ -724,6 +724,31 @@ async fn builtin_lakera_v2_blocks_a_flagged_prompt_in_pre_call() {
 }
 
 #[tokio::test]
+async fn builtin_lakera_v2_blocks_a_flagged_prompt_in_moderation() {
+    let server = fixture_server(
+        r#"{"flagged":true,"breakdown":[{"detected":true,"detector_type":"prompt_attack/jailbreak"}],"payload":[]}"#,
+    )
+    .await;
+    let guardrail = live(
+        "lakera-v2-moderation",
+        &format!(
+            r#"{{"guardrail":"lakera_v2","mode":"during_call","api_base":"{}","api_key":"test-key"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let mut data = lakera_data();
+    let failure = guardrail
+        .moderation(None, &mut data, "completion")
+        .await
+        .expect_err("the v2 moderation hook rejects a flagged prompt");
+    assert!(matches!(
+        failure,
+        GuardrailFailure::HttpObject { status: 400, .. }
+    ));
+}
+
+#[tokio::test]
 async fn builtin_lakera_v2_passes_a_clean_prompt() {
     let server = fixture_server(r#"{"flagged":false,"breakdown":[],"payload":[]}"#).await;
     let guardrail = live(
@@ -781,4 +806,38 @@ async fn builtin_lakera_v2_masks_pii_from_a_flagged_prompt() {
         message.get("content"),
         Some(&GuardrailValue::Text("email [MASKED EMAIL]".to_owned()))
     );
+}
+
+#[tokio::test]
+async fn builtin_lakera_v2_masks_pii_from_a_successful_response() {
+    let server = fixture_server(
+        r#"{"flagged":true,"breakdown":[{"detected":true,"detector_type":"pii/email"}],"payload":[{"message_id":1,"start":6,"end":19,"detector_type":"pii/email"}]}"#,
+    )
+    .await;
+    let guardrail = live(
+        "lakera-v2-post-call-mask",
+        &format!(
+            r#"{{"guardrail":"lakera_v2","mode":"post_call","api_base":"{}","api_key":"test-key"}}"#,
+            server.base
+        ),
+    )
+    .await;
+    let mut data = lakera_data();
+    let mut response: GuardrailValue = serde_json::from_str(
+        r#"{"choices":[{"message":{"role":"assistant","content":"email a@example.com"}}]}"#,
+    )
+    .unwrap();
+    let updated = guardrail
+        .post_call_success(None, &mut data, Some(&mut response))
+        .await
+        .expect("the v2 post-call hook masks PII");
+    assert_eq!(updated.as_ref(), Some(&response));
+    assert!(matches!(
+        &response,
+        GuardrailValue::Object(fields)
+            if matches!(fields.get("choices"), Some(GuardrailValue::Array(choices))
+                if matches!(choices.first(), Some(GuardrailValue::Object(choice))
+                    if matches!(choice.get("message"), Some(GuardrailValue::Object(message))
+                        if message.get("content") == Some(&GuardrailValue::Text("email [MASKED EMAIL]".to_owned())))))
+    ));
 }
