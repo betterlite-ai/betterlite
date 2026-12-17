@@ -2,6 +2,7 @@ mod tests;
 
 use std::convert::Infallible;
 use std::future::{Future, ready};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_anthropic::stream_events::StreamEventConverter;
@@ -79,8 +80,10 @@ fn anthropic_record(
 }
 
 // The passthrough handler's event decoder over the parsed frames, then the collected builder over its chunks.
+// ResponseRecord only deserializes, so the assembled chat body is kept beside the record the shared helper restores.
 struct AnthropicAssembler {
     created: i64,
+    body: OnceLock<GuardrailValue>,
 }
 
 impl AnthropicAssembler {
@@ -101,7 +104,9 @@ impl AnthropicAssembler {
             return None;
         };
         let chat_json = serde_json::to_string(&chat).ok()?;
-        serde_json::from_str(&chat_json).ok()
+        let record = serde_json::from_str(&chat_json).ok()?;
+        drop(self.body.set(serde_json::from_str(&chat_json).ok()?));
+        Some(record)
     }
 }
 
@@ -119,9 +124,13 @@ pub(super) async fn assemble_anthropic(chunks: &[Chunk], now: SystemTime) -> Opt
     let items: Vec<StreamItem> = chunks.iter().cloned().map(to_stream_item).collect();
     let assembler = AnthropicAssembler {
         created: unix_seconds(now),
+        body: OnceLock::new(),
     };
     let record = assemble_anthropic_sse_stream(&items, &assembler, true).await?;
-    let record_json = serde_json::to_string(&record).ok()?;
-    let body: GuardrailValue = serde_json::from_str(&record_json).ok()?;
+    let mut body = assembler.body.into_inner()?;
+    if let GuardrailValue::Object(fields) = &mut body {
+        fields.insert("id".to_owned(), GuardrailValue::Text(record.id));
+        fields.insert("model".to_owned(), GuardrailValue::Text(record.model));
+    }
     Some(Assembly::Model(body))
 }
