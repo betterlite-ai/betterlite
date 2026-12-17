@@ -214,12 +214,14 @@ async fn handoff_prometheus_file_stops() {
 #[tokio::test]
 async fn handoff_failure_closes_pool() {
     let failing = HandoffSetup {
-        extras: &[Extra::Database, Extra::LateFailure],
+        extras: &[Extra::Database, Extra::Tracked, Extra::LateFailure],
         ..PLAIN
     };
     let handoff = start_handoff(failing).await;
-    assert!(handoff.startup.is_err());
+    let error = handoff.startup.as_ref().err();
+    assert!(matches!(error, Some(LifespanError::Step(_))));
     assert!(handoff.opened_pool_closed());
+    assert_eq!(count(&handoff.entries(), "tracked_task_stopped"), 1);
     handoff.close().await;
 }
 
@@ -279,10 +281,7 @@ async fn handoff_proxy_config_from_file() {
     let file = folder.path().join("config.yaml");
     fs::write(
         &file,
-        "general_settings:
-  master_key: sk-test
-model_list: []
-",
+        "general_settings:\n  master_key: sk-test\nmodel_list: []\n",
     )
     .unwrap();
     let path = file.to_str().unwrap();
