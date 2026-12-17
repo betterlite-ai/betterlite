@@ -21,7 +21,7 @@ description: >-
 
 
   Started contract. `Started` is a struct in lifespan/started.rs; each public field below is the only instance, and
-  later code clones the Arc. B8613 adds `guardrail_classes`; every other field is made here.
+  later code clones the Arc. B8613 adds `guardrail_classes`, `guardrail_runtime`, `router_guardrails`, `tool_policies`, `policy_registry` and `attachment_registry`, since the guardrail runtime needs B8613's ClassStore; every other field is made here.
 
   `tasks: tokio_util::task::TaskTracker` (ProxyLogging's runtime and the spend report jobs; the server keeps its own request tracker);
   `store_slot: Arc<std::sync::OnceLock<Arc<PostgresStore>>>` and `availability: Arc<Availability>` (betterlite-db, made
@@ -158,6 +158,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Calling B10296's boot_guardrails and start_configured and B10295's init_policies, and the Started fields they fill (guardrail_runtime, router_guardrails, tool_policies, policy_registry, attachment_registry): B8613, which builds the ClassStore boot_guardrails takes. start() keeps their place in the Order for B8613 (architect, 12-17)."
   - "GuardrailClasses: B8613. The main.rs switch and the Shared fields: B8610."
   - "McpRegistry and VectorStores in BootRegistries, DbObjectSync and Started: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot. The other seven PROXY_HOOKS objects: B10336, installed by B8742 in application(); autorouter_baseline_cache: B342. The skills hook needs ServerState."
@@ -168,5 +169,5 @@ pitfalls:
   - "lifespan/tests.rs is at the 1000-line cap; declare the handoff tests from lifespan.rs."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2100
   max_new_expects: 0
