@@ -21,8 +21,6 @@ use super::super::error::ConfigLoadError;
 use super::super::policies::init_policies;
 use crate::lifespan::router_boot::tests::support::{boolean, config_from, inject, number, text};
 
-type Runtime = PolicyRuntime<DatabaseGuardrailRows, ()>;
-
 const CONFIGURED: &str = "model_list: []\npolicies:\n  baseline:\n    description: base\n  strict:\n    inherit: baseline\npolicy_attachments:\n  - policy: strict\n    teams: [eng]\n";
 
 fn no_guardrails() -> Arc<GuardrailRuntime<DatabaseGuardrailRows>> {
@@ -43,13 +41,12 @@ fn no_guardrails() -> Arc<GuardrailRuntime<DatabaseGuardrailRows>> {
     Arc::new(GuardrailRuntime::new(handler, GuardrailRegistry::new(rows)))
 }
 
-async fn initialized(config: &Config) -> Result<Runtime, ConfigLoadError> {
+async fn initialized(config: &Config) -> Result<PolicyRuntime, ConfigLoadError> {
     init_policies(config, no_guardrails(), None).await
 }
 
-fn assert_untouched(runtime: &Runtime) {
+fn assert_untouched(runtime: &PolicyRuntime) {
     let registry = runtime
-        .startup
         .policies
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -57,7 +54,6 @@ fn assert_untouched(runtime: &Runtime) {
     assert!(!registry.initialized);
     drop(registry);
     let attachments = runtime
-        .startup
         .attachments
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -100,7 +96,6 @@ async fn configured_policies_load_into_the_returned_runtime() {
         .await
         .expect("the policies load");
     let registry = runtime
-        .startup
         .policies
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
@@ -111,7 +106,6 @@ async fn configured_policies_load_into_the_returned_runtime() {
     assert_eq!(registry.sources.get("strict"), Some(&PolicySource::Config));
     drop(registry);
     let attachments = runtime
-        .startup
         .attachments
         .lock()
         .unwrap_or_else(PoisonError::into_inner);

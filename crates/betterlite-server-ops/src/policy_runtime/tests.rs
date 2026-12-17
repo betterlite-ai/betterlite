@@ -9,9 +9,7 @@ use betterlite_config::sections::guardrail_params::records::{
 };
 use betterlite_config::sections::policy_engine::{Settings, decode_policy_settings};
 use betterlite_db::policy_persistence::attachment_row::{AttachmentRow, AttachmentTableSource};
-use betterlite_db::policy_persistence::attachment_sync::sync_attachments_from_db;
-use betterlite_db::policy_persistence::policy_sync::sync_policies_from_db;
-use betterlite_db::policy_persistence::{AttachmentStore, PolicyStore};
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
 use betterlite_guardrails::guardrail_registry::handler::{
     HandlerSettings, InMemoryGuardrailHandler,
@@ -26,17 +24,18 @@ use betterlite_policy::row_adapter::{
 };
 use betterlite_policy::startup::{PolicyInitOptions, PolicyStartupError};
 use betterlite_policy::validation::lookup::GuardrailRegistry as _;
-use betterlite_policy::validation::lookup::NoDatabase;
 use betterlite_policy::values::PolicyAttachment;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_guardrails::guardrail_ports::tool_policy::{
     AuthToolNames, StoreToolPolicies,
 };
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 
 use super::PolicyRuntime;
-use super::error::PolicyRuntimeError;
+use super::PolicyRuntimeError;
+use super::persistence::{Database, PolicyStorage};
 use super::validator::LiveGuardrails;
 use crate::policy_inspect_routes::PolicyInspectState;
 
@@ -45,7 +44,7 @@ const POLICIES: &str = "model_list: []\npolicies:\n  strict:\n    description: s
 const DB_POLICY: &str = r#"{"policy_id":"db-1","policy_name":"db-only","version_status":"production","guardrails_add":["pii"],"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}"#;
 
 type Runtime = PolicyRuntime<DatabaseGuardrailRows, RecordingTables>;
-type Reader = PolicyInspectState<LiveGuardrails<DatabaseGuardrailRows>, NoDatabase>;
+type Reader = PolicyInspectState<LiveGuardrails<DatabaseGuardrailRows>, Arc<RecordingTables>>;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the recording table only lists rows")]
@@ -61,7 +60,13 @@ struct RecordingTable<Row> {
     rows: Vec<Row>,
 }
 
-impl PolicyTableSource for RecordingTables {
+impl PolicyStorage for RecordingTables {
+    fn tables(&self) -> impl PolicyTableSource + AttachmentTableSource {
+        self
+    }
+}
+
+impl PolicyTableSource for &RecordingTables {
     type Table = RecordingTable<PolicyRow>;
 
     fn policy_table(&self) -> Self::Table {
@@ -71,7 +76,7 @@ impl PolicyTableSource for RecordingTables {
     }
 }
 
-impl AttachmentTableSource for RecordingTables {
+impl AttachmentTableSource for &RecordingTables {
     type Table = RecordingTable<AttachmentRow>;
 
     fn attachment_table(&self) -> Self::Table {
@@ -183,10 +188,10 @@ fn settings(source: &str) -> Settings {
 // a reader built the way a route state is, from clones of the runtime's handles
 fn reader(runtime: &Runtime) -> Reader {
     PolicyInspectState::new(
-        Arc::clone(&runtime.startup.policies),
-        Arc::clone(&runtime.startup.attachments),
-        runtime.startup.validator.clone(),
-        None,
+        Arc::clone(&runtime.policies),
+        Arc::clone(&runtime.attachments),
+        runtime.validator.clone(),
+        runtime.persistence.as_ref().map(Arc::clone),
     )
 }
 
@@ -282,9 +287,9 @@ async fn guardrail_reads_live_names() {
         "{error:?}"
     );
     assert!(policy_names(&reader(&runtime)).is_empty());
-    let guardrails = Arc::clone(&runtime.startup.validator.guardrails.runtime);
+    let guardrails = Arc::clone(&runtime.validator.guardrails.runtime);
     register(&guardrails, "pii").await;
-    let names = runtime.startup.validator.get_available_guardrails();
+    let names = runtime.validator.get_available_guardrails();
     assert_eq!(
         names,
         BTreeSet::from(["other".to_owned(), "pii".to_owned()])
@@ -293,12 +298,27 @@ async fn guardrail_reads_live_names() {
     assert_eq!(policy_names(&reader(&runtime)), ["legacy", "strict"]);
     let writing = guardrails.handler().write().await;
     runtime
-        .startup
         .validator
         .guardrails
         .list_guardrail_names()
         .unwrap_err();
     drop(writing);
+}
+
+#[tokio::test]
+async fn startup_waits_for_guardrail_writes() {
+    let runtime = runtime_with("other", None).await;
+    let handler = runtime.validator.guardrails.runtime.handler();
+    let writing = handler.write().await;
+    assert!(runtime.startup().now_or_never().is_none());
+    drop(writing);
+    let startup = runtime.startup().await;
+    let mut queued = Box::pin(handler.write());
+    assert!(queued.as_mut().now_or_never().is_none());
+    assert_eq!(
+        startup.validator.get_available_guardrails(),
+        BTreeSet::from(["other".to_owned()])
+    );
 }
 
 #[tokio::test]
@@ -310,19 +330,19 @@ async fn refresh_reuses_handles() {
     let runtime = runtime_with("pii", Some(Arc::new(tables))).await;
     let before = reader(&runtime);
     runtime.init_policies(&settings(POLICIES)).await.unwrap();
-    let client = runtime.persistence.as_deref().unwrap();
-    let policies = PolicyStore {
-        client,
-        registry: &runtime.startup.policies,
-        now: Utc::now,
-    };
-    sync_policies_from_db(&policies).await.unwrap();
-    let stored = AttachmentStore {
-        client,
-        registry: &runtime.startup.attachments,
-        now: Utc::now,
-    };
-    sync_attachments_from_db(&stored).await.unwrap();
+    assert!(before.validator.database.is_some());
+    assert!(before.validator.router.is_none());
+    let startup = runtime.startup().await;
+    assert!(Arc::ptr_eq(
+        startup.validator.database.as_ref().unwrap(),
+        before.validator.database.as_ref().unwrap()
+    ));
+    assert!(startup.validator.router.is_none());
+    drop(startup);
+    let sync = before.sync.as_ref().unwrap();
+    sync.sync_policies().await.unwrap();
+    assert_eq!(attachments(&before), [attachment("strict", Some("*"))]);
+    sync.sync_attachments().await.unwrap();
     assert_eq!(policy_names(&before), ["db-only", "legacy", "strict"]);
     let registry = before
         .policies
@@ -343,6 +363,8 @@ async fn refresh_reuses_handles() {
 async fn no_database_keeps_config() {
     let runtime = runtime_with("pii", None).await;
     assert!(runtime.persistence.is_none());
+    assert!(runtime.validator.database.is_none());
+    assert!(runtime.validator.router.is_none());
     let validation = runtime.init_policies(&settings(POLICIES)).await.unwrap();
     assert!(validation.valid);
     let before = reader(&runtime);
@@ -386,7 +408,8 @@ async fn attachment_failure_keeps_state() {
         fail_on_error: true,
     };
     let error = runtime
-        .startup
+        .startup()
+        .await
         .init_policies(&replacement, Some(&broken), options)
         .unwrap_err();
     assert!(
@@ -395,4 +418,26 @@ async fn attachment_failure_keeps_state() {
     );
     assert_eq!(policy_names(&before), ["replacement"]);
     assert_eq!(attachments(&before), [attachment("strict", Some("*"))]);
+}
+
+#[tokio::test]
+async fn disconnected_store_reports_both_refresh_failures() {
+    let database = Database {
+        store: Arc::new(PostgresStore { pool: None }),
+        availability: Arc::default(),
+    };
+    let runtime = PolicyRuntime::new(guardrail_runtime(), Some(Arc::new(database)));
+    let sync = runtime.persistence.as_ref().unwrap();
+    let policy = sync.sync_policies().await.unwrap_err();
+    assert!(
+        policy.to_string().contains("syncing policies from DB"),
+        "{policy}"
+    );
+    let attachment = sync.sync_attachments().await.unwrap_err();
+    assert!(
+        attachment
+            .to_string()
+            .contains("syncing attachments from DB"),
+        "{attachment}"
+    );
 }

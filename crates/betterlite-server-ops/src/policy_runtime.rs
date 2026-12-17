@@ -1,47 +1,87 @@
 pub mod config;
-pub mod error;
+pub mod persistence;
 pub mod validator;
 
 mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::policy_engine::Settings;
+use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
-use betterlite_policy::startup::{PolicyInitOptions, PolicyStartup};
+use betterlite_policy::attachment::AttachmentRegistry;
+use betterlite_policy::registry::PolicyRegistry;
+use betterlite_policy::startup::{PolicyInitOptions, PolicyStartup, PolicyStartupError};
 use betterlite_policy::validation::PolicyValidator;
-use betterlite_policy::validation::lookup::NoDatabase;
+use betterlite_policy::validation::lookup::NoRouter;
 use betterlite_policy::validation::types::PolicyValidationResponse;
+use thiserror::Error;
 
 use self::config::PolicyInputs;
-use self::error::PolicyRuntimeError;
-use self::validator::LiveGuardrails;
+use self::persistence::{Database, Persistence, PolicyStorage};
+use self::validator::{LiveGuardrails, StartupGuardrails};
+use crate::policy_inspect_routes::PolicySync;
 
-// one pair of registries for startup, the database refresh and every request reader; persistence is None without a database
-pub struct PolicyRuntime<Rows: GuardrailRows, Client> {
-    pub startup: PolicyStartup<LiveGuardrails<Rows>, NoDatabase>,
-    pub persistence: Option<Arc<Client>>,
+#[derive(Debug, Error)]
+pub enum PolicyRuntimeError {
+    #[error("the policy settings do not convert to startup inputs: {source}")]
+    Inputs {
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error(transparent)]
+    Startup { source: PolicyStartupError },
 }
 
-impl<Rows: GuardrailRows, Client> PolicyRuntime<Rows, Client> {
-    // _init_policy_engine builds PolicyValidator without the router, so no model check runs at startup
+pub struct PolicyRuntime<Rows: GuardrailRows = DatabaseGuardrailRows, Client = Database> {
+    pub policies: Arc<Mutex<PolicyRegistry>>,
+    pub attachments: Arc<Mutex<AttachmentRegistry>>,
+    pub validator: PolicyValidator<LiveGuardrails<Rows>, Arc<Client>, NoRouter>,
+    pub persistence: Option<Arc<dyn PolicySync>>,
+}
+
+impl<Rows: GuardrailRows, Client: PolicyStorage + 'static> PolicyRuntime<Rows, Client> {
     #[must_use]
-    pub fn new(guardrails: Arc<GuardrailRuntime<Rows>>, persistence: Option<Arc<Client>>) -> Self {
-        let validator = PolicyValidator {
-            guardrails: LiveGuardrails {
-                runtime: guardrails,
-            },
-            database: None,
-            router: None,
-        };
+    pub fn new(guardrails: Arc<GuardrailRuntime<Rows>>, database: Option<Arc<Client>>) -> Self {
+        let policies = Arc::default();
+        let attachments = Arc::default();
+        let persistence = database.as_ref().map(|client| -> Arc<dyn PolicySync> {
+            Arc::new(Persistence {
+                database: Arc::clone(client),
+                policies: Arc::clone(&policies),
+                attachments: Arc::clone(&attachments),
+            })
+        });
         Self {
-            startup: PolicyStartup::new(Arc::default(), Arc::default(), validator),
+            policies,
+            attachments,
+            validator: PolicyValidator {
+                guardrails: LiveGuardrails {
+                    runtime: guardrails,
+                },
+                database,
+                router: None,
+            },
             persistence,
         }
     }
 
-    // _init_policy_engine passes validate_db=prisma_client is not None and fail_on_error=True
+    // Wait for guardrail writers before entering the synchronous validator. A second try_read can lose to a queued writer.
+    pub async fn startup(&self) -> PolicyStartup<StartupGuardrails<'_>, Arc<Client>> {
+        let handler = self.validator.guardrails.runtime.handler().read().await;
+        let validator = PolicyValidator {
+            guardrails: StartupGuardrails(handler),
+            database: self.validator.database.as_ref().map(Arc::clone),
+            router: None,
+        };
+        PolicyStartup::new(
+            Arc::clone(&self.policies),
+            Arc::clone(&self.attachments),
+            validator,
+        )
+    }
+
     pub async fn init_policies(
         &self,
         settings: &Settings,
@@ -52,16 +92,8 @@ impl<Rows: GuardrailRows, Client> PolicyRuntime<Rows, Client> {
             validate_db: self.persistence.is_some(),
             fail_on_error: true,
         };
-        // the validator reads the handler without waiting, so startup holds a read guard while it validates
-        let _guardrails = self
-            .startup
-            .validator
-            .guardrails
-            .runtime
-            .handler()
-            .read()
-            .await;
-        self.startup
+        self.startup()
+            .await
             .init_policies(&inputs.policies, Some(&inputs.attachments), options)
             .map_err(|source| PolicyRuntimeError::Startup { source })
     }
