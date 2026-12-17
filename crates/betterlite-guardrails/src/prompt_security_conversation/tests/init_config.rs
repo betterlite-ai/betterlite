@@ -5,6 +5,7 @@ use super::{Options, PromptSecurity, SetupError};
 use crate::generic_guardrail_contracts::StreamingTransformMode;
 use crate::guardrail_registry::classes::ClassBuildError;
 use reqwest::Client;
+use rstest::rstest;
 use std::time::Duration;
 
 #[test]
@@ -51,10 +52,14 @@ fn independent_timeouts_and_flags() {
     assert!(!settings.block_on_file_modify);
 }
 
-#[test]
-fn negative_timeout_is_invalid() {
+#[rstest]
+#[case::negative(-1.0_f64)]
+#[case::nan(f64::NAN)]
+#[case::infinite(f64::INFINITY)]
+#[case::out_of_range(f64::MAX)]
+fn rejects_invalid_timeout_at_startup(#[case] timeout: f64) {
     let mut config = args();
-    config.timeout = Some(-1.0_f64);
+    config.timeout = Some(timeout);
     let Err(error) = PromptSecurity::new(
         &config,
         Options::default(),
@@ -62,7 +67,7 @@ fn negative_timeout_is_invalid() {
         Client::default(),
         SLOTS,
     ) else {
-        panic!("negative timeout accepted");
+        panic!("invalid timeout accepted");
     };
     assert!(matches!(error, SetupError::Timeout(_)));
     assert!(ClassBuildError::from(error).skips_startup());

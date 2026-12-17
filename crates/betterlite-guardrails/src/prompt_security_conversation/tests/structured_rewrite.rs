@@ -13,7 +13,7 @@ use serde_json::from_str;
     r#"["A","B","C"]"#
 )]
 #[case::failed_slot(r#"[{"content":"A"},{}]"#, r#"["A"]"#)]
-#[case::no_text(r#"[{},{}]"#, r#"["keep"]"#)]
+#[case::no_text("[{},{}]", r#"["keep"]"#)]
 #[tokio::test]
 async fn no_partial_replacement(#[case] modified: &str, #[case] expected: &str) {
     let reply = format!(

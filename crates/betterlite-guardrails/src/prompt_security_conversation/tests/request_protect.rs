@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::mem;
+
 use super::support::fixture;
 use crate::generic_guardrail_contracts::GuardrailInputType::Request;
 use crate::guardrail_base::contract::GuardrailContract as _;
@@ -17,7 +19,7 @@ async fn sends_user_messages_and_alias() {
         .apply_guardrail(input, &mut data, Request, None)
         .await
         .unwrap();
-    let calls = mock.calls.lock().unwrap();
+    let calls = mem::take(&mut *mock.calls.lock().unwrap());
     assert_eq!(calls.len(), 1);
     let request = &calls[0];
     assert_eq!(request.headers["APP-ID"], "sample-key");
@@ -31,7 +33,7 @@ async fn prefers_structured_input() {
     let mut mock = fixture("{}").await;
     mock.guard.user = Some("account".to_owned());
     mock.scan(Request,r#"{"texts":["ignored"],"structured_messages":[{"role":"assistant","content":"answer","name":"bot"},{"role":"function","content":"excluded"}]}"#).await.unwrap();
-    let calls = mock.calls.lock().unwrap();
+    let calls = mem::take(&mut *mock.calls.lock().unwrap());
     assert!(!calls[0].headers.contains_key("x-litellm-key-alias"));
     assert_eq!(calls[0].payload,from_str(r#"{"user":"account","system_prompt":null,"messages":[{"role":"assistant","content":"answer","name":"bot"}]}"#).unwrap());
 }

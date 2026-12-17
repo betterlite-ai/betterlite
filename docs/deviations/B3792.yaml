@@ -6,4 +6,9 @@ deviations:
   - what: Protect rejects oversized response headers and bodies.
     why: The proxy caps header bytes and uses the same response body limit as Prompt Security file sanitization.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/prompt_security/prompt_security.py#L295-L296
+  - what: A negative, non-finite or out-of-range request timeout fails guardrail construction and skips this guardrail at startup.
+    why: >-
+      Rust's Duration cannot represent those values. LiteLLM stores the float and passes it to each protect call.
+      See https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L256-L257
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/prompt_security/prompt_security.py#L289-L294
 kept_bugs: []

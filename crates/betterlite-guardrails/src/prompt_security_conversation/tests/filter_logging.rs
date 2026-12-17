@@ -12,8 +12,11 @@ use tracing_subscriber::fmt;
 struct Sink(Arc<Mutex<Vec<u8>>>);
 
 impl Write for Sink {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().write(data)
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_poisoned| io::Error::other("log lock poisoned"))?
+            .write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -66,12 +69,12 @@ async fn protect_redacts_sensitive_data() {
         .await
         .unwrap();
     drop(capture);
-    let logged = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-    assert!(logged.contains("REDACTED"));
-    assert!(logged.contains("messages_count=1"));
-    assert!(logged.contains("response_length=13"));
-    assert!(logged.contains("Prompt Security response"));
-    assert!(!logged.contains("sample-key"));
-    assert!(!logged.contains("private-input"));
-    assert!(!logged.contains("private-output"));
+    let text = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("REDACTED"));
+    assert!(text.contains("messages_count=1"));
+    assert!(text.contains("response_length=13"));
+    assert!(text.contains("Prompt Security response"));
+    assert!(!text.contains("sample-key"));
+    assert!(!text.contains("private-input"));
+    assert!(!text.contains("private-output"));
 }

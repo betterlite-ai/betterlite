@@ -57,11 +57,11 @@ pub struct Slots {
 }
 
 pub struct PromptSecurity {
-    files: FileSanitizer,
-    slots: Slots,
-    user: Option<String>,
-    system_prompt: Option<String>,
-    check_tool_results: bool,
+    pub files: FileSanitizer,
+    pub slots: Slots,
+    pub user: Option<String>,
+    pub system_prompt: Option<String>,
+    pub check_tool_results: bool,
     pub streaming_transform_mode: StreamingTransformMode,
 }
 
