@@ -580,7 +580,7 @@ impl CallbackLoggerTrait for ExchangeLogger {
         _event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        self.calls.lock().unwrap().push(call.upstream.clone());
+        self.calls.0.lock().unwrap().push(call.upstream.clone());
         Ok(())
     }
 }
@@ -716,7 +716,7 @@ async fn prompt_cache_success_delivery_carries_only_paired_exchange(
         &event_request,
     )
     .await;
-    let recorded = calls.lock().unwrap();
+    let recorded = calls.0.lock().unwrap();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].is_some(), expects_exchange);
     if expects_exchange {
