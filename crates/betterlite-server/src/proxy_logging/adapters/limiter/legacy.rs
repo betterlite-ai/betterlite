@@ -1,3 +1,4 @@
+mod admitted;
 pub mod cache;
 pub mod catalog;
 mod console;
@@ -29,17 +30,18 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::verbose::{
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::{
     LegacyHandlerFields, LegacyRateLimitHandler,
 };
+use betterlite_rate_limit::windowed_admission::UuidSlotIds;
 use indexmap::IndexMap;
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 
+use self::admitted::AdmittedCalls;
 use self::cache::LegacyDualCache;
 use self::catalog::HandleDeploymentLimitCatalog;
 use self::console::{BoundedVerboseConsole, MAX_PENDING_VERBOSE_LINES};
 use self::handler::LegacyHandler;
 use self::ports::{HandleDeploymentSnapshot, HandleProviderResolution};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
-use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_router::handle::RouterHandle;
 
 pub const CLASS_NAME: &str = "_PROXY_MaxParallelRequestsHandler";
@@ -113,7 +115,8 @@ fn wire_limiter(
         admission,
         counters,
         catalog: Arc::clone(&catalog),
-        stashes: Arc::new(RequestStashes::default()),
+        admitted: AdmittedCalls::default(),
+        call_ids: Arc::new(UuidSlotIds),
     });
     let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);

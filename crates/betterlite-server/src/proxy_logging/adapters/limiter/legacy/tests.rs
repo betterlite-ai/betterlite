@@ -43,8 +43,8 @@ use crate::proxy_logging::state::{ProxyLoggingError, callbacks};
 use crate::proxy_logging::testing;
 use crate::proxy_router::handle::RouterHandle;
 use support::{
-    admit, assert_header, assert_rate_limit_rejection, auth, count, decision, delivered_event,
-    details, entries, exception, expect_success_counters, failure_metadata_for,
+    admit, admitted_count, assert_header, assert_rate_limit_rejection, auth, count, decision,
+    delivered_event, details, entries, exception, expect_success_counters, failure_metadata_for,
     failure_metadata_only, fixture, fixture_with, flush_tasks, hashed_key, install_default_router,
     key_for, memory_cache, minute_counter, payload, payload_for_call, plain_delivery, read_counter,
     read_entry, request, requests_for, response, success_call, text, v3_set,
@@ -130,9 +130,8 @@ async fn legacy_failed_call_frees_the_slot() {
         .expect("the failure logs");
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("call-admitted")).get().is_none());
-    assert!(stashes.slot(Some("call-refused")).get().is_none());
+    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 0_usize);
+    assert_eq!(admitted_count(&fixture.limiter, "call-refused"), 0_usize);
     admit(&mut data, &auth, &fixture.limiter)
         .await
         .expect("the failed call frees the slot");
@@ -428,8 +427,7 @@ async fn legacy_success_hook_and_logger_clean_admission() {
         .await
         .expect("the call admits");
     flush_tasks(&fixture.tasks).await;
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("call-success")).get().is_some());
+    assert_eq!(admitted_count(&fixture.limiter, "call-success"), 1_usize);
     let _updated = fixture
         .limiter
         .proxy_hook
@@ -440,7 +438,7 @@ async fn legacy_success_hook_and_logger_clean_admission() {
         )
         .await
         .expect("the post-call runs");
-    assert!(stashes.slot(Some("call-success")).get().is_some());
+    assert_eq!(admitted_count(&fixture.limiter, "call-success"), 1_usize);
     let call = success_call(
         details(r#"{"litellm_call_id":"call-success"}"#),
         decision(r#"{"object":"chat.completion","usage":{"total_tokens":0}}"#),
@@ -457,7 +455,7 @@ async fn legacy_success_hook_and_logger_clean_admission() {
         .async_log_success_call(Arc::new(event), call)
         .await
         .expect("the success logs");
-    assert!(stashes.slot(Some("call-success")).get().is_none());
+    assert_eq!(admitted_count(&fixture.limiter, "call-success"), 0_usize);
 }
 
 #[tokio::test]
@@ -588,8 +586,7 @@ async fn legacy_failure_logger_skips_release_without_key_and_clears_admission() 
         .await
         .expect("the failure logs");
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("call-admitted")).get().is_none());
+    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 0_usize);
 }
 
 #[tokio::test]
@@ -625,8 +622,7 @@ async fn legacy_failure_logger_releases_key_and_global_slots() {
         read_entry(&fixture.limiter, "global_max_parallel_requests").await,
         Some(LegacyCacheValue::Count(-1))
     );
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("call-admitted")).get().is_none());
+    assert_eq!(admitted_count(&fixture.limiter, "call-admitted"), 0_usize);
 }
 
 #[tokio::test]

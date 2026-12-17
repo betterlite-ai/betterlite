@@ -340,6 +340,15 @@ pub(super) async fn expect_success_counters(limiter: &LegacyLimiter, hash: &str,
     );
 }
 
+pub(super) fn admitted_count(limiter: &LegacyLimiter, call_id: &str) -> usize {
+    let admitted = &limiter.handler.admitted;
+    let counts = admitted
+        .counts
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    counts.get(call_id).copied().unwrap_or_default()
+}
+
 pub(super) fn exception(error: ProxyHookError) -> ProxyException {
     let ProxyHookError::Proxy(inner) = error else {
         panic!("expected a proxy exception, got {error:?}");

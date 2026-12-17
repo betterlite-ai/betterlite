@@ -25,9 +25,11 @@ use betterlite_rate_limit::legacy_completion_accounting::success_event::{
     SuccessEvent, log_success_event,
 };
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::error::LegacyRateLimitError;
+use betterlite_rate_limit::windowed_admission::SlotIdGenerator;
 
 use super::super::convert::write_hidden_headers;
 use super::super::error::proxy_error;
+use super::admitted::AdmittedCalls;
 use super::catalog::HandleDeploymentLimitCatalog;
 use super::events;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -35,7 +37,6 @@ use crate::guardrails::callback_caps::traits::{
     GuardrailCallback, HookOverrides, PreCallReturn, ProxyCallback,
 };
 use crate::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
-use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 
 pub(super) const RATE_LIMIT_REJECTION_MESSAGE: &str =
     "too many concurrent requests are in flight; retry when an active request finishes";
@@ -44,7 +45,8 @@ pub struct LegacyHandler {
     pub(super) admission: LegacyAdmission,
     pub(super) counters: Arc<dyn CounterCache>,
     pub(super) catalog: Arc<HandleDeploymentLimitCatalog>,
-    pub(super) stashes: Arc<RequestStashes>,
+    pub(super) admitted: AdmittedCalls,
+    pub(super) call_ids: Arc<dyn SlotIdGenerator>,
 }
 
 #[async_trait]
@@ -100,8 +102,20 @@ impl ProxyCallback for LegacyHandler {
             );
         }
         let Err(error) = outcome else {
-            let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
-            let _slot = self.stashes.claim(call_id);
+            let known = data
+                .get("litellm_call_id")
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned);
+            // the failure logger finds the admission by this id, and LiteLLM's proxy always sets one
+            let call_id = known.unwrap_or_else(|| {
+                let assigned = self.call_ids.next_slot_id();
+                let _previous = data.insert(
+                    String::from("litellm_call_id"),
+                    JsonValue::String(assigned.clone()),
+                );
+                assigned
+            });
+            self.admitted.admit(&call_id);
             return Ok(PreCallReturn::Unchanged);
         };
         Err(admission_error(error))
@@ -172,7 +186,9 @@ impl CallbackLogger for LegacyHandler {
         };
         log_success_event(&self.admission.handler, self.counters.as_ref(), &success).await;
         // LiteLLM settles the request count in this logger alone, so its admission ends here
-        let _retired = self.stashes.remove(call_id);
+        if let Some(known) = call_id {
+            let _settled = self.admitted.settle(known);
+        }
         Ok(())
     }
 
@@ -182,8 +198,7 @@ impl CallbackLogger for LegacyHandler {
             .litellm_call_id
             .as_deref()
             .unwrap_or(payload.id.as_str());
-        let admitted = self.stashes.remove(Some(call_id)).get().is_some();
-        if !admitted {
+        if !self.admitted.settle(call_id) {
             return Ok(());
         }
         let (user_api_key, global_max_parallel_requests) =
@@ -191,7 +206,7 @@ impl CallbackLogger for LegacyHandler {
         let failure = FailureEvent {
             user_api_key,
             global_max_parallel_requests,
-            // the stash entry already proves admission, so the failure message must not skip the release
+            // the admission count already proves admission, so the failure message must not skip the release
             exception: "",
             parent_otel_span: None,
         };

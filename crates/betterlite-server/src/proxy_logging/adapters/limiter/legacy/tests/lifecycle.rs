@@ -3,15 +3,16 @@
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::LegacyCacheValue;
 
 use super::support::{
-    LegacyFixture, admit, auth, decision, deliver_failure, delivered_event, delivery_options,
-    details, entries, exception, failure_metadata_for, fixture, flush_tasks, hashed_key, key_for,
-    payload_for_call, read_entry, request, requests_for, response, run_pre_call_with_callbacks,
-    success_call, upstream_error,
+    LegacyFixture, admit, admitted_count, auth, decision, deliver_failure, delivered_event,
+    delivery_options, details, entries, exception, failure_metadata_for, fixture, flush_tasks,
+    hashed_key, key_for, payload_for_call, read_entry, request, requests_for, response,
+    run_pre_call_with_callbacks, success_call, upstream_error,
 };
 use crate::proxy_logging::adapters::limiter::support_guardrails::rejecting_guardrail;
 
@@ -79,8 +80,7 @@ async fn legacy_failure_logger_releases_global_and_key_only_once() {
         read_entry(&fixture.limiter, "global_max_parallel_requests").await,
         Some(LegacyCacheValue::Count(0))
     );
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("global-call")).get().is_none());
+    assert_eq!(admitted_count(&fixture.limiter, "global-call"), 0_usize);
 }
 
 #[tokio::test]
@@ -106,11 +106,10 @@ async fn legacy_success_logger_cleans_admission_when_call_id_excluded() {
         )
         .await
         .expect("the post-call runs");
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("call-success")).get().is_some());
+    assert_eq!(admitted_count(&fixture.limiter, "call-success"), 1_usize);
     let excluded = vec![String::from("litellm_call_id")];
     log_success(&fixture, "call-success", &hash, &excluded).await;
-    assert!(stashes.slot(Some("call-success")).get().is_none());
+    assert_eq!(admitted_count(&fixture.limiter, "call-success"), 0_usize);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
 
@@ -132,10 +131,9 @@ async fn legacy_failed_success_hook_leaves_retirement_to_the_logger() {
         .await
         .expect_err("the post-call needs the authenticated key");
     assert_eq!(exception(error).code, "500");
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("call-broken")).get().is_some());
+    assert_eq!(admitted_count(&fixture.limiter, "call-broken"), 1_usize);
     log_success(&fixture, "call-broken", &hash, &[]).await;
-    assert!(stashes.slot(Some("call-broken")).get().is_none());
+    assert_eq!(admitted_count(&fixture.limiter, "call-broken"), 0_usize);
 }
 
 #[tokio::test]
@@ -157,9 +155,8 @@ async fn legacy_logger_only_successes_leave_no_entries() {
     .await;
     log_success(&fixture, "rerank-first", &hash, &[]).await;
     log_success(&fixture, "rerank-second", &hash, &[]).await;
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("rerank-first")).get().is_none());
-    assert!(stashes.slot(Some("rerank-second")).get().is_none());
+    assert_eq!(admitted_count(&fixture.limiter, "rerank-first"), 0_usize);
+    assert_eq!(admitted_count(&fixture.limiter, "rerank-second"), 0_usize);
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
 }
@@ -180,8 +177,7 @@ async fn legacy_guardrail_rejection_after_admission_releases_slot_through_failur
     flush_tasks(&fixture.tasks).await;
     let key = key_for(&fixture.limiter, &hash);
     assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("guarded-call")).get().is_some());
+    assert_eq!(admitted_count(&fixture.limiter, "guarded-call"), 1_usize);
     let _event = deliver_failure(
         &fixture,
         &error,
@@ -190,7 +186,7 @@ async fn legacy_guardrail_rejection_after_admission_releases_slot_through_failur
     )
     .await;
     assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
-    assert!(stashes.slot(Some("guarded-call")).get().is_none());
+    assert_eq!(admitted_count(&fixture.limiter, "guarded-call"), 0_usize);
     let _next = admit_data(
         &fixture,
         &caller_auth,
@@ -214,6 +210,63 @@ async fn legacy_admission_writes_no_limiter_state_into_the_request() {
     )
     .await;
     assert_eq!(admitted, original);
-    let stashes = &fixture.limiter.handler.stashes;
-    assert!(stashes.slot(Some("responses-queued")).get().is_some());
+    assert_eq!(
+        admitted_count(&fixture.limiter, "responses-queued"),
+        1_usize
+    );
+}
+
+#[tokio::test]
+async fn legacy_delayed_success_leaves_reused_call_id_slot_to_its_own_failure() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
+    let hash = hashed_key(&caller_auth);
+    let wire = r#"{"model":"gpt-test","litellm_call_id":"shared-call"}"#;
+    let _first = admit_data(&fixture, &caller_auth, wire).await;
+    let second = admit_data(&fixture, &caller_auth, wire).await;
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
+    assert_eq!(admitted_count(&fixture.limiter, "shared-call"), 2_usize);
+    log_success(&fixture, "shared-call", &hash, &[]).await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    assert_eq!(admitted_count(&fixture.limiter, "shared-call"), 1_usize);
+    let _event = deliver_failure(
+        &fixture,
+        &upstream_error("upstream failed"),
+        failure_metadata_for(&second, &hash),
+        &delivery_options("shared-call", &[]),
+    )
+    .await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 0);
+    assert_eq!(admitted_count(&fixture.limiter, "shared-call"), 0_usize);
+}
+
+#[tokio::test]
+async fn legacy_failure_logger_releases_call_without_id_when_logging_assigns_one() {
+    let fixture = fixture();
+    let caller_auth = auth(r#"{"api_key":"key-1","max_parallel_requests":2}"#);
+    let hash = hashed_key(&caller_auth);
+    let admitted = admit_data(&fixture, &caller_auth, r#"{"model":"gpt-test"}"#).await;
+    let assigned = admitted
+        .get("litellm_call_id")
+        .and_then(JsonValue::as_str)
+        .expect("the admission assigns a call id")
+        .to_owned();
+    let other = admit_data(&fixture, &caller_auth, r#"{"model":"gpt-test"}"#).await;
+    assert_ne!(
+        other.get("litellm_call_id"),
+        admitted.get("litellm_call_id")
+    );
+    assert_eq!(admitted_count(&fixture.limiter, &assigned), 1_usize);
+    let key = key_for(&fixture.limiter, &hash);
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 2);
+    let _event = deliver_failure(
+        &fixture,
+        &upstream_error("upstream failed"),
+        failure_metadata_for(&admitted, &hash),
+        &delivery_options(&assigned, &[]),
+    )
+    .await;
+    assert_eq!(requests_for(&fixture.limiter, &key).await, 1);
+    assert_eq!(admitted_count(&fixture.limiter, &assigned), 0_usize);
 }
