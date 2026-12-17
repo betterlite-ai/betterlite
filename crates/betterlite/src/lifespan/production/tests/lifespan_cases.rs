@@ -232,7 +232,7 @@ async fn lifespan_builds_an_environment_transaction_buffer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn lifespan_borrows_the_response_cache_redis_for_transaction_buffer() {
+async fn buffer_borrows_cache_redis() {
     let port = refused_port().address.port();
     let startup = Arc::new(detached_startup());
     let source = format!(
