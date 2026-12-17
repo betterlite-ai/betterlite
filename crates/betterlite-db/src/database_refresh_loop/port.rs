@@ -7,7 +7,7 @@ use crate::database_refresh::access::{RefreshFuture, RefreshTrigger};
 use crate::database_refresh::endpoint::DatabaseUrlSlot;
 use crate::database_refresh::generation::PoolGeneration;
 use crate::database_refresh::handle::PoolProvider;
-use crate::database_refresh::replacement::{self, ReplacementError};
+use crate::database_refresh::replacement::ReplacementError;
 use crate::database_tokens::endpoint::IAMEndpoint;
 use crate::database_tokens::expiry::{ExpiryError, TokenAuthKind};
 use crate::database_url_policy::url_codec::UrlSplitError;
@@ -18,12 +18,15 @@ use super::minting::{TokenMinter, assemble_refresh_url};
 use super::schedule::{
     self, RefreshQuery, RefreshSchedule, is_token_expired, token_refresh_not_needed,
 };
+use super::target::RefreshTarget;
 
 pub type RefreshGeneration<P, M, C> = PoolGeneration<P, RefreshPort<P, M, C>, C>;
 
-type RefreshLink<P, M, C> = Mutex<Option<Weak<RefreshGeneration<P, M, C>>>>;
+pub type SharedTarget<P, C> = Arc<dyn RefreshTarget<<P as PoolProvider>::Error, C>>;
 
-type Attached<P, M, C> = Result<Arc<RefreshGeneration<P, M, C>>, RefreshPortError<P, M, C>>;
+type RefreshLink<P, C> = Mutex<Option<Weak<dyn RefreshTarget<<P as PoolProvider>::Error, C>>>>;
+
+type Attached<P, M, C> = Result<SharedTarget<P, C>, RefreshPortError<P, M, C>>;
 
 pub type RefreshPortError<P, M, C> =
     RefreshError<<P as PoolProvider>::Error, C, <M as TokenMinter>::Error>;
@@ -80,9 +83,9 @@ where
     auth_kind: Option<TokenAuthKind>,
     writer_endpoint: WriterEndpoint,
     iam_endpoint: Option<IAMEndpoint>,
-    url: DatabaseUrlSlot,
+    pub(crate) url: DatabaseUrlSlot,
     clock: Arc<dyn RefreshClock>,
-    generation: RefreshLink<P, M, C>,
+    pub(super) target: RefreshLink<P, C>,
 }
 
 // The replacement publishes the candidate before and independently of this snapshot.
@@ -115,25 +118,17 @@ where
             iam_endpoint: config.iam_endpoint,
             url: config.url,
             clock: config.clock,
-            generation: Mutex::new(None),
+            target: Mutex::new(None),
         }
     }
 
-    pub fn attach(&self, generation: &Arc<RefreshGeneration<P, M, C>>) {
-        let weak = Arc::downgrade(generation);
-        *self
-            .generation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(weak);
-    }
-
     fn attached(&self) -> Attached<P, M, C> {
-        let generation = self
-            .generation
+        let target = self
+            .target
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        generation
+        target
             .and_then(|weak| weak.upgrade())
             .ok_or(RefreshError::Detached)
     }
@@ -176,10 +171,10 @@ where
     }
 
     async fn safe_refresh(&self) -> Result<(), RefreshPortError<P, M, C>> {
-        let generation = self.attached()?;
-        let _reconnection = generation.replacement_lock.lock().await;
-        let prefix = generation.options.log_prefix.as_str();
-        let label = generation.token_label();
+        let target = self.attached()?;
+        let _reconnection = target.hold().await;
+        let prefix = target.log_prefix();
+        let label = target.credential_label();
         let current = self.url.snapshot();
         let query = RefreshQuery {
             kind: self.auth_kind,
@@ -199,10 +194,11 @@ where
         };
         match self.mint_and_publish()? {
             Some(url) => {
-                replacement::replace_locked(&generation, &url, None)
+                target
+                    .replace_held(&url)
                     .await
                     .map_err(|source| RefreshError::Replace { source })?;
-                generation.record_refresh(self.clock.now());
+                target.mark_refreshed(self.clock.now());
                 tracing::info!("{prefix}{label} refreshed successfully.");
             }
             None => {
