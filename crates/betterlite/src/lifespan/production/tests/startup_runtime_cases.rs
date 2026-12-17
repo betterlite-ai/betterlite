@@ -31,6 +31,7 @@ use crate::lifespan::production::ProductionStartup;
 
 async fn stop_health(startup: &ProductionStartup) {
     startup.health_cancel().cancel();
+    assert!(startup.health_cancel().is_cancelled());
     let tasks = startup.tasks();
     tasks.close();
     tasks.wait().await;
