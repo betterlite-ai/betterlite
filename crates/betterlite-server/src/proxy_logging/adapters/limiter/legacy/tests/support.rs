@@ -505,13 +505,10 @@ fn proxy_exception_ref(error: &ProxyHookError) -> &ProxyException {
     inner.as_ref()
 }
 
-fn failure_state(
-    redactor: &Redactor,
-    options: &FailureOptions<'_>,
+fn failure_params(
     metadata: &IndexMap<String, Json>,
     key_hash: Option<&str>,
-) -> LoggingState {
-    let moment = fixture_moment();
+) -> IndexMap<String, Json> {
     let hash = match key_hash {
         Some(hash) => Json::Text(hash.to_owned()),
         None => Json::Null,
@@ -520,10 +517,18 @@ fn failure_state(
         (String::from("user_api_key_hash"), hash.clone()),
         (String::from("user_api_key"), hash),
     ]);
-    let litellm_params = IndexMap::from([
+    IndexMap::from([
         (String::from("metadata"), Json::Object(metadata.clone())),
         (String::from("litellm_metadata"), Json::Object(trusted)),
-    ]);
+    ])
+}
+
+fn failure_state(
+    redactor: &Redactor,
+    options: &FailureOptions<'_>,
+    litellm_params: IndexMap<String, Json>,
+) -> LoggingState {
+    let moment = fixture_moment();
     let init = LoggingInit {
         model: String::from("gpt-test"),
         call_type: String::from("acompletion"),
@@ -565,7 +570,7 @@ pub(super) fn failure_payload(
 ) -> StandardLoggingPayload {
     let exception = exception_facts(CLASS_NAME, proxy_exception_ref(error));
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the fixture redactor compiles");
-    let state = failure_state(&redactor, options, metadata, key_hash);
+    let state = failure_state(&redactor, options, failure_params(metadata, key_hash));
     let builder = PayloadBuilder::new(PayloadBuilderConfig {
         sources: Arc::new(PayloadSources::default()),
         settings: PayloadSettings::default(),
