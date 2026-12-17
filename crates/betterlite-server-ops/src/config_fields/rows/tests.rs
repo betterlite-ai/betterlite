@@ -39,7 +39,8 @@ CREATE TABLE "LiteLLM_Config" (
 "#;
 
 const SEED_TEXT_SQL: &str = "INSERT INTO \"LiteLLM_Config\" (\"param_name\", \"param_value\") \
-     VALUES ($1, to_jsonb($2::text))";
+     VALUES ($1, to_jsonb($2::text)) \
+     ON CONFLICT (\"param_name\") DO UPDATE SET \"param_value\" = EXCLUDED.\"param_value\"";
 
 #[derive(clap::Parser)]
 struct Environment {

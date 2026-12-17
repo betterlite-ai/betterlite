@@ -113,62 +113,62 @@ pub struct OwnedConfigDatabase {
     pub publisher: RedisParamChangePublisher,
 }
 
-impl OwnedConfigDatabase {
-    // ConfigParamCache borrows the cache and the TTL, so each write builds the view over the shared values
-    fn cache(&self) -> ConfigParamCache<'_, LocalMemoryOps> {
-        ConfigParamCache {
-            cache: self.config_cache.as_ref(),
-            ttl_seconds: self.config_ttl_seconds,
-        }
-    }
-
-    const fn invalidator<'view, 'cache>(
-        &'view self,
-        cache: &'view ConfigParamCache<'cache, LocalMemoryOps>,
-    ) -> ConfigParamCacheInvalidator<'view, 'cache, LocalMemoryOps, RedisParamChangePublisher> {
-        ConfigParamCacheInvalidator {
-            cache,
-            publisher: &self.publisher,
-        }
-    }
-
-    fn database<'db>(
-        &'db self,
-        invalidator: &'db dyn ConfigParamInvalidator,
-    ) -> DatabaseConfigState<'db> {
-        DatabaseConfigState {
-            store: self.store.as_ref(),
-            cipher: self.cipher.as_ref(),
-            invalidator,
-        }
-    }
-}
-
 #[async_trait]
 impl ConfigStateDatabase for OwnedConfigDatabase {
     fn seal_environment(
         &self,
         values: &BTreeMap<String, JsonValue>,
     ) -> Result<BTreeMap<String, JsonValue>, ConfigStateError> {
-        let cache = self.cache();
-        let invalidator = self.invalidator(&cache);
-        self.database(&invalidator).seal_environment(values)
+        let cache = ConfigParamCache {
+            cache: self.config_cache.as_ref(),
+            ttl_seconds: self.config_ttl_seconds,
+        };
+        let invalidator = ConfigParamCacheInvalidator {
+            cache: &cache,
+            publisher: &self.publisher,
+        };
+        let database = DatabaseConfigState {
+            store: self.store.as_ref(),
+            cipher: self.cipher.as_ref(),
+            invalidator: &invalidator,
+        };
+        database.seal_environment(values)
     }
 
     async fn merge_section(
         &self,
         write: &SectionWrite,
     ) -> Result<Option<BTreeMap<String, JsonValue>>, ConfigStateError> {
-        let cache = self.cache();
-        let invalidator = self.invalidator(&cache);
-        let database = self.database(&invalidator);
+        let cache = ConfigParamCache {
+            cache: self.config_cache.as_ref(),
+            ttl_seconds: self.config_ttl_seconds,
+        };
+        let invalidator = ConfigParamCacheInvalidator {
+            cache: &cache,
+            publisher: &self.publisher,
+        };
+        let database = DatabaseConfigState {
+            store: self.store.as_ref(),
+            cipher: self.cipher.as_ref(),
+            invalidator: &invalidator,
+        };
         database.merge_section(write).await
     }
 
     async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
-        let cache = self.cache();
-        let invalidator = self.invalidator(&cache);
-        let database = self.database(&invalidator);
+        let cache = ConfigParamCache {
+            cache: self.config_cache.as_ref(),
+            ttl_seconds: self.config_ttl_seconds,
+        };
+        let invalidator = ConfigParamCacheInvalidator {
+            cache: &cache,
+            publisher: &self.publisher,
+        };
+        let database = DatabaseConfigState {
+            store: self.store.as_ref(),
+            cipher: self.cipher.as_ref(),
+            invalidator: &invalidator,
+        };
         database.insert_config(rows).await
     }
 
@@ -177,9 +177,19 @@ impl ConfigStateDatabase for OwnedConfigDatabase {
         sealed: &BTreeMap<String, JsonValue>,
         deleted: &BTreeSet<String>,
     ) -> Result<(), ConfigStateError> {
-        let cache = self.cache();
-        let invalidator = self.invalidator(&cache);
-        let database = self.database(&invalidator);
+        let cache = ConfigParamCache {
+            cache: self.config_cache.as_ref(),
+            ttl_seconds: self.config_ttl_seconds,
+        };
+        let invalidator = ConfigParamCacheInvalidator {
+            cache: &cache,
+            publisher: &self.publisher,
+        };
+        let database = DatabaseConfigState {
+            store: self.store.as_ref(),
+            cipher: self.cipher.as_ref(),
+            invalidator: &invalidator,
+        };
         database.merge_environment_variables(sealed, deleted).await
     }
 }
