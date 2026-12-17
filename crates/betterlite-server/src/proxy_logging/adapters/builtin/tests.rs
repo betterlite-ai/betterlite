@@ -367,7 +367,7 @@ fn builtin_second_install_fails_and_keeps_the_first() {
 
 #[test]
 fn builtin_new_hooks_answer_no_skills_routing_or_entries() {
-    let hooks = BuiltinHooks::new(BTreeMap::new(), Vec::new());
+    let hooks = BuiltinHooks::new(BTreeMap::new(), Vec::new(), None, None);
     assert!(hooks.skills_hook().is_none());
     assert!(hooks.sensitive_routing().is_none());
     assert!(hooks.entry("cache_control_check").is_none());

@@ -77,12 +77,14 @@ impl BuiltinHooks {
     pub(crate) const fn new(
         entries: BTreeMap<String, BuiltinProxyHook>,
         loggers: Vec<(CallbackIdentity, Arc<dyn CallbackLogger>)>,
+        skills: Option<Arc<SkillsHook>>,
+        routing: Option<Arc<dyn SensitiveRouting>>,
     ) -> Self {
         Self {
             entries,
             loggers,
-            skills: None,
-            routing: None,
+            skills,
+            routing,
         }
     }
 
@@ -263,10 +265,10 @@ pub fn builtin_hooks(inputs: BuiltinHookInputs) -> BuiltinHooks {
         [cache_control, responses_id, max_iterations, skills_callback],
     );
     let loggers = hook_loggers(&sessions, &prompt_cache);
-    BuiltinHooks {
+    BuiltinHooks::new(
         entries,
         loggers,
-        skills: Some(skills_hook),
-        routing: Some(sessions.routing_object),
-    }
+        Some(skills_hook),
+        Some(sessions.routing_object),
+    )
 }
