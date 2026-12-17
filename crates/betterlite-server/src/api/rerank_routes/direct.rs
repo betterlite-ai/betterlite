@@ -21,11 +21,11 @@ use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_vertex::token_cache::CredentialCache;
 use secrecy::ExposeSecret as _;
 
-use crate::server::chat_setup::vertex_embedding::credential_cache::vertex_credential_cache;
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
 use super::RerankRouter;
-use super::operations::ProxyOperations;
+use super::operations::{ProxyOperations, RerankContext};
 
 // The no-router branch: litellm.arerank runs directly with the request's model string
 pub(crate) struct DirectRerank {
@@ -98,14 +98,14 @@ impl RerankRouter for DirectRerank {
             .unwrap_or_default();
         let mut logging = logging_state(redactor, "arerank", &args.model, &call_id, &args.kwargs)
             .map_err(|error| logging_failure(&args.model, &error))?;
-        let operations = ProxyOperations::new(
-            &self.environment,
-            &self.cohere,
-            &self.host,
-            self.server.as_ref(),
+        let operations = ProxyOperations::new(RerankContext {
+            environment: &self.environment,
+            cohere: &self.cohere,
+            host: &self.host,
+            server: self.server.as_ref(),
             redactor,
-            self.vertex_mint.as_ref(),
-        );
+            vertex_mint: &self.vertex_mint,
+        });
         let plan = RerankPlan {
             identity: &identity,
             operations: &operations,

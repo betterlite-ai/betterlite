@@ -129,7 +129,7 @@ async fn executor_only_rejects_unavailable_providers() {
     let state = server_state("https://upstream.invalid", "elevenlabs/scribe_v1");
     let calls = ProductionCalls {
         executor: Arc::clone(&state.executor),
-        vertex_mint: None,
+        vertex_mint: crate::api::audio_routes::production::test_vertex_mint(),
     };
     let speech = calls
         .speech(SpeechCallInput {
@@ -187,7 +187,7 @@ async fn speech_providers_live_speech(
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, model),
-        vertex_mint: None,
+        vertex_mint: crate::api::audio_routes::production::test_vertex_mint(),
     };
     let options = SpeechOptions {
         response_format: Some(SpeechFormat::Mp3),
@@ -276,7 +276,7 @@ async fn speech_providers_live_transcription(
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, model),
-        vertex_mint: None,
+        vertex_mint: crate::api::audio_routes::production::test_vertex_mint(),
     };
     let data: JsonObject =
         serde_json::from_str(r#"{"model":"model","language":"en","user":"default_user_id"}"#)
@@ -353,7 +353,7 @@ async fn watsonx_transcription_route_forwards_form_fields_and_project() {
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
-        vertex_mint: None,
+        vertex_mint: crate::api::audio_routes::production::test_vertex_mint(),
     };
     let data: JsonObject = serde_json::from_str(
         r#"{"model":"model","language":"en","prompt":"hello","response_format":"verbose_json","timestamp_granularities":["word"],"temperature":1,"project_id":"project-fixture","space_id":"space-fixture","user":"default_user_id"}"#,
@@ -440,7 +440,7 @@ async fn watsonx_audio_redirect_is_not_followed() {
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
-        vertex_mint: None,
+        vertex_mint: crate::api::audio_routes::production::test_vertex_mint(),
     };
     let data: JsonObject = serde_json::from_str(r#"{"model":"model","language":"en"}"#).unwrap();
     let upload = ProcessedAudioFile {
@@ -475,7 +475,7 @@ async fn watsonx_transcription_route_forwards_only_space() {
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
-        vertex_mint: None,
+        vertex_mint: crate::api::audio_routes::production::test_vertex_mint(),
     };
     let data: JsonObject =
         serde_json::from_str(r#"{"model":"model","space_id":"space-fixture"}"#).unwrap();
@@ -518,7 +518,7 @@ async fn watsonx_transcription_route_preserves_provider_error_mapping() {
     let (base, mut server) = serve(upstream.clone()).await;
     let operations = ProductionCalls {
         executor: server_state(&base, "watsonx/whisper-large-v3-turbo"),
-        vertex_mint: None,
+        vertex_mint: crate::api::audio_routes::production::test_vertex_mint(),
     };
     let data: JsonObject = serde_json::from_str(r#"{"model":"model"}"#).unwrap();
     let upload = ProcessedAudioFile {

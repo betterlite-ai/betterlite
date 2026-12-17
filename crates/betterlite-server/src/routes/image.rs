@@ -14,7 +14,7 @@ use secrecy::ExposeSecret as _;
 use crate::api::image_routes;
 use crate::api::image_routes::success::PassthroughHooks;
 use crate::api::image_routes::{ImageCalls, ImageState};
-use crate::server::chat_setup::vertex_embedding::credential_cache::vertex_credential_cache;
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 
 struct ImageEnvironment<'state> {

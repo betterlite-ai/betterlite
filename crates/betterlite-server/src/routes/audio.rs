@@ -20,7 +20,7 @@ use betterlite_openai::speech::result::SpeechResponse;
 use betterlite_provider::vertex_media_dispatch::audio::{Audio, AudioError};
 use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
 
-use crate::server::chat_setup::vertex_embedding::credential_cache::vertex_credential_cache;
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 
 // B083 owns the four speech and transcription aliases; the route table lives with the audio API
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -29,7 +29,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         user_model: None,
         calls: Arc::new(ProductionCalls {
             executor: Arc::clone(state),
-            vertex_mint: Some(vertex_credential_cache(state)),
+            vertex_mint: vertex_credential_cache(state),
         }),
         hooks: None,
         upload_closes: Arc::new(AtomicUsize::new(0)),

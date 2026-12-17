@@ -34,48 +34,40 @@ use self::hosted::{HostedVllmConfig, map_hosted};
 pub(super) mod hosted;
 
 // B1013's provider mappings, the way the Python package's Operations answers them
+pub(crate) struct RerankContext<'call> {
+    pub(crate) environment: &'call BTreeMap<String, String>,
+    pub(crate) cohere: &'call cohere_rerank_settings::Settings,
+    pub(crate) host: &'call jina_infinity_rerank::Settings,
+    pub(crate) server: &'call ServerState,
+    pub(crate) redactor: &'call Redactor,
+    pub(crate) vertex_mint: &'call CredentialCache,
+}
+
 pub(crate) struct ProxyOperations<'call> {
-    environment: &'call BTreeMap<String, String>,
-    cohere: &'call cohere_rerank_settings::Settings,
-    host: &'call jina_infinity_rerank::Settings,
-    server: &'call ServerState,
+    context: RerankContext<'call>,
     client: ProxiedClient,
-    redactor: &'call Redactor,
-    vertex_mint: &'call CredentialCache,
 }
 
 impl<'call> ProxyOperations<'call> {
-    pub(crate) fn new(
-        environment: &'call BTreeMap<String, String>,
-        cohere: &'call cohere_rerank_settings::Settings,
-        host: &'call jina_infinity_rerank::Settings,
-        server: &'call ServerState,
-        redactor: &'call Redactor,
-        vertex_mint: &'call CredentialCache,
-    ) -> Self {
+    pub(crate) fn new(context: RerankContext<'call>) -> Self {
         Self {
-            environment,
-            cohere,
-            host,
-            server,
-            client: server.shared.client.clone(),
-            redactor,
-            vertex_mint,
+            client: context.server.shared.client.clone(),
+            context,
         }
     }
 
     fn family(&self, kind: RerankConfig) -> FamilyRerankConfig<'_> {
         FamilyRerankConfig {
             config: kind,
-            cohere: self.cohere,
-            host: self.host,
-            environment: self.environment,
+            cohere: self.context.cohere,
+            host: self.context.host,
+            environment: self.context.environment,
         }
     }
 
     const fn hosted(&self) -> HostedVllmConfig<'_> {
         HostedVllmConfig {
-            environment: self.environment,
+            environment: self.context.environment,
         }
     }
 
@@ -83,11 +75,11 @@ impl<'call> ProxyOperations<'call> {
         &'rank self,
         params: VertexParams<'rank>,
     ) -> Ranking<'rank, ProxiedClient> {
-        let sections = &self.server.config.sections;
+        let sections = &self.context.server.config.sections;
         Ranking {
             settings: &sections.vertex_credential_sources,
             params,
-            mint: self.vertex_mint,
+            mint: self.context.vertex_mint,
             transport: &self.client,
             timeout: Duration::try_from_secs_f64(sections.routing_timeouts.global.seconds)
                 .unwrap_or(Duration::from_secs(6000)),
@@ -128,9 +120,9 @@ impl<'call> ProxyOperations<'call> {
         }
         if request.config == SelectedConfig::Watsonx {
             return watsonx::send(
-                self.environment,
+                self.context.environment,
                 &self.client,
-                self.redactor,
+                self.context.redactor,
                 request,
                 logging,
             )
@@ -139,18 +131,46 @@ impl<'call> ProxyOperations<'call> {
         match family_choice(request.config, request.provider) {
             FamilyChoice::Family(kind) => {
                 let config = self.family(kind);
-                send_via(&config, request, logging, &self.client, self.redactor).await
+                send_via(
+                    &config,
+                    request,
+                    logging,
+                    &self.client,
+                    self.context.redactor,
+                )
+                .await
             }
             FamilyChoice::HostedVllm => {
                 let config = self.hosted();
-                send_via(&config, request, logging, &self.client, self.redactor).await
+                send_via(
+                    &config,
+                    request,
+                    logging,
+                    &self.client,
+                    self.context.redactor,
+                )
+                .await
             }
             FamilyChoice::Nvidia => match select_rerank_config(request.model) {
                 NvidiaNimRerankSelection::Retrieval(selected) => {
-                    send_via(&selected, request, logging, &self.client, self.redactor).await
+                    send_via(
+                        &selected,
+                        request,
+                        logging,
+                        &self.client,
+                        self.context.redactor,
+                    )
+                    .await
                 }
                 NvidiaNimRerankSelection::Ranking(selected) => {
-                    send_via(&selected, request, logging, &self.client, self.redactor).await
+                    send_via(
+                        &selected,
+                        request,
+                        logging,
+                        &self.client,
+                        self.context.redactor,
+                    )
+                    .await
                 }
             },
             FamilyChoice::Refused(kind) => {
@@ -170,7 +190,7 @@ impl RerankOperations for ProxyOperations<'_> {
         let (params, config, model, provider) = optional_params(request);
         if config == SelectedConfig::Watsonx {
             return watsonx::map_options(
-                self.environment,
+                self.context.environment,
                 self.client.clone(),
                 params,
                 model,

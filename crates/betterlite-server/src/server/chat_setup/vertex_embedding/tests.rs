@@ -35,8 +35,8 @@ use sha2::{Digest as _, Sha256};
 use tokio_util::task::TaskTracker;
 
 use super::counter::RuntimeTextCounter;
-use super::credential_cache::vertex_credential_cache;
 use super::executor::VertexCredentialExecutor;
+use super::vertex_credential_cache;
 use super::{VertexEmbeddingSetupError, vertex_embedding_calls};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;

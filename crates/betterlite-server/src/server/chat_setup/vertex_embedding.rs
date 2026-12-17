@@ -1,5 +1,4 @@
 mod counter;
-pub(crate) mod credential_cache;
 mod executor;
 mod tests;
 
@@ -53,7 +52,6 @@ pub enum VertexEmbeddingSetupError {
     #[error("the vertex logging redactor could not be built: {source}")] Redactor { #[source] source: RedactionError },
 }
 
-// None when no deployment is a vertex_ai one, so a config without Vertex builds no credential or tokenizer state
 pub fn vertex_embedding_calls(
     config: &Config,
     chat: &ChatExecutor,
@@ -84,7 +82,6 @@ pub fn vertex_embedding_calls(
     })))
 }
 
-// The vertex chat composition one ChatExecutor shares: the credential, cache and counter state its leaves read.
 pub fn vertex_chat_runtime(
     config: &Config,
     chat: &ChatExecutor,
@@ -119,7 +116,6 @@ fn chat_composition(
     Ok(runtime)
 }
 
-// The credential, cache and counter state a Vertex chat or embedding dispatch built at startup shares.
 struct VertexMesh {
     catalog: Arc<ModelCatalog>,
     transport: Arc<ProxiedClient>,
@@ -151,7 +147,6 @@ fn vertex_mesh(
     Ok(mesh)
 }
 
-// The builder owns the only model-list zip; the pins fill the deployment seam by id.
 pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &EmbeddingSettings) {
     let Ok(pinned) = pinned_deployments(deployments, embedding) else {
         return;
@@ -184,8 +179,6 @@ pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &Embeddi
             .cloned();
     }
 }
-
-// both values of a pinned pair stay reachable: the first is the one the handler reads, the second the pop leaves in the options
 #[rustfmt::skip] fn aliased_text(options: &Extra, [primary, secondary]: [&'static str; 2]) -> (Option<String>, Option<&'static str>, Option<(&'static str, String)>) {
     let first = options.get(primary).and_then(option_text);
     let other = options.get(secondary).and_then(option_text);
@@ -195,8 +188,6 @@ pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &Embeddi
         (None, None) => (None, None, None),
     }
 }
-
-// the primary credential is the one the handler reads, and the secondary is the one a truthy primary leaves behind
 #[rustfmt::skip] fn aliased_credentials(credentials: &[(&'static str, ConfiguredCredentials)]) -> (Option<SecretString>, Option<&'static str>, Option<(&'static str, SecretString)>) {
     let first = credential_value(credentials, "vertex_credentials");
     let other = credential_value(credentials, "vertex_ai_credentials");
@@ -231,7 +222,6 @@ fn credential_text(credentials: &ConfiguredCredentials) -> String {
     }
 }
 
-// The credential clock and executor every vertex cache in this process shares the shape of.
 pub(crate) fn credential_parts(
     config: &Config,
     chat: &ChatExecutor,
@@ -251,7 +241,15 @@ pub(crate) fn credential_parts(
     (clock, executor)
 }
 
-// the media cache's 600-second entries need a clock that advances, so the fetcher reads the wall clock
+pub(crate) fn vertex_credential_cache(state: &crate::state::ServerState) -> CredentialCache {
+    let (clock, executor) = credential_parts(
+        &state.config,
+        state.executor.as_ref(),
+        &state.shared.aws_credentials,
+    );
+    CredentialCache::new(clock, executor)
+}
+
 pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
     Arc::new(|| {
         SystemTime::now()
@@ -260,7 +258,6 @@ pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
     })
 }
 
-// The core pins plus the raw litellm_params they were read from, for the values the core pin drops.
 pub(crate) struct DeploymentPins {
     pub(crate) pins: Pinned,
     pub(crate) params: Extra,

@@ -54,8 +54,12 @@ const TRANSCRIPTION_PROVIDERS: &[&str] = &[
 ];
 pub(crate) struct ProductionCalls<Context> {
     pub(crate) executor: Arc<Context>,
-    pub(crate) vertex_mint: Option<CredentialCache>,
+    pub(crate) vertex_mint: CredentialCache,
 }
+
+#[cfg(test)]
+pub(crate) use support::test_vertex_mint;
+
 #[async_trait]
 impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     async fn speech(&self, call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
@@ -75,11 +79,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             };
             let response = if vertex.is_some() {
                 let server = state.ok_or_else(|| unsupported(deployment))?;
-                let mint = self
-                    .vertex_mint
-                    .as_ref()
-                    .ok_or_else(|| unsupported(deployment))?;
-                support::vertex_speech(server, deployment, request, mint).await?
+                support::vertex::speech(server, deployment, request, &self.vertex_mint).await?
             } else if voxtral.is_some() {
                 let config = &state.ok_or_else(|| unsupported(deployment))?.config;
                 let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
@@ -109,20 +109,10 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         }
         if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            let mint = self
-                .vertex_mint
-                .as_ref()
-                .ok_or_else(|| unsupported(deployment))?;
-            let reply = support::transcribe_vertex_audio(
-                server,
-                deployment,
-                model,
-                call.data,
-                call.upload,
-                mint,
-            )
-            .await
-            .map_err(AudioFailure::Other)?;
+            let reply =
+                support::vertex::transcribe(server, deployment, model, call, &self.vertex_mint)
+                    .await
+                    .map_err(AudioFailure::Other)?;
             return transcription::served(reply, deployment);
         }
         if has_slug(&deployment.litellm_model, &["xai", "mistral"]) {
