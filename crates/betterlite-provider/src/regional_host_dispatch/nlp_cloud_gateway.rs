@@ -20,20 +20,21 @@ use betterlite_prompts::message_content::Message;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
-use http::header::HeaderName;
 use http::{HeaderMap, Method};
 use url::Url;
 use uuid::Uuid;
 
+use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::operation::{ChatOperation, OperationError, OperationResult};
 use crate::prepared::body;
+use crate::prepared::body::headers::{insert_headers, supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::logging as regional_logging;
 use crate::stream_frames::frames;
 use crate::transform_retry::TransformRetry;
 
-use super::gateway::prepare::{TEXT_COMPLETION_STREAM_ABSENT, dispatched};
+use super::gateway::prepare::{DispatchedInput, TEXT_COMPLETION_STREAM_ABSENT, dispatched};
 use super::gateway::{
     Call, NlpCloudCall, Regional, RegionalPrepared, RegionalRequest, RegionalResult,
     dispatch_error, failure, provider_error,
@@ -47,6 +48,35 @@ pub(super) fn prepare(
     deployment: &Deployment,
     stream: Option<bool>,
 ) -> Result<PreparedRequest, OperationError> {
+    let (messages, optional, named) = request_parts(operation, deployment, stream)?;
+    let supplied = operation
+        .request
+        .supplied_headers()
+        .map_err(supplied_error)?;
+    let input = DispatchedInput {
+        messages: &messages,
+        optional: &optional,
+        headers: supplied.as_ref(),
+    };
+    let call = dispatched(Regional::NlpCloud, &input, deployment, named)?;
+    let built = built_request(&call, operation, supplied.as_ref())?;
+    let chat = chat_call(&built, deployment, operation.request.model.as_deref())?;
+    Ok(PreparedRequest::Regional(RegionalPrepared {
+        call: Call::NlpCloud(Box::new(NlpCloudCall {
+            chat,
+            model: call.model,
+            messages,
+        })),
+        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
+        stream: named,
+    }))
+}
+
+fn request_parts(
+    operation: &ChatOperation,
+    deployment: &Deployment,
+    stream: Option<bool>,
+) -> Result<(Vec<Message>, Object, bool), OperationError> {
     let mut fields = body::chat_request_fields(&operation.request)?;
     // the marker only says what the route named, so it is not a provider parameter
     fields
@@ -66,28 +96,24 @@ pub(super) fn prepare(
     }
     let mut optional: Object = body::convert(mapped)?;
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
-    let named = stream.unwrap_or(false);
-    let call = dispatched(Regional::NlpCloud, &messages, &optional, deployment, named)?;
-    let built = completion_request(&CompletionInput {
+    Ok((messages, optional, stream.unwrap_or(false)))
+}
+
+fn built_request(
+    call: &CompletionCall,
+    operation: &ChatOperation,
+    supplied: Option<&Headers>,
+) -> Result<CompletionRequest, OperationError> {
+    completion_request(&CompletionInput {
         model: &call.model,
         messages: &operation.request.messages,
         api_base: call.api_base.as_deref().unwrap_or_default(),
         api_key: call.api_key.as_ref(),
-        caller_headers: &Headers::new(),
-        optional_params: &body::convert(call.optional_params)?,
+        caller_headers: supplied.unwrap_or(&Headers::new()),
+        optional_params: &body::convert(&call.optional_params)?,
         config: &NlpCloudConfig::default(),
     })
-    .map_err(nlp_cloud_error)?;
-    let chat = chat_call(&built, deployment, operation.request.model.as_deref())?;
-    Ok(PreparedRequest::Regional(RegionalPrepared {
-        call: Call::NlpCloud(Box::new(NlpCloudCall {
-            chat,
-            model: call.model,
-            messages,
-        })),
-        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
-        stream: named,
-    }))
+    .map_err(nlp_cloud_error)
 }
 
 fn chat_call(
@@ -102,12 +128,7 @@ fn chat_call(
         ))
     })?;
     let mut headers = HeaderMap::new();
-    for (name, value) in &built.headers {
-        let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
-            failure(format!("the header name {name} cannot be sent: {source}"))
-        })?;
-        headers.insert(header_name, body::header_value(value, name)?);
-    }
+    insert_headers(&mut headers, Some(&built.headers))?;
     let encoded =
         serde_json::to_vec(&built.body).map_err(|source| OperationError::Encode { source })?;
     Ok(PreparedChat {

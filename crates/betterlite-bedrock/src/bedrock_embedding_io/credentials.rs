@@ -137,13 +137,9 @@ async fn environment_region(
     secrets: &SecretLookup,
     region_worker: &ManagedRegionWorker,
 ) -> Result<String, EmbeddingIoError> {
-    let (name, standard) = if secrets.manager.is_some() {
-        region_worker
-            .lookup(environment.clone(), secrets.clone())
-            .await?
-    } else {
-        region_secrets(environment, secrets)?
-    };
+    let (name, standard) = region_worker
+        .lookup(environment.clone(), secrets.clone())
+        .await?;
     Ok(standard.or(name).map_or_else(
         || DEFAULT_AWS_REGION.to_owned(),
         |text| text.expose_secret().to_owned(),

@@ -111,6 +111,53 @@ fn a_gigachat_call_maps_its_options_and_keeps_the_deployment_base() {
     assert!(options.contains("\"stream\":false"), "{options}");
 }
 
+#[test]
+fn gigachat_prepared_debug_redacts_supplied_authorization() {
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(
+            &chat_request(
+                br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"Authorization":"Bearer gigachat-sentinel"}}"#,
+                false,
+            ),
+            &entry,
+            &catalog(),
+        )
+        .expect("the prepared GigaChat call");
+    let Call::Gigachat(call) = prepared_call(&prepared) else {
+        panic!("a GigaChat call");
+    };
+    assert_eq!(
+        call.call
+            .headers
+            .as_ref()
+            .unwrap()
+            .get("Authorization")
+            .map(String::as_str),
+        Some("Bearer gigachat-sentinel")
+    );
+    let printed = format!("{prepared:?}");
+    assert!(printed.contains("GigachatCall"));
+    assert!(printed.contains("Chat([REDACTED])"));
+    assert!(!printed.contains("gigachat-sentinel"), "{printed}");
+}
+
+#[test]
+fn nlp_cloud_prepared_debug_redacts_the_deployment_token() {
+    let entry = regional_entry("chatdolphin", "https://host/", built_runtime());
+    let prepared = Provider::Regional(Regional::NlpCloud)
+        .prepare(&chat_request(CHAT, false), &entry, &catalog())
+        .expect("the prepared NLP Cloud call");
+    let Call::NlpCloud(call) = prepared_call(&prepared) else {
+        panic!("an NLP Cloud call");
+    };
+    let authorization = call.chat.http.headers.get("authorization").unwrap();
+    assert_eq!(authorization, "Token route-key");
+    assert!(authorization.is_sensitive());
+    let printed = format!("{prepared:?}");
+    assert!(!printed.contains("route-key"), "{printed}");
+}
+
 // A buffered MiniMax body carries the router's stream flag and gains no usage options.
 #[test]
 fn a_buffered_minimax_call_carries_the_stream_flag_and_no_options() {
@@ -541,4 +588,115 @@ fn a_chat_client_marker_never_turns_a_gigachat_stream_buffered() {
         panic!("a regional prepared request");
     };
     assert!(regional.stream);
+}
+
+#[test]
+fn minimax_chat_keeps_the_key_over_extra_headers() {
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
+    let request = chat_request(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","Authorization":"Bearer caller","content-type":"text/plain"}}"#,
+        false,
+    );
+    let prepared = Provider::Regional(Regional::Minimax)
+        .prepare(&request, &entry, &catalog())
+        .expect("the prepared MiniMax call");
+    let Call::Minimax(chat) = prepared_call(&prepared) else {
+        panic!("a MiniMax call");
+    };
+    assert_eq!(chat.http.headers.get("x-body").unwrap(), "one");
+    assert_eq!(chat.http.headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(chat.http.headers.get("x-extra").unwrap(), "two");
+    assert_eq!(chat.http.headers.get("content-type").unwrap(), "text/plain");
+    assert_eq!(
+        chat.http.headers.get("authorization").unwrap(),
+        "Bearer route-key",
+        "the config sets its key over the caller's map"
+    );
+    let body = sent_body(chat);
+    assert!(!body.contains("\"headers\""), "{body}");
+    assert!(!body.contains("\"extra_headers\""), "{body}");
+}
+
+const COMPATIBLE_HEADERS_CHAT: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","Authorization":"Bearer caller","content-type":"text/plain"}}"#;
+
+#[test]
+fn dashscope_chat_sends_the_supplied_headers_and_keeps_the_caller_authorization() {
+    let entry = regional_entry("qwen-plus", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(
+            &chat_request(COMPATIBLE_HEADERS_CHAT, false),
+            &entry,
+            &catalog(),
+        )
+        .expect("the prepared DashScope call");
+    let Call::Compatible(wrapper) = prepared_call(&prepared) else {
+        panic!("a compatible call");
+    };
+    let headers = &wrapper.chat.http.headers;
+    assert_eq!(headers.get("x-body").unwrap(), "one");
+    assert_eq!(headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(headers.get("x-extra").unwrap(), "two");
+    let content_types: Vec<&str> = headers
+        .get_all("content-type")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(content_types, ["application/json", "text/plain"]);
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer caller",
+        "the SDK path merges the caller's headers over the default bearer"
+    );
+    let body = sent_body(&wrapper.chat);
+    assert!(!body.contains("\"headers\""), "{body}");
+    assert!(!body.contains("\"extra_headers\""), "{body}");
+}
+
+#[test]
+fn dashscope_url_userinfo_authorization_is_applied_after_caller_headers() {
+    let mut entry = regional_entry("qwen-plus", "https://user:password@host", built_runtime());
+    entry.authorization = Some(SecretString::from("Basic dXNlcjpwYXNzd29yZA=="));
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(
+            &chat_request(COMPATIBLE_HEADERS_CHAT, false),
+            &entry,
+            &catalog(),
+        )
+        .expect("the prepared DashScope call");
+    let Call::Compatible(wrapper) = prepared_call(&prepared) else {
+        panic!("a compatible call");
+    };
+    let authorization = wrapper.chat.http.headers.get("authorization").unwrap();
+    assert_eq!(authorization, "Basic dXNlcjpwYXNzd29yZA==");
+    assert!(authorization.is_sensitive());
+}
+
+#[test]
+fn dashscope_chat_keeps_the_route_key_over_the_caller_in_the_base_handler() {
+    let mut entry = regional_entry("qwen-plus", "https://host", built_runtime());
+    Arc::get_mut(entry.regional.as_mut().unwrap())
+        .unwrap()
+        .hosted
+        .experimental_handler = true;
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(
+            &chat_request(COMPATIBLE_HEADERS_CHAT, false),
+            &entry,
+            &catalog(),
+        )
+        .expect("the prepared DashScope call");
+    let Call::Compatible(wrapper) = prepared_call(&prepared) else {
+        panic!("a compatible call");
+    };
+    let headers = &wrapper.chat.http.headers;
+    assert_eq!(headers.get("x-body").unwrap(), "one");
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer route-key",
+        "the base handler writes its key over the caller's map"
+    );
+    assert_eq!(headers.get("content-type").unwrap(), "text/plain");
+    let body = sent_body(&wrapper.chat);
+    assert!(!body.contains("\"headers\""), "{body}");
+    assert!(!body.contains("\"extra_headers\""), "{body}");
 }

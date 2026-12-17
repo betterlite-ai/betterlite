@@ -45,6 +45,7 @@ mod file_read;
 mod file_upload;
 mod image;
 mod jwt_mapping_api;
+#[path = "routes/key_auth/mod.rs"]
 pub(crate) mod key_auth;
 mod key_block;
 mod key_bulk_update;
@@ -133,7 +134,6 @@ mod video_edit;
 
 use crate::app;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
-use crate::auth::route_match::stage;
 use crate::compliance_checks::router as compliance_router;
 use crate::cost_estimate_route::router as cost_estimate_router;
 use crate::error_body::json_error;
@@ -278,34 +278,26 @@ pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) 
         routes: state.config.sections.auth_route_patterns.clone(),
     };
     // neither the spend-tracking quote nor the compliance routes are in the table the route-match gate admits
-    let outside_state = Arc::clone(&state);
+    let router_state = Arc::clone(&state);
     let outside_gate = cost_estimate_router::routes(&state)
         .merge(compliance_router::routes(&state))
         .merge(fallback_management::routes(&state))
         .route_layer(middleware::from_fn_with_state(
-            auth.clone(),
-            auth_route_patterns::stage,
-        ))
-        .layer(Extension(outside_state));
-    let application = base_application()
-        .merge(model_routes(&state.config.model_list))
-        .merge(chat)
-        .merge(embeddings)
-        .merge(stub_router!(&state))
-        .merge(scim_router(&state));
-    // the extension layer takes the owned handle, so the calls after it reuse a clone
-    let public_state = Arc::clone(&state);
-    let mut router = app::mount(application, &state)
-        .layer(middleware::from_fn_with_state(
             auth,
             auth_route_patterns::stage,
         ))
-        .layer(middleware::from_fn(stage))
-        .layer(Extension(state))
+        .layer(Extension(state));
+    let application = base_application()
+        .merge(model_routes(&router_state.config.model_list))
+        .merge(chat)
+        .merge(embeddings)
+        .merge(stub_router!(&router_state))
+        .merge(scim_router(&router_state));
+    let mut router = key_auth::with_key_auth(app::mount(application, &router_state), &router_state)
         .merge(outside_gate);
-    router = router.merge(app::mount_public(Router::new(), &public_state));
-    router = router.merge(login::routes(&public_state));
-    app::wrap(router, &public_state)
+    router = router.merge(app::mount_public(Router::new(), &router_state));
+    router = router.merge(login::routes(&router_state));
+    app::wrap(router, &router_state)
 }
 
 fn base_application() -> Router {

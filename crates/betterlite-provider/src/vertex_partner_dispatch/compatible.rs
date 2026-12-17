@@ -21,7 +21,7 @@ use betterlite_openai::chat_choices::wire::{
     ProviderField, StreamChoice, StreamDelta, StreamReply,
 };
 use betterlite_openai::compatible_line_stream::Mode;
-use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::openai_base_config::{Headers, Object};
 use uuid::Uuid;
 
 use super::http::convert;
@@ -36,13 +36,14 @@ pub(super) async fn compatible_chat(
     let optional_params = convert(options)?;
     let mut logging = PartnerLogging::new(&call.model)?;
     let env = logging.resources.environment();
+    let stream_headers = llama_stream.then(|| without_authorization(&call.headers));
     let execution = CompatibleChatExecution {
         model: &call.model,
         messages: &call.messages,
         custom_llm_provider: PROVIDER,
         api_base: Some(&call.url),
         api_key: Some(&call.access_token),
-        headers: llama_stream.then_some(&call.headers),
+        headers: stream_headers.as_ref(),
         optional_params: &optional_params,
         custom_endpoint: true,
         timeout: call.timeout,
@@ -70,6 +71,12 @@ pub(super) async fn compatible_chat(
             ))))
         }
     }
+}
+
+fn without_authorization(headers: &Headers) -> Headers {
+    let mut filtered = headers.clone();
+    filtered.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+    filtered
 }
 
 pub(super) struct CompatibleStreamBridge {

@@ -335,7 +335,7 @@ pub(super) fn assert_limiter_without_redis(limiter: &V3Limiter, settings: Settin
     assert_eq!(assembly.settings, settings);
     assert_eq!(assembly.admission.window_size, settings.window_size);
     assert_eq!(assembly.fail_closed, closed);
-    assert!(assembly.batch_limiter().is_none());
+    assert!(assembly.batch_limiter().is_some());
     assert_eq!(assembly.gauges.fail_closed, closed);
     assert_eq!(assembly.admission.fail_closed, closed);
     assert_eq!(assembly.windows.cache.redis_cache_kind(), None);

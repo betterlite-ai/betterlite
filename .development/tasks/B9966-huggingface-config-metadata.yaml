@@ -316,6 +316,18 @@ deviations:
     https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5992-L6013
 out_of_scope:
 - >-
+  How many times one charge fetches the same Hugging Face config: with the helper cache off, on realtime
+  session, billing and transcription candidates, per websocket service tier and in the tool-usage checks,
+  betterlite may fetch a config.json fewer or more times than LiteLLM. It fetches from the URLs LiteLLM
+  uses for the models LiteLLM prices; docs/deviations/B9966.yaml records the count, and a review does not
+  ask to match it (architect, 12-16).
+- >-
+  Which candidate a charge fetches for on LiteLLM's fallback paths: a candidate that fails pricing and
+  rebinds the provider, custom per-second pricing on an unresolved candidate, bare prompts, websocket
+  partitions, and web search reported only in usage.server_tool_use. betterlite fetches for the candidate it
+  prices with on the plain completion path and records the other paths in docs/deviations/B9966.yaml; a review
+  does not ask to match LiteLLM's candidate order there (architect, 12-16).
+- >-
   B013's synchronous limits path (crates/betterlite-models/src/lookup/limits.rs), B197's base_model
   clamp and B2201's get_max_tokens callers: they hold no Hugging Face client and keep their rows. Only
   B013's first row goes, because it says the model info itself gets no max_position_embeddings.

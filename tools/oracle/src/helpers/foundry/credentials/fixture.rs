@@ -122,7 +122,7 @@ pub(super) fn secrets() -> SecretLookup {
     let azure_tokens: Arc<dyn AzureOidcTokens> = Arc::new(Offline);
     let clock: Arc<dyn OidcClock> = Arc::new(Offline);
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http,
         azure_tokens,
         clock,

@@ -39,7 +39,7 @@ async fn a_supplied_deployment_transport_keeps_the_deployment_timeout() {
     });
     let url = format!("http://{address}/vertex");
     let headers = BTreeMap::new();
-    let supplied = supplied_client(&client(), Duration::from_secs(1));
+    let supplied = supplied_client(&client(), Duration::from_secs(1), Vec::new());
     let started = Instant::now();
     let result = timeout(
         WORTH_WAITING,

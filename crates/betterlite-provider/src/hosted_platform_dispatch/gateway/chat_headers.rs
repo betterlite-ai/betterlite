@@ -1,18 +1,21 @@
-use std::io::Error as IoError;
-
+use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::cloudflare_chat;
 use betterlite_openai::fireworks_ai_chat::auth::{FireworksChatEnv, validate_environment};
 use betterlite_openai::fireworks_ai_common::SessionParams;
 use betterlite_openai::openai_base_config::Headers;
-use http::{HeaderMap, HeaderName};
-use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::Error as JsonError;
+use betterlite_openai::request::HeaderEntries;
+use http::HeaderMap;
+use secrecy::SecretString;
 
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::context::first_secret;
 use crate::operation::OperationError;
-use crate::prepared::body::{authorization_value, header_value};
+use crate::prepared::body::headers::{
+    insert_sources, merge_header_entries, merged_sources, sdk_headers_from_entries, supplied_error,
+    validated_wire_headers,
+};
 
+use super::HostedPlatform::{Cloudflare, FireworksAi, Groq, NvidiaNim, Perplexity, TogetherAi};
 use super::{HostedPlatform, HostedSettings};
 
 mod tests;
@@ -22,76 +25,50 @@ pub(super) fn headers(
     platform: HostedPlatform,
     call: &CompletionCall,
     settings: &HostedSettings,
+    request: &ChatRequest,
 ) -> Result<HeaderMap, OperationError> {
     let key = match platform {
         // _complete_fireworks_ai and _complete_together_ai pass no key of their own, so litellm.api_key is next
-        HostedPlatform::FireworksAi | HostedPlatform::TogetherAi => {
+        FireworksAi | TogetherAi => {
             first_secret([call.api_key.as_ref(), settings.keys.api_key.as_ref()])
         }
-        HostedPlatform::Groq
-        | HostedPlatform::Cloudflare
-        | HostedPlatform::Perplexity
-        | HostedPlatform::NvidiaNim => call.api_key.clone(),
+        Groq | Cloudflare | Perplexity | NvidiaNim => call.api_key.clone(),
     }
     .ok_or(OperationError::MissingApiKey)?;
-    let wire = wire_headers(platform, call, &key)?;
-    let mut headers = HeaderMap::new();
-    for (name, value) in &wire {
-        let header =
-            HeaderName::try_from(name.as_str()).map_err(|source| OperationError::Encode {
-                source: JsonError::io(IoError::other(format!(
-                    "the header name {name} is invalid: {source}"
-                ))),
-            })?;
-        let encoded = if name.eq_ignore_ascii_case("authorization") {
-            authorization_value(value)?
-        } else {
-            header_value(value, name)?
-        };
-        headers.insert(header, encoded);
+    let mut entries = request.supplied_header_entries().map_err(supplied_error)?;
+    if let Some(resolved) = &call.headers {
+        entries = merge_header_entries(&entries, resolved);
     }
-    Ok(headers)
+    wire_headers(platform, &entries, &key, settings.experimental_handler)
 }
 
 fn wire_headers(
     platform: HostedPlatform,
-    call: &CompletionCall,
+    entries: &HeaderEntries,
     key: &SecretString,
-) -> Result<Headers, OperationError> {
+    experimental: bool,
+) -> Result<HeaderMap, OperationError> {
     let wire = match platform {
-        HostedPlatform::FireworksAi => {
+        FireworksAi => {
             let session = SessionParams::default();
             let env = FireworksChatEnv::default();
-            validate_environment(
-                Some(key),
-                &call.headers.clone().unwrap_or_default(),
-                &session,
-                &env,
-            )
-            .map_err(|_error| OperationError::MissingApiKey)?
+            let given = entries.clone().into_iter().collect();
+            let validated = validate_environment(Some(key), &given, &session, &env)
+                .map_err(|_error| OperationError::MissingApiKey)?;
+            merge_header_entries(entries, &validated)
         }
-        HostedPlatform::Cloudflare => cloudflare_chat::validate_environment(
-            call.headers.clone().unwrap_or_default(),
-            Some(key),
-        )
-        .map_err(|_error| OperationError::MissingApiKey)?,
-        HostedPlatform::TogetherAi
-        | HostedPlatform::Groq
-        | HostedPlatform::Perplexity
-        | HostedPlatform::NvidiaNim => {
-            let mut wire = call.headers.clone().unwrap_or_default();
-            wire.insert(
-                String::from("Authorization"),
-                format!("Bearer {}", key.expose_secret()),
-            );
-            if !wire.contains_key("Content-Type") && !wire.contains_key("content-type") {
-                wire.insert(
-                    String::from("Content-Type"),
-                    String::from("application/json"),
-                );
-            }
-            wire
+        Cloudflare => {
+            let given = entries.clone().into_iter().collect();
+            let validated = cloudflare_chat::validate_environment(given, Some(key))
+                .map_err(|_error| OperationError::MissingApiKey)?;
+            merge_header_entries(entries, &validated)
         }
+        Perplexity | NvidiaNim if !experimental => {
+            return sdk_headers_from_entries(Some(key), entries, false);
+        }
+        TogetherAi | Groq | Perplexity | NvidiaNim => return validated_wire_headers(key, entries),
     };
-    Ok(wire)
+    let mut headers = HeaderMap::new();
+    insert_sources(&mut headers, merged_sources(Headers::new(), &wire))?;
+    Ok(headers)
 }

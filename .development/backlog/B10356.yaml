@@ -2,7 +2,7 @@ id: B10356
 milestone: M8 platform
 title: /v1/responses runs the proxy's call hooks, and its full-reply success log waits for the post-call hook when guardrails are active
 status: todo
-depends_on: [B10354, B8803, B10334]
+depends_on: [B8803, B10334, B10349]
 file: tasks/B10356-responses-call-hooks.yaml
 covers: []
 parent: B8666

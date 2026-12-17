@@ -1,7 +1,7 @@
 id: B10305
 title: Alice, Onyx, OpenAI moderation, Noma v2, Ovalix, MCP JWT signer, Rubrik, Azure and Agent 365 guardrails run as held guardrails
 description: >-
-  Ten guardrail kinds still answer `DispatchError::NotBuilt` in vendors.rs after B10304: Alice, Onyx,
+  Ten guardrail kinds still answer `ClassBuildError::NotBuilt` in vendors.rs after B10304: Alice, Onyx,
   OpenaiModeration, NomaV2, Ovalix, McpJwtSigner and Rubrik from B10300's fourth NotBuilt group, and
   AzurePromptShield, AzureTextModerations and Agent365 from its third. The third group came to about a thousand lines
   of work, so its three smallest kinds moved here and B10306 builds the rest of it. Each class is ported in
@@ -9,12 +9,13 @@ description: >-
   under crates/betterlite-server-guardrails/src/guardrail_dispatch/ unless they say otherwise.
 
 
-  Where. scan_vendors.rs holds `pub mod error;`, one `mod` per vendor file in scan_vendors/ (alice.rs, onyx.rs,
+  Where. scan_vendors.rs holds one `mod` per vendor file in scan_vendors/ (alice.rs, onyx.rs,
   openai_moderation.rs, noma_v2.rs, ovalix.rs, jwt_signer.rs, rubrik.rs, azure.rs, agent_365.rs) and `#[cfg(test)]
-  mod tests;`. Declare `mod scan_vendors;` in guardrail_dispatch.rs, add `#[error(transparent)] ScanVendor(#[from]
-  scan_vendors::error::ScanVendorError)` to DispatchError, and in vendors.rs move the ten kinds out of the NotBuilt
-  list into arms that call `scan_vendors::<vendor>::build(self, args, base)`. Each build returns a `Build` whose
-  LiveGuardrail is `Vendor(Box<dyn VendorHook>)` with LiteLLM's class name and the overrides its class defines.
+  mod tests;`. Declare `mod scan_vendors;` in guardrail_dispatch.rs, add `#[error(transparent)] ScanVendor(#[from] ScanVendorError)` to ClassBuildError, with
+  ScanVendorError in betterlite-guardrails guardrail_registry/classes/scan_vendor_error.rs (declared in classes.rs, with a
+  skips_startup its ClassBuildError arm calls, as B10300's four are; it wraps only types betterlite-guardrails can see), and in vendors.rs move the ten kinds out of the NotBuilt
+  list into arms that call `scan_vendors::<vendor>::build(self, args, base)`. Each build returns a
+  LiveGuardrail that is `Vendor(Box<dyn VendorHook>)` with LiteLLM's class name and the overrides its class defines.
 
 
   Two shared pieces. Onyx, OpenAI moderation and Noma v2 take a `reqwest::ClientBuilder` and build their own client
@@ -75,7 +76,8 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/**
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/collected.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
-    - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/scan_vendor_error.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/test_ports.rs
     - crates/betterlite/src/lifespan/guardrail_classes.rs
