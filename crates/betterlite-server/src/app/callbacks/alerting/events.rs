@@ -46,7 +46,7 @@ pub struct SlackAlertingEvents {
 
 impl SlackAlertingEvents {
     pub async fn async_log_success_event(&self, call: &SuccessfulCall<'_>) {
-        let deployment_id = deployment_id(call.litellm_params);
+        let deployment_id = model_info_id(call.litellm_params);
         let cache = DailyMetricsCache {
             cache: self.logging.internal_usage_cache(),
             event: LoggedEvent::Success,
@@ -61,7 +61,7 @@ impl SlackAlertingEvents {
     }
 
     pub async fn async_log_failure_event(&self, call: &FailedCall<'_>) {
-        let deployment_id = deployment_id(call.litellm_params);
+        let deployment_id = model_info_id(call.litellm_params);
         let alert_types = self.logging.alert_types();
         if alert_types.contains(&AlertType::DailyReports) {
             let cache = DailyMetricsCache {
@@ -101,7 +101,7 @@ impl SlackAlertingEvents {
 }
 
 // model_info.get("id", "") inside litellm_params, "" when either level is missing or null
-fn deployment_id(litellm_params: &JsonObject) -> String {
+fn model_info_id(litellm_params: &JsonObject) -> String {
     let Some(Json::Object(model_info)) = litellm_params.get("model_info") else {
         return String::new();
     };

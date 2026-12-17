@@ -76,8 +76,7 @@ async fn success_without_daily_reports_records_nothing() {
 #[tokio::test]
 async fn success_without_a_model_info_id_records_under_the_empty_id() {
     let logging = logging(vec![AlertType::DailyReports]);
-    let params = call_params(DEPLOYMENT_ID);
-    let mut without_id = params.clone();
+    let mut without_id = call_params(DEPLOYMENT_ID);
     without_id.shift_remove("model_info");
     events(&logging, routers())
         .async_log_success_event(&SuccessfulCall {

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Sub as _;
 use std::sync::Arc;
 
 use betterlite_config::sections::alert_settings::types::AlertType;
@@ -195,7 +196,7 @@ fn the_outage_clock_reads_unix_seconds() {
     let seconds = SystemOutageClock.now_unix_seconds();
     let now = num_traits::cast::<i64, f64>(Utc::now().timestamp()).unwrap();
     assert!(
-        (seconds - now).abs() < 5.0_f64,
+        seconds.sub(now).abs() < 5.0_f64,
         "{seconds} is not near {now}"
     );
 }
