@@ -84,6 +84,8 @@ pub fn prompt_cache_hook(usage_cache: Arc<DualCache<LocalMemoryOps>>) -> PromptC
 
 #[async_trait]
 impl ProxyCallback for PromptCacheHook {
+    // HookOverrides::default() is this same all-false value, so a body mutant returns the same struct
+    #[cfg_attr(test, mutants::skip)]
     fn overrides(&self) -> HookOverrides {
         INERT_OVERRIDES
     }
@@ -115,6 +117,8 @@ impl CallbackLogger for PromptCacheHook {
         self.logger.callback_name()
     }
 
+    // the logger always reads call details, so returning true is indistinguishable from the delegation
+    #[cfg_attr(test, mutants::skip)]
     fn reads_call_details(&self) -> bool {
         self.logger.reads_call_details()
     }
