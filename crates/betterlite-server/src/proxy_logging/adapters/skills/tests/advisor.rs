@@ -10,6 +10,7 @@ use betterlite_core::api::skills::wiring::messages::MessagesDispatchService as _
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::StreamExt as _;
+use futures_util::stream::empty;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
@@ -64,7 +65,7 @@ impl MessagesDispatch for MissingModelDispatch {
 struct StreamingDispatch;
 
 fn streaming_outcome() -> MessagesOutcome {
-    let items: ItemStream = futures_util::stream::empty().boxed();
+    let items: ItemStream = empty().boxed();
     MessagesOutcome::Stream {
         source: SharedSource {
             items,
