@@ -175,9 +175,11 @@ fn armor_build_errors_map_and_skip_startup() {
     ));
     assert!(timeout_error.skips_startup());
 
-    let mut settings = GuardrailSettings::default();
-    settings.supported_event_hooks = Some(vec![GuardrailEventHooks::PreCall]);
-    settings.event_hook = Some(LitellmParamsMode::One("post_call".to_owned()));
+    let settings = GuardrailSettings {
+        supported_event_hooks: Some(vec![GuardrailEventHooks::PreCall]),
+        event_hook: Some(LitellmParamsMode::One("post_call".to_owned())),
+        ..GuardrailSettings::default()
+    };
     let invalid = GuardrailBase::new(settings, false).unwrap();
     let mut strict = ports();
     strict.strict_modes = true;
@@ -662,7 +664,7 @@ async fn armor_each_guardrail_keeps_its_own_token_source() {
     let params = config(&fixture.endpoint, Some(CREDENTIALS), &[]);
     let executor = Arc::new(FakeExecutor::scripted(vec!["token-a", "token-b"]));
     let mut settings = ports();
-    let executor_port: Arc<dyn CredentialExecutor> = executor.clone();
+    let executor_port: Arc<dyn CredentialExecutor> = Arc::clone(&executor);
     settings.vertex.executor = executor_port;
     let (held, store) = runtime(settings);
     install(&held, "first", &params).await;
@@ -824,8 +826,8 @@ async fn armor_stream_preserves_existing_applied_guardrails() {
     let chunks = json_items(json_values(CHAT_STREAM));
     let output = stream_through(&guard.live, &mut data, chunks.clone()).await;
     assert_eq!(output, chunks);
-    assert!(data.get("metadata").is_none());
-    let bucket = data.get("litellm_metadata").unwrap();
+    assert!(!data.contains_key("metadata"));
+    let bucket = &data["litellm_metadata"];
     assert_eq!(at(bucket, "custom"), Some(&GuardrailValue::Boolean(true)));
     assert_eq!(
         applied_names(&data, "litellm_metadata"),
@@ -848,7 +850,7 @@ async fn armor_stream_replaces_non_list_applied_guardrails() {
         applied_names(&data, "metadata"),
         vec!["guard-armor".to_owned()]
     );
-    let bucket = data.get("metadata").unwrap();
+    let bucket = &data["metadata"];
     assert_eq!(at(bucket, "keep"), Some(&GuardrailValue::SignedInteger(1)));
 }
 

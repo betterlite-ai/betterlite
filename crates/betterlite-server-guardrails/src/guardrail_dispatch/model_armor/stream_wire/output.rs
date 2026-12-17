@@ -23,9 +23,9 @@ fn item_text<'value>(item: &'value GuardrailValue, key: &str) -> Option<&'value 
 }
 
 fn degenerate_call_id(call_id: &str) -> bool {
-    call_id.strip_prefix("call_").is_some_and(|rest| {
-        !rest.is_empty() && rest.chars().all(|character| character.is_numeric())
-    })
+    call_id
+        .strip_prefix("call_")
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(char::is_numeric))
 }
 
 fn tool_id(item: &GuardrailValue) -> String {

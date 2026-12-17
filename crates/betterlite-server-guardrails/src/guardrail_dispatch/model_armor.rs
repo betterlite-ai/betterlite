@@ -3,7 +3,7 @@ mod hook;
 mod stream_flow;
 mod stream_wire;
 mod tests;
-pub mod tokens;
+pub(crate) mod tokens;
 
 use std::sync::Arc;
 use std::time::Duration;

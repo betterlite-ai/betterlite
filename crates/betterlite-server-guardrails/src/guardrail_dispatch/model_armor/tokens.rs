@@ -1,4 +1,4 @@
-pub mod error;
+pub(crate) mod error;
 mod tests;
 
 use std::fmt::{Debug, Formatter, Result as FmtResult};
@@ -19,7 +19,7 @@ use tokio_util::task::TaskTracker;
 use error::ArmorTokenError;
 
 // VertexBase.__init__ runs once per ModelArmorGuardrail, so each source keeps its own cache and token
-pub struct VertexArmorTokens {
+pub(crate) struct VertexArmorTokens {
     credentials: Option<SecretString>,
     project_id: Option<String>,
     refresh: CredentialRefresh,
@@ -27,7 +27,7 @@ pub struct VertexArmorTokens {
 
 impl VertexArmorTokens {
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         credentials: Option<SecretString>,
         project_id: Option<String>,
         clock: Arc<dyn CredentialClock>,

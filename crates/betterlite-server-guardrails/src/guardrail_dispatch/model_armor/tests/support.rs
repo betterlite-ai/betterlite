@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
+use std::str::from_utf8;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
@@ -87,7 +88,7 @@ struct SentPrompt {
 }
 
 async fn handle(State(state): State<Arc<FixtureState>>, uri: Uri, body: Bytes) -> Response {
-    let body_text = std::str::from_utf8(&body).unwrap().to_owned();
+    let body_text = from_utf8(&body).unwrap().to_owned();
     state.recorded.lock().unwrap().push(Recorded {
         path: uri.path().to_owned(),
         body: body_text,
@@ -192,7 +193,10 @@ impl RecordingSink {
 
 impl GuardrailSpanSink for RecordingSink {
     fn emit(&self, record: &GuardrailInvocationRecord) -> Result<(), GuardrailSpanError> {
-        self.records.lock().unwrap().push(record.clone());
+        self.records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(record.clone());
         Ok(())
     }
 }
@@ -229,8 +233,8 @@ pub(super) fn config(
         GuardrailValue::Boolean(true),
     );
     fields.insert("fail_on_error".to_owned(), GuardrailValue::Boolean(true));
-    if let Some(credentials) = credentials {
-        fields.insert("credentials".to_owned(), text(credentials));
+    if let Some(credential_text) = credentials {
+        fields.insert("credentials".to_owned(), text(credential_text));
     }
     for (override_key, override_value) in overrides {
         fields.insert((*override_key).to_owned(), override_value.clone());
@@ -249,9 +253,9 @@ pub(super) async fn armor_for(
     let sink = Arc::new(RecordingSink::default());
     let executor = Arc::new(FakeExecutor::scripted(tokens));
     let mut settings = ports();
-    let sink_port: Arc<dyn GuardrailSpanSink + Send + Sync> = sink.clone();
+    let sink_port: Arc<dyn GuardrailSpanSink + Send + Sync> = Arc::clone(&sink);
     settings.sink = sink_port;
-    let executor_port: Arc<dyn CredentialExecutor> = executor.clone();
+    let executor_port: Arc<dyn CredentialExecutor> = Arc::clone(&executor);
     settings.vertex.executor = executor_port;
     let (held, store) = runtime(settings);
     install(&held, "armor", &params).await;
@@ -335,7 +339,7 @@ pub(super) fn stream_text(item: &StreamItem) -> &str {
     let StreamItem::Bytes(bytes) = item else {
         panic!("expected a byte stream item");
     };
-    std::str::from_utf8(bytes).unwrap()
+    from_utf8(bytes).unwrap()
 }
 
 pub(super) fn joined_text(items: &[StreamItem]) -> String {

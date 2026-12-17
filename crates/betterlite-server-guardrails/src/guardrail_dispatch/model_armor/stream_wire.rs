@@ -4,7 +4,6 @@ mod emit;
 mod errors;
 mod output;
 
-use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -105,15 +104,12 @@ impl StreamWire for ArmorStreamWire<'_> {
         is_sse_error_stream(&items)
     }
 
-    fn assemble_chat(&self, chunks: &[Chunk]) -> impl Future<Output = Option<Assembly>> + Send {
-        async move { assembly::assemble_chat(chunks) }
+    async fn assemble_chat(&self, chunks: &[Chunk]) -> Option<Assembly> {
+        assembly::assemble_chat(chunks)
     }
 
-    fn assemble_anthropic(
-        &self,
-        chunks: &[Chunk],
-    ) -> impl Future<Output = Option<Assembly>> + Send {
-        async move { assembly::assemble_anthropic(chunks) }
+    async fn assemble_anthropic(&self, chunks: &[Chunk]) -> Option<Assembly> {
+        assembly::assemble_anthropic(chunks)
     }
 
     fn model_text(&self, body: &GuardrailValue) -> Result<String, StreamFailure> {
@@ -126,23 +122,18 @@ impl StreamWire for ArmorStreamWire<'_> {
         output::output_parts(item, index)
     }
 
-    fn scan(
-        &self,
-        content: &str,
-    ) -> impl Future<Output = Result<GuardrailValue, ScanFailure<StreamFailure>>> + Send {
-        async move {
-            match self
-                .transport
-                .make_model_armor_request(Some(content), Source::ModelResponse, None)
-                .await
-            {
-                Ok(armor) => Ok(armor.body),
-                Err(ArmorCallError::Api(error)) => Err(ScanFailure::Api {
-                    detail: error.detail,
-                }),
-                Err(ArmorCallError::Transport(error)) => {
-                    Err(ScanFailure::Unexpected(StreamFailure::Transport(error)))
-                }
+    async fn scan(&self, content: &str) -> Result<GuardrailValue, ScanFailure<StreamFailure>> {
+        match self
+            .transport
+            .make_model_armor_request(Some(content), Source::ModelResponse, None)
+            .await
+        {
+            Ok(armor) => Ok(armor.body),
+            Err(ArmorCallError::Api(error)) => Err(ScanFailure::Api {
+                detail: error.detail,
+            }),
+            Err(ArmorCallError::Transport(error)) => {
+                Err(ScanFailure::Unexpected(StreamFailure::Transport(error)))
             }
         }
     }
