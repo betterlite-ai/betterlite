@@ -210,20 +210,24 @@ pub fn production_credentials(
     } else {
         reader_token_auth
     };
-    let endpoints = &config.sections.database_urls.endpoints;
     Ok(MintedCredentials {
         minter: Arc::new(DatabaseTokenMinter { auth }),
         writer_token_auth,
         reader_token_auth,
-        writer_endpoint: WriterEndpoint {
-            host: endpoints.database_host.clone(),
-            port: endpoints.database_port.clone(),
-            user: endpoints.database_user.clone(),
-            name: endpoints.database_name.clone(),
-            schema: endpoints.database_schema.clone(),
-        },
+        writer_endpoint: writer_endpoint(config),
         clock: Arc::new(SystemClock),
     })
+}
+
+fn writer_endpoint(config: &Config) -> WriterEndpoint {
+    let endpoints = &config.sections.database_urls.endpoints;
+    WriterEndpoint {
+        host: endpoints.database_host.clone(),
+        port: endpoints.database_port.clone(),
+        user: endpoints.database_user.clone(),
+        name: endpoints.database_name.clone(),
+        schema: endpoints.database_schema.clone(),
+    }
 }
 
 const fn reject_conflicting_toggles(toggles: TokenToggles) -> Result<(), ProductionTokenError> {
