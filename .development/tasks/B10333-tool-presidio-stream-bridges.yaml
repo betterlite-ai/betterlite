@@ -63,7 +63,7 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
-    - crates/betterlite-server-guardrails/src/guardrail_dispatch/test_ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/test_ports.rs
     - crates/betterlite-guardrails/src/tool_permission_responses/reconstruct.rs
     - crates/betterlite-guardrails/src/tool_permission_responses.rs
     - crates/betterlite-bedrock/src/invoke_events.rs
