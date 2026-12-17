@@ -50,6 +50,15 @@ use crate::guardrails::unified_stream_hook::error::StreamHookError;
 
 const TOOL_RULES: &str = r#"{"guardrail":"tool_permission","mode":["pre_call","post_call"],"default_on":true,"default_action":"deny","on_disallowed_action":"rewrite","rules":[{"id":"block-shell","decision":"deny","tool_name":"shell"},{"id":"allow-read","decision":"allow","tool_name":"read"}]}"#;
 const PRESIDIO_OFFLINE: &str = r#"{"guardrail":"presidio","mode":"pre_call","default_on":true,"presidio_filter_scope":"output","presidio_analyzer_api_base":"https://presidio.invalid/","presidio_anonymizer_api_base":"https://presidio.invalid/"}"#;
+const OPENAI_TOOL_CHUNKS: [&str; 3] = [
+    r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":""}}]},"finish_reason":null}]}"#,
+    r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]},"finish_reason":null}]}"#,
+    r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+];
+const OPENAI_TEXT_CHUNKS: [&str; 2] = [
+    r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello "},"finish_reason":null}]}"#,
+    r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"Alice"},"finish_reason":"stop"}]}"#,
+];
 
 type Outputs = Vec<Result<StreamOutput, StreamHookError<StreamWrapError>>>;
 
@@ -286,25 +295,8 @@ fn first_choice(chunk: &Object) -> &GuardrailValue {
     choice
 }
 
-fn openai_tool_chunks() -> Vec<StreamItem> {
-    [
-        r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"shell","arguments":""}}]},"finish_reason":null}]}"#,
-        r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]},"finish_reason":null}]}"#,
-        r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
-    ]
-    .into_iter()
-    .map(json_item)
-    .collect()
-}
-
-fn openai_text_chunks() -> Vec<StreamItem> {
-    [
-        r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello "},"finish_reason":null}]}"#,
-        r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-test","choices":[{"index":0,"delta":{"content":"Alice"},"finish_reason":"stop"}]}"#,
-    ]
-    .into_iter()
-    .map(json_item)
-    .collect()
+fn json_items(rows: &[&str]) -> Vec<StreamItem> {
+    rows.iter().copied().map(json_item).collect()
 }
 
 fn sse_frames(frames: &[String]) -> String {
@@ -317,15 +309,15 @@ fn sse_frames(frames: &[String]) -> String {
     stream
 }
 
-fn anthropic_tool_stream(tool_name: &str) -> String {
+fn anthropic_stream(block_start: &str, delta: &str, stop_reason: &str) -> String {
     let frames = vec![
-        r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","usage":{"input_tokens":10,"output_tokens":1}}}"#.to_owned(),
-        format!(
-            r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"toolu_0","name":"{tool_name}","input":{{}}}}}}"#
-        ),
-        r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"ls\"}"}}"#.to_owned(),
+        r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}"#.to_owned(),
+        block_start.to_owned(),
+        delta.to_owned(),
         r#"{"type":"content_block_stop","index":0}"#.to_owned(),
-        r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#.to_owned(),
+        format!(
+            r#"{{"type":"message_delta","delta":{{"stop_reason":"{stop_reason}","stop_sequence":null}},"usage":{{"output_tokens":5}}}}"#
+        ),
         r#"{"type":"message_stop"}"#.to_owned(),
     ];
     sse_frames(&frames)
@@ -333,17 +325,14 @@ fn anthropic_tool_stream(tool_name: &str) -> String {
 
 fn anthropic_text_stream(value: &str) -> String {
     let quoted = serde_json::to_string(value).expect("a JSON string");
-    let frames = vec![
-        r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-test","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}"#.to_owned(),
-        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#.to_owned(),
-        format!(
-            r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":{quoted}}}}}"#
-        ),
-        r#"{"type":"content_block_stop","index":0}"#.to_owned(),
-        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":5}}"#.to_owned(),
-        r#"{"type":"message_stop"}"#.to_owned(),
-    ];
-    sse_frames(&frames)
+    let delta = format!(
+        r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":{quoted}}}}}"#
+    );
+    anthropic_stream(
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+        &delta,
+        "end_turn",
+    )
 }
 
 fn emitted_bytes(items: &[StreamItem]) -> String {
@@ -404,21 +393,21 @@ async fn probe_analyze(
     }
 }
 
-async fn probe_anonymize(
-    State(_seen): State<Arc<Mutex<Vec<String>>>>,
-    Json(request): Json<AnonymizeRequest>,
-) -> Json<AnonymizeReply> {
-    let masked = if request.text == "Hello Alice" {
-        "Hello <PERSON>".to_owned()
-    } else {
-        request.text
-    };
+async fn probe_anonymize(Json(request): Json<AnonymizeRequest>) -> Json<AnonymizeReply> {
     Json(AnonymizeReply {
-        text: masked,
+        text: mask_text(&request.text),
         items: vec![AnonymizedItem {
             entity_type: "PERSON",
         }],
     })
+}
+
+fn mask_text(text: &str) -> String {
+    if text == "Hello Alice" {
+        "Hello <PERSON>".to_owned()
+    } else {
+        text.to_owned()
+    }
 }
 
 struct ProbeServer {
@@ -560,7 +549,10 @@ async fn bridge_tool_permission_denies_streamed_tool_call() {
     let callback = installed_callback("tools", TOOL_RULES).await;
     let outputs = run_hook(
         &callback,
-        openai_tool_chunks().into_iter().map(Ok).collect(),
+        json_items(&OPENAI_TOOL_CHUNKS)
+            .into_iter()
+            .map(Ok)
+            .collect(),
         &mut Object::new(),
     )
     .await;
@@ -595,7 +587,11 @@ async fn bridge_tool_permission_denies_streamed_tool_call() {
 #[tokio::test]
 async fn bridge_tool_permission_streams_allowed_tool_call_unchanged() {
     let callback = installed_callback("tools", TOOL_RULES).await;
-    let stream = anthropic_tool_stream("read");
+    let stream = anthropic_stream(
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_0","name":"read","input":{}}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"ls\"}"}}"#,
+        "tool_use",
+    );
     let outputs = run_hook(
         &callback,
         vec![Ok(StreamItem::Bytes(stream.clone().into_bytes()))],
@@ -631,7 +627,10 @@ async fn bridge_presidio_masks_entity_in_openai_stream() {
     let mut data = object(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
     let outputs = run_hook(
         &callback,
-        openai_text_chunks().into_iter().map(Ok).collect(),
+        json_items(&OPENAI_TEXT_CHUNKS)
+            .into_iter()
+            .map(Ok)
+            .collect(),
         &mut data,
     )
     .await;
