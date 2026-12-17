@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use betterlite_config::sections::database_startup::startup::StartupSettings;
 use betterlite_db::database_refresh::handle::PoolHandle as _;
 use betterlite_db::database_refresh::native::NativePool;
+use betterlite_db::database_refresh::native_recreate::NativePoolRecreate as _;
 use betterlite_db::database_refresh_loop::minting::{TokenMinter, assemble_refresh_url};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::database_tokens::endpoint::{IAMEndpoint, parse_iam_endpoint_from_url};
@@ -167,20 +168,12 @@ async fn start_pools(
     });
     let shared: Arc<dyn PoolCredentials> = Arc::<RecordingCredentials>::clone(&credentials);
     let availability = Arc::new(Availability::default());
-    let settings = StartupSettings {
-        database_url: Some(writer.clone()),
-        ..pinned()
-    };
     let inputs = PoolInputs {
         credentials: Some(shared),
         reader_url: reader.cloned(),
         availability: Arc::clone(&availability),
     };
-    let database = NativeDatabase::<ScriptedStartup>::with_startup(
-        Arc::new(ScriptedStartup::new()),
-        settings,
-        inputs,
-    );
+    let database = database_on(writer, inputs);
     let (log_file, guard) = capture_log();
     let running = database.start().await;
     drop(guard);
@@ -372,4 +365,79 @@ async fn token_reader_opens_on_a_pre_minted_url() {
     running.shutdown().await;
     writer.close_async().await.unwrap();
     reader.close_async().await.unwrap();
+}
+
+fn default_inputs(availability: &Arc<Availability>, reader: Option<&SecretString>) -> PoolInputs {
+    PoolInputs {
+        credentials: None,
+        reader_url: reader.cloned(),
+        availability: Arc::clone(availability),
+    }
+}
+
+fn database_on(writer: &SecretString, inputs: PoolInputs) -> NativeDatabase<ScriptedStartup> {
+    let settings = StartupSettings {
+        database_url: Some(writer.clone()),
+        ..pinned()
+    };
+    NativeDatabase::<ScriptedStartup>::with_startup(
+        Arc::new(ScriptedStartup::new()),
+        settings,
+        inputs,
+    )
+}
+
+#[tokio::test]
+async fn default_credentials_recreate_each_pool_on_its_url() {
+    let writer = database().await;
+    let reader = database().await;
+    let writer_url = writer.options.url.clone();
+    let reader_url = reader.options.url.clone();
+    let availability = Arc::new(Availability::default());
+    let inputs = default_inputs(&availability, Some(&reader_url));
+    let running = database_on(&writer_url, inputs)
+        .start()
+        .await
+        .expect("both pools open");
+    let replica = running.reader.as_ref().expect("the reader pool");
+    replica
+        .refresh
+        .recreate()
+        .await
+        .expect("the reader reopens on its configured URL");
+    assert_eq!(replica.pool.observe().generation, 1);
+    assert_eq!(database_of(&replica.pool).await, fixture_name(&reader));
+    let writer_pool = running.pool.as_ref().expect("the writer pool");
+    let writer_refresh = running.refresh.as_ref().expect("the writer refresh");
+    writer_refresh
+        .recreate()
+        .await
+        .expect("the writer reopens on its configured URL");
+    assert_eq!(writer_pool.observe().generation, 1);
+    assert_eq!(database_of(writer_pool).await, fixture_name(&writer));
+    running.shutdown().await;
+    writer.close_async().await.unwrap();
+    reader.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn reader_status_decides_a_refused_writer_without_a_reader() {
+    let live = database().await;
+    let refused = missing_database(&live.options.url);
+    let availability = Arc::new(Availability::default());
+    let alone = database_on(&refused, default_inputs(&availability, None))
+        .start()
+        .await;
+    let Err(error) = alone else {
+        panic!("a refused writer without a reader fails start");
+    };
+    assert!(matches!(error, StartupError::Pool { .. }), "{error}");
+    let carried = database_on(&refused, default_inputs(&availability, None))
+        .with_reader_status(true)
+        .start()
+        .await
+        .expect("a connected lifecycle reader carries start past a refused writer");
+    assert!(availability.writer_unavailable.load(Ordering::SeqCst));
+    carried.shutdown().await;
+    live.close_async().await.unwrap();
 }

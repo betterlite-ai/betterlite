@@ -2,16 +2,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use secrecy::{ExposeSecret as _, SecretString};
-use tokio::task::JoinSet;
+use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
+use tracing::subscriber::set_default;
 
 use crate::database_refresh::access::RefreshTrigger;
+use crate::database_refresh::handle::PoolHandle as _;
 use crate::database_refresh::native::NativePoolError;
 use crate::database_refresh::native_recreate::NativePoolRecreate as _;
 use crate::database_refresh::replacement::ReplacementError;
 use crate::database_refresh_loop::minting::{NoTokenMinter, assemble_refresh_url};
 use crate::database_refresh_loop::port::RefreshError;
-use crate::database_refresh_loop::tests::fixtures::fakes::{lock, slot_url, utc};
+use crate::database_refresh_loop::tests::fixtures::fakes::{lock, secret, slot_url, utc};
+use crate::database_refresh_loop::tests::fixtures::logs::capture_logs;
 use crate::database_refresh_loop::tests::fixtures::postgres::{
     PasswordMinter, ServingSpec, database_fixture, database_name, raw_password, serving_loop,
     session_database, writer_endpoint_from,
@@ -19,15 +22,19 @@ use crate::database_refresh_loop::tests::fixtures::postgres::{
 use crate::database_tokens::endpoint::parse_iam_endpoint_from_url;
 use crate::database_tokens::expiry::TokenAuthKind;
 
-fn password_spec(url: &SecretString, minted_from: &SecretString) -> ServingSpec<PasswordMinter> {
+// the minter sits behind an Arc as MintedCredentials shares it, so the forwarding impl is the one that mints
+fn password_spec(
+    url: &SecretString,
+    minted_from: &SecretString,
+) -> ServingSpec<Arc<PasswordMinter>> {
     ServingSpec {
         url: url.clone(),
         token_auth: Some(TokenAuthKind::Rds),
         iam_endpoint: None,
         endpoint: writer_endpoint_from(minted_from.expose_secret()),
-        minter: PasswordMinter {
+        minter: Arc::new(PasswordMinter {
             password: raw_password(minted_from.expose_secret()),
-        },
+        }),
     }
 }
 
@@ -187,4 +194,33 @@ async fn serving_recreate_mints_for_a_token_pool_and_reuses_the_url_otherwise() 
     missing_pool.generation.pool.close();
     first.close_async().await.unwrap();
     second.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn serving_loop_starts_only_for_a_token_pool() {
+    let url = secret("postgresql://betterlite:secret@unreachable.example:5432/betterlite");
+    let token_pool = serving_loop(password_spec(&url, &url));
+    let (logs, subscriber) = capture_logs();
+    let guard = set_default(subscriber);
+    token_pool.start();
+    yield_now().await;
+    assert!(token_pool.has_task());
+    token_pool.stop().await.expect("the token loop stops");
+    drop(guard);
+    assert!(logs.has(
+        "INFO",
+        "[writer] Started RDS IAM token proactive refresh background task"
+    ));
+    assert!(logs.has(
+        "INFO",
+        "[writer] Stopped RDS IAM token refresh background task"
+    ));
+    let mut plain_spec = password_spec(&url, &url);
+    plain_spec.token_auth = None;
+    let plain_pool = serving_loop(plain_spec);
+    plain_pool.start();
+    yield_now().await;
+    assert!(!plain_pool.has_task());
+    token_pool.generation.pool.close();
+    plain_pool.generation.pool.close();
 }
