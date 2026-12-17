@@ -402,8 +402,8 @@ impl Harness {
             gated: gated.iter().map(|name| (*name).to_owned()).collect(),
             streamed_from: Arc::clone(&self.streamed_from),
         };
-        let success: Arc<dyn DeferredSuccess> = Arc::clone(&self.success);
-        let worker: Arc<dyn StreamLoggingQueue> = Arc::clone(&self.queue);
+        let success: Arc<dyn DeferredSuccess> = Arc::<RecordedSuccess>::clone(&self.success);
+        let worker: Arc<dyn StreamLoggingQueue> = Arc::<RecordedQueue>::clone(&self.queue);
         arm_deferred_stream_dispatch(StreamArm {
             producer,
             route_type,

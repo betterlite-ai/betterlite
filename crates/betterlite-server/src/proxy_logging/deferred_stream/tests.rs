@@ -43,7 +43,7 @@ fn replaced() -> JsonValue {
 }
 
 fn callback(hooked: &Arc<Hooked>) -> Arc<dyn ProxyCallback> {
-    Arc::clone(hooked)
+    Arc::<Hooked>::clone(hooked)
 }
 
 fn parked(harness: &Harness) -> &dyn ParkedStreamLogging {

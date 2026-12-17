@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamCompletion};
-use betterlite_logging::passthrough_stream_lifecycle::ports::{StreamLoggingQueue, StreamWork};
+use betterlite_logging::passthrough_stream_lifecycle::ports::{
+    StreamLoggingJob, StreamLoggingQueue, StreamWork,
+};
 use betterlite_logging::worker::Admission;
 use tokio_util::task::TaskTracker;
 
@@ -67,21 +69,25 @@ impl StreamCompletion for DeferredCompletion {
             // LiteLLM's two-argument closure cannot take a Job, so the Job's own log runs instead of being lost
             (Self::Chat(_), ParkedArgs::Job(job)) => job.work,
             (Self::Native(native), ParkedArgs::Job(job)) => {
-                let worker = Arc::clone(&native.worker);
-                Box::pin(async move {
-                    if let Admission::Rejected(reason) = worker.submit(job) {
-                        tracing::warn!(
-                            ?reason,
-                            "the deferred stream log was dropped: the logging worker rejected it"
-                        );
-                    }
-                })
+                enqueued_job(Arc::clone(&native.worker), job)
             }
             (Self::Native(native), ParkedArgs::Assembled(assembled)) => {
                 logged_success(&native.success, assembled.response, assembled.cache_hit)
             }
         }
     }
+}
+
+// the native closure's ensure_initialized_and_enqueue, run when the parked call fires
+fn enqueued_job(worker: Arc<dyn StreamLoggingQueue>, job: StreamLoggingJob) -> StreamWork {
+    Box::pin(async move {
+        if let Admission::Rejected(reason) = worker.submit(job) {
+            tracing::warn!(
+                ?reason,
+                "the deferred stream log was dropped: the logging worker rejected it"
+            );
+        }
+    })
 }
 
 // LiteLLM's _arm_deferred_stream_dispatch; the caller arms only when has_post_call_guardrails answers true
