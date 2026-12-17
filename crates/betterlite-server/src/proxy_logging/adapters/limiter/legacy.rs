@@ -10,7 +10,7 @@ pub(crate) mod slot;
 mod tests;
 
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution};
@@ -34,7 +34,7 @@ use indexmap::IndexMap;
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 
-use self::admitted::AdmittedCalls;
+use self::admitted::{AdmittedCalls, MAX_TRACKED_CALLS};
 use self::cache::LegacyDualCache;
 use self::catalog::HandleDeploymentLimitCatalog;
 use self::console::{BoundedVerboseConsole, MAX_PENDING_VERBOSE_LINES};
@@ -114,7 +114,10 @@ fn wire_limiter(
         admission,
         counters,
         catalog: Arc::clone(&catalog),
-        admitted: AdmittedCalls::default(),
+        admitted: AdmittedCalls {
+            ledger: Mutex::default(),
+            capacity: MAX_TRACKED_CALLS,
+        },
     });
     let proxy_hook: Arc<dyn ProxyCallback> = Arc::<LegacyHandler>::clone(&object);
     let success: Arc<dyn CallbackLogger> = Arc::<LegacyHandler>::clone(&object);

@@ -3,15 +3,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
-use betterlite_auth::auth_limit_inputs::account::account_limits;
 use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_principal_metadata::principal::logged_api_key;
 use betterlite_core::routes::CallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
+use betterlite_logging::logging_success::recognized::MCP_TOOL_CALL_TYPE;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::legacy_admission::error::LegacyAdmissionError;
 use betterlite_rate_limit::legacy_admission::{AdmissionRequest, LegacyAdmission};
@@ -29,7 +30,7 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::error::Leg
 
 use super::super::convert::write_hidden_headers;
 use super::super::error::proxy_error;
-use super::admitted::{AdmittedCalls, Settlement};
+use super::admitted::{AdmittedCalls, Logged, Settlement};
 use super::catalog::HandleDeploymentLimitCatalog;
 use super::events;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -101,8 +102,9 @@ impl ProxyCallback for LegacyHandler {
             );
         }
         let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
-        // the loggers find a request by the user_api_key in its metadata, and LiteLLM releases nothing without one
-        let key = account_limits(user_api_key_dict).hashed_api_key;
+        // the loggers find a request by the user_api_key in its metadata: a session token's alias, else the key hash
+        let principal = events::principal_facts(user_api_key_dict);
+        let key = logged_api_key(&principal);
         if let Err(error) = outcome {
             if let Some(refused_key) = key {
                 self.admitted.refuse(refused_key, call_id);
@@ -165,7 +167,11 @@ impl CallbackLogger for LegacyHandler {
         event: Arc<LoggerEvent>,
         call: Arc<SuccessCall>,
     ) -> Result<(), LoggerError> {
-        let call_id = events::json_text(call.call_details.get("litellm_call_id"));
+        let logged = Logged {
+            call_id: events::json_text(call.call_details.get("litellm_call_id")),
+            tool_call: event.payload.call_type == MCP_TOOL_CALL_TYPE,
+            settlement: Settlement::Success,
+        };
         let key = events::json_text(event.litellm_metadata.get("user_api_key"));
         let metadata = events::success_metadata(&event.litellm_metadata);
         let model_group = events::model_group(&call);
@@ -181,29 +187,34 @@ impl CallbackLogger for LegacyHandler {
         };
         log_success_event(&self.admission.handler, self.counters.as_ref(), &success).await;
         // LiteLLM settles the request count in this logger alone, so its admission ends here
-        if let Some(settled_key) = key {
-            let _settled = self
-                .admitted
-                .settle(settled_key, call_id, Settlement::Success);
-        }
+        let Some(settled_key) = key else {
+            self.admitted.retire(logged);
+            return Ok(());
+        };
+        let _settled = self.admitted.settle(settled_key, logged);
         Ok(())
     }
 
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         let payload = &event.payload;
-        let call_id = payload
-            .litellm_call_id
-            .as_deref()
-            .unwrap_or(payload.id.as_str());
+        let logged = Logged {
+            call_id: Some(
+                payload
+                    .litellm_call_id
+                    .as_deref()
+                    .unwrap_or(payload.id.as_str()),
+            ),
+            tool_call: payload.call_type == MCP_TOOL_CALL_TYPE,
+            settlement: Settlement::Failure,
+        };
         let (user_api_key, global_max_parallel_requests) =
             events::failure_metadata(&event.litellm_metadata);
         let Some(key) = user_api_key else {
+            // LiteLLM releases nothing without the key, but the request is over all the same
+            self.admitted.retire(logged);
             return Ok(());
         };
-        if !self
-            .admitted
-            .settle(key, Some(call_id), Settlement::Failure)
-        {
+        if !self.admitted.settle(key, logged) {
             return Ok(());
         }
         let failure = FailureEvent {
