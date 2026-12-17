@@ -1,9 +1,13 @@
+use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::Config;
+use betterlite_context::dynamic_logging_cache::Clock;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::{MODEL_INFO_REFRESH_SECONDS, ModelList, ModelListCache};
@@ -12,12 +16,16 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::yield_now;
 use tokio::time::timeout;
 
 use super::super::ProductionStartup;
 use super::super::router::SharedModelListCache;
-use super::support::{detached_startup, environment_map, load_config};
+use super::lifespan_cases::{lifespan_inputs, run_shutdown};
+use super::support::{detached_startup, empty_resources, environment_map, load_config};
 use crate::lifespan::ports::StartupSteps as _;
+use crate::lifespan::production::CredentialSource;
+use crate::lifespan::startup as startup_lifespan;
 
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 const ONE_MODEL: &[u8] = br#"{"data":[{"id":"gpt-4o","context_length":4096}]}"#;
@@ -107,6 +115,12 @@ fn refresh_config(api_base: &str) -> Config {
     load_config(&source, &[])
 }
 
+fn install_model_cache(startup: &ProductionStartup, cache: Arc<dyn ModelListCache>) {
+    let mut resources = empty_resources();
+    resources.model_list_cache = Some(cache);
+    startup.install_resources(resources);
+}
+
 fn installed_router(
     startup: &ProductionStartup,
     config: &Config,
@@ -121,10 +135,9 @@ fn installed_router(
     }
     let router = ProxyRouter::build(parts).expect("the refresh router builds");
     let handle = Arc::new(RouterHandle::new(Some(router)));
-    *startup
-        .router
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Arc::clone(&handle);
+    let mut resources = empty_resources();
+    resources.router = Some(Arc::clone(&handle));
+    startup.install_resources(resources);
     handle
 }
 
@@ -143,10 +156,35 @@ fn model_list(id: &str) -> ModelList {
 
 fn fill_model_list_cache(cache: &SharedModelListCache, count: usize) {
     for index in 0..count {
-        let offset = Duration::from_secs(u64::try_from(index).unwrap());
-        let ttl = Duration::from_secs(60).saturating_add(offset);
-        cache.set(&format!("k{index}"), model_list("m"), ttl);
+        let seconds = 60_u64.saturating_add(u64::try_from(index).unwrap());
+        cache.set(
+            &format!("k{index}"),
+            model_list("m"),
+            Duration::from_secs(seconds),
+        );
     }
+}
+
+struct TestClock {
+    now: Mutex<f64>,
+}
+
+impl TestClock {
+    fn at(now: f64) -> Arc<Self> {
+        Arc::new(Self {
+            now: Mutex::new(now),
+        })
+    }
+
+    fn set(&self, now: f64) {
+        *self.now.lock().unwrap() = now;
+    }
+}
+
+fn clocked_cache(clock: &Arc<TestClock>) -> SharedModelListCache {
+    let shared = Arc::clone(clock);
+    let reader: Clock = Arc::new(move || *shared.now.lock().unwrap());
+    SharedModelListCache::with_clock(reader)
 }
 
 #[derive(Default)]
@@ -192,6 +230,7 @@ async fn router_refresh_discovers_limits_into_the_live_router() {
     let env = environment_map(&[]);
     let job = startup
         .router_refresh(&config, &env)
+        .await
         .unwrap()
         .expect("the refresh job exists");
     let ((), requests) = run_against_server(&listener, 1, 200, ONE_MODEL, job()).await;
@@ -208,6 +247,49 @@ async fn router_refresh_discovers_limits_into_the_live_router() {
 }
 
 #[tokio::test]
+async fn runner_refreshes_discovered_limits_into_the_installed_router() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let config = refresh_config(&base);
+    let startup = Arc::new(detached_startup());
+    let handle = installed_router(&startup, &config, false);
+    let mut inputs = lifespan_inputs(config, environment_map(&[]), Arc::clone(&startup));
+    let (launch, requests) = timeout(EXCHANGE_TIMEOUT, async {
+        tokio::join!(
+            startup_lifespan::run(&mut inputs),
+            serve(&listener, 1, 200, ONE_MODEL, ServeMode::Separate)
+        )
+    })
+    .await
+    .expect("the runner and its discovery request finish together");
+    let started = launch.expect("the lifespan starts");
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /v1/models HTTP/1.1"));
+    timeout(EXCHANGE_TIMEOUT, async {
+        loop {
+            if handle
+                .get()
+                .is_some_and(|router| router.discovery.get("dep-1").is_some())
+            {
+                break;
+            }
+            yield_now().await;
+        }
+    })
+    .await
+    .expect("the runner refresh discovers the deployment limits");
+    let router = handle.get().expect("the router stays installed");
+    let discovered = router
+        .discovery
+        .get("dep-1")
+        .expect("the discovered limits are stored");
+    assert_eq!(discovered.limits.max_tokens, Some(4096));
+    assert_eq!(discovered.limits.max_input_tokens, Some(4096));
+    assert_eq!(discovered.limits.max_output_tokens, Some(4096));
+    run_shutdown(&inputs, started).await;
+}
+
+#[tokio::test]
 async fn router_refresh_reads_named_credentials_from_the_current_snapshot() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -218,11 +300,14 @@ async fn router_refresh_reads_named_credentials_from_the_current_snapshot() {
         "sk-first",
     )])));
     let source = Arc::clone(&snapshot);
-    *startup.creds.lock().unwrap_or_else(PoisonError::into_inner) =
-        Arc::new(move || source.lock().unwrap().clone());
+    let credential_source: CredentialSource = Arc::new(move || source.lock().unwrap().clone());
+    let mut resources = empty_resources();
+    resources.credentials = Some(credential_source);
+    startup.install_resources(resources);
     let env = environment_map(&[]);
     let job = startup
         .router_refresh(&config, &env)
+        .await
         .unwrap()
         .expect("the refresh job exists");
     let ((), first) = run_against_server(&listener, 1, 200, ONE_MODEL, job()).await;
@@ -250,16 +335,13 @@ async fn router_refresh_caches_successful_lists_with_the_refresh_ttl() {
     let config = refresh_config(&base);
     let startup = detached_startup();
     let cache = Arc::new(RecordingCache::default());
-    let recording = Arc::clone(&cache);
-    let injected: Arc<dyn ModelListCache> = recording;
-    *startup
-        .models
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = injected;
+    let injected: Arc<dyn ModelListCache> = Arc::clone(&cache);
+    install_model_cache(&startup, injected);
     let handle = installed_router(&startup, &config, false);
     let env = environment_map(&[]);
     let job = startup
         .router_refresh(&config, &env)
+        .await
         .unwrap()
         .expect("the refresh job exists");
     let work = async {
@@ -289,16 +371,13 @@ async fn router_refresh_caches_failed_lists_with_the_failure_ttl() {
     let config = refresh_config(&base);
     let startup = detached_startup();
     let cache = Arc::new(RecordingCache::default());
-    let recording = Arc::clone(&cache);
-    let injected: Arc<dyn ModelListCache> = recording;
-    *startup
-        .models
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = injected;
+    let injected: Arc<dyn ModelListCache> = Arc::clone(&cache);
+    install_model_cache(&startup, injected);
     let handle = installed_router(&startup, &config, false);
     let env = environment_map(&[]);
     let job = startup
         .router_refresh(&config, &env)
+        .await
         .unwrap()
         .expect("the refresh job exists");
     let work = async {
@@ -317,6 +396,7 @@ async fn router_refresh_rejects_an_invalid_proxy_environment_at_setup() {
     let env = environment_map(&[("DISABLE_AIOHTTP_TRUST_ENV", "maybe")]);
     let error = startup
         .router_refresh(&load_config("", &[]), &env)
+        .await
         .err()
         .expect("an invalid proxy flag is rejected");
     assert_eq!(error.step, "router_refresh");
@@ -329,14 +409,13 @@ async fn router_refresh_reuses_the_configured_http_client() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let config = refresh_config(&base);
     let startup = detached_startup();
-    *startup
-        .models
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Arc::new(NoCache);
+    let injected: Arc<dyn ModelListCache> = Arc::new(NoCache);
+    install_model_cache(&startup, injected);
     let handle = installed_router(&startup, &config, false);
     let mut env = environment_map(&[]);
     let job = startup
         .router_refresh(&config, &env)
+        .await
         .unwrap()
         .expect("the refresh job exists");
     env.insert("DISABLE_AIOHTTP_TRUST_ENV".to_owned(), "maybe".to_owned());
@@ -358,24 +437,63 @@ async fn router_refresh_reuses_the_configured_http_client() {
     );
 }
 
+#[tokio::test]
+async fn router_refresh_uses_the_injected_http_client_without_resolving_the_environment() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let config = refresh_config(&base);
+    let startup = detached_startup();
+    let handle = installed_router(&startup, &config, false);
+    let policy = Arc::new(ProxyPolicy {
+        no_proxy: String::new(),
+        primary: BTreeMap::new(),
+        fallback: BTreeMap::new(),
+        warnings: Vec::new(),
+    });
+    let mut client = ProxiedClient::outbound(&policy).expect("the injected client builds");
+    client.limits.header_bytes = 1;
+    let mut resources = empty_resources();
+    resources.http_client = Some(Arc::new(client));
+    startup.install_resources(resources);
+    let env = environment_map(&[("DISABLE_AIOHTTP_TRUST_ENV", "maybe")]);
+    let job = startup
+        .router_refresh(&config, &env)
+        .await
+        .expect("an injected client skips environment resolution")
+        .expect("the refresh job exists");
+    let ((), requests) = run_against_server(&listener, 1, 200, ONE_MODEL, job()).await;
+    assert_eq!(requests.len(), 1);
+    assert!(
+        handle
+            .get()
+            .expect("the router is installed")
+            .discovery
+            .get("dep-1")
+            .is_none()
+    );
+}
+
 #[test]
-fn shared_model_list_cache_treats_the_expiry_instant_as_expired() {
-    let now = Instant::now();
-    let later = now + Duration::from_secs(1);
-    let cache = SharedModelListCache::default();
-    cache.set_at("live", model_list("m"), Duration::from_secs(1), now);
-    assert_eq!(cache.get_at("live", now), Some(model_list("m")));
-    assert_eq!(cache.get_at("live", later), None);
-    let exact = SharedModelListCache::default();
-    exact.set_at("exact", model_list("old"), Duration::ZERO, now);
-    assert_eq!(exact.get_at("exact", now), None);
-    exact.set_at("exact", model_list("new"), Duration::from_secs(1), now);
-    assert_eq!(exact.get_at("exact", now), Some(model_list("new")));
+fn shared_model_list_cache_keeps_entries_at_the_exact_expiry_instant() {
+    let clock = TestClock::at(100.0_f64);
+    let cache = clocked_cache(&clock);
+    cache.set("live", model_list("m"), Duration::from_secs(1));
+    clock.set(101.0_f64);
+    assert_eq!(cache.get("live"), Some(model_list("m")));
+    clock.set(102.0_f64);
+    assert_eq!(cache.get("live"), None);
+    let zero_clock = TestClock::at(200.0_f64);
+    let zero_cache = clocked_cache(&zero_clock);
+    zero_cache.set("zero", model_list("z"), Duration::ZERO);
+    assert_eq!(zero_cache.get("zero"), Some(model_list("z")));
+    zero_clock.set(201.0_f64);
+    assert_eq!(zero_cache.get("zero"), None);
 }
 
 #[test]
 fn shared_model_list_cache_serves_live_entries_repeatedly() {
-    let cache = SharedModelListCache::default();
+    let clock = TestClock::at(100.0_f64);
+    let cache = clocked_cache(&clock);
     let list = model_list("m0");
     cache.set("key", list.clone(), Duration::from_secs(60));
     assert_eq!(cache.get("key"), Some(list.clone()));
@@ -384,15 +502,25 @@ fn shared_model_list_cache_serves_live_entries_repeatedly() {
 }
 
 #[test]
-fn shared_model_list_cache_expires_zero_ttl_entries() {
-    let cache = SharedModelListCache::default();
-    cache.set("expired", model_list("old"), Duration::ZERO);
-    assert_eq!(cache.get("expired"), None);
+fn shared_model_list_cache_preserves_a_live_expiry_when_replacing_the_value() {
+    let clock = TestClock::at(100.0_f64);
+    let cache = clocked_cache(&clock);
+    cache.set("key", model_list("failure"), Duration::from_secs(10));
+    clock.set(105.0_f64);
+    cache.set("key", model_list("success"), Duration::from_secs(300));
+    clock.set(110.0_f64);
+    assert_eq!(cache.get("key"), Some(model_list("success")));
+    clock.set(115.0_f64);
+    assert_eq!(cache.get("key"), None);
+    cache.set("key", model_list("fresh"), Duration::from_secs(300));
+    clock.set(200.0_f64);
+    assert_eq!(cache.get("key"), Some(model_list("fresh")));
 }
 
 #[test]
 fn shared_model_list_cache_replaces_same_keys_and_purges_expired_entries() {
-    let cache = SharedModelListCache::default();
+    let clock = TestClock::at(100.0_f64);
+    let cache = clocked_cache(&clock);
     cache.set("key", model_list("old"), Duration::from_secs(60));
     cache.set("key", model_list("new"), Duration::from_secs(60));
     assert_eq!(cache.get("key"), Some(model_list("new")));
@@ -403,11 +531,11 @@ fn shared_model_list_cache_replaces_same_keys_and_purges_expired_entries() {
 }
 
 #[test]
-fn shared_model_list_cache_evicts_the_oldest_expiry_at_the_limit() {
-    let cache = SharedModelListCache::default();
-    fill_model_list_cache(&cache, 258);
+fn shared_model_list_cache_evicts_the_oldest_expiry_at_the_default_limit() {
+    let clock = TestClock::at(1000.0_f64);
+    let cache = clocked_cache(&clock);
+    fill_model_list_cache(&cache, 201);
     assert_eq!(cache.get("k0"), None);
-    assert_eq!(cache.get("k1"), None);
-    assert_eq!(cache.get("k2"), Some(model_list("m")));
-    assert_eq!(cache.get("k257"), Some(model_list("m")));
+    assert_eq!(cache.get("k1"), Some(model_list("m")));
+    assert_eq!(cache.get("k200"), Some(model_list("m")));
 }

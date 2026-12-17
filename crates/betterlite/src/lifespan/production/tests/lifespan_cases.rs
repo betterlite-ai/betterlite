@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -22,11 +22,12 @@ use tokio::task::yield_now;
 use super::doubles::{AttachLog, recording_targets, test_shutdown};
 use super::startup_cases::judge_detector;
 use super::support::{
-    buffer_enabled_config, config_with_general, detached_startup, environment_map, execute_sql,
-    load_config, provision, refused_port, refused_redis_environment, reporter, secret_lookup,
-    set_general_settings,
+    OkTuning, buffer_enabled_config, config_with_general, detached_startup, empty_resources,
+    environment_map, execute_sql, job_inputs, load_config, provision, refused_port,
+    refused_redis_environment, reporter, secret_lookup, set_general_settings,
 };
-use crate::job_scheduler::BoxFuture;
+use crate::background_jobs::PROXY_WORKER_HEARTBEAT_JOB_ID;
+use crate::job_scheduler::{BoxFuture, SchedulerState};
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::error::ServeError;
 use crate::lifespan::ports::{Env, ProxyServe, ServeAddress, ShutdownSteps, StartupSteps};
@@ -79,14 +80,13 @@ fn configured_redis(port: u16) -> ConfigValue {
 
 fn install_targets(startup: &ProductionStartup) -> AttachLog {
     let (targets, log) = recording_targets();
-    *startup
-        .targets
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(targets);
+    let mut resources = empty_resources();
+    resources.cache_targets = Some(targets);
+    startup.install_resources(resources);
     log
 }
 
-fn lifespan_inputs(
+pub(super) fn lifespan_inputs(
     config: Config,
     environment: Env,
     startup: Arc<ProductionStartup>,
@@ -114,7 +114,7 @@ fn lifespan_inputs(
     }
 }
 
-async fn run_shutdown(inputs: &LifespanInputs, started: Started) {
+pub(super) async fn run_shutdown(inputs: &LifespanInputs, started: Started) {
     shutdown_lifespan::run(
         ShutdownInputs {
             steps: inputs.shutdown.as_ref(),
@@ -232,21 +232,27 @@ async fn lifespan_builds_an_environment_transaction_buffer() {
 #[tokio::test]
 async fn lifespan_borrows_the_previous_usage_redis_for_transaction_buffer() {
     let port = refused_port().address.port();
-    let env = refused_redis_environment(port);
     let startup = Arc::new(detached_startup());
     let previous = startup
-        .build_buffer_redis(None, &buffer_enabled_config(), &env)
+        .build_buffer_redis(
+            None,
+            &buffer_enabled_config(),
+            &refused_redis_environment(port),
+        )
         .await
         .unwrap()
         .expect("the buffer client builds");
-    *startup.usage.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&previous));
-    let log = install_targets(&startup);
+    let (targets, log) = recording_targets();
+    let mut resources = empty_resources();
+    resources.cache_targets = Some(targets);
+    resources.cache_usage = Some(Arc::clone(&previous));
+    startup.install_resources(resources);
     let mut config = base_config();
     set_general_values(
         &mut config,
         &[("use_redis_transaction_buffer", ConfigValue::Bool(true))],
     );
-    let mut inputs = lifespan_inputs(config, env, Arc::clone(&startup));
+    let mut inputs = lifespan_inputs(config, environment_map(&[]), Arc::clone(&startup));
     let started = startup_lifespan::run(&mut inputs).await.unwrap();
     let usage = started
         .usage_redis
@@ -327,6 +333,36 @@ async fn lifespan_retains_persisted_ui_settings_for_serving() {
         live.get("forward_client_headers_to_llm_api"),
         Some(&JsonValue::Bool(true))
     );
+    assert!(live.get("master_key").is_none());
+    run_shutdown(&inputs, started).await;
+    yield_now().await;
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn lifespan_registers_supplied_background_jobs_and_retains_the_scheduler() {
+    let fixture = provision().await;
+    let mut env = startup_database_environment(&fixture);
+    env.insert(
+        "SCHEDULED_JOB_SHUTDOWN_FINISH_TIMEOUT_SECONDS".to_owned(),
+        "0".to_owned(),
+    );
+    env.insert(
+        "SCHEDULED_JOB_SHUTDOWN_CANCEL_TIMEOUT_SECONDS".to_owned(),
+        "0".to_owned(),
+    );
+    let startup = Arc::new(detached_startup());
+    let mut resources = empty_resources();
+    resources.background_jobs = Some(job_inputs(Arc::new(OkTuning)));
+    startup.install_resources(resources);
+    let mut inputs = lifespan_inputs(base_config(), env, Arc::clone(&startup));
+    let started = startup_lifespan::run(&mut inputs).await.unwrap();
+    let scheduler = started
+        .scheduler
+        .as_ref()
+        .expect("the runner retains the registered scheduler");
+    assert_eq!(scheduler.state(), SchedulerState::Running);
+    assert!(scheduler.get_job(PROXY_WORKER_HEARTBEAT_JOB_ID).is_some());
     run_shutdown(&inputs, started).await;
     yield_now().await;
     fixture.close_async().await.unwrap();
@@ -377,20 +413,15 @@ fn user_messages() -> Vec<Json> {
 #[tokio::test]
 async fn lifespan_updates_the_shared_prompt_detector_for_serving() {
     let startup = Arc::new(detached_startup());
-    startup.register_prompt_detector(judge_detector());
-    let shared = Arc::clone(&startup.detectors);
+    startup.register_prompt_detector(judge_detector()).await;
+    let shared = startup.prompt_detectors();
     let config = load_config(
         "model_list:\n  - model_name: judge\n    litellm_params:\n      model: openai/gpt-4o\ngeneral_settings:\n  master_key: sk-test\n  disable_model_info_refresh: true\nlitellm_settings:\n  prompt_injection_params:\n    llm_api_check: true\n    llm_api_name: judge\n    llm_api_system_prompt: system\n    llm_api_fail_call_string: UNSAFE\n",
         &[],
     );
     let mut inputs = lifespan_inputs(config, environment_map(&[]), Arc::clone(&startup));
     let started = startup_lifespan::run(&mut inputs).await.unwrap();
-    run_shutdown(&inputs, started).await;
-    let mut detectors = shared.lock().unwrap();
-    let detector = detectors
-        .pop()
-        .expect("the registered detector is retained");
-    drop(detectors);
+    assert!(startup.live_general_settings().get("master_key").is_none());
     let judge = RecordingJudge::default();
     let prompt = user_messages();
     let request = FormattedPromptData {
@@ -398,9 +429,15 @@ async fn lifespan_updates_the_shared_prompt_detector_for_serving() {
         prompt: None,
         input: None,
     };
-    let outcome = detector
-        .moderation(&judge, HookCallType::Completion, &request)
-        .await;
+    let outcome = {
+        let detectors = shared.read().await;
+        let detector = detectors
+            .first()
+            .expect("the registered detector is retained");
+        detector
+            .moderation(&judge, HookCallType::Completion, &request)
+            .await
+    };
     let rejection = outcome.expect_err("the unsafe judge verdict rejects the prompt");
     assert!(matches!(rejection, PromptInjectionError::Rejected));
     let calls = judge.calls();
@@ -408,4 +445,5 @@ async fn lifespan_updates_the_shared_prompt_detector_for_serving() {
     assert_eq!(calls[0].model, "judge");
     assert_eq!(calls[0].system_prompt, "system");
     assert_eq!(calls[0].user_prompt, "hello");
+    run_shutdown(&inputs, started).await;
 }

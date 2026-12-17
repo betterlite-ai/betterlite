@@ -87,7 +87,8 @@ async fn apply_verbose_levels_sets_requested_targets_and_ignores_without_layer()
     assert!(targets.would_enable("LiteLLM", &Level::INFO));
     assert!(!targets.would_enable("LiteLLM", &Level::DEBUG));
     assert!(targets.would_enable("LiteLLM Router", &Level::DEBUG));
-    assert!(!targets.would_enable("LiteLLM Proxy", &Level::INFO));
+    assert!(targets.would_enable("LiteLLM Proxy", &Level::INFO));
+    assert!(!targets.would_enable("LiteLLM Proxy", &Level::DEBUG));
     drop(guard);
     startup.apply_verbose_levels(LevelPlan {
         package: Some(LogLevel::Debug),
@@ -471,7 +472,14 @@ async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
         .await
         .unwrap()
         .expect("the buffer flag builds a Redis client");
-    let config = load_config("litellm_settings:\n  enable_redis_auth_cache: true\n", &[]);
+    let mut config = load_config("", &[]);
+    config_with_litellm(
+        &mut config,
+        ConfigObject::from([(
+            "enable_redis_auth_cache".to_owned(),
+            ConfigValue::Bool(true),
+        )]),
+    );
     let (targets, log) = recording_targets();
     let selected = startup
         .select_usage_redis(UsageRedisInputs {
@@ -639,9 +647,9 @@ pub(super) fn judge_detector() -> PromptInjectionDetection {
     )
 }
 
-fn startup_with_judge_detector() -> ProductionStartup {
+async fn startup_with_judge_detector() -> ProductionStartup {
     let startup = detached_startup();
-    startup.register_prompt_detector(judge_detector());
+    startup.register_prompt_detector(judge_detector()).await;
     startup
 }
 
@@ -665,7 +673,7 @@ async fn prompt_injection_validates_the_judge_model() {
         .prompt_injection(&missing)
         .await
         .expect("without a registered detector nothing validates");
-    let startup = startup_with_judge_detector();
+    let startup = startup_with_judge_detector().await;
     let error = startup
         .prompt_injection(&empty)
         .await
@@ -674,7 +682,8 @@ async fn prompt_injection_validates_the_judge_model() {
     assert!(error.to_string().contains("Model List not set"));
     let valid = judge_model_config("judge", params);
     startup.prompt_injection(&valid).await.unwrap();
-    assert_eq!(startup.detectors.lock().unwrap().len(), 1);
+    let shared = startup.prompt_detectors();
+    assert_eq!(shared.read().await.len(), 1);
     let judge_error = startup
         .prompt_injection(&missing)
         .await

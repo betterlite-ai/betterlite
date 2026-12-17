@@ -1,8 +1,8 @@
 use std::env::current_dir;
-use std::fs::{create_dir_all, write};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
@@ -11,6 +11,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::health_status_routes::state::HealthResultsSource as _;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use tokio::fs::{create_dir_all, write};
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
@@ -18,8 +19,8 @@ use uuid::Uuid;
 use super::doubles::{StaticDeployments, deployment_spec, test_shutdown};
 use super::support::{
     FailingTuning, OkTuning, background_health_check_config, close_opened,
-    config_with_general_document, detached_startup, empty_handle, environment_map, job_inputs,
-    load_config, noop_job, open_fixture, query_value, scheduler,
+    config_with_general_document, detached_startup, empty_handle, empty_resources, environment_map,
+    job_inputs, load_config, noop_job, open_fixture, query_value, scheduler,
 };
 use crate::background_jobs::{
     MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh, PROXY_WORKER_HEARTBEAT_JOB_ID,
@@ -56,15 +57,11 @@ fn live_router_startup(model_id: &str) -> (ProductionStartup, Arc<HealthResultsC
     let parts = RouterParts::from_config(&config, false);
     let router = ProxyRouter::build(parts).expect("the health router builds");
     let startup = detached_startup();
-    *startup
-        .router
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Arc::new(RouterHandle::new(Some(router)));
     let results = Arc::new(HealthResultsCache::default());
-    *startup
-        .health
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Arc::clone(&results);
+    let mut resources = empty_resources();
+    resources.router = Some(Arc::new(RouterHandle::new(Some(router))));
+    resources.health_results = Some(Arc::clone(&results));
+    startup.install_resources(resources);
     (startup, results)
 }
 
@@ -111,19 +108,15 @@ async fn background_health_checks_probe_live_deployments_without_a_database() {
 async fn background_health_checks_use_an_installed_deployment_source() {
     let startup = detached_startup();
     let results = Arc::new(HealthResultsCache::default());
-    *startup
-        .health
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Arc::clone(&results);
-    *startup
-        .sources
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) =
-        Some(Arc::new(StaticDeployments::new(vec![deployment_spec(
-            "gpt-4o",
-            "openai/gpt-4o",
-            "dep-static",
-        )])));
+    let source = Arc::new(StaticDeployments::new(vec![deployment_spec(
+        "gpt-4o",
+        "openai/gpt-4o",
+        "dep-static",
+    )]));
+    let mut resources = empty_resources();
+    resources.health_results = Some(Arc::clone(&results));
+    resources.deployment_source = Some(source);
+    startup.install_resources(resources);
     startup
         .background_health_checks(None, &background_health_check_config())
         .await
@@ -152,6 +145,47 @@ async fn background_health_checks_persist_results_with_a_database() {
     assert!(count >= 1);
     stop_health(&startup).await;
     close_opened(opened, fixture).await;
+}
+
+#[test]
+fn general_settings_store_omits_secret_values_from_the_live_projection() {
+    let startup = detached_startup();
+    let mut config = load_config("", &[]);
+    config_with_general_document(
+        &mut config,
+        ConfigObject::from([
+            (
+                "master_key".to_owned(),
+                ConfigValue::Text("sk-literal".to_owned()),
+            ),
+            (
+                "database_url".to_owned(),
+                ConfigValue::Text("postgres://secret".to_owned()),
+            ),
+            (
+                "alert_to_webhook_url".to_owned(),
+                ConfigValue::Text("https://secret".to_owned()),
+            ),
+            (
+                "disable_model_info_refresh".to_owned(),
+                ConfigValue::Bool(true),
+            ),
+        ]),
+    );
+    let settings = startup.general_settings_store(&config);
+    assert!(settings.get("master_key").is_none());
+    assert!(settings.get("database_url").is_none());
+    assert!(settings.get("alert_to_webhook_url").is_none());
+    assert_eq!(
+        settings.get("disable_model_info_refresh"),
+        Some(&JsonValue::Bool(true))
+    );
+    let live = startup.live_general_settings();
+    assert!(live.get("master_key").is_none());
+    assert_eq!(
+        live.get("disable_model_info_refresh"),
+        Some(&JsonValue::Bool(true))
+    );
 }
 
 #[tokio::test]
@@ -315,6 +349,7 @@ async fn router_refresh_builds_a_job_that_tolerates_an_empty_router() {
     let config = load_config("", &[]);
     let job = startup
         .router_refresh(&config, &env)
+        .await
         .unwrap()
         .expect("the router refresh operation exists");
     job().await;
@@ -349,9 +384,9 @@ async fn configure_timezones_loads_the_configured_directory() {
     assert!(bundled.err().is_some());
     let root = tempfile::tempdir().unwrap();
     let zone_file = root.path().join("Test").join("Olympus");
-    create_dir_all(zone_file.parent().unwrap()).unwrap();
+    create_dir_all(zone_file.parent().unwrap()).await.unwrap();
     let (_, tzif) = jiff_tzdb::get("Asia/Tokyo").unwrap();
-    write(&zone_file, tzif).unwrap();
+    write(&zone_file, tzif).await.unwrap();
     let directory = root.path().to_str().unwrap();
     let config = load_config("", &[("TZDIR", directory)]);
     startup.configure_timezones(&config).await.unwrap();
@@ -361,8 +396,9 @@ async fn configure_timezones_loads_the_configured_directory() {
 #[tokio::test]
 async fn background_jobs_registers_supplied_inputs_once() {
     let startup = detached_startup();
-    *startup.jobs.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(job_inputs(Arc::new(OkTuning)));
+    let mut resources = empty_resources();
+    resources.background_jobs = Some(job_inputs(Arc::new(OkTuning)));
+    startup.install_resources(resources);
     let mut jobs = startup
         .background_jobs()
         .await

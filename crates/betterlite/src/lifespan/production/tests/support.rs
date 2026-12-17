@@ -85,7 +85,7 @@ use crate::job_scheduler::{
 };
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::ports::{Env, StartupSteps as _};
-use crate::lifespan::production::ProductionStartup;
+use crate::lifespan::production::{ProductionStartup, StartupResources};
 use crate::scheduled_job_stagger::NextRunTime;
 use crate::startup_checks::database_steps::{OpenDatabase, RedisWiringInputs, build_redis_wiring};
 use crate::startup_checks::error::StartupCheckError;
@@ -146,6 +146,10 @@ pub(super) fn detached_startup() -> ProductionStartup {
     let (layer, handle) = reload::Layer::new(Targets::new());
     drop(layer);
     ProductionStartup::new(handle)
+}
+
+pub(super) fn empty_resources() -> StartupResources {
+    StartupResources::default()
 }
 
 pub(super) fn empty_handle() -> DatabaseHandle {
