@@ -23,9 +23,6 @@ use crate::guardrails::hook_execution::execute::{
 };
 use crate::guardrails::hook_execution::own_hook::run_own_hook;
 
-// the buckets bridge::merge_metadata carries from the hook data
-const LOGGED_BUCKETS: [&str; 2] = ["metadata", "litellm_metadata"];
-
 struct Walk<'walk> {
     stream_gated: &'walk BTreeSet<String>,
     key: &'walk UserAPIKeyAuth,
@@ -98,35 +95,51 @@ fn write_back(
     completion
         .request_data
         .write_buckets(metadata_buckets(&request)?);
+    let mut changes = JsonMap::new();
+    merge_metadata(&mut changes, before, after);
+    let changed: IndexMap<String, Json> = serde_json::from_value(JsonValue::Object(changes))?;
     let mut state = completion
         .logging
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    merge_logged_buckets(&mut state.litellm_params, before, after)?;
+    merge_logged_buckets(&mut state.litellm_params, &changed);
     if let Some(Json::Object(call_params)) = state.model_call_details.get_mut("litellm_params") {
-        merge_logged_buckets(call_params, before, after)?;
+        merge_logged_buckets(call_params, &changed);
     }
     drop(state);
     Ok(())
 }
 
-// Only the changed fields move, as Json, so an untouched number keeps every digit the client sent
-fn merge_logged_buckets(
-    params: &mut IndexMap<String, Json>,
-    before: &JsonMap,
-    after: &JsonMap,
-) -> Result<(), serde_json::Error> {
-    let mut buckets = JsonMap::new();
-    for bucket in LOGGED_BUCKETS {
-        if let Some(value) = params.get(bucket) {
-            buckets.insert(bucket.to_owned(), serde_json::to_value(value)?);
+// Only the changed fields are converted, so an untouched value keeps every digit the client sent
+fn merge_logged_buckets(params: &mut IndexMap<String, Json>, changed: &IndexMap<String, Json>) {
+    for (bucket, fields) in changed {
+        let Json::Object(added) = fields else {
+            continue;
+        };
+        let logged = params.entry(bucket.clone()).or_insert(Json::Null);
+        if !matches!(logged, Json::Object(_)) {
+            *logged = Json::Object(IndexMap::new());
+        }
+        let Json::Object(existing) = logged else {
+            continue;
+        };
+        for (field, value) in added {
+            merge_logged_field(existing, field, value);
         }
     }
-    merge_metadata(&mut buckets, before, after);
-    for (bucket, value) in buckets {
-        params.insert(bucket, serde_json::from_value(value)?);
+}
+
+// a record list keeps every guardrail's entries, as LiteLLM appends records it doesn't hold yet
+fn merge_logged_field(fields: &mut IndexMap<String, Json>, field: &str, value: &Json) {
+    if let (Some(Json::List(existing)), Json::List(added)) = (fields.get_mut(field), value) {
+        for item in added {
+            if !existing.contains(item) {
+                existing.push(item.clone());
+            }
+        }
+        return;
     }
-    Ok(())
+    fields.insert(field.to_owned(), value.clone());
 }
 
 // The hooks read and edit one copy of the merged request data, as LiteLLM's loop shares guardrail_data

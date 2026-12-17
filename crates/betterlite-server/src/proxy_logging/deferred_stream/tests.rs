@@ -524,6 +524,49 @@ async fn deferred_hook_metadata_and_records_reach_the_logged_state(
 }
 
 #[tokio::test]
+async fn deferred_records_join_the_logged_records_once() {
+    let mut harness = Harness::with_cost(None);
+    let post_call = Some(LitellmParamsMode::One("post_call".to_owned()));
+    let bases = FakeBases(BTreeMap::from([("myCustomGuardrail", post_call)]));
+    harness.hooks = Some(hook_execution(bases));
+    let earlier_record = BTreeMap::from([(
+        "guardrail_name".to_owned(),
+        GuardrailValue::Text("earlier".to_owned()),
+    )]);
+    let request_records = BTreeMap::from([(
+        GUARDRAIL_INFORMATION.to_owned(),
+        GuardrailValue::Array(vec![GuardrailValue::Object(earlier_record)]),
+    )]);
+    lock(&harness.data.0).insert(
+        "metadata".to_owned(),
+        GuardrailValue::Object(request_records),
+    );
+    let earlier = object(&[("guardrail_name", text("earlier"))]);
+    let logged_records = object(&[(GUARDRAIL_INFORMATION, Json::List(vec![earlier.clone()]))]);
+    lock(&harness.parking.state)
+        .litellm_params
+        .insert("metadata".to_owned(), logged_records);
+    let hooked = Arc::new(Hooked::named("myCustomGuardrail", Ok(None)));
+    harness.arm(
+        StreamProducer::ChatWrapper,
+        RouteType::Completion,
+        vec![callback(&hooked)],
+        &[],
+    );
+    assert!(harness.park(assembled_response(), None));
+    fire(Some(parked(&harness)));
+    harness.drain().await;
+    let dispatched = harness.dispatched();
+    let Some(Json::List(entries)) = field(dispatched[0].metadata.as_ref(), GUARDRAIL_INFORMATION)
+    else {
+        panic!("the logged metadata lost its records");
+    };
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0], earlier);
+    assert_ne!(entries[1], earlier);
+}
+
+#[tokio::test]
 async fn deferred_litellm_metadata_edits_keep_the_logged_bucket() {
     let harness = Harness::with_cost(None);
     let alice = BTreeMap::from([("user".to_owned(), GuardrailValue::Text("alice".to_owned()))]);
