@@ -16,115 +16,36 @@ use betterlite_guardrails::zscaler_ai_guard::init::ZscalerArgs;
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
 
-// ast-grep-ignore: no-one-line-functions - every stub answers this until B10303 builds its kind, so each stays under similarity-rs's eight-line floor where rustfmt would spread the literal
-const fn not_built(kind: &'static str) -> Result<LiveGuardrail, ClassBuildError> {
-    Err(ClassBuildError::NotBuilt { kind })
+// B10303 replaces each stub with its built class, so vendors.rs routes every kind here now
+macro_rules! not_built_stub {
+    ($name:ident, $args:ty, $kind:expr) => {
+        pub(super) const fn $name(
+            _ports: &ClassPorts,
+            _args: &$args,
+            _base: &GuardrailBase,
+        ) -> Result<LiveGuardrail, ClassBuildError> {
+            Err(ClassBuildError::NotBuilt { kind: $kind })
+        }
+    };
 }
 
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn akto(
-    _ports: &ClassPorts,
-    _args: &AktoArgs,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::AKTO)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn block_code_execution(
-    _ports: &ClassPorts,
-    _args: &LitellmParams,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::BLOCK_CODE_EXECUTION)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn crowdstrike_aidr(
-    _ports: &ClassPorts,
-    _args: &CrowdStrikeArgs,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::CROWDSTRIKE_AIDR)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn deepkeep(
-    _ports: &ClassPorts,
-    _args: &DeepKeepArgs,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::DEEP_KEEP)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn generic_guardrail_api(
-    _ports: &ClassPorts,
-    _args: &GenericApiArgs,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::GENERIC_GUARDRAIL_API)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn grayswan(
-    _ports: &ClassPorts,
-    _args: &GraySwanArgs,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::GRAYSWAN)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn hiddenlayer(
-    _ports: &ClassPorts,
-    _args: &LitellmParams,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::HIDDENLAYER)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn promptguard(
-    _ports: &ClassPorts,
-    _args: &PromptGuardArgs,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::PROMPTGUARD)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn qostodian_nexus(
-    _ports: &ClassPorts,
-    _args: &QohashArgs,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::QOSTODIAN_NEXUS)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn qualifire(
-    _ports: &ClassPorts,
-    _args: &QualifireArgs,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::QUALIFIRE)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn singulr(
-    _ports: &ClassPorts,
-    _args: &SingulrArgs,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::SINGULR)
-}
-
-// ast-grep-ignore: no-one-line-functions - B10303 replaces this stub's body, so vendors.rs routes the kind here now
-pub(super) const fn zscaler_ai_guard(
-    _ports: &ClassPorts,
-    _args: &ZscalerArgs,
-    _base: &GuardrailBase,
-) -> Result<LiveGuardrail, ClassBuildError> {
-    not_built(wire::ZSCALER_AI_GUARD)
-}
+not_built_stub!(akto, AktoArgs, wire::AKTO);
+not_built_stub!(
+    block_code_execution,
+    LitellmParams,
+    wire::BLOCK_CODE_EXECUTION
+);
+not_built_stub!(crowdstrike_aidr, CrowdStrikeArgs, wire::CROWDSTRIKE_AIDR);
+not_built_stub!(deepkeep, DeepKeepArgs, wire::DEEP_KEEP);
+not_built_stub!(
+    generic_guardrail_api,
+    GenericApiArgs,
+    wire::GENERIC_GUARDRAIL_API
+);
+not_built_stub!(grayswan, GraySwanArgs, wire::GRAYSWAN);
+not_built_stub!(hiddenlayer, LitellmParams, wire::HIDDENLAYER);
+not_built_stub!(promptguard, PromptGuardArgs, wire::PROMPTGUARD);
+not_built_stub!(qostodian_nexus, QohashArgs, wire::QOSTODIAN_NEXUS);
+not_built_stub!(qualifire, QualifireArgs, wire::QUALIFIRE);
+not_built_stub!(singulr, SingulrArgs, wire::SINGULR);
+not_built_stub!(zscaler_ai_guard, ZscalerArgs, wire::ZSCALER_AI_GUARD);
