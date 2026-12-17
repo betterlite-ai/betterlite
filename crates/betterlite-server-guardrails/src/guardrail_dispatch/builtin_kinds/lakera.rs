@@ -19,6 +19,7 @@ use betterlite_guardrails::third_party_hooks_a::error::ThirdPartyHookError;
 use betterlite_guardrails::third_party_hooks_a::lakera::{
     LakeraGate, LakeraHook, LakeraSelection, LegacyLakeraHooks,
 };
+use betterlite_http::proxy::ProxiedClient;
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use std::collections::BTreeSet;
@@ -34,9 +35,9 @@ impl LegacyLakeraVendor {
         legacy: &legacy_guardrails::Settings,
         add_function_to_prompt: bool,
         environment: &dyn EnvironmentLookup,
-        client: reqwest::Client,
+        client: &ProxiedClient,
     ) -> Self {
-        let moderation = LegacyLakeraModeration::new(params, environment, client);
+        let moderation = LegacyLakeraModeration::new(params, environment, client.client.clone());
         Self {
             hooks: LegacyLakeraHooks::new(moderation, legacy, add_function_to_prompt),
             base,
@@ -117,7 +118,7 @@ pub(in crate::guardrail_dispatch) fn build(
         &ports.legacy_guardrails,
         ports.add_function_to_prompt,
         &*ports.environment,
-        ports.client.client.clone(),
+        &ports.client,
     );
     Ok(LiveGuardrail::Vendor(Box::new(vendor)))
 }

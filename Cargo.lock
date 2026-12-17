@@ -5163,7 +5163,6 @@ dependencies = [
  "mutants",
  "num-traits",
  "rand 0.10.3",
- "reqwest",
  "rstest",
  "rust_decimal",
  "secrecy",
