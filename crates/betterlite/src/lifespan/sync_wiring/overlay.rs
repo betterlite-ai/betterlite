@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use betterlite_server::server_registries::PassThroughState;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
@@ -14,7 +15,7 @@ use super::values::SyncValues;
 use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::config_boot::raw_secret_manager::RawSecretManager;
 use crate::db_config_overlay::port::{OverlayParts, OverlayPortAdapter};
-use crate::db_config_overlay::reload::reload_stores;
+use crate::db_config_overlay::reload::{finish_reload, reload_stores};
 use crate::db_config_overlay::route_installer::RouteInstaller;
 use crate::db_config_overlay::runtime_sink::{DatabaseConfigRows, LiveRuntimeSink};
 use crate::db_config_overlay::source::ConfigSource;
@@ -55,6 +56,11 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
     };
     reload_stores(&mut state, inputs.file_config)
         .map_err(|source| SyncWiringError::Overlay { source })?;
+    // get_config's resolved runtime values and snapshot: the startup answer has no freshly fetched OIDC tokens
+    let _startup = finish_reload(
+        &mut state,
+        (inputs.file_config.clone(), OidcTokenCache::default()),
+    );
     let shared = Arc::new(AsyncMutex::new(state));
     let installer = Arc::new(RouteInstaller::new(
         Arc::clone(inputs.pass_through),
