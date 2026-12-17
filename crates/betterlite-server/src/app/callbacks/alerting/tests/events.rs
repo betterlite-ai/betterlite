@@ -1,13 +1,18 @@
+use std::collections::BTreeSet;
+
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::outage_alerts::ports::OutageStore as _;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use serde_json::Number;
 
 use super::super::events::metrics::{DailyMetricsCache, LoggedEvent};
 use super::super::events::{FailedCall, SlackAlertingEvents, SuccessfulCall};
 use super::super::outage::OutageCache;
 use super::support::{
-    API_BASE, DEPLOYMENT_ID, call_params, events, logging, no_router, queued, routers,
-    upstream_error,
+    API_BASE, DEPLOYMENT_ID, add_deployment, call_params, events, logging, no_router, queued,
+    routers, text_params, upstream_error,
 };
 use crate::alerting::deployment_reports::deployment_metrics::{
     DailyReportCache as _, metric_keys, metric_number,
@@ -235,6 +240,57 @@ async fn failure_without_a_router_takes_the_early_return() {
         cache: logging.internal_usage_cache(),
     };
     assert_eq!(store.get_outage_record(DEPLOYMENT_ID).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn failure_with_region_outage_alerts_records_the_provider_region() {
+    let logging = logging(vec![AlertType::RegionOutageAlerts]);
+    let routers = routers();
+    add_deployment(
+        &routers,
+        "regional-1",
+        text_params(&[("model", "openai/gpt-4o"), ("region_name", "us-east-1")]),
+    );
+    let params = call_params("regional-1");
+    let exception = upstream_error(ErrorClass::InternalServer);
+    events(&logging, routers)
+        .async_log_failure_event(&FailedCall {
+            litellm_params: &params,
+            exception: Some(&exception),
+        })
+        .await;
+    let store = OutageCache {
+        cache: logging.internal_usage_cache(),
+    };
+    let record = store
+        .get_region_outage_record("openaius-east-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.alerts, vec![500_i64]);
+    assert_eq!(
+        record.deployment_ids,
+        BTreeSet::from(["regional-1".to_owned()])
+    );
+    assert_eq!(store.get_outage_record("regional-1").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn success_with_a_numeric_model_info_id_records_under_its_text() {
+    let logging = logging(vec![AlertType::DailyReports]);
+    let mut model_info = JsonObject::new();
+    model_info.insert("id".to_owned(), Json::Number(Number::from(7_u8)));
+    let mut params = JsonObject::new();
+    params.insert("model_info".to_owned(), Json::Object(model_info));
+    events(&logging, routers())
+        .async_log_success_event(&SuccessfulCall {
+            litellm_params: &params,
+            start_time: 100.0_f64,
+            end_time: 102.0_f64,
+            completion_tokens: None,
+        })
+        .await;
+    assert_eq!(latency(&metrics_of(&logging), "7").await, Some(2.0_f64));
 }
 
 #[tokio::test]

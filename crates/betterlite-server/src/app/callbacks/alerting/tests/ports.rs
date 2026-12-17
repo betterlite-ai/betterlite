@@ -150,7 +150,23 @@ fn router_ports_resolve_the_deployment_api_base() {
             ("vertex_project", "project-1"),
         ]),
     );
+    let mut streaming = text_params(&[
+        ("model", "vertex_ai/claude-3-5-sonnet"),
+        ("vertex_location", "us-east5"),
+        ("vertex_project", "project-1"),
+    ]);
+    streaming.insert("stream".to_owned(), Json::Bool(true));
+    add_deployment(&routers, "vertex-stream", streaming);
     let ports = ports(&routers);
+    assert_eq!(
+        ports
+            .api_base("claude-3-5-sonnet", "vertex-stream")
+            .unwrap()
+            .as_deref(),
+        Some(
+            "https://us-east5-aiplatform.googleapis.com/v1/projects/project-1/locations/us-east5/publishers/anthropic/models/claude-3-5-sonnet:streamRawPredict"
+        )
+    );
     assert_eq!(
         ports.api_base("gpt-4o", DEPLOYMENT_ID).unwrap().as_deref(),
         Some(API_BASE)
