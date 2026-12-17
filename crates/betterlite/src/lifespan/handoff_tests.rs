@@ -6,7 +6,7 @@ use betterlite_logging::registry::phases::CallbackList;
 
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::tests::handoff_support::{
-    HandoffSetup, PLAIN, address, count, run_proxy_entries, start_handoff,
+    Extra, HandoffSetup, PLAIN, address, count, limiter_loggers, run_proxy_entries, start_handoff,
 };
 use crate::lifespan::tests::position;
 
@@ -24,7 +24,7 @@ async fn handoff_serves_between_halves() {
 #[tokio::test]
 async fn handoff_redis_factory_is_one() {
     let buffered = HandoffSetup {
-        buffer: true,
+        extras: &[Extra::Buffer],
         ..PLAIN
     };
     let handoff = start_handoff(buffered).await;
@@ -52,7 +52,7 @@ async fn handoff_targets_are_started() {
 #[tokio::test]
 async fn handoff_event_follows_buffer() {
     let buffered = HandoffSetup {
-        buffer: true,
+        extras: &[Extra::Buffer],
         ..PLAIN
     };
     let handoff = start_handoff(buffered).await;
@@ -86,7 +86,7 @@ async fn handoff_router_uses_the_handle() {
 #[tokio::test]
 async fn handoff_database_gets_started() {
     let with_database = HandoffSetup {
-        database: true,
+        extras: &[Extra::Database],
         ..PLAIN
     };
     let handoff = start_handoff(with_database).await;
@@ -126,6 +126,24 @@ async fn handoff_prompts_reach_started() {
     let manager = "CustomPromptManagement";
     assert!(listed.iter().any(|identity| identity.class_name == manager));
     drop(callbacks);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_legacy_limiter_swaps_in() {
+    let legacy = HandoffSetup {
+        extras: &[Extra::LegacyLimiter],
+        ..PLAIN
+    };
+    let handoff = start_handoff(legacy).await;
+    assert_eq!(limiter_loggers(handoff.started()), 1);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_no_limiter_by_default() {
+    let handoff = start_handoff(PLAIN).await;
+    assert_eq!(limiter_loggers(handoff.started()), 0);
     handoff.stop().await;
 }
 
@@ -180,7 +198,7 @@ async fn handoff_prometheus_file_stops() {
 #[tokio::test]
 async fn handoff_tracker_drains_early() {
     let tracked = HandoffSetup {
-        tracked: true,
+        extras: &[Extra::Tracked],
         ..PLAIN
     };
     let entries = start_handoff(tracked).await.stop().await;

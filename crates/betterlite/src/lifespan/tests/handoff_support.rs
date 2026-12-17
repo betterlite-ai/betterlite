@@ -1,6 +1,9 @@
 use std::ptr;
 use std::sync::Arc;
 
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_server::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 
 use super::{Answer, BASE_CONFIG, Harness, Prepared, finish_run};
@@ -21,25 +24,39 @@ pub(crate) fn count(entries: &[String], wanted: &str) -> usize {
     entries.iter().filter(|entry| *entry == wanted).count()
 }
 
+pub(crate) fn limiter_loggers(started: &Started) -> usize {
+    let mut registry = CallbackRegistry::new(30);
+    started
+        .proxy_logging
+        .register_limiter_loggers(&mut registry);
+    let listed = registry.list_identities(CallbackList::Success);
+    let legacy = listed.iter().filter(|entry| entry.class_name == CLASS_NAME);
+    legacy.count()
+}
+
 pub(crate) struct Handoff {
     pub(crate) startup: Result<Startup, LifespanError>,
     prepared: Prepared,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Extra {
+    Buffer,
+    Database,
+    Tracked,
+    LegacyLimiter,
+}
+
 pub(crate) struct HandoffSetup<'setup> {
     pub(crate) config: &'setup str,
     pub(crate) environment: &'setup [(&'setup str, &'setup str)],
-    pub(crate) buffer: bool,
-    pub(crate) database: bool,
-    pub(crate) tracked: bool,
+    pub(crate) extras: &'setup [Extra],
 }
 
 pub(crate) const PLAIN: HandoffSetup<'static> = HandoffSetup {
     config: BASE_CONFIG,
     environment: &[],
-    buffer: false,
-    database: false,
-    tracked: false,
+    extras: &[],
 };
 
 pub(crate) async fn run_proxy_entries() -> Vec<String> {
@@ -55,17 +72,23 @@ pub(crate) async fn start_handoff(setup: HandoffSetup<'_>) -> Handoff {
             .environment
             .insert((*key).to_owned(), (*value).to_owned());
     }
-    if setup.buffer {
+    if setup.extras.contains(&Extra::Buffer) {
         harness.startup.buffer_flag = Some(BoolOrText::Bool(true));
         harness.startup.buffer_redis = Answer::Yes;
     }
-    if setup.database {
+    if setup.extras.contains(&Extra::Database) {
         harness.startup.database = Answer::Yes;
         harness
             .environment
             .insert("DATABASE_URL".to_owned(), "postgres://fixture".to_owned());
     }
-    harness.startup.track_worker_task = setup.tracked;
+    harness.startup.track_worker_task = setup.extras.contains(&Extra::Tracked);
+    let legacy = setup.extras.contains(&Extra::LegacyLimiter);
+    harness
+        .config
+        .sections
+        .proxy_hook_selection
+        .legacy_rate_limiting = legacy;
     let mut prepared = harness.prepare();
     let startup = startup::start(&mut prepared.inputs).await;
     Handoff { startup, prepared }

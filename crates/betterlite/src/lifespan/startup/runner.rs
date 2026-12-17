@@ -8,7 +8,7 @@ use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
-use super::{Runner, Startup, boot, database, prometheus_directory};
+use super::{Runner, Startup, boot, database, limiter, prometheus_directory};
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
@@ -36,6 +36,7 @@ impl Booting<'_, '_> {
         let loaded = loading::load(self.runner, first, &shared, config_path.as_deref()).await?;
         database::open(self.runner, first, &shared, &mut self.opened).await?;
         let (redis, ending) = self.serving(&shared, &loaded).await?;
+        limiter::install(self.runner, first, &shared)?;
         let environment = &self.runner.inputs.environment;
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
