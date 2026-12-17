@@ -8,6 +8,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
+use betterlite_config::sections::guardrail_params::records::Guardrail;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks::{
     self, DuringCall, DuringMcpCall, LoggingOnly, PostCall, PostMcpCall, PreCall, PreMcpCall,
     RealtimeInputTranscription,
@@ -678,10 +679,16 @@ fn unbuilt_prompt_security() {
 
 #[test]
 fn mcp_end_user_permission_arm() {
-    let kind = wire::MCP_END_USER_PERMISSION;
-    let mut params = test_params(kind);
-    params.base.fields.default_on = None;
-    let spec = build_hook_spec(kind, &params, "permissions", &test_ports())
+    let entry: Guardrail = serde_json::from_str(
+        r#"{
+            "guardrail_name": "permissions",
+            "litellm_params": {"guardrail": "mcp_end_user_permission", "mode": "pre_call"}
+        }"#,
+    )
+    .unwrap();
+    let params = &entry.litellm_params;
+    let kind = params.guardrail.as_str();
+    let spec = build_hook_spec(kind, params, &entry.guardrail_name, &test_ports())
         .unwrap()
         .unwrap();
     let HookKind::McpEndUserPermission(args) = &spec.kind else {
@@ -693,10 +700,12 @@ fn mcp_end_user_permission_arm() {
     assert!(spec.settings().default_on);
     assert_eq!(supported_event_hooks(kind), &[PreCall]);
 
-    params.base.fields.default_on = Some(false);
+    let disabled = params_from(
+        r#"{"guardrail":"mcp_end_user_permission","mode":"pre_call","default_on":false}"#,
+    );
     let callbacks = factories()
         .with_hooks(test_ports())
-        .build(kind, &params, "disabled", true)
+        .build(kind, &disabled, "disabled", true)
         .unwrap();
     assert!(!callbacks[0].base.settings.default_on);
 }

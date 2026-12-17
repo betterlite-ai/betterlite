@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::base::OnViolation;
 use betterlite_config::sections::guardrail_params::decode::decode_litellm_params;
+use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use rstest::rstest;
 use tempfile::NamedTempFile;
@@ -33,32 +33,35 @@ const TOOLS: &str = r#"{"tools":[
 ]}"#;
 
 #[rstest]
-#[case::absent(None, Violation::Alert)]
-#[case::alert(Some(OnViolation::Alert), Violation::Alert)]
-#[case::warn(Some(OnViolation::Warn), Violation::Alert)]
-#[case::end_session(Some(OnViolation::EndSession), Violation::Alert)]
-#[case::block(Some(OnViolation::Block), Violation::Block)]
-fn initializer_maps_only_block(#[case] action: Option<OnViolation>, #[case] expected: Violation) {
-    let mut params = decode_litellm_params(PARAMS).unwrap();
-    params.base.fields.on_violation = action;
-    params.base.fields.default_on = None;
+#[case::absent("", Violation::Alert)]
+#[case::alert(r#","on_violation":"alert""#, Violation::Alert)]
+#[case::warn(r#","on_violation":"warn""#, Violation::Alert)]
+#[case::end_session(r#","on_violation":"end_session""#, Violation::Alert)]
+#[case::block(r#","on_violation":"block""#, Violation::Block)]
+fn initializer_maps_only_block(#[case] field: &str, #[case] expected: Violation) {
+    let body = format!(r#"{{"guardrail":"mcp_security","mode":"pre_call"{field}}}"#);
+    let params = decode_litellm_params(body.as_bytes()).unwrap();
+    assert_eq!(params.base.fields.default_on, Some(false));
     let args = initialize_mcp_security(&params, Some("gateway")).unwrap();
     assert_eq!(args.guardrail_name, "gateway");
     assert_eq!(args.event_hook, params.mode);
     assert_eq!(args.on_violation, expected);
     assert!(!args.default_on);
-    params.base.fields.default_on = Some(true);
-    assert!(
-        initialize_mcp_security(&params, Some(" "))
-            .unwrap()
-            .default_on
-    );
-    params.base.fields.default_on = Some(false);
-    assert!(
-        !initialize_mcp_security(&params, Some("gateway"))
-            .unwrap()
-            .default_on
-    );
+}
+
+fn params_with_default(enabled: bool) -> LitellmParams {
+    let body =
+        format!(r#"{{"guardrail":"mcp_security","mode":"pre_call","default_on":{enabled}}}"#);
+    decode_litellm_params(body.as_bytes()).unwrap()
+}
+
+#[rstest]
+#[case::enabled(true)]
+#[case::disabled(false)]
+fn initializer_keeps_explicit_default(#[case] enabled: bool) {
+    let params = params_with_default(enabled);
+    let args = initialize_mcp_security(&params, Some(" ")).unwrap();
+    assert_eq!(args.default_on, enabled);
 }
 
 #[rstest]
@@ -84,8 +87,7 @@ impl RegisteredServers for Registry {
 }
 
 fn fixture(action: Violation, enabled: bool) -> (McpSecurity, Arc<Registry>) {
-    let mut params = decode_litellm_params(PARAMS).unwrap();
-    params.base.fields.default_on = Some(enabled);
+    let params = params_with_default(enabled);
     let args = initialize_mcp_security(&params, Some("gateway")).unwrap();
     let spec = HookSpec {
         config: HookSettings::from_params(&params, "gateway"),
