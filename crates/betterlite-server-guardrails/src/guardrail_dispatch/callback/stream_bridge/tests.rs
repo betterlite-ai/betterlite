@@ -471,7 +471,7 @@ fn assert_openai_chunk_metadata(chunk: &Object) {
     );
     assert_eq!(
         chunk.get("created"),
-        Some(&GuardrailValue::SignedInteger(0_i64))
+        Some(&GuardrailValue::SignedInteger(1_700_000_000_i64))
     );
 }
 
