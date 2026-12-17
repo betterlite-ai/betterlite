@@ -24,11 +24,6 @@ pub enum BuiltinBuildError {
 impl BuiltinBuildError {
     #[must_use]
     pub const fn skips_startup(&self) -> bool {
-        match self {
-            Self::Bedrock(_)
-            | Self::BedrockTimeout { .. }
-            | Self::LakeraV2(_)
-            | Self::ScanCache(_) => true,
-        }
+        true
     }
 }
