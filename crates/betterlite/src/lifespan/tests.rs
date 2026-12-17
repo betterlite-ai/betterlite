@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,9 +12,7 @@ use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
-use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
-use rust_decimal::Decimal;
 use tokio::time::Instant;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
@@ -22,22 +20,23 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::auth_cache::GatewayAuthCache;
-use crate::lifespan::error::LifespanError;
+use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::feedback;
-use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ProxyServe, ServeAddress, ServeError, ShutdownStep, ShutdownSteps,
-    StartupStep, StartupSteps, StepError, TracingSession,
+    AgentGrantMigration, ProxyServe, ServeAddress, ServeError, ShutdownSteps, StartupSteps,
 };
 use crate::lifespan::startup::{filter, migrations};
 use crate::lifespan::{
     LifespanInputs, SemanticFilterStartup, StartupHookError, StartupHooks, run_proxy,
 };
-use crate::verbose_levels::LevelPlan;
 
 mod config_source_cases;
+mod fakes;
 mod initialize_cases;
 mod lifecycle_cases;
+mod support;
+
+use fakes::{RecordingShutdown, RecordingStartup};
 
 const BASE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
 const TTL_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  user_api_key_cache_ttl: 30\n";
@@ -216,213 +215,6 @@ fn assert_entries(outcome: &Outcome, expected: &[&str]) {
     assert_eq!(actual.as_slice(), expected);
 }
 
-struct FakeTracing {
-    log: Log,
-    closes: Answer,
-}
-
-impl TracingSession for FakeTracing {
-    fn close(&self) -> BoxFuture<'_, Result<(), StepError>> {
-        self.log.push("tracing_close");
-        Box::pin(async move { self.closes.require("tracing close", "client stopped") })
-    }
-}
-
-fn recorded_step(failed: bool, owner: &'static str) -> Result<(), StepError> {
-    if failed {
-        return Err(StepError::new(owner, io::Error::other("step failed")));
-    }
-    Ok(())
-}
-
-fn password_result(failure: Option<&'static str>) -> Result<String, StepError> {
-    let Some(message) = failure else {
-        return Ok("2 passwords migrated".to_owned());
-    };
-    Err(StepError::new(
-        "password_migration",
-        io::Error::other(message),
-    ))
-}
-
-struct RecordingStartup {
-    log: Log,
-    database: Answer,
-    model_info: Answer,
-    usage_redis: Answer,
-    buffer_redis: Answer,
-    tracing: Answer,
-    tracing_close: Answer,
-    budget: Decimal,
-    buffer_flag: Option<BoolOrText>,
-    steps_that_fail: Mutex<Vec<StartupStep>>,
-    password_error: Mutex<Option<&'static str>>,
-    grants: Mutex<VecDeque<GrantAnswer>>,
-}
-
-impl RecordingStartup {
-    fn new(log: &Log) -> Self {
-        Self {
-            log: log.clone(),
-            database: Answer::No,
-            model_info: Answer::No,
-            usage_redis: Answer::No,
-            buffer_redis: Answer::No,
-            tracing: Answer::No,
-            tracing_close: Answer::Yes,
-            budget: Decimal::ZERO,
-            buffer_flag: None,
-            steps_that_fail: Mutex::new(Vec::new()),
-            password_error: Mutex::new(None),
-            grants: Mutex::new(VecDeque::new()),
-        }
-    }
-}
-
-impl StartupSteps for RecordingStartup {
-    fn apply_verbose_levels(&self, plan: LevelPlan) {
-        let package = plan.package;
-        self.log.push(&format!("apply_verbose_levels {package:?}"));
-    }
-
-    fn coordination_settings(&self) -> CoordinationGeneralSettings {
-        CoordinationGeneralSettings {
-            coordination_redis: None,
-            use_redis_transaction_buffer: self.buffer_flag.clone(),
-        }
-    }
-
-    fn max_budget(&self) -> Decimal {
-        self.budget
-    }
-
-    fn database_setup(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.log.push("database_setup");
-        let database = self.database;
-        Box::pin(async move { Ok(database.is_yes()) })
-    }
-
-    fn password_migration(&self) -> BoxFuture<'_, Result<String, StepError>> {
-        self.log.push("password_migration");
-        let failure = *self.password_error.lock().unwrap();
-        Box::pin(async move { password_result(failure) })
-    }
-
-    fn agent_grant_migration(&self) -> BoxFuture<'_, Result<AgentGrantMigration, StepError>> {
-        self.log.push("agent_grant_migration");
-        let answer = self.grants.lock().unwrap().pop_front();
-        Box::pin(async move {
-            match answer {
-                Some(GrantAnswer::Rows(rows)) => Ok(rows),
-                Some(GrantAnswer::Failed) => Err(StepError::new(
-                    "agent_grant_migration",
-                    io::Error::other("registry unavailable"),
-                )),
-                None => Ok(AgentGrantMigration {
-                    rewritten: 0,
-                    missed: 0,
-                }),
-            }
-        })
-    }
-
-    fn select_usage_redis(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.log.push("select_usage_redis");
-        let usage = self.usage_redis;
-        Box::pin(async move { Ok(usage.is_yes()) })
-    }
-
-    fn build_buffer_redis(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.log.push("build_buffer_redis");
-        let buffer = self.buffer_redis;
-        Box::pin(async move { Ok(buffer.is_yes()) })
-    }
-
-    fn jwt_auth<'cache>(
-        &'cache self,
-        cache: &'cache Arc<GatewayAuthCache>,
-    ) -> BoxFuture<'cache, Result<(), StepError>> {
-        let memory = cache.memory_ttl;
-        let redis = cache.redis_ttl;
-        self.log
-            .push(&format!("jwt_auth memory={memory:?} redis={redis:?}"));
-        Box::pin(async { Ok(()) })
-    }
-
-    fn install_cli_model<'model>(
-        &'model self,
-        model: &'model CliModelConfig,
-    ) -> BoxFuture<'model, Result<(), StepError>> {
-        let model_name = &model.model;
-        let alias = &model.params.alias;
-        let timeout = model.params.request_timeout;
-        let max_tokens = model.params.max_tokens;
-        let temperature = model.params.temperature;
-        let headers = &model.params.headers;
-        let drop_params = model.general.drop_params;
-        let function_prompt = model.general.add_function_to_prompt;
-        let budget = model.general.max_budget;
-        self.log.push(&format!(
-            "install_cli_model model={model_name:?} alias={alias:?} timeout={timeout:?} max_tokens={max_tokens:?} temperature={temperature:?} headers={headers:?} drop={drop_params} prompt={function_prompt} budget={budget:?}"
-        ));
-        Box::pin(async { Ok(()) })
-    }
-
-    fn model_info_refresh(&self) -> BoxFuture<'_, Result<bool, StepError>> {
-        self.log.push("model_info_refresh");
-        let model_info = self.model_info;
-        Box::pin(async move { Ok(model_info.is_yes()) })
-    }
-
-    fn start_tracing(&self) -> BoxFuture<'_, Result<Option<Box<dyn TracingSession>>, StepError>> {
-        self.log.push("start_tracing");
-        if self.tracing.is_yes() {
-            let session: Box<dyn TracingSession> = Box::new(FakeTracing {
-                log: self.log.clone(),
-                closes: self.tracing_close,
-            });
-            return Box::pin(async move { Ok(Some(session)) });
-        }
-        Box::pin(async { Ok(None) })
-    }
-
-    fn run(&self, step: StartupStep) -> BoxFuture<'_, Result<(), StepError>> {
-        self.log.push(&format!("step {step:?}"));
-        let fails = self.steps_that_fail.lock().unwrap().contains(&step);
-        Box::pin(async move { recorded_step(fails, "startup step") })
-    }
-}
-
-struct RecordingShutdown {
-    log: Log,
-    failure: Mutex<Option<ShutdownStep>>,
-    langfuse: Langfuse,
-}
-
-impl ShutdownSteps for RecordingShutdown {
-    fn run(&self, step: ShutdownStep) -> BoxFuture<'_, Result<(), StepError>> {
-        self.log.push(&format!("step {step:?}"));
-        let failed = *self.failure.lock().unwrap() == Some(step);
-        Box::pin(async move { recorded_step(failed, "shutdown step") })
-    }
-
-    fn flush_langfuse(&self) -> BoxFuture<'_, Result<Option<bool>, StepError>> {
-        self.log.push("flush_langfuse");
-        let outcome = self.langfuse;
-        Box::pin(async move {
-            match outcome {
-                Langfuse::Absent => Ok(None),
-                Langfuse::Flushed => Ok(Some(true)),
-                Langfuse::Incomplete => Ok(Some(false)),
-                Langfuse::Failed => Err(StepError::new(
-                    "langfuse",
-                    io::Error::other("export channel closed"),
-                )),
-            }
-        })
-    }
-}
-
 struct FakeServe {
     log: Log,
     outcome: Answer,
@@ -507,6 +299,21 @@ struct Harness {
     stderr: OutputBuffer,
 }
 
+async fn finish_run(
+    recording: &RecordingStartup,
+    mut result: Result<(), LifespanError>,
+) -> Result<(), LifespanError> {
+    if let Err(error) = recording.close_fixtures().await {
+        match &result {
+            Ok(()) => result = Err(LifespanError::Step(error)),
+            Err(primary) => tracing::error!(
+                "cleaning up the test database fixture failed after {primary}: {error}"
+            ),
+        }
+    }
+    result
+}
+
 impl Harness {
     fn new(source: &str) -> Self {
         let log = Log::default();
@@ -534,7 +341,9 @@ impl Harness {
 
     async fn run(self) -> Outcome {
         let (handle, stderr_handle) = (self.output.clone(), self.stderr.clone());
-        let startup: Arc<dyn StartupSteps> = Arc::new(self.startup);
+        let recording = Arc::new(self.startup);
+        let shared = Arc::clone(&recording);
+        let startup: Arc<dyn StartupSteps> = shared;
         let shutdown: Arc<dyn ShutdownSteps> = Arc::new(self.shutdown);
         let serve: Arc<dyn ProxyServe> = Arc::new(self.serve);
         let startup_hooks = self
@@ -561,8 +370,9 @@ impl Harness {
             shutdown,
             serve,
         };
+        let finished = finish_run(&recording, run_proxy(inputs).await).await;
         Outcome {
-            result: run_proxy(inputs).await,
+            result: finished,
             entries: self.log.entries(),
             output: handle.text(),
             stderr: stderr_handle.text(),
@@ -755,8 +565,9 @@ async fn a_failed_password_migration_is_logged_and_startup_continues() {
 #[tokio::test(start_paused = true)]
 async fn agent_grant_migration_retries_three_times_and_stops_when_clean() {
     let (logs, _guard) = capture_logs();
-    let harness = database_harness();
-    harness.startup.grants.lock().unwrap().extend([
+    let log = Log::default();
+    let startup = RecordingStartup::new(&log);
+    startup.grants.lock().unwrap().extend([
         GrantAnswer::Rows(AgentGrantMigration {
             rewritten: 2,
             missed: 1,
@@ -771,9 +582,9 @@ async fn agent_grant_migration_retries_three_times_and_stops_when_clean() {
             missed: 9,
         }),
     ]);
-    let outcome = harness.run().await;
-    let calls = outcome
-        .entries
+    migrations::run(&startup, &support::empty_handle(), support::no_agents()).await;
+    let calls = log
+        .entries()
         .iter()
         .filter(|entry| entry.as_str() == "agent_grant_migration")
         .count();
@@ -784,7 +595,6 @@ async fn agent_grant_migration_retries_three_times_and_stops_when_clean() {
     assert!(
         contents.contains("attempt 2/3 failed: agent_grant_migration failed: registry unavailable")
     );
-    outcome.result.unwrap();
 }
 
 #[tokio::test]
@@ -900,7 +710,7 @@ async fn agent_grant_migration_waits_five_seconds_between_attempts() {
         }),
     ]);
     let started = Instant::now();
-    migrations::run(&startup).await;
+    migrations::run(&startup, &support::empty_handle(), support::no_agents()).await;
     assert_eq!(started.elapsed(), Duration::from_secs(10));
 }
 

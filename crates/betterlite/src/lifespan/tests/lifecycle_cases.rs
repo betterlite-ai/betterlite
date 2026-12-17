@@ -1,7 +1,8 @@
 use rust_decimal::Decimal;
 
+use super::fakes::StartupStep;
 use crate::lifespan::LifespanError;
-use crate::lifespan::ports::{ServeError, ShutdownStep, StartupStep};
+use crate::lifespan::ports::{ServeError, ShutdownStep};
 
 use super::{
     Answer, Harness, Langfuse, TRACING_CONFIG, assert_entries, base_harness, called, capture_logs,
@@ -51,7 +52,6 @@ const DATABASE_SEQUENCE: &[&str] = &[
 
 const NO_DATABASE_SEQUENCE: &[&str] = &[
     "apply_verbose_levels None",
-    "step Migrations",
     "select_usage_redis",
     "jwt_auth memory=60.0 redis=None",
     "step PromptInjection",
@@ -170,6 +170,26 @@ async fn a_fatal_shutdown_step_stops_the_sequence_but_closes_tracing() {
     let outcome = harness.run().await;
     assert!(!called(&outcome, "step StopAuthInvalidation"));
     assert!(!called(&outcome, "flush_langfuse"));
+    assert!(called(&outcome, "tracing_close"));
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::Step(_)));
+    assert!(error.to_string().contains("shutdown step failed"));
+}
+
+#[tokio::test]
+async fn a_fatal_start_step_failure_still_stops_tracked_tasks() {
+    let mut harness = Harness::new(TRACING_CONFIG);
+    harness.startup.track_worker_task = true;
+    harness.startup.tracing = Answer::Yes;
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StartShutdown);
+    let outcome = harness.run().await;
+    assert!(called(&outcome, "tracked_task_stopped"));
+    assert!(
+        position(&outcome.entries, "tracked_task_stopped")
+            < position(&outcome.entries, "tracing_close")
+    );
+    assert!(!called(&outcome, "step WaitForDrain"));
+    assert!(!called(&outcome, "step DrainPostCallRedisBatches"));
     assert!(called(&outcome, "tracing_close"));
     let error = outcome.result.unwrap_err();
     assert!(matches!(&error, LifespanError::Step(_)));
