@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use betterlite_cache::backend::memory::MemoryCacheOps;
+use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::key_user_writes::retry::WriteClock;
+use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_db::table_ops::{DEFAULT_QUERY_TIMEOUT, TableSettings};
 use betterlite_db::tool_spend::RetryPause;
@@ -14,16 +16,19 @@ use betterlite_server_management::db_row_decrypt::warnings::Warnings;
 use betterlite_server_ops::cache_settings_read::stored::DatabaseCacheConfigStore;
 use betterlite_server_ops::cache_settings_update::manager::{CacheReinit, CacheSettingsManager};
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
+use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
 use betterlite_server_ops::db_settings_reload::SettingsReloader;
 use betterlite_server_ops::db_settings_reload::ports::SemanticFilterReload;
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use betterlite_server_ops::periodic_reloads::PeriodicReloadChecks;
+use betterlite_server_ops::periodic_reloads::config_rows::DatabaseReloadConfigRows;
 use betterlite_server_ops::periodic_reloads::sources::ReloadSources;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 
-use self::beta_headers::ReloadPorts;
+use self::beta_headers::{BoundedBetaRows, ReloadPorts, config_client};
+use self::evictor::CacheEvictor;
 use self::reconnect::PoolReconnect;
 use self::rows::{availability_snapshot, sso_settings};
 use self::secret_manager::SelectingSecretManager;
@@ -41,7 +46,7 @@ pub mod websearch;
 
 mod tests;
 
-pub struct DatabaseSettingsReloadsParts<'cache, Memory: MemoryCacheOps> {
+pub struct DatabaseSettingsReloadsParts<Memory: MemoryCacheOps> {
     pub handle: DatabaseHandle,
     pub periodic_reloads: Arc<PeriodicReloads>,
     pub reload_sources: ReloadSources,
@@ -49,7 +54,8 @@ pub struct DatabaseSettingsReloadsParts<'cache, Memory: MemoryCacheOps> {
     pub cache_reinit: Arc<dyn CacheReinit>,
     pub cipher: Arc<DbCipher>,
     pub warnings: Arc<Warnings>,
-    pub config_cache: Arc<ConfigParamCache<'cache, Memory>>,
+    pub config_cache: Arc<DualCache<Memory>>,
+    pub config_ttl_seconds: f64,
     pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub selection: SelectingSecretManager,
     pub clock: Arc<dyn WriteClock>,
@@ -60,7 +66,7 @@ pub struct DatabaseSettingsReloadsParts<'cache, Memory: MemoryCacheOps> {
     pub semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
 }
 
-pub struct DatabaseSettingsReloads<'cache, Memory: MemoryCacheOps> {
+pub struct DatabaseSettingsReloads<Memory: MemoryCacheOps> {
     handle: DatabaseHandle,
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     ports: ReloadPorts,
@@ -68,16 +74,17 @@ pub struct DatabaseSettingsReloads<'cache, Memory: MemoryCacheOps> {
     periodic_checks: PeriodicReloadChecks,
     cache_settings: Arc<CacheSettingsManager>,
     cache_reinit: Arc<dyn CacheReinit>,
-    config_cache: Arc<ConfigParamCache<'cache, Memory>>,
+    config_cache: Arc<DualCache<Memory>>,
+    config_ttl_seconds: f64,
     semantic_filter_router: Option<Arc<dyn SemanticFilterRuntime>>,
     websearch: Arc<WebsearchCallbacks>,
     semantic_filter: Arc<SemanticFilterSlotReload>,
     reloader: AsyncMutex<SettingsReloader<PoolReconnect>>,
 }
 
-impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
+impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
     #[must_use]
-    pub fn new(parts: DatabaseSettingsReloadsParts<'cache, Memory>) -> Self {
+    pub fn new(parts: DatabaseSettingsReloadsParts<Memory>) -> Self {
         let reloader: SettingsReloader<PoolReconnect> = SettingsReloader {
             cipher: parts.cipher,
             environment: RuntimeEnvironment::default(),
@@ -108,10 +115,20 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
             cache_settings: parts.cache_settings,
             cache_reinit: parts.cache_reinit,
             config_cache: parts.config_cache,
+            config_ttl_seconds: parts.config_ttl_seconds,
             semantic_filter_router: parts.semantic_filter_router,
             websearch: parts.websearch,
             semantic_filter: parts.semantic_filter,
             reloader: AsyncMutex::new(reloader),
+        }
+    }
+
+    // ConfigParamCache borrows the cache, so each read builds the view over the one Arc the deployment sync also reads
+    #[must_use]
+    pub fn config_view(&self) -> ConfigParamCache<'_, Memory> {
+        ConfigParamCache {
+            cache: self.config_cache.as_ref(),
+            ttl_seconds: self.config_ttl_seconds,
         }
     }
 
@@ -175,6 +192,34 @@ impl<'cache, Memory: MemoryCacheOps> DatabaseSettingsReloads<'cache, Memory> {
         self.prepare_environment(&mut reloader.environment).await;
         reloader.reload_cyberark(self).await;
         self.publish_environment(&reloader.environment).await;
+    }
+
+    pub async fn reload_beta_headers(&self) {
+        let _guard = self.reloader.lock().await;
+        let table_client = config_client(&self.handle);
+        let operations = self
+            .ports
+            .operations(&table_client, self.ports.failures.as_ref());
+        let view = self.config_view();
+        let evictor = CacheEvictor { cache: &view };
+        let store = TableConfigParamStore {
+            operations: &operations,
+        };
+        let rows = DatabaseReloadConfigRows {
+            client: Some(self.handle.client()),
+            evictor: &evictor,
+            deadlines: ScheduleDeadlines::default(),
+            cache: &view,
+            store: &store,
+        };
+        let bounded = BoundedBetaRows {
+            rows,
+            store: Arc::clone(&self.handle.store),
+            settings: self.ports.settings,
+        };
+        self.periodic_checks
+            .check_beta_headers_reload(&bounded)
+            .await;
     }
 
     async fn prepare_environment(&self, environment: &mut RuntimeEnvironment) {
