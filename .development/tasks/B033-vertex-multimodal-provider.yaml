@@ -39,6 +39,7 @@ description: >-
   prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-provider/src/vertex_embedding_binding/calls.rs"
     - crates/betterlite-server/src/routes/audio.rs
     - crates/betterlite-server/src/api/audio_routes/production.rs
     - crates/betterlite-server/src/api/audio_routes/production/support.rs
