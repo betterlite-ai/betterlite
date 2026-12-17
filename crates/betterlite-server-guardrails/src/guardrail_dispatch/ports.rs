@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
+use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_bedrock::invoke_events::ids::IdFunction;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::loader::EnvironmentLookup;
@@ -13,8 +15,12 @@ use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_redact::error::RedactionError;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
+use uuid::Uuid;
 
 use super::semantic::EmbedderSlot;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
@@ -46,4 +52,33 @@ pub struct ClassPorts {
 pub struct VertexCredentials {
     pub clock: Arc<dyn CredentialClock>,
     pub executor: Arc<dyn CredentialExecutor>,
+}
+
+pub struct StreamParts {
+    pub counter: CollectedCounter,
+    pub redactor: Arc<Redactor>,
+    pub ids: Arc<dyn IdSource>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StreamPartsError {
+    #[error("the bundled tokenizer is not available for guardrail stream assembly")]
+    MissingTokenizer,
+    #[error("the guardrail stream redactor could not be built: {source}")]
+    Redactor {
+        #[source]
+        source: RedactionError,
+    },
+}
+
+// Built once per class store: the bundled counter loads once, and ids follow LiteLLM's uuid4 default.
+pub fn load_stream_parts(next: fn() -> Uuid) -> Result<Arc<StreamParts>, StreamPartsError> {
+    let counter = CollectedCounter::bundled().ok_or(StreamPartsError::MissingTokenizer)?;
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
+        .map_err(|source| StreamPartsError::Redactor { source })?;
+    Ok(Arc::new(StreamParts {
+        counter,
+        redactor: Arc::new(redactor),
+        ids: Arc::new(IdFunction { next }),
+    }))
 }

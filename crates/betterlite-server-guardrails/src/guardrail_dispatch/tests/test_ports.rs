@@ -26,8 +26,9 @@ use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredent
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use futures_util::future::BoxFuture;
 use secrecy::SecretString;
+use uuid::Uuid;
 
-use super::super::ports::{ClassPorts, VertexCredentials};
+use super::super::ports::{ClassPorts, StreamParts, VertexCredentials, load_stream_parts};
 use super::super::semantic::EmbedderSlot;
 use crate::guardrails::catalog_apply::ports::NoSpans;
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
@@ -113,6 +114,14 @@ fn outbound() -> (ProxiedClient, AwsCredentialChain) {
     let secrets = Arc::new(AwsSecrets::environment_only());
     let aws = AwsCredentialChain::from_environment(BTreeMap::new(), &client, secrets).unwrap();
     (client, aws)
+}
+
+const fn fixed_id() -> Uuid {
+    Uuid::from_u128(0x3813)
+}
+
+pub(in crate::guardrail_dispatch) fn stream_parts() -> Arc<StreamParts> {
+    load_stream_parts(fixed_id).unwrap()
 }
 
 pub(in crate::guardrail_dispatch) fn ports() -> ClassPorts {

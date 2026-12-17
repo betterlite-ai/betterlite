@@ -11,10 +11,11 @@ use betterlite_guardrails::hook_registry::wire::SEMANTIC_GUARD;
 use futures_util::future::BoxFuture;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::block_in_place;
+use uuid::Uuid;
 
 use super::callback::LiveCallback;
 use super::live::LiveGuardrail;
-use super::ports::ClassPorts;
+use super::ports::{ClassPorts, StreamParts, load_stream_parts};
 use super::semantic::EmbedderSlot;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};
@@ -24,6 +25,7 @@ type Group = Vec<Arc<LiveCallback>>;
 pub struct ClassStore {
     pub(super) ports: ClassPorts,
     groups: Mutex<BTreeMap<String, Group>>,
+    stream_parts: Mutex<Option<Arc<StreamParts>>>,
 }
 
 impl ClassStore {
@@ -32,10 +34,38 @@ impl ClassStore {
         Self {
             ports,
             groups: Mutex::new(BTreeMap::new()),
+            stream_parts: Mutex::new(None),
         }
     }
 
+    fn stream_parts(&self) -> Result<Arc<StreamParts>, ClassBuildError> {
+        let cached = self
+            .stream_parts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(parts) = cached {
+            return Ok(parts);
+        }
+        let built = load_stream_parts(Uuid::new_v4).map_err(|error| {
+            tracing::error!(%error, "guardrail stream services could not be built");
+            ClassBuildError::NotBuilt {
+                kind: "stream services",
+            }
+        })?;
+        let mut slot = self
+            .stream_parts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = slot.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        *slot = Some(Arc::clone(&built));
+        Ok(built)
+    }
+
     fn construct(&self, callbacks: &[GuardrailCallback]) -> Result<Group, ClassBuildError> {
+        let stream_parts = self.stream_parts()?;
         let mut group = Vec::with_capacity(callbacks.len());
         for callback in callbacks {
             let live = LiveGuardrail::build(callback, &self.ports)?;
@@ -44,6 +74,7 @@ impl ClassStore {
                 base: Arc::new(callback.base.clone()),
                 token: self.ports.token.clone(),
                 scoping: callback.scoping,
+                stream_parts: Arc::clone(&stream_parts),
             }));
         }
         Ok(group)
