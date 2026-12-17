@@ -4,7 +4,7 @@ use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
-use super::{apply_vendors, model_armor, pillar};
+use super::{apply_vendors, model_armor, pillar, prompt_security};
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
@@ -56,6 +56,7 @@ macro_rules! vendor_dispatch {
                 HookKind::GenericGuardrailApi(args) => apply_vendors::generic_guardrail_api(self, args, base),
                 HookKind::Grayswan(args) => apply_vendors::grayswan(self, args, base),
                 HookKind::Hiddenlayer(args) => apply_vendors::hiddenlayer(self, args, base),
+                HookKind::PromptSecurity(args) => prompt_security::build(self, args),
                 HookKind::Promptguard(args) => apply_vendors::promptguard(self, args, base),
                 HookKind::QostodianNexus(args) => apply_vendors::qostodian_nexus(self, args, base),
                 HookKind::Qualifire(args) => apply_vendors::qualifire(self, args, base),
