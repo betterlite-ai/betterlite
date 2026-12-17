@@ -23,7 +23,9 @@ use betterlite_guardrails::block_code_execution::initializer::InitializerError;
 use betterlite_guardrails::crowdstrike_aidr::error::CrowdStrikeError;
 use betterlite_guardrails::generic_guardrail_api::contract::GenericApiBuildError;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
-use betterlite_guardrails::grayswan::construction::GraySwanGuardrailSetupError;
+use betterlite_guardrails::grayswan::construction::{
+    GraySwanGuardrailSetupError, GraySwanMissingSecrets,
+};
 use betterlite_guardrails::grayswan::error::{GraySwanFailure, GraySwanGuardrailAPIError};
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -32,6 +34,7 @@ use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::apply_vendor_error::ApplyVendorError;
 use betterlite_guardrails::hiddenlayer::evaluation::error::EvaluationError;
+use betterlite_guardrails::hiddenlayer::hiddenlayer_authentication::error::HiddenlayerError;
 use betterlite_guardrails::promptguard::error::PromptGuardError;
 use betterlite_guardrails::qohash::QostodianNexusError;
 use betterlite_guardrails::qualifire::error::QualifireError;
@@ -307,42 +310,110 @@ async fn apply_generic_api_appends_the_endpoint_like_litellm(
 }
 
 #[rstest]
-#[case::akto(ApplyVendorError::Akto(AktoError::ResponseTooLarge { limit: 1 }))]
-#[case::block_code_execution(ApplyVendorError::BlockCodeExecution(
-    InitializerError::MissingGuardrailName
-))]
-#[case::config(ApplyVendorError::Config(ConfigError::MissingEnvironment {
-    variable: "API_KEY".to_owned(),
-    path: "guardrails.0.api_key".to_owned(),
-}))]
-#[case::crowdstrike(ApplyVendorError::CrowdStrike(CrowdStrikeError::Blocked {
-    guardrail_name: None
-}))]
-#[case::generic_api(ApplyVendorError::GenericApi(GenericApiBuildError::MissingApiBase))]
-#[case::grayswan(ApplyVendorError::GraySwan(GraySwanGuardrailSetupError::Timeout {
-    seconds: -1.0_f64,
-    source: Duration::try_from_secs_f64(-1.0_f64).unwrap_err(),
-}))]
-#[case::hiddenlayer(ApplyVendorError::Hiddenlayer(EvaluationError::Shape {
-    field: "evaluation"
-}))]
-#[case::promptguard(ApplyVendorError::PromptGuard(PromptGuardError::MissingCredentials))]
-#[case::qostodian_nexus(ApplyVendorError::QostodianNexus(
-    QostodianNexusError::UnrepresentableTimeout {
+#[case::akto(ApplyVendorError::Akto(AktoError::MissingApiKey), true)]
+#[case::block_code_execution(
+    ApplyVendorError::BlockCodeExecution(InitializerError::MissingGuardrailName),
+    true
+)]
+#[case::config(
+    ApplyVendorError::Config(ConfigError::MissingEnvironment {
+        variable: "AKTO_API_KEY".to_owned(),
+        path: "guardrails.0.litellm_params.akto_api_key".to_owned(),
+    }),
+    true
+)]
+#[case::crowdstrike_missing_secret(
+    ApplyVendorError::CrowdStrike(CrowdStrikeError::MissingEnvironment {
+        name: "CS_AIDR_TOKEN"
+    }),
+    false
+)]
+#[case::crowdstrike_invalid_param(
+    ApplyVendorError::CrowdStrike(CrowdStrikeError::InvalidParam { name: "timeout" }),
+    true
+)]
+#[case::deepkeep_missing_secret(
+    ApplyVendorError::DeepKeepSecrets(ConfigError::MissingEnvironment {
+        variable: "DEEPKEEP_API_KEY".to_owned(),
+        path: "guardrails.0.litellm_params.api_key".to_owned(),
+    }),
+    false
+)]
+#[case::generic_api(
+    ApplyVendorError::GenericApi(GenericApiBuildError::MissingApiBase),
+    true
+)]
+#[case::grayswan_missing_secret(
+    ApplyVendorError::GraySwan(GraySwanGuardrailSetupError::MissingSecrets(
+        GraySwanMissingSecrets
+    )),
+    false
+)]
+#[case::grayswan_timeout(
+    ApplyVendorError::GraySwan(GraySwanGuardrailSetupError::Timeout {
+        seconds: -1.0_f64,
         source: Duration::try_from_secs_f64(-1.0_f64).unwrap_err(),
-    }
-))]
-#[case::qualifire(ApplyVendorError::Qualifire(QualifireError::ResponseTooLarge { limit: 1 }))]
-#[case::singulr(ApplyVendorError::Singulr(SettingsError::PlainHttp {
-    api_base: "http://example.test".to_owned(),
-}))]
-#[case::zscaler(ApplyVendorError::Zscaler(ZscalerAiGuardError::DetectorShape))]
-#[case::negative_timeout(ApplyVendorError::NegativeTimeout {
-    path: "guardrails.0.litellm_params.guardrail_timeout".to_owned(),
-})]
-fn apply_vendor_constructor_errors_skip_startup(#[case] error: ApplyVendorError) {
-    assert!(error.skips_startup());
-    assert!(ClassBuildError::ApplyVendor(error).skips_startup());
+    }),
+    true
+)]
+#[case::hiddenlayer_missing_api_id(
+    ApplyVendorError::Hiddenlayer(EvaluationError::Auth(HiddenlayerError::MissingApiId)),
+    false
+)]
+#[case::hiddenlayer_missing_api_key(
+    ApplyVendorError::Hiddenlayer(EvaluationError::Auth(HiddenlayerError::MissingApiKey)),
+    false
+)]
+#[case::hiddenlayer_status(
+    ApplyVendorError::Hiddenlayer(EvaluationError::Auth(HiddenlayerError::Status {
+        status: 500,
+        body: String::new(),
+    })),
+    true
+)]
+#[case::hiddenlayer_shape(
+    ApplyVendorError::Hiddenlayer(EvaluationError::Shape { field: "evaluation" }),
+    true
+)]
+#[case::promptguard_missing_credentials(
+    ApplyVendorError::PromptGuard(PromptGuardError::MissingCredentials),
+    false
+)]
+#[case::promptguard_timeout(
+    ApplyVendorError::PromptGuard(PromptGuardError::UnrepresentableTimeout {
+        source: Duration::try_from_secs_f64(-1.0_f64).unwrap_err(),
+    }),
+    true
+)]
+#[case::qostodian_nexus(
+    ApplyVendorError::QostodianNexus(QostodianNexusError::UnrepresentableTimeout {
+        source: Duration::try_from_secs_f64(-1.0_f64).unwrap_err(),
+    }),
+    true
+)]
+#[case::qualifire(
+    ApplyVendorError::Qualifire(QualifireError::ResponseTooLarge { limit: 1 }),
+    true
+)]
+#[case::singulr(
+    ApplyVendorError::Singulr(SettingsError::PlainHttp {
+        api_base: "http://example.test".to_owned(),
+    }),
+    true
+)]
+#[case::zscaler(ApplyVendorError::Zscaler(ZscalerAiGuardError::DetectorShape), true)]
+#[case::negative_timeout(
+    ApplyVendorError::NegativeTimeout {
+        path: "guardrails.0.litellm_params.guardrail_timeout".to_owned(),
+    },
+    true
+)]
+fn apply_vendor_constructor_errors_skip_startup_only_for_value_and_type_errors(
+    #[case] error: ApplyVendorError,
+    #[case] skips: bool,
+) {
+    assert_eq!(error.skips_startup(), skips);
+    assert_eq!(ClassBuildError::ApplyVendor(error).skips_startup(), skips);
 }
 
 #[rstest]

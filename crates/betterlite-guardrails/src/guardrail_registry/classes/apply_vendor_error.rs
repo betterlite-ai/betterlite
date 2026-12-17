@@ -7,6 +7,7 @@ use crate::crowdstrike_aidr::error::CrowdStrikeError;
 use crate::generic_guardrail_api::contract::GenericApiBuildError;
 use crate::grayswan::construction::GraySwanGuardrailSetupError;
 use crate::hiddenlayer::evaluation::error::EvaluationError;
+use crate::hiddenlayer::hiddenlayer_authentication::error::HiddenlayerError;
 use crate::promptguard::error::PromptGuardError;
 use crate::qohash::QostodianNexusError;
 use crate::qualifire::error::QualifireError;
@@ -24,6 +25,8 @@ pub enum ApplyVendorError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     CrowdStrike(#[from] CrowdStrikeError),
+    #[error(transparent)]
+    DeepKeepSecrets(ConfigError),
     #[error(transparent)]
     GenericApi(#[from] GenericApiBuildError),
     #[error(transparent)]
@@ -45,9 +48,19 @@ pub enum ApplyVendorError {
 }
 
 impl ApplyVendorError {
+    // LiteLLM skips a guardrail whose constructor raises ValueError or TypeError; these raise a plain Exception or RuntimeError
     #[must_use]
     pub const fn skips_startup(&self) -> bool {
         match self {
+            Self::CrowdStrike(CrowdStrikeError::MissingEnvironment { .. })
+            | Self::DeepKeepSecrets(_)
+            | Self::GraySwan(GraySwanGuardrailSetupError::MissingSecrets(_))
+            | Self::Hiddenlayer(EvaluationError::Auth(
+                HiddenlayerError::MissingApiId
+                | HiddenlayerError::MissingApiKey
+                | HiddenlayerError::Jwt(_),
+            ))
+            | Self::PromptGuard(PromptGuardError::MissingCredentials) => false,
             Self::Akto(_)
             | Self::BlockCodeExecution(_)
             | Self::Config(_)

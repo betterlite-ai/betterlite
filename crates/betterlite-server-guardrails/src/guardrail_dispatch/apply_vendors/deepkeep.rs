@@ -31,32 +31,29 @@ pub(super) fn build(
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ApplyVendorError> {
     let environment = SharedEnvironment(Arc::clone(&ports.environment));
+    // LiteLLM raises DeepKeepGuardrailMissingSecrets, a plain Exception, for each missing value
+    let secret = |configured: Option<String>, variable: &str, path_name: &str| {
+        required_value(configured, variable, PREFIX, path_name, &environment)
+            .map_err(ApplyVendorError::DeepKeepSecrets)
+    };
+    let api_key = args
+        .api_key
+        .as_ref()
+        .map(|key| key.expose_secret().to_owned());
     Ok(LiveGuardrail::Vendor(Box::new(DeepKeepHook {
         guard: DeepKeepGuardrail {
             settings: Configured {
                 guardrail_name: args.name.clone(),
-                api_key: SecretString::from(required_value(
-                    args.api_key
-                        .as_ref()
-                        .map(|key| key.expose_secret().to_owned()),
-                    "DEEPKEEP_API_KEY",
-                    PREFIX,
-                    "api_key",
-                    &environment,
-                )?),
-                api_base: normalize_endpoint(&required_value(
+                api_key: SecretString::from(secret(api_key, "DEEPKEEP_API_KEY", "api_key")?),
+                api_base: normalize_endpoint(&secret(
                     args.api_base.clone(),
                     "DEEPKEEP_API_BASE",
-                    PREFIX,
                     "api_base",
-                    &environment,
                 )?),
-                deepkeep_firewall_id: required_value(
+                deepkeep_firewall_id: secret(
                     args.firewall_id.clone(),
                     "DEEPKEEP_FIREWALL_ID",
-                    PREFIX,
                     "deepkeep_firewall_id",
-                    &environment,
                 )?,
                 unreachable_fallback: match args.unreachable_fallback {
                     ArgsFallback::FailClosed => UnreachableFallback::FailClosed,
