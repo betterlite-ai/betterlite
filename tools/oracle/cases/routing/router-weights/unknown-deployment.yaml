@@ -1,0 +1,9 @@
+kind: helper
+name: router-weights-unknown-deployment
+call:
+  router_weight_references:
+    model_group: g
+    deployment_id: dep
+    team_id: red
+    stored: null
+    configured: null

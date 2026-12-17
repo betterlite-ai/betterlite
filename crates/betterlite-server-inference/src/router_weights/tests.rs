@@ -39,10 +39,11 @@ const SECOND: Candidate = Candidate {
 const POOL: [(&str, Candidate); 2] = [("a", FIRST), ("b", SECOND)];
 
 #[rstest]
-#[case::before("2e307", "6e307", 0x3fff_ffff_ffff_ffff, 0, 0)]
-#[case::exact("2e307", "6e307", 0x4000_0000_0000_0000, 0, 1)]
+#[case::before("1", "3", 0x3fff_ffff_ffff_ffff, 0, 0)]
+#[case::exact("1", "3", 0x4000_0000_0000_0000, 0, 1)]
 #[case::tiny("1", "1099511627776", 0xfff0_0000_0000_0000, 1, 0)]
 #[case::tiny_rounds_down("1", "1099511627776", 0, 0, 1)]
+#[case::overflow("1e308", "1e308", 0x8000_0000_0000_0000, 0, 1)]
 #[case::zero("0", "1", 0, 0, 1)]
 fn scoped_draw(
     #[case] first: &str,

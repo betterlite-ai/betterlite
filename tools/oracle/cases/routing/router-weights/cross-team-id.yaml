@@ -1,0 +1,9 @@
+kind: helper
+name: router-weights-cross-team-id
+call:
+  router_weight_references:
+    model_group: g
+    deployment_id: dep
+    team_id: red
+    stored: {model_name: g, model_info: {team_id: blue}}
+    configured: {model_name: g, model_info: {}}
