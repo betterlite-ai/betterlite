@@ -16,9 +16,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::legacy_admission::error::LegacyAdmissionError;
 use betterlite_rate_limit::legacy_admission::{AdmissionRequest, LegacyAdmission};
 use betterlite_rate_limit::legacy_completion_accounting::counter_cache::CounterCache;
-use betterlite_rate_limit::legacy_completion_accounting::failure_event::{
-    FailureEvent, log_failure_event,
-};
+use betterlite_rate_limit::legacy_completion_accounting::failure_event::log_failure_event;
 use betterlite_rate_limit::legacy_completion_accounting::remaining_headers::{
     PostCallHook, post_call_success_hook,
 };
@@ -30,8 +28,8 @@ use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::error::Leg
 use super::super::convert::write_hidden_headers;
 use super::super::error::proxy_error;
 use super::admissions::{
-    FailureLoggerOutcome, FailureLoggerQuery, LegacyAdmissions, ReleasedAdmission, TokenRelease,
-    request_token, set_request_token, strip_request_token,
+    ADMISSION_REQUEST_KEY, FailureLoggerOutcome, FailureLoggerQuery, LegacyAdmissions,
+    ReleasedAdmission, TokenRelease,
 };
 use super::catalog::HandleDeploymentLimitCatalog;
 use super::events;
@@ -81,7 +79,7 @@ impl LegacyHandler {
         let facts = events::principal_facts(user_api_key_dict);
         let key = logged_api_key(&facts);
         let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
-        let token = request_token(data);
+        let token = data.get(ADMISSION_REQUEST_KEY).and_then(JsonValue::as_str);
         match self.admissions.release_token(token, call_id, key) {
             TokenRelease::Released(released) => Some(released),
             TokenRelease::Finished => None,
@@ -123,17 +121,6 @@ impl LegacyHandler {
     }
 }
 
-fn is_payload_rejection(event: &LoggerEvent) -> bool {
-    let text = event.payload.error_str.as_deref().unwrap_or_default();
-    let code = event
-        .payload
-        .error_information
-        .as_ref()
-        .and_then(|information| information.error_code.as_ref())
-        .and_then(|code| code.as_deref());
-    text.contains(RATE_LIMIT_REJECTION_MESSAGE) && code == Some("429")
-}
-
 #[async_trait]
 impl ProxyCallback for LegacyHandler {
     fn overrides(&self) -> HookOverrides {
@@ -170,7 +157,7 @@ impl ProxyCallback for LegacyHandler {
         data: &mut JsonMap,
         _call_type: CallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
-        strip_request_token(data);
+        let _removed = data.remove(ADMISSION_REQUEST_KEY);
         let model = data.get("model").and_then(JsonValue::as_str);
         let metadata = data.get("metadata").and_then(JsonValue::as_object);
         let mut request = AdmissionRequest {
@@ -188,7 +175,8 @@ impl ProxyCallback for LegacyHandler {
             Ok(()) => {
                 let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
                 let token = self.admissions.admit(call_id, key, global_cap);
-                set_request_token(data, &token);
+                let _previous =
+                    data.insert(ADMISSION_REQUEST_KEY.to_owned(), JsonValue::String(token));
                 write_metadata(data, request.metadata);
                 Ok(PreCallReturn::Unchanged)
             }
@@ -206,7 +194,8 @@ impl ProxyCallback for LegacyHandler {
         response: JsonValue,
     ) -> Result<Option<JsonValue>, ProxyHookError> {
         let outcome = self.settle_post_call(user_api_key_dict, response).await;
-        self.admissions.finish_success_hook(request_token(data));
+        let token = data.get(ADMISSION_REQUEST_KEY).and_then(JsonValue::as_str);
+        self.admissions.finish_success_hook(token);
         outcome
     }
 
@@ -220,7 +209,7 @@ impl ProxyCallback for LegacyHandler {
         let Some(released) = self.release_failure(request_data, error, user_api_key_dict) else {
             return Ok(FailureReply::Original);
         };
-        let failure = failure_event(released.user_api_key.as_deref(), released.global_cap);
+        let failure = events::failure_event(released.counter_key.as_deref(), released.global_cap);
         log_failure_event(&self.admission.handler, self.counters.as_ref(), &failure).await;
         Ok(FailureReply::Original)
     }
@@ -268,27 +257,14 @@ impl CallbackLogger for LegacyHandler {
             user_api_key,
             global_cap,
             payload_call_id_present: payload_call_id.is_some(),
-            skip_release: is_payload_rejection(&event),
+            skip_release: events::is_payload_rejection(&event),
         });
         if !matches!(outcome, FailureLoggerOutcome::Released) {
             return Ok(());
         }
-        let failure = failure_event(user_api_key, global_cap);
+        let failure = events::failure_event(user_api_key, global_cap);
         log_failure_event(&self.admission.handler, self.counters.as_ref(), &failure).await;
         Ok(())
-    }
-}
-
-fn failure_event(
-    user_api_key: Option<&str>,
-    global_max_parallel_requests: Option<i64>,
-) -> FailureEvent<'_> {
-    FailureEvent {
-        user_api_key,
-        global_max_parallel_requests,
-        // the released admission already proves admission, so the failure message must not skip the release
-        exception: "",
-        parent_otel_span: None,
     }
 }
 

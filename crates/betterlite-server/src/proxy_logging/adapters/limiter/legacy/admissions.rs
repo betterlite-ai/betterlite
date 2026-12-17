@@ -1,12 +1,13 @@
-use std::cmp::Reverse;
+mod ledger;
+
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::clock::LegacyClock;
 use betterlite_rate_limit::windowed_admission::SlotIdGenerator;
 use chrono::{DateTime, Duration, FixedOffset};
 use indexmap::{IndexMap, IndexSet};
+
+use self::ledger::{consume_receipt, matching_entry, record_finished, record_receipt, release_at};
 
 pub(super) const ADMISSION_REQUEST_KEY: &str = "_litellm_legacy_parallel_admission";
 pub(super) const ADMISSION_TTL_SECONDS: i64 = 86_400;
@@ -14,7 +15,7 @@ pub(super) const MAX_RECEIPTS: usize = 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct ReleasedAdmission {
-    pub(super) user_api_key: Option<String>,
+    pub(super) counter_key: Option<String>,
     pub(super) global_cap: Option<i64>,
 }
 
@@ -40,7 +41,7 @@ pub(super) enum TokenRelease {
     Unknown,
 }
 
-struct AdmissionEntry {
+pub(super) struct AdmissionEntry {
     call_id: Option<String>,
     user_api_key: Option<String>,
     global_cap: Option<i64>,
@@ -53,16 +54,16 @@ struct Receipt {
 }
 
 #[derive(Default)]
-struct AdmissionState {
-    entries: IndexMap<String, AdmissionEntry>,
+pub(super) struct AdmissionState {
+    pub(super) entries: IndexMap<String, AdmissionEntry>,
     success: IndexMap<String, Receipt>,
     failures: IndexMap<String, Receipt>,
     finished: IndexSet<String>,
 }
 
 pub(super) struct LegacyAdmissions {
-    state: Mutex<AdmissionState>,
-    clock: Arc<dyn LegacyClock>,
+    pub(super) state: Mutex<AdmissionState>,
+    pub(super) clock: Arc<dyn LegacyClock>,
     slot_ids: Arc<dyn SlotIdGenerator>,
 }
 
@@ -209,114 +210,15 @@ impl LegacyAdmissions {
         }
         FailureLoggerOutcome::Released
     }
-
-    #[must_use]
-    pub(super) fn active_count(&self) -> usize {
-        self.locked(self.clock.now()).entries.len()
-    }
 }
 
-fn prune(state: &mut AdmissionState, now: DateTime<FixedOffset>) {
+pub(super) fn prune(state: &mut AdmissionState, now: DateTime<FixedOffset>) {
     state.entries.retain(|_, entry| entry.expires_at > now);
     state.success.retain(|_, receipt| receipt.expires_at > now);
     state.failures.retain(|_, receipt| receipt.expires_at > now);
 }
 
-fn expiry(now: DateTime<FixedOffset>) -> DateTime<FixedOffset> {
+pub(super) fn expiry(now: DateTime<FixedOffset>) -> DateTime<FixedOffset> {
     now.checked_add_signed(Duration::seconds(ADMISSION_TTL_SECONDS))
         .unwrap_or(now)
-}
-
-fn record_receipt(
-    receipts: &mut IndexMap<String, Receipt>,
-    call_id: String,
-    now: DateTime<FixedOffset>,
-) {
-    let expires_at = expiry(now);
-    let recorded = receipts.entry(call_id).or_insert(Receipt {
-        count: 0_usize,
-        expires_at,
-    });
-    recorded.count = recorded.count.saturating_add(1_usize);
-    recorded.expires_at = expires_at;
-    if receipts.len() > MAX_RECEIPTS {
-        drop(receipts.shift_remove_index(0));
-    }
-}
-
-fn consume_receipt(receipts: &mut IndexMap<String, Receipt>, call_id: &str) -> bool {
-    let Some(entry) = receipts.get_mut(call_id) else {
-        return false;
-    };
-    entry.count = entry.count.saturating_sub(1_usize);
-    let exhausted = entry.count == 0_usize;
-    if exhausted {
-        drop(receipts.shift_remove(call_id));
-    }
-    true
-}
-
-fn record_finished(finished: &mut IndexSet<String>, token: String) {
-    let _inserted = finished.insert(token);
-    if finished.len() > MAX_RECEIPTS {
-        drop(finished.shift_remove_index(0));
-    }
-}
-
-fn release_at(
-    state: &mut AdmissionState,
-    position: usize,
-    now: DateTime<FixedOffset>,
-) -> Option<ReleasedAdmission> {
-    let (token, entry) = state.entries.shift_remove_index(position)?;
-    record_finished(&mut state.finished, token);
-    let call_id = entry.call_id;
-    if let Some(call_id) = call_id {
-        record_receipt(&mut state.failures, call_id, now);
-    }
-    Some(ReleasedAdmission {
-        user_api_key: entry.user_api_key,
-        global_cap: entry.global_cap,
-    })
-}
-
-fn matching_entry(
-    entries: &IndexMap<String, AdmissionEntry>,
-    call_id: Option<&str>,
-    user_api_key: Option<&str>,
-    global_cap: Option<i64>,
-    allow_identity_fallback: bool,
-) -> Option<usize> {
-    let exact = call_id.is_some_and(|known| {
-        entries
-            .values()
-            .any(|entry| entry.call_id.as_deref() == Some(known))
-    });
-    let candidates = entries.iter().enumerate().filter(|(_, entry)| {
-        if exact {
-            entry.call_id.as_deref() == call_id
-        } else {
-            allow_identity_fallback && entry.user_api_key.as_deref() == user_api_key
-        }
-    });
-    candidates
-        .min_by_key(|(position, entry)| {
-            let identity_mismatch = entry.user_api_key.as_deref() != user_api_key;
-            let global_mismatch = global_cap.is_some_and(|limit| entry.global_cap != Some(limit));
-            (identity_mismatch, global_mismatch, Reverse(*position))
-        })
-        .map(|(position, _)| position)
-}
-
-pub(super) fn strip_request_token(data: &mut JsonMap) {
-    let _removed = data.remove(ADMISSION_REQUEST_KEY);
-}
-
-pub(super) fn set_request_token(data: &mut JsonMap, token: &str) {
-    let _previous = data.insert(ADMISSION_REQUEST_KEY.to_owned(), JsonValue::from(token));
-}
-
-#[must_use]
-pub(super) fn request_token(data: &JsonMap) -> Option<&str> {
-    data.get(ADMISSION_REQUEST_KEY).and_then(JsonValue::as_str)
 }

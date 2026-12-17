@@ -6,9 +6,10 @@ use betterlite_auth::session_token_codec::record::SessionRecord;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_logging::callback_logger::event::SuccessCall;
+use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
+use betterlite_rate_limit::legacy_completion_accounting::failure_event::FailureEvent;
 use betterlite_rate_limit::legacy_completion_accounting::response_tokens::{
     CompletionResponse, ResponseUsage,
 };
@@ -23,6 +24,8 @@ use serde_json::Number;
 
 use crate::pass_through_logging::provider_dispatch::shaping::body::object_from_map;
 use crate::spend::log_payload::metadata::row_json;
+
+use super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 
 #[must_use]
 pub(super) fn whole_i64(number: &Number) -> Option<i64> {
@@ -47,13 +50,33 @@ pub(super) fn principal_facts(auth: &UserAPIKeyAuth) -> PrincipalFacts {
         api_key_hash: account.hashed_api_key.map(str::to_owned),
         is_session_token: record.is_session_token,
         key_alias: record.key_alias,
+        spend: Decimal::ZERO,
         max_budget: record.max_budget,
+        user_spend: None,
+        user_max_budget: None,
+        team_spend: None,
+        team_max_budget: None,
+        end_user_max_budget: None,
+        budget_reset_at: None,
         team_id: account.team_id.map(str::to_owned),
         team_alias: record.team_alias,
         project_id: account.project_id.map(str::to_owned),
+        project_alias: None,
         org_id: account.org_id.map(str::to_owned),
+        organization_alias: None,
         user_id: record.user_id,
-        ..PrincipalFacts::default()
+        user_email: None,
+        end_user_id: None,
+        request_route: None,
+        agent_id: None,
+        invoked_agent_id: None,
+        managed_agent_context: None,
+        budget_reservation: None,
+        matched_model_access_groups: Vec::new(),
+        metadata: IndexMap::new(),
+        team_metadata: None,
+        project_metadata: None,
+        organization_metadata: None,
     }
 }
 
@@ -167,4 +190,28 @@ fn metadata_map(value: Option<&Json>) -> Option<BTreeMap<String, JsonData>> {
             .map(|(name, item)| (name.clone(), row_json(item.clone())))
             .collect(),
     )
+}
+
+pub(super) fn is_payload_rejection(event: &LoggerEvent) -> bool {
+    let text = event.payload.error_str.as_deref().unwrap_or_default();
+    let code = event
+        .payload
+        .error_information
+        .as_ref()
+        .and_then(|information| information.error_code.as_ref())
+        .and_then(|code| code.as_deref());
+    text.contains(RATE_LIMIT_REJECTION_MESSAGE) && code == Some("429")
+}
+
+pub(super) fn failure_event(
+    user_api_key: Option<&str>,
+    global_max_parallel_requests: Option<i64>,
+) -> FailureEvent<'_> {
+    FailureEvent {
+        user_api_key,
+        global_max_parallel_requests,
+        // the released admission already proves admission, so the failure message must not skip the release
+        exception: "",
+        parent_otel_span: None,
+    }
 }

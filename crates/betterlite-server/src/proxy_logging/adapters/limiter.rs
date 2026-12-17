@@ -24,7 +24,6 @@ use std::sync::Arc;
 
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_rate_limit::post_call_settlement::batch_enqueued::BatchEnqueuedTokenStore;
@@ -95,24 +94,19 @@ pub(crate) fn register_phased_loggers(
             let list = CallbackList::Callbacks;
             let success = logger_identity("success");
             let failure = logger_identity("failure");
-            register_logger(registry, success, &callbacks.success, list);
-            register_logger(registry, failure, &callbacks.failure, list);
+            let success_sink = CallbackSink::Logger(Arc::clone(&callbacks.success));
+            let _success_reg = registry.register(success, success_sink, list);
+            let failure_sink = CallbackSink::Logger(Arc::clone(&callbacks.failure));
+            let _failure_reg = registry.register(failure, failure_sink, list);
         }
         // Both phases share one handler, so two general callbacks would count each completion twice.
         LimiterLoggers::Legacy(limiter) => {
             let success = legacy::logger_identity("success");
             let failure = legacy::logger_identity("failure");
-            register_logger(registry, success, &limiter.success, CallbackList::Success);
-            register_logger(registry, failure, &limiter.failure, CallbackList::Failure);
+            let success_sink = CallbackSink::Logger(Arc::clone(&limiter.success));
+            let _success_reg = registry.register(success, success_sink, CallbackList::Success);
+            let failure_sink = CallbackSink::Logger(Arc::clone(&limiter.failure));
+            let _failure_reg = registry.register(failure, failure_sink, CallbackList::Failure);
         }
     }
-}
-
-fn register_logger(
-    registry: &mut CallbackRegistry,
-    identity: CallbackIdentity,
-    logger: &Arc<dyn CallbackLogger>,
-    list: CallbackList,
-) {
-    let _registration = registry.register(identity, CallbackSink::Logger(Arc::clone(logger)), list);
 }

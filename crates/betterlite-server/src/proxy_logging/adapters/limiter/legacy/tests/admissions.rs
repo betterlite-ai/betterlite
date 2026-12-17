@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_principal_metadata::principal::logged_api_key;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::clock::LegacyClock;
 use betterlite_rate_limit::windowed_admission::UuidSlotIds;
 
 use super::super::admissions::{
     ADMISSION_REQUEST_KEY, ADMISSION_TTL_SECONDS, FailureLoggerOutcome, FailureLoggerQuery,
-    LegacyAdmissions, MAX_RECEIPTS, ReleasedAdmission, TokenRelease, request_token,
-    set_request_token, strip_request_token,
+    LegacyAdmissions, MAX_RECEIPTS, ReleasedAdmission, TokenRelease,
 };
 use super::super::events;
 use super::support::{
@@ -24,6 +24,18 @@ fn direct_admissions() -> (Arc<ManualLegacyClock>, LegacyAdmissions) {
     let port: Arc<dyn LegacyClock> = Arc::<ManualLegacyClock>::clone(&clock);
     let admissions = LegacyAdmissions::new(port, Arc::new(UuidSlotIds));
     (clock, admissions)
+}
+
+fn request_token(data: &JsonMap) -> Option<&str> {
+    data.get(ADMISSION_REQUEST_KEY).and_then(JsonValue::as_str)
+}
+
+fn set_request_token(data: &mut JsonMap, token: &str) {
+    let _previous = data.insert(ADMISSION_REQUEST_KEY.to_owned(), JsonValue::from(token));
+}
+
+fn strip_request_token(data: &mut JsonMap) {
+    let _removed = data.remove(ADMISSION_REQUEST_KEY);
 }
 
 fn finish_failure_hook(
@@ -84,7 +96,7 @@ fn legacy_admissions_track_tokens_until_released_or_settled() {
     assert_eq!(admissions.active_count(), 2_usize);
     let released = finish_failure_hook(&admissions, Some(first.as_str()))
         .expect("the first admission releases");
-    assert_eq!(released.user_api_key.as_deref(), Some("key-1"));
+    assert_eq!(released.counter_key.as_deref(), Some("key-1"));
     assert_eq!(admissions.active_count(), 1_usize);
     assert!(finish_failure_hook(&admissions, Some(first.as_str())).is_none());
     assert!(finish_failure_hook(&admissions, Some(second.as_str())).is_some());
@@ -150,7 +162,7 @@ fn legacy_admissions_success_logger_after_call_id_reuse_keeps_new_admission() {
     assert_eq!(admissions.active_count(), 1_usize);
     let released = finish_failure_hook(&admissions, Some(second.as_str()))
         .expect("the newer admission stays releasable");
-    assert_eq!(released.user_api_key.as_deref(), Some("key-1"));
+    assert_eq!(released.counter_key.as_deref(), Some("key-1"));
     assert_eq!(admissions.active_count(), 0_usize);
 }
 
@@ -392,7 +404,7 @@ fn legacy_failure_lookup_releases_tokenless_admission_with_captured_identity() {
     let released = admissions
         .finish_failure_lookup(Some("guarded"), Some("real-key"), Some(4_i64))
         .expect("the tokenless lookup releases the admission");
-    assert_eq!(released.user_api_key.as_deref(), Some("real-key"));
+    assert_eq!(released.counter_key.as_deref(), Some("real-key"));
     assert_eq!(released.global_cap, Some(4_i64));
     assert_eq!(admissions.active_count(), 0_usize);
     assert!(finish_failure_hook(&admissions, Some(token.as_str())).is_none());
@@ -429,7 +441,7 @@ fn legacy_failure_lookup_rejects_another_keys_matching_call_id() {
     let released = admissions
         .finish_failure_lookup(Some("shared"), Some("real-key"), None)
         .expect("the matching key releases its own admission");
-    assert_eq!(released.user_api_key.as_deref(), Some("real-key"));
+    assert_eq!(released.counter_key.as_deref(), Some("real-key"));
     assert_eq!(admissions.active_count(), 1_usize);
     assert!(finish_failure_hook(&admissions, Some(mine.as_str())).is_none());
     assert!(finish_failure_hook(&admissions, Some(other.as_str())).is_some());

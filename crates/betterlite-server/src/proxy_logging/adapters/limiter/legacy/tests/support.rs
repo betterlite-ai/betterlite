@@ -45,7 +45,7 @@ use chrono::{DateTime, FixedOffset, TimeDelta};
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use super::super::admissions::ADMISSION_REQUEST_KEY;
+use super::super::admissions::{ADMISSION_REQUEST_KEY, LegacyAdmissions, prune};
 use super::super::handler::RATE_LIMIT_REJECTION_MESSAGE;
 use super::super::{
     CLASS_NAME, LegacyLimiter, LegacyLimiterInputs, legacy_limiter, legacy_limiter_with_ports,
@@ -441,7 +441,9 @@ pub(super) fn failure_metadata_for(data: &JsonMap, hash: &str) -> IndexMap<Strin
 }
 
 pub(super) fn admission_token(data: &JsonMap) -> Option<String> {
-    super::super::admissions::request_token(data).map(str::to_owned)
+    data.get(ADMISSION_REQUEST_KEY)
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned)
 }
 
 pub(super) fn set_admission_token(data: &mut JsonMap, token: &str) {
@@ -449,6 +451,15 @@ pub(super) fn set_admission_token(data: &mut JsonMap, token: &str) {
         ADMISSION_REQUEST_KEY.to_owned(),
         JsonValue::String(token.to_owned()),
     );
+}
+
+impl LegacyAdmissions {
+    pub(super) fn active_count(&self) -> usize {
+        let now = self.clock.now();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        prune(&mut state, now);
+        state.entries.len()
+    }
 }
 
 pub(super) async fn admit(
