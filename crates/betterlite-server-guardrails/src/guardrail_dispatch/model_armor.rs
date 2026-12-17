@@ -6,6 +6,8 @@ use betterlite_guardrails::hook_registry::wire;
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
 
+pub mod tokens;
+
 pub(super) const fn build(
     _ports: &ClassPorts,
     _args: &ModelArmorArgs,
