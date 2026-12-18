@@ -32,7 +32,14 @@ pub struct HttpFetch {
 
 impl HttpFetch {
     pub fn new(environment: &BTreeMap<String, String>) -> Result<Self, FetchError> {
-        let policy = ProxyPolicy::resolve(&ProxyTrust::default(), environment)
+        Self::with_proxy_trust(ProxyTrust::default(), environment)
+    }
+
+    pub fn with_proxy_trust(
+        trust: ProxyTrust,
+        environment: &BTreeMap<String, String>,
+    ) -> Result<Self, FetchError> {
+        let policy = ProxyPolicy::resolve(&trust, environment)
             .map_err(|source| FetchError::Proxy { source })?;
         let client = ProxiedClient::outbound(&Arc::new(policy))
             .map_err(|source| FetchError::Client { source })?;

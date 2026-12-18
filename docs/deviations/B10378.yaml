@@ -1,0 +1,11 @@
+task: B10378
+deviations:
+  - what: >-
+      The cost map reload URL comes from LITELLM_MODEL_COST_MAP_URL or the default, and a
+      litellm_settings.model_cost_map_url key in the config file is ignored. LiteLLM's config loop sets
+      litellm.model_cost_map_url from that key and _check_and_reload_model_cost_map refetches the reload from it.
+    why: >-
+      Parsing litellm_settings.model_cost_map_url belongs to the catalog_source config section owned by B194
+      (crates/betterlite-config/src/sections/catalog_source.rs), which is outside B10378's scope. The config loader
+      rejects the key as unsupported until B194 parses it, so reloads use the environment URL or the default.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8614
