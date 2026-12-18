@@ -1,0 +1,13 @@
+kind: helper
+name: resolve-public-name-scoped
+call:
+  b10490:
+    operation: resolve_public_name
+    model_id: shared
+    available_models: [model_name_team_a_fast]
+    model_list:
+      - model_name: model_name_team_a_fast
+        litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+        model_info: {team_id: team_a, team_public_model_name: shared}
+env: {}
+compare: {ignore: []}
