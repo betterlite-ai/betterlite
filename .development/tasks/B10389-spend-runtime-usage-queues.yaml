@@ -199,7 +199,7 @@ out_of_scope:
   - "Installing the runtime at startup with these parts, the buffer Redis and B10379's leases, and filling Started.spend_runtime: B10388."
   - "The spend logs job over these queues, its Postgres guardrail sink and the production SpendLogsPort: B10390."
   - "Request-time auto-router turn and baseline capture: SpendRuntime::writer keeps `turns: None` and RuntimeCallbackSpendWrite `turn_environment: None`; no task owns that wiring yet (architect note)."
-  - "Recording shadow eval funnel stages into runtime.usage.funnel: whoever builds B069's ShadowEvalStartup takes this queue as its FunnelRecorder."
+  - "Recording shadow eval funnel stages into runtime.usage.funnel: B10408, whose RuntimeFunnel is the FunnelRecorder of the ShadowEvalStartup it builds."
   - "Filling the PipelineSlot when the server installs its logging wiring: B10375."
 pitfalls:
   - "The census counts every queue in RequestUsageQueues; a second instance of any of them anywhere means the job drains one while requests fill the other."

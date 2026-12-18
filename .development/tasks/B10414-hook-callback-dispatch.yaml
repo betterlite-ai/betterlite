@@ -1,0 +1,184 @@
+id: B10414
+title: Proxy hook callback names reach hooks::configured from litellm_settings.callbacks and from legacy guardrails
+description: >-
+  LiteLLM turns a hook name into a proxy hook object in initialize_callbacks_on_proxy (callback_utils.py L134-L403)
+  and appends it to litellm.callbacks. Two places call it. load_config calls it for litellm_settings.callbacks and
+  passes the top-level callback_settings map as callback_specific_params (proxy_server.py L6419-L6426).
+  initialize_guardrails calls it for the default_on items of litellm_settings.guardrails and passes the items' merged
+  callback_args (init_guardrails.py L101-L153). In betterlite neither path reaches a hook builder for
+  detect_prompt_injection (B8850), azure_content_safety (B106), lakera_prompt_injection and aporia_prompt_injection
+  (B107) or presidio (B10415). The config load refuses the five names (B8741's deviation, ConfigError::Unsupported
+  naming litellm_settings.callbacks), B8742's hooks::configured walks only the proxy hook names, and B10376's
+  fill_registry stops application() with ServerError::LegacyHookCallback when a default_on legacy item names a hook.
+  B106, B107 and B8850 call this the architect prerequisite; this task builds it. The builders land after this task,
+  and each of them replaces one arm written here with its build call, the way B8747 and B8749 fill B8742's arms.
+
+
+  Config. In crates/betterlite-config/src/sections/callback_settings.rs accept the five names in
+  litellm_settings.callbacks only, through the same accepted list B9821 adds websearch_interception and
+  code_interpreter_interception to (extend that list, write no second one). success_callback and failure_callback keep
+  refusing them, since LiteLLM treats a name there as a custom callback import path. Do not add them to CallbackName:
+  they are not in litellm/__init__.py's custom logger literal. batch_redis_requests and the enterprise names stay
+  refused. callback_entries skips its nested-value refusal for the entries named lakera_prompt_injection and presidio,
+  as it does for otel's nested keys, because the section below parses them: LiteLLM hands
+  callback_settings.lakera_prompt_injection.category_thresholds and callback_settings.presidio.pii_entities_config
+  (both objects) straight to the constructors.
+
+
+  A new section crates/betterlite-config/src/sections/hook_callback_args.rs (the architect adds the empty file, the
+  `pub mod hook_callback_args;` line and the sections! entry) reads its own view of the top-level callback_settings
+  map. It keeps the two entries a hook arm reads, lakera_prompt_injection (callback_utils.py L252-L257) and presidio
+  (L191-L193), each as a `BTreeMap<String, GuardrailValue>` (betterlite-config guardrail_identity::item, the type the
+  legacy callback_args already use), and drops an entry that is not a mapping, as LiteLLM's `isinstance(..., dict)`
+  check does. It exposes `Settings { args: CallbackArgs }` as config.sections.hook_callback_args. Values arrive already
+  resolved (the loader resolves os.environ/ references for the whole file first), so the section resolves nothing.
+  Tests in hook_callback_args/tests.rs load through ConfigLoader in a test named loaded_hook_callback_args: a nested
+  category_thresholds object, a presidio entry with pii_entities_config, a non-mapping entry dropped, an absent map,
+  and entries for other names ignored. callback_settings/tests.rs (names starting `hook_`): each of the five names
+  loads in callbacks beside prometheus and keeps its order in Settings.callbacks, fails as unsupported in
+  success_callback and failure_callback, and a nested value under callback_settings.lakera_prompt_injection no longer
+  fails the load. Add config_yaml corpus seeds named hook-callback-args-*.
+
+
+  The legacy plan. betterlite-guardrails' `plan_legacy_callbacks` (guardrail_startup/legacy.rs, B3683) takes
+  `&dyn LegacyCallbackStarter`, but it only asks is_started. Give it `is_started: &dyn Fn(&str) -> bool` instead, and
+  let start_legacy_guardrails pass a closure over its starter, so a caller that starts nothing can plan without
+  implementing start. Update guardrail_startup/tests/legacy.rs for the new parameter; the planned values do not change.
+
+
+  Dispatch. In crates/betterlite-server/src/app/callbacks/hooks.rs (B8742's module) add a closed `HookName` enum in
+  hooks/names.rs with `from_name` and `as_str`: the proxy hook names B8742 handles (dynamic_rate_limiter,
+  dynamic_rate_limiter_v3, anthropic_cache_control_hook, vector_store_pre_call_hook; compression_interception left
+  with B9821) plus DetectPromptInjection, AzureContentSafety, LakeraPromptInjection, AporiaPromptInjection and
+  Presidio. `configured(state)` returns one entry per occurrence, in this order. First the hook names of
+  config.sections.callback_settings.callbacks in list order, whose args come from config.sections.hook_callback_args.
+  Then the hook names of the legacy plan: call `plan_legacy_callbacks(&config.sections.legacy_guardrails.items,
+  &is_started)` once, whose callback_args (with B3683's presidio logging_only rewrite) are that path's args, and keep
+  only its hook names; every other name of the plan stays with B10376's RegistryStarter. is_started answers true only
+  for one of the four proxy hook names that litellm_settings.callbacks lists: LiteLLM keeps those as strings in
+  litellm.callbacks until startup, while every other hook is an object there, so `callback not in litellm.callbacks`
+  (init_guardrails.py L131-L134) never matches it and LiteLLM builds a second hook. Copy that: a hook named in both
+  places is built twice and runs twice. Within one path a name listed twice is built once and its Arc goes to each
+  position (B8850's heuristics pool depends on that); the legacy path builds its own, since its args differ.
+
+
+  `hook_for` matches HookName exhaustively and takes `HookArgs<'_>`, the args map named after the hook in that path
+  (`Option<&BTreeMap<String, GuardrailValue>>`, None when absent). B8742's four arms stay as B8742, B8747 and B8749
+  write them. The five new arms answer `RegistryError::UnavailableAdapter` naming the callback, which stops startup
+  with that name, until their owner replaces the arm: detect_prompt_injection B8850, azure_content_safety B106,
+  lakera_prompt_injection and aporia_prompt_injection B107, presidio B10415. Today the same configs stop at the
+  config load, so no config that starts now stops later.
+
+
+  Resolver and fill. B10376's pub const of hook names in crates/betterlite-server/src/state/callback_loggers.rs gains
+  detect_prompt_injection and presidio, so B8742's resolver answers Ok(None) for them and register_configured treats
+  them as NotBuilt. In crates/betterlite-server/src/server/logging_start.rs, fill_registry's LegacyHookCallback walk
+  refuses only the names hooks::configured does not take from the legacy plan: compression_interception,
+  websearch_interception and code_interpreter_interception, since B9821's SDK list reads only
+  litellm_settings.callbacks. Reword the proxy hook row of docs/deviations/B8741.yaml: the five names now pass the
+  config load and stop startup with "no callback adapter is installed for '<name>'" until their builders land, while
+  batch_redis_requests and the enterprise names still fail the config load. B10415 drops the five once every builder
+  is in.
+
+
+  Placement. `init_callbacks` (crates/betterlite-server/src/proxy_logging/startup.rs) puts each hook in place of the
+  first `CallbackEntry::Named` entry with its name and drops a hook that finds none. The legacy plan's hooks have no
+  Named entry, since ProxyLoggingParts.configured_callbacks holds only litellm_settings.callbacks. Append a hook that
+  finds no Named entry left to the end of the list, in the order configured() gives, as LiteLLM's
+  `litellm.callbacks.extend` does for the legacy call (callback_utils.py L398). A name listed twice in callbacks
+  still fills both of its Named entries; a hook named in both paths fills the Named entry and then appends.
+
+
+  Tests in hooks/tests.rs (`app::callbacks::hooks::tests::`, names starting `hook_` or `legacy_`), built over
+  B8742's test state from YAML configs: each of the five names in callbacks stops configured() with UnavailableAdapter
+  naming it; a configured lakera entry carries the callback_settings map and a legacy one carries the item's
+  callback_args; a legacy item that is not default_on adds nothing; a legacy presidio item with logging_only true
+  carries `{logging_only: true}`; dynamic_rate_limiter in both lists appears once, lakera_prompt_injection in both
+  appears twice, configured first; a name listed twice in callbacks shares one Arc. In
+  server/logging_start/tests.rs, `registry_routes_legacy_hooks`: a default_on legacy item naming
+  lakera_prompt_injection no longer stops application() with LegacyHookCallback, and one naming
+  websearch_interception still does. In state/callback_loggers/tests.rs, `hook_names_resolve_to_none`: the resolver
+  answers Ok(None) for detect_prompt_injection and presidio without asking the catalog. In proxy_logging/tests.rs,
+  `init_callbacks_appends_unplaced_hooks`: a hook with no Named entry lands at the end, after the placed ones, and two
+  hooks of one name with one Named entry give one placed and one appended. No oracle case here: every new arm answers
+  UnavailableAdapter until its owner fills it, and B10415 adds the booted-proxy cases for the legacy route once B106,
+  B107 and B8850 have.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/callback_settings.rs
+    - crates/betterlite-config/src/sections/callback_settings/tests.rs
+    - crates/betterlite-config/src/sections/hook_callback_args.rs
+    - crates/betterlite-config/src/sections/hook_callback_args/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/hook-callback-args-*"
+    - crates/betterlite-guardrails/src/guardrail_startup/legacy.rs
+    - crates/betterlite-guardrails/src/guardrail_startup/tests/legacy.rs
+    - crates/betterlite-server/src/app/callbacks/hooks.rs
+    - crates/betterlite-server/src/app/callbacks/hooks/**
+    - crates/betterlite-server/src/state/callback_loggers.rs
+    - crates/betterlite-server/src/state/callback_loggers/**
+    - crates/betterlite-server/src/server/logging_start.rs
+    - crates/betterlite-server/src/server/logging_start/**
+    - crates/betterlite-server/src/proxy_logging/startup.rs
+    - crates/betterlite-server/src/proxy_logging/tests.rs
+    - docs/deviations/B8741.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L134-L198
+    why: The hook name loop, the known logger names kept as strings, and the presidio arm that reads callback_specific_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L247-L265
+    why: The lakera_prompt_injection arm reads its params only when they are a dict; aporia_prompt_injection takes none.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L325-L359
+    why: detect_prompt_injection and azure_content_safety read litellm_settings, not callback_specific_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6419-L6426
+    why: litellm_settings.callbacks passes the top-level callback_settings as callback_specific_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/init_guardrails.py#L101-L153
+    why: The legacy route, its merged callback_args, the presidio logging_only rewrite and the string membership test.
+dod:
+  - text: The five hook names load in litellm_settings.callbacks only, nested lakera_prompt_injection and presidio entries of callback_settings load, and hook_callback_args exposes them as GuardrailValue maps.
+    proof: [section-tests, config-corpus]
+  - text: configured() lists the hook names of litellm_settings.callbacks and then those of the legacy plan with each path's args, builds a hook named in both places twice and a proxy hook name once, and each new arm stops startup naming its callback.
+    proof: [dispatch-tests]
+  - text: The resolver answers Ok(None) for detect_prompt_injection and presidio, fill_registry refuses only the three interception names from the legacy plan, and init_callbacks appends a hook that has no Named entry.
+    proof: [dispatch-tests]
+checks:
+  optional: [mutants]
+  commands:
+    - id: section-tests
+      why: a hook name is refused in callbacks or accepted elsewhere, or a hook entry's nested value fails the load
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::hook_callback_args::/) - test(replays_the_config_yaml_corpus)'
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::callback_settings::tests::hook_/)'
+    - id: config-corpus
+      why: no hook callback args seed was added, or the config decoder fails on one
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/hook-callback-args-*')"
+        && grep -rlq 'lakera_prompt_injection' crates/betterlite-config/fuzz/corpus/config_yaml
+        && test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+    - id: dispatch-tests
+      why: a hook name misses its path, its args or its order, an arm builds nothing silently, or the legacy plan stops changing
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::hooks::tests::(hook|legacy)_/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::logging_start::tests::registry_routes_legacy_hooks$/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::callback_loggers::tests::hook_names_resolve_to_none$/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::tests::init_callbacks_appends_unplaced_hooks$/)'
+        && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^guardrail_startup::tests::legacy::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The builders behind the five arms: detect_prompt_injection B8850, azure_content_safety B106, lakera_prompt_injection and aporia_prompt_injection B107, presidio B10415. Each replaces its arm with one build call."
+  - "batch_redis_requests (callback_utils.py L339-L345): no owner; it stays ConfigError::Unsupported."
+  - "compression_interception, websearch_interception and code_interpreter_interception from the legacy plan: B9821's SDK list takes only litellm_settings.callbacks, so fill_registry keeps refusing them."
+  - "llamaguard_moderations, hide_secrets, llmguard_moderations, openai_moderations, google_text_moderation, blocked_user_check and banned_keywords import enterprise code (callback_utils.py L201-L324) and stay refused."
+  - "The proxy hook arms and init_callbacks: B8742, B8747 and B8749. RegistryStarter and the logger names of the legacy plan: B10376."
+pitfalls:
+  - "The plan's callback_args are the merge of every item's args, default_on or not, so a legacy hook reads args an item that is not default_on supplied."
+  - "callback_settings sits at the top level of the file, not under litellm_settings, and its entries are optional per name."
+  - "The legacy presidio rewrite replaces the user's whole presidio args with {logging_only: true}; read the plan's args, never the items' own."
+  - "B9821 removes compression_interception from configured(); keep it out of HookName or B9821's slot and this dispatch both build it."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

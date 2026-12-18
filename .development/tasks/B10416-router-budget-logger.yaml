@@ -1,0 +1,113 @@
+id: B10416
+title: The router budget limiter counts success spend and serves the provider budget reads
+description: >-
+  LiteLLM's RouterBudgetLimiting is one CustomLogger with two halves. async_filter_deployments drops over-budget
+  deployments before a call (B10417), and async_log_success_event adds each successful call's response_cost to the
+  provider, deployment and tag windows (budget_limiter.py L491-L546). Router.__init__ creates it when
+  should_init_router_budget_limiter answers true or router_settings.optional_pre_call_checks names
+  router_budget_limiting (router.py L1185-L1193, L2391-L2400), and its own __init__ adds it to litellm.callbacks
+  (budget_limiter.py L125-L127), so every successful call reaches it. In betterlite, B020 installs the runtime
+  (`routing_budgets::install`, called from state/audit_sink.rs before the registry is filled) and B326 wrote
+  `RoutingBudgetState::log_success`, but nothing calls it: no logger is registered, so the windows never grow past
+  what other instances wrote to Redis, and the filter always sees zero spend. GET /provider/budgets (B1725) reads
+  spend through `ProviderBudgetReads`, and no production `SpendCache` exists for it either. This task adds the logger
+  and the read view over the one installed runtime.
+
+
+  Slot. In crates/betterlite-server/src/routing/routing_budgets.rs make `Slot` a `OnceCell<Option<Arc<Installed>>>`,
+  so this logger, the view below and B10417's route services hold the same Installed; `filter()` and the existing
+  tests adapt.
+
+
+  Logger. routing_budgets/logger.rs holds `BudgetLogger { runtime: Arc<Runtime> }`, implementing betterlite-logging's
+  CallbackLogger with callback_name `RouterBudgetLimiting`, LiteLLM's class name. async_log_success_event reads the
+  event's StandardLoggingPayload (betterlite-logging fields/payload.rs) into B326's SuccessEvent:
+  `CallType::parse(Some(call_type))` from its `call_type: String`, `response_cost` (already a Decimal there),
+  `model_id: Option<String>` (absent names no deployment, as `str(... "")` does), `custom_llm_provider:
+  Option<String>`, and the string items of `request_tags: Vec<Json>` as the tags. LiteLLM reads the tags from the
+  request metadata in kwargs (_get_tags_from_request_kwargs); the payload's request_tags is filled from the same
+  metadata tags, so read that field and no second source. Then await log_success. A missing payload is an error naming the
+  callback, as LiteLLM raises "standard_logging_payload is required" (L497-L499) and the success handler logs it. A
+  BudgetStateError maps to the LoggerError the handler logs. Failure events keep the trait default: LiteLLM's class
+  overrides no failure hook.
+
+
+  Registration. In crates/betterlite-server/src/server/logging_start.rs (B10376's fill_registry), when
+  `state.routing_budgets.get()` holds an Installed, register one BudgetLogger in CallbackList::Callbacks right after
+  the legacy start and before B10317's register_limiter_loggers. LiteLLM builds its Router after load_config's
+  litellm_settings walk (the callbacks and guardrails keys) and before proxy_startup_event adds the proxy hooks, so
+  that is its place in the list. routing_budgets::install must run before fill_registry; it does on main
+  (audit_sink::Slot::install comes first in application()). Check that order after B8610's build_state and
+  build_logging split and B10376's fill, and move the install call before the fill if it moved.
+
+
+  Provider reads. Add `pub fn provider_reads(state: &ServerState) -> Option<Arc<dyn ProviderBudgetReads>>` that builds
+  betterlite-router's ProviderBudgetView over the installed runtime: its provider_budget_config from the same config
+  view the windows were built from, `dual` a SpendCache over the runtime's in-memory window cache, and `redis` a
+  SpendCache over its Redis window cache when the runtime has one. LiteLLM's _get_current_provider_spend and
+  _get_current_provider_budget_reset_at read Redis first when it is set and the dual cache otherwise
+  (budget_limiter.py L753-L793), and ProviderBudgetView already makes that choice. SpendCache is betterlite-router's
+  trait over betterlite-router's caches, so implement it on two server newtypes in routing_budgets/view.rs. With no
+  runtime, answer None, as LiteLLM's route answers when router_budget_logger is None. B8662 hands this to the
+  EstimatesState router port when it mounts /provider/budgets.
+
+
+  Tests. routing_budgets/tests/logger.rs (`routing::routing_budgets::tests::logger::`): a success for a configured
+  provider adds its cost to the provider window and to a configured deployment's and tag's windows; _aresponses_websocket
+  and _arealtime add nothing; a provider without a budget opens no window; a missing payload is an error naming
+  RouterBudgetLimiting. routing_budgets/tests/view.rs (`routing::routing_budgets::tests::view::`): provider spend after a
+  logged success, None for an unconfigured provider, a reset time from the window's TTL, and no reads without a
+  runtime. In server/logging_start/tests.rs, `registry_lists_the_budget_limiter`: with router_settings.provider_budget_config
+  set, application() lists RouterBudgetLimiting once in CallbackList::Callbacks after the legacy plan's entries and
+  before the limiter loggers, and the success handler's loggers hold it; without budgets it is absent. No HTTP case
+  here: the spend only shows through /provider/budgets, which B8662 mounts and proves, and through the filter B10417
+  adds; neither route reaches this code before them.
+scope:
+  paths:
+    - crates/betterlite-server/src/routing/routing_budgets.rs
+    - crates/betterlite-server/src/routing/routing_budgets/**
+    - crates/betterlite-server/src/server/logging_start.rs
+    - crates/betterlite-server/src/server/logging_start/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/budget_limiter.py#L105-L128
+    why: The constructor adds the limiter to litellm.callbacks itself.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/budget_limiter.py#L491-L546
+    why: The success event built here, its websocket skip and the three windows it spends.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/budget_limiter.py#L753-L793
+    why: The provider spend and reset reads behind /provider/budgets, Redis first.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1185-L1193
+    why: When the router creates the limiter.
+dod:
+  - text: A successful call adds its cost to the configured provider, deployment and tag windows through one RouterBudgetLimiting logger, skips the websocket wrappers, and names the callback when the payload is missing.
+    proof: [budget-tests]
+  - text: application() registers the logger once, after the legacy plan and before the limiter loggers, only when a budget runtime is installed.
+    proof: [budget-tests]
+  - text: provider_reads answers provider spend and reset times from the same runtime the logger writes, and None without one.
+    proof: [budget-tests]
+checks:
+  optional: []
+  commands:
+    - id: budget-tests
+      why: the logger, its registration or the provider view is missing, or the existing routing budget tests break
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail
+        -E 'test(/^routing::routing_budgets::tests::logger::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::routing_budgets::tests::view::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::logging_start::tests::registry_lists_the_budget_limiter/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::routing_budgets::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The deployment filter and its pipeline position, and the provider remaining budget gauge: B10417."
+  - "Mounting /provider/budgets over these reads: B8662. The route and its answers: B1725."
+  - "The windows, increments and Redis sync: B326 and B383."
+  - "register_deployment_budget and unregister_deployment_budget when a model is added or deleted at runtime, and creating the limiter on the first budgeted deployment (router.py L10203-L10265): no owner. B383 wrote the two functions, nothing calls them in production, and the installed windows sit outside any lock."
+pitfalls:
+  - "async_log_success_event reads call_type from kwargs, not from the payload; both carry the same value, so read the payload's and keep the two websocket names exact: _aresponses_websocket and _arealtime."
+  - "The deployment window is keyed by model_id; a payload without one names no deployment, never the empty string as an id."
+  - "Registering the logger before register_callback_loggers would let it take a capacity slot a configured logger had in LiteLLM."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

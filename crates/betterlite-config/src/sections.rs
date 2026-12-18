@@ -226,6 +226,7 @@ pub mod health_probe_policy;
 pub mod health_readiness;
 pub mod health_services;
 pub mod hiddenlayer_evaluation;
+pub mod hook_callback_args;
 pub mod host_identity_settings;
 pub mod hosted_chat_settings;
 pub mod hosted_platform_keys;
@@ -632,7 +633,7 @@ sections! {
     gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, gigachat_auth, gigachat_route, grayswan,
     guardrail_identity, guardrail_judge, guardrail_message_skip, guardrail_modes, guardrail_params, guardrail_scan_cache, guardrail_translation,
     headroom_compression, headroom_hiddenlayer_support, health_check_settings, health_probe_policy, health_readiness,
-    health_services, hiddenlayer_evaluation, host_identity_settings, hosted_chat_settings, huggingface_hub,
+    health_services, hiddenlayer_evaluation, hook_callback_args, host_identity_settings, hosted_chat_settings, huggingface_hub,
     huggingface_oidc, ibm_guardrails, image_edit_call, image_generation_call, image_url_download,
     image_variations, includes, io_token_reservations, jev_classifier, jina_infinity_rerank,
     jwt_keys, jwt_settings, jwt_team_authorization, jwt_verification, key_access, key_context, key_create, key_event_sinks, key_limit_policy,

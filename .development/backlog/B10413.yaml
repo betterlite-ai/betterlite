@@ -1,0 +1,13 @@
+id: B10413
+milestone: M8 platform
+title: The token counter, the provider runtimes and the Anthropic and Vertex Claude cost-map lookups read the live map
+status: todo
+depends_on: [B10410, B10411]
+file: tasks/B10413-live-catalog-runtimes.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

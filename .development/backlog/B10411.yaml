@@ -1,0 +1,13 @@
+id: B10411
+milestone: M8 platform
+title: CostService, its price lookup and Vertex pricing read the live cost map and drop their caches on a swap
+status: todo
+depends_on: [B10410]
+file: tasks/B10411-live-cost-lookup.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
