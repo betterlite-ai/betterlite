@@ -56,6 +56,14 @@ scope:
   - tools/oracle/src/helpers/server/b10468.rs
   - tools/oracle/src/helpers/server/b10468/**
   - tools/oracle/helpers/b10468.py
+  - crates/betterlite-provider/src/pricing.rs
+  - crates/betterlite-provider/src/pricing/**
+  - crates/betterlite-provider/src/api/rerank_contracts.rs
+  - crates/betterlite-python/src/cost_extra/engine.rs
+  - crates/betterlite-python/src/cost_extra/engine/support.rs
+  - crates/betterlite-python/src/cost_extra/engine/error.rs
+  - crates/betterlite-core/src/cost/call_price/policy/error.rs
+  - crates/betterlite-core/src/cost/call_price/tests/dispatch.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1979-L2072
