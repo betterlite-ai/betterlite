@@ -766,7 +766,7 @@ async fn unlisted_pre_call_skips_the_unified_guardrail_but_a_known_call_type_run
     assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
     let content = listed
         .as_ref()
-        .and_then(|body| body.get("messages"))
+        .and_then(|answer| answer.get("messages"))
         .and_then(JsonValue::as_array)
         .and_then(|messages| messages.first())
         .and_then(JsonValue::as_object)
