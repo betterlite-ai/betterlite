@@ -2,14 +2,15 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use rust_decimal::Decimal;
 
-use super::breakdown::{self, CalculatedCost};
+use super::breakdown::{CalculatedCost, Times};
 use super::diagnostics::{self, DiagnosticInput};
 use super::identity::{self, BillingIdentity, PreparationError};
 use super::view::{self, JsonResponseError};
-use super::{CostRecorder, PortFailure};
+use super::{CostRecorder, CostRequest, PortFailure};
 use crate::cost::context::ProviderInference;
 use crate::cost::context::storage::store_cost_breakdown;
 use crate::cost::prepare::ResponseView;
+use crate::cost::usage::ResponseKind;
 
 // The per-call values every entry point passes, before anything is resolved.
 pub(super) struct ViewRequest<'names> {
@@ -98,9 +99,8 @@ where
                 return None;
             }
         };
-        let times = breakdown::Times::read(self.log);
-        let calculation =
-            breakdown::cost_request(&billing, self.log, self.view, self.request.body, &times);
+        let times = Times::read(self.log);
+        let calculation = cost_request(&billing, self.log, self.view, self.request.body, &times);
         let calculated = self.recorder.calculator.calculate(&calculation).await;
         self.finish(billing, calculated)
     }
@@ -253,4 +253,39 @@ pub(super) fn preparation_failure(log: &mut LoggingState, message: &str) {
     let info = identity::failure_information(message, None, &log.call_type);
     log.model_call_details
         .insert(diagnostics::FAILURE_KEY.to_owned(), info);
+}
+
+fn cost_request<'request>(
+    billing: &'request BillingIdentity,
+    log: &'request LoggingState,
+    view: &'request ResponseView<'request>,
+    body: Option<&'request Json>,
+    times: &'request Times,
+) -> CostRequest<'request> {
+    let logging = times.logging(log);
+    let response = if body.is_some()
+        && matches!(view, ResponseView::Typed(answer) if answer.kind == ResponseKind::Speech)
+    {
+        &ResponseView::Other
+    } else {
+        view
+    };
+    CostRequest {
+        model: &billing.model,
+        cache_hit: billing.cache_hit,
+        custom_llm_provider: billing.custom_llm_provider.as_deref(),
+        base_model: billing.base_model.as_deref(),
+        call_type: &log.call_type,
+        optional_params: &log.optional_params,
+        custom_pricing: billing.custom_pricing,
+        prompt: &billing.prompt,
+        standard_built_in_tools_params: &log.standard_built_in_tools_params,
+        router_model_id: billing.router_model_id.as_deref(),
+        data_residency: billing.data_residency.as_deref(),
+        vertex_location: billing.vertex_location.as_deref(),
+        region_name: billing.region_name.as_deref(),
+        response,
+        body,
+        logging,
+    }
 }
