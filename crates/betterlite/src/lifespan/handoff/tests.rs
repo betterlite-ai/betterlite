@@ -20,9 +20,9 @@ impl ProxyServe for CapturingServe {
         &'serve self,
         app: ServeApp,
         _environment: &'serve BTreeMap<String, String>,
-        address: ServeAddress<'serve>,
+        serve_address: ServeAddress<'serve>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
-        let inputs = app.inputs(address);
+        let inputs = app.inputs(serve_address);
         let startup = &inputs.startup;
         let handed = [
             format!("serves on {}:{}", inputs.host, inputs.port),
