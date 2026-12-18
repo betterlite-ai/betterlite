@@ -6,6 +6,7 @@ use betterlite_router::cooldown_decisions::failure::{
 use betterlite_router::cooldown_decisions::policy::AllowedFailsPolicy;
 use betterlite_router::router_observations::usage::DeploymentUsage;
 
+use crate::router_probes::cooldown_policy::fixtures::{DeploymentDescription, RouterSpec};
 use crate::router_probes::error::OperationError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,4 +190,73 @@ fn seconds(text: &str) -> Result<Seconds, OperationError> {
             message: format!("the caller timeout {text} is not a number of seconds: {error}"),
         })?;
     Ok(Seconds(value))
+}
+
+pub(super) fn router_spec(payload: &Payload) -> RouterSpec {
+    RouterSpec {
+        allowed_fails: payload.router.allowed_fails,
+        default_allowed_fails: payload.router.default_allowed_fails,
+        cooldown_time: payload.router.cooldown_time,
+        disable_cooldowns: payload.router.disable_cooldowns,
+        allowed_fails_policy: payload.router.allowed_fails_policy.clone(),
+    }
+}
+
+pub(super) fn deployment_descriptions(payload: &Payload) -> Vec<DeploymentDescription> {
+    let mut deployments = Vec::new();
+    for index in 0..payload.catalog.group_size {
+        deployments.push(target_description(payload, index));
+    }
+    for index in 0..payload.catalog.alternatives {
+        deployments.push(alternative_description(payload, index));
+    }
+    deployments
+}
+
+fn target_description(payload: &Payload, index: u32) -> DeploymentDescription {
+    let (provider_default, allowed_fails, params_cooldown_time, info_cooldown_time) = if index == 0
+    {
+        (
+            payload.deployment.provider_default,
+            payload.deployment.allowed_fails,
+            payload.deployment.params_cooldown_time,
+            payload.deployment.info_cooldown_time,
+        )
+    } else {
+        (false, None, None, None)
+    };
+    DeploymentDescription {
+        id: group_id(&payload.catalog.target_id, index),
+        model_name: payload.catalog.model_group.clone(),
+        model: payload.catalog.model.clone(),
+        api_base: None,
+        provider_default,
+        allowed_fails,
+        params_cooldown_time,
+        info_cooldown_time,
+        team_id: None,
+        team_public_model_name: None,
+    }
+}
+
+fn alternative_description(payload: &Payload, index: u32) -> DeploymentDescription {
+    DeploymentDescription {
+        id: format!("{}-alternative-{index}", payload.catalog.target_id),
+        model_name: format!("{}-alternative", payload.catalog.model_group),
+        model: payload.catalog.model.clone(),
+        api_base: None,
+        provider_default: false,
+        allowed_fails: None,
+        params_cooldown_time: None,
+        info_cooldown_time: None,
+        team_id: Some("probe-team".to_owned()),
+        team_public_model_name: Some("probe-public-model".to_owned()),
+    }
+}
+
+pub(super) fn group_id(target_id: &str, index: u32) -> String {
+    if index == 0 {
+        return target_id.to_owned();
+    }
+    format!("{target_id}-{index}")
 }

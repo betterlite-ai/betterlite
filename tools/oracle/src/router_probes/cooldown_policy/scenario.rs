@@ -1,38 +1,63 @@
-use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
-
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::cooldown_policy::error::CooldownPolicyError;
 use betterlite_router::cooldown_policy::service::{
     CooldownAttempt, CooldownPolicyService, CooldownSource,
 };
-use betterlite_router::model_catalog_lookup::alias::AliasMap;
-use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
-use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
 use betterlite_router::routing_state_store::RoutingStateStore;
-use betterlite_router::routing_value_store::Clock;
 
-use super::fixtures::{ProbeFixture, seconds, spec};
+use super::fixtures::{DeploymentDescription, ProbeFixture, RouterSpec, clock_at};
 use super::{ActiveOutput, Output, Payload};
 
 pub(super) async fn scenario(payload: &Payload) -> Result<Output, String> {
-    let clock: Arc<Mutex<f64>> = Arc::new(Mutex::new(seconds(payload.now_millis)?));
-    let handle = Arc::clone(&clock);
-    let clock_fn: Clock = Arc::new(move || *handle.lock().unwrap_or_else(PoisonError::into_inner));
-    let mut catalog = DeploymentCatalog::default();
-    for deployment in &payload.deployments {
-        catalog.push(spec(deployment)?);
-    }
-    let aliases = AliasMap::new();
-    let groups = RoutingGroupIndex::default();
-    let fixture = ProbeFixture::build(payload, &clock_fn)?;
+    let now_millis = i64::try_from(payload.now_millis).map_err(|error| error.to_string())?;
+    let clock = clock_at(now_millis)?;
+    let router = router_spec(payload);
+    let deployments = deployment_descriptions(payload);
+    let fixture = ProbeFixture::build(&router, &deployments, &clock)?;
     for _ in 0..payload.minute.successes {
         fixture
-            .minute_counters
+            .counters
             .increment_successes_for_minute(&payload.target)
             .map_err(|error| error.to_string())?;
     }
+    let cooled = run_failures(payload, &fixture).await?;
+    Ok(Output {
+        cooled,
+        events: fixture.recorder.events(),
+        active: active_cooldowns(payload, &fixture.service).await?,
+        failures_for_minute: fixture.counters.failures_for_minute(&payload.target),
+    })
+}
+
+const fn router_spec(payload: &Payload) -> RouterSpec {
+    RouterSpec {
+        allowed_fails: payload.router.allowed_fails,
+        default_allowed_fails: payload.router.default_allowed_fails,
+        cooldown_time: payload.router.cooldown_time,
+        disable_cooldowns: payload.router.disable_cooldowns,
+        allowed_fails_policy: None,
+    }
+}
+
+fn deployment_descriptions(payload: &Payload) -> Vec<DeploymentDescription> {
+    payload
+        .deployments
+        .iter()
+        .map(|deployment| DeploymentDescription {
+            id: deployment.id.clone(),
+            model_name: deployment.model_name.clone(),
+            model: deployment.model.clone(),
+            api_base: deployment.api_base.clone(),
+            provider_default: false,
+            allowed_fails: None,
+            params_cooldown_time: None,
+            info_cooldown_time: None,
+            team_id: None,
+            team_public_model_name: None,
+        })
+        .collect()
+}
+
+async fn run_failures(payload: &Payload, fixture: &ProbeFixture) -> Result<Vec<bool>, String> {
     let mut cooled = Vec::new();
     for _ in 0..payload.failures {
         let attempt = CooldownAttempt {
@@ -42,35 +67,13 @@ pub(super) async fn scenario(payload: &Payload) -> Result<Output, String> {
             header_retry_after: None,
             requested_model_group: None,
         };
-        let result = cooling(&fixture.service, &catalog, &aliases, &groups, &attempt)
+        let result = fixture
+            .cooling(CooldownSource::Callback(&attempt))
             .await
             .map_err(|error| error.to_string())?;
         cooled.push(result);
     }
-    Ok(Output {
-        cooled,
-        events: fixture.recorder.events(),
-        active: active_cooldowns(payload, &fixture.service).await?,
-        failures_for_minute: fixture.minute_counters.failures_for_minute(&payload.target),
-    })
-}
-
-// the lookup's dyn Fn provider is not Sync, so it stays inside this sync call and never reaches the future's await
-fn cooling<'call>(
-    service: &'call CooldownPolicyService<RoutingStateStore>,
-    catalog: &DeploymentCatalog,
-    aliases: &AliasMap,
-    groups: &RoutingGroupIndex,
-    attempt: &CooldownAttempt<'_>,
-) -> impl Future<Output = Result<bool, CooldownPolicyError>> + Send + 'call {
-    let no_provider = |_model: &str| -> Option<String> { None };
-    let lookup = CatalogLookup {
-        catalog,
-        model_group_alias: aliases,
-        routing_groups: groups,
-        inferred_provider: &no_provider,
-    };
-    service.cool_deployment(&lookup, CooldownSource::Callback(attempt))
+    Ok(cooled)
 }
 
 async fn active_cooldowns(
