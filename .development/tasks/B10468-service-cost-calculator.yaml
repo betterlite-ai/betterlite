@@ -52,6 +52,9 @@ scope:
   - crates/betterlite-server/src/cost_service/calculation/**
   - tools/oracle/cases/helpers/answer-cost/**
   - tools/oracle/fuzz/corpus/helper_case/answer-cost-*
+  - tools/oracle/src/helpers/server/b10468.rs
+  - tools/oracle/src/helpers/server/b10468/**
+  - tools/oracle/helpers/b10468.py
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1979-L2072

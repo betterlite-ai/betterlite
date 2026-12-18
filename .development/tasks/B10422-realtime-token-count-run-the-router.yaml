@@ -61,6 +61,10 @@ description: >-
   router_settings.retry_after 0, num_retries 1, one openai gpt-4o-realtime-preview deployment at {{upstream}} whose
   client secret endpoint answers 500 then 200; compare status, body and x-litellm-attempted-retries; ignore the
   secret value and times, each with a why.
+
+  Live secrets. B10513 lands first and makes the realtime routes build OpenAiRealtimeSettings and AzureRealtimeSettings
+  with `&state.shared.live_secrets`; the realtime executors in router_calls/realtime_executors.rs pass the same handle
+  wherever they build that service, so the moved calls keep reading the provider names live.
 scope:
   paths:
   - crates/betterlite-server/src/routes/realtime.rs

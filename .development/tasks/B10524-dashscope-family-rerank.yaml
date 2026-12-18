@@ -1,0 +1,192 @@
+id: B10524
+title: The DashScope family, Azure AI, Hugging Face and Fireworks AI rerank arms reach their providers, reading their keys and bases per call
+description: >-
+  LiteLLM's ProviderConfigManager.get_provider_rerank_config answers the DashScope family config for dashscope,
+  qwencloud and qwen_ai_platform (utils.py L8898-L8907, dashscope/common_utils.py L58-L69), and rerank() sends those
+  providers through its generic arm to base_llm_http_handler.rerank with that config (rerank_api/main.py L520-L552).
+  B8171 built the config as betterlite-provider's DashscopeRerankConfig (dashscope_rerank.rs, a BaseRerankConfig) and
+  B8312 the per-brand builder `rerank_config` in regional_host_dispatch/configs.rs, but no production code calls
+  either: the server's rerank operations ask betterlite-provider's `family_choice`
+  (api/rerank_operations/choice.rs), which answers `Refused(NotWired)` for the three providers, so a /rerank call on a
+  dashscope deployment answers "the dashscope rerank handler is not wired into betterlite" where LiteLLM reaches
+  DashScope. This task wires that arm into the route and reads the family's keys and rerank bases per call. Paths
+  without a crate are under crates/betterlite-server/src/.
+
+
+  The choice. In choice.rs, SelectedConfig::Dashscope, Qwencloud and QwenAiPlatform answer a new
+  `FamilyChoice::Dashscope` arm. SelectedConfig::AzureAi, HuggingFace and FireworksAi, the other three arms LiteLLM's
+  selector answers a config for (utils.py L8872-L8873, L8880-L8881, L8892-L8893) and that choice.rs refuses as
+  NotWired, get `FamilyChoice::AzureAi`, `HuggingFace` and `FireworksAi`. together_ai and bedrock keep their refusal:
+  LiteLLM's rerank sends them through their own handlers, which betterlite has not built.
+
+
+  The reads. LiteLLM reads these names with get_secret_str inside the config, at the call: the key in
+  validate_environment (DashScope: `api_key if api_key is not None else DASHSCOPE_API_KEY`, rerank/transformation.py
+  L65-L71; QwenCloud: `api_key or QWENCLOUD_API_KEY or DASHSCOPE_API_KEY`, qwencloud.py L18-L29; Qwen AI Platform:
+  `api_key or QWEN_AI_PLATFORM_API_KEY or DASHSCOPE_API_KEY`, qwen_ai_platform.py L18-L29), then the base in
+  get_complete_url through resolve_dashscope_family_rerank_api_base (common_utils.py L24-L39): a call api_base that is
+  not the chat-shaped aliyuncs.com /compatible-mode/v1 base is kept and no name is read; otherwise the brand's
+  DASHSCOPE_API_BASE_RERANK, QWENCLOUD_API_BASE_RERANK or QWEN_AI_PLATFORM_API_BASE_RERANK wins, then the remapped
+  chat base, then the brand's default. betterlite reads all of them once, at config load, into the regional_host_keys
+  section. Replace configs.rs `rerank_config(provider, settings)` with an async `rerank_config(provider, api_key,
+  api_base, secrets: &LiveSecrets)` that reads exactly those names through B10470's LiveSecrets in that order and only
+  when LiteLLM would (a name is asked for only when every value before it is unset or, under `or`, empty), builds the
+  FamilyEnv the brand's dashscope_family::rerank_config takes from the answers, and answers the
+  DashscopeRerankConfig; a lookup failure answers a typed error that names the variable, never its value. Whether an
+  api_base is the chat-shaped one is dashscope_common.rs's private `chat_shaped_rerank_base`; make it pub and call it,
+  never a second check. The section keeps its fields: image_config's FamilyEnv still carries them, and that path has
+  no production caller yet.
+
+
+  The route. api/rerank_routes/operations/dashscope.rs (declare it in operations.rs). RerankOperations::map_options is
+  sync and only maps parameters, which reads no name, so its Dashscope arm builds the brand's config from an empty
+  FamilyEnv and calls map_with, as B10478 builds its family configs with no key for map_options. send_config's family
+  dispatch answers FamilyChoice::Dashscope by awaiting configs.rs rerank_config over the request's api_key and api_base
+  and `self.context.server.shared.live_secrets` right before send_selected, the way B10478's send_family awaits its key.
+  The config's own missing-key error keeps LiteLLM's text ("DashScope API key is required. Set 'DASHSCOPE_API_KEY' env
+  var or pass api_key explicitly." and the brand variants), raised as LiteLLM's ValueError through the route's
+  failure mapping.
+
+
+  The other three arms, api/rerank_routes/operations/hosted_family.rs (declare it in operations.rs), each through the
+  route's map_with and send_selected. Hugging Face: betterlite-provider model_hub_dispatch/rerank.rs's
+  HuggingFaceRerankConfig is already a BaseRerankConfig; its validate_environment and get_complete_url read
+  `api_key or litellm.huggingface_key or HUGGINGFACE_API_KEY` and `api_base or litellm.api_base or HF_API_BASE or
+  HUGGINGFACE_API_BASE` (huggingface/rerank/transformation.py L270-L283), so read those names through LiveSecrets in
+  that order before send and hand the answers to huggingface_rerank_config. Azure AI: LiteLLM's AzureAIRerankConfig
+  (azure_ai/rerank/transformation.py) is Cohere's shape on the Foundry host with its own auth and URL; write a
+  BaseRerankConfig over betterlite-foundry's rerank module (validate_environment, complete_url, transform_request and
+  transform_reply, called, never copied), reading `AZURE_AI_API_KEY or litellm.azure_key` (L70-L74) through LiveSecrets when the call has no key.
+  Fireworks AI: write a BaseRerankConfig over betterlite-openai's fireworks_ai_rerank functions (get_complete_url,
+  map_cohere_rerank_params, validate_environment and the response decoding). Both configs live in betterlite-provider
+  api/rerank_operations/hosted_configs.rs (declared in api/rerank_operations.rs), since BaseRerankConfig is
+  betterlite-provider's trait and neither lower crate may depend on it. The branch-level reads before
+  these configs (AZURE_AI_API_BASE at rerank_api/main.py L236-L257, the four FIREWORKS key names and
+  FIREWORKS_AI_API_BASE at L440-L466) are B10478's chains; call them, add none.
+
+
+  Tests in api::rerank_routes::operations::dashscope::tests (operations/dashscope/tests.rs) over B10470's
+  RecordingReader with live_with_reader and a betterlite_http_fixture mock: a dashscope deployment with api_key and an
+  api_base on the mock posts to `{base}/reranks` with `Authorization: Bearer` that key and the qwen3-rerank body (model,
+  query, documents, top_n, return_documents) and asks for no name; a qwencloud deployment with no api_key and the
+  chat-shaped base asks for QWENCLOUD_API_KEY, then QWENCLOUD_API_BASE_RERANK, and sends to the reader's base with the
+  reader's key; an answered QWENCLOUD_API_KEY leaves DASHSCOPE_API_KEY unasked; an empty call api_key on dashscope is
+  kept as given (the `is not None` rule) while on qwen_ai_platform it falls through to the names; a changed reader
+  answer reaches the next call; no key anywhere answers the brand's missing-key text. regional_host_dispatch
+  tests/configs.rs keeps its rerank expectations over the new signature.
+  api::rerank_routes::operations::hosted_family::tests (operations/hosted_family/tests.rs), names starting `hosted_`,
+  over the same reader and mock: each of huggingface, azure_ai and fireworks_ai with a deployment key and an api_base
+  on the mock sends LiteLLM's URL, auth header and body and asks for no config-level name; huggingface with no key asks
+  for HUGGINGFACE_API_KEY and HF_API_BASE in that order and sends the reader's answers; azure_ai with no key asks for
+  AZURE_AI_API_KEY; a 4xx keeps its status through the route's failure mapping.
+
+
+  HTTP cases in tools/oracle/cases/providers/regional-route/: dashscope-rerank.yaml (a dashscope/qwen3-rerank
+  deployment with api_base "{{upstream}}" and an api_key; POST /v1/rerank; compare status, body and the upstream path,
+  authorization and body); qwencloud-rerank-env.yaml (a qwencloud/qwen3-rerank deployment with no key, env
+  QWENCLOUD_API_KEY and QWENCLOUD_API_BASE_RERANK "{{upstream}}/v1"; compare the same); qwen-ai-platform-rerank-no-key.yaml
+  (no key anywhere; compare status, error type, param and code, and that no upstream request is made).
+  tools/oracle/cases/rerank/hosted-families/: huggingface-rerank.yaml, azure-ai-rerank.yaml and fireworks-ai-rerank.yaml,
+  each a deployment of that provider with an api_base on "{{upstream}}" and a key, POST /v1/rerank, comparing status,
+  body and the upstream path, auth header and body.
+scope:
+  paths:
+    - crates/betterlite-provider/src/api/rerank_operations/choice.rs
+    - crates/betterlite-provider/src/api/rerank_operations/choice/**
+    - crates/betterlite-provider/src/regional_host_dispatch/configs.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/configs/**
+    - crates/betterlite-provider/src/regional_host_dispatch/tests/configs.rs
+    - crates/betterlite-provider/src/dashscope_common.rs
+    - crates/betterlite-server/src/api/rerank_routes/operations.rs
+    - crates/betterlite-server/src/api/rerank_routes/operations/dashscope.rs
+    - crates/betterlite-server/src/api/rerank_routes/operations/dashscope/**
+    - crates/betterlite-server/src/api/rerank_routes/operations/hosted_family.rs
+    - crates/betterlite-server/src/api/rerank_routes/operations/hosted_family/**
+    - crates/betterlite-provider/src/api/rerank_operations.rs
+    - crates/betterlite-provider/src/api/rerank_operations/hosted_configs.rs
+    - crates/betterlite-provider/src/api/rerank_operations/hosted_configs/**
+    - tools/oracle/cases/rerank/hosted-families/**
+    - tools/oracle/cases/providers/regional-route/dashscope-rerank.yaml
+    - tools/oracle/cases/providers/regional-route/qwencloud-rerank-env.yaml
+    - tools/oracle/cases/providers/regional-route/qwen-ai-platform-rerank-no-key.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L8898-L8907
+    why: The rerank config selector answers the DashScope family config for the three providers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rerank_api/main.py#L520-L552
+    why: rerank's generic arm sends the family through base_llm_http_handler.rerank with the call's key and base.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/dashscope/common_utils.py#L24-L69
+    why: The chat-shaped base remap, the rerank base chain and the per-brand config choice.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/dashscope/rerank/transformation.py#L49-L109
+    why: DashScope's key rule (`is not None`), its missing-key text, the URL suffix rules and the headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/dashscope/qwencloud.py#L11-L57
+    why: QwenCloud's key chain, its missing-key text and its rerank base name and default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/dashscope/qwen_ai_platform.py#L11-L57
+    why: Qwen AI Platform's key chain, its missing-key text and its rerank base name and default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L8872-L8893
+    why: The selector answers AzureAIRerankConfig, HuggingFaceRerankConfig and FireworksAIRerankConfig.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rerank_api/main.py#L236-L257
+    why: The azure_ai arm resolves its base before base_llm_http_handler.rerank.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rerank_api/main.py#L440-L466
+    why: The fireworks_ai arm resolves its key and base before the handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure_ai/rerank/transformation.py#L1-L119
+    why: AzureAIRerankConfig's auth, URL and AZURE_AI_API_KEY read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fireworks_ai/rerank/transformation.py#L1-L259
+    why: FireworksAIRerankConfig's URL, parameters, auth and reply.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/rerank/transformation.py#L270-L283
+    why: Hugging Face's key and base chains.
+dod:
+  - text: >-
+      A rerank call on a dashscope, qwencloud or qwen_ai_platform deployment reaches its provider through the DashScope
+      family config, with LiteLLM's URL, headers and body.
+    proof: [dashscope-tests, oracle, new-cases]
+  - text: >-
+      The family's keys and rerank bases are read through LiveSecrets at the call, in LiteLLM's order and only when the
+      call leaves them to the environment.
+    proof: [dashscope-tests]
+  - text: >-
+      A rerank call on a huggingface, azure_ai or fireworks_ai deployment reaches its provider through its config with
+      LiteLLM's URL, auth and body, and the configs' own key and base names are read through LiveSecrets at the call.
+    proof: [hosted-tests, oracle, new-cases]
+  - text: The rerank route, choice and regional config tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: dashscope-tests
+      why: the family arm is still refused, reads a name LiteLLM does not reach, or keeps the startup value
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::operations::dashscope::/)'
+    - id: hosted-tests
+      why: the huggingface, azure_ai or fireworks_ai arm is still refused, or reads a name LiteLLM does not reach
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::operations::hosted_family::/)'
+    - id: new-cases
+      why: the wired family arm has no booted-proxy comparison
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/providers/regional-route)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/rerank/hosted-families)"
+    - id: regressions
+      why: the new arm or the async config builder broke a rerank, choice or regional config test
+      run: >-
+        grep -rq 'FamilyChoice::Dashscope' crates/betterlite-server/src/api/rerank_routes
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::rerank_operations::/) | test(/^regional_host_dispatch::tests::configs::/)'
+oracle_cases:
+  - tools/oracle/cases/providers/regional-route/dashscope-rerank.yaml
+  - tools/oracle/cases/providers/regional-route/qwencloud-rerank-env.yaml
+  - tools/oracle/cases/providers/regional-route/qwen-ai-platform-rerank-no-key.yaml
+  - tools/oracle/cases/rerank/hosted-families/huggingface-rerank.yaml
+  - tools/oracle/cases/rerank/hosted-families/azure-ai-rerank.yaml
+  - tools/oracle/cases/rerank/hosted-families/fireworks-ai-rerank.yaml
+deviations: []
+out_of_scope:
+  - "The get_llm_provider reads behind the rerank route's ResolutionContext (DASHSCOPE_API_BASE and the brand bases and keys it resolves before the config runs): B10478 lists them as unowned."
+  - "configs.rs image_config: B10532. responses_config: B10535. speech.rs's MiniMax arm: B10533 wires MiniMax speech in the core speech path."
+  - "together_ai and bedrock rerank: their own handlers, not built in betterlite."
+  - "LiveSecrets and RecordingReader: B10470. The other rerank families' live reads: B10478."
+pitfalls:
+  - "DashScope's own key rule is `is not None`, so an empty call api_key is sent as an empty bearer, while the two brands use `or` and fall through to their names; do not share one rule across the three."
+  - "A call api_base that is the chat-shaped aliyuncs.com /compatible-mode/v1 base is remapped and still lets the env base win, which is how get_llm_provider's default chat base reaches the rerank path; any other api_base reads no name."
+  - "get_complete_url returns the default URL as it is and only appends /reranks to other bases that do not already end in /reranks or /rerank."
+  - "operations.rs is near 260 lines; the new arm lives in operations/dashscope.rs so the file stays under 300."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

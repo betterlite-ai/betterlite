@@ -258,11 +258,11 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - "LiveSecrets, RecordingReader, live_with_reader and Shared.live_secrets: B10470. The live_chains module, its walk, azure_credentials and LiveChainError: B10479."
-  - "The fine-tuning services' Azure and Vertex reads: B10498. speech_call's and transcription_call's get_secret reads: B10502. Deleting the resource_sdk_settings fields and sync accessors: unowned, since realtime and the batch-cancel AD token still read them. Realtime and image_generation_call's Azure branches: unowned."
+  - "The fine-tuning services' Azure and Vertex reads: B10498. speech_call's and transcription_call's get_secret reads: B10502. Deleting the AZURE_* and AZURE_AD_TOKEN fields and the sync azure accessors: B10536. The realtime Azure branches: B10513. image_generation_call's Azure branch: unowned, no server route reaches it."
   - "The OpenAI arms' OPENAI_BASE_URL, OPENAI_API_BASE, OPENAI_ORGANIZATION and OPENAI_API_KEY reads: os.getenv at the pin, so they stay snapshot reads."
   - "initialize_azure_sdk_client's AZURE_API_VERSION default and AZURE_CLIENT_ID, AZURE_TENANT_ID and the other credential-chain names behind the ClientRequest environment: os.getenv or os.environ at the pin, they stay environment reads; betterlite-azure's SecretResolver port for os.environ/ Entra references: unowned (B10472's list)."
   - "B10410 rewrites api/assistant_object_routes/objects.rs, api/assistant_runs/dispatch.rs, api/assistant_runs/tests/support.rs and api/assistant_thread_routes/state.rs for the catalog; it moves no read, so merge with whichever lands first."
-  - "A user-set secret_manager_client in the Python binding, which LiteLLM's SDK would consult: unowned, like B10470's environment_only reads."
+  - "A user-set secret_manager_client in the Python binding, which LiteLLM's SDK would consult: B10519."
 pitfalls:
   - "create_thread reads AZURE_OPENAI_API_KEY and AZURE_API_KEY before AZURE_API_VERSION (assistants/main.py L643-L654), the other seven functions read the version first; a recording reader sees the difference, so keep KeyThenVersion for create only."
   - "These are get_secret reads, not get_secret_str: do not run them through B10479's ReadAs::SecretStr, which reads \"true\" as unset and would move on to AZURE_API_KEY where LiteLLM sends True."

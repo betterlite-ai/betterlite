@@ -162,6 +162,7 @@ dod:
       registers the success logger once.
     proof: [server-writer-tests]
 checks:
+  mutants_tests: 'test(/^logging_failure::/) | test(/^payload::/) | test(/^callback_replay::/) | test(/^api::realtime_session_logging::/) | test(/^realtime_calls::/) | test(/^cooldown_policy::tests::/) | test(/^router_observations::tests::/) | test(/^routing::cooldown_policy::/) | test(/^routing::router_observations::/) | test(/^proxy_logging::failure_ports::/) | test(/^app::inference::failure_logging::/) | test(/^routes::callback_replay::/) | test(/^server::logging_start::/)'
   optional: [mutants]
   commands:
     - id: listener-dispatch-tests
