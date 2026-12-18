@@ -26,8 +26,9 @@ pub(super) fn image(fields: &IndexMap<String, Json>) -> Result<ImageBilling, Ans
         Some(record)
             if record.contains_key("prompt_tokens") || record.contains_key("completion_tokens") =>
         {
+            let logged = tools::logged_usage(ResponseKind::Image, record)?;
             Some(ImageUsageView::Chat(
-                tools::usage(ResponseKind::Image, record)?.cost,
+                tools::tool_usage_from_log(logged)?.cost,
             ))
         }
         Some(record) => Some(ImageUsageView::Image(ImageUsageDetails {

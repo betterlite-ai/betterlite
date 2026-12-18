@@ -45,7 +45,7 @@ pub(super) fn parameters(request: &CostRequest<'_>) -> Result<BuiltInToolParams,
     Ok(tools)
 }
 
-fn logged_usage(
+pub(super) fn logged_usage(
     kind: ResponseKind,
     fields: &IndexMap<String, Json>,
 ) -> Result<Usage, AnswerPartsError> {
@@ -58,7 +58,7 @@ fn logged_usage(
     get_usage_object(&response)?.ok_or(AnswerPartsError::Field { field: "usage" })
 }
 
-fn tool_usage_from_log(mut logged: Usage) -> Result<ToolUsage, AnswerPartsError> {
+pub(super) fn tool_usage_from_log(mut logged: Usage) -> Result<ToolUsage, AnswerPartsError> {
     let cost = CostUsage::from(&pricing_usage(&logged)?);
     // Responses keeps server_tool_use in extras, while chat has a dedicated field.
     if let Some(server) = logged.server_tool_use {
