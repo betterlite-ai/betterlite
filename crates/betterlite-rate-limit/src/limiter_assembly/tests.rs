@@ -10,6 +10,7 @@ use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::rate_limiter_settings;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::rate_limit::{
     ProxyRateLimitError, ProxyRateLimitErrorInit, RateLimitCategory,
 };
@@ -39,7 +40,7 @@ impl CallTypeRateLimiter for FailingLimiter {
         &self,
         _user_api_key_dict: &UserAPIKeyAuth,
         _data: &RateLimitCallData,
-        _call_type: CallType,
+        _call_type: HookCallType,
         _stash: &RequestStashSlot,
     ) -> Result<(), CallTypeRateLimitError> {
         Err(CallTypeRateLimitError::RateLimited(
@@ -117,7 +118,12 @@ async fn assembly_batch_limiter_returns_the_proxy_rate_limit_error() {
     let user = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let stash = RequestStashSlot::default();
     let error = limiter
-        .async_pre_call_hook(&user, &RequestData::new(), CallType::AcreateBatch, &stash)
+        .async_pre_call_hook(
+            &user,
+            &RequestData::new(),
+            HookCallType::Known(CallType::AcreateBatch),
+            &stash,
+        )
         .await
         .unwrap_err();
     let CallTypeRateLimitError::RateLimited(rate_limited) = error else {
@@ -183,8 +189,20 @@ fn assembly_error_converts_the_limiter_errors() {
 
 #[test]
 fn select_acreate_batch_chooses_the_batch_limiter() {
-    let choice = select_call_type_limiter(CallType::AcreateBatch);
+    let choice = select_call_type_limiter(HookCallType::Known(CallType::AcreateBatch));
     assert_eq!(choice, LimiterChoice::Batch);
+}
+
+#[test]
+fn select_unlisted_acreate_batch_chooses_the_batch_limiter() {
+    let choice = select_call_type_limiter(HookCallType::Unlisted("acreate_batch"));
+    assert_eq!(choice, LimiterChoice::Batch);
+}
+
+#[test]
+fn select_unlisted_other_call_type_chooses_the_main_limiter() {
+    let choice = select_call_type_limiter(HookCallType::Unlisted("aget_responses"));
+    assert_eq!(choice, LimiterChoice::Main);
 }
 
 #[rstest]
@@ -341,7 +359,7 @@ fn select_acreate_batch_chooses_the_batch_limiter() {
 #[case::send_message(CallType::SendMessage)]
 #[case::acreate_skill(CallType::AcreateSkill)]
 fn select_other_call_types_choose_the_main_limiter(#[case] call_type: CallType) {
-    let choice = select_call_type_limiter(call_type);
+    let choice = select_call_type_limiter(HookCallType::Known(call_type));
     assert_eq!(choice, LimiterChoice::Main);
 }
 

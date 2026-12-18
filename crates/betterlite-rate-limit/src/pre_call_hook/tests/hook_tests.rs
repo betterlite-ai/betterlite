@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::rate_limit::RateLimitDimension;
 use betterlite_models::decisions::Json;
 
@@ -35,7 +36,10 @@ async fn hook_hands_a_batch_call_to_the_batch_limiter() {
         .await
         .expect("the batch call passes");
 
-    assert_eq!(batch.seen(), vec![CallType::AcreateBatch]);
+    assert_eq!(
+        batch.seen(),
+        vec![HookCallType::Known(CallType::AcreateBatch)]
+    );
 }
 
 #[tokio::test]
@@ -134,7 +138,7 @@ async fn hook_refuses_a_batch_call_without_a_batch_limiter() {
     assert!(matches!(
         &error,
         PreCallHookError::MissingBatchLimiter {
-            call_type: CallType::AcreateBatch
+            call_type: HookCallType::Known(CallType::AcreateBatch)
         }
     ));
     assert!(error.rejection().is_none());
@@ -465,7 +469,12 @@ async fn hook_trait_impl_returns_the_proxy_error_for_a_rejected_request() {
 
     let error = fixture
         .hook
-        .async_pre_call_hook(&auth, &data, CallType::Acompletion, &slot)
+        .async_pre_call_hook(
+            &auth,
+            &data,
+            HookCallType::Known(CallType::Acompletion),
+            &slot,
+        )
         .await
         .expect_err("the first pass is over the request limit");
 
@@ -488,7 +497,12 @@ async fn hook_trait_impl_returns_the_missing_batch_limiter_error() {
 
     let error = fixture
         .hook
-        .async_pre_call_hook(&auth, &data, CallType::AcreateBatch, &slot)
+        .async_pre_call_hook(
+            &auth,
+            &data,
+            HookCallType::Known(CallType::AcreateBatch),
+            &slot,
+        )
         .await
         .expect_err("the batch call needs a batch limiter");
 
@@ -498,7 +512,7 @@ async fn hook_trait_impl_returns_the_missing_batch_limiter_error() {
     assert!(matches!(
         hook,
         PreCallHookError::MissingBatchLimiter {
-            call_type: CallType::AcreateBatch
+            call_type: HookCallType::Known(CallType::AcreateBatch)
         }
     ));
 }

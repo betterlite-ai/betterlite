@@ -1,6 +1,6 @@
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 
 use crate::limiter_assembly::selection::{LimiterChoice, select_call_type_limiter};
 use crate::limiter_records::{ParallelSlotAcquisition, RateLimitDescriptor, RateLimitResponse};
@@ -45,10 +45,10 @@ pub(super) async fn run(
     if select_call_type_limiter(call_type) == LimiterChoice::Batch {
         return batch_pre_call(hook, auth, data, call_type, stash_slot).await;
     }
-    let call_type_name = call_type_name(call_type);
+    let call_type_name = call_type.name();
     let builder = hook.request_scope_builder();
     let descriptors = hook
-        .build_request_rate_limit_descriptors(auth, data, call_type_name.as_deref())
+        .build_request_rate_limit_descriptors(auth, data, Some(call_type_name))
         .await?;
     record_tag_scopes(&stash, &descriptors);
     if descriptors.is_empty() {
@@ -64,7 +64,7 @@ pub(super) async fn run(
         requested_model: requested_model.as_deref(),
         stash: stash.as_ref(),
         stash_slot,
-        call_type_name: call_type_name.as_deref(),
+        call_type_name: Some(call_type_name),
         endpoint,
         model: &builder.model,
     };
@@ -76,7 +76,7 @@ async fn batch_pre_call(
     hook: &RateLimitPreCallHook,
     auth: &UserAPIKeyAuth,
     data: &RequestData,
-    call_type: CallType,
+    call_type: HookCallType,
     stash: &RequestStashSlot,
 ) -> Result<(), PreCallHookError> {
     let Some(limiter) = hook.assembly.batch_limiter() else {
@@ -139,10 +139,4 @@ fn reject_first_pass(
         return Ok(());
     };
     Err(PreCallHookError::RateLimited(Box::new(error)))
-}
-
-fn call_type_name(call_type: CallType) -> Option<String> {
-    let text = serde_json::to_string(&call_type).ok()?;
-    let trimmed = text.trim_matches('"').to_owned();
-    Some(trimmed)
 }
