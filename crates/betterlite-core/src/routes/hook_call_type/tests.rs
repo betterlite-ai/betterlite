@@ -161,11 +161,15 @@ const ALL_CALL_TYPES: &[CallType] = &[
 
 #[test]
 fn known_name_is_the_serde_name_of_every_call_type() {
-    for call_type in ALL_CALL_TYPES {
-        let serde_name = serde_json::to_string(call_type).unwrap();
-        let hook_name = serde_json::to_string(&HookCallType::Known(*call_type).name()).unwrap();
-        assert_eq!(hook_name, serde_name, "{call_type:?}");
-    }
+    let serde_names: Vec<String> = ALL_CALL_TYPES
+        .iter()
+        .map(|call_type| serde_json::to_string(call_type).unwrap())
+        .collect();
+    let hook_names: Vec<String> = ALL_CALL_TYPES
+        .iter()
+        .map(|call_type| serde_json::to_string(&HookCallType::Known(*call_type).name()).unwrap())
+        .collect();
+    assert_eq!(hook_names, serde_names);
 }
 
 #[test]

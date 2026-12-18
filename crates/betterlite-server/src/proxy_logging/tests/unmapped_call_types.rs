@@ -21,7 +21,7 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
-use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
+use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::guardrail_records::error::GuardrailSpanError;
@@ -40,7 +40,8 @@ use crate::guardrails::bedrock_passthrough::text_paths::SkipFlags;
 use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::{GuardrailGateError, HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{
-    GuardrailCallback, GuardrailEvent, HookOverrides, PreCallReturn, ProxyCallback, RequestHooks,
+    GuardrailCallback, GuardrailEvent, HeaderHooks, HookOverrides, PostCallHooks, PreCallReturn,
+    ProxyCallback, RequestHooks, StreamingHooks,
 };
 use crate::guardrails::chat_guardrail_translation::rewrites::error::RewriteError;
 use crate::guardrails::chat_guardrail_translation::rewrites::rebuild_ended_stream::ChunkAssembler;
@@ -81,34 +82,27 @@ impl ProxyHooks for TestHooks {
         &'call self,
         call: PreCall<'call>,
     ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>> {
-        Box::pin(self.pre_call.run(
-            Some(call.key),
-            call.data,
-            call.callbacks,
-            PreCallRequest {
-                call_type: call.call_type,
-                mode: PreCallMode::Full,
-                endpoint_type: call.endpoint_type,
-                logging: None,
-            },
-        ))
+        let PreCall {
+            key,
+            data,
+            call_type,
+            endpoint_type,
+            callbacks,
+        } = call;
+        let request = PreCallRequest {
+            call_type,
+            mode: PreCallMode::Full,
+            endpoint_type,
+            logging: None,
+        };
+        Box::pin(self.pre_call.run(Some(key), data, callbacks, request))
     }
 
     fn during_call_hook<'call>(
         &'call self,
         call: DuringCall<'call>,
     ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
-        let DuringCall {
-            data,
-            key,
-            call_type,
-            capabilities,
-        } = call;
-        let context = CallContext {
-            user_api_key_dict: Some(key),
-            call_type,
-        };
-        Box::pin(async move { run_during_call(&self.execution, capabilities, data, context).await })
+        Box::pin(run_during(&self.execution, call))
     }
 
     fn post_call_success_hook<'call>(
@@ -136,6 +130,14 @@ impl ProxyHooks for TestHooks {
     fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>) {
         self.pre_call.set_prompt_templates(templates);
     }
+}
+
+async fn run_during(execution: &HookExecution, call: DuringCall<'_>) -> Result<(), ProxyHookError> {
+    let context = CallContext {
+        user_api_key_dict: Some(call.key),
+        call_type: call.call_type,
+    };
+    run_during_call(execution, call.capabilities, call.data, context).await
 }
 
 struct NoPipelines;
@@ -205,36 +207,36 @@ impl AlertHooks for NoAlerts {
 
 #[derive(Default)]
 struct RecordingCallback {
-    pre_call_types: Mutex<Vec<HookCallType>>,
-    moderation_types: Mutex<Vec<HookCallType>>,
+    pre_seen: Mutex<Vec<HookCallType>>,
+    moderation_seen: Mutex<Option<HookCallType>>,
 }
 
 impl RecordingCallback {
     fn pre_calls(&self) -> Vec<HookCallType> {
-        self.pre_call_types
+        self.pre_seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    fn moderations(&self) -> Vec<HookCallType> {
-        self.moderation_types
+    fn moderation(&self) -> Option<HookCallType> {
+        *self
+            .moderation_seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
     }
 }
 
 #[async_trait]
 impl ProxyCallback for RecordingCallback {
     fn overrides(&self) -> HookOverrides {
-        HookOverrides {
-            request: RequestHooks {
+        hook_overrides(
+            false,
+            RequestHooks {
                 pre_call: true,
                 moderation: true,
             },
-            ..HookOverrides::default()
-        }
+        )
     }
 
     fn class_name(&self) -> &str {
@@ -263,11 +265,9 @@ impl ProxyCallback for RecordingCallback {
         _data: &mut JsonMap,
         call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
-        self.pre_call_types
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call_type);
-        Ok(PreCallReturn::Unchanged)
+        let seen = &self.pre_seen;
+        let unchanged = PreCallReturn::Unchanged;
+        Ok(record(seen, call_type, unchanged))
     }
 
     async fn moderation(
@@ -276,12 +276,31 @@ impl ProxyCallback for RecordingCallback {
         _user_api_key_dict: Option<&UserAPIKeyAuth>,
         call_type: HookCallType,
     ) -> Result<(), ProxyHookError> {
-        self.moderation_types
+        let mut seen = self
+            .moderation_seen
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call_type);
+            .unwrap_or_else(PoisonError::into_inner);
+        *seen = Some(call_type);
         Ok(())
     }
+}
+
+fn hook_overrides(apply_guardrail: bool, request: RequestHooks) -> HookOverrides {
+    HookOverrides {
+        apply_guardrail,
+        filter_listed_models: false,
+        request,
+        post_call: PostCallHooks::default(),
+        headers: HeaderHooks::default(),
+        streaming: StreamingHooks::default(),
+    }
+}
+
+fn record<T>(seen: &Mutex<Vec<HookCallType>>, call_type: HookCallType, answer: T) -> T {
+    seen.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(call_type);
+    answer
 }
 
 #[derive(Default)]
@@ -292,10 +311,7 @@ struct ProbeCallback {
 #[async_trait]
 impl ProxyCallback for ProbeCallback {
     fn overrides(&self) -> HookOverrides {
-        HookOverrides {
-            apply_guardrail: true,
-            ..HookOverrides::default()
-        }
+        hook_overrides(true, RequestHooks::default())
     }
 
     fn class_name(&self) -> &str {
@@ -607,7 +623,23 @@ fn unified_base() -> Arc<GuardrailBase> {
     Arc::new(GuardrailBase {
         settings: GuardrailSettings {
             guardrail_name: Some(String::from("unmapped-probe")),
-            ..GuardrailSettings::default()
+            supported_event_hooks: None,
+            event_hook: None,
+            default_on: false,
+            mask_request_content: false,
+            mask_response_content: false,
+            violation_message_template: None,
+            end_session_after_n_fails: None,
+            on_violation: None,
+            realtime_violation_message: None,
+            on_sensitive_data: None,
+            sensitive_data_route_to_model: None,
+            sticky_session_routing: true,
+            run_in_parallel: false,
+            scan_raw_request: false,
+            only_scan_new_messages: false,
+            timeout: None,
+            switches: GuardrailSwitches::default(),
         },
         mode: None,
     })
@@ -691,7 +723,7 @@ async fn unlisted_call_type_reaches_pre_call_and_moderation_callbacks() {
         .expect("the during-call hook runs for the unlisted call type");
 
     assert_eq!(recording.pre_calls(), vec![call_type]);
-    assert_eq!(recording.moderations(), vec![call_type]);
+    assert_eq!(recording.moderation(), Some(call_type));
 }
 
 #[tokio::test]
