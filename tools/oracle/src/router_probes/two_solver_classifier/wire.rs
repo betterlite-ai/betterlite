@@ -1,3 +1,5 @@
+use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatMessage;
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
 use betterlite_router::two_solver_classifier::config::ResponseFormat;
 use serde::{Deserialize, Serialize};
@@ -6,6 +8,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub(super) struct Payload {
     pub(super) function: Function,
+    pub(super) task: Option<Task>,
     #[serde(default)]
     pub(super) mode: Option<ResponseFormat>,
     #[serde(default)]
@@ -21,6 +24,7 @@ pub(super) struct Payload {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Function {
+    Classify,
     ResponseFormat,
     SystemPrompt,
     Evaluate,
@@ -87,6 +91,7 @@ pub(super) struct ProbabilityInput {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Fields {
+    pub(super) classification: Option<Classification>,
     pub(super) response_format: Option<String>,
     pub(super) system_prompt: Option<String>,
     pub(super) decision: Option<DecisionOutcome>,
@@ -127,4 +132,63 @@ pub(super) enum ConfigOutcome {
         profile_texts: Vec<String>,
     },
     Invalid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Task {
+    pub(super) prompt: String,
+    pub(super) encrypted_task: Option<Json>,
+    pub(super) cost: Option<String>,
+    #[serde(default)]
+    pub(super) timeout: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Classification {
+    pub(super) calls: Vec<Call>,
+    pub(super) outcomes: Vec<Outcome>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Leg {
+    Chat,
+    Native,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Call {
+    pub(super) leg: Leg,
+    pub(super) model: String,
+    pub(super) messages: Option<Vec<ChatMessage>>,
+    pub(super) response_format: Option<Json>,
+    pub(super) input_items: Option<Vec<Json>>,
+    pub(super) instructions: Option<String>,
+    pub(super) text: Option<Json>,
+    pub(super) max_tokens: Option<u32>,
+    pub(super) max_output_tokens: Option<u32>,
+    pub(super) timeout: u64,
+    pub(super) stream: bool,
+    pub(super) num_retries: u32,
+    pub(super) disable_fallbacks: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Outcome {
+    pub(super) tier: String,
+    pub(super) signals: Vec<String>,
+    pub(super) cause: RoutingDecisionCause,
+    pub(super) classifier_cost: Option<String>,
+    pub(super) forecast: Option<Forecast>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Forecast {
+    pub(super) efficient_p_solve: String,
+    pub(super) capable_p_solve: String,
+    pub(super) efficient: String,
+    pub(super) capable: String,
+    pub(super) max_quality_gap: String,
+    pub(super) calibration_version: Option<String>,
 }
