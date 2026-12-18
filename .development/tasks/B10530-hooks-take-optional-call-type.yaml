@@ -119,6 +119,48 @@ scope:
   - crates/betterlite/src/db_object_sync/settings_reloads/websearch.rs
   - crates/betterlite/src/db_object_sync/settings_reloads/semantic_filter.rs
   - docs/deviations/B10530.yaml
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/metadata.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/pipelines.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/prompt
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/tests
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/walk
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution.rs
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/balancer.rs
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/bridge.rs
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/metrics.rs
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/own_hook.rs
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/pre_call_runners.rs
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/sensitive_route.rs
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/tests
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_execution.rs
+  - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/chunk.rs
+  - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/headers.rs
+  - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/listing.rs
+  - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/mcp_result.rs
+  - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/success.rs
+  - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/tests
+  - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/tests.rs
+  - crates/betterlite-server-guardrails/src/failure_hook/lift.rs
+  - crates/betterlite-server-guardrails/src/failure_hook/tests/lift.rs
+  - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/other_adapters/mcp.rs
+  - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/hooks/tests.rs
+  - crates/betterlite-rate-limit/src/pre_call_hook/tests/capacity_tests.rs
+  - crates/betterlite-rate-limit/src/pre_call_hook/tests/descriptors_tests.rs
+  - crates/betterlite-rate-limit/src/pre_call_hook/tests/hook_tests.rs
+  - crates/betterlite-rate-limit/src/pre_call_hook/tests/support.rs
+  - crates/betterlite-rate-limit/src/limiter_assembly/tests.rs
+  - crates/betterlite-rate-limit/src/limiter_assembly/tests/support.rs
+  - crates/betterlite-server-ops/src/hooks/rate_limit_pre_call/tests.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/convert_error.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/lifecycle.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/loggers.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/support_guardrails.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/support.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/testing_fakes.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/testing_support.rs
+  - crates/betterlite/src/db_object_sync/settings_reloads/tests/startup/tests.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2211-L2216
