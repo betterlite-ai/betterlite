@@ -1,0 +1,204 @@
+id: B10418
+title: The chat route routes through route_request and the router's acompletion, with retries, fallbacks, cooldowns and budgets
+description: >-
+  LiteLLM's chat_completion (proxy_server.py L11931-L12104, paths /v1/chat/completions, /chat/completions,
+  /engines/{model}/chat/completions and /openai/deployments/{model}/chat/completions) hands the request to
+  base_process_llm_request with route type acompletion, which calls route_request (route_llm_request.py L431-L725):
+  with a router and a known model that is `llm_router.acompletion(**data)` (Router.acompletion, router.py
+  L2779-L2830), so every chat call gets the router's selection (strategy, cooldowns, budgets, pre-call checks), its
+  retries (async_function_with_retries, L7677) and its fallbacks (async_function_with_fallbacks, L7542). The answer's
+  headers come from its _hidden_params (get_custom_headers, common_request_processing.py L1728-L1830), where the
+  router's add_retry_headers_to_response and add_fallback_headers_to_response put x-litellm-attempted-retries and
+  x-litellm-attempted-fallbacks (router_utils/add_retry_fallback_headers.py L284-L330). betterlite's chat route
+  (crates/betterlite-server/src/routes/chat.rs) picks once in routed_deployment (routes/chat/intake.rs L54-L76,
+  routing::simple_shuffle::pick_deployment over the startup ChatExecutor list), dispatches over that one deployment
+  and sends x-litellm-attempted-retries and x-litellm-attempted-fallbacks as a fixed "0" (routes/chat/headers.rs
+  L43-L44). No retry, no fallback, no cooldown, no budget and no strategy reaches it. This task makes the route run
+  route_request the way LiteLLM does. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Read the route on main first: by now B8803 runs the shared pre-call step and keeps the request data and the
+  request's `Arc<Mutex<LoggingState>>` in its output, B8633 streams through B8604's generator, B10346 logs success and
+  B10353 logs failures on that state, and B023 applies scoped weights at the pick. Keep all of that; replace only how
+  the route gets from the pre-call output to an answer.
+
+
+  route_request. B9800's MessagesCallSteps (messages_call.rs) is betterlite's route-type-neutral port of
+  route_request's branches, and B10196 made its router branch call `route_call` on B10196's router routing
+  (app/inference/router_routing.rs). The chat route builds `MessagesCallSteps::new("acompletion", parts)` per request
+  and calls it with the pre-call data, the way B10178 does for the Google routes: `dispatch` is the direct branch,
+  litellm.acompletion with no router, which calls B9946's ChatTarget with the data and the request's logging handle;
+  `routing` is the router routing built per request when `state.shared.router_views.current()` is Some and None
+  otherwise; `read_through` is the model_read_through slot (B9947 and B9948), whose retry replaces the route's
+  route_with_read_through; `mock` is config.sections.mock_testing_params; `user_model` is None (B10320 fills it). The
+  request's LoggingHandle is built from B8803's state Arc with a fresh correlation and no deferred log.
+
+
+  The router routing. router_routing's route_call sends every route type to RouterGeneric's
+  dispatch_generic_call_type, so acompletion would answer UnknownCallType, while LiteLLM's getattr(llm_router,
+  route_type) reaches Router.acompletion for it. Change `router_routing` to take B9946's `Arc<RouterCalls>` (it holds
+  the generic, the completion and the single calls) and an `Option<LoggingHandle>` instead of the RouterGeneric
+  alone, and route_call to match the route type: "acompletion" calls `calls.completion.acompletion(data, handle)`;
+  every other route type keeps the generic dispatch (B10419 and the later route moves add their own arms). Update
+  every caller of router_routing on main (B8804's routes/anthropic_messages.rs, B10178's google_generation).
+  An AsyncAnswer::Response becomes MessagesOutcome::Message with `_hidden_params` taken out of the body as the hidden
+  params, as B10196 does for GenericOutcome::Json; an AsyncAnswer::Stream becomes MessagesOutcome::Stream over a
+  SharedSource of its chunks with the stream's hidden_params. A RouterError becomes `MessagesCallError::Call` with
+  the class's status, message, type, param, code and headers (betterlite-error's ErrorClass metadata), and
+  `cooldown` from B10405's `no_deployment.cooldown_time`.
+
+
+  Answers. A Message answers the body as JSON with success_headers built from the hidden params instead of the one
+  ChatDeployment: x-litellm-model-id (model_id), x-litellm-model-api-base (api_base), x-litellm-model-name
+  (litellm_model_name), x-litellm-model-group (the model_group the router wrote into the request metadata),
+  x-litellm-response-duration-ms (_response_ms), and every entry of additional_headers, which carries the provider's
+  llm_provider- headers, the unprefixed x-ratelimit- ones and the router's x-litellm-attempted-retries,
+  x-litellm-attempted-fallbacks and x-litellm-max-retries. Delete the two fixed "0" values. Keep B10230's empty api
+  base for a regional deployment. A Stream feeds B8633's generator the RouterStream's chunks in place of the upstream SSE relay: each next_chunk
+  answer is one chunk JSON object the generator restamps and frames, the stream's hidden_params give the headers before
+  the first frame, and the stream is closed when the client disconnects (B8605's cleanup). A failure answers through
+  B10178's api::llm_api_exception::handle_llm_api_exception, the one port of _handle_llm_api_exception with
+  _apply_router_cooldown_retry_after (common_request_processing.py L3621-L3775), so a no-deployment error answers
+  HTTP 429 (ProxyException turns a message containing "No deployments available" into code 429, proxy/_types.py
+  L4354-L4358) with error.type from no_deployment (all_deployments_in_cooldown or rate_limit_error), error.param null
+  and `retry-after` of ceil(cooldown_time) when it is above 0, and a crossed router budget answers 500. B10353's
+  FailureExit route step ports the same function; make it call handle_llm_api_exception, so one port answers every
+  failure, and keep its call step. The route no longer calls pick_deployment; delete routed_deployment and the
+  route's B023 Scope::pick call, since the scoped weights now ride in the data's `_router_weights` to the router
+  (B10425).
+
+
+  Tests. routes::chat::tests named `router_`, with a ServerState from a config.yaml against a
+  betterlite_http_fixture mock upstream: a deployment added to the live router after startup (ProxyRouter's catalog
+  upsert) serves the route; one deployment with router_settings num_retries 1 whose upstream answers 500 then 200
+  answers 200 with x-litellm-attempted-retries 1; fallbacks [{primary: [backup]}] with num_retries 0 answers the
+  backup's 200 with x-litellm-attempted-fallbacks 1 and the backup's model id; a group whose deployments the
+  runtime's cooldown service holds answers 429 with error.type all_deployments_in_cooldown and retry-after and no
+  upstream request; a streamed call through the router reaches the client as SSE through the generator; no router
+  (empty model_list) answers B9947's not-found. app::inference::router_routing tests named `acompletion_` check the
+  route type match and the error and answer mapping.
+
+
+  HTTP cases. Two new ones in tools/oracle/cases/routing/router-chat/, each with general_settings.master_key,
+  router_settings.retry_after 0 and api_base {{upstream}}: retry-same-deployment (one deployment, num_retries 1,
+  upstream 500 then 200; compare status, body, x-litellm-attempted-retries and x-litellm-model-id) and
+  fallback-to-backup (groups primary and backup, num_retries 0, router_settings.fallbacks [{primary: [backup]}],
+  upstream 500 then 200; compare status, body, x-litellm-attempted-fallbacks and x-litellm-model-group). Moved here
+  from B10405, since only a routed chat call reaches the cooldown: tools/oracle/cases/routing/router-cooldowns/
+  auth-failure-cools-the-deployment.yaml, an http_scenario with one chat deployment (model_info.id set,
+  router_settings num_retries 0 and a float cooldown_time of 30.0) where a call whose upstream answers 401 gets the
+  provider error and the next call to the same model gets the no-deployment answer and no upstream call (compare the
+  status, error.type, error.code, error.param and retry-after; ignore /error/message, since NoDeployment prints its
+  list with Rust's Debug quotes where Python prints repr, rule errors-match-litellm; a 401 cools a single deployment
+  at once since _should_retry(401) is false, cooldown_handlers.py L413-L414), and disabled-cooldowns-keep-calling.yaml,
+  the same with router_settings disable_cooldowns true, where the second call reaches the upstream and gets the 401
+  again. Moved here from B10417: tools/oracle/cases/http/router-budgets/ provider-budget-crossed (one openai gpt-4o
+  deployment, provider_budget_config openai budget_limit -1 time_period 1d; the 500 and no model call),
+  provider-budget-skips-spent (one model group with an openai deployment and an azure one, openai at -1; the azure
+  deployment answers 200 every time), deployment-budget-crossed (litellm_params max_budget -1 and budget_duration 1d
+  on the only deployment; the 500), zero-budget-pass (budget_limit 0 never blocks; 200) and no-auth (no key with
+  master_key set fails before routing). A window spent by an earlier request would race that request's success
+  logging on both sides, so the crossed cases use a negative limit, which LiteLLM's `config.max_budget and
+  current_spend >= config.max_budget` (budget_limiter.py L249-L279) treats as set and crossed at zero spend. Compare
+  status, content-type, error type, param and code, the body and the upstream request paths; ignore only the error
+  message text, generated ids and times, each with a why.
+scope:
+  paths:
+  - crates/betterlite-server/src/routes/chat.rs
+  - crates/betterlite-server/src/routes/chat/**
+  - crates/betterlite-server/src/app/inference/router_routing.rs
+  - crates/betterlite-server/src/app/inference/router_routing/**
+  - crates/betterlite-server/src/routes/anthropic_messages.rs
+  - crates/betterlite-server/src/app/inference/google_generation.rs
+  - crates/betterlite-server/src/app/inference/google_generation/**
+  - crates/betterlite-server/src/app/inference/failure_logging.rs
+  - crates/betterlite-server/src/app/inference/failure_logging/**
+  - crates/betterlite-server/src/api/llm_api_exception.rs
+  - crates/betterlite-server/src/api/llm_api_exception/**
+  - crates/betterlite-router-ports/src/completion_ports.rs
+  - crates/betterlite-router-ports/src/completion_ports/**
+  - tools/oracle/cases/routing/router-chat/**
+  - tools/oracle/cases/routing/router-cooldowns/**
+  - tools/oracle/cases/http/router-budgets/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11931-L12104
+  why: chat_completion, its four paths and the acompletion route type it hands to base_process_llm_request.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
+  why: route_request and _route_request_single_attempt, whose router branch calls llm_router.acompletion.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2779-L2830
+  why: Router.acompletion, the retries and fallbacks every routed chat call goes through.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/add_retry_fallback_headers.py#L284-L330
+  why: The attempted retries and fallbacks headers the router puts in additional_headers.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1728-L1830
+  why: get_custom_headers reads the model id, api base, timings and additional headers from _hidden_params.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3621-L3775
+  why: The retry-after header and how _handle_llm_api_exception answers a router error and a bare ValueError.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325-L4360
+  why: ProxyException turns a "No deployments available" message into code 429.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L330-L424
+  why: Why a 401 cools a single deployment at once, which the cooldown case relies on.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/budget_limiter.py#L249-L279
+  why: A negative limit is truthy and crossed at zero spend, which the budget cases rely on.
+dod:
+- text: >-
+    The chat route runs route_request through MessagesCallSteps, so a routed call goes through RouterCompletion with
+    its retries and fallbacks, a deployment added to the live router after startup serves it, and no router answers
+    the not-found.
+  proof: [route-tests, oracle]
+- text: >-
+    The router routing sends acompletion to RouterCompletion with the request's logging handle and maps its answers
+    and errors, and every other route type keeps the generic dispatch.
+  proof: [routing-tests]
+- text: >-
+    A chat answer's headers come from the router's hidden params, so attempted retries and fallbacks show what
+    happened, and a cooled or over-budget group answers LiteLLM's 429 with retry-after or 500.
+  proof: [route-tests, oracle]
+- text: The route no longer picks a deployment itself, and the other chat, messages and Google tests still pass.
+  proof: [no-route-pick, regressions]
+checks:
+  optional: []
+  commands:
+  - id: route-tests
+    why: The chat route still picks outside the router, or drops the router's headers, cooldown or budget answer.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-chat)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::router_/)'
+  - id: routing-tests
+    why: acompletion still goes to the generic dispatch, or a router answer or error loses its hidden params or cooldown.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_routing::tests::acompletion_/)'
+  - id: no-route-pick
+    why: The chat route keeps its own deployment pick next to the router.
+    run: test -z "$(grep -rn 'pick_deployment\|routed_deployment' crates/betterlite-server/src/routes/chat.rs crates/betterlite-server/src/routes/chat)"
+  - id: regressions
+    why: The new routing signature or the header source broke a chat, messages, Google or exception test.
+    run: >-
+      test -z "$(grep -rn 'routed_deployment' crates/betterlite-server/src/routes/chat.rs crates/betterlite-server/src/routes/chat)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::/) | test(/^app::inference::router_routing::/) | test(/^messages_call::/) | test(/^api::llm_api_exception::/) | test(/^app::inference::failure_logging::/) | test(/^app::inference::google_generation::/) | test(/^routes::anthropic_messages::/)'
+oracle_cases:
+- tools/oracle/cases/routing/router-chat/retry-same-deployment.yaml
+- tools/oracle/cases/routing/router-chat/fallback-to-backup.yaml
+- tools/oracle/cases/routing/router-cooldowns/auth-failure-cools-the-deployment.yaml
+- tools/oracle/cases/routing/router-cooldowns/disabled-cooldowns-keep-calling.yaml
+- tools/oracle/cases/http/router-budgets/provider-budget-crossed.yaml
+- tools/oracle/cases/http/router-budgets/provider-budget-skips-spent.yaml
+- tools/oracle/cases/http/router-budgets/deployment-budget-crossed.yaml
+- tools/oracle/cases/http/router-budgets/zero-budget-pass.yaml
+- tools/oracle/cases/http/router-budgets/no-auth.yaml
+deviations: []
+out_of_scope:
+- "The router's target, the per-attempt logging and the one RouterCalls instance: B9946. The cooldown read and the no-deployment facts: B10405. The budget filter: B10417. Scoped weights in the router's simple shuffle: B10425."
+- "Completions and embeddings on the router: B10419. Images: B10420. Audio: B10429. Responses create: B10421. Responses reads by id and moderations: B10430. Realtime, realtime secrets and token counting, and deleting routing::simple_shuffle: B10422."
+- "route_request's acompletion batch branch (a comma-separated model to abatch_completion or abatch_completion_fastest_response, route_llm_request.py L499-L510) and the user_config branch: no task owns them; MessagesCallSteps answers them as B9800 does today."
+- "The CLI user_model on the direct branch: B10320."
+pitfalls:
+- 'Build the router routing and the logging handle per request; the RouterCalls inside is the one instance from B9946''s slot, so counters and the scheduler stay shared.'
+- 'Take _hidden_params out of the answer body before it is sent, as B10196 does; LiteLLM never serializes it into the JSON.'
+- 'retry-after is ceil(cooldown_time) as an integer string and only set when the time is above 0.'
+- 'The router writes model_group into the request metadata bucket metadata_from_litellm_params reads (litellm_metadata over metadata); read the header value from there, not from the request model, which may be an alias.'
+- 'The no-route-pick check greps routes/chat for pick_deployment and routed_deployment; delete both, do not rename them.'
+- 'betterlite-router''s install_retry_headers (routing_retries/headers.rs) and the fallback header writer (fallback_observations/headers.rs) put x-litellm-attempted-retries and x-litellm-attempted-fallbacks in additional_headers; check that B8630''s retry and fallback adapters reach both, and wire the missing one there, since both new cases compare them.'
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

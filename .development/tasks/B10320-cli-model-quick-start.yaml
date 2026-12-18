@@ -47,14 +47,16 @@ description: >-
   LiteLLM's own calls and stay.
 
 
-  No router. B9946's `pick_router_deployment` (routing/simple_shuffle.rs) answers not-found when there is no router.
-  When there is no router and Shared holds a user_model, it resolves one deployment from a row built in place,
-  `model_name` and `litellm_params.model` the request's model (already the CLI model after the pre-call rewrite) and
-  `litellm_params.api_base` the CLI api_base when set, through the same per-entry resolve function B9946 shares with
-  chat_setup, so credentials come from the environment as for a config entry without keys. pick_router_deployment gains
-  one argument for this, `cli: Option<CliModelPick<'_>>` (user_model and the CLI api_base, borrowed from Shared), and
-  the attempts in routes/chat.rs, routes/completions.rs and routes/embeddings.rs pass it. With a router the pick is
-  unchanged: LiteLLM only reaches the user_model branch when llm_router is None.
+  No router. route_request's user_model branch is in MessagesCallSteps (messages_call.rs, plan.rs): with no routing
+  port and a user_model it takes the direct branch, as route_llm_request.py L717-L718 calls litellm directly, and
+  without a user_model it answers not-found. The routes' call steps pass `user_model: None` today (B10418 builds them
+  for chat, B10419 for completions and embeddings); set it from Shared's user_model in routes/chat.rs,
+  routes/completions.rs and routes/embeddings.rs. The direct branch then resolves the request's own model and
+  credentials with B9946's per-entry resolve function (server/chat_setup/entry.rs), the one config entries go
+  through: the model is already the CLI model after the pre-call rewrite and the CLI api_base is in the body, so one
+  deployment resolves with credentials from the environment, as for a config entry without keys. B9946's ChatTarget
+  and B10419's direct branch already call that function; never add a pick of your own or call pick_router_deployment.
+  With a router nothing changes: LiteLLM only reaches the user_model branch when llm_router is None.
 
 
   Three LiteLLM bugs fixed on purpose, each a deviation row (what, why, pinned link) in docs/deviations/B10320.yaml.
@@ -79,8 +81,10 @@ description: >-
   same name in any case, and leaves the others).
   lifespan/handoff_tests.rs: `handoff_cli_model_reaches_started` (Started carries the CLI model and overrides from a
   WORKER_CONFIG object). production/tests.rs: `cli_model_install_is_accepted`. In betterlite-server,
-  routing/simple_shuffle/tests.rs tests named `cli_model_` (no router plus a CLI model resolves one deployment with the
-  CLI api_base; no router and no CLI model is still the not-found; a router ignores the CLI model) and
+  routes/tests.rs tests named `cli_model_`, over a ServerState with an empty model_list and a CLI model whose CLI
+  api_base is a betterlite_http_fixture mock upstream (a chat, a completions and an embeddings request each reach the
+  mock with the CLI model; with no CLI model the chat route still answers the not-found; with a router the CLI model
+  is ignored) and
   app/inference/pre_call/tests.rs tests named `cli_model_` (the body model becomes the CLI model, a CLI temperature and
   request_timeout are written into the body, a completion_model in general_settings wins over the CLI model).
 scope:
@@ -147,7 +151,7 @@ dod:
     proof: [initialize-cli]
   - text: Started, StartupOutputs and Shared carry the CLI model and overrides, and the production install no longer refuses --model.
     proof: [cli-handoff]
-  - text: The pre-call step rewrites the model and writes the CLI overrides, and with no router a CLI model resolves one deployment.
+  - text: The pre-call step rewrites the model and writes the CLI overrides, and with no router the chat, completions and embeddings call steps send a CLI model's request through their direct branch.
     proof: [cli-routes]
   - text: The routes and lifespan tests that build Shared, the pre-call settings and the admission facts still pass.
     proof: [cli-regression]
@@ -165,8 +169,8 @@ checks:
       why: the CLI values are dropped between initialize and the routes, or startup still refuses --model
       run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_cli_model_reaches_started/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::cli_model_install_is_accepted/)'
     - id: cli-routes
-      why: chat keeps the body model, ignores the CLI overrides, or answers not-found with a CLI model and no router
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::simple_shuffle::tests::cli_model_/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::pre_call::tests::cli_model_/)'
+      why: chat keeps the body model, ignores the CLI overrides, or a route answers not-found with a CLI model and no router
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::tests::cli_model_/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::pre_call::tests::cli_model_/)'
     - id: cli-regression
       why: a route or lifespan test that builds the changed values broke
       run: grep -q 'cli_overrides' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^pre_call::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::/) | test(/^app::inference::/) | test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^routes::/) | test(/^invitation_routes::/) | test(/^pre_call_step::/) | test(/^virtual_key_auth::/) | test(/^health_status_routes::/) | test(/^state::/) | test(/^server::/)'
@@ -187,7 +191,7 @@ deviations:
 out_of_scope:
   - "--add_function_to_prompt: litellm.add_function_to_prompt has no reader on betterlite's proxy path, only in the SDK crates."
   - "HTTP oracle cases: tools/oracle/src/gateway.rs always boots both proxies with --config, so a --model boot needs a harness change; the native tests above cover it."
-  - "Router picks with a config file: B9946. The pre-call ports and settings: B8802. Chat on the pre-call step: B8803."
+  - "Router picks with a config file and the per-entry resolve function: B9946. The routes' call steps and their direct branches: B10418 for chat, B10419 for completions and embeddings; this task only fills their user_model. The pre-call ports and settings: B8802. Chat on the pre-call step: B8803."
 pitfalls:
   - "lifespan/tests.rs is at its 1000-line cap, so the changed initialize::run return goes into the fakes and the new initialize_cases.rs tests without growing it."
   - "LiteLLM applies temperature, request_timeout and api_base only when truthy; a CLI temperature of 0 sets nothing."

@@ -1,0 +1,139 @@
+id: B10413
+title: The provider runtimes and the Anthropic and Vertex Claude cost-map lookups read the live map
+description: >-
+  The provider runtimes the server builds once keep the catalog they were built with, and the Anthropic and Vertex
+  Claude paths parse the bundled asset into their own raw maps, the Vertex Claude one on every call. LiteLLM reads
+  litellm.model_cost on every call, so after a reload (get_model_cost_map.py L562) its capability lookups and its
+  Anthropic catalog lookups see the new map. Each reader below keeps `Arc<CatalogStore>` (Shared.model_cost or the
+  executor's model_cost) or receives the snapshot its caller loaded, and loads once per call; a value derived from the
+  map, such as the Anthropic RawCatalog, lives in a `CatalogDerived` (B10411) and is rebuilt once per swap.
+  CandidatePatterns compiles regexes and reads no map, so it stays built once.
+
+
+  Anthropic. AnthropicRuntime (betterlite-provider anthropic_dispatch/gateway/runtime.rs L85) keeps the store in place
+  of `catalog`, and `bundled_catalogs()` (L222-L227), which parses the asset into a ModelCostMap and a RawCatalog,
+  goes: the runtime reads the snapshot's cost_map and keeps the RawCatalog built from it in a CatalogDerived, and
+  context.rs's `catalogs` reads both per call. The server slot (state/anthropic_runtime.rs) passes
+  `Arc::clone(&shared.model_cost)`. The server's Anthropic Messages host (routes/anthropic_messages/gateway/host.rs
+  L178-L190) and GatewayCache (gateway/cache.rs L35-L40) parse the asset into their own ModelCostMap and RawCatalog;
+  they take the store where gateway.rs builds them (L117-L118) and read the snapshot and the same derived RawCatalog.
+  GatewayPolyfill (gateway/context.rs L67-L75) and ChatCalls (routes/chat/streaming.rs L65-L75) parse the bundled
+  catalog only to hand it to `runtime_counter`; they pass a load of the store instead, so they parse nothing. The
+  setup wizard probe (crates/betterlite/src/setup_wizard/runtime/probe.rs) builds an AnthropicRuntime before any
+  server exists and passes a store seeded from the bundled snapshot.
+
+
+  Vertex Claude. VertexChatRuntime (betterlite-provider vertex_dispatch/runtime.rs L60) hands `&runtime.catalog` to
+  the partner `completion` (vertex_dispatch/partner.rs L52, vertex_partner_dispatch.rs L42), which passes it through
+  `prepare_with_token` to `partner` (L158-L196). The runtime keeps the store, partner.rs loads the snapshot per call,
+  and completion, prepare_with_token and partner take the loaded `Arc<CatalogSnapshot>`, which partner puts on
+  HandlerCall; the partner tests that call completion pass a seeded snapshot. Then
+  claude/request.rs `prepare` (L45-L50) reads the snapshot's catalog, its cost_map and the derived RawCatalog in place
+  of `Runtime::new()`, which parses the 3 MB asset three ways on every Vertex Claude call (L131-L140).
+
+
+  Regional, self-hosted and Vertex runtimes. RegionalRuntime (regional_host_dispatch/gateway/runtime.rs),
+  SelfHostedRuntime (self_hosted_dispatch/runtime.rs), the Vertex chat runtime and its CatalogLookup
+  (vertex_dispatch/runtime.rs L32 and L60) and the Vertex embedding mesh (server/chat_setup/vertex_embedding.rs L126 and
+  vertex_embedding_binding/calls.rs) keep the store and load per call; their server slots
+  (state/regional_runtime.rs, state/self_hosted_runtime.rs, vertex_embedding.rs) pass Shared's or the executor's store.
+  The token counter these runtimes build with runtime_counter keeps the catalog loaded at build; the tokenizer has no
+  owner yet (planner notes).
+
+
+  Tests, each named `<reader>_follows_a_swapped_cost_map` in the reader's own tests module, each swapping the store
+  with `store` between two calls: betterlite-provider anthropic_dispatch/gateway/runtime/tests.rs (a capability only
+  the new map's raw entry carries is applied), regional_host_dispatch/gateway/tests.rs and self_hosted_dispatch/tests.rs
+  (the provider a bare model resolves to follows the new map), vertex_embedding_binding/tests.rs and
+  vertex_partner_dispatch/claude/tests.rs (the model info lookup answers the new entry); betterlite-server
+  routes/anthropic_messages/gateway/tests.rs (the host and the cache read the new raw entry) and
+  server/chat_setup/vertex_embedding/tests.rs.
+scope:
+  paths:
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime/tests.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/context.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/tests/gateway/support.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests/execution.rs
+    - crates/betterlite-provider/src/xai_mistral/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests/**
+    - crates/betterlite-provider/src/self_hosted_dispatch/runtime.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/tests/**
+    - crates/betterlite-provider/src/vertex_dispatch/runtime.rs
+    - crates/betterlite-provider/src/vertex_dispatch/partner.rs
+    - crates/betterlite-provider/src/vertex_dispatch/tests.rs
+    - crates/betterlite-provider/src/vertex_dispatch/tests/**
+    - crates/betterlite-provider/src/vertex_embedding_binding/calls.rs
+    - crates/betterlite-provider/src/vertex_embedding_binding/tests.rs
+    - crates/betterlite-provider/src/vertex_partner_dispatch.rs
+    - crates/betterlite-provider/src/vertex_partner_dispatch/**
+    - crates/betterlite-server/src/state/anthropic_runtime.rs
+    - crates/betterlite-server/src/state/anthropic_runtime/**
+    - crates/betterlite-server/src/state/regional_runtime.rs
+    - crates/betterlite-server/src/state/self_hosted_runtime.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/host.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/cache.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/context.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests/**
+    - crates/betterlite-server/src/routes/chat/streaming.rs
+    - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding/tests.rs
+    - crates/betterlite/src/setup_wizard/runtime/probe.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L556-L567
+    why: The swap replaces litellm.model_cost, which the capability and Anthropic catalog lookups read per call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5576-L5588
+    why: Derived lookups are invalidated on the swap, so a value derived from the map is rebuilt once per swap.
+dod:
+  - text: The Anthropic, regional, self-hosted, Vertex chat and Vertex embedding runtimes keep the store, derive their raw maps once per swap, and parse no bundled asset.
+    proof: [runtimes-follow-swaps, runtimes-keep-no-copy, provider-regression]
+  - text: Vertex Claude reads the snapshot its call carries instead of parsing the asset per call.
+    proof: [runtimes-follow-swaps, runtimes-keep-no-copy]
+  - text: The server's Anthropic Messages host and cache, ChatCalls and the gateway polyfill read the live map and parse no asset.
+    proof: [server-follows-swaps, runtimes-keep-no-copy, server-regression]
+checks:
+  optional: []
+  commands:
+    - id: runtimes-follow-swaps
+      why: a provider runtime keeps the catalog or raw map it was built with
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/follows_a_swapped_cost_map$/)'
+    - id: server-follows-swaps
+      why: the Anthropic host, its cache or the Vertex mesh read a build-time copy
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::tests::.*follows_a_swapped_cost_map$/) | test(/^server::chat_setup::vertex_embedding::tests::.*follows_a_swapped_cost_map$/)'
+    - id: runtimes-keep-no-copy
+      why: a runtime or gateway still parses the bundled asset or keeps a catalog Arc
+      run: >-
+        test -z "$(git grep -n 'BundledCatalog' -- crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs crates/betterlite-provider/src/vertex_partner_dispatch/claude/request.rs crates/betterlite-server/src/routes/anthropic_messages/gateway/host.rs crates/betterlite-server/src/routes/anthropic_messages/gateway/cache.rs crates/betterlite-server/src/routes/anthropic_messages/gateway/context.rs crates/betterlite-server/src/routes/chat/streaming.rs)"
+        && test -z "$(git grep -n 'catalog: Arc<ModelCatalog>' -- crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs crates/betterlite-provider/src/self_hosted_dispatch/runtime.rs crates/betterlite-provider/src/vertex_dispatch/runtime.rs)"
+    - id: provider-regression
+      why: a runtime change broke the provider dispatch tests around it
+      run: >-
+        test -z "$(git grep -n 'BundledCatalog' -- crates/betterlite-provider/src/vertex_partner_dispatch/claude/request.rs)"
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^anthropic_dispatch::/) | test(/^regional_host_dispatch::/) | test(/^self_hosted_dispatch::/) | test(/^vertex_dispatch::/) | test(/^vertex_embedding_binding::/) | test(/^vertex_partner_dispatch::/) | test(/^bedrock_dispatch::/) | test(/^xai_mistral::/)'
+    - id: server-regression
+      why: the slots, the gateway or ChatCalls broke the chat, completions, embeddings or Messages tests
+      run: >-
+        test -z "$(git grep -n 'BundledCatalog' -- crates/betterlite-server/src/routes/chat/streaming.rs)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::anthropic_messages::/) | test(/^server::chat_setup::/) | test(/^state::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^setup_wizard::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The store and the per-call readers: B10410. CatalogDerived and the cost lookup: B10411. Route, auth, budget and completion state: B10412."
+  - "The token counter: runtime_counter (betterlite-tokenizer count/runtime.rs L24) hands one Arc<ModelCatalog> to Selector, Counter and ModelCapabilities, whose constructors have about 55 callers across 20 crates; LiteLLM's selection reads the append-only anthropic_models and cohere_models sets (utils.py _select_tokenizer_helper), so only a model a reload adds is affected. Unowned (planner notes)."
+  - "Private bundled copies in other server crates, unowned (planner notes): betterlite-core api/subscription_dispatch/model_info.rs CopilotModelInfo (built at subscription_dispatch.rs L83), betterlite-server-management model_info_v1/providers.rs CatalogProviders (parsed per listing, pipeline/listing.rs L104), betterlite-server-ops fallback_management.rs (L109), policy_catalog_routes/sdk.rs (L79) and prometheus_hooks/provider.rs (L24), and betterlite-server-passthrough pass_through_logging/vertex_predict_logging.rs (L85)."
+pitfalls:
+  - "B10375 adds the BetaConfigLoader as AnthropicRuntime::new's fourth argument; keep it and change only the catalog argument."
+  - "The Anthropic runtime, the Messages host and the cache must share one CatalogDerived<RawCatalog>, or each swap builds the same RawCatalog three times."
+  - "HandlerCall derives Clone and a hand-written Debug; an Arc<CatalogSnapshot> field clones cheaply, but leave it out of the Debug output, which already hides the token."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

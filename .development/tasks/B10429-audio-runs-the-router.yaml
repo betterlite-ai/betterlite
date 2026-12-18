@@ -1,0 +1,113 @@
+id: B10429
+title: Speech and transcription route through route_request and the router's single calls
+description: >-
+  LiteLLM's speech route (proxy_server.py L12522-L12654: /v1/audio/speech, /audio/speech) and transcription route
+  (L12655-L12812: /v1/audio/transcriptions, /audio/transcriptions) hand their data to route_request with route types
+  aspeech and atranscription (route_llm_request.py L431-L725), so a call with a router goes to `llm_router.aspeech`
+  or `llm_router.atranscription` (router.py L4819-L4870, L4736-L4777) and gets the router's selection, retries and
+  fallbacks. betterlite's audio routes pick once: the two AudioCalls methods of api/audio_routes/production.rs
+  (ProductionCalls::speech at L55-L57 and ::transcription at L89-L93) call routing::simple_shuffle::pick_deployment
+  over the startup ChatExecutor list. B8352's RouterSingleCalls has AsyncCall::Speech and AsyncCall::Transcription
+  (router_single_calls/types.rs A_SPEECH, A_TRANSCRIPTION), but no "aspeech" or "atranscription" executor is
+  registered. This task registers them over the routes' own provider calls and moves both routes onto
+  route_request, as B10420 did for images. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Executors. In app/inference/router_calls/audio_executors.rs (declare it in router_calls.rs) write
+  `audio_executors(state: &ServerState)` answering "aspeech" and "atranscription", and add its list to router_calls.rs's
+  executor list next to B10420's image_executors. Each reads the GenericRequest arguments (the picked deployment's
+  litellm_params already merged, `model` the deployment's model), finds the ChatDeployment with B9946's resolution,
+  and runs ProductionCalls::speech or ::transcription from the pick on (Vertex, Studio, Voxtral, the
+  OpenAI-compatible providers, audio::select), moved into functions the executor and the route's direct branch both
+  call, never a copy. Speech answers GenericOutcome::Bytes with the provider's content type and the hidden params;
+  transcription answers GenericOutcome::Json with `_hidden_params` (model_id, api_base, additional_headers,
+  _response_ms).
+
+
+  The upload. LiteLLM passes the transcription's file object through the router kwargs. The transcription route uses
+  B10420's UploadHandoff (app/inference/router_calls/upload_handoff.rs): it inserts the parsed upload under the
+  request's litellm_call_id before the call, passes the key as AsyncCall::Transcription's file argument, and removes
+  it after the call whatever the outcome, so a retry or a fallback attempt reads the same upload.
+
+
+  Routes. Both routes build `MessagesCallSteps::new(route_type, parts)` per request with the data they already
+  prepare, as B10418 does: the direct branch calls the moved provider function; the routing is the router routing
+  with the one RouterCalls; read_through is the model_read_through slot. In app/inference/router_routing.rs
+  route_call gains "aspeech" (`calls.single.async_call(model, AsyncCall::Speech { input, voice }, data)`) and
+  "atranscription" (AsyncCall::Transcription with the handoff key). The routes answer as they do today, with headers
+  from the hidden params, and a failure through B10178's handle_llm_api_exception, so a cooled group answers 429 with
+  retry-after. Delete the two picks in production.rs.
+
+
+  Tests. api::audio_routes::tests named `router_`, with a ServerState from a config.yaml against a
+  betterlite_http_fixture mock upstream: a 500 then 200 with num_retries 1 answers 200 with
+  x-litellm-attempted-retries 1 for a speech and a transcription call; a transcription retry sends the same file bytes
+  twice; the handoff is empty after a transcription that failed. app::inference::router_calls tests named
+  `audio_executors_` check the two names and that an executor uses the startup deployment for a config row's
+  model_info.id.
+
+
+  HTTP case tools/oracle/cases/routing/router-audio-calls/speech-retry.yaml, with general_settings.master_key,
+  router_settings.retry_after 0, num_retries 1, one openai tts-1 deployment at {{upstream}} whose upstream answers
+  500 then 200 with audio/mpeg bytes; compare status, body bytes, content-type and x-litellm-attempted-retries;
+  ignore times, with a why.
+scope:
+  paths:
+  - crates/betterlite-server/src/api/audio_routes.rs
+  - crates/betterlite-server/src/api/audio_routes/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/audio_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/audio_executors/**
+  - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+  - crates/betterlite-server/src/app/inference/router_routing.rs
+  - crates/betterlite-server/src/app/inference/router_routing/**
+  - tools/oracle/cases/routing/router-audio-calls/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12522-L12812
+  why: The speech and transcription routes, their paths and route types.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4736-L4870
+  why: Router.atranscription and aspeech, the retry and fallback wrappers around the SDK calls.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
+  why: route_request's router branch for both route types.
+dod:
+- text: The router's executor list holds aspeech and atranscription executors over the audio routes' own provider calls.
+  proof: [executor-tests]
+- text: >-
+    Both audio routes run route_request through the router's single calls, so a routed call retries and falls back,
+    and a transcription retry reads the same upload.
+  proof: [route-tests, oracle]
+- text: No audio route picks a deployment itself, and the audio route tests still pass.
+  proof: [no-route-pick, regressions]
+checks:
+  optional: []
+  commands:
+  - id: executor-tests
+    why: The router answers UnknownCallType for an audio call, or an executor ignores the picked deployment.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::audio_executors_/)'
+  - id: route-tests
+    why: An audio route still picks outside the router, or a transcription retry loses the upload.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-audio-calls)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::tests::router_/)'
+  - id: no-route-pick
+    why: An audio route keeps its own deployment pick.
+    run: test -z "$(grep -rln 'pick_deployment' crates/betterlite-server/src/api/audio_routes)"
+  - id: regressions
+    why: The moved provider calls or the new route_call arms broke an audio or router test.
+    run: >-
+      test -s crates/betterlite-server/src/app/inference/router_calls/audio_executors.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/)'
+oracle_cases:
+- tools/oracle/cases/routing/router-audio-calls/speech-retry.yaml
+deviations: []
+out_of_scope:
+- "The upload handoff and the image routes: B10420. The router routing's signature: B10418."
+pitfalls:
+- 'Speech answers bytes, not JSON; GenericOutcome::Bytes keeps the hidden params beside them, and the route''s content type comes from the provider answer.'
+- 'Remove the upload from the handoff in every outcome, an early return included.'
+- 'The executor list refuses a duplicate name; B10419 and B10420 add to the same list.'
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

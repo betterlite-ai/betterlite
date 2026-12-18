@@ -1,0 +1,13 @@
+id: B10425
+milestone: M8 platform
+title: The router's simple shuffle weighs a request's scoped router weights before weight, rpm and tpm
+status: todo
+depends_on: [B023, B8630]
+file: tasks/B10425-scoped-weights-in-router-shuffle.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

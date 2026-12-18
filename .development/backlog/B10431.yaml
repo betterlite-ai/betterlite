@@ -1,0 +1,13 @@
+id: B10431
+milestone: M8 platform
+title: Router callbacks write every strategy's selector state, and startup accepts every routing_strategy
+status: todo
+depends_on: [B10424, B10376, B10404, B10416, B10422, B9946]
+file: tasks/B10431-strategy-loggers-and-startup.yaml
+covers: []
+parent: null
+split_from: B10424
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,161 @@
+id: B10428
+title: The proxy router's cost map registry follows each swap and reapplies runtime registrations
+description: >-
+  LiteLLM's Router writes each deployment's model_info into litellm.model_cost, so when a reload replaces the map
+  adopt_model_cost_map calls reapply_runtime_model_cost_registrations (get_model_cost_map.py L566, utils.py
+  L3277-L3300). That runs the router's replay (router.py L707-L713 and `_replay_model_cost_registrations`,
+  L10157-L10181): it retries the config deployments whose provider did not resolve before, re-registers every
+  deployment the router still serves over the new map, replays `register_model` calls that asked to persist, and
+  clears the model group info cache. betterlite's ProxyRouter (betterlite-router-ports proxy_router/router.rs) seeds
+  its own ModelRegistry from the bundled bytes (build.rs `seeded_registry`, L105-L115), builds `cost_map`, `fast_mode`
+  and `lookup` from them once (router.rs L72-L85, construction.rs L176-L177), and its registry has no live replay. A
+  reload after B10410 reaches every reader except the router.
+
+
+  The hook. `RuntimeRegistrations::reapply` (betterlite-models reload.rs L17-L19) takes the adopted `&CatalogSnapshot`
+  in place of the typed catalog, since the router reseeds from the raw map, and `adopt_bundled` calls it as the remote
+  adoption already does (reload/refresh.rs L145), since a local reload swaps the map through the same
+  adopt_model_cost_map. B10378's `catalog_service` recipe (betterlite-server-ops periodic_reloads/sources.rs) takes the
+  registrations. In crates/betterlite-server/src/proxy_router/registrations.rs (`mod registrations;` in
+  proxy_router.rs) write `RouterRegistrations { router: Arc<RouterHandle> }`, whose reapply calls the installed
+  router's `follow` and does nothing while the handle is empty. resolve (crates/betterlite/src/lifespan/startup/shared.rs)
+  makes the one RouterHandle before the CatalogService, in place of shared() making it (L133), so the service is built
+  with RouterRegistrations over the handle Started later carries.
+
+
+  The router. ProxyRouter keeps the store and holds `cost_map` and `fast_mode` behind one RwLock as an Arc pair
+  that readers load per call (model_info.rs L107, parameters.rs L46, betterlite-server proxy_router/source.rs
+  L122-L129). `lookup` becomes `CatalogLookup::live` over the store (B10411). `ProxyRouter::follow(&self, snapshot)`
+  in a new proxy_router/follow.rs (`mod follow;` in proxy_router.rs) does the replay under the registry lock: the
+  registry's model_cost becomes the snapshot's raw map, its keys reset and its provider sets fold the new map in;
+  `reapply_runtime_registrations` runs with a live replay that lists the current DeploymentCatalog's deployments
+  (ModelRegistry.live_replay, model_registration.rs L75-L92), polled once with `now_or_never` as construction.rs does,
+  since NO_FETCH answers at once; the config entries the build skipped because no provider resolved are kept on the
+  router and retried over the new map, and the ones that now resolve are published to the catalog; cost_map and
+  fast_mode are rebuilt from the registry; the group info and model info caches are cleared. `ProxyRouter::build(parts)`
+  keeps its signature for its tests and oracle helpers over a store seeded with `CatalogSnapshot::bundled` (B10410),
+  and `ProxyRouter::build_over(parts, model_cost)` serves the production builders: proxy_router/handle.rs
+  `install_from_config`, crates/betterlite/src/lifespan/router_boot.rs L145, deployment_sync/router_port/build.rs L54,
+  routes/model_info_shared.rs L40 and api/file_content_route/catalog.rs L52, each with Shared's or the lifespan's
+  store.
+
+
+  Router crate holders. betterlite-router's prompt_affinity CountingGate and PromptAffinityDependencies
+  (prompt_affinity/service.rs L43 and L72) and jev_classifier's JevServiceDeps and JevClassifierService
+  (jev_classifier/service.rs L24-L47, read for the classifier's cost at verdict.rs L137) keep the store and load per
+  call, and betterlite-server's PromptAffinityInputs (routing/prompt_affinity.rs L48) carries it.
+
+
+  Tests. In betterlite-models reload/tests.rs (names start with `registrations_`): a remote adoption and a local reload
+  each hand reapply the snapshot they stored. In betterlite-router-ports proxy_router/tests (names start with
+  `follow_`): after follow, a bundled-only model's model info carries the new map's price; a deployment's own
+  input_cost_per_token survives the swap; a model group info read after the swap is rebuilt; a config entry skipped
+  for an unresolved provider joins the catalog once the new map resolves it. In betterlite-server proxy_router/tests.rs,
+  `registrations_reach_the_installed_router`: a CatalogService reload with RouterRegistrations over a handle holding
+  a router changes that router's model info, and an empty handle makes the reload a no-op. In betterlite-router,
+  `prompt_affinity` and `jev_classifier` tests named `*_follows_a_swapped_cost_map`.
+scope:
+  paths:
+    - crates/betterlite-models/src/reload.rs
+    - crates/betterlite-models/src/reload/refresh.rs
+    - crates/betterlite-models/src/reload/tests.rs
+    - crates/betterlite-models/src/reload/tests/**
+    - tools/oracle/src/helpers/models/catalog_refresh/scenario.rs
+    - crates/betterlite-server-ops/src/periodic_reloads/sources.rs
+    - crates/betterlite-server-ops/src/periodic_reloads/tests/sources.rs
+    - crates/betterlite-router-ports/src/proxy_router.rs
+    - crates/betterlite-router-ports/src/proxy_router/router.rs
+    - crates/betterlite-router-ports/src/proxy_router/build.rs
+    - crates/betterlite-router-ports/src/proxy_router/construction.rs
+    - crates/betterlite-router-ports/src/proxy_router/follow.rs
+    - crates/betterlite-router-ports/src/proxy_router/model_info.rs
+    - crates/betterlite-router-ports/src/proxy_router/parameters.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/**
+    - crates/betterlite-server/src/proxy_router.rs
+    - crates/betterlite-server/src/proxy_router/registrations.rs
+    - crates/betterlite-server/src/proxy_router/handle.rs
+    - crates/betterlite-server/src/proxy_router/source.rs
+    - crates/betterlite-server/src/proxy_router/tests.rs
+    - crates/betterlite-server/src/routes/model_info_shared.rs
+    - crates/betterlite-server/src/api/file_content_route/catalog.rs
+    - crates/betterlite-server/src/routing/prompt_affinity.rs
+    - crates/betterlite-server/src/routing/prompt_affinity/tests.rs
+    - crates/betterlite-server/src/routing/router_core/tests.rs
+    - crates/betterlite-server/src/routing/model_rate_limits/tests.rs
+    - crates/betterlite-server/src/routing/request_scheduler/tests.rs
+    - crates/betterlite/src/lifespan/startup/shared.rs
+    - crates/betterlite/src/lifespan/router_boot.rs
+    - crates/betterlite/src/lifespan/router_boot/tests.rs
+    - crates/betterlite/src/lifespan/router_boot/tests/**
+    - crates/betterlite/src/deployment_sync/router_port/build.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests.rs
+    - crates/betterlite-router/src/prompt_affinity/service.rs
+    - crates/betterlite-router/src/prompt_affinity/tests.rs
+    - crates/betterlite-router/src/prompt_affinity/tests/**
+    - crates/betterlite-router/src/jev_classifier/service.rs
+    - crates/betterlite-router/src/jev_classifier/verdict.rs
+    - crates/betterlite-router/src/jev_classifier/tests.rs
+    - crates/betterlite-router/src/jev_classifier/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L556-L567
+    why: Every swap ends in reapply_runtime_model_cost_registrations.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3256-L3300
+    why: The live deployment replay slot and the persisted register_model replay.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L707-L713
+    why: The router installs its replay over every live router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10157-L10181
+    why: The replay retries unresolved deployments, re-registers served ones and clears the group info cache.
+dod:
+  - text: reapply receives the adopted snapshot on remote and local swaps, and the CatalogService start builds carries RouterRegistrations over the one RouterHandle.
+    proof: [registrations-hook, registrations-reach-router]
+  - text: After a swap the installed router reseeds its registry from the new map, keeps its deployments' own prices, retries unresolved config entries, rebuilds cost_map and fast_mode and clears its info caches.
+    proof: [router-follows, router-keeps-no-copy, router-regression]
+  - text: The prompt affinity and JEV classifier services keep the store and read the current map.
+    proof: [router-holders-follow, router-regression]
+checks:
+  mutants_tests: 'test(/^reload::/) | test(/^proxy_router::/) | test(/^periodic_reloads::/) | test(/^prompt_affinity::/) | test(/^jev_classifier::/) | test(/^routing::/) | test(/^lifespan::router_boot::/) | test(/^deployment_sync::/)'
+  optional:
+    - mutants
+  commands:
+    - id: registrations-hook
+      why: a local reload skips reapply or reapply gets no raw map
+      run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^reload::tests::registrations_/)'
+    - id: router-follows
+      why: the router keeps its build-time registry, loses deployment prices, or keeps stale caches
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::.*follow_/)'
+    - id: registrations-reach-router
+      why: the reload never reaches the installed router
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_router::tests::registrations_reach_the_installed_router$/)'
+    - id: router-holders-follow
+      why: a router crate service keeps its build-time catalog
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^(prompt_affinity|jev_classifier)::.*follows_a_swapped_cost_map$/)'
+    - id: router-keeps-no-copy
+      why: the router still parses the bundled asset outside its test-facing build
+      run: >-
+        test -z "$(git grep -n -E 'default\(\)\.asset\)|seeded_registry\(&bytes' -- crates/betterlite-router-ports/src/proxy_router/router.rs crates/betterlite-router-ports/src/proxy_router/build.rs)"
+        && test -z "$(git grep -n 'catalog: Arc<ModelCatalog>' -- crates/betterlite-router/src/prompt_affinity/service.rs crates/betterlite-router/src/jev_classifier/service.rs)"
+    - id: router-regression
+      why: the swappable fields or the store broke router, routing, boot or sync tests
+      run: >-
+        grep -q 'fn follow' crates/betterlite-router-ports/src/proxy_router/follow.rs
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/) | test(/^router_source::/)'
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^prompt_affinity::/) | test(/^jev_classifier::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_router::/) | test(/^routing::/) | test(/^routes::model_info/) | test(/^api::file_content_route::/) | test(/^proxy_logging::/)'
+        && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^periodic_reloads::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^deployment_sync::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The store, its seeding and CatalogDerived: B10410 and B10411. Every other reader: B10412, B10413, B10426, B10427."
+  - "Wiring the prompt affinity and JEV classifier services into production: the task that builds them passes Shared.model_cost."
+pitfalls:
+  - "reapply runs inside CatalogService::reload after the store; take no async lock there and never await while holding the registry lock."
+  - "A deployment's own model_info must be replayed after the reseed, or a swap erases operator prices, which LiteLLM's replay exists to keep."
+  - "The router's lookup must read the same store as the server's CostService; a private store here would answer the old map after a swap."
+  - "B10426 also edits prompt_affinity/tests/support.rs; whichever lands second keeps both changes."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

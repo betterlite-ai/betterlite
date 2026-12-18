@@ -4,6 +4,7 @@ pub mod callback;
 pub mod classes;
 pub mod error;
 pub mod hook_errors;
+pub mod legacy_presidio;
 pub mod live;
 mod model_armor;
 mod pillar;

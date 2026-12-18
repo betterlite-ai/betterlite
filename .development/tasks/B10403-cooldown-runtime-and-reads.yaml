@@ -1,0 +1,186 @@
+id: B10403
+title: The server builds the cooldown service over the shared routing store, and routes read cooldowns through an awaited read
+description: >-
+  B10402 leaves CooldownPolicyService (crates/betterlite-router/src/cooldown_policy/) as the one port of LiteLLM's
+  cooldown write, but nothing in production builds one: CooldownPolicyService::new and CooldownCache::new are only
+  called from tests and oracle probes, the only SharedCooldowns implementations are fakes, and the server's
+  routing/cooldown_decisions.rs is an empty file, so no code turns the cooldown_decisions config section into a
+  CooldownPolicy. On the read side, RouteServices::cooldown_list (router_core/services.rs) is synchronous and the
+  server's RouterServices never overrides it, while LiteLLM's route awaits _async_get_cooldown_deployments, a batched
+  read of the shared cache (router.py L13049-L13078, cooldown_handlers.py L492-L531). This task builds the production
+  service once, stores its entries in the same shared Redis as the router counters, and gives routes an awaited read.
+  Paths without a crate are under crates/betterlite-router/src/.
+
+
+  Awaited shared write. LiteLLM's CooldownCache.add_deployment_to_cooldown writes memory and Redis before it returns
+  (cooldown_cache.py L96-L131). SharedCooldowns::write (cooldown_state/shared.rs) becomes a method that returns a
+  boxed Send future, CooldownCache::add becomes async and awaits it, and finish_cooldown (cooldown_policy/service.rs)
+  awaits add, so a cooldown is in both tiers before cool_deployment answers. Update the fakes in
+  cooldown_state/tests/support.rs, cooldown_policy/tests/support.rs and the oracle probes
+  (tools/oracle/src/router_probes/cooldown_state/store.rs and cooldown_policy/fixtures.rs).
+
+
+  Shared store. LiteLLM's cooldown store attaches the router cache's Redis (cooldown_cache.py L61-L74), and
+  betterlite's router counters already use that Redis as `RoutingStateStore`, opened from router_settings.redis_url
+  or redis_host and redis_port (crates/betterlite-server/src/routing/routing_value_store.rs shared_store). Give
+  RoutingStateStore (routing_state_store.rs) two methods over its existing transport, namespace, breaker and
+  run_observed: `set_json` writes one serde value as JSON under a key with SET and the TTL typed_ttl resolves, and
+  `batch_get_json` reads keys with MGET and decodes each value, answering None for a missing key and for a value
+  that does not decode (with a warning naming the key), as LiteLLM's active_cooldowns_from_results skips a result
+  that is not a dict (cooldown_cache.py L168-L185). In cooldown_state/store.rs (declare `pub mod store;` in
+  cooldown_state.rs) write `StoreCooldowns { store: Option<Arc<RoutingStateStore>> }` implementing SharedCooldowns:
+  batch_read calls batch_get_json for CooldownRecord and maps the outcome to a BatchRead the way
+  routing_read_batch/store.rs maps RoutingStateStore::batch_get (move that mapping into one generic function both
+  call); write calls set_json and logs a failure as a warning, as DualCache swallows a failed Redis set. With
+  `store: None` batch_read answers every key None with no warning and write does nothing, as a router without Redis
+  keeps only memory.
+
+
+  Awaited read. RouteServices gains `cooling_deployments(&self, model_ids: &[String])`, returning a boxed Send future
+  of the ids among model_ids that are cooling down; its default answers none. context/cooldown_state.rs's apply
+  becomes an async stage: the health filter as today, then the ids of the remaining deployments go to
+  cooling_deployments, then without_cooling_down. When that leaves nothing, health routing is enabled and the router
+  has an allowed_fails_policy (HealthInputs.enabled and has_allowed_fails_policy), the stage keeps the deployments
+  it had before the cooldown filter and logs the warning "All deployments in cooldown via health-check routing,
+  bypassing cooldown filter" (router.py L13072-L13080). cooldown_list() and min_cooldown() stay synchronous: the
+  no-deployment error reads them after the stage, from the memory tier the stage's read just refreshed. For them add
+  to CooldownCache a local read that answers each id's memory entry, pruned the way local_expiries prunes, and to the
+  service `local_cooling_ids(model_ids)` (the ids active_from_results keeps over that read) and
+  `local_min_cooldown(model_ids)` (minimum_cooldown over it, the router default when none).
+
+
+  Server runtime. In crates/betterlite-server/src/routing/cooldown_decisions.rs write `pub fn cooldown_policy(section:
+  &betterlite_config::sections::cooldown_decisions::Settings) -> Result<CooldownPolicy, ...>`: allowed_fails,
+  default_allowed_fails, cooldown_time as Seconds, disable_cooldowns, the router allowed_fails_policy field by field
+  and FailureThresholds from failure_ratio_threshold (a Decimal through TryFrom, whose failure is this module's
+  error), minimum_requests and single_deployment_traffic. io_token_limits::Runtime (routing/io_token_limits.rs) gains
+  `pub(crate) cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>`, built in Runtime::new from what it already
+  opens: the policy above, a CooldownCache over `cooldown_settings(&config.sections.cooldown_state,
+  policy.cooldown_time.0)` (routing/cooldown_state.rs), `StoreCooldowns { store: remote.clone() }` and wall_clock(),
+  `Arc::clone(&counters)` (the Arc B10374 makes pub(crate) and hands the v3 limiter), `AllowedFailsStore { local:
+  Arc::clone(&local), remote }` and no observers. Runtime::new gets its own error enum with the store and the policy
+  failures as variants, each keeping its source; ServerState::new already warns and keeps None on any error. LiteLLM
+  builds the cooldown cache once in Router.__init__ (router.py L1059-L1060), and this is the one instance.
+
+
+  Observers. LiteLLM looks the Prometheus logger up in the callback lists each time a deployment cools
+  (cooldown_callbacks.py L81-L97), and betterlite's Prometheus hooks only exist once application() has filled the
+  callback registry, after ServerState::new built this service. So the service keeps its observers behind a
+  `std::sync::RwLock<Vec<Arc<dyn CooldownObserver>>>` and gains `attach_observer(&self, observer)`; notify clones the
+  list under the read guard and calls the observers after the guard drops. `new` keeps its observers argument for the
+  tests and the probes. B111 attaches its Prometheus observer through attach_observer.
+
+
+  RouterServices. crates/betterlite-server/src/routing/router_core.rs gets `with_cooldowns(self, cooldowns:
+  Arc<CooldownPolicyService<RoutingStateStore>>, router: Arc<RouterHandle>) -> Self`, beside with_model_rate_limits,
+  and overrides the three reads when it holds them: cooling_deployments awaits the service's cooling_deployment_ids
+  with a fresh RoutingReadBatch and RequestReads (LiteLLM's path when RoutingReadBatch.active() is None) and answers
+  none with a warning on an error; cooldown_list answers local_cooling_ids over every deployment id of the router
+  the handle holds now (LiteLLM's get_model_ids), none while it holds no router; min_cooldown answers
+  local_min_cooldown.
+
+
+  Tests. cooldown_state/tests/store.rs (names start with `store_`) over routing_state_store's fake Redis
+  (routing_state_store::test_support): a record written through StoreCooldowns comes back from batch_read; a key
+  holding text that is not a record reads as None; a cache over `store: None` keeps cooling in memory and reads no
+  warning; a cooldown added on one CooldownCache is seen by a second cache over the same fake Redis once its read
+  interval passes. cooldown_policy tests: an observer attached with attach_observer after the service was built sees
+  the next cooldown once. context/cooldown_state tests: a services fake whose cooling_deployments names one candidate drops
+  it; with every candidate cooling, health routing on and an allowed_fails_policy the stage keeps them, and without
+  the policy it answers an empty pool. In the server, routing/cooldown_decisions/tests.rs maps a section with every
+  field set and the defaults; routing/io_token_limits tests check Runtime's cooldowns counts in the same
+  RouterCounters as its counters (Arc::ptr_eq); routing/router_core tests check that a cooldown added through the
+  runtime's service is dropped by the cooldown stage of a server route and named by cooldown_list.
+scope:
+  paths:
+    - crates/betterlite-router/src/cooldown_state.rs
+    - crates/betterlite-router/src/cooldown_state/**
+    - crates/betterlite-router/src/cooldown_policy/service.rs
+    - crates/betterlite-router/src/cooldown_policy/tests/**
+    - crates/betterlite-router/src/routing_state_store.rs
+    - crates/betterlite-router/src/routing_state_store/**
+    - crates/betterlite-router/src/routing_read_batch/store.rs
+    - crates/betterlite-router/src/router_core/services.rs
+    - crates/betterlite-router/src/router_core/tests/support.rs
+    - crates/betterlite-router/src/context/cooldown_state.rs
+    - crates/betterlite-router/src/context/cooldown_state/**
+    - crates/betterlite-server/src/routing/cooldown_decisions.rs
+    - crates/betterlite-server/src/routing/cooldown_decisions/**
+    - crates/betterlite-server/src/routing/io_token_limits.rs
+    - crates/betterlite-server/src/routing/io_token_limits/**
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/routing/router_core/**
+    - tools/oracle/src/router_probes/cooldown_state/**
+    - tools/oracle/src/router_probes/cooldown_policy/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L39-L224
+    why: The cooldown store, its lazily attached router Redis, the entry it writes, the async and sync reads and get_min_cooldown.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L492-L558
+    why: _async_get_cooldown_deployments over every router model id, and the synchronous read the no-deployment error uses.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13049-L13078
+    why: The route reads cooldowns after the health filter, filters them out, and keeps the pool when health routing with a policy cooled every deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/handle_error.py#L71-L97
+    why: The no-deployment error reads get_min_cooldown and the cooling ids after the route.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1055-L1062
+    why: Router.__init__ builds the one cooldown cache over the router cache with the router cooldown_time.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/base_cache.py#L26-L33
+    why: The Redis TTL is int(ttl), which typed_ttl already truncates the same way.
+dod:
+  - text: >-
+      A cooldown entry is written to memory and, when router_settings names a Redis, to the shared routing store
+      before cool_deployment answers, and a second cache over the same store sees it on its next read.
+    proof: [cooldown-store-tests, router-cooldown-regression]
+  - text: >-
+      The cooldown stage awaits RouteServices::cooling_deployments, drops cooling deployments, and keeps the pool when
+      health routing with an allowed_fails_policy cooled every one; cooldown_list and min_cooldown answer from the
+      refreshed memory tier.
+    proof: [routing-read-tests]
+  - text: >-
+      The server builds one CooldownPolicyService from the cooldown_decisions and cooldown_state sections, over the
+      routing Runtime's own RouterCounters Arc, local store and shared store, and RouterServices reads it when built
+      with it.
+    proof: [server-runtime-tests]
+  - text: >-
+      An observer attached to the built service after construction is notified of the next cooldown.
+    proof: [observer-attach]
+checks:
+  optional: [mutants]
+  commands:
+    - id: cooldown-store-tests
+      why: the store-backed shared tier is missing, loses records or reads a foreign value as a cooldown
+      run: grep -q 'fn batch_get_json' crates/betterlite-router/src/routing_state_store.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_state::tests::store::/) | test(/^routing_state_store::/) | test(/^routing_read_batch::/)'
+    - id: routing-read-tests
+      why: the cooldown stage does not await the read, or the safety net or the synchronous reads are wrong
+      run: grep -q 'fn cooling_deployments' crates/betterlite-router/src/router_core/services.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^context::cooldown_state::/) | test(/^router_core::/)'
+    - id: router-cooldown-regression
+      why: the awaited write or the local reads broke the service or the cache
+      run: grep -rq 'fn local_cooling_ids' crates/betterlite-router/src/cooldown_policy && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_policy::/) | test(/^cooldown_state::/)'
+    - id: observer-attach
+      why: an observer cannot be attached once the service is built, so the Prometheus hooks would never see a cooldown
+      run: grep -rq "fn attach_observer" crates/betterlite-router/src/cooldown_policy && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_policy::/)'
+    - id: server-runtime-tests
+      why: the server does not build the one service from config, shares no counters with the routing runtime, or RouterServices ignores it
+      run: grep -q 'fn cooldown_policy' crates/betterlite-server/src/routing/cooldown_decisions.rs && grep -q 'fn with_cooldowns' crates/betterlite-server/src/routing/router_core.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::cooldown_decisions::/) | test(/^routing::io_token_limits::/) | test(/^routing::router_core::/) | test(/^routing::cooldown_state::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/cooldown-state/cooldown-expiry-boundary.yaml
+  - tools/oracle/cases/routing/cooldown-state/minimum-active-delay.yaml
+  - tools/oracle/cases/routing/cooldown-state/stale-cache-ttl.yaml
+  - tools/oracle/cases/routing/cooldown-state/all-unhealthy-safety-net.yaml
+  - tools/oracle/cases/routing/cooldown-policy/disabled-cooldown.yaml
+  - tools/oracle/cases/routing/cooldown-policy/single-event-per-failure.yaml
+deviations: []
+out_of_scope:
+  - "The Prometheus cooldown observer: B111 attaches it with attach_observer; until then the list is empty, as LiteLLM's router_cooldown_event_callback finds no Prometheus logger."
+  - "Calling with_cooldowns for the router's selection: B10405, over the RouterServices B8630's assembly builds, the only builder of RouterServices outside tests."
+  - "Feeding the service from request logging and counting minute successes: B10404. The routes' own pick and its error answer: B10405."
+  - "router_settings changes applied at runtime (allowed_fails or cooldown_time from the database through RouterRuntimeSettings) reaching the built policy: no task owns that path yet."
+pitfalls:
+  - "LiteLLM's sync set_cache stores str(dict) in Redis; betterlite stores the record as JSON, which only its own replicas read, so match the key deployment:{id}:cooldown and the namespace, not the bytes."
+  - "typed_ttl rejects a TTL that truncates to 0, as LiteLLM's int(ttl) makes Redis refuse it; that write fails to the warning and the memory tier keeps the entry."
+  - "cooldown_state/cooldown.rs (216 lines) and cooldown_policy/service.rs (251 lines) are near the 300-line file cap; put new functions in new files under those modules."
+  - "Pass the ids of the deployments still in the pool to cooling_deployments, not the whole catalog: the stage only filters those, and the error path reads the whole list through cooldown_list."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

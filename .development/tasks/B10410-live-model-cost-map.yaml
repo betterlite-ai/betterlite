@@ -1,0 +1,326 @@
+id: B10410
+title: One live model cost map, seeded at start, that the reload swaps and requests read per call
+description: >-
+  LiteLLM keeps the cost map in one module attribute. litellm/__init__.py L561-L563 fetches it at import, and every
+  reload assigns a new dict to the same name (adopt_model_cost_map in get_model_cost_map.py L556-L567, called by the
+  periodic check at proxy_server.py L8614-L8623 and the /reload/model_cost_map route at L19369-L19376), so the next
+  get_model_info or cost call reads the new prices. betterlite parses its own copy instead: chat_executor
+  (crates/betterlite-server/src/server/chat_setup.rs L54) parses the bundled asset into ChatExecutor.bundled_catalog,
+  Shared.bundled_catalog (state/shared.rs L31) clones that Arc, 35 server sites read one of the two, and 22 more parse
+  `BundledCatalog::default()` again. B10378's CatalogService swaps `current`, a CatalogStore nothing else reads, and
+  nothing ever seeds it. This task makes that store the one map, seeds it where LiteLLM fetches, and moves every reader
+  of the two fields to it. The per-call readers become live here; the readers that keep a copy for the process load
+  once at build here and become live in B10411 to B10413.
+
+
+  The map (betterlite-models). `CatalogStore` (source.rs) is already an RwLock over `Arc<CatalogSnapshot>` with
+  `load()`, so it is the handle; no new type and no arc-swap dependency. `CatalogService.current` (reload.rs L54)
+  becomes `Arc<CatalogStore>`, so the server holds the store the reload writes. `CatalogStore::store` becomes `pub`, so
+  a test in any crate swaps the map the way a reload does; production code swaps only through CatalogService. Add
+  `impl From<Arc<CatalogSnapshot>> for CatalogStore`. `CatalogSnapshot` gains `cost_map: Arc<ModelCostMap>`
+  (model_metadata_resolution/names.rs; derive Default on ModelCostMap), parsed from the same bytes as its catalog.
+  `CatalogSnapshot::bundled<F>(bundled: &mut BundledCatalog<F>, provenance: CatalogProvenance) -> Self` is the one
+  recipe for a bundled snapshot: the cached catalog and the raw map from the same asset under the same rule. The
+  service's bundled path (reload.rs L67-L94) uses it, and so does every place below that seeds a store from the
+  bundled asset. `refresh::adopt` (reload/refresh.rs L101) parses the fetched `text` into the raw map before it stores,
+  with a new `AdoptionError::CostMap { url, source: ModelCostMapError }` when that fails. Readers that need LiteLLM's
+  raw entries (metadata.rs, CatalogLookup, the Anthropic gateway) then stop parsing the asset themselves.
+
+
+  Seeding at start. `catalog_service` (B10378's recipe in betterlite-server-ops periodic_reloads/sources.rs) takes the
+  store it wraps, `catalog_service(settings, current: Arc<CatalogStore>)`. Write `seed_cost_map` in
+  crates/betterlite/src/lifespan/production/model_cost.rs (`mod model_cost;` in production.rs), a function over plain
+  values: the `Arc<CatalogService>`, an `Arc<C: CatalogClient>`, an `Arc<S: CatalogSleeper>`, a jitter, a TaskTracker
+  and a CancellationToken. It awaits `startup(FetchLimits::default(), ...)` once, LiteLLM's import-time
+  get_model_cost_map (get_model_cost_map.py L618-L697): the bundled map when LITELLM_LOCAL_MODEL_COST_MAP is true,
+  otherwise one fetch of LITELLM_MODEL_COST_MAP_URL with the bundled fallback; a `retry` the outcome returns runs on the
+  tracker inside a `tokio::select!` with the token's `cancelled()`, as LiteLLM's _retry_remote_fetch_in_background
+  thread does (L656-L670). `StartupSteps` (lifespan/ports.rs) gains `seed_cost_map(&self, service, environment)` with
+  a default that stores `CatalogSnapshot::bundled` with a Local provenance and fetches nothing, which is what the
+  lifespan's and the proxy CLI's fakes get; ProductionStartup (production/startup.rs) overrides it with seed_cost_map
+  over the HttpFetch and TokioSleep B10378 builds its ReloadSources with, B10378's CatalogJitter, and the tracker and
+  health_cancel `configure_runtime` already hands it (stop cancels only health_cancel before it waits on the tracker,
+  so any other token would hang stop). At origin/main HttpFetch and TokioSleep are still pub(crate) in betterlite-python
+  (model_info/fetch.rs L22, model_info/reload.rs L220) and betterlite-core's model_catalog_fetch.rs is an empty
+  declared module, so B10378 moves them there first (an architect scope change on B10378) and this task uses them from
+  there. `resolve` in lifespan/startup/shared.rs builds the service over a new store, seeds it through the port, then
+  builds the chat executor over that store. `Resolved` gains `cost_map: Arc<CatalogService>`; B10378's model_sync step
+  (startup/model_sync.rs) passes that Arc and the same HttpFetch into `reload_sources` through its inputs, and
+  reload_sources stops making its own, so the periodic check, the reload route (B8676, over B10375's
+  shared.model_sync.cost_map) and the requests share one store. runner.rs L46 passes the seeded snapshot's provenance
+  to `PeriodicReloads::new` in place of `CatalogProvenance::default()`, as LiteLLM starts model_cost_map_loaded_at from
+  get_model_cost_map_loaded_at() (proxy_server.py L5415).
+
+
+  One store per server. `ChatExecutor.bundled_catalog: Arc<ModelCatalog>` (betterlite-openai chat/execution.rs L93)
+  becomes `model_cost: Arc<CatalogStore>`. In chat_setup.rs, `chat_executor_over(config, environment, random,
+  model_cost)` does today's work and resolves the deployments against one `load()` of the store, so it parses nothing;
+  resolve is its only production caller, since B8610 removes component.rs's own startup. `chat_executor(config,
+  environment, random)` keeps its signature for its 95 test callers, the logging_integration target included, and
+  calls chat_executor_over over a store seeded with `CatalogSnapshot::bundled`. `Shared.bundled_catalog` becomes
+  `model_cost: Arc<CatalogStore>`. The rule, in production and in memory alike: the executor, Shared.model_cost and
+  B10375's `shared.model_sync.cost_map.current` are one Arc, the executor's. B8610's builder fills Shared from
+  `Arc::clone(&chat.model_cost)`; StartupOutputs::in_memory() and B10375's offline() take the store of the executor
+  they serve and build the offline service over it with `catalog_service`. The test helper `shared_state::shared`
+  takes `Arc<CatalogStore>` in place of the catalog, and its callers pass `Arc::clone(&executor.model_cost)` where they
+  passed the executor's bundled_catalog. ChatExecutor literals in tests and in tools/oracle write `model_cost:
+  Arc::default()` where they wrote `bundled_catalog: Arc::default()`. betterlite-python's two sessions seed a store
+  with `CatalogSnapshot::bundled`; the SDK has no proxy reload.
+
+
+  Per-call readers, live after this task. Each loads the snapshot once per call and holds it for the call; where a
+  helper returns a ResolutionContext that borrows the catalog (audio_routes/production/support.rs `Routing::context`,
+  assistant_runs/dispatch.rs `resolution`, audio_routes/production/vertex.rs `bind`), the caller holds the snapshot and
+  passes the catalog in. Shared: api/assistant_object_routes/objects.rs L112, api/assistant_runs/dispatch.rs L75,
+  api/assistant_thread_routes/state.rs L89, api/audio_routes/production/support.rs L53,
+  api/audio_routes/production/transcription.rs L65, api/realtime_secret_routes/call.rs L67,
+  api/responses_routes/provider.rs L73, utility_routes/provider_counter/vertex.rs L148, and B10196's GoogleSdkCall
+  (app/inference/google_sdk_call.rs) if it lands first. Executor: api/audio_routes/production.rs L109,
+  api/audio_routes/production/vertex.rs L81, routes/chat/streaming.rs L233, utility_routes/local_count.rs L100, and the
+  four MetadataState::build callers (utility_routes/model_info.rs L59, provider_counter.rs L76, supported_params.rs L56,
+  transform.rs L121). `MetadataState::build` (utility_routes/metadata.rs) takes the loaded `Arc<CatalogSnapshot>` and
+  keeps its catalog and cost_map, so the four utility routes stop parsing the 3 MB asset on every request.
+
+
+  Readers that keep a copy for the process. These write `Arc::clone(&state.shared.model_cost.load().catalog)` (or the
+  executor's) at build here, which is what they read today, and the task named after each makes it live: B10412 for
+  routes/model_management/state.rs L47, routes/team_update/state.rs L76, routes/realtime/transport.rs L80,
+  api/file_content_route/open.rs L58, api/rerank_routes/direct.rs L66, auth/auth_admission/install/key_model.rs L51,
+  state/entity_model_access/content.rs L56, state/central_auth_checks/collaborators.rs L104,
+  routing/io_token_limits.rs L90, routing/routing_budgets.rs L111, routes/completions.rs L58,
+  state/auth_model_lists.rs L56, state/auth_model_lists/endpoint.rs L71, B8610's budget_services read and B10372's
+  pass-through resolver tables (lifespan/startup/non_llm.rs); B10411 for state/cost_service.rs and B10388's spend
+  pricing (lifespan/startup/spend.rs, over B10389's CostInputs); B10413 for state/anthropic_runtime.rs L17,
+  state/regional_runtime.rs L19, state/self_hosted_runtime.rs L22, routes/anthropic_messages/gateway/host.rs L189 and
+  server/chat_setup/vertex_embedding.rs L141. B8613's guardrail ClassPorts catalog (lifespan/guardrail_classes.rs, and
+  its `handoff_vendor_ports_filled` ptr_eq in guardrail_classes/tests.rs) loads at build the same way.
+
+
+  Tests. In betterlite-models source/tests.rs (names start with `catalog_store_`): a store seeded From a snapshot
+  answers it, after `store` every clone of the Arc loads the new snapshot, and `CatalogSnapshot::bundled` gives a
+  cost_map with the same top-level names as its catalog. In reload/tests.rs (names start with `snapshot_cost_map_`):
+  the local reload and the remote adopt snapshots carry a cost_map from their own text, and a fetched body the catalog
+  accepts but whose raw map fails keeps the loaded snapshot. In crates/betterlite/src/lifespan/production/model_cost/tests.rs
+  (names start with `catalog_seed_`), over a scripted CatalogClient and `#[tokio::test(start_paused = true)]`: a local
+  service seeds a non-empty Local snapshot and spawns nothing; a served remote body is adopted with its URL in the
+  provenance; a 503 first answer seeds the bundled snapshot with a fallback_reason and spawns the retry, and cancelling
+  the token ends the tracked task before its first sleep elapses. In crates/betterlite/src/lifespan/startup/shared/tests.rs
+  (names start with `catalog_seed_start_`), through B10298's start helpers: the chat executor, Started.model_sync's
+  cost_map current and the store PeriodicReloads was built from are one Arc (Arc::ptr_eq), and PeriodicReloads starts
+  from the snapshot's loaded_at. In server/inputs/tests.rs, `inputs_model_cost_is_the_executor_store`: in_memory's
+  Shared.model_cost and its model_sync cost_map current are the executor's store (Arc::ptr_eq). In
+  utility_routes/tests.rs: `model_info_follows_a_swapped_cost_map` (after `store` swaps in a map with a model the
+  bundled one lacks, the get_model_info route answers that model's raw entry) and
+  `supported_params_follow_a_swapped_cost_map` (the same swap changes the provider the route resolves). In
+  server/chat_setup/tests.rs, `chat_executor_holds_the_store_it_is_given`.
+scope:
+  paths:
+    - crates/betterlite-models/src/source.rs
+    - crates/betterlite-models/src/source/tests.rs
+    - crates/betterlite-models/src/reload.rs
+    - crates/betterlite-models/src/reload/refresh.rs
+    - crates/betterlite-models/src/reload/tests.rs
+    - crates/betterlite-models/src/reload/tests/**
+    - crates/betterlite-models/src/model_metadata_resolution/names.rs
+    - crates/betterlite-openai/src/chat/execution.rs
+    - crates/betterlite-openai/src/chat/execution/tests.rs
+    - crates/betterlite-openai/src/embedding/tests.rs
+    - crates/betterlite-openai/src/moderation_execution/tests.rs
+    - crates/betterlite-core/src/api/messages_chat_prepare/tests/support.rs
+    - crates/betterlite-core/src/api/messages_compaction/tests/support.rs
+    - crates/betterlite-core/src/api/summary_execution/tests/executor.rs
+    - crates/betterlite-transcribe/src/vector_query_embedding/tests.rs
+    - crates/betterlite-transcribe/src/vector_store_contracts/tests.rs
+    - crates/betterlite-python/src/moderation/session.rs
+    - crates/betterlite-python/src/responses/session.rs
+    - tools/oracle/src/helpers/core_ops/vector_query_embedding/fixtures.rs
+    - tools/oracle/src/helpers/models/catalog_refresh/scenario.rs
+    - tools/oracle/src/sdk_http/context_edit_dispatch/support.rs
+    - tools/oracle/src/sdk_http/embedding_executor.rs
+    - tools/oracle/src/sdk_http/messages_context_preparation/support.rs
+    - tools/oracle/src/sdk_http/native.rs
+    - tools/oracle/src/sdk_http/summary_execution/ports.rs
+    - tools/oracle/src/sdk_http/vector_query_embedding.rs
+    - crates/betterlite-server-ops/src/periodic_reloads/sources.rs
+    - crates/betterlite-server-ops/src/periodic_reloads/tests/sources.rs
+    - crates/betterlite-server-ops/src/periodic_reloads/tests/support.rs
+    - crates/betterlite-server-ops/src/periodic_reloads/state/tests.rs
+    - crates/betterlite-server-ops/src/reload_routes/tests/support.rs
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/production.rs
+    - crates/betterlite/src/lifespan/production/model_cost.rs
+    - crates/betterlite/src/lifespan/production/model_cost/**
+    - crates/betterlite/src/lifespan/production/startup.rs
+    - crates/betterlite/src/lifespan/production/tests/support.rs
+    - crates/betterlite/src/lifespan/startup/shared.rs
+    - crates/betterlite/src/lifespan/startup/shared/tests.rs
+    - crates/betterlite/src/lifespan/startup/runner.rs
+    - crates/betterlite/src/lifespan/startup/model_sync.rs
+    - crates/betterlite/src/lifespan/startup/model_sync/**
+    - crates/betterlite/src/lifespan/startup/non_llm.rs
+    - crates/betterlite/src/lifespan/startup/spend.rs
+    - crates/betterlite/src/lifespan/startup/spend/**
+    - crates/betterlite/src/lifespan/guardrail_classes.rs
+    - crates/betterlite/src/lifespan/guardrail_classes/**
+    - crates/betterlite/src/lifespan/sync_wiring/reload_sources.rs
+    - crates/betterlite/src/lifespan/sync_wiring/reload_sources/**
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/tests/handoff_support.rs
+    - crates/betterlite-gateway/tests/component.rs
+    - crates/betterlite-backend/tests/component.rs
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/regional_defaults/tests.rs
+    - crates/betterlite-server/src/app/inference/google_sdk_call.rs
+    - crates/betterlite-server/src/app/inference/google_sdk_call/**
+    - crates/betterlite-server/src/api/assistant_object_routes/objects.rs
+    - crates/betterlite-server/src/api/assistant_runs/dispatch.rs
+    - crates/betterlite-server/src/api/assistant_runs/tests/support.rs
+    - crates/betterlite-server/src/api/assistant_thread_routes/state.rs
+    - crates/betterlite-server/src/api/audio_routes/production.rs
+    - crates/betterlite-server/src/api/audio_routes/production/support.rs
+    - crates/betterlite-server/src/api/audio_routes/production/transcription.rs
+    - crates/betterlite-server/src/api/audio_routes/production/vertex.rs
+    - crates/betterlite-server/src/api/audio_routes/production/transcription/speech_providers/tests/dispatch.rs
+    - crates/betterlite-server/src/api/file_content_route/open.rs
+    - crates/betterlite-server/src/api/realtime_secret_routes/call.rs
+    - crates/betterlite-server/src/api/request_intake/tests/harness.rs
+    - crates/betterlite-server/src/api/request_setup/tests.rs
+    - crates/betterlite-server/src/api/rerank_routes/direct.rs
+    - crates/betterlite-server/src/api/rerank_routes/operations/tests.rs
+    - crates/betterlite-server/src/api/rerank_routes/tests/hosted.rs
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite-server/src/api/vector_search_routes/tests/regressions.rs
+    - crates/betterlite-server/src/api/vector_store_routes/tests.rs
+    - crates/betterlite-server/src/auth/auth_admission/install/key_model.rs
+    - crates/betterlite-server/src/auth/auth_model_lists/tests.rs
+    - crates/betterlite-server/src/auth/current_spend/tests.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/host.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
+    - crates/betterlite-server/src/routes/chat/streaming.rs
+    - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+    - crates/betterlite-server/src/routes/chat/streaming/recovery/tests.rs
+    - crates/betterlite-server/src/routes/chat/tests/anthropic.rs
+    - crates/betterlite-server/src/routes/chat/tests/self_hosted.rs
+    - crates/betterlite-server/src/routes/chat/tests/stream/tests.rs
+    - crates/betterlite-server/src/routes/chat/tests/subscription.rs
+    - crates/betterlite-server/src/routes/chat/tests/unknown_model_cases.rs
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/routes/completions/tests.rs
+    - crates/betterlite-server/src/routes/completions/tests/anthropic.rs
+    - crates/betterlite-server/src/routes/completions/tests/regional.rs
+    - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/regional.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/subscription.rs
+    - crates/betterlite-server/src/routes/model_management/state.rs
+    - crates/betterlite-server/src/routes/realtime/transport.rs
+    - crates/betterlite-server/src/routes/team_update/state.rs
+    - crates/betterlite-server/src/routes/tests.rs
+    - crates/betterlite-server/src/routing/io_token_limits.rs
+    - crates/betterlite-server/src/routing/io_token_limits/tests.rs
+    - crates/betterlite-server/src/routing/routing_budgets.rs
+    - crates/betterlite-server/src/routing/simple_shuffle/tests.rs
+    - crates/betterlite-server/src/budget_services/production.rs
+    - crates/betterlite-server/src/budget_services/production/tests.rs
+    - crates/betterlite-server/src/spend/runtime/tests.rs
+    - crates/betterlite-server/src/state/anthropic_runtime.rs
+    - crates/betterlite-server/src/state/auth_model_lists.rs
+    - crates/betterlite-server/src/state/auth_model_lists/endpoint.rs
+    - crates/betterlite-server/src/state/auth_model_lists/tests.rs
+    - crates/betterlite-server/src/state/central_auth_checks/collaborators.rs
+    - crates/betterlite-server/src/state/cost_service.rs
+    - crates/betterlite-server/src/state/entity_model_access/content.rs
+    - crates/betterlite-server/src/state/regional_runtime.rs
+    - crates/betterlite-server/src/state/self_hosted_runtime.rs
+    - crates/betterlite-server/src/state/adaptive_persistence/tests.rs
+    - crates/betterlite-server/src/utility_routes/metadata.rs
+    - crates/betterlite-server/src/utility_routes/model_info.rs
+    - crates/betterlite-server/src/utility_routes/local_count.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter/vertex.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs
+    - crates/betterlite-server/src/utility_routes/supported_params.rs
+    - crates/betterlite-server/src/utility_routes/transform.rs
+    - crates/betterlite-server/src/utility_routes/tests.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/oracle_support.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L561-L563
+    why: The one module-level model_cost, fetched at import.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L556-L567
+    why: Every reload assigns litellm.model_cost, so later reads see the new map.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L618-L697
+    why: The import-time fetch, its local switch, its bundled fallback and the background retry thread.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8588-L8635
+    why: The periodic check swaps the map through adopt_model_cost_map.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19341-L19400
+    why: The admin reload route swaps the same map in the current pod.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5415
+    why: The periodic state starts from the import-time load time.
+dod:
+  - text: CatalogService swaps an Arc<CatalogStore> others can hold, every snapshot carries the raw cost map parsed from the same bytes as its catalog through one bundled recipe, and a raw map that fails keeps the loaded snapshot.
+    proof: [catalog-store, snapshot-cost-map]
+  - text: seed_cost_map seeds the store once through CatalogService::startup and binds a retry to the token it is given; start seeds through the StartupSteps port before the chat executor, and the executor, Shared, the periodic reloads and B10375's model_sync hold that one store, in memory too.
+    proof: [catalog-seed, one-store, lifespan-regression]
+  - text: ChatExecutor and Shared carry model_cost in place of bundled_catalog, and the per-call readers, the four utility routes included, read a swapped map on the next request without parsing the asset.
+    proof: [readers-follow-swaps, no-startup-copy, server-regression]
+checks:
+  optional: []
+  commands:
+    - id: catalog-store
+      why: the store cannot be shared or seeded, a clone does not see a swap, or the bundled recipe pairs mismatched halves
+      run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^source::tests::catalog_store_/)'
+    - id: snapshot-cost-map
+      why: a snapshot lacks the raw map, or its map and catalog come from different bytes
+      run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^reload::tests::snapshot_cost_map_/)' && cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^reload::/) | test(/^source::/)'
+    - id: catalog-seed
+      why: start never seeds the store, seeds a second one, or the retry outlives its token
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::model_cost::tests::catalog_seed_/) | test(/^lifespan::startup::shared::tests::catalog_seed_start_/)'
+    - id: one-store
+      why: the in-memory Shared, its model_sync service and the executor hold different stores
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::tests::inputs_model_cost_is_the_executor_store$/)'
+    - id: lifespan-regression
+      why: the seeding step broke B10298's or B10378's start, stop and hand-off tests, the production steps or the proxy CLI
+      run: grep -q 'fn seed_cost_map' crates/betterlite/src/lifespan/production/model_cost.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/) | test(/^setup_wizard::/)'
+    - id: readers-follow-swaps
+      why: a per-call reader keeps the startup copy or the executor does not hold the store it was given
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::tests::model_info_follows_a_swapped_cost_map$/) | test(/^utility_routes::tests::supported_params_follow_a_swapped_cost_map$/) | test(/^server::chat_setup::tests::chat_executor_holds_the_store_it_is_given$/)'
+    - id: no-startup-copy
+      why: a reader still names the startup copy on Shared or the chat executor
+      run: >-
+        grep -q 'pub model_cost: Arc<CatalogStore>' crates/betterlite-server/src/state/shared.rs && test -z "$(git grep -n -E '(shared|executor|chat)\.bundled_catalog' -- crates tools/oracle/src)"
+    - id: server-regression
+      why: the moved reads broke the routes, state or setup tests they touch
+      run: >-
+        grep -q 'pub model_cost: Arc<CatalogStore>' crates/betterlite-openai/src/chat/execution.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::/) | test(/^routes::/) | test(/^api::/) | test(/^auth::/) | test(/^server::/) | test(/^state::/) | test(/^routing::/) | test(/^budget_services::/) | test(/^spend::/)'
+        && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^periodic_reloads::/) | test(/^reload_routes::/)'
+        && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::/) | test(/^embedding::/) | test(/^moderation_execution::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Making the build-once readers live: B10411 (CostService, CatalogLookup and the spend pricing), B10412 (route, auth and budget state, the io token reservations, the pass-through resolver tables, the completions text-model set and the provider model sets) and B10413 (the regional, self-hosted, Vertex and Anthropic runtimes and the Anthropic gateway's raw maps)."
+  - "The token counter and the completion sets: B10426. B8613's ClassPorts catalog and the private bundled copies in betterlite-core, -server-management, -server-ops and -server-passthrough: B10427. The proxy router's registry and its reapplied registrations: B10428."
+  - "betterlite-python's SDK sessions: the SDK keeps its own map (B8061) and no proxy reload reaches it; this task only seeds the store its two ChatExecutor literals need."
+  - "Moving HttpFetch and TokioSleep into betterlite-core model_catalog_fetch.rs, building ReloadSources and CatalogJitter: B10378. Registering the periodic reload job: B10387. The reload routes: B8676."
+pitfalls:
+  - "CatalogStore::default() holds an empty catalog; a reader that loads before the seed answers every model as unmapped, so resolve seeds before chat_executor_over resolves deployments."
+  - "BundledCatalog::get swallows an asset error into an empty catalog; CatalogSnapshot::bundled parses the raw map under the same rule, or a snapshot pairs a full catalog with an empty map."
+  - "A ResolutionContext borrows the catalog, so a helper cannot return one built from a snapshot it loaded itself; load in the caller and pass the catalog down."
+  - "The retry task must end on first.health_cancel; stop waits on first.tasks after cancelling only that token."
+  - "ProductionStartup's seed fetches unless the config's catalog_source is local: production/tests/support.rs and the gateway and backend component tests set LITELLM_LOCAL_MODEL_COST_MAP to True, or start reaches GitHub in CI; the fetch and retry cases belong to seed_cost_map's own tests over a scripted client."
+  - "started(), outputs(), in_memory() and the Shared builder sit at clippy's 40-line limit; rename fields in place and add no lines there."
+  - "The three-argument chat_executor seeds a private store; only tests may call it, since a production caller would read a map no reload swaps."
+  - "`git grep` for the old field must not match the reload service's private `bundled_catalog()` method or the Anthropic provider's `bundled_catalogs()`; the check matches only `shared.`, `executor.` and `chat.` reads."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

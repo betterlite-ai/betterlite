@@ -1,0 +1,166 @@
+id: B10417
+title: Provider, deployment and tag budgets filter the router's deployment selection, with the provider remaining budget gauge
+description: >-
+  LiteLLM runs RouterBudgetLimiting.async_filter_deployments (budget_limiter.py L130-L204) inside
+  async_callback_filter_deployments (router.py L8715-L8748), which async_get_healthy_deployments calls after the
+  cooldown and blocked filters (L13084-L13090). So every routed call drops each deployment whose provider, deployment
+  or tag window is spent, and when nothing is left it raises ValueError "No deployments available - crossed budget:
+  ...". B020 wrote that filter (betterlite-router routing_budgets.rs, `Filter::filter`) and a `Filter::apply` that
+  runs it ahead of its own copy of four later stages, but neither has a production caller. The router's selection
+  is router_core::pipeline, which production reaches through B8630's RouterCompletion assembly, and the gateway
+  routes move onto that router in B10418 (chat) and B10419 (completions and embeddings), so this task puts the
+  filter in the one pipeline and those routes get it without a second pick path. B10416 makes the windows count
+  spend; this task makes the selection read them.
+
+
+  Order. LiteLLM's filters run in litellm.callbacks order. Router.__init__ appends router_budget_limiting to
+  optional_pre_call_checks (router.py L1187-L1193), and add_optional_pre_call_checks adds the deployment affinity check
+  first and then each remaining check in list order (L2323-L2412). So by default the budget runs after
+  DeploymentAffinity and PromptAffinity. Two configs move it. router_settings.optional_pre_call_checks naming
+  router_budget_limiting before prompt_caching runs it before prompt caching. model_group_affinity_config without an
+  affinity name in the list adds the affinity check afterwards (L1225-L1230, _ensure_deployment_affinity_callback at
+  L2300-L2321), so the budget runs before it. The routing_budgets config section already reads the list; have it
+  record whether router_budget_limiting comes before prompt_caching. The order matters: with affinity first, a pinned
+  deployment over budget leaves an empty pool and the error, where budget first would let affinity fall back.
+
+
+  Router. Delete `Filter::apply` and its test budget_precedes_affinity: narrowed_pool already runs the windows,
+  affinity, tag and group stages, and apply put the budget before affinity, against the order above. RouteServices
+  (router_core/services.rs) gains one accessor, default None, that answers the budget filter and its position
+  relative to the two affinity stages. narrowed_pool (router_core/pipeline.rs) runs DeploymentAffinity,
+  PromptAffinity and the budget filter in that order from one function in a new file router_core/pipeline/callback_filters.rs
+  (declared in pipeline.rs), so narrowed_pool stays under 40 lines; the filter reads the request tags with
+  tags_from_request_kwargs over route.policy.prompt.request_kwargs, as apply did. BudgetError::Exceeded becomes a new
+  RoutingError variant that keeps its text. B8630's selection adapter (betterlite-router-ports completion_ports) maps
+  it to a RouterError whose class carries no status, as LiteLLM's filter raises a bare ValueError with no
+  status_code, so _handle_llm_api_exception answers it with status 500, param null and the type openai_error_type
+  gives a 500 (common_request_processing.py L3742-L3775, openai_error_payload.py L39-L57). Record that under kept_bugs
+  in docs/deviations/B10417.yaml with that link: a crossed budget is a refusal a client would expect as a 4xx, but a
+  setup that works today may branch on the 500.
+
+
+  Observer. Observation holds `&CallbackRegistry` across read_spends().await, and after B10376 the registry sits
+  behind a std RwLock whose guard cannot cross an await. Replace it with a `BudgetObserver` trait with one method,
+  `provider_budget(&self, provider: &str, spend: Decimal, limit: Decimal)`, called where provider_allowed calls
+  record today. The server's observer (routing/routing_budgets.rs) holds `Arc::clone(&state.shared.callbacks)` and
+  B10341's `state.callback_loggers.prometheus()` Arc. In provider_budget it takes a read guard only to check that the
+  success phase lists PrometheusLogger or prometheus, as _get_prometheus_logger_from_callbacks walks litellm.callbacks
+  (budget_limiter.py L738-L751), drops it, and calls a new `PrometheusHooks::track_provider_remaining_budget(provider,
+  spend, limit)`. That method lives in a new file of betterlite-server-ops, prometheus_hooks/provider_budget.rs
+  (declared in prometheus_hooks.rs), over betterlite-logging's track_provider_budget and the collectors'
+  litellm_provider_remaining_budget_metric, so the pub(crate) collectors stay private. Update tools/oracle's
+  routing_budgets probe for the new field.
+
+
+  Server. RouterServices (routing/router_core.rs) gets the installed budget runtime (B10416's
+  `Option<Arc<Installed>>`) and the observer through a `with_routing_budgets` beside with_model_rate_limits, and
+  answers the accessor; B8630's router_completion assembly passes `state.routing_budgets.get()` to it. With no
+  runtime the accessor answers None and the pool passes unchanged.
+
+
+  Tests. router_core/tests/budgets.rs (`router_core::tests::budgets::`): a spent provider drops its deployments and
+  keeps the others; the default order runs the budget after a pinned affinity, so a pinned spent deployment answers
+  the budget error; router_budget_limiting listed before prompt_caching runs it before prompt affinity; no accessor
+  leaves the pool alone. routing_budgets/tests.rs keeps B020's cases over the observer. In betterlite-server:
+  `routing::router_core::tests::budget_` (the accessor over an installed runtime),
+  `app::inference::router_completion::tests::budget_` (RouterCompletion over a ServerState with an installed runtime
+  and an openai deployment whose provider budget_limit is -1 answers a RouterError with no status and the crossed
+  budget text, with no upstream request; an azure deployment in the same group is picked instead), and
+  routing_budgets/tests/observer.rs (`routing::routing_budgets::tests::observer::`: the gauge is set only while
+  prometheus is in the success phase). Spend comes from B10416's logger awaited directly, never from a request's
+  background logging, so no test waits on timing. prometheus_hooks/tests/provider_budget.rs
+  (`prometheus_hooks::tests::provider_budget::`) reads the gauge. The HTTP cases in
+  tools/oracle/cases/http/router-budgets/ moved to B10418, since they reach the filter only once chat runs on the
+  router.
+scope:
+  paths:
+    - crates/betterlite-router/src/routing_budgets.rs
+    - crates/betterlite-router/src/routing_budgets/**
+    - crates/betterlite-router/src/router_core/services.rs
+    - crates/betterlite-router/src/router_core/error.rs
+    - crates/betterlite-router/src/router_core/pipeline.rs
+    - crates/betterlite-router/src/router_core/pipeline/**
+    - crates/betterlite-router/src/router_core/tests.rs
+    - crates/betterlite-router/src/router_core/tests/budgets.rs
+    - crates/betterlite-config/src/sections/routing_budgets.rs
+    - crates/betterlite-config/src/sections/routing_budgets/**
+    - tools/oracle/src/router_probes/routing_budgets.rs
+    - crates/betterlite-router-ports/src/completion_ports.rs
+    - crates/betterlite-router-ports/src/completion_ports/**
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/routing/router_core/**
+    - crates/betterlite-server/src/routing/routing_budgets.rs
+    - crates/betterlite-server/src/routing/routing_budgets/**
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/**
+    - crates/betterlite-server-ops/src/prometheus_hooks.rs
+    - crates/betterlite-server-ops/src/prometheus_hooks/provider_budget.rs
+    - crates/betterlite-server-ops/src/prometheus_hooks/tests.rs
+    - crates/betterlite-server-ops/src/prometheus_hooks/tests/provider_budget.rs
+    - docs/deviations/B10417.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/budget_limiter.py#L130-L204
+    why: The filter the router's selection calls, and the error when nothing is left.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/budget_limiter.py#L738-L751
+    why: The provider remaining budget gauge, set only when a PrometheusLogger is in litellm.callbacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2323-L2412
+    why: The affinity check goes in first, then the remaining checks in list order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1185-L1230
+    why: router_budget_limiting is appended last, and model_group_affinity_config adds affinity after it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8715-L8748
+    why: The callback filters run in litellm.callbacks order and a raise stops the route.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3742-L3775
+    why: How the proxy answers the bare ValueError the filter raises.
+dod:
+  - text: The pipeline runs the budget filter at LiteLLM's position among the affinity filters, honors router_budget_limiting listed before prompt_caching, and Filter::apply is gone.
+    proof: [router-tests, config-tests]
+  - text: >-
+      RouterCompletion's selection drops spent deployments through the installed runtime, and an empty pool reaches
+      the caller as an error with no status and the crossed budget text, recorded under kept_bugs.
+    proof: [server-tests, deviation-row]
+  - text: The provider remaining budget gauge is set through PrometheusHooks only while prometheus is a success callback, with no registry guard across an await.
+    proof: [server-tests, ops-tests]
+checks:
+  optional: [mutants]
+  commands:
+    - id: router-tests
+      why: the budget filter is missing from the pipeline, runs at the wrong position, or B020's cases break
+      run: >-
+        cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_core::tests::budgets::/)'
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_budgets::/) | test(/^router_core::/)'
+    - id: config-tests
+      why: the budget's position against prompt_caching is not read from optional_pre_call_checks
+      run: >-
+        grep -q 'prompt_caching' crates/betterlite-config/src/sections/routing_budgets.rs
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::routing_budgets::/)'
+    - id: server-tests
+      why: the router's selection skips the filter, the services miss the runtime, or the observer sets the gauge without prometheus
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::tests::budget_/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::budget_/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::routing_budgets::tests::observer::/)'
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/)'
+    - id: ops-tests
+      why: the provider budget gauge method is missing or sets the wrong labels or value
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^prometheus_hooks::tests::provider_budget::/)'
+    - id: deviation-row
+      why: the kept 500 for a crossed budget is not recorded
+      run: test -s docs/deviations/B10417.yaml && grep -q 'kept_bugs' docs/deviations/B10417.yaml
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The success logger, the provider budget reads and the runtime install: B10416, B020 and B326."
+  - "The routes' answer to the crossed budget and the HTTP cases in tools/oracle/cases/http/router-budgets/ (provider-budget-crossed, provider-budget-skips-spent, deployment-budget-crossed, zero-budget-pass, no-auth): B10418, once chat runs on the router."
+  - "Prometheus composition and the prometheus accessor: B111 and B10341."
+pitfalls:
+  - "A zero limit never blocks and a missing spend reads as zero; B020's within() already does both, so call it rather than comparing again."
+  - "provider_allowed refuses a provider whose config has no budget_limit; keep that, it is LiteLLM's row skip."
+  - "Hold no registry guard across read_spends().await; take it inside provider_budget, which runs in the sync retain closure."
+  - "The request tags come from the request kwargs' metadata.tags and tags, the same fields tag routing reads."
+  - "A negative budget_limit or max_budget is truthy in LiteLLM and blocks at zero spend; check that B383's config parse loads -1 rather than refusing it, since B10418's crossed cases depend on it."
+  - "Tag budgets get no HTTP case: LiteLLM gates them on premium_user, while betterlite runs the MIT logic without the gate (B020's decision)."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
