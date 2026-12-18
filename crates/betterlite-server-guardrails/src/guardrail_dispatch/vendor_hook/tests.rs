@@ -16,6 +16,7 @@ use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -481,13 +482,41 @@ async fn seam_callback_pre_call_passes_the_caller() {
     let callback = vendor_callback(hook);
     let mut data = JsonMap::new();
     let outcome = callback
-        .pre_call(&identified_caller(), &mut data, CallType::Acompletion)
+        .pre_call(
+            &identified_caller(),
+            &mut data,
+            HookCallType::Known(CallType::Acompletion),
+        )
         .await
         .unwrap();
     assert_eq!(outcome, PreCallReturn::Text("vendor".to_owned()));
     assert_eq!(
         data.get("call_type"),
         Some(&JsonValue::String("acompletion".to_owned()))
+    );
+    assert_eq!(
+        recorded(&calls),
+        vec![("pre_call", Some("caller-7".to_owned()))]
+    );
+}
+
+#[tokio::test]
+async fn unmapped_callback_pre_call_hands_the_live_guardrail_the_route_type_name() {
+    let (calls, hook) = recorder();
+    let callback = vendor_callback(hook);
+    let mut data = JsonMap::new();
+    let outcome = callback
+        .pre_call(
+            &identified_caller(),
+            &mut data,
+            HookCallType::Unlisted("aget_responses"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome, PreCallReturn::Text("vendor".to_owned()));
+    assert_eq!(
+        data.get("call_type"),
+        Some(&JsonValue::String("aget_responses".to_owned()))
     );
     assert_eq!(
         recorded(&calls),

@@ -45,7 +45,10 @@ pub(super) async fn run_callback(
     if !callback.overrides().request.pre_call
         || (matches!(walk.mode, PreCallMode::GuardrailsOnly)
             && !callback.enforces_request_content())
-        || (MCP_CALL_TYPES.contains(&walk.call_type) && walk.user_api_key_dict.is_none())
+        || (MCP_CALL_TYPES
+            .iter()
+            .any(|call_type| walk.call_type == *call_type)
+            && walk.user_api_key_dict.is_none())
     {
         return Ok(CallbackRun::SKIPPED);
     }

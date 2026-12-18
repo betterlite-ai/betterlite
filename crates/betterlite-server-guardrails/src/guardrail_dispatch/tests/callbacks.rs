@@ -8,6 +8,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -138,7 +139,7 @@ async fn callback_default_hooks() {
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let mut data = JsonMap::new();
     callback
-        .moderation(&mut data, None, CallType::Acompletion)
+        .moderation(&mut data, None, HookCallType::Known(CallType::Acompletion))
         .await
         .unwrap();
     assert!(data.is_empty());
@@ -319,7 +320,7 @@ async fn callback_live_permission() {
         serde_json::from_str(r#"{"tools":[{"type":"function","function":{"name":"denied"}}]}"#)
             .unwrap();
     let result = listed[0]
-        .pre_call(&key, &mut data, CallType::Acompletion)
+        .pre_call(&key, &mut data, HookCallType::Known(CallType::Acompletion))
         .await;
     assert!(matches!(
         result,
@@ -352,7 +353,7 @@ async fn callback_presidio_roundtrip() {
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let mut data = JsonMap::new();
     let pre = callback
-        .pre_call(&key, &mut data, CallType::Acompletion)
+        .pre_call(&key, &mut data, HookCallType::Known(CallType::Acompletion))
         .await
         .unwrap();
     assert_eq!(pre, PreCallReturn::Data(JsonMap::new()));
@@ -380,7 +381,7 @@ async fn callback_presidio_updates_request_and_restores_response() {
         serde_json::from_str(r#"{"messages":[{"role":"user","content":"call me at 555-0100"}]}"#)
             .unwrap();
     let outcome = callbacks[0]
-        .pre_call(&key, &mut data, CallType::Acompletion)
+        .pre_call(&key, &mut data, HookCallType::Known(CallType::Acompletion))
         .await
         .unwrap();
     assert_eq!(data["messages"][0]["content"], "MASKED");
@@ -414,7 +415,7 @@ async fn callback_reports_invalid_guardrail_fields() {
     )]);
     let mut data = JsonMap::from_iter([("value".to_owned(), JsonValue::Object(invalid_number))]);
     let error = callback
-        .moderation(&mut data, None, CallType::Acompletion)
+        .moderation(&mut data, None, HookCallType::Known(CallType::Acompletion))
         .await
         .unwrap_err();
     assert!(matches!(error, ProxyHookError::Http { status: 500, .. }));
