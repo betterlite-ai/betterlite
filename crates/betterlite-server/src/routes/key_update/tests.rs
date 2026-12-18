@@ -153,7 +153,7 @@ async fn occupied_port_stops_hook_server() {
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
-    .load("model_list: []")
+    .load("model_list: []\ngeneral_settings:\n  disable_budget_reservation: true\n")
     .unwrap();
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let inputs = ServerInputs {

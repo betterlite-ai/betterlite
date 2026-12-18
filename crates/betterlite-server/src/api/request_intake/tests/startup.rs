@@ -23,7 +23,9 @@ use crate::server::{ServerError, application};
 #[tokio::test]
 async fn intake_service_requires_valid_logging() {
     let lookup = BTreeMap::from([(String::from("LITELLM_LOG"), String::from("invalid"))]);
-    let config = ConfigLoader { lookup }.load("{}").expect("config");
+    let config = ConfigLoader { lookup }
+        .load("general_settings:\n  disable_budget_reservation: true\n")
+        .expect("config");
     let chat =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");

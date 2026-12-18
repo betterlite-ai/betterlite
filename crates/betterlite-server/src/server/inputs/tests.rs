@@ -24,21 +24,26 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::{ServerInputs, StartupOutputs};
-use crate::server::application;
+use crate::budget_services::error::BudgetServicesError;
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared_from_startup;
+use crate::server::shared_state::{SharedStateError, shared_from_startup};
 use crate::server::tests::run_with_listener;
+use crate::server::{ServerError, application, run};
 use crate::state::shared::Shared;
 use crate::state::{ServerState, logging_wiring};
 
 const LIMITER: &str = "_PROXY_VirtualKeyModelMaxBudgetLimiter";
 
-fn empty_config() -> Config {
+fn loaded(source: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load("{}")
+    .load(source)
     .unwrap()
+}
+
+fn empty_config() -> Config {
+    loaded("{}")
 }
 
 fn executor(config: &Config) -> ChatExecutor {
@@ -47,7 +52,7 @@ fn executor(config: &Config) -> ChatExecutor {
 
 async fn shared_over(outputs: StartupOutputs) -> Arc<Shared> {
     let chat = executor(&empty_config());
-    shared_from_startup(&chat, outputs, &TaskTracker::new())
+    shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
         .await
         .unwrap()
 }
@@ -214,20 +219,54 @@ async fn inputs_application_registers_the_limiter_first() {
     tasks.wait().await;
 }
 
-// the budget build never refuses a missing settlement backend, so a proxy without DATABASE_URL serves as LiteLLM's does
-#[tokio::test]
-async fn inputs_run_serves_without_a_database() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let config = empty_config();
+fn database_less_inputs(config: Config, port: u16) -> ServerInputs {
     let chat = executor(&config);
-    let inputs = ServerInputs {
+    ServerInputs {
         config,
         chat,
         host: "127.0.0.1".to_owned(),
-        port: address.port(),
+        port,
         startup: StartupOutputs::in_memory().unwrap(),
+    }
+}
+
+fn assert_missing_settlement(error: ServerError) {
+    let ServerError::SharedState(SharedStateError::Budget(source)) = error else {
+        panic!("the budget build did not stop the server");
     };
+    assert!(matches!(
+        *source,
+        BudgetServicesError::MissingSettlementBackend
+    ));
+}
+
+#[tokio::test]
+async fn inputs_failing_budget_stops_run_with_listener_before_it_accepts() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let inputs = database_less_inputs(empty_config(), address.port());
+    let error = run_with_listener(inputs, listener).await.unwrap_err();
+    assert_missing_settlement(error);
+    TcpStream::connect(address).await.unwrap_err();
+}
+
+// a taken port would fail with Bind, so the budget error proves the build runs before run binds
+#[tokio::test]
+async fn inputs_failing_budget_stops_run_before_it_binds() {
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let error = run(database_less_inputs(empty_config(), port))
+        .await
+        .unwrap_err();
+    assert_missing_settlement(error);
+}
+
+#[tokio::test]
+async fn inputs_disabled_reservations_serve_without_a_database() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = loaded("general_settings:\n  disable_budget_reservation: true\n");
+    let inputs = database_less_inputs(config, address.port());
     let mut server = JoinSet::new();
     server.spawn(run_with_listener(inputs, listener));
     let mut stream = TcpStream::connect(address).await.unwrap();

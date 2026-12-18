@@ -16,7 +16,9 @@ use tokio::process::Command as AsyncCommand;
 use tokio::time::timeout;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_betterlite-backend");
-const EMPTY_CONFIG: &str = "model_list: []\n";
+// no database backs these servers, so a budget reservation would have nothing to settle against
+const EMPTY_CONFIG: &str =
+    "model_list: []\ngeneral_settings:\n  disable_budget_reservation: true\n";
 
 #[derive(Deserialize)]
 struct LogLine {
@@ -125,8 +127,9 @@ async fn shutdown_exits_zero_on_sigterm() {
 
 #[tokio::test]
 async fn shutdown_exits_zero_with_a_config_that_reads_the_process_environment() {
-    let (_directory, config) =
-        config_file("general_settings:\n  master_key: os.environ/B4471_MASTER\n");
+    let (_directory, config) = config_file(
+        "general_settings:\n  master_key: os.environ/B4471_MASTER\n  disable_budget_reservation: true\n",
+    );
     let server = start(command(&config, 0).env("B4471_MASTER", "environment-master"));
     assert_eq!(terminate(server), Some(0_i32));
 }

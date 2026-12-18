@@ -175,7 +175,12 @@ async fn a_connection_closes_after_its_first_response() {
 
 static NO_ROUTES: phf::Set<&'static str> = phf::phf_set! { "/unrouted" };
 
-fn inputs(config: Config, chat: ChatExecutor, port: u16) -> ServerInputs {
+// no database backs these servers, so a reservation would have nothing to settle against
+fn inputs(mut config: Config, chat: ChatExecutor, port: u16) -> ServerInputs {
+    config
+        .sections
+        .budget_admission_handoff
+        .disable_budget_reservation = true;
     ServerInputs {
         config,
         chat,

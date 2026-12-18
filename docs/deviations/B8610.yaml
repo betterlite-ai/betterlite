@@ -1,6 +1,0 @@
-task: B8610
-deviations:
-  - what: Without DATABASE_URL the server makes no budget reservation before a call and only reads spend counters from the cache, where LiteLLM's reserve_budget_for_request still runs with prisma_client None and reserves against the cached counters of a key that carries max_budget.
-    why: betterlite's budget build either refuses a missing settlement backend or settles nothing, and refusing would stop every start without a database while LiteLLM's proxy starts and serves; without a database no stored key carries a budget, so the reservation LiteLLM would make has nothing to settle against.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L248
-kept_bugs: []

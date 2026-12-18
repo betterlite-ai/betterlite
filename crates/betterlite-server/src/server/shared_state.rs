@@ -64,6 +64,7 @@ struct SharedValues {
     stream_assembler: Arc<dyn StreamAssembler>,
     startup: StartupOutputs,
     tasks: TaskTracker,
+    reservations_enabled: bool,
 }
 
 // what Shared builds once over the lifespan's values
@@ -92,8 +93,7 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
         auth_cache: Arc::clone(&startup.auth_cache),
         catalog: Arc::clone(&values.catalog),
         tasks: values.tasks.clone(),
-        // the flag only refuses a missing settlement backend, and the proxy serves without DATABASE_URL as LiteLLM's does
-        reservations_enabled: false,
+        reservations_enabled: values.reservations_enabled,
         spend_counter_cache: Arc::clone(&startup.spend_counter_cache),
     })
     .map_err(|source| SharedStateError::Budget(Box::new(source)))?;
@@ -160,6 +160,7 @@ pub(crate) async fn shared_from_startup(
     executor: &ChatExecutor,
     startup: StartupOutputs,
     tasks: &TaskTracker,
+    reservations_enabled: bool,
 ) -> Result<Arc<Shared>, SharedStateError> {
     let environment = startup.environment.lock().await.clone();
     let values = SharedValues {
@@ -172,6 +173,7 @@ pub(crate) async fn shared_from_startup(
         }),
         startup,
         tasks: tasks.clone(),
+        reservations_enabled,
     };
     let derived = derive(&values)?;
     Ok(Arc::new(assemble(values, derived)))
@@ -191,6 +193,8 @@ pub(crate) fn shared(
         startup: StartupOutputs::in_memory()
             .map_err(|source| SharedStateError::InMemory(Box::new(source)))?,
         tasks: TaskTracker::new(),
+        // the in-memory values have no database to settle a reservation
+        reservations_enabled: false,
     };
     let derived = derive(&values)?;
     Ok(assemble(values, derived))
@@ -219,6 +223,7 @@ pub(crate) fn shared_from_process(
         }),
         startup,
         tasks: TaskTracker::new(),
+        reservations_enabled: false,
     };
     let derived = derive(&values)?;
     Ok(Arc::new(assemble(values, derived)))

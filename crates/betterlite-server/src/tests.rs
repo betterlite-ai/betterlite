@@ -116,7 +116,12 @@ fn pipeline_config(base: &str) -> Config {
     .unwrap()
 }
 
-fn inputs(config: Config, chat: ChatExecutor) -> ServerInputs {
+// no database backs these servers, so a reservation would have nothing to settle against
+fn inputs(mut config: Config, chat: ChatExecutor) -> ServerInputs {
+    config
+        .sections
+        .budget_admission_handoff
+        .disable_budget_reservation = true;
     ServerInputs {
         config,
         chat,

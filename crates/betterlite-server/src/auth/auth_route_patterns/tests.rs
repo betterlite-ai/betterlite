@@ -249,7 +249,7 @@ async fn stage_is_registered() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load("general_settings: {master_key: secret, public_routes: ['/v1/models']}")
+    .load("general_settings: {master_key: secret, public_routes: ['/v1/models'], disable_budget_reservation: true}")
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
     let mut server = JoinSet::new();
