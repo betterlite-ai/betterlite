@@ -224,7 +224,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::/)'
     - id: budget-registration
       why: the model max budget limiter is missing from the registry the success handler reads, registered twice, or after a configured logger
-      run: grep -q 'budget.register(&mut registry)' crates/betterlite-server/src/server.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::/)'
+      run: grep -q 'budget.register(&mut registry)' crates/betterlite-server/src/server/steps.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::/)'
     - id: application-steps
       why: application() still holds the state and logging lines itself, so B10374, B8742 and B10376 push it past clippy's 40 lines
       run: >-
