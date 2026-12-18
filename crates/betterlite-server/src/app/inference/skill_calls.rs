@@ -38,13 +38,13 @@ pub type SkillLog<'log> = &'log mut LoggingState;
 pub type SkillResult = Result<Json, SkillCallError>;
 type Hosted = HostedSkillsHandlers<HostedSkillOps<OwnedSkillRepository>>;
 macro_rules! invoke {
-    ($kind:ident, $http:expr, $method:ident, $request:ident) => {{
+    ($calls:ident, $kind:ident, $http:expr, $method:ident, $request:ident) => {{
         let service = $kind {
             http: $http,
-            hosted: self.hosted()?,
-            anthropic: &self.anthropic,
-            core: &self.core,
-            redactor: &self.executor.redactor,
+            hosted: $calls.hosted()?,
+            anthropic: &$calls.anthropic,
+            core: &$calls.core,
+            redactor: &$calls.executor.redactor,
         };
         let answer = service
             .$method($request)
@@ -70,7 +70,7 @@ macro_rules! skill_action {
                 call: &call,
                 logging: log,
             };
-            invoke!(SkillsService, &self.http, $operation, request)
+            invoke!(self, SkillsService, &self.http, $operation, request)
         }
     };
 }
@@ -145,7 +145,7 @@ impl SkillCalls {
             call: &call,
             logging: log,
         };
-        invoke!(CreateSkillService, &transport, create_skill, request)
+        invoke!(self, CreateSkillService, &transport, create_skill, request)
     }
     pub async fn list(&self, args: SkillArgs, log: SkillLog<'_>) -> SkillResult {
         let ListArguments {
@@ -169,7 +169,7 @@ impl SkillCalls {
             call: &call,
             logging: log,
         };
-        invoke!(ListSkillsService, &self.http, list_skills, request)
+        invoke!(self, ListSkillsService, &self.http, list_skills, request)
     }
     skill_action!(get, get_skill);
     skill_action!(delete, delete_skill);
