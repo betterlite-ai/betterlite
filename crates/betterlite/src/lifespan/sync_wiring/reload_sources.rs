@@ -50,11 +50,11 @@ pub struct CatalogJitter {
 
 impl CatalogJitter {
     pub fn try_new() -> Result<Self, ReloadSourcesError> {
-        let random = StdRng::try_from_rng(&mut SysRng)
-            .map_err(|source| ReloadSourcesError::Jitter { source })?;
-        Ok(Self {
-            random: Mutex::new(random),
-        })
+        StdRng::try_from_rng(&mut SysRng)
+            .map(|random| Self {
+                random: Mutex::new(random),
+            })
+            .map_err(|source| ReloadSourcesError::Jitter { source })
     }
 
     #[cfg(test)]
