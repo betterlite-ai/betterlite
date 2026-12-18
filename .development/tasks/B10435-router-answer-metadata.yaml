@@ -139,6 +139,9 @@ scope:
   - crates/betterlite-server/src/routes/moderations/**
   - tools/oracle/cases/helpers/response-metadata/**
   - tools/oracle/fuzz/corpus/helper_case/response-metadata-*
+  - tools/oracle/src/helpers/models/b10435.rs
+  - tools/oracle/src/helpers/models/b10435/**
+  - tools/oracle/helpers/b10435.py
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L20-L256

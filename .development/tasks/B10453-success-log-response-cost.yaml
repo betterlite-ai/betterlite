@@ -96,6 +96,9 @@ scope:
   - tools/oracle/src/helpers/logging/success/scenario.rs
   - tools/oracle/cases/helpers/success-cost/**
   - tools/oracle/fuzz/corpus/helper_case/success-cost-*
+  - tools/oracle/src/helpers/logging/b10453.rs
+  - tools/oracle/src/helpers/logging/b10453/**
+  - tools/oracle/helpers/b10453.py
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2395-L2438
