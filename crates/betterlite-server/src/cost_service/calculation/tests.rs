@@ -438,12 +438,6 @@ fn rerank_price(
         .expect("the rerank cost prices")
 }
 
-fn rerank_failure(error: PolicyError) -> String {
-    match error {
-        PolicyError::UnavailableAdapter(provider) => provider,
-    }
-}
-
 #[test]
 fn service_cost_native_policy_prices_rerank_search_units() {
     let record = price_record(r#"{"input_cost_per_query": 0.002, "input_cost_per_token": 0.5}"#);
@@ -554,7 +548,7 @@ fn service_cost_native_policy_treats_false_and_unreadable_rerank_rates_as_unpric
     let error = NativePricing
         .rerank_cost(&request)
         .expect_err("an unreadable rate fails the price");
-    assert_eq!(rerank_failure(error), "cohere");
+    assert!(matches!(error, PolicyError::InvalidPrice(_)));
 }
 
 fn assert_overflowing_rerank(provider: &str, shape: &str) {
@@ -572,7 +566,7 @@ fn assert_overflowing_rerank(provider: &str, shape: &str) {
     let error = NativePricing
         .rerank_cost(&request)
         .expect_err("an overflowing rerank price fails");
-    assert_eq!(rerank_failure(error), provider);
+    assert!(matches!(error, PolicyError::Overflow));
 }
 
 #[test]

@@ -183,18 +183,14 @@ pub trait BaseRerankConfig: Send + Sync {
         billed_units: Option<&RerankBilledUnits>,
         model_info: Option<&RerankModelInfo>,
     ) -> Result<(Decimal, Decimal), RerankCostError> {
-        let Some(search_units) = billed_units.and_then(|units| units.search_units.flatten()) else {
-            return Ok((Decimal::ZERO, Decimal::ZERO));
-        };
-        let Some(price) =
-            model_info.and_then(|info| info.input_cost_per_query.map(|value| value.0))
-        else {
-            return Ok((Decimal::ZERO, Decimal::ZERO));
-        };
-        let prompt_cost = price
-            .checked_mul(Decimal::from(search_units))
-            .ok_or(RerankCostError::Overflow)?;
-        Ok((prompt_cost, Decimal::ZERO))
+        crate::pricing::rerank::rerank_cost("", billed_units, |key| match key {
+            "input_cost_per_query" => {
+                Ok(model_info.and_then(|info| info.input_cost_per_query.map(|value| value.0)))
+            }
+            _ => Ok(None),
+        })
+        .map(|cost| (cost.prompt_cost, cost.completion_cost))
+        .map_err(|_error| RerankCostError::Overflow)
     }
 }
 

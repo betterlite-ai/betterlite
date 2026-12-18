@@ -15,6 +15,8 @@ use super::ProviderPricing;
 fn unavailable(error: PolicyError) -> String {
     match error {
         PolicyError::UnavailableAdapter(provider) => provider,
+        PolicyError::InvalidPrice(_) => "invalid price".to_owned(),
+        PolicyError::Overflow => "overflow".to_owned(),
     }
 }
 
@@ -52,7 +54,7 @@ fn an_uninstalled_token_or_character_formula_is_a_typed_unavailable_adapter() {
 }
 
 #[test]
-fn an_uninstalled_search_rerank_and_vector_formula_is_a_typed_unavailable_adapter() {
+fn uninstalled_search_and_vector_formulas_are_typed_unavailable_adapters() {
     let search = SearchPriceRequest {
         provider: "tavily",
         model: "search",
@@ -77,10 +79,9 @@ fn an_uninstalled_search_rerank_and_vector_formula_is_a_typed_unavailable_adapte
         unavailable(pricing.search_cost(&search).unwrap_err()),
         "tavily"
     );
-    assert_eq!(
-        unavailable(pricing.rerank_cost(&rerank).unwrap_err()),
-        "cohere"
-    );
+    let rerank_cost = pricing.rerank_cost(&rerank).unwrap();
+    assert_eq!(rerank_cost.prompt_cost, rust_decimal::Decimal::ZERO);
+    assert_eq!(rerank_cost.completion_cost, rust_decimal::Decimal::ZERO);
     assert_eq!(
         unavailable(pricing.vector_store_cost(&vector).unwrap_err()),
         "openai"

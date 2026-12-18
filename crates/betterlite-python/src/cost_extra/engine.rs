@@ -2,6 +2,7 @@ use std::str::FromStr as _;
 use std::time::SystemTime;
 
 use betterlite_core::cost::batch::{BatchCostRequest, batch_cost_per_token, error::BatchCostError};
+use betterlite_core::cost::call_price::policy::{RerankPriceRequest, error::PolicyError};
 use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::realtime::error::RealtimeCostError;
 use betterlite_core::cost::realtime::pricing::{RealtimeCostRequest, stream_cost};
@@ -138,8 +139,20 @@ impl Engine {
         let provider = resolved.provider.slug();
         let record = lookup.effective_model_info(&request.model, Some(provider));
         let units = request.billed_units.as_ref();
-        support::rerank_price(provider, record.as_ref(), units)
-            .map(|(prompt, completion)| (Amount(prompt), Amount(completion)))
+        betterlite_provider::pricing::rerank::rerank_price(&RerankPriceRequest {
+            provider,
+            model: &request.model,
+            billed_units: units,
+            model_info: record.as_ref(),
+        })
+        .map_err(|error| match error {
+            PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
+            PolicyError::Overflow => RerankFailure::Overflow,
+            PolicyError::UnavailableAdapter(provider) => {
+                RerankFailure::UnknownProvider { provider }
+            }
+        })
+        .map(|cost| (Amount(cost.prompt_cost), Amount(cost.completion_cost)))
     }
 
     pub(crate) fn transcription_cost(

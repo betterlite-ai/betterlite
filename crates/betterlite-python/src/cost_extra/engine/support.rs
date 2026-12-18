@@ -4,6 +4,7 @@ use std::convert::Infallible;
 use betterlite_core::api::responses_usage::{
     ResponsesUsageError, UsageInput, is_response_api_usage, normalize_and_project,
 };
+use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::realtime::{Event, error::RealtimeCostError, responses_ws};
 use betterlite_logging::cost_breakdown::{CostBreakdownInput, CostBreakdownTarget};
 use betterlite_logging::fields::usage::Usage as LoggingUsage;
@@ -12,12 +13,9 @@ use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::cost_breakdown::CostBreakdown;
 use betterlite_models::cost_usage::modality_projection::CachedTokenCounters;
 use betterlite_models::decisions::Json;
-use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use betterlite_models::price_lookup::PriceRecord;
-use betterlite_models::tiered_pricing::Scalar;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::usage_sum::{PromptTokensDetails, Usage, UsageSumError, usage_sum};
-use betterlite_openai::api::rerank_contracts::records::RerankBilledUnits;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -27,11 +25,6 @@ use crate::cost_extra::convert::{CollectUsageRequest, CombineUsageRequest, Parti
 use crate::cost_extra::error::RerankFailure;
 
 mod tests;
-
-const QUERY_RATE: &str = "input_cost_per_query";
-const TOKEN_RATE: &str = "input_cost_per_token";
-const JINA_PROVIDER: &str = "jina_ai";
-const VOYAGE_PROVIDER: &str = "voyage";
 
 // The breakdown a realtime session leaves for Python; LiteLLM's own logging object keeps it.
 #[derive(Debug, Default)]
@@ -161,41 +154,15 @@ pub(crate) fn partition_usage(
         .map(|tiers| tiers.into_iter().collect())
 }
 
-// Ports jina's and voyage's rerank override; every other provider bills the query units.
-pub(crate) fn rerank_price(
-    provider: &str,
-    record: Option<&PriceRecord>,
-    billed_units: Option<&RerankBilledUnits>,
-) -> Result<(Decimal, Decimal), RerankFailure> {
-    let Some(units) = billed_units else {
-        return Ok((Decimal::ZERO, Decimal::ZERO));
-    };
-    let (key, counted) = match provider {
-        JINA_PROVIDER | VOYAGE_PROVIDER => (TOKEN_RATE, units.total_tokens.flatten()),
-        _ => (QUERY_RATE, units.search_units.flatten()),
-    };
-    let (Some(rate), Some(count)) = (numeric(record, key)?, counted) else {
-        return Ok((Decimal::ZERO, Decimal::ZERO));
-    };
-    let cost = rate
-        .checked_mul(Decimal::from(count))
-        .ok_or(RerankFailure::Overflow)?;
-    Ok((cost, Decimal::ZERO))
-}
-
 pub(crate) fn numeric(
     record: Option<&PriceRecord>,
     key: &str,
 ) -> Result<Option<Decimal>, RerankFailure> {
-    match record.and_then(|found| found.get(key)) {
-        Some(Scalar::Number(number)) => parse_decimal_lexeme(&number.to_string())
-            .map(Some)
-            .map_err(RerankFailure::Rate),
-        Some(Scalar::Bool(flag)) => Ok(Some(Decimal::from(u8::from(*flag)))),
-        Some(Scalar::Null | Scalar::Text(_) | Scalar::Array(_) | Scalar::Object(_)) | None => {
-            Ok(None)
-        }
-    }
+    betterlite_provider::pricing::rerank::numeric(record, key).map_err(|error| match error {
+        PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
+        PolicyError::Overflow => RerankFailure::Overflow,
+        PolicyError::UnavailableAdapter(provider) => RerankFailure::UnknownProvider { provider },
+    })
 }
 
 // The prompt details batch pricing reads besides the counters, spelled as batch_cost_calculator passes them.
