@@ -112,7 +112,8 @@ description: >-
   `environment_names`: betterlite answers the sorted REDIS_ names of ENVIRONMENT_KWARGS, LiteLLM the sorted keys of
   `_get_redis_env_kwarg_mapping()` (litellm._redis, the only entry that lists them). HTTP case
   tools/oracle/cases/secret-managers/redis/vault-held-redis-host.yaml, shaped like limiter/fail-open-passes.yaml:
-  model_list vault-redis-model (openai/gpt-4o-mini, api_base "{{upstream}}", api_key oracle-key); litellm_settings cache
+  `native_feature_eligibility: true` (LiteLLM's Vault manager refuses a proxy without premium_user,
+  hashicorp_secret_manager.py L122-L125); model_list vault-redis-model (openai/gpt-4o-mini, api_base "{{upstream}}", api_key oracle-key); litellm_settings cache
   true with cache_params {type: redis} and no host; general_settings.key_management_system hashicorp_vault and
   key_management_settings.hosted_keys [REDIS_HOST]; env HCP_VAULT_ADDR "{{upstream}}", HCP_VAULT_TOKEN
   oracle-vault-token and REDIS_PORT "6399", no REDIS_HOST; the upstream answers the KV v2 read
@@ -227,8 +228,8 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - "LiveSecrets, RecordingReader and Shared.live_secrets: B10470. The async lookup: B10205. The empty cache_params default and os.environ/ cache_params, already read through SecretLookup in router_boot/cache.rs."
-  - "The startup coordination Redis: general_settings.coordination_redis, its database copy, the REDIS_* fallback before the cache and the transaction buffer Redis (lifespan/production/redis.rs, startup/redis.rs, startup_checks/database_steps.rs, coord_redis_boot init.rs and env_refs.rs with CoordSecretLookup and EnvironmentSecrets, the coordination_redis routes' probe and settings validation, proxy_server.py L4866-L4923): unowned; it needs ResolveContext over LiveSecrets and build_usage_redis, init_env_fallback and buffer_redis reading the copy per build."
-  - "The four routing stores that open betterlite-router's RoutingStateStore over the routing_state_store section's REDIS_* snapshot (io_token_limits, deployment_affinity, least_busy, request_scheduler), the login routes' Redis over the login_routes section's lookup, the redis_credentials section and redis_cloud_auth (IAM provider choice at config load), and the /cache/settings view's REDIS_* overlay: unowned."
+  - "The startup coordination Redis: general_settings.coordination_redis, its database copy, the REDIS_* fallback before the cache and the transaction buffer Redis (lifespan/production/redis.rs, startup/redis.rs, startup_checks/database_steps.rs, coord_redis_boot init.rs and env_refs.rs with CoordSecretLookup and EnvironmentSecrets, the coordination_redis routes' probe and settings validation, proxy_server.py L4866-L4923): B10514."
+  - "The four routing stores that open betterlite-router's RoutingStateStore over the routing_state_store section's REDIS_* snapshot (io_token_limits, deployment_affinity, least_busy, request_scheduler), the login routes' Redis over the login_routes section's lookup, the redis_credentials section and redis_cloud_auth (IAM provider choice at config load), and the /cache/settings view's REDIS_* overlay: B10515, except the login routes' Redis, which B10514 replaces with the coordination Redis."
   - "The semantic Redis cache reads REDIS_HOST, REDIS_PORT and REDIS_PASSWORD with os.environ (caching/redis_semantic_cache.py L115-L117): B8651, an environment read that stays one."
   - "The Python binding's cache backends call connect over the process environment, which is LiteLLM's SDK with no manager; unchanged."
 pitfalls:

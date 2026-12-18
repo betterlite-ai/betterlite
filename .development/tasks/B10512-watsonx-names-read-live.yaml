@@ -1,0 +1,211 @@
+id: B10512
+title: Watsonx rerank and Watsonx transcription read the WATSONX names per call through LiveSecrets, only where LiteLLM's chains reach them
+description: >-
+  LiteLLM reads every Watsonx name through get_secret_str at the call, lazily. A rerank (rerank_api/main.py
+  L492-L519) runs get_watsonx_credentials (watsonx/common_utils.py L285-L334): the key is `api_key or
+  optional_params.pop("apikey") or` WATSONX_APIKEY, WATSONX_API_KEY, WX_API_KEY, WATSONX_ZENAPIKEY, and the base is
+  `api_base or` the url, api_base or base_url param `or` WATSONX_API_BASE, WATSONX_URL, WX_URL, WML_URL. The handler
+  then runs validate_environment (watsonx/rerank/transformation.py L58-L91): with no Authorization header it reads
+  `token param or WATSONX_TOKEN` and `zen_api_key param or WATSONX_ZENAPIKEY`, both, and with neither set it asks
+  generate_iam_token, which reads WATSONX_IAM_URL on a cache miss (common_utils.py L25-L70). transform_rerank_request
+  (rerank/transformation.py L133-L149) runs _get_api_params (common_utils.py L80-L120): the project chain
+  WATSONX_PROJECT_ID, WX_PROJECT_ID, PROJECT_ID when no project_id or watsonx_project param, the region chain
+  WATSONX_REGION, WX_REGION, REGION when no region param, and the space chain WATSONX_DEPLOYMENT_SPACE_ID,
+  WATSONX_SPACE_ID, WX_SPACE_ID, SPACE_ID when no space_id param. A transcription (watsonx/audio_transcription/
+  transformation.py L38-L66, L131-L158) runs the same validate_environment (common_utils.py L230-L258), whose IAM path
+  reads the key chain in generate_iam_token's own order (WX_API_KEY, WATSONX_API_KEY, WATSONX_APIKEY,
+  WATSONX_ZENAPIKEY) when the call has no key, and then the base chain in _get_base_url (L260-L274); it reads no
+  project, region or space name. get_secret asks the configured manager first when it is consulted (access_mode
+  read_only or read_and_write, hosted_keys unset or listing the name, secret_managers/main.py L316-L395), so a
+  WATSONX_TOKEN or WATSONX_APIKEY held only in Vault, AWS Secrets Manager, CyberArk or a custom manager reaches
+  watsonx.ai, and a rotated one reaches the next call.
+
+
+  betterlite snapshots all twenty names at once from a startup map, through WatsonxEnvironment::from_lookup
+  (betterlite-openai watsonx_auth/environment.rs L28-L56, whose comment still says os.getenv): the rerank branch
+  (betterlite-core api/rerank_provider_plan/branches/watsonx.rs L35, over RerankPlan.environment), the rerank
+  operations (betterlite-provider api/rerank_operations/choice/watsonx.rs `authenticate`, called from map_options and
+  send) and the transcription (betterlite-server api/audio_routes/production/transcription/watsonx.rs `watsonx_auth`
+  L91-L103, over routing.environment). No manager is asked, and a snapshot read reads names LiteLLM's chains never
+  reach. This task reads them through B10470's LiveSecrets at the call. The sync chain code (credentials.rs
+  get_watsonx_credentials and get_api_params, iam.rs, urls.rs) keeps its shape and reads a per-call map.
+
+
+  The pre-reads. In betterlite-openai, move the twenty literals in environment.rs into pub consts there, which
+  from_lookup then reads, and add watsonx_auth/live_reads.rs (declare `pub mod live_reads;` in watsonx_auth.rs) with
+  three async functions that each read through `LiveSecrets::first_str` and insert an answer under the chain's first
+  name into a `&mut BTreeMap<String, String>`, answering `Result<(), SecretLookupError>`: `credential_names(key_set,
+  base_set, secrets, answers)` reads get_watsonx_credentials' key chain when key_set is false and its base chain when
+  base_set is false; `auth_names(call: AuthNames, secrets, answers)` with `AuthNames { authorization_set: bool,
+  token_param_set: bool, zen_param_set: bool, api_key_set: bool }` reads nothing when authorization_set, else
+  WATSONX_TOKEN unless token_param_set and WATSONX_ZENAPIKEY unless zen_param_set, and, only when neither the
+  params nor those two answered, generate_iam_token's key chain when api_key_set is false and then WATSONX_IAM_URL;
+  `api_param_names(project_set, region_set, space_set, secrets, answers)` reads the three chains in that order, each
+  only when its flag is false. The flags come from the same param names the sync chains pop: move each "is this
+  param present" test in credentials.rs into one pub(crate) function both the sync chain and the caller use, so the
+  rule is written once. The token chain's order (WX_API_KEY first) differs from get_watsonx_credentials' (WATSONX_APIKEY
+  first); keep both orders as LiteLLM has them.
+
+
+  The callers. Rerank: the core branch's watsonx_credentials turns async, awaits credential_names over the resolved
+  key and base and the generic params, and runs get_watsonx_credentials over WatsonxEnvironment::from_lookup of the
+  answers. It reads through B10478's RerankPlan.secrets; RerankPlan.environment, whose last reader this was, goes
+  with its builders' lines (DirectRerank, the Python rerank session, the oracle natives). The provider's
+  choice/watsonx.rs send takes `secrets: &LiveSecrets` in place of the environment map, awaits auth_names (before the
+  headers are built) and api_param_names (before transform_rerank_request) and builds its WatsonxAuth over the answers;
+  map_options reads no name, since LiteLLM's watsonx param mapping reads none, and builds its WatsonxAuth over an
+  empty map (check map_with uses no environment value). betterlite-server api/rerank_routes/operations.rs passes
+  `&self.context.server.shared.live_secrets` to send. Transcription: watsonx.rs awaits auth_names with the
+  transcription's call key and token and then credential_names for the base only (key_set true), as _get_base_url
+  reads it after validate_environment, over `server.state.shared.live_secrets`, and builds WatsonxAuth over the
+  answers; ServerTranscription.environment loses this reader. A SecretLookupError answers value_failure with the
+  error's text in rerank and DispatchFailure::Provider with status None in transcription, the text naming the
+  variable and never a value.
+
+
+  The recording reader below is B10470's RecordingReader with live_with_reader (betterlite-secret-managers feature
+  testing as a dev-dependency of betterlite-openai and betterlite-server; add the line where no earlier task did);
+  write no fake of your own. Tests. betterlite-openai watsonx_auth/live_reads/tests.rs, names starting
+  `watsonx_live_`: with hosted_keys unset and nothing answered, credential_names records WATSONX_APIKEY,
+  WATSONX_API_KEY, WX_API_KEY, WATSONX_ZENAPIKEY then WATSONX_API_BASE, WATSONX_URL, WX_URL, WML_URL; a set key reads
+  no key name; auth_names with nothing set records WATSONX_TOKEN, WATSONX_ZENAPIKEY, then WX_API_KEY, WATSONX_API_KEY,
+  WATSONX_APIKEY, WATSONX_ZENAPIKEY and WATSONX_IAM_URL; an answered WATSONX_TOKEN still records WATSONX_ZENAPIKEY and
+  no IAM name; authorization_set records nothing; api_param_names with only the project param set records the region
+  chain then the space chain; an answer stored under the chain's first name makes from_lookup answer it. betterlite-
+  server api/rerank_routes/tests/watsonx_reads.rs (declared in rerank_routes/tests.rs), names starting
+  `watsonx_reads_`, against a betterlite_http_fixture upstream with the reader in Shared.live_secrets: a watsonx rerank
+  with WATSONX_APIKEY, WATSONX_URL and WATSONX_PROJECT_ID in the live map and hosted_keys [WATSONX_TOKEN] sends the
+  reader's token as Bearer and requests no IAM token; a changed answer reaches the next call; the reader records no
+  space or region name LiteLLM would not read. api/audio_routes/tests/watsonx_reads.rs (declared in
+  audio_routes/tests.rs), names starting `watsonx_reads_`: a watsonx transcription with hosted_keys [WATSONX_TOKEN]
+  sends the reader's token, and with WATSONX_URL only in the live map the request goes there.
+
+
+  HTTP case tools/oracle/cases/secret-managers/watsonx/vault-held-watsonx-token.yaml, a plain case (top-level request,
+  upstream and compare) with `native_feature_eligibility: true`, since LiteLLM's Vault manager needs premium: model_list
+  with one row whose model_name and model are both watsonx/cross-encoder/ms-marco-minilm-l-12-v2 and nothing else,
+  router_settings num_retries 0, general_settings master_key, key_management_system hashicorp_vault and
+  key_management_settings.hosted_keys [WATSONX_TOKEN]; env HCP_VAULT_ADDR "{{upstream}}", HCP_VAULT_TOKEN
+  oracle-vault-token, WATSONX_APIKEY oracle-watsonx-key, WATSONX_URL "{{upstream}}" and WATSONX_PROJECT_ID
+  oracle-project, with no WATSONX_TOKEN; the upstream answers the KV v2 read (/v1/secret/data/WATSONX_TOKEN) with
+  {"data": {"data": {"key": "vault-watsonx-token"}}} and then a 200 application/json rerank reply {"id": "rerank-fixture",
+  "results": [{"index": 0, "score": 0.75}, {"index": 1, "score": 0.25}], "input_token_count": 3} (the fields
+  watsonx/rerank/transformation.py L160-L210 reads); POST /v1/rerank with query q, documents [a, b] compares content-type and the upstream authorization header,
+  "Bearer vault-watsonx-token" on both sides.
+scope:
+  paths:
+    - Cargo.lock
+    - crates/betterlite-openai/Cargo.toml
+    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-openai/src/watsonx_auth.rs
+    - crates/betterlite-openai/src/watsonx_auth/environment.rs
+    - crates/betterlite-openai/src/watsonx_auth/credentials.rs
+    - crates/betterlite-openai/src/watsonx_auth/live_reads.rs
+    - crates/betterlite-openai/src/watsonx_auth/live_reads/**
+    - crates/betterlite-openai/src/watsonx_auth/tests.rs
+    - crates/betterlite-openai/src/watsonx_auth/tests/**
+    - crates/betterlite-core/src/api/rerank_provider_plan/plan.rs
+    - crates/betterlite-core/src/api/rerank_provider_plan/plan/**
+    - crates/betterlite-core/src/api/rerank_provider_plan/branches.rs
+    - crates/betterlite-core/src/api/rerank_provider_plan/branches/**
+    - crates/betterlite-core/src/api/rerank_provider_plan/tests.rs
+    - crates/betterlite-core/src/api/rerank_provider_plan/tests/**
+    - crates/betterlite-core/src/api/rerank_call.rs
+    - crates/betterlite-core/src/api/rerank_call/**
+    - crates/betterlite-provider/src/api/rerank_operations/choice/watsonx.rs
+    - crates/betterlite-provider/src/api/rerank_operations/choice/watsonx/**
+    - crates/betterlite-server/src/api/rerank_routes/direct.rs
+    - crates/betterlite-server/src/api/rerank_routes/operations.rs
+    - crates/betterlite-server/src/api/rerank_routes/tests.rs
+    - crates/betterlite-server/src/api/rerank_routes/tests/watsonx_reads.rs
+    - crates/betterlite-server/src/api/audio_routes/production/transcription.rs
+    - crates/betterlite-server/src/api/audio_routes/production/transcription/watsonx.rs
+    - crates/betterlite-server/src/api/audio_routes/tests.rs
+    - crates/betterlite-server/src/api/audio_routes/tests/watsonx_reads.rs
+    - crates/betterlite-python/src/rerank/session.rs
+    - crates/betterlite-python/src/rerank/call.rs
+    - tools/oracle/src/sdk_http/rerank_provider_plan/**
+    - tools/oracle/src/sdk_http/rerank_call/**
+    - tools/oracle/cases/secret-managers/watsonx/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rerank_api/main.py#L492-L519
+    why: The Watsonx rerank branch runs get_watsonx_credentials with the dynamic key and base.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/common_utils.py#L285-L334
+    why: get_watsonx_credentials' key and base chains through get_secret_str, read lazily after the call's values and params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/rerank/transformation.py#L58-L91
+    why: Rerank's validate_environment reads WATSONX_TOKEN and WATSONX_ZENAPIKEY, both, before the IAM path.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/common_utils.py#L25-L70
+    why: generate_iam_token's own key chain order and the WATSONX_IAM_URL read on a cache miss.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/common_utils.py#L80-L120
+    why: _get_api_params' project, region and space chains, each read only when its param is missing.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/rerank/transformation.py#L133-L149
+    why: The rerank transform runs _get_api_params after validate_environment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/common_utils.py#L230-L274
+    why: The mixin's validate_environment the transcription runs, and _get_base_url's base chain.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/watsonx/audio_transcription/transformation.py#L38-L66
+    why: The transcription's validate_environment, which reads no project, region or space name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and the access_mode gate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/hashicorp_secret_manager.py#L120-L125
+    why: The Vault manager needs premium_user, so the HTTP case sets native_feature_eligibility.
+dod:
+  - text: >-
+      The Watsonx pre-reads read each chain through LiveSecrets in LiteLLM's order, only when the call's value and
+      param are missing, with generate_iam_token's own key order on the IAM path.
+    proof: [live-reads-tests, openai-regression]
+  - text: >-
+      Watsonx rerank reads its names per call through RerankPlan.secrets and the server's live reader, so a
+      manager-held token reaches watsonx.ai and a changed one reaches the next call, and RerankPlan.environment is gone.
+    proof: [rerank-tests, rerank-regression, oracle]
+  - text: Watsonx transcription reads its auth names and base per call through Shared.live_secrets.
+    proof: [transcription-tests, audio-regression]
+checks:
+  optional: [mutants]
+  commands:
+    - id: live-reads-tests
+      why: a Watsonx chain reads past a set value or param, or in another order than LiteLLM's
+      run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^watsonx_auth::live_reads::/)'
+    - id: openai-regression
+      why: the constants or the shared param tests changed what the sync Watsonx chains answer
+      run: test -f crates/betterlite-openai/src/watsonx_auth/live_reads.rs && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^watsonx_auth::/) | test(/^watsonx_chat::/) | test(/^watsonx_audio::/)'
+    - id: rerank-tests
+      why: Watsonx rerank still snapshots a startup map
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::tests::watsonx_reads::/)'
+    - id: rerank-regression
+      why: the async credentials or the dropped plan environment broke rerank
+      run: >-
+        ! grep -q 'WatsonxEnvironment::from_lookup(request.environment)' crates/betterlite-core/src/api/rerank_provider_plan/branches/watsonx.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::rerank_provider_plan::/) | test(/^api::rerank_call::/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::rerank_operations::/) | test(/^watsonx_rerank::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::/)'
+        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^rerank::/)'
+        && cargo run --locked -p betterlite-oracle -- tools/oracle/cases/sdk-http/rerank-provider-plan tools/oracle/cases/sdk-http/rerank-call
+    - id: transcription-tests
+      why: Watsonx transcription still snapshots routing.environment
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::tests::watsonx_reads::/)'
+    - id: audio-regression
+      why: the async auth broke the Watsonx or another transcription route
+      run: >-
+        ! grep -q 'WatsonxEnvironment::from_lookup(server.environment)' crates/betterlite-server/src/api/audio_routes/production/transcription/watsonx.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/watsonx/vault-held-watsonx-token.yaml
+deviations: []
+out_of_scope:
+  - "LiveSecrets, RecordingReader and Shared.live_secrets: B10470. RerankPlan.secrets and the async credentials stage: B10478. The Watsonx rerank alias cases through the router port: B8636."
+  - "Watsonx chat and embedding (betterlite-provider enterprise_ml_dispatch/watsonx.rs, which builds WatsonxEnvironment from its own fields) and the Watsonx pass-through (betterlite-core passthrough_call/urls.rs and auth.rs, which B10393 kept on the environment): unowned; they can call the same three pre-reads."
+  - "WatsonxAuth is built per call, so its IAM token cache never survives a call, and WATSONX_IAM_URL is read on every IAM call where LiteLLM's module-level cache reads it only on a miss: unowned, found here."
+  - "B10511 changes RerankIdentity in the same plan.rs, plan/stages.rs, rerank_call.rs and direct.rs; B10410, B10412, B10450, B9561 (direct.rs, operations.rs) and B10509 (audio_routes/production/transcription.rs, audio_routes/tests.rs) share files with this task but move no Watsonx read; merge with whichever lands first."
+pitfalls:
+  - "validate_environment reads WATSONX_TOKEN and WATSONX_ZENAPIKEY both, not lazily across the two; only the IAM path depends on both being unset."
+  - "generate_iam_token's key chain starts at WX_API_KEY while get_watsonx_credentials' starts at WATSONX_APIKEY; a shared list would read in the wrong order for one of them."
+  - "On a rerank the key is already set when the IAM path runs, so only WATSONX_IAM_URL is read there; the key chain on the IAM path belongs to a transcription with no key."
+  - "first_str answers the value, not the name; store each answer under the chain's first name, the first field from_lookup's chain helpers read."
+  - "The transcription reads no project, region or space name; don't run api_param_names there."
+  - "Rows in the case name only their model, since betterlite's no-router rerank and LiteLLM's router must reach the same reads; the key, base and project come from the environment."
+  - "Both Vault managers cache a read body, so the case sees one KV read before the rerank call; check the child environment carries no WATSONX_TOKEN."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

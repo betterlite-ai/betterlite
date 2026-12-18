@@ -2,8 +2,8 @@ id: B098
 title: Connect the Responses bridge and prove the GenAI fallbacks over HTTP
 description: >-
   B098 is the Google GenAI and Interactions umbrella. Its 28 parts build the GenAI call, the chat adapter, the native
-  interaction calls, the Responses bridge, the managed-agent calls and the three route modules, and B8774 mounts those
-  routes. B9840 builds the streamed interaction logging as part of the production StreamAssembler. Two things are left,
+  interaction calls, the Responses bridge, the managed-agent calls and the three route modules, and B8774 (GenAI, agents) and B10527 (interactions) mount
+  those routes. B9840 builds the streamed interaction logging as part of the production StreamAssembler. Two things are left,
   and this task does them.
 
 
@@ -17,10 +17,10 @@ description: >-
   B3498 already calls both functions directly, this part needs no code beyond its tests. Add tests named `wired_*` in
   api::responses_handler's tests that run the bridge with a mock_response kwarg (B1078's mock path, no HTTP) and check the
   interaction response carries the mock text, one through the async path and one through the sync path. If the stand-in
-  also reaches B3507's route state or B8774's mount, stop and report it as a blocker with the call chain.
+  also reaches B3507's route state or B10527's mount, stop and report it as a blocker with the call chain.
 
 
-  2. Some behavior a route reaches has no HTTP case. B8774 took the cases its three route parts wrote, all on native Gemini
+  2. Some behavior a route reaches has no HTTP case. B8774 and B10527 took the cases the three route parts wrote, all on native Gemini
   models. The GenAI chat adapter (B3484, B3485, B3486), the Responses bridge (B3497, B3498) and the native interaction
   stream (B3491) were planned with no route and have no booted-proxy case. Write these cases through the booted proxy,
   each with a model_list entry whose api_base is "{{upstream}}" and api_key is oracle-key, the master key oracle-master,
@@ -125,7 +125,7 @@ out_of_scope:
   - "Streamed interaction logging (_get_assembled_streaming_response's interaction branch and _assemble_completed_interaction_response, litellm_logging.py L4141-L4171) is B9840's, inside the production StreamAssembler that the server composition root builds once; this task adds no assembler and no wrapper."
   - "The streamed interaction cases check the client's answer only; the usage the success callbacks log for them comes from B9840 and shows once the server's success handlers hold its LoggedStreamAssembler."
   - "The response a generateContent or agenerate_content call logs (_handle_non_streaming_google_genai_generate_content_response_logging, litellm_logging.py L2521-L2525 and L4300-L4320) is B9840's logged-result conversion, and the adapter cases check the client's answer only."
-  - "The bridge's request and response transforms are B3497's, its event synthesis B3498's, the create entry B3499's, and the routes B3506, B3507 and B3508 with B8774's mount."
+  - "The bridge's request and response transforms are B3497's, its event synthesis B3498's, the create entry B3499's, and the routes B3506, B3507 and B3508 with the mounts of B8774 and B10527."
   - "Background interaction creates (background=true) get no case here: the cost poll fetches the upstream again after the response, outside one scripted exchange. B3481 and B3496 test the poll and settlement."
 pitfalls:
   - "The interaction create route sets custom_llm_provider to gemini when the body has none, and only the deployment's own provider prefix (openai/oracle-model) replaces it, so a bridge case on a model without a prefix goes to native Gemini instead."

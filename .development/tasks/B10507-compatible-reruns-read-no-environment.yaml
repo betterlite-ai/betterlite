@@ -1,0 +1,245 @@
+id: B10507
+title: The compatible hosts' get_llm_provider reruns in prepare read no startup copy of the native, PROVIDER_VARIABLES, JSON and m_z names, and the OVHCloud and Scaleway transcriptions read their keys through LiveSecrets
+description: >-
+  LiteLLM runs get_llm_provider once per call, and for the OpenAI-compatible hosts it reads their provider variables
+  there through get_secret and get_secret_str, which ask the configured secret manager first when it is consulted
+  (secret_managers/main.py L316-L395): the JSON registry's api_key_env and api_base_env (get_llm_provider_logic.py
+  L597-L606, openai_like/dynamic_config.py L57-L72), DEEPINFRA_*, EMPOWER_*, CEREBRAS_*, BASETEN_*, GITHUB_*,
+  FRIENDLI*, GALADRIEL_* (L620-L674, L746-L758, L788-L795), DataRobot's DATAROBOT_ENDPOINT and DATAROBOT_API_TOKEN
+  (L711-L716, datarobot/chat/transformation.py L18-L69), DEEPSEEK_API_BASE and DEEPSEEK_API_KEY (L723-L727),
+  Featherless' four names (L821-L825), AIML_API_BASE and AIML_API_KEY (L892-L896), CLARIFAI_API_KEY (L905-L909) and,
+  for the m_z standard providers, MOONSHOT_*, MORPH_*, NOVITA_*, NSCALE_*, V0_*, ZAI_*, LLAMA_*, NEBIUS_*, WANDB_* and
+  SAMBANOVA_* (L675-L684, L775-L870, L897-L900). betterlite makes that read where LiteLLM does: the router attempt
+  resolves the row through betterlite-models' provider defaults, live through LiveSecrets since B10460 (chat) and
+  B10471 (text completion, embedding), and the ChatDeployment arrives at the provider with the answered key and base.
+  The provider's sync prepare then runs the same resolution a second time over values the config loaded at startup:
+  compatible_providers/execution.rs's native_identity (the deepseek_identity, host_identity_settings and
+  hosted_chat_settings sections), default_identity (compatible_provider_settings' provider_environment over
+  PROVIDER_VARIABLES), resolve_json_provider (json_provider_credentials), and compatible_providers_m_z/identity.rs's
+  standard_resolution (the compatible_providers_m_z section's environment map). Where the live read answered nothing
+  for a name the startup environment held, for example a hosted key the manager does not hold, prepare fills the
+  stale startup value and sends it. LiteLLM has no second read. This task makes the rerun read none of those names and
+  deletes their startup copies, keeping its non-environment parts: the passed values, litellm_settings, each
+  provider's default base, DataRobot's path rewrite and fake key, and Clarifai's empty key.
+
+
+  Every server path into prepare hands over a deployment that get_llm_provider's resolution already answered: the
+  router chat, text and embedding attempts live, and the messages-gateway and Responses bridges (pick_deployment over
+  the startup ChatDeployments) over the same startup map, where the rerun added nothing. A caller without a regional
+  runtime (the Python binding, the setup wizard) already reaches prepare with Settings::default() and so reads no
+  environment today.
+
+
+  The a-l rerun. In execution.rs default_identity calls both provider-defaults resolvers (resolve_other for Friendliai
+  and Galadriel, resolve_provider_defaults otherwise) over an empty `BTreeMap<String, String>`, with a one-line
+  comment that the attempt already resolved the row; the Environment wrapper struct and its two impls go.
+  native_identity keeps its five arms over environment-free resolvers: deepseek_identity's resolve, as a free
+  function of (api_base, api_key), and its DEFAULT_API_BASE move into betterlite-openai deepseek_chat/identity.rs, which
+  already imports the constant; host_identity_settings, whose Settings holds only
+  clarifai_api_key, datarobot_api_token and datarobot_endpoint after B10505, loses all three and its environment reads,
+  so resolve_clarifai, resolve_compactifai and resolve_datarobot become free functions of (base, key) and move, with
+  their base and fake-key constants, into a new betterlite-openai host_model_identity/defaults.rs (declare it in
+  host_model_identity.rs, which sits at 257 of its 300 lines);
+  hosted_chat_settings loses its six FEATHERLESS_* and AIML_* fields and keeps drop_params, and betterlite-openai
+  hosted_chat_options' aiml::chat_identity and featherless::chat_identity take only (api_base, api_key), with
+  resolved_identity losing its two environment parameters. The JSON branch answers the passed base or the registry
+  descriptor's base_url and the passed key, so compatible_provider_settings loses provider_environment,
+  json_provider_credentials, JsonProviderCredentials, PROVIDER_VARIABLES and provider_credentials, and its
+  `deepseek` and `host_identity` fields, which carry nothing any more. The leaf sections deepseek_identity and
+  host_identity_settings then have no reader and parse no YAML key (each Raw is a skipped marker), so both are deleted:
+  their files go, with, in crates/betterlite-config/src/sections.rs, their two `pub mod` lines and their two entries in
+  the sections! list, this task's only change to sections.rs, which it adds nothing to and rustfmts afterwards.
+  tests/deepseek_settings.rs, whose cases all cover the removed reads, is deleted, and tests/host_identity_settings.rs
+  moves its environment-free resolution cases to host_model_identity/tests.rs and is deleted.
+  The agent-host branch (Gradient, Heroku, Hyperbolic, Lambda, Inception over agent_host_settings) is unchanged; it is
+  listed as unowned.
+
+
+  The m_z rerun and the transcriptions. In compatible_providers_m_z/identity.rs standard_resolution resolves over an
+  empty map, and the Environment struct goes; fallback_key keeps litellm_settings api_key and openai_key and its third tier, resource_sdk_settings' startup
+  OPENAI_API_KEY, which belongs to the OpenAI chain question this task leaves open (out_of_scope). The m_z audio
+  transcription (compatible_providers_m_z/audio.rs) is the section map's last reader: LiteLLM's OVHCloud and Scaleway
+  configs read `if api_key is None: api_key = get_secret_str("OVHCLOUD_API_KEY")` and the same for SCW_SECRET_KEY
+  (ovhcloud/audio_transcription/transformation.py L83-L84, scaleway/audio_transcription/transformation.py L80-L82).
+  transcribe, which is async, awaits that read before it calls form: only when the deployment's api_key is None, through
+  the regional runtime's B10476 `secrets.secret_str(name)`, and form hands the answer to validate_environment where it
+  takes `env(name)` today. A read error is a new AudioError::Secret variant naming the variable, answered as a 500. The
+  compatible_providers_m_z section then loses its `environment` field and the environment function. The B6412 row that
+  says the OVHCLOUD_API_KEY or SCW_SECRET_KEY value arrives as a plain argument stays true; rewrite its `why` so its
+  last clause says the transcription arm reads the variable per call through the secret reader.
+
+
+  Helpers. tools/oracle/src/helpers/openai/host_model_identity.rs (Clarifai and DataRobot) and
+  tools/oracle/src/helpers/models/hosted_chat_options.rs (AIML and Featherless) stand in for the router attempt the way
+  production runs it: before the environment-free resolver they answer the case env through betterlite-models'
+  provider defaults (provider_defaults_a's resolve_provider_defaults for DataRobot, provider_defaults_b's for Clarifai,
+  AIML and Featherless, the split execution.rs's default_identity uses) and hand its base and key to the resolver as
+  the passed values. LiteLLM's side calls _get_openai_compatible_provider_info over os.environ. Provider defaults reads
+  an empty variable as unset (docs/compatibility.md), where host_identity_settings kept a set-but-empty
+  DATAROBOT_ENDPOINT on purpose; run every env-carrying step of host-model-identity and hosted-chat-options, and where
+  a step differs only because of an empty variable, follow docs/compatibility.md and edit the step, with a why line.
+
+
+  The recording reader in the tests below is B10470's RecordingReader with live_with_reader; write no fake of your own.
+  Tests in compatible_providers/tests/no_environment.rs (declared in compatible_providers/tests.rs), names starting
+  `no_environment_`, each over a RegionalRuntime built from a config whose environment holds the provider's names and a
+  deployment that names neither key nor base unless a test says otherwise, calling Provider::prepare: a deepseek, a
+  featherless_ai, an aiml, a cerebras and a galadriel chat answer their missing-key error and never send the environment key, and a
+  deepseek chat with an empty base sends to the public DeepSeek base, never DEEPSEEK_API_BASE; a datarobot chat sends
+  `Bearer fake-api-key` to the public DataRobot gateway URL with DATAROBOT_API_TOKEN and DATAROBOT_ENDPOINT in the
+  environment; a JSON registry provider sends to its descriptor's base_url with its api_base_env set; a deployment
+  naming its key and base sends them unchanged. compatible_providers_m_z/tests/no_environment.rs, the same way, names
+  starting `no_environment_`: a moonshot and a zai chat with MOONSHOT_API_KEY and ZAI_API_KEY in the environment and no
+  litellm_settings key refuse the call without the environment key; litellm_settings api_key set still reaches a
+  moonshot chat. compatible_providers_m_z/tests/live_audio.rs, names starting `live_audio_`, calling transcribe over a
+  local transport: an OVHCloud transcription with no deployment key and hosted_keys [OVHCLOUD_API_KEY] sends the
+  reader's Bearer, a changed answer reaches the next call, and a deployment key leaves OVHCLOUD_API_KEY unasked; a
+  Scaleway transcription with no key reads SCW_SECRET_KEY from the live map and the reader records no read; a value
+  written into the map after the runtime was built reaches the next call. The existing bindings.rs rstest
+  host_binding_resolves_environment and chat_deployments_without_bases_reach_provider_urls, and the m_z tests that set
+  these names in the config environment, put the values on the deployment, as the router attempt does; the config
+  tests lose their rows for the deleted fields.
+
+
+  HTTP case tools/oracle/cases/secret-managers/compatible/vault-held-ovhcloud-transcription-key.yaml, modeled on
+  providers/compatible-m-z/ovhcloud-embedding-and-transcription.yaml's transcription-route step and B10493's Vault case:
+  `native_feature_eligibility: true`; general_settings master_key oracle-master; one model_list row transcription-route
+  with model ovhcloud/whisper-large-v3, api_base "{{upstream}}/v1" and no api_key; router_settings num_retries 0;
+  general_settings.key_management_system hashicorp_vault and key_management_settings.hosted_keys [OVHCLOUD_API_KEY];
+  env HCP_VAULT_ADDR "{{upstream}}" and HCP_VAULT_TOKEN oracle-vault-token, with no OVHCLOUD_API_KEY; the upstream
+  answers the KV v2 read (/v1/secret/data/OVHCLOUD_API_KEY) with {"data": {"data": {"key": "vault-ovhcloud-key"}}} and
+  then the transcription; the multipart POST /v1/audio/transcriptions compares content-type and the upstream
+  authorization header, "Bearer vault-ovhcloud-key" on both sides.
+scope:
+  paths:
+    - crates/betterlite-provider/src/compatible_providers/execution.rs
+    - crates/betterlite-provider/src/compatible_providers/tests.rs
+    - crates/betterlite-provider/src/compatible_providers/tests/**
+    - crates/betterlite-provider/src/compatible_providers_m_z/identity.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/audio.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/tests.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/tests/**
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-config/src/sections/compatible_provider_settings.rs
+    - crates/betterlite-config/src/sections/compatible_provider_settings/**
+    - crates/betterlite-config/src/sections/compatible_providers_m_z.rs
+    - crates/betterlite-config/src/sections/deepseek_identity.rs
+    - crates/betterlite-config/src/sections/host_identity_settings.rs
+    - crates/betterlite-config/src/sections/hosted_chat_settings.rs
+    - crates/betterlite-config/tests/compatible_provider_settings.rs
+    - crates/betterlite-config/tests/compatible_providers_m_z.rs
+    - crates/betterlite-config/tests/deepseek_settings.rs
+    - crates/betterlite-config/tests/host_identity_settings.rs
+    - crates/betterlite-config/tests/hosted_chat_settings.rs
+    - crates/betterlite-openai/src/hosted_chat_options.rs
+    - crates/betterlite-openai/src/hosted_chat_options/aiml.rs
+    - crates/betterlite-openai/src/hosted_chat_options/featherless.rs
+    - crates/betterlite-openai/src/hosted_chat_options/tests.rs
+    - crates/betterlite-openai/src/deepseek_chat/identity.rs
+    - crates/betterlite-openai/src/deepseek_chat/tests.rs
+    - crates/betterlite-openai/src/host_model_identity.rs
+    - crates/betterlite-openai/src/host_model_identity/**
+    - tools/oracle/src/helpers/openai/host_model_identity.rs
+    - tools/oracle/src/helpers/openai/host_model_identity/**
+    - tools/oracle/src/helpers/models/hosted_chat_options.rs
+    - tools/oracle/src/helpers/models/hosted_chat_options/**
+    - tools/oracle/cases/helpers/host-model-identity/**
+    - tools/oracle/cases/helpers/hosted-chat-options/**
+    - tools/oracle/cases/secret-managers/compatible/vault-held-ovhcloud-transcription-key.yaml
+    - docs/deviations/B6412.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L597-L606
+    why: The JSON registry branch runs first and reads the descriptor's env names.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L620-L758
+    why: The DeepInfra, Empower, Cerebras, Baseten, Sambanova, Llama, Nebius, DataRobot, DeepSeek and GitHub reads, each once per call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L775-L909
+    why: The Zai, Friendli, Galadriel, Novita, Featherless, Nscale, Moonshot, V0, Morph, AIML, Wandb and Clarifai reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5485-L5493
+    why: completion() runs get_llm_provider once and takes its dynamic key; the arms read no second copy of these names.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ovhcloud/audio_transcription/transformation.py#L74-L90
+    why: The OVHCloud transcription reads OVHCLOUD_API_KEY only when the call passed no key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/scaleway/audio_transcription/transformation.py#L70-L90
+    why: The Scaleway transcription reads SCW_SECRET_KEY only when the call passed no key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch; a hosted name the manager does not hold answers None with no environment fallback.
+dod:
+  - text: >-
+      Compatible prepare and the m_z standard resolution read no startup copy of the native, PROVIDER_VARIABLES, JSON or
+      m_z standard names: the deepseek_identity,
+      host_identity_settings, hosted_chat_settings, compatible_provider_settings and compatible_providers_m_z sections hold
+      no startup copy of a get_llm_provider name, deepseek_identity and host_identity_settings are deleted, and a stale startup value never replaces what the attempt resolved.
+    proof: [no-environment-tests, section-reads]
+  - text: The non-environment parts of the rerun (defaults, DataRobot's path and fake key, litellm_settings) still apply.
+    proof: [no-environment-tests, regressions]
+  - text: The OVHCloud and Scaleway transcriptions read their key per call through LiveSecrets only when the deployment has none.
+    proof: [audio-tests, oracle]
+  - text: The host-model-identity and hosted-chat-options helpers still answer like LiteLLM.
+    proof: [helper-cases]
+  - text: B6412's row no longer says the config wiring reads the transcription key.
+    proof: [audio-tests]
+checks:
+  optional: [mutants]
+  commands:
+    - id: no-environment-tests
+      why: a rerun still reads a startup environment value, or lost a default the attempt does not supply
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers::tests::no_environment::no_environment_/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers_m_z::tests::no_environment::no_environment_/)'
+    - id: section-reads
+      why: a section still copies a provider variable at load
+      run: >-
+        ! grep -qE 'PROVIDER_VARIABLES|api_key_env|api_base_env' crates/betterlite-config/src/sections/compatible_provider_settings/settings_loader.rs
+        && test ! -e crates/betterlite-config/src/sections/deepseek_identity.rs
+        && test ! -e crates/betterlite-config/src/sections/host_identity_settings.rs
+        && test ! -e crates/betterlite-config/tests/deepseek_settings.rs
+        && test ! -e crates/betterlite-config/tests/host_identity_settings.rs
+        && ! grep -qwE 'deepseek_identity|host_identity_settings' crates/betterlite-config/src/sections.rs
+        && ! grep -qE 'FEATHERLESS|AIML_API' crates/betterlite-config/src/sections/hosted_chat_settings.rs
+        && ! grep -q 'fn environment' crates/betterlite-config/src/sections/compatible_providers_m_z.rs
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail --test compatible_provider_settings --test compatible_providers_m_z --test hosted_chat_settings
+    - id: audio-tests
+      why: a transcription still reads the section map, reads a key when the deployment has one, or B6412 still names the config wiring
+      run: >-
+        ! grep -q 'the caller that wires the config reads the variable' docs/deviations/B6412.yaml
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers_m_z::tests::live_audio::live_audio_/)'
+    - id: helper-cases
+      why: a helper still builds the deleted fields, or answers a different base or key than LiteLLM
+      run: >-
+        cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-openai,betterlite-oracle-groups/betterlite-oracle-models --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+        && cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-openai,betterlite-oracle-groups/betterlite-oracle-models -- tools/oracle/cases/helpers/host-model-identity tools/oracle/cases/helpers/hosted-chat-options
+    - id: regressions
+      why: the environment-free rerun broke a compatible, m_z, hosted-chat or provider test
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers::/) | test(/^compatible_providers_m_z::/) | test(/^compatible_embedding_call::/) | test(/^provider::/)'
+        && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^hosted_chat_options::/) | test(/^host_model_identity::/) | test(/^deepseek_chat::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/compatible/vault-held-ovhcloud-transcription-key.yaml
+  - tools/oracle/cases/providers/compatible-a-l/native-chat-policies-and-aliases.yaml
+  - tools/oracle/cases/providers/compatible-a-l/json-registry-chat-slugs.yaml
+  - tools/oracle/cases/providers/compatible-a-l/deepseek-thinking-and-tools.yaml
+  - tools/oracle/cases/providers/compatible-m-z/moonshot-tool-choice-and-reasoning.yaml
+  - tools/oracle/cases/providers/compatible-m-z/small-host-chat-policies.yaml
+  - tools/oracle/cases/providers/compatible-m-z/ovhcloud-embedding-and-transcription.yaml
+  - tools/oracle/cases/providers/compatible-m-z/scaleway-transcription.yaml
+deviations: []
+out_of_scope:
+  - "The live per-attempt read of these names: B10460 (router chat) and B10471 (text completion, embedding). The m_z custom arms (Maritalk, Nadir, OVHCloud, Nebius, Wandb, Sambanova) on the credential stage: B10494. GDC, Bytez, CometAPI and Compactifai: B10505. LiveSecrets and RecordingReader: B10470. RegionalRuntime.secrets: B10476."
+  - "The agent hosts' branch (Gradient, Heroku, Hyperbolic, Lambda, Inception in agent_host_settings, and Gradient's per-call GRADIENT_AI_AGENT_ENDPOINT and GRADIENT_AI_API_KEY reads): unowned, reported to the architect."
+  - "fallback_key's third tier, resource_sdk_settings' startup OPENAI_API_KEY, which _complete_custom_openai reads through get_secret for every openai_compatible_providers member while the a-l default_identity never falls back to it: unowned, a question on B10460's OpenAI chain."
+  - "The messages-gateway and Responses bridges' startup ChatDeployments (pick_deployment), which resolve get_llm_provider's names over the startup map: unowned."
+pitfalls:
+  - "LiteLLM's get_secret answers None for a hosted name the manager does not hold and does not fall back to the environment, which is exactly the case where the old rerun sent a startup key LiteLLM never sends."
+  - "The generic compatible chat refuses a keyless call with MissingApiKey (B038's row), so a test of a missing key expects that error, not a keyless request."
+  - "DataRobot's resolver must still rewrite the base path and fall back to fake-api-key with no environment; only the DATAROBOT_ENDPOINT and DATAROBOT_API_TOKEN tiers go."
+  - "Both OVHCloud and Scaleway gate on `if api_key is None`, so an empty deployment key is kept and no name is read; Scaleway then raises its missing-key error on the empty key."
+  - "B10505 empties host_identity_settings' compactifai_api_key first; this task removes the last two fields and the section, so the resolvers move to betterlite-openai as free functions."
+  - "sections.rs is the shared section registry other tasks add lines to; delete only `pub mod deepseek_identity;`, `pub mod host_identity_settings;` and their two sections! entries, add nothing, and rustfmt the file."
+  - "B10506 may run in parallel and edits execution.rs's OpenaiLike branch and compatible_provider_settings' openai_like and compatible_embedding fields; leave those to it."
+  - "compatible_providers_m_z/tests.rs is at 958 lines; put new tests in the tests/ files this task names and move any test that sets a deleted field out of tests.rs so it ends shorter."
+  - "LiteLLM's HashicorpSecretManager refuses a proxy without premium_user (hashicorp_secret_manager.py L122-L124), so the Vault case sets `native_feature_eligibility: true`; check the case's child environment carries no OVHCLOUD_API_KEY."
+  - "Never put a key or a manager answer in an error message or a log line; name the variable only."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

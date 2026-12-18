@@ -1,0 +1,194 @@
+id: B10530
+title: The proxy's pre-call and during-call hooks take the route type's name when CallTypes does not name it, so every route type runs them
+description: >-
+  LiteLLM's base_process_llm_request hands its route type to ProxyLogging.pre_call_hook
+  (common_request_processing.py L2211-L2216, proxy/utils.py L2368-L2582) and during_call_hook (L2600-L2611,
+  proxy/utils.py L2925-L2993) as a plain string, whether or not CallTypes names it (types/utils.py L449-L637). Every
+  callback gets that string: the v3 rate limiter, the budget and session hooks, the cache control and iteration
+  checks, the native guardrails and any async_moderation_hook. betterlite's hook ports take a typed CallType, which
+  mirrors CallTypes: PreCall.call_type and DuringCall.call_type (crates/betterlite-server/src/proxy_logging/ports.rs),
+  route_hooks::pre_call_hook and during_call_hook (proxy_logging/state/route_hooks.rs), ProxyCallback::pre_call and
+  moderation (crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs), the pre-call walk
+  (guardrails/pre_call_hook/walk.rs and walk/ports.rs PreCallRequest), the during-call execution (hook_execution
+  execute.rs CallContext and during_call.rs) and the rate limit gate (betterlite-server-ops hooks/rate_limit_pre_call.rs
+  RateLimitGateRequest, betterlite-rate-limit pre_call_hook.rs PreCallHookRequest, CallTypeRateLimiter and
+  limiter_assembly/selection.rs). 39 of the pre-call step's 97 route types (RouteType,
+  betterlite-server-management pre_call/route_type.rs) have no CallType value, among them aget_responses,
+  adelete_responses, acancel_responses, alist_skills, aget_skill, adelete_skill, the interaction reads and the agent,
+  eval and run route types, so B8805 cannot run the pre-call hook for them, and the limiters never see those
+  requests. This task makes those ports carry what LiteLLM carries: the CallType when CallTypes names the route type, and
+  the route type's own name otherwise. B8805 then runs the hook for every route type. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  The change. `HookCallType` in betterlite-core (crates/betterlite-core/src/routes/hook_call_type.rs, declared in
+  routes.rs) is `Known(CallType)` or `Unlisted(&'static str)`, the route type name LiteLLM would pass, with a `name`
+  that answers the CallType's serde name or the unlisted name. Every port above takes it; every ProxyCallback impl takes
+  it (proxy_logging session_hooks routing_hook.rs and budget_hook.rs, adapters/limiter/hook.rs V3Hook and its
+  EndpointPreCallHook, limiter/legacy/handler.rs, adapters/builtin/cache_control.rs and iterations.rs, the guardrail
+  dispatch's LiveCallback, and the betterlite crate's db_object_sync/settings_reloads websearch.rs and
+  semantic_filter.rs with betterlite-server-ops' SemanticToolFilterHook), and every caller passes
+  `HookCallType::Known(CallType::...)` where it passed a CallType. A comparison against a CallType value is false for
+  Unlisted, as LiteLLM's string comparison is; the websearch hook's anthropic messages check is false; the limiter
+  selection reads Unlisted the way LiteLLM's v3 limiter reads that name; the rate limiter gets `Some(name)` where it
+  takes its `Option<&str>` call type (token_estimation output_cap.rs), so a route type CallTypes does not name takes
+  LiteLLM's branch for a non-empty name outside its lists (parallel_request_limiter_v3.py L876-L884 and L933-L937)
+  with no special case; LiveCallback hands its live guardrails `name()`, the same string LiteLLM gives them.
+
+
+  The unified guardrail. LiteLLM's unified pre-call hook skips a call type CallTypes does not name
+  (unified_guardrail.py L221-L225), and its during-call hook raises ValueError on CallTypes(call_type) for it (L270-L272)
+  and fails the request. LiteLLM still raises on every Unlisted name, since none is a CallTypes value.
+  betterlite's unified path skips Unlisted in both places: the pre-call matches LiteLLM, the during-call is a bug fix
+  with the deviation row below.
+
+
+  Tests. proxy_logging::tests::unmapped_call_types (proxy_logging/tests/unmapped_call_types.rs, declared in
+  proxy_logging/tests.rs), over the testing ProxyLogging with an installed hooks service: pre_call_hook with
+  Unlisted("aget_responses") runs the V3 limiter, so a key with rpm_limit 1 is refused on its second call; a recording ProxyCallback's pre_call and
+  moderation receive that Unlisted value; during_call_hook with it and a during_call unified guardrail answers Ok
+  with the data unchanged, where the same guardrail on Known(CallType::Acompletion) still runs. betterlite-rate-limit
+  token_estimation tests named `unlisted_` (token_estimation/tests/unlisted_call_type.rs, mounted in token_estimation.rs
+  like its siblings): the call type name of Unlisted("alist_skills") with an `input`
+  field is not an embedding request, and its explicit output cap ignores max_output_tokens. guardrail_dispatch tests named `unmapped_`: LiveCallback hands
+  a live guardrail the name aget_responses for Unlisted("aget_responses"). The existing proxy_logging, guardrail, rate limit and settings reload tests
+  still pass. No route passes Unlisted until B8805, B10480, B10526 and B10527 do, so the HTTP proof is theirs.
+scope:
+  paths:
+  - crates/betterlite-core/src/routes.rs
+  - crates/betterlite-core/src/routes/hook_call_type.rs
+  - crates/betterlite-core/src/routes/hook_call_type/**
+  - crates/betterlite-server/src/proxy_logging/ports.rs
+  - crates/betterlite-server/src/proxy_logging/ports/batch.rs
+  - crates/betterlite-server/src/proxy_logging/adapters.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/hook.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/handler.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/builtin/cache_control.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/builtin/iterations.rs
+  - crates/betterlite-server/src/proxy_logging/session_hooks/routing_hook.rs
+  - crates/betterlite-server/src/proxy_logging/session_hooks/budget_hook.rs
+  - crates/betterlite-server/src/proxy_logging/state/route_hooks.rs
+  - crates/betterlite-server/src/proxy_logging/v3_limiter/batch.rs
+  - crates/betterlite-server/src/proxy_logging/deferred_stream/guardrail_run.rs
+  - crates/betterlite-server/src/proxy_logging/tests.rs
+  - crates/betterlite-server/src/proxy_logging/tests/**
+  - crates/betterlite-server/src/mcp_proxy_hooks.rs
+  - crates/betterlite-server/src/pre_call_step/guardrail_phase.rs
+  - crates/betterlite-server/src/passthrough_route_factory/completion.rs
+  - crates/betterlite-server/src/passthrough_route_factory/ports.rs
+  - crates/betterlite-server/src/pass_through_lifecycle/websocket.rs
+  - crates/betterlite-server/src/pass_through_lifecycle/request_prep/prepare.rs
+  - crates/betterlite-server/src/pass_through_lifecycle/request_prep/types.rs
+  - crates/betterlite-server/src/api/rerank_routes.rs
+  - crates/betterlite-server/src/api/rerank_routes/handler.rs
+  - crates/betterlite-server/src/api/realtime_secret_routes/flow.rs
+  - crates/betterlite-server/src/api/realtime_secret_routes/hooks.rs
+  - crates/betterlite-server/src/api/anthropic_messages_routes/pipeline.rs
+  - crates/betterlite-server/src/api/audio_routes/calls.rs
+  - crates/betterlite-server/src/vector_retrieval_guardrails.rs
+  - crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/walk.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/walk/ports.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/prompt.rs
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/execute.rs
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/during_call.rs
+  - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/hooks.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step/unified.rs
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/**
+  - crates/betterlite-server-ops/src/hooks/rate_limit_pre_call.rs
+  - crates/betterlite-server-ops/src/hooks/mcp_semantic_filter.rs
+  - crates/betterlite-server-ops/src/hooks/cache_control_permissions.rs
+  - crates/betterlite-server-ops/src/hooks/litellm_skills.rs
+  - crates/betterlite-server-ops/src/decisions_routes/state.rs
+  - crates/betterlite-server-ops/src/decisions_routes/handler.rs
+  - crates/betterlite-server-ops/src/search_call_routes/ports.rs
+  - crates/betterlite-server-mcp/src/mcp/catalog_guard.rs
+  - crates/betterlite-server-mcp/src/mcp/catalog_guard/guard.rs
+  - crates/betterlite-rate-limit/src/pre_call_hook.rs
+  - crates/betterlite-rate-limit/src/pre_call_hook/flow.rs
+  - crates/betterlite-rate-limit/src/limiter_assembly.rs
+  - crates/betterlite-rate-limit/src/limiter_assembly/selection.rs
+  - crates/betterlite-rate-limit/src/dynamic_admission/hook.rs
+  - crates/betterlite-rate-limit/src/token_estimation/output_cap.rs
+  - crates/betterlite-rate-limit/src/token_estimation/estimate.rs
+  - crates/betterlite-rate-limit/src/token_estimation.rs
+  - crates/betterlite-rate-limit/src/token_estimation/tests/**
+  - crates/betterlite/src/db_object_sync/settings_reloads/websearch.rs
+  - crates/betterlite/src/db_object_sync/settings_reloads/semantic_filter.rs
+  - docs/deviations/B10530.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2211-L2216
+  why: The pre-call hook gets the route type string as call_type.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2925-L2993
+  why: during_call_hook passes the same string to every guardrail and moderation hook.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L449-L637
+  why: CallTypes, which names none of the 39 route types.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L874-L945
+  why: The v3 limiter tells a non-empty name outside its lists from None.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L221-L272
+  why: The unified pre-call hook skips an unmapped call type; the during-call hook raises ValueError on it.
+dod:
+- text: >-
+    The pre-call and during-call hook ports, ProxyCallback and the rate limit gate take HookCallType, and a
+    route type CallTypes does not name runs every pre-call hook, limiters included, and every during-call hook.
+  proof: [hook-tests, regressions]
+- text: >-
+    An Unlisted route type takes the branch LiteLLM takes for its name, in the limiter's token estimation and in every
+    comparison on the call type.
+  proof: [limiter-tests, hook-tests]
+- text: LiveCallback hands a live guardrail the route type name LiteLLM gives it.
+  proof: [dispatch-tests]
+- text: >-
+    docs/deviations/B10530.yaml has one row: the unified during-call guardrail skips an unmapped call type where
+    LiteLLM raises ValueError, linking the unified_guardrail.py reference.
+  proof: [deviation-row]
+checks:
+  optional: []
+  commands:
+  - id: hook-tests
+    why: A hook port still needs a CallType, or an unmapped route type skips a limiter or a callback.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::tests::unmapped_call_types::/)'
+  - id: limiter-tests
+    why: The limiter reads an Unlisted route type as no call type.
+    run: cargo nextest run --locked -p betterlite-rate-limit --no-tests=fail -E 'test(/^token_estimation::/) & test(/unlisted_/)'
+  - id: dispatch-tests
+    why: LiveCallback drops an Unlisted name or hands guardrails another one.
+    run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::/) & test(/unmapped_/)'
+  - id: deviation-row
+    why: The deviation row for the unified during-call skip is missing or links nothing.
+    run: grep -q 'unified_guardrail.py#L221-L272' docs/deviations/B10530.yaml
+  - id: regressions
+    why: The signature change broke a hook, guardrail, rate limit, MCP, pass-through or settings reload test.
+    run: >-
+      grep -q 'HookCallType' crates/betterlite-server/src/proxy_logging/ports.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::/) | test(/^pre_call_step::/) | test(/^mcp_proxy_hooks::/) | test(/^pass_through_lifecycle::/) | test(/^api::rerank_routes::/) | test(/^api::realtime_secret_routes::/) | test(/^api::anthropic_messages_routes::/)'
+      && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::/) | test(/^guardrail_dispatch::/)'
+      && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^hooks::/) | test(/^decisions_routes::/)'
+      && cargo nextest run --locked -p betterlite-rate-limit --no-tests=fail -E 'test(/^pre_call_hook::/) | test(/^limiter_assembly::/) | test(/^token_estimation::/)'
+      && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_object_sync::settings_reloads::/)'
+oracle_cases: []
+deviations:
+- what: >-
+    A unified during-call guardrail skips a route type CallTypes does not name. LiteLLM's
+    UnifiedLLMGuardrails.async_moderation_hook raises ValueError on CallTypes(call_type) for it and fails the request
+    (read from the source at the pin, not run).
+  why: >-
+    LiteLLM's own unified pre-call hook treats the same unmapped call type as nothing to check (L221-L225); the
+    during-call hook raising instead is a bug.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L221-L272
+out_of_scope:
+- "Running the pre-call hook for every route type in the pre-call step: B8805, which maps RouteType to HookCallType after this task."
+- "The routes that pass Unlisted to the during-call hook: B10480 (Responses reads), B10526 (skills) and B10527 (interactions)."
+- "Post-call, failure and streaming hooks, which read no route type: they keep their CallType."
+pitfalls:
+- "Do not add CallType variants for the 39 route types: CallType mirrors CallTypes and other code parses strings into it."
+- "Unlisted holds the exact route type name RouteType serializes to (aget_responses, alist_skills), never a stand-in, so a limiter or guardrail reading it sees LiteLLM's string."
+- "Change the callers to Some(CallType::X) with the value they pass today; a caller that changes the value changes behavior."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

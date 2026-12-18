@@ -1,0 +1,187 @@
+id: B10521
+title: A vertex_ai fine-tuning create reaches Vertex, and fine-tuning calls by unified id or target model run on the router
+description: >-
+  LiteLLM's fine-tuning routes hand four branches to the router instead of the SDK: a create whose training_file is a
+  unified file id (`llm_router.acreate_fine_tuning_job(**data)`, fine_tuning_endpoints/endpoints.py L154-L166), a
+  retrieve or cancel whose job id is a unified id (`aretrieve_fine_tuning_job` L293-L307, `acancel_fine_tuning_job`
+  L566-L580) and a list with one target_model_names entry (`alist_fine_tuning_jobs(**data, after=after,
+  limit=limit)` with data.model set to it, L430-L449). With require_managed_files false, LiteLLM's default,
+  validate_managed_id_requirement returns at once (openai_files_endpoints/common_utils.py L1085-L1086), so these
+  branches run in open-source LiteLLM. The Router registers the four names through factory_function (router.py
+  L1939-L1949), whose async wrapper sends them to _dispatch_generic_call_type (L6884-L6919, L5780-L5797) and on to
+  _ageneric_api_call_with_fallbacks: the helper (L5334-L5400) picks a deployment of data.model with retries and
+  fallbacks, lays the deployment's litellm_params under the caller's kwargs, sets model to the deployment's model and
+  custom_llm_provider from provider_for_generic_call (router_utils/common_utils.py L291-L314), then calls the SDK
+  function. B088's and B1054's routes reach this through their `ResolvedModelExecutor` ports
+  (api/fine_tuning_routes/ports.rs and api/fine_tuning_cancel/ports.rs), which only the route tests and the oracle's
+  fakes implement, and B8631's RouterGeneric has no executor for the four call types, so a routed call would answer
+  UnknownCallType. This task gives the moved dispatch its vertex_ai arm, then builds the production fine-tuning
+  services, the four router executors and both port impls, so B10522's mount never hands the routes a None executor
+  or a stubbed provider. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The vertex_ai create. LiteLLM's create_fine_tuning_job sends a vertex_ai call through
+  VertexFineTuningAPI.create_fine_tuning_job (fine_tuning/main.py L288-L310, vertex_ai/fine_tuning/handler.py
+  L199-L274): an access token for the call's credentials and project with the vertex_ai_beta capability, the
+  tuningJobs URL of the location, the request converted to Vertex's shape and the reply converted back. B1384 built all
+  of that as betterlite-vertex's `create_tuning_job` (vertex_fine_tuning/execution/create.rs), and TuningTransport is
+  implemented for ProxiedClient, yet the dispatch B10520 moved into betterlite-provider (api/fine_tuning_dispatch)
+  still answers the Vertex target with its Vertex variant ("the vertex_ai fine-tuning call is not implemented yet
+  (B1384)"). Give CreateDispatch a vertex_ai arm, in api/fine_tuning_dispatch/vertex.rs (declared in
+  fine_tuning_dispatch.rs), that calls create_tuning_job over the dispatch's client with a TuningCreateRequest built
+  from VertexCreateCall: data; the adapter size read from original_hyperparameters (a non-empty text or a non-zero
+  number becomes the text, any other value is absent, as LiteLLM's truthiness test drops it); the credentials text
+  parsed with ConfiguredCredentials::from_text (a text that is no JSON stays a Text credential, the way
+  rerank_routes/operations.rs `configured` reads it); the project; the location; api_base when it is not empty; the
+  bundled catalog; the system time zone for LocalTimeContext; and the timeout's seconds. The token comes from an
+  `Arc<CredentialCache>` the dispatch takes in its constructor, through `get_access_token(credentials, project)`.
+  Delete the Vertex variant and its message. The adapter-size rule lives there once:
+  tools/oracle/src/sdk_http/fine_tuning_create/vertex.rs calls it instead of its own `adapter_size`. The Python
+  session (tuning_calls/session.rs) builds its cache once per session over its process environment with
+  rag_calls/deps.rs's `resolve_environment` and `vertex_cache` (make the deps module in rag_calls.rs and both
+  functions pub(crate) and call them; never a second builder), so a betterlite Python create with
+  custom_llm_provider vertex_ai reaches Vertex as LiteLLM's does: delete the vertex_ai row from
+  docs/deviations/B7874.yaml and convert/failures.rs's VERTEX_MESSAGE.
+
+
+  The services. Module app::inference::fine_tuning (app/inference/fine_tuning.rs and its folder; declare `pub mod
+  fine_tuning;` in app/inference.rs beside the other submodules and change nothing else there), file
+  fine_tuning/services.rs: `TuningServices`, built once from the ServerState, holds betterlite-core's
+  FineTuningCreate, FineTuningRead and FineTuningCancel over the provider dispatch (the client `state.shared.client`
+  and the CredentialCache from server/chat_setup/vertex_embedding.rs `vertex_credential_cache(state)` in an Arc), the
+  settings `config.sections.resource_sdk_settings` and B10498's `secrets` field from `state.shared.live_secrets`.
+  Each executor below and B10522's SDK ports call these values; nothing builds a second dispatch.
+
+
+  The executors. fine_tuning/executors.rs: `executors(state) -> Vec<(String, Arc<dyn GenericCallExecutor>)>` with
+  one B10154 executor each for acreate_fine_tuning_job, aretrieve_fine_tuning_job, alist_fine_tuning_jobs and
+  acancel_fine_tuning_job, added to B8631's executor list in app/inference/router_calls.rs (one line; change nothing
+  else there). Each reads the GenericRequest arguments (the picked deployment's litellm_params already merged),
+  builds its call with the route's own builders, never a copy: create_call, retrieve_call and list_call from
+  api/fine_tuning_routes/ports.rs and cancel_call from api/fine_tuning_cancel/ports.rs, with after and limit read
+  from the arguments for the list, runs the matching TuningServices value, and answers GenericOutcome::Json of the job
+  or page with `_hidden_params` holding model_id and api_base. Before it answers it runs B10435's AttemptMetadata
+  (app/inference/attempt_metadata.rs) on that map with the merged arguments, its call type, its own start and end and
+  the GenericRequest's logging handle (B10434's field), as B8636's vector store executors do. A service error answers
+  GenericError with the provider status the route's `caught` mapping reads, so a provider 404 stays a 404.
+
+
+  The port impls. fine_tuning/resolved.rs: one struct over B8631's `RouterCalls` implementing both
+  ResolvedModelExecutor traits. create, retrieve and cancel send `calls.generic.generic_call` with their call type
+  and the route's data map as the arguments; list adds after and limit when they are Some, as LiteLLM's keyword call
+  does. A GenericOutcome::Json decodes into the route's TuningJob (FineTuneJob plus the `_hidden_params` map as
+  hidden) or, for list, the page map; any other outcome is a TuningError::Raised naming the call type; a GenericError
+  maps into TuningError or CancelError with its status and message. LiteLLM's proxy builds a Router whenever it loads
+  a config, an empty model_list included (load_config builds it at proxy_server.py L6992-L7003 and its one return at
+  L7044 hands it back), so `executor(state)` answers Some for every
+  server built from a config and a call on a router without the model answers the router's own no-deployment error,
+  never the route's "LLM Router not initialized" text.
+
+
+  Tests in app::inference::fine_tuning::tests, names starting `router_`, over a ServerState from a config.yaml with
+  `ft-group` holding two `openai/gpt-4o-mini` deployments whose api_base sit on two betterlite_http_fixture mocks with
+  keys sk-a and sk-b, router_settings num_retries 1: a create through the port with training_file a unified file id
+  reaches one mock's /fine_tuning/jobs with that deployment's key and answers the job; a 500 from the first pick is
+  retried on the other deployment; a list with model ft-group, after ft_prev and limit 7 reaches
+  /fine_tuning/jobs?after=ft_prev&limit=7 and answers the page; a retrieve and a cancel with a unified job id reach
+  /fine_tuning/jobs/{id} and /fine_tuning/jobs/{id}/cancel; a provider 404 keeps its status through the port; the
+  RouterCalls built by router_calls answers all four call types and never UnknownCallType; a ServerState whose
+  model_list is empty still gets Some and answers the router's no-deployment error. HTTP cases wait for the mount:
+  B10522 carries list-target-model-routes and the unified-id cases.
+
+
+  Vertex tests in betterlite-provider `api::fine_tuning_dispatch::tests::vertex` (tests/vertex.rs, declared in
+  tests.rs), names starting `vertex_`, against a betterlite_http_fixture mock: a create with project p1, location
+  us-central1, an api_base on the mock and a CredentialCache over a fake CredentialExecutor answering token
+  `vertex-token` posts once to `/v1/projects/p1/locations/us-central1/tuningJobs` with `Authorization: Bearer
+  vertex-token` and answers the converted job; an adapter_size of `""`, `0` or null sends no adapterSize while `"4"`
+  and `8` send it; a mock 400 answers the dispatch's Provider error with status, body and headers; a cache failure
+  answers its error and sends nothing.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference.rs
+    - crates/betterlite-server/src/app/inference/fine_tuning.rs
+    - crates/betterlite-server/src/app/inference/fine_tuning/**
+    - crates/betterlite-server/src/app/inference/router_calls.rs
+    - crates/betterlite-provider/src/api/fine_tuning_dispatch.rs
+    - crates/betterlite-provider/src/api/fine_tuning_dispatch/**
+    - crates/betterlite-python/src/tuning_calls/**
+    - crates/betterlite-python/src/rag_calls.rs
+    - crates/betterlite-python/src/rag_calls/deps.rs
+    - tools/oracle/src/sdk_http/fine_tuning_create/vertex.rs
+    - docs/deviations/B7874.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L154-L166
+    why: A create with a unified training file goes to llm_router.acreate_fine_tuning_job.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L430-L449
+    why: A list with one target model sets data.model and calls llm_router.alist_fine_tuning_jobs with after and limit.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L293-L307
+    why: Retrieve by unified job id through the router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L566-L580
+    why: Cancel by unified job id through the router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1939-L1949
+    why: The Router registers the four fine-tuning call types through factory_function.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5334-L5400
+    why: The generic helper picks the deployment and builds the SDK call's keyword arguments.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6992-L7003
+    why: load_config builds a Router whatever the model list holds, so the router branch never meets a None router after a config load.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/fine_tuning/main.py#L288-L310
+    why: create_fine_tuning_job's vertex_ai branch hands the job data, the original hyperparameters, credentials, project and location to the Vertex handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/fine_tuning/handler.py#L199-L274
+    why: The token with the vertex_ai_beta capability, the tuningJobs URL, the request conversion and the reply conversion.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/fine_tuning/handler.py#L50-L107
+    why: convert_openai_request_to_vertex reads adapter_size from the original hyperparameters and drops a falsy one.
+dod:
+  - text: >-
+      A vertex_ai create posts to the location's tuningJobs URL with the cached token and answers the converted job,
+      adapter_size follows LiteLLM's truthiness rule, and the Python session and the B7874 deviation row no longer
+      carry the B1384 stub.
+    proof: [vertex-tests, vertex-stub-gone]
+  - text: >-
+      RouterGeneric answers acreate_fine_tuning_job, aretrieve_fine_tuning_job, alist_fine_tuning_jobs and
+      acancel_fine_tuning_job through executors that run the production fine-tuning services with the picked
+      deployment's credentials.
+    proof: [router-tests, executor-list]
+  - text: >-
+      Both ResolvedModelExecutor ports have a production impl over RouterCalls that keeps the job, page, hidden params
+      and the provider status, and the server builds it whenever it has a config.
+    proof: [router-tests]
+checks:
+  optional: [mutants]
+  commands:
+    - id: router-tests
+      why: a fine-tuning call type has no executor, the port drops the hidden params or status, or the empty router answers the route's None text
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::fine_tuning::tests::router_/)'
+    - id: executor-list
+      why: the fine-tuning executors are not in the router's executor list, or adding them broke B8631's router calls
+      run: >-
+        grep -q 'fine_tuning' crates/betterlite-server/src/app/inference/router_calls.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::/)'
+    - id: vertex-tests
+      why: the dispatch still answers vertex_ai with the stub, or the arm sends the wrong URL, token or adapter size
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::fine_tuning_dispatch::tests::vertex::/)'
+    - id: vertex-stub-gone
+      why: the B1384 stub text or its deviation row survives, or the Python fine-tuning tests broke over the new arm
+      run: >-
+        ! grep -q 'B1384' docs/deviations/B7874.yaml
+        && ! grep -rq 'not implemented yet' crates/betterlite-provider/src/api/fine_tuning_dispatch crates/betterlite-python/src/tuning_calls
+        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^tuning_calls::/)'
+oracle_cases:
+  - tools/oracle/cases/sdk-http/fine-tuning-create/vertex-tuning-dispatch.yaml
+deviations: []
+out_of_scope:
+  - "The route mount, the SDK and hook ports and every HTTP case: B10522, which reuses TuningServices and this executor."
+  - "The wire dispatch's move out of the Python binding: B10520. The services' LiveSecrets reads: B10498. RouterCalls and its executor list: B8631. AttemptMetadata: B10435; the logging handle: B10434."
+  - "Managed (enterprise) fine-tuning ids: the managed_files hook is litellm_enterprise's, so the routes keep B088's raw-id handling and pass the unified id on as it came."
+pitfalls:
+  - "The router lays the deployment's litellm_params under the caller's kwargs, so a caller api_key in data wins over the deployment's; read the merged arguments as they come and add no precedence of your own."
+  - "LiteLLM's create sends the training_file the route holds, the encoded unified id, to the provider; the route rewrites training_file to the decoded text only after the router answers (B088's create.rs), so do not decode it in the executor."
+  - "list's after and limit are keyword arguments beside data, not data keys; put them in the arguments only when they are Some, as a None keyword reaches the SDK as None."
+  - "The route's own None branch answers 'LLM Router not initialized'; it stays for tests and helpers only, since a production server always has its router."
+  - "create_tuning_job asks the token with VertexCapabilityProvider::VertexAiBeta and uses the project the token answers; pass the call's project and let the function pick, as the oracle adapter does."
+  - "A createTime without an offset is read in the process's local zone by Python's datetime.timestamp, so production uses the system zone; the oracle adapter keeps UTC for its fixed mock."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

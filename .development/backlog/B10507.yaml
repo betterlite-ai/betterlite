@@ -1,0 +1,13 @@
+id: B10507
+milestone: M8 platform
+title: "The compatible get_llm_provider reruns in prepare read no environment"
+status: todo
+depends_on: [B10505, B10476]
+file: tasks/B10507-compatible-reruns-read-no-environment.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

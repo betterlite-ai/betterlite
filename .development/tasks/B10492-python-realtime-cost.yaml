@@ -125,7 +125,7 @@ deviations: []
 out_of_scope:
 - "The SuccessCost port, the full-reply step and the stream branches: B10453 and B10469. The server's ProxySuccessCost: B10469."
 - "The recorder's answer body, AnswerParts and completion_args: B10452; this task only carries a Realtime view's session through them."
-- "Python callbacks for the package's realtime sessions: the package registers none (B10215); the printed payload is what an SDK user sees here."
+- "Python callbacks for the package's realtime sessions: B10528, after this task; the printed payload is what an SDK user without callbacks sees here."
 - "The callback replayer's lifecycle, whose replayed row carries its stored cost."
 pitfalls:
 - "LiteLLM normalizes only a list result; a realtime success whose result is anything else keeps the Json arm."
