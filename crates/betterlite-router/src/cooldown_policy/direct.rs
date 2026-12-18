@@ -33,21 +33,12 @@ impl<S: DeltaStore + 'static> SetCooldown for CooldownPolicyService<S> {
 
 // the catalog parts a direct cooldown reads, without the non-Sync provider closure, so an async caller can hold it across an await
 pub struct SendLookup<'catalog> {
-    catalog: &'catalog DeploymentCatalog,
-    model_group_alias: &'catalog AliasMap,
-    routing_groups: &'catalog RoutingGroupIndex,
+    pub catalog: &'catalog DeploymentCatalog,
+    pub model_group_alias: &'catalog AliasMap,
+    pub routing_groups: &'catalog RoutingGroupIndex,
 }
 
 impl<'catalog> SendLookup<'catalog> {
-    #[must_use]
-    pub const fn new(lookup: &CatalogLookup<'catalog>) -> Self {
-        Self {
-            catalog: lookup.catalog,
-            model_group_alias: lookup.model_group_alias,
-            routing_groups: lookup.routing_groups,
-        }
-    }
-
     // the direct cooldown resolves deployments by id and exact model group name, so it never reads the wildcard provider
     pub fn set_cooldown<'call>(
         &self,

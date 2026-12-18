@@ -108,7 +108,11 @@ impl PreCallChecks<'_> {
         lookup: &'call CatalogLookup<'_>,
         cooldown_time: Seconds,
     ) -> impl Future<Output = Result<(), PreCallError>> + Send + 'call {
-        let direct = SendLookup::new(lookup);
+        let direct = SendLookup {
+            catalog: lookup.catalog,
+            model_group_alias: lookup.model_group_alias,
+            routing_groups: lookup.routing_groups,
+        };
         async move {
             let Some(failure) = first_async_failure(self).await else {
                 return Ok(());

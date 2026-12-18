@@ -33,12 +33,7 @@ async fn direct_set_cools_a_401_without_counting_a_minute_failure() {
 
 #[tokio::test]
 async fn direct_set_answers_false_when_cooldowns_are_disabled() {
-    let failure = rate_limit(429);
-    let disabled = CooldownPolicy {
-        disable_cooldowns: true,
-        ..ratio_policy()
-    };
-    let harness = harness(Fixture::new(vec![deployment("gpt", "a")]), disabled);
+    let failure = failure(FailureClass::Authentication, ErrorStatus::Code(401));
     let call = CooldownCall {
         deployment_id: "a",
         failure: &failure,
@@ -46,15 +41,32 @@ async fn direct_set_answers_false_when_cooldowns_are_disabled() {
         time_to_cooldown: Some(Seconds(5.0_f64)),
         requested_model_group: None,
     };
-    let lookup = harness.fixture.lookup();
-    let cooled = harness
+    let enabled = harness(Fixture::new(vec![deployment("gpt", "a")]), ratio_policy());
+    let enabled_lookup = enabled.fixture.lookup();
+    assert!(
+        enabled
+            .service
+            .set_cooldown_deployments(&enabled_lookup, &call)
+            .await
+            .unwrap()
+    );
+    assert!(stored_record(&enabled.shared, "a").is_some());
+    let disabled = harness(
+        Fixture::new(vec![deployment("gpt", "a")]),
+        CooldownPolicy {
+            disable_cooldowns: true,
+            ..ratio_policy()
+        },
+    );
+    let disabled_lookup = disabled.fixture.lookup();
+    let cooled = disabled
         .service
-        .set_cooldown_deployments(&lookup, &call)
+        .set_cooldown_deployments(&disabled_lookup, &call)
         .await
         .unwrap();
     assert!(!cooled);
-    assert!(stored_record(&harness.shared, "a").is_none());
-    assert_eq!(harness.counters.failures_for_minute("a"), 0);
+    assert!(stored_record(&disabled.shared, "a").is_none());
+    assert_eq!(disabled.counters.failures_for_minute("a"), 0);
 }
 
 #[tokio::test]

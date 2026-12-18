@@ -98,7 +98,11 @@ pub fn write_health_state<'state>(
         health_states: state.health_states,
         counters: state.counters,
         cooldowns: state.cooldowns,
-        lookup: SendLookup::new(state.lookup),
+        lookup: SendLookup {
+            catalog: state.lookup.catalog,
+            model_group_alias: state.lookup.model_group_alias,
+            routing_groups: state.lookup.routing_groups,
+        },
         clock: Arc::clone(&state.clock),
     });
     async move {
