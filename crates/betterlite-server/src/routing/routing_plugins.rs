@@ -13,6 +13,8 @@ use betterlite_server_management::python_hooks::slots::LoadedHook;
 use pyo3::types::{PyAnyMethods as _, PyTypeMethods as _};
 use pyo3::{Bound, Py, PyAny};
 
+mod tests;
+
 const CONTEXT_MODULE: &str = "betterlite._router_types";
 
 // One operator plugin B8587 loaded; the router sees it only through the two plugin ports.
