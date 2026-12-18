@@ -41,9 +41,9 @@ use super::super::locks::SharedLockCache;
 use super::support::{
     Case, FixedClock, FixedSpendCleanupClock, QuietService, RecordingAlert, RecordingDeletedHook,
     RecordingDeleter, RecordingLock, RecordingLogs, RecordingMetric, RecordingPartitions,
-    RecordingPass, RecordingPhases, RecordingRegenerator, RecordingRotatedHook, RecordingRows,
-    RecordingTag, catalog_provenance, fixed_now, general_settings, handle_without_database,
-    reload_sources, reset_settings, rotation_reset_settings, rotation_settings, runtime, tracker,
+    RecordingPass, RecordingPhases, RecordingRegenerator, RecordingRows, RecordingTag,
+    catalog_provenance, fixed_now, general_settings, handle_without_database, reload_sources,
+    reset_settings, rotation_reset_settings, rotation_settings, runtime, tracker,
 };
 use crate::background_jobs::inputs::CurrentGeneralSettings;
 use crate::background_jobs::ports::SpendLockManager;
@@ -117,7 +117,6 @@ impl Fakes {
             fallback_metric: Arc::<RecordingMetric>::clone(&self.metric),
             model_alert: Arc::<RecordingAlert>::clone(&self.alert),
             key_regenerator: Arc::new(RecordingRegenerator),
-            rotated_hook: Arc::new(RecordingRotatedHook),
             key_rotation_settings: rotation_settings(),
             rotation_reset_settings: rotation_reset_settings(),
             rotation_clock: Arc::new(FixedClock::at_fixed_now()),
