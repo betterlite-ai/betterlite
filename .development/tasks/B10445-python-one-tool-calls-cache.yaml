@@ -1,0 +1,163 @@
+id: B10445
+title: The Python package keeps one tool-call cache that its Responses bridge writes and its guardrails and router read
+description: >-
+  LiteLLM keeps one module-level `TOOL_CALLS_CACHE` (responses/litellm_completion_transformation/transformation.py
+  L140). In an SDK process, litellm.responses over a chat model stores every tool call of the chat answer there under
+  its id (L2140-L2163), and a later call that sends only a `function_call_output` for that call_id gets the stored call
+  put in front of the tool message (L1636-L1687), which providers like Anthropic require. The same process cache is
+  read by a custom guardrail's get_guardrails_messages_for_call_type for a responses call (custom_guardrail.py
+  L1473-L1516) and by Router's pre-call token count (_count_pre_call_check_tokens, router.py L12333-L12384).
+
+
+  B10395 gives the server one cache in Shared and leaves the Python package out (its out_of_scope). In
+  crates/betterlite-python the Responses bridge (responses/bridge.rs, Bridge::respond) still builds an empty cache per
+  call, so what B10395's writer stores dies with the call; guardrail_call/functions.rs builds another per call in
+  `tool_cache` for messages_for_call_type; and B6022's NativeRouter (crates/betterlite-python/src/router_call/native.rs)
+  lands before this task and builds a cache of its own for B8630's pre-call adapter and B336's compaction adapter,
+  since both constructors take one. The Python layer builds a new NativeResponsesSession for every call
+  (python/betterlite/_responses/calls.py, execute and execute_async), so a session field would share nothing, and the
+  inject-dependencies rule forbids a Rust static. The package already holds process-wide native objects the Python way:
+  `ENGINE: Final = NativeCost(...)` in _cost/engine.py is built once at module level and passed where it is needed.
+  This task does the same for the tool-call cache.
+
+
+  The class. In crates/betterlite-python/src/responses/tool_calls.rs (declare `pub(crate) mod tool_calls;` in
+  responses.rs and add the class in its register) write `#[pyclass(frozen)] NativeToolCalls` holding `cache:
+  Arc<DualLocalCache>`. Its `#[new]` builds the cache with B10395's `DualLocalCache::with_clock` over the wall clock
+  `tool_cache` passes today; move that clock here and delete `tool_cache` and the guardrail CallError variant only it
+  produced, so the Python crate builds a tool-call cache in one place. A RedactionError answers SessionError::Redaction.
+  `pub(crate) fn cache(&self) -> Arc<DualLocalCache>` hands out a clone. python/betterlite/_native_responses.pyi
+  declares `class NativeToolCalls` with `def __init__(self) -> None: ...`.
+
+
+  The one object. A new module python/betterlite/_tool_calls.py holds `TOOL_CALLS: Final = NativeToolCalls()` and
+  imports only from betterlite._native, so the guardrail and router modules can import it without loading the
+  responses package.
+
+
+  The writer and the readers. NativeResponsesSession's constructor takes `tool_calls: PyRef<'_, NativeToolCalls>`
+  after the settings text, and SessionState::build takes its cache as a second argument and keeps it in a new
+  `tool_calls: Arc<DualLocalCache>` field. Bridge::respond passes `Arc::clone(&self.state.tool_calls)` as the
+  ResponseChatCall's cache instead of empty_cache(), so the plain answer and the stream (B10395's StreamSetup) store
+  their calls in the process cache, and the next call's input conversion reads them. _responses/calls.py passes
+  TOOL_CALLS in execute and execute_async, and the .pyi gets the new __init__ signature. messages_for_call_type
+  (guardrail_call/functions.rs) takes `tool_calls: &NativeToolCalls` as its last argument (PyO3 extracts a frozen
+  class through a PyRef holder), so its Rust tests in guardrail_call/functions/tests.rs keep calling it without an
+  interpreter, and reads its cache; call_type_messages in _integrations/custom_guardrail_support.py passes TOOL_CALLS, and
+  _native_guardrail_call.pyi gets the new signature. NativeRouter's `#[new]` (router_call/native.rs) takes
+  `tool_calls: PyRef<'_, NativeToolCalls>` after its settings text and hands `cache()` to the pre-call and compaction
+  adapters in place of every cache B6022 built there, so native.rs builds no DualLocalCache; _native_router_call.pyi
+  gets the new __init__ signature.
+
+
+  Tests. crates/betterlite-python/tests/test_responses_tool_calls.py, names starting with `test_tool_calls_`, against
+  responses_server.py's chat path with `use_chat_completions_api=True`, as test_responses_create.py's
+  test_trusted_chat_route does. Give ResponsesServer a `tool_call_id` the test sets (default TOOL_CALL_ID) and answer it
+  from tool_call_message, so each test writes an id of its own. test_tool_calls_replay: step one sends
+  a function tool and gets the chat path's tool call back; step two sends only a function_call_output for that id; the
+  second chat request's messages hold the assistant tool call before the tool message, equal to what LiteLLM's
+  responses sends for the same two steps. test_tool_calls_guardrail: after step one,
+  CustomGuardrail.get_guardrails_messages_for_call_type with CallTypes.responses and that function_call_output as input
+  answers the assistant tool call and the tool message, equal to LiteLLM's after its own step one. In Rust:
+  responses/tool_calls/tests.rs `clones_share_entries` (an entry B10395's store_tool_calls writes through one cache()
+  clone is read through another), and guardrail_call/functions/tests.rs `messages_read_tool_calls` (after
+  store_tool_calls writes a call into a NativeToolCalls, messages_for_call_type for a responses body holding only its
+  function_call_output answers the assistant call before the tool message). Update the existing calls there,
+  test_responses_create.py's RecordingSession (it takes the second argument) and test_native_guardrail_call.py's direct
+  messages_for_call_type calls to pass a NativeToolCalls, and every NativeRouter built in B6022's
+  test_native_router_call.py to pass `NativeToolCalls()` after its settings text.
+scope:
+  paths:
+  - crates/betterlite-python/src/responses.rs
+  - crates/betterlite-python/src/responses/tool_calls.rs
+  - crates/betterlite-python/src/responses/tool_calls/**
+  - crates/betterlite-python/src/responses/session.rs
+  - crates/betterlite-python/src/responses/native.rs
+  - crates/betterlite-python/src/responses/bridge.rs
+  - crates/betterlite-python/src/guardrail_call/functions.rs
+  - crates/betterlite-python/src/guardrail_call/error.rs
+  - crates/betterlite-python/src/guardrail_call/functions/tests.rs
+  - crates/betterlite-python/python/betterlite/_tool_calls.py
+  - crates/betterlite-python/python/betterlite/_responses/calls.py
+  - crates/betterlite-python/python/betterlite/_integrations/custom_guardrail_support.py
+  - crates/betterlite-python/python/betterlite/_native_responses.pyi
+  - crates/betterlite-python/python/betterlite/_native_guardrail_call.pyi
+  - crates/betterlite-python/tests/test_responses_tool_calls.py
+  - crates/betterlite-python/tests/responses_server.py
+  - crates/betterlite-python/tests/test_responses_create.py
+  - crates/betterlite-python/tests/test_native_guardrail_call.py
+  - crates/betterlite-python/src/router_call/native.rs
+  - crates/betterlite-python/src/router_call/native/**
+  - crates/betterlite-python/python/betterlite/_native_router_call.pyi
+  - crates/betterlite-python/tests/test_native_router_call.py
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L140-L140
+  why: TOOL_CALLS_CACHE, one cache per process.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L2140-L2163
+  why: The bridge stores every tool call of a chat answer under its id.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L1636-L1687
+  why: A function_call_output gets the stored call in front of its tool message.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L1473-L1516
+  why: A custom guardrail reads a responses call's messages through the same transform and cache.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12333-L12384
+  why: Router's pre-call token count reads Responses input through the same transform and cache.
+dod:
+- text: >-
+    The Python package builds one NativeToolCalls at module level, and the Python crate builds a tool-call cache nowhere
+    but in its constructor.
+  proof: [one-cache]
+- text: >-
+    A Responses call over a chat model stores its tool calls in that cache, and a later call that sends only the
+    function_call_output gets the stored call in front of the tool message, as LiteLLM sends it.
+  proof: [tool-calls-python]
+- text: A custom guardrail's messages for a responses call read the same cache.
+  proof: [one-cache, tool-calls-python]
+- text: NativeRouter takes the one NativeToolCalls after its settings text, and B6022's native router tests still pass.
+  proof: [one-cache, regressions]
+- text: The stubs and the new module pass strict basedpyright and ruff, and the responses and guardrail tests still pass.
+  proof: [python-lint, regressions]
+checks:
+  optional: []
+  commands:
+  - id: one-cache
+    why: the bridge, the guardrail or NativeRouter still builds its own cache, or the shared object does not hand out one cache
+    run: >-
+      test -z "$(grep -rnE --exclude=tests.rs --exclude-dir=tests 'empty_cache|DualLocalCache::(new|with_clock)' crates/betterlite-python/src | grep -v '^crates/betterlite-python/src/responses/tool_calls.rs:')" &&
+      grep -q 'DualLocalCache::with_clock' crates/betterlite-python/src/responses/tool_calls.rs &&
+      grep -q 'TOOL_CALLS' crates/betterlite-python/python/betterlite/_tool_calls.py &&
+      cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^responses::tool_calls::/) | test(/^guardrail_call::functions::tests::messages_read_tool_calls$/)'
+  - id: tool-calls-python
+    why: a stored tool call does not reach the next Responses call or the guardrail messages, or differs from LiteLLM's
+    run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_responses_tool_calls.py
+  - id: regressions
+    why: the new session, guardrail or router argument broke a responses, guardrail or native router test
+    run: >-
+      grep -q 'NativeToolCalls' crates/betterlite-python/python/betterlite/_native_responses.pyi &&
+      grep -q 'NativeToolCalls' crates/betterlite-python/python/betterlite/_native_router_call.pyi &&
+      cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^guardrail_call::/) | test(/^responses::/) | test(/^router_call::/)' &&
+      uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_responses_create.py crates/betterlite-python/tests/test_native_guardrail_call.py crates/betterlite-python/tests/test_custom_guardrail.py crates/betterlite-python/tests/test_native_router_call.py
+  - id: python-lint
+    why: the stubs drift from the native signatures, or the new module breaks the strict checks
+    run: >-
+      test -f crates/betterlite-python/python/betterlite/_tool_calls.py &&
+      uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests &&
+      uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json &&
+      uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "DualLocalCache::with_clock, store_tool_calls, ResponseChatCall's Arc cache and the server's one cache in Shared: B10395."
+- "NativeRouter's settings text, assembly, methods and streams: B6022. It lands before this task, and here only its constructor's tool-call cache changes. The Python Router passing TOOL_CALLS when it builds NativeRouter: B8356."
+- "The production ResponsesPrefix (betterlite-router compaction_history/compactor.rs, the port of context_compaction.py _native_prefix L300-L314, which reads the same cache in LiteLLM): B10454's CachedPrefix. B336 builds it over the cache its caller passes, and after this task NativeRouter passes the NativeToolCalls cache."
+- "HTTP oracle cases: this is the Python package, not the gateway; B10395's cases cover the gateway, and the pytest compares the SDK with LiteLLM in one process."
+pitfalls:
+- "calls.py builds a session per call, so a cache built inside SessionState::build would still die with the call; the Arc must come from the one Python-level object."
+- "Import TOOL_CALLS from betterlite._tool_calls, never from betterlite._responses: its __init__ imports calls.py, which imports betterlite, and the guardrail module loads while the package imports."
+- "LiteLLM's cache and TOOL_CALLS both live for the whole pytest process, so a fixed call_1 would let one test pass on another test's write; every test answers its own tool call id."
+- "session.rs is at 291 lines and bridge.rs at 293; keep the additions to the field, the argument and the one changed line, or move existing code into a child file, never past 300."
+- "messages_for_call_type is called positionally from custom_guardrail_support.py and from test_native_guardrail_call.py; add the cache as the last argument and update both."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

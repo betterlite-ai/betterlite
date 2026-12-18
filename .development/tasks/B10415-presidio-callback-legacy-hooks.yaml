@@ -18,7 +18,7 @@ description: >-
   output_parse_pii, restores) and with logging_only from the params; PresidioGuardParams already documents
   `callback_role: None` as the roleless legacy callback. So build it through the same path. Give vendors.rs's builder
   the role and the logging_only flag as arguments instead of fixing them, so the held guardrail and the callback
-  share one PresidioGuard::new call. Add `pub fn legacy_presidio(&self, params: &LegacyPresidio) -> Result<Arc<dyn
+  share one PresidioGuard::new call. B10474 turns vendors.rs's presidio builder async and reads its PRESIDIO_ANALYZER_API_BASE and PRESIDIO_ANONYMIZER_API_BASE through LiveSecrets, so legacy_presidio awaits it and reads no base itself. Add `pub fn legacy_presidio(&self, params: &LegacyPresidio) -> Result<Arc<dyn
   ProxyCallback>, ClassBuildError>` in an `impl GuardrailClasses` block (the type B8613 puts in Shared as
   `guardrail_classes`) in a new module guardrail_dispatch/legacy_presidio.rs of betterlite-server-guardrails (the
   architect declares `pub mod legacy_presidio;` in guardrail_dispatch.rs over an empty file). It wraps the guard in a

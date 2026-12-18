@@ -1,0 +1,180 @@
+id: B10460
+title: Each router chat attempt reads the provider default key, base and organization through the secret lookup
+description: >-
+  When a model_list row names no api_key, LiteLLM fills it on every call through get_secret_str and get_secret:
+  get_llm_provider's openai-compatible branch reads the provider's own names (GROQ_API_KEY, PERPLEXITYAI_API_KEY then
+  PERPLEXITY_API_KEY, and the rest, get_llm_provider_logic.py L158-L564 for api_base-matched endpoints and
+  L577-L936 for named providers), and the OpenAI chain then reads `api_key or litellm.api_key or litellm.openai_key
+  or get_secret("OPENAI_API_KEY")`, `litellm.api_base or OPENAI_BASE_URL or OPENAI_API_BASE` and `litellm.organization
+  or OPENAI_ORGANIZATION` (main.py L1069-L1080, L2590-L2629). get_secret asks the configured secret manager first
+  when access_mode is read_only or read_and_write and hosted_keys is unset or lists the name, and the environment
+  otherwise (secret_managers/main.py L316-L365, L368-L395). So a key held only in Vault, AWS Secrets Manager,
+  CyberArk or a custom manager reaches the provider, and a key rotated in the manager reaches the next call.
+  betterlite reads these names once, at startup, from the plain environment: server/chat_setup.rs builds
+  OpenAiDefaults from the resource_sdk_settings section and a ResolutionContext over the startup map, and
+  ChatDeployment::resolve_with (betterlite-openai chat/deployment.rs) stores the answer. No manager is consulted.
+  This task makes every attempt of the router's chat target read the defaults the row did not name through the
+  server's one SecretLookup. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The deviation rows that name this gap stay as they are: B10044 (the Azure composition), B3731 (the OpenAI
+  moderation guardrail), B3794 (Repello), B4004 (Zerobus) and B10157 (GIGACHAT_API_BASE) read other names on other
+  paths, and B10393 owns the pass-through reads behind B3619, B3624 and B3628.
+
+
+  One lookup trait in betterlite-models. provider_defaults_a/environment.rs and provider_defaults_b/environment.rs
+  declare the same EnvironmentLookup trait twice. Keep a's and make b's file re-export it, so every user of either
+  path keeps compiling. ResolutionContext.environment (resolution.rs) becomes `&'context dyn EnvironmentLookup`;
+  BTreeMap implements it, so every builder that passes `&map` keeps compiling through unsized coercion. Give the
+  generic `E: EnvironmentLookup` bounds in both provider_defaults folders `?Sized`, and let resolution/endpoint.rs's
+  known_branch take the trait object instead of `&BTreeMap`. Behavior does not change for a map.
+
+
+  The managed lookup. In app/inference/router_completion/chat_target/default_keys.rs (declare it in chat_target.rs)
+  write `ManagedEnvironment { secrets: Arc<SecretLookup>, environment: BTreeMap<String, String>, runtime:
+  tokio::runtime::Handle }` implementing that trait: `lookup(name)` runs `secrets.get_secret_str(&environment, name,
+  None)` through `runtime.block_on` and answers the text when it is not empty. `secrets` is Shared.secrets (B8610),
+  so the manager cell the config load, the Vault and CyberArk reloads and the config overrides replace is read on
+  every attempt; `environment` is the resolution environment B9946 keeps on ChatExecutor. The names it gets carry no
+  os.environ/ or oidc/ prefix, so get_secret_str's OIDC errors cannot occur for them; log an error as a warning that
+  names the variable, never the value, and read it as unset.
+
+
+  The OpenAI chain reads lazily. LiteLLM's `or` chains stop at the first set value, so a name is asked for only when
+  everything before it is unset, and OPENAI_ORGANIZATION is asked for on every call where litellm.organization is
+  unset. Today server/chat_setup.rs's openai_defaults reads the four environment names eagerly into OpenAiDefaults'
+  vectors. Make it keep only the litellm_settings values (resource_sdk_settings' api_key and openai_key in api_keys,
+  api_base in api_bases, organization), and let ChatDeployment::resolve_with read the names through
+  context.environment where the chain reaches them: OPENAI_API_KEY after the resolved key and api_keys,
+  OPENAI_BASE_URL then OPENAI_API_BASE after the row's base and api_bases, OPENAI_ORGANIZATION after organization. Put
+  that chain in betterlite-openai chat/deployment/openai_chain.rs (declared in deployment.rs, which is at 304 lines).
+  The other OpenAiDefaults builders (the Python binding's sessions, the setup wizard probe, server-ops' policy catalog)
+  keep their vectors; a value they hold stops the chain before the environment, as it does now. Startup passes its
+  plain map, so a startup ChatDeployment gets the same values.
+
+
+  The attempt step. ChatTarget resolves every attempt's row with B9946's per-entry function over openai_defaults and a
+  ResolutionContext whose environment is the ManagedEnvironment, inside a JoinSet::spawn_blocking that the step
+  awaits at once (block_on is only allowed off the runtime's worker threads). The attempt's copy of the deployment,
+  a startup one found by model_info.id or a row resolved per call, takes the resolved api_key, api_base (through
+  override_base when it differs) and organization. The row's own values stop each chain first, so a row naming its
+  key asks the manager for no key name.
+
+
+  Tests. resolution/tests.rs, names starting `lookup_`: a resolution over a recording EnvironmentLookup asks for
+  GROQ_API_KEY for a groq row, asks for PERPLEXITYAI_API_KEY and then PERPLEXITY_API_KEY in that order when the
+  first is unset, and asks for no key name when the row names its api_key. chat/deployment/tests.rs in
+  betterlite-openai, names starting `openai_chain_`, over a recording lookup: an openai row with a key and no base
+  asks for OPENAI_BASE_URL and OPENAI_API_BASE but not OPENAI_API_KEY; litellm_settings api_key set asks for no
+  OPENAI_API_KEY; organization unset asks for OPENAI_ORGANIZATION even when the row names its key and base, and
+  litellm_settings organization set asks for no OPENAI_ORGANIZATION. default_keys/tests.rs, names starting
+  `default_key_`, over a ServerState whose Shared.secrets cell holds a recording reader installed as a Vault
+  client with hosted_keys [OPENAI_API_KEY, GROQ_API_KEY] and access_mode read_only, against a
+  betterlite_http_fixture mock upstream: an openai row with no api_key and no OPENAI_API_KEY in the environment
+  sends Bearer with the reader's value; with OPENAI_API_KEY in the environment too the reader's value wins; hosted_keys
+  without OPENAI_API_KEY sends the environment value and the reader records no read; a row naming its api_key sends
+  it and the reader records no read; changing the reader's answer between two calls changes the second call's
+  header; a groq row reads GROQ_API_KEY from the reader; with OPENAI_ORGANIZATION in hosted_keys, a row naming its
+  key and base reads it from the reader on each of two calls and the upstream sees it as OpenAI-Organization. HTTP case
+  tools/oracle/cases/secret-managers/default-keys/vault-held-openai-key.yaml: model_list secret-model, model
+  openai/gpt-4o, api_base "{{upstream}}", no api_key; general_settings.key_management_system hashicorp_vault,
+  key_management_settings.hosted_keys [OPENAI_API_KEY]; env HCP_VAULT_ADDR "{{upstream}}" (case env gets the
+  same substitution, runner/native_feature_eligibility.rs child_environment) and a fixture HCP_VAULT_TOKEN, with no
+  OPENAI_API_KEY; upstream answers the KV v2 read with {"data": {"data": {"key": "vault-default-secret"}}} and then
+  the chat completion; POST /v1/chat/completions compares the upstream authorization header.
+scope:
+  paths:
+    - crates/betterlite-models/src/provider_defaults_a/**
+    - crates/betterlite-models/src/provider_defaults_b/**
+    - crates/betterlite-models/src/resolution.rs
+    - crates/betterlite-models/src/resolution/defaults.rs
+    - crates/betterlite-models/src/resolution/endpoint.rs
+    - crates/betterlite-models/src/resolution/tests.rs
+    - crates/betterlite-openai/src/chat/deployment.rs
+    - crates/betterlite-openai/src/chat/deployment/openai_chain.rs
+    - crates/betterlite-openai/src/chat/deployment/openai_chain/**
+    - crates/betterlite-openai/src/chat/deployment/tests.rs
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/server/chat_setup/entry.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target/default_keys.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target/default_keys/**
+    - tools/oracle/cases/secret-managers/default-keys/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L577-L936
+    why: The per-provider default key and base reads through get_secret_str, run by get_llm_provider on every call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L158-L564
+    why: get_llm_provider, whose api_base-matched endpoints read GROQ_API_KEY, MISTRAL_API_KEY and the rest the same way.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/perplexity/chat/transformation.py#L29-L30
+    why: A provider config that tries two key names in order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1069-L1080
+    why: The OpenAI chain's base, litellm.api_base before OPENAI_BASE_URL and OPENAI_API_BASE.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2590-L2629
+    why: The OpenAI chain's organization and key, each read per call after the litellm settings.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and the access_mode gate that decide whether the manager is asked.
+dod:
+  - text: betterlite-models has one EnvironmentLookup trait, and the default resolution reads its names through a trait object in LiteLLM's order.
+    proof: [lookup-tests, regressions]
+  - text: The OpenAI chain asks for OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_API_BASE and OPENAI_ORGANIZATION only where LiteLLM's chain reaches them.
+    proof: [chain-tests, builders]
+  - text: Every router chat attempt reads the defaults its row leaves to the chain through Shared.secrets, so a manager-held key is sent and a changed one reaches the next call.
+    proof: [default-key-tests, oracle]
+  - text: A name the chain does not reach, and a name outside hosted_keys, never reach the manager.
+    proof: [chain-tests, default-key-tests]
+  - text: The resolution, provider defaults, chat setup, router completion and other resolution and OpenAiDefaults builders' tests still pass.
+    proof: [regressions, builders]
+checks:
+  optional: [mutants]
+  commands:
+    - id: lookup-tests
+      why: the defaults still read a concrete map, keep a second trait, or ask for names out of order
+      run: "! grep -q 'pub trait EnvironmentLookup' crates/betterlite-models/src/provider_defaults_b/environment.rs && cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^resolution::tests::lookup_/)'"
+    - id: chain-tests
+      why: the OpenAI chain still reads its environment names eagerly, or skips OPENAI_ORGANIZATION
+      run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::deployment::tests::openai_chain_/)'
+    - id: default-key-tests
+      why: an attempt keeps the startup default, asks the manager for a name it should not, or reads once
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::chat_target::default_keys::/)'
+    - id: regressions
+      why: the trait change or the per-attempt step broke resolution, chat setup or the router target
+      run: >-
+        test -f crates/betterlite-server/src/app/inference/router_completion/chat_target/default_keys.rs
+        && cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^resolution::/) | test(/^provider_defaults_a::/) | test(/^provider_defaults_b::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^app::inference::router_completion::/) | test(/^app::callbacks::alerting::/)'
+    - id: builders
+      why: the trait object field or the lazy chain changed what another ResolutionContext or OpenAiDefaults builder resolves
+      run: >-
+        test -f crates/betterlite-openai/src/chat/deployment/openai_chain.rs
+        && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::passthrough_call::/) | test(/^api::subscription_dispatch::/) | test(/^cost::completion::/)'
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^fallback_plans::/)'
+        && cargo nextest run --locked -p betterlite-vertex --no-tests=fail -E 'test(/^genai::/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_visibility::/)'
+        && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_catalog_routes::/)'
+        && cargo nextest run --locked -p betterlite-transcribe --no-tests=fail -E 'test(/^vector_store_contracts::/)'
+        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^completion::/) | test(/^moderation::/) | test(/^rag_calls::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^setup_wizard::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/default-keys/vault-held-openai-key.yaml
+deviations: []
+out_of_scope:
+  - "The async SecretLookup and its manager dispatch: B10205. Shared.secrets: B8610. ChatTarget, the per-entry function and ChatExecutor's resolution inputs: B9946. The chat route on the router: B10418."
+  - "Completions and embeddings attempts: B10419's text and embedding executors resolve rows on their own path; they can take ManagedEnvironment the same way, unowned."
+  - "Default reads outside get_llm_provider and the OpenAI chain: ANTHROPIC_API_KEY (anthropic_credentials), the Azure composition (B10044's row), Bedrock and Vertex credential chains, guardrails and loggers (B3731, B3794, B4004), GIGACHAT_API_BASE (B10157) and the other config sections that read get_secret names at load: unowned."
+  - "Routes that do not go through the router's chat target (images, moderations, audio, the Anthropic gateway): unowned."
+  - "Pass-through keys and bases: B10393."
+pitfalls:
+  - "LiteLLM's HashicorpSecretManager refuses a proxy without premium_user (hashicorp_secret_manager.py L122-L124), so every Vault case sets `native_feature_eligibility: true`, as the management/vault-config cases do."
+  - "A Python-style `or` chain skips an empty string, so an empty manager or environment answer moves on to the next name; first_set already treats empty as unset, keep it."
+  - "get_secret_str drops a boolean, so a manager value of \"true\" or \"false\" reads as unset, not as the text."
+  - "Handle::block_on panics on a runtime worker thread; the resolution has to run inside the spawn_blocking task, never in the async step itself."
+  - "hosted_keys decides per name: with [OPENAI_API_KEY], OPENAI_BASE_URL and OPENAI_ORGANIZATION still read the environment, and the case relies on that to keep the Vault mock to one read."
+  - "LiteLLM's Vault manager caches a read body for a day and betterlite's Vault read caches too, so the case sees one Vault request whether LiteLLM reads the key at boot or at the call; order the case's upstream answers after reading HashicorpSecretManager's init and the harness queue."
+  - "The case's child environment starts from the harness's own; check it carries no OPENAI_API_KEY, or the comparison passes on the environment value."
+  - "The startup map already holds config environment_variables (startup/shared.rs resolve applies them), where the resource_sdk_settings section read the process environment; LiteLLM writes environment_variables into os.environ before any call, so the map is the right source, and a chat_setup test that pinned the old one changes with it."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

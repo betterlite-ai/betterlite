@@ -22,7 +22,10 @@ description: >-
   deployment's litellm_params already merged, `model` the deployment's model), finds the ChatDeployment with B9946's
   resolution, and runs the code the route runs after its pick today (api/image_routes/generation.rs, edit.rs and
   edit_outbound.rs), moved into functions the executor and the route's direct branch both call, never a copy. Each
-  answers GenericOutcome::Json with `_hidden_params` (model_id, api_base, additional_headers, _response_ms).
+  answers GenericOutcome::Json with `_hidden_params` (model_id, api_base, additional_headers and `_response_ms`, the
+  provider call's own time) and, before it answers, runs B10435's AttemptMetadata (app/inference/attempt_metadata.rs)
+  on that map with the merged arguments, aimage_generation or aimage_edit, the provider call's start and end and the
+  GenericRequest's logging handle (B10434's field), so the call id, model name and timings land where LiteLLM's wrapper writes them.
 
 
   Uploads. LiteLLM passes the edit's images and mask through the router kwargs as file objects; a GenericRequest is a
@@ -39,22 +42,33 @@ description: >-
   prepare, as B10418 does: the direct branch calls the moved provider function; the routing is the router routing
   with the one RouterCalls; read_through is the model_read_through slot. In app/inference/router_routing.rs
   route_call gains "aimage_generation" (`calls.single.async_call(model, AsyncCall::ImageGeneration(prompt), data)`);
-  aimage_edit keeps the default arm, RouterGeneric's dispatch_generic_call_type. The routes answer as they do today,
-  with headers from the hidden params, and a failure through B10178's handle_llm_api_exception, so a cooled group
-  answers 429 with retry-after. Delete deployment_or_failure.
+  aimage_edit keeps the default arm, RouterGeneric's dispatch_generic_call_type; both arms hand the routing's handle on.
+  The edit keeps run_pre_call's LoggingState as the Arc a LoggingHandle holds, built the chat route's way, and passes
+  it when it builds the routing, so B10434's wrapper stamps each attempt and logs a failed one on it; generation
+  passes None, since LiteLLM's generation handler builds no request logging object. The routes answer as they do
+  today, with headers from the hidden params. An edit failure goes through B10178's handle_llm_api_exception, as
+  base_process_llm_request's route does, so a cooled group answers 429 with retry-after. A generation failure keeps
+  the route's own failure answer: LiteLLM's generation handler runs post_call_failure_hook and raises its own
+  ProxyException with only the call id header (image_endpoints/endpoints.py L201-L223), so a cooled group answers 429
+  through ProxyException's message rule (proxy/_types.py L4353-L4357), with error.type all_deployments_in_cooldown
+  and no retry-after. Their success headers also take x-litellm-response-cost from the hidden params'
+  response_cost that B10435's step prices, as LiteLLM does (image_endpoints/endpoints.py L172); api/image_routes/success.rs
+  passes None for it today. Delete deployment_or_failure.
 
 
   Tests. api::image_routes::tests named `router_`, with a ServerState from a config.yaml against a
   betterlite_http_fixture mock upstream: a 500 then 200 with num_retries 1 answers 200 with
   x-litellm-attempted-retries 1 for an image generation and an image edit; an edit retry sends the same file bytes
-  twice; the handoff is empty after a call that failed. app::inference::router_calls tests named `image_executors_`
+  twice; the handoff is empty after a call that failed; after a routed edit the request's state holds the picked
+  deployment's model_info, and a routed generation hands the router no state; a generation whose group cools answers
+  429 without retry-after. app::inference::router_calls tests named `image_executors_`
   check the two names and that an executor uses the startup deployment for a config row's model_info.id.
 
 
   HTTP case tools/oracle/cases/routing/router-media-calls/image-generation-retry.yaml, with
   general_settings.master_key, router_settings.retry_after 0, num_retries 1, one openai dall-e-3 deployment at
-  {{upstream}} whose upstream answers 500 then 200; compare status, body, content-type and
-  x-litellm-attempted-retries; ignore generated ids and times, each with a why.
+  {{upstream}} whose upstream answers 500 then 200; compare status, body, content-type,
+  x-litellm-attempted-retries and x-litellm-response-cost; ignore generated ids and times, each with a why.\n\n\n  Provider headers on failure. An executor that maps a provider failure into GenericError::Failed fills the\n  GenericFailure's `response_headers` (B10457) with the provider's response headers, so the route's failure answer\n  carries them as llm_provider- and x-ratelimit- headers, as LiteLLM's _handle_llm_api_exception does.
 scope:
   paths:
   - crates/betterlite-server/src/api/image_routes.rs
@@ -115,10 +129,13 @@ out_of_scope:
 - "Speech and transcription on the router: B10429, which reuses this task's UploadHandoff."
 - "Rerank's router side: B8636."
 - "The router routing's signature and the chat route: B10418. Completions and embeddings: B10419."
+- "The handle in the SDK's generic calls and the attempt wrapper: B10434. The edit's success and failure logging exits: B10449."
 pitfalls:
 - 'Remove the uploads from the handoff in every outcome, an early return included, or a failed request keeps its files in memory.'
 - 'aimage_edit is not a RouterSingleCalls call; it goes through the generic dispatch, so register its executor in the shared list and add no route_call arm for it.'
 - 'The executor list refuses a duplicate name; B10419 and B10196 add to the same list.'
+- 'Image edit''s run_pre_call returns only output.data and drops the pre-call''s LoggingState; keep that state as the Arc the handle holds, never build a second one.'
+- 'Image generation runs the shared pre-call step in betterlite, but LiteLLM''s handler builds no request logging object, so hand its routing None even though a state exists.'
 review_level: standard
 budget:
   max_changed_lines: 1500

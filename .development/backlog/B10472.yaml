@@ -1,0 +1,13 @@
+id: B10472
+milestone: M8 platform
+title: Azure chat and embedding calls read AZURE_API_KEY, AZURE_API_BASE and the other composition names per call through LiveSecrets
+status: todo
+depends_on: [B10470, B10326]
+file: tasks/B10472-azure-composition-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

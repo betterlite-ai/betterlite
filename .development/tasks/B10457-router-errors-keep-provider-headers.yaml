@@ -1,0 +1,175 @@
+id: B10457
+title: A failed router call keeps the provider's response headers for the error answer and the retry wait
+description: >-
+  LiteLLM's exception_type puts the provider's raw response headers on every exception it maps
+  (litellm_response_headers, exception_mapping_utils.py L2383 and L2722-L2737, read by _get_response_headers
+  L193-L210), and a RateLimitError keeps them on its rebuilt response too (exceptions.py L497-L509). Three readers use
+  them. The proxy's _handle_llm_api_exception (common_request_processing.py L3674-L3698) answers the failure with the
+  exception's own headers, or else the provider's headers through get_response_headers (get_headers.py L5-L49: every
+  header as llm_provider-<name>, plus the four x-ratelimit- ones as they are), under the x-litellm- custom headers.
+  The router's retry wait obeys the provider's retry-after when it is 1 to 60 seconds (_time_to_sleep_before_retry,
+  router.py L8010-L8053, with _calculate_retry_after, utils.py L7197-L7253). The failure log reads them for the
+  provider request id (litellm_logging.py L296-L316) and the cooldown handler for its retry-after cooldown.
+
+
+  betterlite drops them at the first step of the router path. betterlite-sdk's into_call_error
+  (crates/betterlite-sdk/src/completion_call/error.rs) reads only the status and message of a ChatError::Provider,
+  whose UpstreamResponse holds the headers, and CallError, RouterError (router_completion/types.rs) and
+  GenericFailure (router_call_contract/error.rs) have no place for them; ErrorClass keeps only a RateLimitError's
+  explicit headers. The direct chat route answers them today through routes/chat/headers.rs failure_headers. Once
+  B10418 and B10419 move chat and embeddings onto the router, seven existing cases would fail: tools/oracle/cases/chat/
+  upstream-401.yaml, upstream-422.yaml, upstream-429.yaml and upstream-500.yaml, and tools/oracle/cases/embeddings/
+  upstream-400.yaml, upstream-custom-type.yaml and rate-limit-error.yaml all compare llm_provider- and x-ratelimit-
+  headers on the error answer. This task carries the headers from the upstream answer to every reader, so those
+  routes keep them. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The carrier. In betterlite-sdk call_wrapper/response_headers.rs (declare it in call_wrapper.rs) write
+  `ResponseHeaders`, the provider's headers in arrival order as `IndexMap<String, String>`, with a Debug that prints
+  only the names, as ErrorMetadata's does, and a case-insensitive lookup. A header whose value is not UTF-8 is left
+  out with a tracing warning naming it, as the chat failure path warns about a header it cannot forward. CallError,
+  RouterError and GenericFailure each gain `response_headers: Option<Box<ResponseHeaders>>` (boxed, since RouterError
+  stays under clippy's 128-byte result_large_err with B10405's field). into_call_error fills it from the
+  UpstreamResponse of a ChatError::Provider, directly or inside ChatMcpError::Completion; every other error carries
+  None. RouterError::from(CallError) moves it over, and the retry stamps and the fallback walk pass it on unchanged.
+  Every other literal of the three structs sets None.
+
+
+  The retry wait. routing_retries/run.rs waits through retry_policy::backoff::sleep_before_retry with the failed
+  attempt's ProviderFailure.retry_after, the provider's Retry-After in whole seconds. On the router path nothing
+  fills it yet. Wherever the merged completion_ports and call_ports
+  adapters hand that loop a failed attempt, read it from the error's response_headers with betterlite-router's
+  retry_policy::retry_after::parse_retry_after and RetryAfter::seconds_until over the clock the adapter already
+  holds. Put that read in one function in completion_ports/retry_after.rs (declare it in completion_ports.rs) that
+  both adapters call. A value that does not parse answers None, and the backoff then falls back to its exponential
+  wait as LiteLLM does for its -1.
+
+
+  The answer. CallFailure (messages_call.rs) gains `provider_headers: Option<Box<ResponseHeaders>>` beside its own
+  headers, and every CallFailure literal sets it (None except below). Router routing's GenericError::Failed arm
+  (app/inference/router_routing.rs, B10196's) copies GenericFailure.response_headers into it. B10178's conversion of a
+  MessagesCallError into LlmApiFailure (api/llm_api_exception.rs) gives PlainFailure the CallFailure's provider headers
+  as its provider response headers, so handle_llm_api_exception's existing fallback to get_response_headers projects
+  them; write no second projection.
+
+
+  The failure log reads them from the same CallError. B9946's ChatTarget, built after this task, puts them in the
+  ExceptionFacts it hands B10353's call step as litellm_response_headers, so betterlite-logging's provider_request_id
+  and B10404's header cooldown read them as LiteLLM's do.
+
+
+  Tests. betterlite-sdk completion_call tests named `provider_headers_`: a ChatError::Provider answering 500 with
+  x-request-id and retry-after keeps both on the CallError, a timeout carries none, RouterError::from keeps them.
+  router_completion tests named `provider_headers_`: a target failing with headers reaches acompletion's caller with
+  them after the retry stamps. completion_ports tests named `retry_after_`: the read answers 3 for "Retry-After: 3",
+  the seconds until an HTTP date against a fixed clock, None without the header and for "soon"; and a one-deployment
+  group whose attempt fails with retry-after 2 hands the retry loop retry_after Some(2). Server tests:
+  app::inference::router_routing tests named `provider_headers_` (a GenericError::Failed with headers becomes a
+  CallFailure with them); api::llm_api_exception tests named `provider_headers_` (a CallFailure with provider headers
+  x-request-id and x-ratelimit-remaining-requests answers llm_provider-x-request-id, llm_provider-x-ratelimit-remaining-
+  requests and x-ratelimit-remaining-requests, and a CallFailure with its own headers answers only those).
+  No HTTP case here. No route answers through the router until B10418 and B10419; they fill CallFailure.provider_headers in their own arms and run the
+  seven existing cases above.
+scope:
+  paths:
+  - crates/betterlite-sdk/src/call_wrapper.rs
+  - crates/betterlite-sdk/src/call_wrapper/response_headers.rs
+  - crates/betterlite-sdk/src/call_wrapper/response_headers/**
+  - crates/betterlite-sdk/src/call_wrapper/error.rs
+  - crates/betterlite-sdk/src/completion_call/error.rs
+  - crates/betterlite-sdk/src/completion_call/target_async.rs
+  - crates/betterlite-sdk/src/completion_call/tests.rs
+  - crates/betterlite-sdk/src/completion_call/tests/**
+  - crates/betterlite-sdk/src/router_completion/**
+  - crates/betterlite-sdk/src/router_single_calls/**
+  - crates/betterlite-sdk/src/router_call_contract/**
+  - crates/betterlite-sdk/src/router_generic/**
+  - crates/betterlite-sdk/src/router_passthrough/args.rs
+  - crates/betterlite-python/src/completion/convert/tests.rs
+  - crates/betterlite-router-ports/src/completion_ports.rs
+  - crates/betterlite-router-ports/src/completion_ports/**
+  - crates/betterlite-router-ports/src/call_ports.rs
+  - crates/betterlite-router-ports/src/call_ports/**
+  - crates/betterlite-server/src/messages_call.rs
+  - crates/betterlite-server/src/messages_call/**
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/**
+  - crates/betterlite-server/src/proxy_logging/adapters/skills/advisor.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/skills/tests/advisor.rs
+  - crates/betterlite-server/src/app/inference/router_routing.rs
+  - crates/betterlite-server/src/app/inference/router_routing/**
+  - crates/betterlite-server/src/app/inference/google_generation.rs
+  - crates/betterlite-server/src/app/inference/google_generation/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/**
+  - crates/betterlite-server/src/api/llm_api_exception.rs
+  - crates/betterlite-server/src/api/llm_api_exception/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2722-L2737
+  why: Every mapped exception gets the provider's response headers as litellm_response_headers.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L193-L210
+  why: _get_response_headers, the source order the readers share.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L442-L512
+  why: A RateLimitError keeps the vendor's headers on its response while its own headers stay empty, so a 429 forwards them too.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3674-L3698
+  why: The error answer takes the exception's headers, else the provider's through get_response_headers.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/get_headers.py#L5-L49
+  why: get_response_headers, the llm_provider- names and the four x-ratelimit- headers.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8010-L8053
+  why: The router's retry wait reads the provider's headers from the exception.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7197-L7253
+  why: retry-after as seconds or an HTTP date, -1 when it does not parse, obeyed from 1 to 60 seconds.
+dod:
+- text: >-
+    A provider failure's response headers reach CallError, RouterError and GenericFailure, and only a provider answer
+    sets them.
+  proof: [sdk-tests]
+- text: The router's retry wait reads the provider's retry-after through one function in completion_ports.
+  proof: [retry-after-tests]
+- text: >-
+    A CallFailure built from a router failure carries the provider's headers to handle_llm_api_exception, and the
+    answer shows them as llm_provider- headers unless the failure has its own.
+  proof: [answer-tests]
+- text: The sdk router, router ports, messages call and llm exception tests still pass with the new fields.
+  proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+  - id: sdk-tests
+    why: into_call_error still drops the provider's headers, or RouterError loses them
+    run: >-
+      cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::tests::provider_headers_/)' &&
+      cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::tests::provider_headers_/)'
+  - id: retry-after-tests
+    why: the retry loop still gets no retry-after, or the read differs from LiteLLM's on a date or a bad value
+    run: test -s crates/betterlite-router-ports/src/completion_ports/retry_after.rs && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::tests::retry_after_/)'
+  - id: answer-tests
+    why: the router routing or the exception conversion drops the provider's headers, or they override the failure's own
+    run: >-
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_routing::tests::provider_headers_/)' &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::llm_api_exception::tests::provider_headers_/)'
+  - id: regressions
+    why: a new field broke a router, routing, messages call or exception test
+    run: >-
+      test -s crates/betterlite-sdk/src/call_wrapper/response_headers.rs &&
+      cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::/) | test(/^router_completion::/) | test(/^router_single_calls::/) | test(/^router_generic::/) | test(/^router_call_contract::/)' &&
+      cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) | test(/^call_ports::/)' &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::/) | test(/^app::inference::router_routing::/) | test(/^api::llm_api_exception::/) | test(/^routes::anthropic_messages::/) | test(/^app::inference::google_generation::/) | test(/^app::inference::router_completion::/) | test(/^app::inference::router_calls::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "Putting the headers in the failed attempt's ExceptionFacts as litellm_response_headers: B9946's ChatTarget, after this task."
+- "Filling CallFailure.provider_headers from RouterError.response_headers in the acompletion arm and running the four chat upstream cases: B10418. The atext_completion and aembedding arms, the executors that fill GenericFailure.response_headers from their provider failure, and the three embeddings cases: B10419. Both depend on this task."
+- "The other route moves fill GenericFailure.response_headers in their own executors: B10420 (images), B10429 (audio), B10421 (aresponses) and B10430 (responses reads and moderations), all after B10419."
+- "The projection itself, the x-litellm- custom headers and the unsafe header filter: B10178's handle_llm_api_exception. The header cooldown: B10404."
+- "/v1/completions failures: LiteLLM answers them with the call id header only (proxy_server.py L12258-L12270), as B10350 builds."
+pitfalls:
+- "A RateLimitError's own headers stay the explicit headers= kwarg (RateLimitDetails.headers); the provider's go in the new field, and the answer uses them only when the failure has no headers of its own."
+- "ResponseHeaders must never print values through Debug: a vendor Set-Cookie would land in a log line."
+- "RouterError is at clippy's 128-byte result_large_err limit with B10405's no_deployment; box the new field too."
+- "Python's httpx headers are case-insensitive, so read retry-after and x-ratelimit- names without regard to case."
+- "Before editing, grep for literals of CallError, RouterError, GenericFailure and CallFailure (`grep -rnE '(CallError|RouterError|GenericFailure|CallFailure) \\{' crates`): one outside the scope means another task landed it since planning; report it as a blocker."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,168 @@
+id: B10469
+title: Success logs price through CostRecorder in production, assembled streams included
+description: >-
+  After B10453 the success helper's full-reply step prices through a SuccessCost port, but every builder hands it
+  None, so the server's success logs still carry no cost. LiteLLM prices every success through the logging object's
+  _response_cost_calculator (litellm_logging.py L1798-L1961), and a stream that assembles prices its complete
+  response in the success bodies: the sync body stores the calculator's answer (L2806-L2813); the async body stores
+  0.0 on a cache hit, the calculator's answer otherwise and null on any error (L3321-L3351). Both then merge the
+  complete response's hidden params into litellm_params.metadata.hidden_params with response_cost filled in when the
+  copy's own is null and the log's is not (_merge_hidden_params_from_response_into_metadata, L2370-L2393), after
+  surfacing its provider headers (L2809). This task gives the server's success handler the production port and adds
+  the stream branches. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The stream branches, in betterlite-logging logging_success/response_cost.rs next to B10453's full-reply step, with
+  tests in its tests. complete_stream (handler.rs, at 290 lines, so it only calls the step) runs them after it stores
+  the complete response and before the payload: B10453's header surfacing, then the cost, then the merge. The async
+  path awaits the port, the sync path polls it once as B10453's full-reply step does.
+
+
+  The recorder's ports. The cost_recording oracle helper already wraps the three production functions CostRecorder's
+  other ports stand for (tools/oracle/src/helpers/core_ops/cost_recording/providers.rs); move each wrapper once into
+  the crate that owns its function, and the helper and the server both call it: GenerateContentConversion over
+  betterlite-vertex gemini_response::complete::transform_response in gemini_response/cost_conversion.rs (declare it in
+  gemini_response.rs); VertexRegionNormalizer as `CatalogRegions<'catalog> { catalog: &'catalog ModelCatalog }` over
+  endpoint_target::region::select_region in endpoint_target/cost_region.rs (declare it in endpoint_target.rs);
+  MantleRegionResolver over betterlite-bedrock mantle_inputs::region::resolve_region with its MantleGlobals in
+  mantle_inputs/cost_region.rs (declare it in mantle_inputs.rs). CatalogRegions borrows a catalog for one call, so it
+  holds no copy that a cost map reload would leave stale. Add a public entry for the hidden cost diagnostic next to
+  CostRecorder::record in betterlite-core cost/recording (diagnostics.rs is at 300 lines, so in a new
+  recording/hidden.rs declared in recording.rs): _record_zero_cost_diagnostic with the hidden params' model_id as the
+  router id when none was given (L1860-L1866).
+
+
+  The production port, in cost_service/success_cost.rs (declare it in cost_service.rs) with tests in
+  success_cost/tests.rs. `ProxySuccessCost` holds the cost slot's `Arc<CostService>` (B10435 makes the slot hold an
+  Arc), an `Arc<dyn BillingTokenCounter>` that is spend/estimates/counter.rs's TokenizerCounter over the counter of
+  the ChatCalls in B9946's router_calls slot, the vertex settings (config.sections.vertex_credential_sources), a
+  MantleGlobals and the PTU flag. The MantleGlobals comes from betterlite-provider bedrock_dispatch/runtime.rs's
+  mantle_globals. It reads only the mantle settings of the Globals it takes, so make it pub and let it take
+  `&bedrock_mantle_inputs::Settings`; its three callers (wire.rs once, urls.rs twice) pass `&runtime.globals.mantle`,
+  and the cost port passes config.sections.bedrock_mantle_inputs with RegionInputs from
+  config.sections.bedrock_aws_endpoints (aws_region_name, aws_region, no session region), the environment values
+  resolve_mantle_region falls back to (bedrock_mantle/common_utils.py L48-L64). The PTU flag is
+  config.sections.deployment_construction.ptu_cost_attribution, resolved at load with load_ptu_cost_flag. Each call
+  loads the snapshot from the service lookup's store (B10411's `model_cost`), builds CatalogRegions over its catalog,
+  B10468's ServiceCost over the service and the counter, and a CostRecorder with the service's CatalogLookup as
+  lookup and inference, then records the result: a Chat or Embeddings result as B10452's RecordResponse::Body with
+  answer_kind of the log's call type, an Other result as RecordResponse::Json, with cache_hit, litellm_model_name and
+  router_model_id None, as the helper calls _response_cost_calculator(result=...). hidden_cost runs the recorder's
+  new diagnostic entry.
+
+
+  Wiring. server/logging_start.rs builds `Some(ProxySuccessCost)` from the ServerState when the cost slot and the
+  router_calls slot's ChatCalls are both Ok, and None otherwise, in place of the None B10453 passes. Both callers of
+  the logging start hand the state: application() (server.rs is at 305 lines, so it only passes `&state`) and
+  start_logging_empty. state/logging_wiring.rs's Slot::wiring falls back to that one for a state no install reached,
+  and B10444's test states are such states. The callback replayer and betterlite-python's realtime lifecycle keep
+  None.
+
+
+  Tests. response_cost stream tests, names starting `success_cost_stream_`: an assembled stream is priced on the sync
+  and the async path; a cache hit stream writes 0.0 on the async path without the port; a stream whose port answers
+  None stores null; the merged metadata hidden params carry the log's cost when the response's own is null and keep
+  the response's own otherwise. cost_service/success_cost tests, names starting `proxy_success_cost_`, through
+  logging_wiring::Slot::wiring on a test ServerState and the wiring's success handler: a gpt-4o chat reply with usage
+  logs a standard logging payload whose response_cost is above zero and leaves a cost_breakdown on the state; a reply
+  whose hidden params carry response_cost 0.5 logs 0.5 without a calculation; a cache hit logs 0.0; a bedrock_mantle
+  call takes its region from aws_region_name; a state whose cost slot holds an error builds the handler with None.
+  Unit tests beside the three moved adapters: a generateContent body converts to a chat usage, CatalogRegions picks a
+  supported region from the catalog it is handed, a mantle api_base host names its region. The cost_recording helper
+  cases still pass over the moved adapters.
+scope:
+  paths:
+  - crates/betterlite-logging/src/logging_success/response_cost.rs
+  - crates/betterlite-logging/src/logging_success/response_cost/**
+  - crates/betterlite-logging/src/logging_success/handler.rs
+  - crates/betterlite-core/src/cost/recording.rs
+  - crates/betterlite-core/src/cost/recording/hidden.rs
+  - crates/betterlite-core/src/cost/recording/tests/**
+  - crates/betterlite-vertex/src/gemini_response.rs
+  - crates/betterlite-vertex/src/gemini_response/cost_conversion.rs
+  - crates/betterlite-vertex/src/gemini_response/cost_conversion/**
+  - crates/betterlite-vertex/src/endpoint_target.rs
+  - crates/betterlite-vertex/src/endpoint_target/cost_region.rs
+  - crates/betterlite-vertex/src/endpoint_target/cost_region/**
+  - crates/betterlite-bedrock/src/mantle_inputs.rs
+  - crates/betterlite-bedrock/src/mantle_inputs/cost_region.rs
+  - crates/betterlite-bedrock/src/mantle_inputs/cost_region/**
+  - crates/betterlite-provider/src/bedrock_dispatch/runtime.rs
+  - crates/betterlite-provider/src/bedrock_dispatch/wire.rs
+  - crates/betterlite-provider/src/bedrock_dispatch/urls.rs
+  - crates/betterlite-server/src/cost_service.rs
+  - crates/betterlite-server/src/cost_service/success_cost.rs
+  - crates/betterlite-server/src/cost_service/success_cost/**
+  - crates/betterlite-server/src/server.rs
+  - crates/betterlite-server/src/server/logging_start.rs
+  - crates/betterlite-server/src/server/logging_start/**
+  - crates/betterlite-server/src/state/logging_wiring.rs
+  - tools/oracle/src/helpers/core_ops/cost_recording.rs
+  - tools/oracle/src/helpers/core_ops/cost_recording/providers.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2806-L2813
+  why: The sync body prices an assembled stream.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3321-L3351
+  why: The async body prices an assembled stream, 0.0 on a cache hit and null on an error.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2370-L2393
+  why: _merge_hidden_params_from_response_into_metadata.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1852-L1868
+  why: The hidden cost the calculator takes and the router id its diagnostic gets.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L496-L533
+  why: The Vertex location and Bedrock Mantle region the recorder's ports resolve.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock_mantle/common_utils.py#L48-L64
+  why: resolve_mantle_region and the environment values it falls back to.
+dod:
+- text: An assembled stream is priced on both success paths and its hidden params merge into the metadata with the cost.
+  proof: [stream-tests]
+- text: >-
+    The logging wiring's success handler prices a served reply through CostRecorder over B10468's ServiceCost, so its
+    standard logging payload carries the response cost and the state its cost breakdown.
+  proof: [proxy-cost-tests]
+- text: >-
+    The Gemini conversion, Vertex region and Mantle region ports live once in betterlite-vertex and betterlite-bedrock,
+    and the cost_recording helper calls them.
+  proof: [port-tests, regressions]
+- text: The logging, recording, Bedrock dispatch and server wiring tests still pass.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: stream-tests
+    why: An assembled stream is logged without its cost or without the merged hidden params.
+    run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::response_cost::tests::success_cost_stream_/)'
+  - id: proxy-cost-tests
+    why: The wiring builds the success handler without the production cost port, or the port prices through anything but the recorder.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::success_cost::tests::proxy_success_cost_/)'
+  - id: port-tests
+    why: A recorder port is missing from its crate or the helper keeps its own copy.
+    run: >-
+      test -z "$(grep -nE 'impl (GenerateContentConversion|VertexRegionNormalizer|MantleRegionResolver) for' tools/oracle/src/helpers/core_ops/cost_recording/providers.rs)"
+      && cargo nextest run --locked -p betterlite-vertex --no-tests=fail -E 'test(/^gemini_response::cost_conversion::/) | test(/^endpoint_target::cost_region::/)'
+      && cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^mantle_inputs::cost_region::/)'
+  - id: regressions
+    why: The stream branches, the moved ports, the mantle_globals signature or the wiring broke a logging, recording, Bedrock dispatch or server test.
+    run: >-
+      test -s crates/betterlite-server/src/cost_service/success_cost.rs
+      && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::/) | test(/^logging_service_events::/)'
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^cost::recording::/)'
+      && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^cost_service::/)'
+      && cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops -- tools/oracle/cases/helpers/cost-recording/*.yaml
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The full-reply step, the port and the None every other builder passes: B10453. The recorder's Body input: B10452. ServiceCost: B10468."
+- "The stream branches' baseline cache estimate (L3353, _prepare_baseline_cache_estimate): B342."
+- "A cost port for betterlite-python's realtime lifecycle and for the callback replayer: no task owns the first; the replayer's row carries its stored cost."
+- "Helper cases for the stream branches: LiteLLM reaches them only through the full success bodies, and B250's logging_success helper drives those with these functions patched out, so the in-process tests cover them. The full-reply rules have B10453's cases and the prices B10468's."
+pitfalls:
+- "Slot::wiring holds its mutex while start_logging_empty builds; build the ProxySuccessCost before it takes the lock, since a router_calls slot build that reaches back into Slot::wiring would wait on itself."
+- "The sync body calls the calculator with no cache check of its own (L2810); the calculator reads the stored cache_hit itself, so a sync cache hit still answers 0 through the port."
+- "The merge copies the hidden params and fills response_cost only when the copy's own is null and the log's is not; it never touches the response's own map."
+- "Load the snapshot once per call and build CatalogRegions from it; never keep a ModelCatalog in ProxySuccessCost."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

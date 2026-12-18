@@ -1,0 +1,116 @@
+id: B10466
+title: The router runs the encrypted content affinity check from startup config and from runtime optional_pre_call_checks updates
+description: >-
+  LiteLLM's Router.__init__ calls add_optional_pre_call_checks when optional_pre_call_checks is set (router.py
+  L1222-L1224), which calls _add_encrypted_content_affinity_check (L2255-L2298): when the list names
+  encrypted_content_affinity, or model_group_affinity_config names it for some group, it builds one
+  EncryptedContentAffinityCheck (router_utils/pre_call_checks/encrypted_content_affinity_check.py L59-L392), ORs
+  enable_global_affinity into an existing one, and moves it in front of DeploymentAffinityCheck in both callback lists.
+  Its async_filter_deployments (L304) runs inside async_callback_filter_deployments (router.py L8715-L8748) in that
+  list order: it pins a follow-up Responses request to the deployment whose encrypted items it carries, strips items
+  other deployments cannot read, and sets litellm_metadata.encrypted_content_affinity_enabled, which the response
+  path reads to encode item ids. A list without optional_pre_call_checks never builds it, even when a group names it.
+  It is runtime-toggleable (L445-L451), so set_optional_pre_call_checks removes it when a later list leaves it out.
+  B930 ported the filter (crates/betterlite-router/src/responses_affinity/, AffinityCheck::filter over
+  AffinitySettings), but nothing builds AffinitySettings or calls the filter in production, at startup or later.
+  Paths without a crate are under crates/betterlite-router/src/.
+
+
+  Filter in the route. RouteServices (router_core/services.rs) gains `responses_affinity(&self) ->
+  Option<&AffinitySettings>`, default None. B10417's callback filter function (router_core/pipeline/
+  callback_filters.rs) runs the encrypted content filter first, before DeploymentAffinity, PromptAffinity and the
+  budget filter, as LiteLLM moves the check ahead. The filter rewrites the request in place (B930's History borrows
+  the input, the messages, litellm_metadata and the pinned flag mutably), while the pipeline reads its request
+  immutably, so RouteRequest gains `affinity: Option<&'request std::sync::Mutex<AffinityRequest>>`, where
+  AffinityRequest (responses_affinity/history.rs) owns those four parts; the filter step locks it only for the
+  synchronous AffinityCheck::filter call, with the router's CatalogLookup and the credential snapshot the route already
+  has. B8630's and B8631's selection adapters (betterlite-router-ports completion_ports and call_ports) build the
+  AffinityRequest from the request map before they route and write its four parts back into the map after, so the
+  call and the router's fallback copy see the stripped history.
+
+
+  Startup and runtime. The server builds AffinitySettings in routing/router_core/optional_checks.rs (B10464's
+  OptionalChecks) from config.sections.deployment_affinity (optional_pre_call_checks and model_group_affinity_config):
+  enable_global_affinity when the list names encrypted_content_affinity, the group config as given, and the check
+  only when optional_pre_call_checks is set and either enables it. On a reconciled applied list, encrypted_content_affinity
+  follows EnabledChecks::replace: dropped when the list leaves it out, rebuilt with enable_global_affinity ORed in when
+  it names it. RouterServices answers responses_affinity only while the check exists.
+
+
+  Tests. responses_affinity tests named `request_parts_`: an AffinityRequest round-trips the four parts a filter
+  edits. router_core tests named `encrypted_affinity_`: a services fake with settings pins a request whose input
+  carries a deployment's encrypted marker to that deployment, before a deployment affinity pin, and writes the enabled
+  flag into the request's metadata. Server routing::router_core::optional_checks tests named `encrypted_affinity_`:
+  a config naming it builds the check, a group-only config without optional_pre_call_checks does not, an applied list
+  without it drops it and one naming it again rebuilds it. completion_ports tests named `encrypted_affinity_`: the
+  adapter writes the stripped input and the flag back into the request map.
+scope:
+  paths:
+    - crates/betterlite-router/src/responses_affinity/history.rs
+    - crates/betterlite-router/src/responses_affinity/tests.rs
+    - crates/betterlite-router/src/responses_affinity/tests/**
+    - crates/betterlite-router/src/router_core/services.rs
+    - crates/betterlite-router/src/router_core/route.rs
+    - crates/betterlite-router/src/router_core/pipeline.rs
+    - crates/betterlite-router/src/router_core/pipeline/**
+    - crates/betterlite-router/src/router_core/tests.rs
+    - crates/betterlite-router/src/router_core/tests/**
+    - crates/betterlite-router-ports/src/completion_ports.rs
+    - crates/betterlite-router-ports/src/completion_ports/**
+    - crates/betterlite-router-ports/src/call_ports.rs
+    - crates/betterlite-router-ports/src/call_ports/**
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/routing/router_core/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2255-L2298
+    why: _add_encrypted_content_affinity_check, its enable rule, the OR and the move before deployment affinity.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1222-L1230
+    why: Startup builds it only through add_optional_pre_call_checks, so a group-only config never does.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8715-L8748
+    why: The callback filters run in list order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pre_call_checks/encrypted_content_affinity_check.py#L59-L392
+    why: The check, its settings and async_filter_deployments.
+dod:
+  - text: >-
+      The route runs the encrypted content filter first among the callback filters, and the selection adapters carry
+      the history it rewrites back into the request.
+    proof: [route-tests, adapter-tests]
+  - text: >-
+      The server builds the check from startup config as LiteLLM does and follows runtime optional_pre_call_checks
+      updates.
+    proof: [server-tests]
+  - text: The responses affinity, router core, adapter and server routing tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: route-tests
+      why: the filter is not in the route, runs after another callback filter, or loses its request edits
+      run: grep -q 'fn responses_affinity' crates/betterlite-router/src/router_core/services.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_core::/) & test(/encrypted_affinity_/)'
+    - id: adapter-tests
+      why: the adapters do not hand the history to the route or drop its edits
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) & test(/encrypted_affinity_/)'
+    - id: server-tests
+      why: the check is built where LiteLLM would not, missing where it would, or ignores a runtime list
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::optional_checks::/) & test(/encrypted_affinity_/)'
+    - id: regressions
+      why: the new request part or the filter order broke an existing test
+      run: >-
+        grep -q 'fn responses_affinity' crates/betterlite-router/src/router_core/services.rs
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^responses_affinity::/) | test(/^router_core::/)'
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) | test(/^call_ports::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::/) | test(/^app::inference::router_completion::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The filter's own logic: B930. The callback filter order for the other checks: B10417. OptionalChecks and the applied list: B10464 and B10438."
+  - "The Responses routes moving onto the router, which carries the HTTP cases: B10421 and B10430."
+pitfalls:
+  - "Hold the AffinityRequest lock only for the synchronous filter call; nothing in the filter awaits."
+  - "A group that names encrypted_content_affinity enables nothing unless optional_pre_call_checks is set, as Router.__init__ calls add_optional_pre_call_checks only then."
+  - "enable_global_affinity only ORs in on an existing check; a list that names it again never turns it off."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

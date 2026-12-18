@@ -30,6 +30,9 @@ description: >-
   B1100 registers routes/batch.rs as a stub, so fill only crates/betterlite-server/src/routes/batch.rs and leave routes.rs and state.rs as they are.
 
   Booted case from B036. Add providers/xai-mistral/batch-poll-cancel-content: a native batch of B036's providers created at /{provider}/v1/batches, /v1/batches or /batches, polled at /{batch_id:path}, cancelled at /{batch_id:path}/cancel and its output read at /files/{file_id:path}/content (B1033's content route), with B1139's ordered steps and the same upstream and error comparisons as B036's other cases.
+
+
+  Credential fallbacks: a call that leaves its Azure base, version or key, its Vertex project, location or credentials, or the Anthropic batch base or key unset reads them through ResourceSdkSettings' async azure_credentials, vertex_target and vertex_credential_text over Shared.live_secrets (B10479), never the section's environment fields.
 scope:
   paths:
   - crates/betterlite-server/src/routes/batch.rs

@@ -95,7 +95,7 @@ out_of_scope:
   - "The routes' answer to the error (429, error.type, retry-after) and the HTTP cases router-cooldowns/auth-failure-cools-the-deployment and disabled-cooldowns-keep-calling: B10418 for chat, B10419 for completions and embeddings."
   - "Stamping the picked deployment on the request's logging state: B9946's target, per attempt, as LiteLLM's wrapper updates the logging object."
   - "The production service and the awaited read: B10403. Feeding it from request logging: B10404."
-  - "The health filter before the cooldown read: the production health state is not wired (B10402's out_of_scope)."
+  - "The health filter before the cooldown read: B10437 wires the production health cache into the route's health inputs after this task."
 pitfalls:
   - "The cooling list in the message covers every deployment of the router, the minimum cooldown only the group's ids; B10403's local reads already split them, so call them rather than reading the cache again."
   - "RouterError's size is checked by clippy's result_large_err at 128 bytes; box the new field."

@@ -27,9 +27,14 @@ description: >-
   streaming.rs, a chat-backed model through the completion bridge) and the embeddings route's (routes/embeddings/
   provider_route.rs, vertex.rs). Move that code out of the route handlers into functions both the executor and the
   route's direct branch call, never a copy. A JSON answer is GenericOutcome::Json with its `_hidden_params` (model_id,
-  api_base, additional_headers from the provider headers, _response_ms); a text completion stream is
-  GenericOutcome::Stream over its chunks; a provider failure is GenericError::Failed with FailureCause::Class, as
-  B8631 maps a LiteLLM exception.
+  api_base, additional_headers from the provider headers and `_response_ms`, the provider call's own time); then the
+  executor runs B10435's AttemptMetadata (app/inference/attempt_metadata.rs) on that map with the GenericRequest
+  arguments, the call type and the call's start and end and the GenericRequest's logging handle (B10434's field), which
+  writes litellm_call_id, litellm_model_name, response_cost and the timings. A text completion stream is
+  GenericOutcome::Stream over its chunks, with the step run on its hidden params the same way; a provider failure is GenericError::Failed with FailureCause::Class, as
+  B8631 maps a LiteLLM exception. Its GenericFailure carries the provider's response headers in `response_headers`
+  (B10457), so the embeddings failure answers them through handle_llm_api_exception; the existing embeddings
+  upstream-400, upstream-custom-type and rate-limit-error cases prove it.
 
 
   Routes. Each route builds `MessagesCallSteps::new("atext_completion" or "aembedding", parts)` per request with the
@@ -40,24 +45,33 @@ description: >-
   `calls.single.async_call(model, AsyncCall::TextCompletion(prompt), data)` with the data's prompt, and "aembedding"
   calls it with `AsyncCall::Embedding(input)`; GenericOutcome and GenericError map to MessagesOutcome and
   MessagesCallError as B10196 maps them. The routes render a Message or a Stream as they render their answers today,
-  with the headers from the hidden params (B10418's success_headers reads them; reuse it), and a failure through
-  B10178's handle_llm_api_exception, so a cooled group answers 429 with retry-after. Delete both read_through.rs
+  with the headers from the hidden params (B10418's success_headers reads them; reuse it). A failure answers through
+  the failure exit B10350 built for each route: embeddings through B10178's handle_llm_api_exception, so a cooled
+  group answers 429 with retry-after, and completions through its own failure response, which at the pin carries
+  only the call id header (proxy_server.py L12258-L12273), so a cooled group answers 429 without retry-after. Delete
+  both read_through.rs
   pick functions and the routes' B023 Scope::pick calls; scoped weights ride in `_router_weights` (B10425).
 
 
-  Not built here. A completions or embeddings failure has no request logging state on main (B10405's old
-  out_of_scope said so), so these executors stamp no logging state and run no failure handlers per attempt; a failed
-  embedding therefore cools nothing, as on main. When those routes gain failure logging, the executors get the
-  handle the way B9946's chat target does.
+  The request's state on every attempt. Each route builds a LoggingHandle from the state Arc B10350 shares with its
+  exits, the chat route's way (the Arc, a fresh CorrelationContext, an empty deferred slot), passes it when it builds
+  the router routing, and both route_call arms hand the routing's handle to async_call. B10434's wrapper then stamps
+  each attempt's deployment on the request's state and logs a failed attempt once, as LiteLLM's wrapper does on the
+  litellm_logging_obj base_process_llm_request puts in the data (utils.py L1976-L2018, L2208-L2224). The routes' own
+  success and failure exits stay B10350's.
 
 
   Tests. routes::completions::tests and routes::embeddings::tests named `router_`, with a ServerState from a
   config.yaml against a betterlite_http_fixture mock upstream: a deployment added to the live router after startup
   serves the route; one deployment with router_settings num_retries 1 whose upstream answers 500 then 200 answers 200
-  with x-litellm-attempted-retries 1; a group whose deployments all cool answers 429 with retry-after; a streamed
+  with x-litellm-attempted-retries 1; a group whose deployments all cool answers 429, with retry-after on embeddings
+  and without it on completions; a streamed
   text completion through the router reaches the client. app::inference::router_calls tests named `text_executors_`
   check the two names, that an executor uses the startup deployment for a config row's model_info.id, and its answer
-  carries _hidden_params.
+  carries _hidden_params. Route tests named `router_logging_`, with the production failure dependencies: a first attempt
+  that answers 500 is logged once with the first deployment's model_info before the second answers; a single
+  deployment whose upstream answers 401 is cooled through B10404's listener, so the next call answers 429 with no
+  upstream request; B10350's success log of a served call carries the picked deployment's model_info.id.
 
 
   HTTP cases in tools/oracle/cases/routing/router-single-calls/, with general_settings.master_key,
@@ -66,6 +80,18 @@ description: >-
   embedding-fallback (groups primary and backup with openai text-embedding deployments, num_retries 0, fallbacks
   [{primary: [backup]}], upstream 500 then 200; compare status, the data list and x-litellm-attempted-fallbacks).
   Ignore generated ids and times, each with a why.
+
+
+  HTTP cases in tools/oracle/cases/routing/router-single-call-cooldowns/, each with general_settings.master_key, one
+  deployment at {{upstream}} with model_info.id set, router_settings num_retries 0 and a float cooldown_time of 30.0:
+  the first call's upstream answers 401 and the second call gets the no-deployment answer with no upstream call, since
+  _should_retry(401) is false and a 401 cools at once (cooldown_handlers.py L413-L414). embedding-auth-failure-cools
+  sends openai/text-embedding-3-small on /v1/embeddings and compares the status, error.type, error.code, error.param,
+  the retry-after header and the upstream request count; completion-auth-failure-cools sends
+  text-completion-openai/gpt-3.5-turbo-instruct on /v1/completions and compares the same fields; there both sides answer
+  without retry-after, since the completions handler raises a ProxyException carrying only the call id header
+  (proxy_server.py L12258-L12273). Both ignore /error/message, since NoDeployment prints its list with Rust's Debug quotes where
+  Python prints repr (rule errors-match-litellm).
 scope:
   paths:
   - crates/betterlite-server/src/routes/completions.rs
@@ -79,6 +105,7 @@ scope:
   - crates/betterlite-server/src/app/inference/router_routing.rs
   - crates/betterlite-server/src/app/inference/router_routing/**
   - tools/oracle/cases/routing/router-single-calls/**
+  - tools/oracle/cases/routing/router-single-call-cooldowns/**
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12105-L12397
@@ -96,7 +123,8 @@ dod:
   proof: [executor-tests]
 - text: >-
     Both routes run route_request through MessagesCallSteps and the router's single calls, so a routed call retries,
-    falls back, skips cooling deployments and serves a deployment added after startup.
+    falls back, skips cooling deployments and serves a deployment added after startup, and each attempt logs on the
+    request's state, so a failed attempt cools its deployment.
   proof: [route-tests, oracle]
 - text: Neither route picks a deployment itself, and their other tests and the chat tests still pass.
   proof: [no-route-pick, regressions]
@@ -110,6 +138,7 @@ checks:
     why: A route still picks outside the router, or drops the router's retries, fallbacks or cooldown answer.
     run: >-
       test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-single-calls)"
+      && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-single-call-cooldowns)"
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::router_/)'
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::router_/)'
   - id: no-route-pick
@@ -126,10 +155,15 @@ checks:
 oracle_cases:
 - tools/oracle/cases/routing/router-single-calls/completion-retry.yaml
 - tools/oracle/cases/routing/router-single-calls/embedding-fallback.yaml
+- tools/oracle/cases/routing/router-single-call-cooldowns/embedding-auth-failure-cools.yaml
+- tools/oracle/cases/routing/router-single-call-cooldowns/completion-auth-failure-cools.yaml
+- tools/oracle/cases/embeddings/upstream-400.yaml
+- tools/oracle/cases/embeddings/upstream-custom-type.yaml
+- tools/oracle/cases/embeddings/rate-limit-error.yaml
 deviations: []
 out_of_scope:
 - "The chat route and the router routing's signature: B10418. The target's deployment resolution and the one RouterCalls: B9946."
-- "Per-attempt failure logging on these two routes: no task owns their failure exits yet; until then a completions or embeddings failure cools nothing, as on main."
+- "The failure exits of both routes: B10350. The handle in the SDK's generic calls and the attempt wrapper: B10434. The metadata step itself: B10435."
 - "The router's single-call logic: B8352. Its adapters: B8631."
 pitfalls:
 - 'RouterSingleCalls binds `prompt` and `input` from the AsyncCall it is given; pass them from the data and leave the rest of the data as the request, or the call sends them twice.'

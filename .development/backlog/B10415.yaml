@@ -2,7 +2,7 @@ id: B10415
 milestone: M8 platform
 title: presidio as a proxy callback name, and the legacy guardrail hooks over the booted proxy
 status: todo
-depends_on: [B10414, B106, B107, B8850, B8613, B8666, B9463, B3681]
+depends_on: [B10414, B106, B107, B8850, B8613, B8666, B9463, B3681, B10474]
 file: tasks/B10415-presidio-callback-legacy-hooks.yaml
 covers: []
 parent: null

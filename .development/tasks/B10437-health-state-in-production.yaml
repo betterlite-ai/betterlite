@@ -1,0 +1,187 @@
+id: B10437
+title: The server keeps one deployment health cache over the shared routing store, the health loop writes it, and routes and listings read it
+description: >-
+  LiteLLM's Router builds one DeploymentHealthCache over the router cache in __init__ (router.py L1070-L1073). The
+  background health loop writes it after every cycle through _write_health_state_to_router_cache (proxy_server.py
+  L4381-L4466, called at L4676), and two readers await it: the route drops unhealthy deployments before the cooldown
+  read (_async_filter_health_check_unhealthy_deployments, router.py L14523-L14566, called at L13049-L13054), and the
+  healthy-only listings hide models whose every deployment is unhealthy (async_get_fully_unhealthy_model_names,
+  L11769-L11818, read by /v1/model/info at proxy_server.py L16257). betterlite has every piece but the production
+  instances. B307's DeploymentHealthCache (crates/betterlite-router/src/cooldown_state/health.rs) has only fakes for
+  its SharedHealth tier (cooldown_state/shared.rs) and no production builder; B8388's write_health_state
+  (crates/betterlite-server-ops/src/health_router_state.rs, async with B10402's SetCooldown after B10402) has no
+  production HealthStateWriter (crates/betterlite-server/src/health_shared/health_state.rs); the route's health filter
+  reads RouteServices::health_inputs, which no server RouterServices overrides, so it answers HealthInputs::NONE; and
+  /v1/model/info answers the listing with `NoHealth` (crates/betterlite-server/src/routes/model_info_v1/effects.rs
+  L39-L49). This task builds the one cache, its Redis tier, the writer and both readers. Paths without a crate are
+  under crates/betterlite-router/src/.
+
+
+  Shared tier. LiteLLM reads the snapshot from Redis for the merge (_read_shared_health_snapshot, a miss or an open
+  breaker answering None) and through the router DualCache for the reads, and writes it with set_cache and an
+  int(staleness * 1.5) TTL (router_utils/health_state_cache.py L31-L124). A Redis read cannot be synchronous here, so
+  SharedHealth keeps one awaited read that returns a boxed Send future of Option<HealthSnapshot> in place of read and
+  read_raw, and its write returns a boxed Send future as B10403 made SharedCooldowns::write. DeploymentHealthCache's
+  set_states and unhealthy await it; unhealthy_now goes, since its one remaining reader, the oracle probe tools/oracle/src/router_probes/cooldown_state/scenario.rs
+  (L135, L173), can await unhealthy instead and nothing in the crates calls it; its tests
+  move to unhealthy, since betterlite's one async route stage serves the sync selection too. In
+  cooldown_state/health_store.rs (declare `pub mod health_store;` in cooldown_state.rs) write `StoreHealth { store:
+  Option<Arc<RoutingStateStore>> }` implementing SharedHealth over B10403's RoutingStateStore methods: the read is
+  batch_get_json of the one key health::CACHE_KEY (a value that does not decode answers None with B10403's warning,
+  as LiteLLM keeps only a dict), the write is set_json with the TTL set_states computed and logs a failure as a
+  warning, as DualCache swallows a failed Redis set. With `store: None` the read answers None and the write does
+  nothing. Update the fakes: cooldown_state/tests/support.rs MemoryHealth, server-ops health_router_state/tests.rs
+  RecordingHealth and the oracle probe's FakeHealth (tools/oracle/src/router_probes/cooldown_state/store.rs and
+  scenario.rs).
+
+
+  One cache. io_token_limits::Runtime (crates/betterlite-server/src/routing/io_token_limits.rs) gains `pub(crate)
+  health: Arc<DeploymentHealthCache>`, built in Runtime::new beside B10403's cooldown service with
+  config.sections.cooldown_state.staleness_threshold, `StoreHealth { store: remote.clone() }` and the wall clock.
+
+
+  Route filter. RouteServices::health_inputs (router_core/services.rs) returns a boxed Send future of HealthInputs,
+  and B10403's async cooldown stage (context/cooldown_state.rs) awaits it before the cooldown read. In
+  crates/betterlite-server/src/routing/router_core.rs add `with_health(self, health: Arc<DeploymentHealthCache>,
+  settings: HealthRouting settings) -> Self` beside B10403's with_cooldowns. Its health_inputs answers enabled from
+  config.sections.cooldown_state.enable_health_check_routing, has_allowed_fails_policy from
+  config.sections.cooldown_decisions.allowed_fails_policy being set, scoped_groups from
+  config.sections.health_probe_policy.model_groups, and the unhealthy ids from the cache's awaited read, which it
+  makes only when the filter can drop something (enabled, and no allowed_fails_policy or a scoped group list), as
+  LiteLLM returns before the read. Every place that builds a RouterServices with with_cooldowns also calls with_health
+  over the Runtime's cache, B10405's selection in app/inference/router_completion included.
+
+
+  Writer. In crates/betterlite-server/src/routing/cooldown_state/health_writer.rs (declare it in
+  routing/cooldown_state.rs) write `RouterHealthWriter` implementing HealthStateWriter over the Runtime's health cache,
+  its RouterCounters as the CounterSink, its CooldownPolicyService as the SetCooldown, `state.shared.router`, the
+  router Settings from routing::cooldown_state::cooldown_settings with the router's cooldown time (the policy
+  cooldown_time B10403's cooldown_policy resolves, LiteLLM's llm_router.cooldown_time) and
+  config.sections.model_visibility. Its write answers at once while the handle holds no router (LiteLLM's `llm_router
+  is None`), otherwise takes one catalog snapshot and its lookup, builds B10402's RouterState and awaits
+  write_health_state, never holding the snapshot's lock across the await. `pub fn health_writer(state: &ServerState)
+  -> Option<Arc<dyn HealthStateWriter>>` answers None without a routing Runtime. The background loop that runs in
+  production takes it as BackgroundHealthLoop.health_state; see out_of_scope for who passes it.
+
+
+  Listing. Replace NoHealth in routes/model_info_v1/effects.rs with a RouterHealth implementation over the Runtime's
+  cache and the mounted router: it awaits the cache's read and answers
+  cooldown_state::filter::fully_unhealthy_model_names over the router's deployments, the unhealthy ids and whether an
+  allowed_fails_policy is set; without a Runtime or a router it answers the empty set, as LiteLLM fails open. Drop
+  the `mutants::skip` on hidden_unhealthy, since the reader now answers something a test can see.
+
+
+  Tests. cooldown_state/tests/health_store.rs (declared in cooldown_state/tests.rs, names start with
+  `health_store_`) over routing_state_store's fake Redis: a snapshot written by set_states on one cache is read by a
+  second cache over the same fake Redis; a key holding text that is not a snapshot reads as None and set_states falls
+  back to the local copy; `store: None` keeps the snapshot in memory. context::cooldown_state tests: an awaited
+  health_inputs naming one candidate unhealthy drops it, and every candidate unhealthy keeps the pool. Server tests:
+  routing::router_core tests named `health_` check that a deployment the Runtime's cache marks unhealthy is dropped
+  by a server route's cooldown stage with enable_health_check_routing on and kept with it off or with an
+  allowed_fails_policy and no scoped groups; routing::cooldown_state tests named `health_writer_` drive
+  RouterHealthWriter over a ServerState with a two-deployment router: an unhealthy endpoint with a 401 probe failure
+  lands in the cache, counts one minute failure in the Runtime's counters and cools the deployment through the
+  Runtime's service, and an empty handle writes nothing; routes::model_info_v1 tests named `healthy_only_` check that
+  `?healthy_only=true` hides a group whose every deployment the cache marks unhealthy.
+scope:
+  paths:
+    - crates/betterlite-router/src/cooldown_state.rs
+    - crates/betterlite-router/src/cooldown_state/**
+    - crates/betterlite-router/src/router_core/services.rs
+    - crates/betterlite-router/src/router_core/tests/support.rs
+    - crates/betterlite-router/src/context/cooldown_state.rs
+    - crates/betterlite-router/src/context/cooldown_state/**
+    - crates/betterlite-server-ops/src/health_router_state.rs
+    - crates/betterlite-server-ops/src/health_router_state/**
+    - crates/betterlite-server/src/routing/io_token_limits.rs
+    - crates/betterlite-server/src/routing/io_token_limits/**
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/routing/router_core/**
+    - crates/betterlite-server/src/routing/cooldown_state.rs
+    - crates/betterlite-server/src/routing/cooldown_state/**
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/**
+    - crates/betterlite-server/src/routes/model_info_v1/effects.rs
+    - crates/betterlite-server/src/routes/model_info_v1/world.rs
+    - crates/betterlite-server/src/routes/model_info_v1/tests.rs
+    - tools/oracle/src/router_probes/cooldown_state/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/health_state_cache.py#L31-L124
+    why: The snapshot's shared read, the merge, the write with its TTL and the two reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14523-L14566
+    why: The route's health filter, its gates and its safety net.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13049-L13054
+    why: The route awaits the health filter before the cooldown read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11769-L11818
+    why: async_get_fully_unhealthy_model_names, the listing's read of the same cache.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4381-L4466
+    why: _write_health_state_to_router_cache, which the writer reaches through write_health_state.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1070-L1073
+    why: The one cache, built with health_check_staleness_threshold or the default interval times the multiplier.
+dod:
+  - text: >-
+      The health snapshot lives in memory and, when router_settings names a Redis, in the shared routing store, and a
+      second cache over the same store reads what the first wrote.
+    proof: [health-store-tests]
+  - text: >-
+      The route's cooldown stage awaits health_inputs, and a server route drops a deployment the Runtime's cache marks
+      unhealthy only when health check routing is on and LiteLLM's gates let the filter run.
+    proof: [route-filter-tests, server-filter-tests]
+  - text: >-
+      RouterHealthWriter writes the loop's results into the Runtime's cache and, with health check routing on, counts
+      the minute failure and cools through the Runtime's service; health_writer answers it for a server with a
+      routing Runtime.
+    proof: [writer-tests]
+  - text: /v1/model/info with healthy_only hides a model whose every deployment the cache marks unhealthy.
+    proof: [listing-tests]
+  - text: The cooldown state, health write and router core tests and the cooldown-state oracle cases still pass.
+    proof: [regressions, oracle]
+checks:
+  optional: [mutants]
+  commands:
+    - id: health-store-tests
+      why: the shared health tier is missing, reads a foreign value as a snapshot, or loses the local fallback
+      run: test -s crates/betterlite-router/src/cooldown_state/health_store.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_state::tests::health_store::/)'
+    - id: route-filter-tests
+      why: the cooldown stage still reads health synchronously or drops the safety net
+      run: test -z "$(grep -n 'fn unhealthy_now' crates/betterlite-router/src/cooldown_state/health.rs)" && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^context::cooldown_state::/) | test(/^router_core::/)'
+    - id: server-filter-tests
+      why: no server RouterServices reads the Runtime's health cache, or it ignores a gate
+      run: grep -q 'fn with_health' crates/betterlite-server/src/routing/router_core.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::tests::health_/)'
+    - id: writer-tests
+      why: the production writer is missing, writes another cache, or skips the counter or the cooldown
+      run: test -s crates/betterlite-server/src/routing/cooldown_state/health_writer.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::cooldown_state::tests::health_writer_/)'
+    - id: listing-tests
+      why: the listing still reads no health state
+      run: test -z "$(grep -n 'struct NoHealth' crates/betterlite-server/src/routes/model_info_v1/effects.rs)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_info_v1::tests::healthy_only_/)'
+    - id: regressions
+      why: the awaited shared tier broke the cooldown state, the health write or a server routing test
+      run: >-
+        test -s crates/betterlite-router/src/cooldown_state/health_store.rs
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_state::/)'
+        && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^health_router_state::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::io_token_limits::/) | test(/^routing::router_core::/) | test(/^routing::cooldown_state::/) | test(/^app::inference::router_completion::/) | test(/^routes::model_info_v1::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/cooldown-state/all-unhealthy-safety-net.yaml
+  - tools/oracle/cases/routing/cooldown-state/health-probe-bypass.yaml
+  - tools/oracle/cases/routing/cooldown-state/missing-versus-unhealthy.yaml
+  - tools/oracle/cases/routing/cooldown-state/shared-health-snapshot.yaml
+  - tools/oracle/cases/routing/cooldown-state/stale-cache-ttl.yaml
+deviations: []
+out_of_scope:
+  - "Passing health_writer(state) to the background loop: B10448, which makes the server's app::health::start the one production loop and removes the lifespan's loop with UnwiredProvider, so the writer is never fed by a stub probe."
+  - "The provider probe behind the loop: B8540's ProviderHealth over its HealthCheckEntry, with B10448's real embedding and text completion probes."
+  - "The write_health_state logic and the async seam: B8388 and B10402. The cooldown service, the async stage and the store methods: B10403."
+  - "healthy_only on GET /v1/models and /models (model_list, proxy_server.py L11542-L11549, read at L11647) and on GET /v1/models/{model_id} and /models/{model_id} (model_info, L11792-L11797, read at L11844): betterlite's model_list.rs reads the flag but has no RouterHealth reader; no task owns those listings."
+  - "router_settings changes to cooldown_time applied at runtime: B10438, which makes the router's cooldown time live for this writer too."
+pitfalls:
+  - "The snapshot key is the literal litellm:health_check:deployment_health_state under the routing store's namespace; keep health::CACHE_KEY and the namespace, not a new key."
+  - "set_states merges over the shared snapshot first and the local copy only when the shared read answers None, so a Redis miss must read as None, never as an empty snapshot."
+  - "Read the cache only when the filter can drop something: LiteLLM returns before the read when routing is off or an allowed_fails_policy is set without scoped groups."
+  - "The listing hides by model_name and team_public_model_name and ignores enable_health_check_routing, since model_list_healthy_only alone keeps the cache written."
+  - "Take the router's catalog snapshot as an Arc before awaiting write_health_state; the writer runs on the loop's task, not a request."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
