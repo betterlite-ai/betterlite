@@ -1,3 +1,4 @@
+use betterlite_logging::fields::usage::Usage;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::cost_usage::tool_projection::ToolUsage;
 use betterlite_models::decisions::Json;
@@ -48,14 +49,24 @@ pub(super) fn usage(
     kind: ResponseKind,
     fields: &IndexMap<String, Json>,
 ) -> Result<ToolUsage, AnswerPartsError> {
+    let logged = logged_usage(kind, fields)?;
+    tool_usage_from_log(logged)
+}
+
+fn logged_usage(
+    kind: ResponseKind,
+    fields: &IndexMap<String, Json>,
+) -> Result<Usage, AnswerPartsError> {
     let response = BillingResponse {
         kind,
         usage: BillingUsage::Mapping(fields),
         service_tier: None,
         hidden_params: None,
     };
-    let mut logged =
-        get_usage_object(&response)?.ok_or(AnswerPartsError::Field { field: "usage" })?;
+    get_usage_object(&response)?.ok_or(AnswerPartsError::Field { field: "usage" })
+}
+
+fn tool_usage_from_log(mut logged: Usage) -> Result<ToolUsage, AnswerPartsError> {
     let cost = CostUsage::from(&pricing_usage(&logged)?);
     // Responses keeps server_tool_use in extras, while chat has a dedicated field.
     if let Some(server) = logged.server_tool_use {
@@ -78,29 +89,43 @@ pub(super) fn response(
         .map(|record| usage(kind, record))
         .transpose()?;
     if kind == ResponseKind::Chat {
-        let choices = field_as(fields, "choices")?.unwrap_or_default();
-        return Ok(ToolBillingResponse::Chat(ChatView { choices, usage }));
-    }
-    let mut output = Vec::new();
-    if let Some(value) = fields
-        .get("output")
-        .filter(|item| !matches!(item, Json::Null))
-    {
-        let Json::List(items) = value else {
-            return Err(AnswerPartsError::Field { field: "output" });
-        };
-        for item in items {
-            let record = object_value(item).ok_or(AnswerPartsError::Field { field: "output" })?;
-            let mut projected = IndexMap::new();
-            if let Some(tag) = record.get("type") {
-                projected.insert("type".to_owned(), tag.clone());
-            }
-            output.push(OutputItem::Mapping(projected));
-        }
+        return chat_response(fields, usage);
     }
     Ok(ToolBillingResponse::Responses(ResponsesView {
-        output,
+        output: output_items(fields)?,
         tool_usage: fields.get("tool_usage").cloned(),
         usage,
     }))
+}
+
+fn chat_response(
+    fields: &IndexMap<String, Json>,
+    usage: Option<ToolUsage>,
+) -> Result<ToolBillingResponse, AnswerPartsError> {
+    let choices = field_as(fields, "choices")?.unwrap_or_default();
+    Ok(ToolBillingResponse::Chat(ChatView { choices, usage }))
+}
+
+fn output_items(fields: &IndexMap<String, Json>) -> Result<Vec<OutputItem>, AnswerPartsError> {
+    let Some(value) = fields
+        .get("output")
+        .filter(|item| !matches!(item, Json::Null))
+    else {
+        return Ok(Vec::new());
+    };
+    let Json::List(items) = value else {
+        return Err(AnswerPartsError::Field { field: "output" });
+    };
+    items.iter().map(project_item).collect()
+}
+
+fn project_item(value: &Json) -> Result<OutputItem, AnswerPartsError> {
+    let record = object_value(value).ok_or(AnswerPartsError::Field { field: "output" })?;
+    let Some(tag) = record.get("type") else {
+        return Ok(OutputItem::Mapping(IndexMap::new()));
+    };
+    Ok(OutputItem::Mapping(IndexMap::from([(
+        "type".to_owned(),
+        tag.clone(),
+    )])))
 }
