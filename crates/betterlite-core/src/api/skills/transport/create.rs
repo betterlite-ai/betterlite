@@ -1,23 +1,27 @@
-use std::sync::{Mutex, PoisonError};
-
 use betterlite_anthropic::skills::wire::Skill;
-use betterlite_core::api::skills::create::handler::{
-    CreateSkillHttpRequest, SkillsCreateHttpHandler,
-};
-use betterlite_core::api::skills::get_delete::handler::SkillsHandlerError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::RequestBody;
 use http::Method;
 use http::header::{CONTENT_TYPE, HeaderMap};
 use uuid::Uuid;
 
-use crate::skill_calls::convert;
-use crate::skill_calls::transport::{Call, Transform, answered, multipart, provider_failure};
+use crate::api::skills::create::handler::{CreateSkillHttpRequest, SkillsCreateHttpHandler};
+use crate::api::skills::get_delete::handler::SkillsHandlerError;
+use crate::api::skills::transport::{
+    Call, SkillFileSource, Transform, answered, multipart, provider_failure,
+};
 
-// The create call, holding this call's blobs until the assembled body resolves its $file markers.
-pub(in crate::skill_calls) struct CreateTransport {
-    pub(in crate::skill_calls) client: ProxiedClient,
-    pub(in crate::skill_calls) blobs: Mutex<Vec<Vec<u8>>>,
+// The create call, holding this call's file source until the assembled body resolves its $file markers.
+pub struct CreateTransport {
+    client: ProxiedClient,
+    source: Box<dyn SkillFileSource>,
+}
+
+impl CreateTransport {
+    #[must_use]
+    pub const fn new(client: ProxiedClient, source: Box<dyn SkillFileSource>) -> Self {
+        Self { client, source }
+    }
 }
 
 impl SkillsCreateHttpHandler for CreateTransport {
@@ -26,7 +30,7 @@ impl SkillsCreateHttpHandler for CreateTransport {
         request: CreateSkillHttpRequest<'_>,
     ) -> Result<Skill, SkillsHandlerError> {
         let config = request.config;
-        let (headers, body) = create_body(&request, &self.blobs)?;
+        let (headers, body) = create_body(&request, self.source.as_ref())?;
         let call = Call {
             method: Method::POST,
             url: request.url,
@@ -46,7 +50,7 @@ const CREATE_SKILL: Transform<Skill> = |config, body| config.transform_create_sk
 // LiteLLM sends multipart only when files is non-empty, and the body JSON otherwise.
 pub(super) fn create_body(
     request: &CreateSkillHttpRequest<'_>,
-    blobs: &Mutex<Vec<Vec<u8>>>,
+    source: &dyn SkillFileSource,
 ) -> Result<(HeaderMap, RequestBody), SkillsHandlerError> {
     let mut headers = request.headers.clone();
     let Some(files) = request
@@ -64,10 +68,9 @@ pub(super) fn create_body(
         })?;
         return Ok((headers, RequestBody::Json(encoded)));
     };
-    let mut owned = blobs.lock().unwrap_or_else(PoisonError::into_inner);
-    let resolved = convert::files(request.custom_llm_provider, files, owned.as_mut_slice())
+    let resolved = source
+        .resolve(request.custom_llm_provider, files)
         .map_err(|error| provider_failure(400, error.to_string(), false))?;
-    drop(owned);
     headers.remove(CONTENT_TYPE);
     let parts = multipart::parts(request.body, resolved);
     let body = RequestBody::Multipart {

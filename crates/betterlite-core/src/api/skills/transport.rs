@@ -5,26 +5,45 @@ use std::time::Duration;
 use betterlite_anthropic::skills::config::BaseSkillsApiConfig;
 use betterlite_anthropic::skills::error::SkillsError;
 use betterlite_anthropic::skills::wire::{DeleteSkillResponse, ListSkillsResponse, Skill};
-use betterlite_core::api::skills::get_delete::handler::{
-    SkillHttpRequest, SkillsHandlerError, SkillsHttpHandler,
-};
-use betterlite_core::api::skills::list::handler::{ListSkillsHttpRequest, SkillsListHttpHandler};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::transport_error::TransportError::{ConnectTimeout, Deadline};
+use betterlite_models::decisions::Json;
 use betterlite_openai::watsonx_audio::error::body_text;
 use http::Method;
 use http::header::HeaderMap;
 use url::Url;
 
-pub(super) mod create;
+use crate::api::skills::get_delete::handler::{
+    SkillHttpRequest, SkillsHandlerError, SkillsHttpHandler,
+};
+use crate::api::skills::list::handler::{ListSkillsHttpRequest, SkillsListHttpHandler};
+
+pub mod create;
 mod multipart;
 mod tests;
 
 // LiteLLM's get and list go through the cached httpx client, whose 600 second total applies whatever REQUEST_TIMEOUT says
 const GET_SKILLS_TIMEOUT: Duration = Duration::from_secs(600);
+
+// One create body's file, resolved from the body's $file markers and this call's blobs
+#[derive(Debug, Clone)]
+pub struct SkillFile {
+    pub name: String,
+    pub content_type: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the files field does not have the declared type")]
+pub struct SkillFileError;
+
+// The create body's file items become the files the multipart body sends, for the provider the call names
+pub trait SkillFileSource: Send + Sync {
+    fn resolve(&self, provider: &str, items: &[Json]) -> Result<Vec<SkillFile>, SkillFileError>;
+}
 
 // One upstream call: what the operation assembles, the config that reads its answer, its verb and its deadline.
 struct Call<'request> {
@@ -81,8 +100,15 @@ const LIST_SKILLS: Transform<ListSkillsResponse> =
     |config, body| config.transform_list_skills_response(body);
 
 // The session's http side: the calls every skill operation can make without a database.
-pub(super) struct HttpSkills {
-    pub(super) client: ProxiedClient,
+pub struct HttpSkills {
+    client: ProxiedClient,
+}
+
+impl HttpSkills {
+    #[must_use]
+    pub const fn new(client: ProxiedClient) -> Self {
+        Self { client }
+    }
 }
 
 impl SkillsHttpHandler for HttpSkills {

@@ -11,22 +11,25 @@ use betterlite_anthropic::skills::config::AnthropicSkillsConfig;
 use betterlite_anthropic::skills::wire::CreateSkillRequest;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
-use betterlite_core::api::skills::create::handler::CreateSkillHttpRequest;
-use betterlite_core::api::skills::get_delete::handler::{
-    SkillHttpRequest, SkillsHandlerError, SkillsHttpHandler as _,
-};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::decisions::Json;
 use betterlite_test_ports::refused_port::RefusedPort;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use indexmap::IndexMap;
-use pyo3_async_runtimes::tokio::get_runtime;
 
 use super::create::create_body;
-use super::{GET_SKILLS_TIMEOUT, HttpSkills, ensure_success, transport_failure};
+use super::{
+    GET_SKILLS_TIMEOUT, HttpSkills, SkillFile, SkillFileError, SkillFileSource, ensure_success,
+    transport_failure,
+};
+use crate::api::skills::create::handler::CreateSkillHttpRequest;
+use crate::api::skills::get_delete::handler::{
+    SkillHttpRequest, SkillsHandlerError, SkillsHttpHandler as _,
+};
 
 fn config() -> AnthropicSkillsConfig {
     AnthropicSkillsConfig {
@@ -68,6 +71,61 @@ fn provider(error: SkillsHandlerError) -> (u16, String, bool) {
     (status_code, message, status_code_is_synthesized)
 }
 
+struct TestFiles {
+    blobs: Mutex<Vec<Vec<u8>>>,
+}
+
+impl TestFiles {
+    fn new(blobs: Vec<Vec<u8>>) -> Self {
+        Self {
+            blobs: Mutex::new(blobs),
+        }
+    }
+}
+
+impl SkillFileSource for TestFiles {
+    fn resolve(&self, provider: &str, items: &[Json]) -> Result<Vec<SkillFile>, SkillFileError> {
+        assert_eq!(provider, "anthropic");
+        let mut blobs = self.blobs.lock().unwrap();
+        let mut files = Vec::new();
+        for item in items {
+            let Json::Object(marker) = item else {
+                return Err(SkillFileError);
+            };
+            let Some(Json::Object(entry)) = marker.get("$file") else {
+                return Err(SkillFileError);
+            };
+            let Some(Json::Text(name)) = entry.get("name") else {
+                return Err(SkillFileError);
+            };
+            let Some(Json::Number(index)) = entry.get("blob") else {
+                return Err(SkillFileError);
+            };
+            let Some(position) = index.as_u64().and_then(|value| usize::try_from(value).ok())
+            else {
+                return Err(SkillFileError);
+            };
+            let Some(blob) = blobs.get_mut(position) else {
+                return Err(SkillFileError);
+            };
+            files.push(SkillFile {
+                name: name.clone(),
+                content_type: None,
+                bytes: std::mem::take(blob),
+            });
+        }
+        Ok(files)
+    }
+}
+
+struct RefusingFiles;
+
+impl SkillFileSource for RefusingFiles {
+    fn resolve(&self, _provider: &str, _items: &[Json]) -> Result<Vec<SkillFile>, SkillFileError> {
+        Err(SkillFileError)
+    }
+}
+
 #[test]
 fn create_without_files_sends_json() {
     let request = CreateSkillRequest {
@@ -77,8 +135,8 @@ fn create_without_files_sends_json() {
     };
     let settings = config();
     let http_request = create_request(&request, &settings);
-    let blobs = Mutex::new(Vec::new());
-    let (headers, body) = create_body(&http_request, &blobs).unwrap();
+    let files = TestFiles::new(Vec::new());
+    let (headers, body) = create_body(&http_request, &files).unwrap();
     let RequestBody::Json(encoded) = body else {
         panic!("a create without files is a JSON body");
     };
@@ -101,8 +159,8 @@ fn create_with_an_empty_file_list_sends_json() {
     };
     let settings = config();
     let http_request = create_request(&request, &settings);
-    let blobs = Mutex::new(Vec::new());
-    let (_, body) = create_body(&http_request, &blobs).unwrap();
+    let files = TestFiles::new(Vec::new());
+    let (_, body) = create_body(&http_request, &files).unwrap();
     let RequestBody::Json(encoded) = body else {
         panic!("an empty file list is still a JSON body");
     };
@@ -120,8 +178,8 @@ fn multipart_create() -> (HeaderMap, Vec<MultipartPart>) {
     .unwrap();
     let settings = config();
     let http_request = create_request(&request, &settings);
-    let blobs = Mutex::new(vec![b"one".to_vec(), b"two".to_vec()]);
-    let (headers, body) = create_body(&http_request, &blobs).unwrap();
+    let files = TestFiles::new(vec![b"one".to_vec(), b"two".to_vec()]);
+    let (headers, body) = create_body(&http_request, &files).unwrap();
     let RequestBody::Multipart { parts, .. } = body else {
         panic!("files make a multipart body");
     };
@@ -162,6 +220,21 @@ fn create_with_files_sends_multipart_parts_in_order() {
         Some("application/octet-stream")
     );
     assert_eq!(parts[8].data, b"two");
+}
+
+#[test]
+fn a_file_source_error_is_a_bad_request() {
+    let request: CreateSkillRequest = serde_json::from_str(
+        r#"{"display_title":"T","files":[{"$file":{"name":"a.pdf","blob":0}}]}"#,
+    )
+    .unwrap();
+    let settings = config();
+    let http_request = create_request(&request, &settings);
+    let error = create_body(&http_request, &RefusingFiles).unwrap_err();
+    let (status_code, message, synthesized) = provider(error);
+    assert_eq!(status_code, 400);
+    assert!(!synthesized);
+    assert_eq!(message, "the files field does not have the declared type");
 }
 
 #[test]
@@ -208,22 +281,21 @@ fn an_error_without_a_timeout_status_is_a_server_error() {
     assert!(synthesized);
 }
 
-#[test]
-fn a_refused_connection_is_a_server_error() {
+#[tokio::test]
+async fn a_refused_connection_is_a_server_error() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let settings = config();
-    let outcome = get_runtime().block_on(async {
-        let http = HttpSkills { client: client() };
-        http.delete_skill(SkillHttpRequest {
+    let http = HttpSkills::new(client());
+    let outcome = http
+        .delete_skill(SkillHttpRequest {
             url: format!("http://127.0.0.1:{port}/v1/skills/s"),
             headers: HeaderMap::new(),
             timeout: Duration::from_millis(100),
             config: &settings,
             custom_llm_provider: "anthropic",
         })
-        .await
-    });
+        .await;
     let (status_code, message, synthesized) = provider(outcome.err().unwrap());
     assert_eq!(status_code, 500);
     assert!(synthesized);
@@ -233,22 +305,21 @@ fn a_refused_connection_is_a_server_error() {
     );
 }
 
-#[test]
-fn a_delete_deadline_is_the_handlers_timeout_error() {
+#[tokio::test]
+async fn a_delete_deadline_is_the_handlers_timeout_error() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let settings = config();
-    let outcome = get_runtime().block_on(async {
-        let http = HttpSkills { client: client() };
-        http.delete_skill(SkillHttpRequest {
+    let http = HttpSkills::new(client());
+    let outcome = http
+        .delete_skill(SkillHttpRequest {
             url: format!("http://127.0.0.1:{port}/v1/skills/s"),
             headers: HeaderMap::new(),
             timeout: Duration::from_millis(100),
             config: &settings,
             custom_llm_provider: "anthropic",
         })
-        .await
-    });
+        .await;
     let (status_code, message, synthesized) = provider(outcome.err().unwrap());
     assert_eq!(status_code, 408);
     assert!(!synthesized);
