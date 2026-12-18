@@ -47,7 +47,7 @@ pub(super) fn run(payload: &Payload) -> Result<Classification, OperationError> {
         request_kwargs: None,
         messages: &[],
         markers: &[],
-        encrypted_task: task.encrypted_task.as_ref(),
+        encrypted_task: task.encrypted.as_ref(),
     };
     let mut outcomes = Vec::new();
     let attempts = if task.timeout { 2_u8 } else { 1_u8 };
@@ -141,7 +141,10 @@ fn solver_tiers(payload: &Payload, config: &Config) -> Result<TierSet, Operation
     })
 }
 
-fn invalid<Source: Display>(source: Source) -> OperationError {
+fn invalid<Source>(source: Source) -> OperationError
+where
+    Source: Display,
+{
     OperationError::InvalidRequest {
         message: source.to_string(),
     }

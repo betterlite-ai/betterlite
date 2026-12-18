@@ -138,7 +138,8 @@ pub(super) enum ConfigOutcome {
 #[serde(deny_unknown_fields)]
 pub(super) struct Task {
     pub(super) prompt: String,
-    pub(super) encrypted_task: Option<Json>,
+    #[serde(rename = "encrypted_task")]
+    pub(super) encrypted: Option<Json>,
     pub(super) cost: Option<String>,
     #[serde(default)]
     pub(super) timeout: bool,

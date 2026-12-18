@@ -100,13 +100,12 @@ impl TwoSolverService {
         let verdict = match parse_solver_reply(reply.content.as_bytes()) {
             Ok(verdict) => verdict,
             Err(error) => {
-                let diagnostic = rejection(
+                log_rejection(
                     &error,
                     &reply.content,
                     kwargs,
                     self.settings.turn_off_message_logging,
                 );
-                tracing::warn!("{diagnostic}");
                 return SolverOutcome::from_verdict(
                     &self.settings,
                     OutcomeSource::Fallback("Invalid LLM V2 forecast"),
@@ -140,18 +139,28 @@ impl TwoSolverService {
     }
 }
 
+fn log_rejection(
+    error: &TwoSolverError,
+    content: &str,
+    kwargs: Option<&RequestKwargs>,
+    turn_off_message_logging: bool,
+) {
+    if matches!(error, TwoSolverError::ReplyTooLarge { .. }) {
+        tracing::warn!(
+            "ComplexityRouter: classifier verdict rejected ({error}); raw reply withheld (the reply exceeds the parsing limit)"
+        );
+        return;
+    }
+    let diagnostic = rejection(error, content, kwargs, turn_off_message_logging);
+    tracing::warn!("{diagnostic}");
+}
+
 pub(super) fn rejection(
     error: &TwoSolverError,
     content: &str,
     kwargs: Option<&RequestKwargs>,
     turn_off_message_logging: bool,
 ) -> RejectionDiagnostic {
-    if matches!(error, TwoSolverError::ReplyTooLarge { .. }) {
-        return RejectionDiagnostic {
-            problems: error.to_string(),
-            reply: RejectedReply::Withheld,
-        };
-    }
     if classifier_reply_is_private(kwargs, turn_off_message_logging) {
         // Serde's schema errors may quote a rejected value from the reply.
         return RejectionDiagnostic {

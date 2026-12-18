@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::future::pending;
 use std::io;
+use std::mem;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -646,19 +647,33 @@ async fn assert_recovery(
     provider: &SolverOutcome,
 ) {
     assert_eq!(service.classify(&ask()).await.unwrap(), *provider);
+    let denied = assert_circuit_denied(service).await;
+    assert_recovery_cycle(service, invalid, provider, &denied).await;
+}
+
+async fn assert_circuit_denied(service: &TwoSolverService) -> SolverOutcome {
     let denied = service.classify(&ask()).await.unwrap();
     assert_eq!(
         denied.signals,
         ["llm-v2:fallback-capable", "classifier-circuit-open"]
     );
     assert_eq!(denied.classifier_cost, None);
+    denied
+}
+
+async fn assert_recovery_cycle(
+    service: &TwoSolverService,
+    invalid: &SolverOutcome,
+    provider: &SolverOutcome,
+    denied: &SolverOutcome,
+) {
     advance(Duration::from_secs(10)).await;
     assert_eq!(service.classify(&ask()).await.unwrap(), *invalid);
-    assert_eq!(service.classify(&ask()).await.unwrap(), denied);
+    assert_eq!(service.classify(&ask()).await.unwrap(), *denied);
     advance(Duration::from_secs(10)).await;
     assert!(service.classify(&ask()).await.unwrap().forecast.is_some());
     assert_eq!(service.classify(&ask()).await.unwrap(), *provider);
-    assert_eq!(service.classify(&ask()).await.unwrap(), denied);
+    assert_eq!(service.classify(&ask()).await.unwrap(), *denied);
 }
 
 #[tokio::test(start_paused = true)]
@@ -687,7 +702,10 @@ struct Captured(Arc<Mutex<Vec<u8>>>);
 
 impl io::Write for Captured {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -697,8 +715,8 @@ impl io::Write for Captured {
 }
 
 impl Captured {
-    fn text(&self) -> String {
-        let bytes = self.0.lock().unwrap().clone();
+    fn text(self) -> String {
+        let bytes = mem::take(&mut *self.0.lock().unwrap());
         String::from_utf8(bytes).unwrap()
     }
 }
@@ -761,10 +779,12 @@ async fn solver_call_oversized_reply() {
     assert_eq!(outcome.cause, RoutingDecisionCause::LlmV2Fallback);
     assert_eq!(outcome.classifier_cost, Some(Decimal::ONE));
     let logged = logs.text();
+    assert!(logged.contains("ComplexityRouter: classifier verdict rejected"));
     assert!(logged.contains(&format!(
         "the classifier reply is {bytes} bytes, over the {MAX_SOLVER_REPLY_BYTES}-byte parsing limit"
     )));
     assert!(logged.contains("raw reply withheld"));
+    assert!(!logged.contains("message logging is off"));
     assert!(!logged.contains("OVERSIZED_SECRET"));
 }
 
