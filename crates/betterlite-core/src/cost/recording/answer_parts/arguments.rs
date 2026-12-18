@@ -32,40 +32,14 @@ impl AnswerParts<'_> {
             service_tier: None,
             response: Some(response),
         };
+        let tools = ToolInputs {
+            response: self.tools.clone(),
+            params: self.params.clone(),
+            google_maps_requests: None,
+        };
         CompletionArgs {
             billing,
-            charge: self.charge(request),
-        }
-    }
-
-    fn charge<'args>(&'args self, request: &'args CostRequest<'_>) -> ChargeInputs<'args> {
-        let timing = request.logging.timing.as_ref().map(|clock| ResponseTiming {
-            start_time: clock.start_time,
-            end_time: clock.end_time,
-            now: clock.now,
-        });
-        ChargeInputs {
-            passthrough_image: false,
-            total_time: None,
-            data_residency: request.data_residency,
-            vertex_location: request.vertex_location,
-            custom_cost_per_token: None,
-            custom_cost_per_second: None,
-            logging: LoggingView {
-                model: request.logging.model,
-                params: request.logging.params,
-                timing,
-            },
-            response: self.response_parts(),
-            ocr_billing: None,
-            vector_response: None,
-            search_hidden_params: None,
-            server_tool_projection: None,
-            tools: ToolInputs {
-                response: self.tools.clone(),
-                params: self.params.clone(),
-                google_maps_requests: None,
-            },
+            charge: charge(request, self.response_parts(), tools),
         }
     }
 
@@ -92,5 +66,36 @@ impl AnswerParts<'_> {
             replicate: ReplicateStamps::default(),
             model_response: None,
         }
+    }
+}
+
+fn charge<'args>(
+    request: &CostRequest<'args>,
+    response: ResponseParts<'args>,
+    tools: ToolInputs,
+) -> ChargeInputs<'args> {
+    let timing = request.logging.timing.as_ref().map(|clock| ResponseTiming {
+        start_time: clock.start_time,
+        end_time: clock.end_time,
+        now: clock.now,
+    });
+    ChargeInputs {
+        passthrough_image: false,
+        total_time: None,
+        data_residency: request.data_residency,
+        vertex_location: request.vertex_location,
+        custom_cost_per_token: None,
+        custom_cost_per_second: None,
+        logging: LoggingView {
+            model: request.logging.model,
+            params: request.logging.params,
+            timing,
+        },
+        response,
+        ocr_billing: None,
+        vector_response: None,
+        search_hidden_params: None,
+        server_tool_projection: None,
+        tools,
     }
 }

@@ -11,37 +11,37 @@ use betterlite_models::tool_signals::response::{
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
+use super::CostRequest;
 use super::{AnswerPartsError, field_as, object};
+use crate::cost::recording::identity::object_value;
+use crate::cost::usage::ResponseKind;
 
-pub(super) fn parameters(
-    params: &IndexMap<String, Json>,
-) -> Result<BuiltInToolParams, AnswerPartsError> {
-    let vector_store_usage = if let Some(storage) = object(params, "vector_store_usage")? {
-        Some(VectorStoreUsage {
+pub(super) fn parameters(request: &CostRequest<'_>) -> Result<BuiltInToolParams, AnswerPartsError> {
+    let params = request.standard_built_in_tools_params;
+    let mut tools = BuiltInToolParams::default();
+    if let Some(fields) = object(params, "web_search_options")? {
+        tools.web_search_options = Some(WebSearchOptions {
+            fields: fields.clone(),
+        });
+    }
+    if let Some(fields) = object(params, "file_search")? {
+        tools.file_search = Some(FileSearchTool {
+            fields: fields.clone(),
+        });
+    }
+    if let Some(storage) = object(params, "vector_store_usage")? {
+        tools.vector_store_usage = Some(VectorStoreUsage {
             storage_gb: field_as(storage, "storage_gb")?,
             days: field_as(storage, "days")?,
-        })
-    } else {
-        None
-    };
-    let computer_use_usage = object(params, "computer_use_usage")?
-        .map(|_| extract_token_counts(params.get("computer_use_usage")))
-        .transpose()?;
-    Ok(BuiltInToolParams {
-        web_search_options: object(params, "web_search_options")?
-            .cloned()
-            .map(|fields| WebSearchOptions { fields }),
-        file_search: object(params, "file_search")?
-            .cloned()
-            .map(|fields| FileSearchTool { fields }),
-        vector_store_usage,
-        computer_use_usage,
-        code_interpreter_sessions: params
-            .get("code_interpreter_sessions")
-            .map(safe_convert_to_int)
-            .transpose()?
-            .flatten(),
-    })
+        });
+    }
+    if object(params, "computer_use_usage")?.is_some() {
+        tools.computer_use_usage = Some(extract_token_counts(params.get("computer_use_usage"))?);
+    }
+    if let Some(value) = params.get("code_interpreter_sessions") {
+        tools.code_interpreter_sessions = safe_convert_to_int(value)?;
+    }
+    Ok(tools)
 }
 
 pub(super) fn usage(fields: &IndexMap<String, Json>) -> Result<ToolUsage, AnswerPartsError> {
@@ -65,41 +65,35 @@ pub(super) fn usage(fields: &IndexMap<String, Json>) -> Result<ToolUsage, Answer
     })
 }
 
-pub(super) fn chat(
+pub(super) fn response(
+    kind: ResponseKind,
     fields: &IndexMap<String, Json>,
 ) -> Result<ToolBillingResponse, AnswerPartsError> {
-    let choices = field_as(fields, "choices")?.unwrap_or_default();
-    Ok(ToolBillingResponse::Chat(ChatView {
-        choices,
-        usage: object(fields, "usage")?.map(usage).transpose()?,
-    }))
-}
-
-pub(super) fn responses(
-    fields: &IndexMap<String, Json>,
-) -> Result<ToolBillingResponse, AnswerPartsError> {
-    let output = match fields.get("output") {
-        None | Some(Json::Null) => Vec::new(),
-        Some(Json::List(items)) => items
-            .iter()
-            .map(|item| {
-                let Json::Object(record) = item else {
-                    return Err(AnswerPartsError::Field { field: "output" });
-                };
-                let mut projected = IndexMap::new();
-                if let Some(kind) = record.get("type") {
-                    projected.insert("type".to_owned(), kind.clone());
-                }
-                Ok(OutputItem::Mapping(projected))
-            })
-            .collect::<Result<_, _>>()?,
-        Some(Json::Text(_) | Json::Bool(_) | Json::Number(_) | Json::Object(_)) => {
+    let usage = object(fields, "usage")?.map(usage).transpose()?;
+    if kind == ResponseKind::Chat {
+        let choices = field_as(fields, "choices")?.unwrap_or_default();
+        return Ok(ToolBillingResponse::Chat(ChatView { choices, usage }));
+    }
+    let mut output = Vec::new();
+    if let Some(value) = fields
+        .get("output")
+        .filter(|item| !matches!(item, Json::Null))
+    {
+        let Json::List(items) = value else {
             return Err(AnswerPartsError::Field { field: "output" });
+        };
+        for item in items {
+            let record = object_value(item).ok_or(AnswerPartsError::Field { field: "output" })?;
+            let mut projected = IndexMap::new();
+            if let Some(tag) = record.get("type") {
+                projected.insert("type".to_owned(), tag.clone());
+            }
+            output.push(OutputItem::Mapping(projected));
         }
-    };
+    }
     Ok(ToolBillingResponse::Responses(ResponsesView {
         output,
         tool_usage: fields.get("tool_usage").cloned(),
-        usage: object(fields, "usage")?.map(usage).transpose()?,
+        usage,
     }))
 }

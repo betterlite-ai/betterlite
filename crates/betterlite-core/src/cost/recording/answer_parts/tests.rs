@@ -253,6 +253,11 @@ fn transcription_token_details() {
 )]
 #[case::tokens(r#"{"meta":{"billed_units":{"total_tokens":2}}}"#, None, Some(2))]
 #[case::missing("{}", None, None)]
+#[case::zero(
+    r#"{"meta":{"billed_units":{"search_units":0,"total_tokens":null}}}"#,
+    Some(0),
+    None
+)]
 #[case::null(r#"{"meta":{"billed_units":null}}"#, None, None)]
 fn rerank_raw_units(#[case] json: &str, #[case] searches: Option<i64>, #[case] total: Option<i64>) {
     let body = serde_json::from_str(json).unwrap();
@@ -260,12 +265,8 @@ fn rerank_raw_units(#[case] json: &str, #[case] searches: Option<i64>, #[case] t
     let params = IndexMap::new();
     let input = request("arerank", &body, &view, &params);
     let parts = AnswerParts::read(&input).unwrap();
-    let units = parts
-        .completion_args(&input)
-        .charge
-        .response
-        .rerank
-        .unwrap();
+    let args = parts.completion_args(&input);
+    let units = args.charge.response.rerank.unwrap();
     assert_eq!(units.search_units, searches);
     assert_eq!(units.total_tokens, total);
 }
@@ -308,7 +309,7 @@ fn citations_and_tool_params() {
 
 #[test]
 fn responses_tool_items() {
-    let body = serde_json::from_str(r#"{"output":[{"type":"file_search_call"},{"type":"web_search_call"}],"tool_usage":{"web_search":{"num_requests":3}}}"#).unwrap();
+    let body = serde_json::from_str(r#"{"usage":{"server_tool_use":{"web_search_requests":2}},"output":[{"type":"file_search_call"},{"type":"web_search_call"}],"tool_usage":{"web_search":{"num_requests":3}}}"#).unwrap();
     let view = answer_view(ResponseKind::Responses, &body).unwrap();
     let params = IndexMap::new();
     let input = request("responses", &body, &view, &params);
@@ -317,6 +318,8 @@ fn responses_tool_items() {
     assert!(includes_web_search_call(&response));
     assert!(includes_file_search_call(&response));
     assert_eq!(count_web_search_calls(&response).unwrap(), 3);
+    let server = response.usage().unwrap().server_tool_use.unwrap();
+    assert_eq!(server.web_search_requests, Some(2));
 }
 
 #[test]

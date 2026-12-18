@@ -77,7 +77,7 @@ impl<'answer> AnswerParts<'answer> {
             transcript: None,
             rerank: None,
             tools: ToolBillingResponse::Other(OtherView { usage: None }),
-            params: tools::parameters(request.standard_built_in_tools_params)?,
+            params: tools::parameters(request)?,
         };
         if let Some(fields) = request.body.and_then(object_value) {
             if let Some(CostResponse::Object { response_ms, .. }) = &mut parts.cost_response {
@@ -86,12 +86,14 @@ impl<'answer> AnswerParts<'answer> {
             match answer_kind(call_type) {
                 ResponseKind::Image => parts.image = Some(media::image(fields)?),
                 ResponseKind::Transcription => {
-                    parts.transcription = media::duration(fields)?;
-                    parts.transcript = media::transcript(fields, request.response)?;
+                    parts.read_transcription(fields, request.response)?;
                 }
-                ResponseKind::Rerank => parts.rerank = Some(media::rerank(fields)?),
-                ResponseKind::Chat => parts.tools = tools::chat(fields)?,
-                ResponseKind::Responses => parts.tools = tools::responses(fields)?,
+                ResponseKind::Rerank => {
+                    parts.rerank = Some(media::rerank(field_as(fields, "meta")?));
+                }
+                kind @ (ResponseKind::Chat | ResponseKind::Responses) => {
+                    parts.tools = tools::response(kind, fields)?;
+                }
                 ResponseKind::ChatStream
                 | ResponseKind::Embedding
                 | ResponseKind::TextCompletion
