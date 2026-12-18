@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::str::FromStr as _;
 
 use async_trait::async_trait;
@@ -384,7 +385,10 @@ fn service_cost_native_policy_delegates_token_and_character_cost() {
         prompt_tokens: 1000,
         completion_tokens: 500,
         total_tokens: 1500,
-        ..CostUsage::default()
+        prompt_details: None,
+        completion_details: None,
+        cache_read_tokens: None,
+        numeric_extras: BTreeMap::new(),
     };
     let extras = PromptExtras::default();
     let token = TokenPriceRequest {
@@ -458,6 +462,16 @@ fn service_cost_native_policy_prices_rerank_search_units() {
     assert_eq!(no_units.prompt_cost, dec("0"));
 }
 
+fn assert_unpriced_rerank(shape: &str) {
+    let units = RerankBilledUnits {
+        search_units: Some(Some(3)),
+        total_tokens: None,
+    };
+    let record = price_record(shape);
+    let cost = rerank_price("cohere", Some(&units), Some(&record));
+    assert_eq!(cost.prompt_cost, dec("0"), "{shape}");
+}
+
 #[test]
 fn service_cost_native_policy_reads_every_rerank_rate_shape() {
     let units = RerankBilledUnits {
@@ -469,17 +483,11 @@ fn service_cost_native_policy_reads_every_rerank_rate_shape() {
         rerank_price("cohere", Some(&units), Some(&flag)).prompt_cost,
         dec("3")
     );
-    for shape in [
-        r#"{"input_cost_per_query": "0.5"}"#,
-        r#"{"input_cost_per_query": []}"#,
-        r#"{"input_cost_per_query": {}}"#,
-        r#"{"input_cost_per_query": null}"#,
-        "{}",
-    ] {
-        let record = price_record(shape);
-        let cost = rerank_price("cohere", Some(&units), Some(&record));
-        assert_eq!(cost.prompt_cost, dec("0"), "{shape}");
-    }
+    assert_unpriced_rerank(r#"{"input_cost_per_query": "0.5"}"#);
+    assert_unpriced_rerank(r#"{"input_cost_per_query": []}"#);
+    assert_unpriced_rerank(r#"{"input_cost_per_query": {}}"#);
+    assert_unpriced_rerank(r#"{"input_cost_per_query": null}"#);
+    assert_unpriced_rerank("{}");
     let missing = rerank_price("cohere", Some(&units), None);
     assert_eq!(missing.prompt_cost, dec("0"));
 }
@@ -550,28 +558,27 @@ fn service_cost_native_policy_treats_false_and_unreadable_rerank_rates_as_unpric
     assert_eq!(rerank_failure(error), "cohere");
 }
 
-#[test]
-fn service_cost_native_policy_rejects_overflowing_rerank_rates() {
+fn assert_overflowing_rerank(provider: &str, shape: &str) {
     let units = RerankBilledUnits {
         search_units: Some(Some(100)),
         total_tokens: Some(Some(100)),
     };
-    let cases = [
-        ("cohere", r#"{"input_cost_per_query": 1e28}"#),
-        ("jina_ai", r#"{"input_cost_per_token": 1e28}"#),
-        ("voyage", r#"{"input_cost_per_token": 1e28}"#),
-    ];
-    for (provider, shape) in cases {
-        let record = price_record(shape);
-        let request = RerankPriceRequest {
-            provider,
-            model: "rerank-model",
-            billed_units: Some(&units),
-            model_info: Some(&record),
-        };
-        let error = NativePricing
-            .rerank_cost(&request)
-            .expect_err("an overflowing rerank price fails");
-        assert_eq!(rerank_failure(error), provider);
-    }
+    let record = price_record(shape);
+    let request = RerankPriceRequest {
+        provider,
+        model: "rerank-model",
+        billed_units: Some(&units),
+        model_info: Some(&record),
+    };
+    let error = NativePricing
+        .rerank_cost(&request)
+        .expect_err("an overflowing rerank price fails");
+    assert_eq!(rerank_failure(error), provider);
+}
+
+#[test]
+fn service_cost_native_policy_rejects_overflowing_rerank_rates() {
+    assert_overflowing_rerank("cohere", r#"{"input_cost_per_query": 1e28}"#);
+    assert_overflowing_rerank("jina_ai", r#"{"input_cost_per_token": 1e28}"#);
+    assert_overflowing_rerank("voyage", r#"{"input_cost_per_token": 1e28}"#);
 }
