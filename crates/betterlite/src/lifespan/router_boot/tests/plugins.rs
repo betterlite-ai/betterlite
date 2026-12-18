@@ -61,15 +61,12 @@ async fn startup_installs_the_resolved_plugins_on_the_router() {
     let router = env.router().unwrap();
     assert_eq!(router.routing_plugins.len(), 2);
     // config order: narrow drops the first candidate, wide keeps both
-    let mut kept = Vec::new();
-    for plugin in &router.routing_plugins {
-        let reply = plugin.run(&context()).await.unwrap();
-        kept.push(parse_plugin_context(&reply).unwrap().candidate_models);
-    }
-    assert_eq!(
-        kept,
-        vec![vec!["b".to_owned()], vec!["a".to_owned(), "b".to_owned()]]
-    );
+    let first = router.routing_plugins[0].run(&context()).await.unwrap();
+    let first_kept = parse_plugin_context(&first).unwrap().candidate_models;
+    assert_eq!(first_kept, vec!["b".to_owned()]);
+    let second = router.routing_plugins[1].run(&context()).await.unwrap();
+    let second_kept = parse_plugin_context(&second).unwrap().candidate_models;
+    assert_eq!(second_kept, vec!["a".to_owned(), "b".to_owned()]);
     let keys: Vec<&str> = router.tier_plugins.keys().map(String::as_str).collect();
     assert_eq!(keys, vec!["tiered-id"]);
     let tier = &router.tier_plugins["tiered-id"];
