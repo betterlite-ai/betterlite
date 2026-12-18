@@ -18,6 +18,7 @@ use rust_decimal::Decimal;
 
 const JITTER_STEPS: u32 = 1_000_000;
 
+#[derive(Clone, Copy)]
 pub struct ReloadSourceInputs<'inputs> {
     pub config: &'inputs Config,
     pub environment: &'inputs BTreeMap<String, String>,
@@ -82,7 +83,6 @@ impl JitterFactory for CatalogJitter {
     }
 }
 
-#[must_use]
 pub fn reload_sources(inputs: ReloadSourceInputs<'_>) -> Result<ReloadBuild, ReloadSourcesError> {
     let cost_map = catalog_service(&inputs.config.sections.catalog_source);
     let beta_headers = Arc::new(beta_config(inputs.config, inputs.client));

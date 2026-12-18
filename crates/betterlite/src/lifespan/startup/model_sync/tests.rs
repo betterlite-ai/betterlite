@@ -36,9 +36,8 @@ async fn handoff_model_sync_reloads_with_database() {
         Arc::as_ptr(&sync.reload_sources.beta_headers),
         Arc::as_ptr(&sync.beta_headers)
     ));
-    let error = match sync.config_params.read("general_settings").await {
-        Ok(_) => panic!("the read must fail against the empty database"),
-        Err(error) => error,
+    let Err(error) = sync.config_params.read("general_settings").await else {
+        panic!("the read must fail against the empty database");
     };
     assert_eq!(error.name, "general_settings");
     let cause = error
@@ -57,9 +56,8 @@ async fn handoff_model_sync_reloads_without_database() {
         Arc::as_ptr(&sync.reload_sources.beta_headers),
         Arc::as_ptr(&sync.beta_headers)
     ));
-    let error = match sync.config_params.read("general_settings").await {
-        Ok(_) => panic!("the read must fail without a database pool"),
-        Err(error) => error,
+    let Err(error) = sync.config_params.read("general_settings").await else {
+        panic!("the read must fail without a database pool");
     };
     assert_eq!(error.name, "general_settings");
     let cause = error
