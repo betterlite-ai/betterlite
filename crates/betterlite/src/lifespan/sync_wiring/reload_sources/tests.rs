@@ -21,7 +21,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 
 use super::{CatalogJitter, ReloadBuild, ReloadSourceInputs, reload_sources};
 
@@ -66,24 +66,21 @@ fn local_config(environment: &BTreeMap<String, String>) -> Config {
     load_config(CONFIG, environment)
 }
 
-fn observe_request(listener: TcpListener, seen: Arc<Mutex<Option<String>>>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            head.push(stream.read_u8().await.unwrap());
-        }
-        let line = String::from_utf8_lossy(&head)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .into_owned();
-        *seen.lock().unwrap() = Some(line);
-        stream
-            .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
-            .await
-            .unwrap();
-    })
+async fn observe_request(listener: TcpListener, seen: Arc<Mutex<Option<String>>>) {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.unwrap());
+    }
+    let Ok(text) = String::from_utf8(head) else {
+        return;
+    };
+    let line = text.lines().next().unwrap_or_default().to_owned();
+    *seen.lock().unwrap() = Some(line);
+    stream
+        .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
 }
 
 async fn run_observers(
@@ -93,11 +90,11 @@ async fn run_observers(
 ) -> (Option<String>, Option<String>) {
     let target_seen = Arc::new(Mutex::new(None));
     let proxy_seen = Arc::new(Mutex::new(None));
-    let target_task = observe_request(target, Arc::clone(&target_seen));
-    let proxy_task = observe_request(proxy, Arc::clone(&proxy_seen));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(observe_request(target, Arc::clone(&target_seen)));
+    tasks.spawn(observe_request(proxy, Arc::clone(&proxy_seen)));
     let outcome = build.sources.cost_map.refetch_cost_map().await;
-    target_task.abort();
-    proxy_task.abort();
+    tasks.abort_all();
     assert!(matches!(outcome, ReloadOutcome::Unavailable(_)));
     let target_request = target_seen.lock().unwrap().clone();
     let proxy_request = proxy_seen.lock().unwrap().clone();
