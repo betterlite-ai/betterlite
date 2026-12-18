@@ -312,25 +312,22 @@ fn exceptions(entries: &[(&str, u16)]) -> BTreeMap<String, ProbeFailure> {
         .collect()
 }
 
-async fn write_state(
-    fixture: &Fixture,
-    listing_settings: ListingSettings,
-    healthy: &[JsonObject],
-    unhealthy: &[JsonObject],
-    live: &BTreeMap<String, ProbeFailure>,
-) {
-    let catalog = DeploymentCatalog::default();
-    let aliases = AliasMap::new();
-    let groups = RoutingGroupIndex::default();
-    let no_provider = |_model: &str| -> Option<String> { None };
-    let lookup = CatalogLookup {
-        catalog: &catalog,
-        model_group_alias: &aliases,
-        routing_groups: &groups,
-        inferred_provider: &no_provider,
-    };
-    let router = fixture.router(&lookup);
-    write_health_state(Some(&router), listing_settings, healthy, unhealthy, live).await;
+// the catalog lookup's dyn Fn provider is not Sync, so the setup stays inline in each test's async block
+macro_rules! write_state {
+    ($fixture:expr, $listing:expr, $healthy:expr, $unhealthy:expr, $live:expr) => {{
+        let catalog = DeploymentCatalog::default();
+        let aliases = AliasMap::new();
+        let groups = RoutingGroupIndex::default();
+        let no_provider = |_model: &str| -> Option<String> { None };
+        let lookup = CatalogLookup {
+            catalog: &catalog,
+            model_group_alias: &aliases,
+            routing_groups: &groups,
+            inferred_provider: &no_provider,
+        };
+        let router = $fixture.router(&lookup);
+        write_health_state(Some(&router), $listing, $healthy, $unhealthy, $live).await;
+    }};
 }
 
 #[derive(Clone, Default)]
@@ -397,7 +394,7 @@ async fn both_switches_off_write_nothing() {
     let healthy = [object(vec![("model_id", text("a"))])];
     let unhealthy = [object(vec![("model_id", text("b"))])];
     let live = exceptions(&[("b", 500)]);
-    write_state(&fixture, listing(false), &healthy, &unhealthy, &live).await;
+    write_state!(&fixture, listing(false), &healthy, &unhealthy, &live);
     assert!(fixture.health.writes().is_empty());
     assert!(fixture.counters.increments().is_empty());
     assert!(fixture.cooldowns.recorded().is_empty());
@@ -408,7 +405,7 @@ async fn routing_alone_publishes_the_states_and_counts_the_failure() {
     let fixture = Fixture::new(settings(true));
     let unhealthy = [object(vec![("model_id", text("b"))])];
     let live = exceptions(&[("b", 503)]);
-    write_state(&fixture, listing(false), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(false), &[], &unhealthy, &live);
     let written = fixture.health.writes();
     assert_eq!(written.len(), 1);
     let state = written[0].0.get("b").expect("b is in the published state");
@@ -421,7 +418,7 @@ async fn listing_alone_publishes_the_states_without_counting() {
     let fixture = Fixture::new(settings(false));
     let unhealthy = [object(vec![("model_id", text("b"))])];
     let live = exceptions(&[("b", 500)]);
-    write_state(&fixture, listing(true), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(true), &[], &unhealthy, &live);
     assert_eq!(fixture.health.writes().len(), 1);
     assert!(fixture.counters.increments().is_empty());
     assert!(fixture.cooldowns.recorded().is_empty());
@@ -436,7 +433,7 @@ async fn the_published_states_carry_each_verdict_and_the_clock_timestamp() {
         ("exception_status", number(500)),
     ])];
     let live = exceptions(&[("down", 500)]);
-    write_state(&fixture, listing(true), &healthy, &unhealthy, &live).await;
+    write_state!(&fixture, listing(true), &healthy, &unhealthy, &live);
     let snapshot = fixture.health.stored().expect("one snapshot was published");
     let up = snapshot.get("ok").expect("the healthy row keeps its id");
     assert!(up.is_healthy);
@@ -486,7 +483,7 @@ async fn ignored_transient_failures_stay_out_of_the_published_states() {
         ("mismatch", 429),
         ("kept", 500),
     ]);
-    write_state(&fixture, listing(true), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(true), &[], &unhealthy, &live);
     let snapshot = fixture.health.stored().expect("the rest are published");
     assert_eq!(snapshot.len(), 2);
     assert!(snapshot.contains_key("live500"));
@@ -501,7 +498,7 @@ async fn transient_failures_stay_unhealthy_without_the_ignore_flag() {
         ("exception_status", number(429)),
     ])];
     let live = exceptions(&[("limited", 429)]);
-    write_state(&fixture, listing(true), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(true), &[], &unhealthy, &live);
     let snapshot = fixture.health.stored().expect("the row is published");
     let state = snapshot.get("limited").expect("the row keeps its verdict");
     assert!(!state.is_healthy);
@@ -512,7 +509,7 @@ async fn rows_without_an_id_publish_nothing() {
     let fixture = Fixture::new(settings(false));
     let (logs, _guard) = capture_logs();
     let unhealthy = [object(vec![("model", text("openai/b"))])];
-    write_state(&fixture, listing(true), &[], &unhealthy, &BTreeMap::new()).await;
+    write_state!(&fixture, listing(true), &[], &unhealthy, &BTreeMap::new());
     assert!(fixture.health.writes().is_empty());
     assert!(!logs.text().contains("health_check_routing_state_updated"));
 }
@@ -526,14 +523,13 @@ async fn the_debug_line_reports_each_verdict_count() {
         object(vec![("model_id", text("down-a"))]),
         object(vec![("model_id", text("down-b"))]),
     ];
-    write_state(
+    write_state!(
         &fixture,
         listing(true),
         &healthy,
         &unhealthy,
-        &BTreeMap::new(),
-    )
-    .await;
+        &BTreeMap::new()
+    );
     assert!(
         logs.text()
             .contains("health_check_routing_state_updated healthy=1 unhealthy=2")
@@ -549,7 +545,7 @@ async fn a_live_failure_counts_a_failure_and_asks_for_a_cooldown() {
         ("exception_status", number(500)),
     ])];
     let live = exceptions(&[("dep", 500)]);
-    write_state(&fixture, listing(false), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(false), &[], &unhealthy, &live);
     assert_eq!(fixture.counters.value("dep:fails"), Some(1));
     assert_eq!(
         fixture.counters.increments(),
@@ -583,7 +579,7 @@ async fn the_failure_loop_needs_an_id_and_a_live_exception() {
         object(vec![("model", text("openai/no-id"))]),
     ];
     let live = exceptions(&[("counted", 500)]);
-    write_state(&fixture, listing(false), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(false), &[], &unhealthy, &live);
     assert_eq!(
         fixture.counters.increments(),
         vec![("counted:fails".to_owned(), 1, Duration::from_secs(60))]
@@ -611,7 +607,7 @@ async fn ignored_transients_are_not_counted() {
         ]),
     ];
     let live = exceptions(&[("limited", 429), ("timeout", 408), ("broken", 500)]);
-    write_state(&fixture, listing(false), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(false), &[], &unhealthy, &live);
     assert_eq!(
         fixture.counters.increments(),
         vec![("broken:fails".to_owned(), 1, Duration::from_secs(60))]
@@ -629,7 +625,7 @@ async fn transient_failures_are_counted_without_the_ignore_flag() {
         ("exception_status", number(429)),
     ])];
     let live = exceptions(&[("limited", 429)]);
-    write_state(&fixture, listing(false), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(false), &[], &unhealthy, &live);
     assert_eq!(fixture.counters.value("limited:fails"), Some(1));
     let recorded = fixture.cooldowns.recorded();
     assert_eq!(recorded.len(), 1);
@@ -652,7 +648,7 @@ async fn a_count_failure_logs_the_warning_and_skips_the_rest() {
         ]),
     ];
     let live = exceptions(&[("first", 500), ("second", 500)]);
-    write_state(&fixture, listing(false), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(false), &[], &unhealthy, &live);
     let expected = HealthStateError::Counter {
         deployment_id: "first".to_owned(),
         source: Box::new(CounterError::Rejected {
@@ -682,7 +678,7 @@ async fn a_cooldown_failure_logs_the_warning_and_skips_the_rest() {
         ]),
     ];
     let live = exceptions(&[("first", 500), ("second", 500)]);
-    write_state(&fixture, listing(false), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(false), &[], &unhealthy, &live);
     let expected = HealthStateError::Cooldown {
         deployment_id: "first".to_owned(),
         source: Box::new(CooldownPolicyError::Lookup {
@@ -711,7 +707,7 @@ async fn a_state_failure_logs_the_warning_and_still_counts_the_failure() {
         ("exception_status", number(500)),
     ])];
     let live = exceptions(&[("dep", 500)]);
-    write_state(&fixture, listing(false), &[], &unhealthy, &live).await;
+    write_state!(&fixture, listing(false), &[], &unhealthy, &live);
     let expected = HealthStateError::States(HealthSnapshotError::Expiry { seconds: f64::NAN });
     assert!(logs.text().contains(&format!(
         "Failed to write health state to router cache: {expected}"
