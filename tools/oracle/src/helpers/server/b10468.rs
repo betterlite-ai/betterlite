@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use betterlite_core::cost::prepare::{BillingTokenCounter, ResponseView};
+use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_core::cost::recording::answer_parts::{answer_kind, answer_view};
 use betterlite_core::cost::recording::{CostCalculation as _, CostRequest};
 use betterlite_core::cost::special::request::LoggingView;
@@ -71,12 +71,15 @@ fn call_type(input: &Input) -> Result<CallType, Box<HelperError>> {
         .map_err(|error| failure(error.to_string()))
 }
 
-fn cost_request<'request>(
-    input: &'request Input,
-    response: &'request ResponseView<'request>,
-    tools: &'request IndexMap<String, Json>,
-) -> CostRequest<'request> {
-    CostRequest {
+async fn price(input: &Input, calculator: &ServiceCost<'_>, kind: CallType) -> HelperResult {
+    let response = answer_view(answer_kind(kind), &input.answer)
+        .map_err(|error| failure(error.to_string()))?;
+    let empty_params: IndexMap<String, Json> = IndexMap::new();
+    let tools = input
+        .standard_built_in_tools_params
+        .as_ref()
+        .unwrap_or(&empty_params);
+    let request = CostRequest {
         model: input.model.as_str(),
         cache_hit: input.cache_hit,
         custom_llm_provider: input.custom_llm_provider.as_deref(),
@@ -96,19 +99,8 @@ fn cost_request<'request>(
             params: None,
             timing: None,
         },
-        response,
-    }
-}
-
-async fn price(input: &Input, calculator: &ServiceCost<'_>, kind: CallType) -> HelperResult {
-    let response = answer_view(answer_kind(kind), &input.answer)
-        .map_err(|error| failure(error.to_string()))?;
-    let empty_params: IndexMap<String, Json> = IndexMap::new();
-    let tools = input
-        .standard_built_in_tools_params
-        .as_ref()
-        .unwrap_or(&empty_params);
-    let request = cost_request(input, &response, tools);
+        response: &response,
+    };
     let calculated = calculator
         .calculate(&request)
         .await
