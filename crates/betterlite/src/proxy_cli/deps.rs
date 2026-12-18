@@ -1,12 +1,26 @@
 use std::io::{self, Write};
+use std::path::Path;
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
+use betterlite_config::loader::startup::{load_config, process_environment};
 use betterlite_http::health_probe::HealthTransport;
+use betterlite_server::server::filter::ComponentRoutes;
 use betterlite_server_ops::collector::server::SpendEventHandler;
 use rand::rngs::StdRng;
+use tokio::runtime::Builder;
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
+use tracing_subscriber::{fmt, reload};
 
+use super::run_cli;
+use crate::collector::PendingHandler;
 use crate::diagnostic_commands::ProcessLauncher;
-use crate::lifespan::ports::{ProxyServe, ShutdownSteps, StartupSteps};
+use crate::lifespan::ports::{ComponentServe, ProxyServe, ShutdownSteps, StartupSteps};
+use crate::lifespan::production::ProductionStartup;
+use crate::lifespan::production::shutdown::ProductionShutdown;
+use crate::startup_checks::database_tokens::EnvironmentTokens;
 use crate::startup_input::PortProber;
 
 pub mod ports;
@@ -123,4 +137,71 @@ pub struct CliParts {
 pub(crate) struct Ports<'run> {
     pub(crate) io: &'run CliIo,
     pub(crate) parts: &'run CliParts,
+}
+
+// the lifespan steps every binary runs; the JSON stderr subscriber gets the reload layer apply_verbose_levels sets
+#[must_use]
+pub fn production_parts(serve: Arc<dyn ProxyServe>) -> CliParts {
+    let (levels, reload) = reload::Layer::new(Targets::new().with_default(LevelFilter::INFO));
+    let json = fmt::layer()
+        .json()
+        .flatten_event(true)
+        .with_target(false)
+        .with_writer(io::stderr);
+    if let Err(error) = tracing_subscriber::registry()
+        .with(levels)
+        .with(json)
+        .try_init()
+    {
+        tracing::warn!(%error, "a tracing subscriber was already installed");
+    }
+    CliParts {
+        health: None,
+        processes: None,
+        prober: None,
+        random: None,
+        xai_login: None,
+        kms: None,
+        tokens: Some(Arc::new(EnvironmentTokens)),
+        database: None,
+        metrics: None,
+        backends: None,
+        lifespan: None,
+        startup: Some(Arc::new(ProductionStartup::new(reload))),
+        shutdown: Some(Arc::new(ProductionShutdown::default())),
+        serve: Some(serve),
+        collector_handler: Some(Arc::new(PendingHandler)),
+    }
+}
+
+// a gateway or backend main: its --config, --host and --port through the proxy CLI and the same lifespan
+#[cfg_attr(test, mutants::skip)]
+#[must_use]
+pub fn run_component(config: &Path, host: &str, port: u16, routes: ComponentRoutes) -> ExitCode {
+    let parts = production_parts(Arc::new(ComponentServe { routes }));
+    let mut environment = process_environment();
+    // LiteLLM's proxy exits 1 on a config it cannot load; the loader logs the JSON line naming the category
+    if load_config(config, environment.clone()).is_none() {
+        return ExitCode::FAILURE;
+    }
+    let Some(path) = config.to_str() else {
+        tracing::error!("the config path is not valid UTF-8");
+        return ExitCode::FAILURE;
+    };
+    let port_text = port.to_string();
+    let args = ["--config", path, "--host", host, "--port", &port_text].map(str::to_owned);
+    let cli_io = CliIo::new(Box::new(io::stdout()), Box::new(io::stderr()));
+    let served = Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map(|runtime| runtime.block_on(run_cli(&args, &mut environment, &cli_io, &parts)));
+    // a startup failure exits 2, as the component binaries did before they ran the lifespan
+    match served {
+        Ok(code) if code == ExitCode::SUCCESS => code,
+        Ok(_failed) => ExitCode::from(2),
+        Err(error) => {
+            tracing::error!(%error, "the component runtime could not be built");
+            ExitCode::from(2)
+        }
+    }
 }

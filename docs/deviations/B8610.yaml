@@ -1,0 +1,6 @@
+task: B8610
+deviations:
+  - what: The server builds its budget services with reservations off, so a proxy without DATABASE_URL starts and serves instead of failing for a missing settlement backend; reservations still settle through the database when one is configured.
+    why: LiteLLM's reserve_budget_for_request takes an optional prisma_client and a proxy without a database starts, and betterlite's budget build refuses only a missing settlement backend when the flag is on, so passing it on would stop every database-less start.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L248
+kept_bugs: []

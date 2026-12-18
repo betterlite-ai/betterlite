@@ -412,6 +412,15 @@ fn base_harness() -> Harness {
     Harness::new(BASE_CONFIG)
 }
 
+// run_proxy over the recording steps and the given server, answering the pointers start recorded
+pub(super) async fn run_with_serve(serve: Arc<dyn ProxyServe>) -> Vec<String> {
+    let mut prepared = base_harness().prepare();
+    prepared.inputs.serve = serve;
+    let proxied = Box::pin(run_proxy(prepared.inputs)).await;
+    finish_run(&prepared.recording, proxied).await.unwrap();
+    prepared.recording.pointers.entries()
+}
+
 fn no_database_harness() -> Harness {
     base_harness()
 }

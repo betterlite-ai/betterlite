@@ -1,0 +1,134 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use crate::job_scheduler::BoxFuture;
+use crate::lifespan::ports::{ProxyServe, ServeAddress, ServeApp, ServeError};
+use crate::lifespan::tests::handoff_support::{
+    Extra, HandoffSetup, PLAIN, address, address_of, start_handoff,
+};
+use crate::lifespan::tests::run_with_serve;
+
+// records where the values it was handed live, named as start's steps record them
+struct CapturingServe {
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl ProxyServe for CapturingServe {
+    fn run<'serve>(
+        &'serve self,
+        app: ServeApp,
+        _environment: &'serve BTreeMap<String, String>,
+        _address: ServeAddress<'serve>,
+    ) -> BoxFuture<'serve, Result<(), ServeError>> {
+        let startup = &app.startup;
+        let handed = [
+            format!("startup_event router {}", address(&startup.router)),
+            format!("startup_event logging {}", address(&startup.proxy_logging)),
+            format!(
+                "targets spend_counter {}",
+                address(&startup.spend_counter_cache)
+            ),
+            format!("targets auth {}", address(&startup.auth_cache)),
+        ];
+        self.seen.lock().unwrap().extend(handed);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn handoff_outputs_clone_started() {
+    let setup = HandoffSetup {
+        extras: &[Extra::Database, Extra::Usage, Extra::Buffer],
+        ..PLAIN
+    };
+    let handoff = start_handoff(setup).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let store = &started.database.as_ref().unwrap().store;
+    assert!(Arc::ptr_eq(outputs.db.as_ref().unwrap(), store));
+    assert!(Arc::ptr_eq(&outputs.redis.factory, &started.redis_factory));
+    let usage = started.usage_redis.as_ref().unwrap();
+    assert!(Arc::ptr_eq(outputs.redis.usage.as_ref().unwrap(), usage));
+    let buffer = started.buffer_redis.as_ref().unwrap();
+    assert!(Arc::ptr_eq(outputs.redis.buffer.as_ref().unwrap(), buffer));
+    assert!(Arc::ptr_eq(&outputs.auth_cache, &started.auth_cache.cache));
+    assert!(Arc::ptr_eq(&outputs.response_cache, &started.cache.slot));
+    assert!(Arc::ptr_eq(&outputs.cache_reinit, &started.cache.reinit));
+    assert!(Arc::ptr_eq(
+        &outputs.cache_settings,
+        &started.cache.settings
+    ));
+    assert!(Arc::ptr_eq(&outputs.cache_writes, &started.cache_writes));
+    assert!(Arc::ptr_eq(&outputs.secrets, &started.secrets));
+    assert!(Arc::ptr_eq(&outputs.plugins, &started.plugins));
+    assert!(Arc::ptr_eq(&outputs.jwt_signer, &started.jwt_signer));
+    assert!(Arc::ptr_eq(&outputs.proxy_logging, &started.proxy_logging));
+    assert!(Arc::ptr_eq(&outputs.router, &started.router));
+    assert!(Arc::ptr_eq(&outputs.credentials, &started.credentials));
+    assert!(Arc::ptr_eq(
+        &outputs.periodic_reloads,
+        &started.periodic_reloads
+    ));
+    assert!(Arc::ptr_eq(
+        &outputs.gateway_requests,
+        &started.gateway_requests
+    ));
+    assert!(Arc::ptr_eq(
+        &outputs.vantage_loggers,
+        &started.vantage_loggers
+    ));
+    assert!(Arc::ptr_eq(
+        &outputs.spend_producer,
+        &started.spend_producer
+    ));
+    assert!(Arc::ptr_eq(
+        &outputs.failure_alerts,
+        &started.failure_alerts
+    ));
+    assert!(Arc::ptr_eq(
+        &outputs.spend_counter_cache,
+        &started.spend_counter_cache
+    ));
+    assert!(Arc::ptr_eq(&outputs.proxy_config, &started.proxy_config));
+    assert!(Arc::ptr_eq(&outputs.prompts, &started.prompts));
+    assert!(Arc::ptr_eq(&outputs.agents, &started.agents));
+    assert!(Arc::ptr_eq(&outputs.python_hooks, &started.python_hooks));
+    assert!(Arc::ptr_eq(
+        &outputs.prometheus_registry,
+        &started.prometheus_registry
+    ));
+    assert!(Arc::ptr_eq(&outputs.in_flight, &started.in_flight));
+    assert!(Arc::ptr_eq(&outputs.shutdown, &started.shutdown));
+    assert!(Arc::ptr_eq(&outputs.environment, &started.environment));
+    let held = address_of(&*outputs.model_reconcile_lock);
+    assert_eq!(held, address_of(&*started.model_reconcile_lock));
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_without_a_database_or_redis() {
+    let handoff = start_handoff(PLAIN).await;
+    let outputs = handoff.started().outputs();
+    assert!(outputs.db.is_none());
+    assert!(outputs.redis.usage.is_none());
+    assert!(outputs.redis.buffer.is_none());
+    drop(outputs);
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn handoff_outputs_reach_the_server() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let serve = CapturingServe {
+        seen: Arc::clone(&seen),
+    };
+    let pointers = run_with_serve(Arc::new(serve)).await;
+    let handed = seen.lock().unwrap().clone();
+    assert_eq!(handed.len(), 4_usize);
+    for entry in &handed {
+        assert!(pointers.contains(entry), "{entry} is not in {pointers:?}");
+    }
+}

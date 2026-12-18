@@ -9,8 +9,11 @@ use std::io::BufReader;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
+use tokio::process::Command as AsyncCommand;
+use tokio::time::timeout;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_betterlite-gateway");
 const EMPTY_CONFIG: &str = "model_list: []\n";
@@ -130,6 +133,24 @@ async fn startup_failure_exits_two_on_a_taken_port() {
     let port = listener.local_addr().unwrap().port();
     let output = command(&config, port).output().unwrap();
     assert_eq!(output.status.code(), Some(2_i32));
+}
+
+// migrations retry with pauses before the lifespan gives up, so the wait is bounded but long
+#[tokio::test]
+async fn startup_failure_exits_two_on_a_database_startup_failure() {
+    let (_directory, config) = config_file(EMPTY_CONFIG);
+    let mut child = AsyncCommand::from(command(&config, 0))
+        .env("DATABASE_URL", "postgresql://user:pass@127.0.0.1:1/litellm")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let status = timeout(Duration::from_secs(300), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.code(), Some(2_i32));
 }
 
 #[tokio::test]

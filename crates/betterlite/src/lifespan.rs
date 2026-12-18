@@ -95,7 +95,7 @@ pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> 
     let app = ServeApp {
         config,
         chat,
-        python_hooks: Arc::clone(&python_hooks),
+        startup: started.outputs(),
     };
     let address = ServeAddress { host: &host, port };
     let served = serve.run(app, &environment, address).await;

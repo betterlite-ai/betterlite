@@ -42,11 +42,26 @@ async fn stop_deployment_sync(sync: SyncRef<'_>, stop: DeploymentSyncStop) {
     }
 }
 
+// the ports flush_spend_counters and drain_spend_logs drive on an installed spend runtime
+pub struct SpendStopPorts {
+    pub redis_pass: Arc<dyn SpendFlushPassPort>,
+    pub memory_pass: Arc<dyn SpendFlushPassPort>,
+    pub spend_logs: Arc<dyn SpendLogsPort>,
+}
+
 pub struct ProductionShutdown {
-    redis_pass: Arc<dyn SpendFlushPassPort>,
-    memory_pass: Arc<dyn SpendFlushPassPort>,
-    spend_logs: Arc<dyn SpendLogsPort>,
+    spend: Option<SpendStopPorts>,
     gateway_deadline: Duration,
+}
+
+// no production start installs a spend runtime yet, so the default stops without spend ports
+impl Default for ProductionShutdown {
+    fn default() -> Self {
+        Self {
+            spend: None,
+            gateway_deadline: GATEWAY_FLUSH_DEADLINE,
+        }
+    }
 }
 
 impl ProductionShutdown {
@@ -56,10 +71,13 @@ impl ProductionShutdown {
         memory_pass: Arc<dyn SpendFlushPassPort>,
         spend_logs: Arc<dyn SpendLogsPort>,
     ) -> Self {
-        Self {
+        let ports = SpendStopPorts {
             redis_pass,
             memory_pass,
             spend_logs,
+        };
+        Self {
+            spend: Some(ports),
             gateway_deadline: GATEWAY_FLUSH_DEADLINE,
         }
     }
@@ -137,13 +155,17 @@ impl ShutdownSteps for ProductionShutdown {
     }
     fn flush_spend_counters<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            flush_spend(runtime, &self.redis_pass, &self.memory_pass).await?;
+            if let Some(ports) = &self.spend {
+                flush_spend(runtime, &ports.redis_pass, &ports.memory_pass).await?;
+            }
             Ok(())
         })
     }
     fn drain_spend_logs<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            drain_logs(runtime, &self.spend_logs).await?;
+            if let Some(ports) = &self.spend {
+                drain_logs(runtime, &ports.spend_logs).await?;
+            }
             Ok(())
         })
     }

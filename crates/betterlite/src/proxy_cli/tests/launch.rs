@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
-use crate::proxy_cli::deps::CliParts;
+use crate::lifespan::ports::{ProxyServe, RealProxyServe};
+use crate::proxy_cli::deps::{CliParts, production_parts};
 
 use super::doubles::{Recorder, RecordingBackends, RecordingMetrics, RecordingProber};
 use super::support::{empty_parts, positions, run, serving_parts};
@@ -408,4 +409,17 @@ fn serving_needs_the_lifecycle_parts() {
             .stderr
             .contains("the proxy startup, shutdown or serve part")
     );
+}
+
+#[test]
+fn production_parts_hold_the_lifespan_steps_and_the_given_serve() {
+    let serve: Arc<dyn ProxyServe> = Arc::new(RealProxyServe);
+    let parts = production_parts(Arc::clone(&serve));
+    assert!(Arc::ptr_eq(parts.serve.as_ref().unwrap(), &serve));
+    assert!(parts.startup.is_some());
+    assert!(parts.shutdown.is_some());
+    assert!(parts.tokens.is_some());
+    assert!(parts.collector_handler.is_some());
+    assert!(parts.lifespan.is_none());
+    assert!(parts.database.is_none());
 }

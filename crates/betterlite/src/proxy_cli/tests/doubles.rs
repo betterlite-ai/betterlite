@@ -20,6 +20,7 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server::inputs::StartupOutputs;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
@@ -296,10 +297,12 @@ impl LifespanRunner for RecordingRunner {
             shutdown.stop_view_setup().await.unwrap();
             let random = StdRng::seed_from_u64(0_u64);
             let chat = chat_executor(&inputs.config, &inputs.environment, random).unwrap();
+            let mut startup = StartupOutputs::in_memory().unwrap();
+            startup.python_hooks = Arc::clone(&inputs.python_hooks);
             let app = ServeApp {
                 config: inputs.config,
                 chat,
-                python_hooks: Arc::clone(&inputs.python_hooks),
+                startup,
             };
             let address = ServeAddress {
                 host: &inputs.host,
