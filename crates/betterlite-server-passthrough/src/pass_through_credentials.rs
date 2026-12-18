@@ -13,7 +13,7 @@ use self::vertex::{resolved_vertex_deployments, vertex_config_from};
 // get_llm_provider(model, custom_llm_provider): the provider a deployment's model resolves to, none when unknown.
 pub type ProviderResolver = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
 
-// _get_deployment_provider answers None where get_llm_provider raises, and with no api_base or key only its BadRequestError can
+// _get_deployment_provider answers None when get_llm_provider raises its BadRequestError
 #[must_use]
 pub fn catalog_provider_resolver(tables: CatalogTables) -> ProviderResolver {
     Arc::new(move |model: &str, custom_llm_provider: Option<&str>| {
