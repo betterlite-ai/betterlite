@@ -13,7 +13,11 @@ const TERMINAL_EVENTS: [&str; 3] = [
 ];
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum JsonResponseError {
+pub enum JsonResponseError {
+    #[error("the answer must be an object")]
+    Body,
+    #[error("the answer {field} must be a string or null")]
+    Text { field: &'static str },
     #[error("the response usage must be an object or null")]
     Usage,
     #[error("the response _hidden_params must be an object or null")]
@@ -45,16 +49,39 @@ pub(super) fn event_view(event: &Json) -> Result<Option<ResponseView<'_>>, JsonR
     if !TERMINAL_EVENTS.contains(&event_type) {
         return Ok(None);
     }
-    let Some(response) = fields.get("response").and_then(object_value) else {
-        return Err(JsonResponseError::Response);
+    let response = fields.get("response").ok_or(JsonResponseError::Response)?;
+    typed_body(ResponseKind::Responses, response).map(Some)
+}
+
+pub(super) fn typed_body(
+    kind: ResponseKind,
+    body: &Json,
+) -> Result<ResponseView<'_>, JsonResponseError> {
+    let fields = object_value(body).ok_or(JsonResponseError::Body)?;
+    // Binary speech carries hidden metadata but has no model or usage attributes.
+    if kind == ResponseKind::Speech {
+        return Ok(ResponseView::Typed(TypedResponse {
+            kind,
+            model: None,
+            usage: BillingUsage::Absent,
+            service_tier: None,
+            hidden_params: hidden(fields)?,
+        }));
+    }
+    let text = |field: &'static str| {
+        fields
+            .get(field)
+            .filter(|value| !matches!(value, Json::Null))
+            .map(|value| text_value(value).ok_or(JsonResponseError::Text { field }))
+            .transpose()
     };
-    Ok(Some(ResponseView::Typed(TypedResponse {
-        kind: ResponseKind::Responses,
-        model: response.get("model").and_then(text_value),
-        usage: usage_of(response.get("usage"))?,
-        service_tier: response.get("service_tier").and_then(text_value),
-        hidden_params: hidden(response)?,
-    })))
+    Ok(ResponseView::Typed(TypedResponse {
+        kind,
+        model: text("model")?,
+        usage: usage_of(fields.get("usage"))?,
+        service_tier: text("service_tier")?,
+        hidden_params: hidden(fields)?,
+    }))
 }
 
 // is_background_response: a mapping reads its key, every other shape carries no such attribute.

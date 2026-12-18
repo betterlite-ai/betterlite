@@ -1,3 +1,4 @@
+use super::super::breakdown::CalculatedCost;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::future::Future;
@@ -84,7 +85,7 @@ impl FakeCalculator {
 
 #[async_trait::async_trait]
 impl CostCalculation for FakeCalculator {
-    async fn calculate(&self, request: &CostRequest<'_>) -> Result<Decimal, PortFailure> {
+    async fn calculate(&self, request: &CostRequest<'_>) -> Result<CalculatedCost, PortFailure> {
         let usage = usage_counts(request.response);
         {
             let mut observed = match self.observed.lock() {
@@ -107,7 +108,10 @@ impl CostCalculation for FakeCalculator {
             });
         };
         match self.result {
-            Ok(cost) => Ok(cost),
+            Ok(cost) => Ok(CalculatedCost {
+                amount: cost,
+                breakdown: None,
+            }),
             Err(error) => Err(Box::new(error)),
         }
     }
