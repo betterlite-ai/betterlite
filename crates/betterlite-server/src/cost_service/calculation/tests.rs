@@ -3,6 +3,7 @@
 use std::str::FromStr as _;
 
 use async_trait::async_trait;
+use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::call_price::policy::{
     CharacterPriceRequest, ProviderPricePolicy as _, RerankPriceRequest, TokenPriceRequest,
     VertexRoute,
@@ -434,6 +435,12 @@ fn rerank_price(
         .expect("the rerank cost prices")
 }
 
+fn rerank_failure(error: PolicyError) -> String {
+    match error {
+        PolicyError::UnavailableAdapter(provider) => provider,
+    }
+}
+
 #[test]
 fn service_cost_native_policy_prices_rerank_search_units() {
     let record = price_record(r#"{"input_cost_per_query": 0.002, "input_cost_per_token": 0.5}"#);
@@ -517,4 +524,54 @@ fn service_cost_native_policy_prices_voyage_rerank_total_tokens() {
     let query_only = price_record(r#"{"input_cost_per_query": 9.0}"#);
     let no_rate = rerank_price("voyage", Some(&units), Some(&query_only));
     assert_eq!(no_rate.prompt_cost, dec("0"));
+}
+
+#[test]
+fn service_cost_native_policy_treats_false_and_unreadable_rerank_rates_as_unpriced() {
+    let units = RerankBilledUnits {
+        search_units: Some(Some(3)),
+        total_tokens: Some(Some(100)),
+    };
+    let disabled = price_record(r#"{"input_cost_per_query": false}"#);
+    assert_eq!(
+        rerank_price("cohere", Some(&units), Some(&disabled)).prompt_cost,
+        dec("0")
+    );
+    let unreadable = price_record(r#"{"input_cost_per_query": 1e300}"#);
+    let request = RerankPriceRequest {
+        provider: "cohere",
+        model: "rerank-model",
+        billed_units: Some(&units),
+        model_info: Some(&unreadable),
+    };
+    let error = NativePricing
+        .rerank_cost(&request)
+        .expect_err("an unreadable rate fails the price");
+    assert_eq!(rerank_failure(error), "cohere");
+}
+
+#[test]
+fn service_cost_native_policy_rejects_overflowing_rerank_rates() {
+    let units = RerankBilledUnits {
+        search_units: Some(Some(100)),
+        total_tokens: Some(Some(100)),
+    };
+    let cases = [
+        ("cohere", r#"{"input_cost_per_query": 1e28}"#),
+        ("jina_ai", r#"{"input_cost_per_token": 1e28}"#),
+        ("voyage", r#"{"input_cost_per_token": 1e28}"#),
+    ];
+    for (provider, shape) in cases {
+        let record = price_record(shape);
+        let request = RerankPriceRequest {
+            provider,
+            model: "rerank-model",
+            billed_units: Some(&units),
+            model_info: Some(&record),
+        };
+        let error = NativePricing
+            .rerank_cost(&request)
+            .expect_err("an overflowing rerank price fails");
+        assert_eq!(rerank_failure(error), provider);
+    }
 }
