@@ -171,3 +171,5 @@ impl CatalogSleeper for TokioSleep {
         sleep(delay)
     }
 }
+
+mod tests;

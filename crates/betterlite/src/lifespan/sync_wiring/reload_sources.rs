@@ -99,7 +99,7 @@ pub fn reload_sources(inputs: ReloadSourceInputs<'_>) -> Result<ReloadBuild, Rel
     );
     let sleeper = Arc::new(TokioSleep);
     let jitter = CatalogJitter::try_new()?;
-    let source = CatalogServiceSource {
+    let cost_map_source = CatalogServiceSource {
         service: Arc::clone(&cost_map),
         limits: FetchLimits::default(),
         client,
@@ -108,7 +108,7 @@ pub fn reload_sources(inputs: ReloadSourceInputs<'_>) -> Result<ReloadBuild, Rel
     };
     let sources = ReloadSources {
         clock: Arc::new(SystemClock),
-        cost_map: Arc::new(source),
+        cost_map: Arc::new(cost_map_source),
         beta_headers: Arc::clone(&beta_headers),
     };
     Ok(ReloadBuild {
