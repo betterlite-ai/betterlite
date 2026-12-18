@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use betterlite_models::model_registration::JsonObject;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_router::routing_plugins::{
     ClassifierPlugin as _, RoutingContext, RoutingPlugin as _, Verdict, parse_plugin_context,
 };
@@ -12,23 +13,18 @@ use rstest::rstest;
 use tempfile::TempDir;
 
 use super::super::RouterBootError;
-use super::super::plugins::resolve_plugins;
-use super::support::{BootEnv, config_from, environment};
+use super::super::plugins::{BootPlugins, resolve_plugins};
+use super::support::{BootEnv, config_from, environment, model, number, object, text};
 
-const PLUGINS: &str = "class Narrow:\n    async def run(self, context):\n        context.candidate_models = context.candidate_models[1:]\n        return context\n\n    async def classify(self, context):\n        return None\n\n\nnarrow = Narrow()\n";
+const PLUGINS: &str = "class Drop:\n    def __init__(self, count):\n        self.count = count\n\n    async def run(self, context):\n        context.candidate_models = context.candidate_models[self.count:]\n        return context\n\n    async def classify(self, context):\n        return None\n\n\nnarrow = Drop(1)\nwide = Drop(0)\n";
+
+const PINNED: &str = "    model_info:\n      id: tiered-id\n";
 
 const PLAIN: &str = "  - model_name: plain\n    litellm_params:\n      model: openai/gpt-4o\n";
 
-fn tiered(plugin: &str) -> String {
+fn source(router_plugin: &str, tier_plugin: &str, info: &str) -> String {
     format!(
-        "  - model_name: tiered\n    litellm_params:\n      model: openai/gpt-4o\n      complexity_router_config:\n        classifier_type: heuristic\n        plugins: [{plugin}]\n        classifier_plugin: b363_boot.narrow\n        classifier_plugin_timeout_ms: 250\n    model_info:\n      id: tiered-id\n"
-    )
-}
-
-fn source(router_plugin: &str, tier_plugin: &str) -> String {
-    format!(
-        "router_settings:\n  plugins: [{router_plugin}, b363_boot.narrow]\nmodel_list:\n{PLAIN}{}",
-        tiered(tier_plugin)
+        "router_settings:\n  plugins: [{router_plugin}, b363_boot.wide]\nmodel_list:\n{PLAIN}  - model_name: tiered\n    litellm_params:\n      model: openai/gpt-4o\n      complexity_router_config:\n        classifier_type: heuristic\n        plugins: [{tier_plugin}]\n        classifier_plugin: b363_boot.narrow\n        classifier_plugin_timeout_ms: 250\n{info}"
     )
 }
 
@@ -54,7 +50,7 @@ fn context() -> RoutingContext {
 async fn startup_installs_the_resolved_plugins_on_the_router() {
     let (_folder, path) = folder();
     let hooks = PythonHooks::new(Some(path.clone()));
-    let mut config = config_from(&source("b363_boot.narrow", "b363_boot.narrow"));
+    let mut config = config_from(&source("b363_boot.narrow", "b363_boot.narrow", PINNED));
     let resolved = resolve_plugins(&config, &hooks, Some(path.as_path()))
         .await
         .unwrap();
@@ -64,18 +60,73 @@ async fn startup_installs_the_resolved_plugins_on_the_router() {
     env.run(&mut config, &cache, resolved).unwrap();
     let router = env.router().unwrap();
     assert_eq!(router.routing_plugins.len(), 2);
-    let reply = router.routing_plugins[0].run(&context()).await.unwrap();
-    let narrowed = parse_plugin_context(&reply).unwrap();
-    assert_eq!(narrowed.candidate_models, vec!["b".to_owned()]);
+    // config order: narrow drops the first candidate, wide keeps both
+    let mut kept = Vec::new();
+    for plugin in &router.routing_plugins {
+        let reply = plugin.run(&context()).await.unwrap();
+        kept.push(parse_plugin_context(&reply).unwrap().candidate_models);
+    }
+    assert_eq!(
+        kept,
+        vec![vec!["b".to_owned()], vec!["a".to_owned(), "b".to_owned()]]
+    );
     let keys: Vec<&str> = router.tier_plugins.keys().map(String::as_str).collect();
     assert_eq!(keys, vec!["tiered-id"]);
     let tier = &router.tier_plugins["tiered-id"];
     assert_eq!(tier.plugins.len(), 1);
+    let reply = tier.plugins[0].run(&context()).await.unwrap();
+    let narrowed = parse_plugin_context(&reply).unwrap();
+    assert_eq!(narrowed.candidate_models, vec!["b".to_owned()]);
     assert_eq!(tier.classifier_timeout, Duration::from_millis(250));
     let classifier = tier.classifier.as_ref().unwrap();
     let deadline = Duration::from_secs(5);
     let verdict = classifier.classify(&context(), deadline).await.unwrap();
     assert_eq!(verdict, Verdict::Declined);
+    hooks.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_pinned_model_id_keys_a_tier_without_an_id() {
+    let (_folder, path) = folder();
+    let hooks = PythonHooks::new(Some(path.clone()));
+    let mut config = config_from(&source("b363_boot.narrow", "b363_boot.narrow", ""));
+    let resolved = resolve_plugins(&config, &hooks, Some(path.as_path()))
+        .await
+        .unwrap();
+    let env = BootEnv::new(environment(&[]));
+    let cache = env.boot(&config_from("{}")).unwrap();
+    env.run(&mut config, &cache, resolved).unwrap();
+    let pinned = config.model_list[1].model_info.id.clone().unwrap();
+    let router = env.router().unwrap();
+    let keys: Vec<&String> = router.tier_plugins.keys().collect();
+    assert_eq!(keys, vec![&pinned]);
+    hooks.shutdown().await;
+}
+
+// the deviation: plugins load before the deployment checks, so the plugin error is the one startup reports
+#[tokio::test]
+async fn a_plugin_error_comes_before_a_deployment_check_error() {
+    let (_folder, path) = folder();
+    let hooks = PythonHooks::new(Some(path.clone()));
+    let mut config = config_from(&source("b363_boot.missing", "b363_boot.narrow", PINNED));
+    let Some(ConfigValue::List(entries)) = config.document.values.get_mut("model_list") else {
+        panic!("the raw model list is a list");
+    };
+    let params = object(vec![
+        ("model", text("openai/gpt-4o")),
+        ("max_agentic_loops", number(0)),
+    ]);
+    entries.push(model("loops", params));
+    let Err(error) = resolve_plugins(&config, &hooks, Some(path.as_path())).await else {
+        panic!("the missing plugin stops startup");
+    };
+    assert!(matches!(error, PluginResolveError::Load { .. }));
+    let env = BootEnv::new(environment(&[]));
+    let cache = env.boot(&config_from("{}")).unwrap();
+    let Err(checked) = env.run(&mut config, &cache, BootPlugins::default()) else {
+        panic!("the deployment check stops startup too");
+    };
+    assert!(matches!(checked, RouterBootError::Deployment(_)));
     hooks.shutdown().await;
 }
 
@@ -105,7 +156,7 @@ async fn an_unresolvable_plugin_stops_startup(
 ) {
     let (_folder, path) = folder();
     let hooks = PythonHooks::new(Some(path.clone()));
-    let config = config_from(&source(router_plugin, tier_plugin));
+    let config = config_from(&source(router_plugin, tier_plugin, PINNED));
     let Err(error) = resolve_plugins(&config, &hooks, Some(path.as_path())).await else {
         panic!("startup stops on the plugin");
     };
