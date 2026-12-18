@@ -78,6 +78,8 @@ description: >-
   error, since its handle has no pool.
 scope:
   paths:
+    - "crates/betterlite-python/src/model_info/state/tests.rs"
+    - "crates/betterlite/src/lifespan/startup/loading.rs"
     - crates/betterlite/src/lifespan/sync_wiring.rs
     - crates/betterlite/src/lifespan/sync_wiring/reload_sources.rs
     - crates/betterlite/src/lifespan/sync_wiring/reload_sources/**
@@ -91,6 +93,13 @@ scope:
     - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
     - crates/betterlite-server-ops/src/periodic_reloads/sources.rs
     - crates/betterlite-server-ops/src/periodic_reloads/tests/sources.rs
+    - crates/betterlite-core/src/model_catalog_fetch.rs
+    - crates/betterlite-core/src/model_catalog_fetch/**
+    - crates/betterlite-python/src/model_info/fetch.rs
+    - crates/betterlite-python/src/model_info/reload.rs
+    - crates/betterlite-python/src/model_info/state.rs
+    - crates/betterlite-python/src/model_info/lookup.rs
+    - crates/betterlite-python/src/model_info/reload/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8578-L8586

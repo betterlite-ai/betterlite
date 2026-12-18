@@ -17,6 +17,7 @@ use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::ports::{Env, TracingSession};
+use crate::lifespan::started::model_sync::ModelSync;
 use crate::lifespan::started::{Started, StopParts};
 use crate::startup_checks::database_steps::OpenDatabase;
 
@@ -39,6 +40,7 @@ pub(super) struct Booted {
     pub(super) database: Option<DatabaseHandle>,
     pub(super) stop: StopParts,
     pub(super) reloads: Arc<PeriodicReloads>,
+    pub(super) model_sync: ModelSync,
 }
 
 pub(super) fn stop_parts(
@@ -106,6 +108,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         gateway_requests: shared.gateway_requests,
         proxy_config: booted.loaded.proxy_config,
         periodic_reloads: booted.reloads,
+        model_sync: booted.model_sync,
         model_reconcile_lock: shared.model_reconcile_lock,
         vantage_loggers: shared.vantage_loggers,
         prometheus_registry: shared.prometheus_registry,

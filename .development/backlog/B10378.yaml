@@ -1,13 +1,13 @@
 id: B10378
 milestone: M8 platform
 title: Reload sources and the cached config params, made once after the database opens
-status: todo
+status: done
 depends_on: [B10298, B10299, B10055, B959, B194]
 file: tasks/B10378-reload-sources-and-config-params.yaml
 covers: []
 parent: null
 split_from: B10298
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4195

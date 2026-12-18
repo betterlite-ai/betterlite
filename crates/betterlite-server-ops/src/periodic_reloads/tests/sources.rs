@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_config::sections::catalog_source;
 use betterlite_models::catalog::{BundledCatalog, CatalogError};
 use betterlite_models::fetch_policy::client::{
     CatalogClient, CatalogClientError, CatalogRequest, FetchErrorKind,
@@ -14,10 +15,11 @@ use betterlite_models::reload::{
     CatalogService, FetchLimits, NoRuntimeRegistrations, ReloadOutcome,
 };
 use betterlite_models::source::{CatalogSource, CatalogStore};
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use crate::periodic_reloads::sources::{
-    CatalogServiceSource, JitterFactory, ModelCostMapSource as _,
+    CatalogServiceSource, JitterFactory, ModelCostMapSource as _, catalog_service,
 };
 
 use super::support::moment;
@@ -185,4 +187,18 @@ async fn an_unreachable_fetch_returns_unavailable() {
     };
     assert_eq!(client.calls(), 1);
     assert!(unavailable.reason.contains("the connection was refused"));
+}
+
+#[rstest]
+#[case::local(true, CatalogSource::Local)]
+#[case::remote(false, CatalogSource::Remote { url: URL.to_owned() })]
+fn catalog_service_follows_the_source_settings(
+    #[case] local: bool,
+    #[case] expected: CatalogSource,
+) {
+    let settings = catalog_source::Settings {
+        local,
+        url: URL.to_owned(),
+    };
+    assert_eq!(catalog_service(&settings).source, expected);
 }

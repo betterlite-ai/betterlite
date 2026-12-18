@@ -24,6 +24,7 @@ mod handoff;
 mod limiter;
 mod loading;
 pub mod migrations;
+mod model_sync;
 pub mod redis;
 mod runner;
 mod shared;
