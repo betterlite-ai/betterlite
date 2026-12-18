@@ -134,6 +134,30 @@ scope:
   - crates/betterlite-rate-limit/src/pre_call_hook/tests/**
   - crates/betterlite-rate-limit/src/limiter_assembly/tests/**
   - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/**
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor/tests/routing.rs
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/tests/moderation.rs
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrails/callback_caps/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_execution/tests/support.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/tests/support.rs
+  - crates/betterlite-server-ops/src/hooks/litellm_skills/tests.rs
+  - crates/betterlite-server-ops/src/hooks/mcp_semantic_filter/tests.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/builtin/tests.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests/support.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/prompt_cache/tests.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/skills/tests/database.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/skills/tests.rs
+  - crates/betterlite-server/src/proxy_logging/session_hooks/tests.rs
+  - crates/betterlite-server/src/proxy_logging/v3_limiter/batch/tests.rs
+  - crates/betterlite/src/db_object_sync/settings_reloads/tests/units/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor/tests/**
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/tests/**
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_execution/tests/**
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/tests/**
+  - crates/betterlite-server/src/proxy_logging/adapters/skills/tests/**
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests/**
+  - crates/betterlite/src/db_object_sync/settings_reloads/tests/units/**
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2211-L2216
