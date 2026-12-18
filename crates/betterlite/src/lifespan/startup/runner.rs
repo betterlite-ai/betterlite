@@ -1,7 +1,9 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_models::source::CatalogProvenance;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use chrono::Utc;
@@ -20,12 +22,26 @@ use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::error::LifespanError;
 use crate::lifespan::ports::ModelInfoRefreshRequest;
+use crate::lifespan::started::config_sync::ConfigSync;
+use crate::lifespan::started::model_sync::ModelSync;
 use crate::startup_checks::database_steps::OpenDatabase;
 use crate::startup_checks::{transaction_buffer, warnings};
 
 pub(super) struct Booting<'booting, 'inputs> {
     pub(super) runner: &'booting mut Runner<'inputs>,
     pub(super) opened: Option<OpenDatabase>,
+}
+
+struct Finalizing {
+    prometheus_directory: Option<PathBuf>,
+    shared: Shared,
+    loaded: Loaded,
+    agents: Arc<AgentRegistry>,
+    redis: RedisSelection,
+    ending: Ending,
+    model_sync: ModelSync,
+    config_sync: ConfigSync,
+    chat: ChatExecutor,
 }
 
 impl Booting<'_, '_> {
@@ -39,19 +55,48 @@ impl Booting<'_, '_> {
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
         boot::run(self.runner, config_path.as_deref()).await?;
-        let (loaded, read, non_llm) = self
-            .load_then_open_database(first, &shared, &resolved, config_path.as_deref())
-            .await?;
-        let agents = &non_llm.agents;
-        let built = model_sync::build(
+        let (loaded, read) =
+            loading::load(self.runner, first, &shared, config_path.as_deref()).await?;
+        let non_llm = non_llm::load(
             &self.runner.inputs.config,
-            &self.runner.inputs.environment,
-            &resolved.chat.client,
-            &loaded.values,
-            self.opened.as_ref().map(|open| &open.handle),
-        )?;
-        let config_sync = sync::step(self, &shared, &loaded, read, &non_llm).await?;
+            config_path.as_deref(),
+            &resolved,
+        )
+        .await?;
+        let agents = &non_llm.agents;
+        database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
+        let (built, config_sync) = self
+            .sync(&shared, &resolved, &loaded, read, &non_llm)
+            .await?;
         let (redis, ending) = self.serving(&shared, &loaded, agents).await?;
+        self.finish(
+            first,
+            Finalizing {
+                prometheus_directory,
+                shared,
+                loaded,
+                agents: non_llm.agents,
+                redis,
+                ending,
+                model_sync: built,
+                config_sync,
+                chat: resolved.chat,
+            },
+        )
+    }
+
+    fn finish(&mut self, first: &First, finalizing: Finalizing) -> Result<Startup, LifespanError> {
+        let Finalizing {
+            prometheus_directory,
+            shared,
+            loaded,
+            agents,
+            redis,
+            ending,
+            model_sync,
+            config_sync,
+            chat,
+        } = finalizing;
         limiter::install(self.runner, first, &shared)?;
         let environment = &self.runner.inputs.environment;
         let opened = self.opened.take();
@@ -63,34 +108,33 @@ impl Booting<'_, '_> {
             database,
             stop,
             reloads: Arc::new(reloads),
-            agents: non_llm.agents,
+            agents,
             config_sync,
-            model_sync: built,
+            model_sync,
         };
         Ok(Startup {
             started: started(first, shared, booted),
-            chat: resolved.chat,
+            chat,
         })
     }
 
-    async fn load_then_open_database(
-        &mut self,
-        first: &First,
+    async fn sync(
+        &self,
         shared: &Shared,
         resolved: &shared::Resolved,
-        config_path: Option<&str>,
-    ) -> Result<(Loaded, ConfigRead, non_llm::LoadedNonLlm), LifespanError> {
-        let (loaded, read) = loading::load(self.runner, first, shared, config_path).await?;
-        let non_llm = non_llm::load(&self.runner.inputs.config, config_path, resolved).await?;
-        database::open(
-            self.runner,
-            first,
-            shared,
-            &non_llm.agents,
-            &mut self.opened,
-        )
-        .await?;
-        Ok((loaded, read, non_llm))
+        loaded: &Loaded,
+        read: ConfigRead,
+        non_llm: &non_llm::LoadedNonLlm,
+    ) -> Result<(ModelSync, ConfigSync), LifespanError> {
+        let model_sync = model_sync::build(
+            &self.runner.inputs.config,
+            &self.runner.inputs.environment,
+            &resolved.chat.client,
+            &loaded.values,
+            self.opened.as_ref().map(|open| &open.handle),
+        )?;
+        let config_sync = sync::step(self, shared, loaded, read, non_llm).await?;
+        Ok((model_sync, config_sync))
     }
 
     async fn serving(
