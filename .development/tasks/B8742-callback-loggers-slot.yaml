@@ -66,7 +66,7 @@ description: >-
   one of the five hook names, in list order, call `hook_for(name, state)`. Here every hook_for arm returns
   UnavailableAdapter naming the hook, so a configured hook name stops startup until B8747 or B8749 fills its arm; any
   other name is skipped because the resolver handles it.
-  The legacy hook callbacks azure_content_safety (B106), lakera_prompt_injection and aporia_prompt_injection (B107) also resolve to Ok(None) in the resolver. `hooks::configured` builds them lazily when they are listed in litellm_settings.callbacks, by calling `azure_content_safety::build(state)`, `third_party_legacy::lakera::build` and `third_party_legacy::aporia::build`.
+  The legacy hook callbacks azure_content_safety (B106), lakera_prompt_injection and aporia_prompt_injection (B107) also resolve to Ok(None) in the resolver; this task builds none of them, since B10414's HookName dispatch reaches their builders.
 
   Tests in state/callback_loggers/tests.rs build the slot with Slot::new from a Config parsed from YAML and the
   Shared test value B8610's tests build (read them first). Cases: prometheus resolves to the same Arc twice;

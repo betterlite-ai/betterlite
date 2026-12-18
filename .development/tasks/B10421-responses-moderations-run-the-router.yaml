@@ -1,0 +1,102 @@
+id: B10421
+title: Responses create routes through route_request and the router's aresponses with its stream fallback
+description: >-
+  LiteLLM's Responses create route (proxy/response_api_endpoints/endpoints.py L194-L460: /v1/responses, /responses
+  and /openai/v1/responses, route type aresponses) hands its data to route_request (route_llm_request.py L431-L725).
+  With a router that reaches Router.aresponses (factory_function registration, router.py L1919), whose async wrapper
+  sends aresponses to _aresponses_with_streaming_fallbacks (L6869-L6873), the generic call with retries, fallbacks
+  and the Responses stream fallback. betterlite's create route picks once: api/responses_routes/handler.rs (L142)
+  calls routing::simple_shuffle::pick_deployment over the startup ChatExecutor list. B8354 built the call type table
+  (betterlite-sdk router_call_types, CallRoute::ResponsesStream over B370's stream fallback) and adds it to
+  RouterCalls as `call_types`, but the server registers no "aresponses" executor. This task registers it and moves
+  the create route onto route_request, as B10418 did for chat. B10430 moves the reads by id and moderations. Paths
+  without a crate are under crates/betterlite-server/src/.
+
+
+  Executor. In app/inference/router_calls/responses_executors.rs (declare it in router_calls.rs) write
+  `responses_executors(state: &ServerState)` answering "aresponses", and add its list to router_calls.rs's executor
+  list beside B10419's and B10420's; B10430 adds the by-id names to the same function. The executor reads the
+  GenericRequest arguments (the picked deployment's litellm_params merged), finds the ChatDeployment with B9946's
+  resolution, and runs the create call handler.rs runs after its pick today, moved into a function the executor and
+  the route's direct branch both call, never a copy. A JSON answer is GenericOutcome::Json with `_hidden_params`
+  (model_id, api_base, additional_headers, _response_ms); a stream is GenericOutcome::Stream over its events.
+
+
+  Route. The create route builds `MessagesCallSteps::new("aresponses", parts)` per request with the data it already
+  prepares: the direct branch calls the moved create function, the routing is the router routing with the one
+  RouterCalls, read_through is the model_read_through slot. In app/inference/router_routing.rs route_call sends
+  "aresponses" to `calls.call_types.call("aresponses", data)`, B8354's table. The route answers as today, a stream
+  through B8636's production stream generator, with headers from the hidden params, and a failure through B10178's
+  handle_llm_api_exception. Delete the pick in handler.rs.
+
+
+  Tests. api::responses_routes::tests named `router_`, with a ServerState from a config.yaml against a
+  betterlite_http_fixture mock upstream: a create with num_retries 1 whose upstream answers 500 then 200 answers 200
+  with x-litellm-attempted-retries 1; a streamed create through the router reaches the client; a deployment added to
+  the live router after startup serves the route. app::inference::router_calls tests named `responses_executors_`
+  check the name and that the executor uses the startup deployment for a config row's model_info.id.
+
+
+  HTTP case tools/oracle/cases/routing/router-call-types/responses-create-retry.yaml, with
+  general_settings.master_key, router_settings.retry_after 0, num_retries 1, one openai gpt-4o deployment at
+  {{upstream}} whose upstream answers 500 then 200; compare status, body and x-litellm-attempted-retries; ignore
+  generated ids and times, each with a why.
+scope:
+  paths:
+  - crates/betterlite-server/src/api/responses_routes.rs
+  - crates/betterlite-server/src/api/responses_routes/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_executors/**
+  - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+  - crates/betterlite-server/src/app/inference/router_routing.rs
+  - crates/betterlite-server/src/app/inference/router_routing/**
+  - tools/oracle/cases/routing/router-call-types/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L194-L460
+  why: The Responses create route, its paths and the aresponses route type.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6869-L6873
+  why: The factory's async wrapper sends aresponses to the stream fallback path.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
+  why: route_request's router branch for aresponses.
+dod:
+- text: The router's executor list holds an aresponses executor over the create route's own provider call.
+  proof: [executor-tests]
+- text: The create route runs route_request through B8354's call types, so a routed create retries, falls back and streams.
+  proof: [route-tests, oracle]
+- text: The create route picks no deployment itself, and its other tests still pass.
+  proof: [no-route-pick, regressions]
+checks:
+  optional: []
+  commands:
+  - id: executor-tests
+    why: The router answers UnknownCallType for aresponses.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::responses_executors_/)'
+  - id: route-tests
+    why: The create route still picks outside the router.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-call-types)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::router_/)'
+  - id: no-route-pick
+    why: The create route keeps its own deployment pick.
+    run: test -z "$(grep -rln 'pick_deployment' crates/betterlite-server/src/api/responses_routes)"
+  - id: regressions
+    why: The moved create call or the new route_call arm broke a Responses or router test.
+    run: >-
+      test -s crates/betterlite-server/src/app/inference/router_calls/responses_executors.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/)'
+oracle_cases:
+- tools/oracle/cases/routing/router-call-types/responses-create-retry.yaml
+deviations: []
+out_of_scope:
+- "The Responses reads by id and moderations: B10430."
+- "The call type table, its adapters and RouterCalls.call_types: B8354. The production Responses stream generator: B8636. The cursor Responses routes: B940."
+- "The router routing's signature: B10418."
+pitfalls:
+- 'aresponses goes to the stream fallback branch, not RouterSingleCalls; send it to call_types and let the table pick.'
+- 'Keep responses_stream_errors true on the create route, as B080 and B8636 set it.'
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

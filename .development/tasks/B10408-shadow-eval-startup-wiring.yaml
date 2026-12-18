@@ -1,0 +1,150 @@
+id: B10408
+title: The spend startup registers the shadow eval logger with the production router, funnel and pipeline
+description: >-
+  LiteLLM registers `ShadowEvalLogger()` next to the spend callback whenever the proxy has a database (cost_tracking,
+  proxy_server.py L2751-L2759), and the logger's defaults read the proxy's globals at call time: llm_router,
+  prisma_client, the cross-pod spend counter through get_current_spend and increment_spend_counter
+  (shadow_eval_logger.py L588-L611), the funnel module queue (L614-L620, db/shadow_eval_funnel.py L40-L45) and, for
+  the advisory budget gate, user_api_key_cache and proxy_logging_obj (L623-L660). B069's `spend::startup::start`
+  registers B118's logger only when `SpendStartup.shadow_eval` is Some, and B8662's `app::spend::start` passes None
+  because no production ShadowEvalStartup exists. This task builds one from the shared instances and passes it, so a
+  proxy with a database samples, shadows, judges and records exactly as LiteLLM's does. Forward jobs need two router
+  tasks first, so this task lands after both. Each forward arm calls the candidate auto-router itself (arm_target,
+  shadow_eval_logger.py L780-L784), and that call only reaches a deployment once B10423 runs the pre-routing hook on
+  RouterCompletion's selection. The chat traffic a forward job samples only goes through the router once B10418 puts
+  the chat route on RouterCompletion, and the job's direction check reads that call's routing decision
+  (_direction_admits, L692-L702).
+
+
+  The builder. In crates/betterlite-server/src/app/spend/shadow_eval.rs (this task adds `pub mod shadow_eval;` to
+  app/spend.rs) write `pub(crate) fn shadow_eval_startup(state: &Arc<ServerState>, tasks: &TaskTracker) ->
+  Result<Option<ShadowEvalStartup>, ShadowWiringError>`, with ShadowWiringError this module's thiserror enum, one
+  variant per step that can fail, each keeping its source. It answers Ok(None) when `state.shared.db` is None, since
+  B069 registers nothing without a database. Otherwise:
+  `router` is B10406's `shadow_routers(state)` in an Arc; the same Arc is the evaluation's provider, and B10406's
+  `judge_sdk(state)` is its SDK arm. `funnel` is a new `RuntimeFunnel { runtime: SpendRuntimeSlot }` over a clone of `state.shared.spend_runtime`
+  (B10388's slot), implementing FunnelRecorder: it records into the installed runtime's `usage.funnel` (B10389's
+  FunnelQueue; B10390's spend logs job drains it as LiteLLM's update_spend does, proxy/utils.py L7697-L7702), and
+  while the slot is empty it logs at debug and drops the stage, as `_record_funnel_event` swallows a failed increment.
+  `evaluation` is B10407's PipelineEvaluation with: `database` Some(`StoreShadowTables { store }`) over the shared
+  store (B069's adapter, whose `store` B10390 made pub); `counter` B069's `ShadowSpendCounter` over the `write_spend`
+  of B8660's `app::spend::budget::shadow_spend(&state.shared)`, the pair B8662 already hands the job loader (make its
+  `write` field pub); `job_spend` a new `ShadowSpendReader { pub read: ShadowRead }` in spend/startup/shadow.rs
+  implementing JobSpendReader over the same pair's `read_spend`, arguments and result passed through; `budgets` from
+  `state.virtual_key_auth.central_ports.install(...)`, the CentralPorts auth reads (spend `collaborators.spend`, teams
+  `team_lookup`, its CachedTeams impl reading cache only as LiteLLM's `check_cache_only=True` does, key_alerts and
+  team_alerts `member_checks.member_alerts` and `member_checks.team_alerts` (one CommonAlerts over the proxy's
+  budget_alerts, the sink LiteLLM's proxy_logging_obj is), throttle_pct
+  `config.sections.budget_primitives.throttle_pct`), where a build that answers None is a ShadowWiringError;
+  `prices` a `B068Costs` (passthrough_runtime/cost.rs) whose service is `Arc::new(build_cost_service(...))`, B10389's
+  recipe called with the Shared values its merged signature names and `TimeZoneDatabase::from_env()`, as B10388's
+  install calls it, and whose counter is spend/estimates/counter.rs's `TokenizerCounter` over betterlite-tokenizer's
+  `runtime_counter(&state.config, &Arc::new(state.shared.http.clone()), catalog)` with the catalog ChatCalls
+  passes it, the recipe ChatCalls uses; `coin` `UniformCoin::new(StdRng::try_from_rng(&mut SysRng)?)`; `cache` `ProviderCache::default()`;
+  `resolution` B10407's JudgeResolution built from the same sources start_job builds it from, with Shared's
+  environment; `clock` WallClock. The cost service and the tokenizer are second instances built from the one
+  recipe each: the server slot holds its CostService by value and ChatCalls keeps its Counter inside application(),
+  and neither reaches app::spend::start.
+
+
+  The price map. B4084's PriceMap answers LiteLLM's `_price_map_cost` (shadow_eval_logger.py L513-L531), used when a
+  call's `_hidden_params.response_cost` is missing, as it is on every RouterCompletion answer today. Implement it for
+  B068Costs next to its four cost traits in passthrough_runtime/cost.rs: the model is the response's `model`, the
+  provider `_hidden_params.custom_llm_provider` when it is text (cost_calculator.py L1546-L1549), priced through its
+  ResponseCostService impl, and any error or unsettled charge answers None; B4081's call_cost turns that into 0 as
+  LiteLLM's `or 0.0` does. One pricing path serves the pass-through logs and the shadow legs.
+
+
+  Start. In `app::spend::start`, the SpendStartup literal B8662 wrote passes `shadow_eval` from shadow_eval_startup with
+  the TaskTracker B8662 hands SpendSettings. An Err is logged at error level ("the shadow eval logger cannot start:
+  ...") and passes None, as register_shadow_eval in spend/startup.rs logs a jobs cache failure and registers nothing.
+
+
+  Tests. In app/spend/shadow_eval/tests.rs, names starting with `shadow_wiring_`, over a test Postgres database with
+  the shadow eval tables (seed the job row as shadow_eval_lifecycle/tests/postgres.rs does) and B10406's mock
+  upstream support: `shadow_wiring_without_database_builds_nothing`; `shadow_wiring_funnel_follows_the_runtime_slot`
+  (a stage recorded before the slot is set is dropped, one recorded after it is in the runtime's funnel queue);
+  `shadow_wiring_evaluates_through_router_and_database` (a reverse job with baseline model `baseline`, routed to
+  `openai/gpt-4o` on the mock, and judge model `judge`; the mock answers the shadow call with usage and the judge with
+  `{"preference": "tie", "confidence": 0.5}`; after `startup.evaluation.evaluate(call)` returns, the database holds one
+  attempt row with outcome tie, shadow model gpt-4o and a shadow cost above zero priced from the bundled map, and
+  B8660's pair reads the job's counter `spend:shadow_eval:<job id>` at the row's eval spend). In app/spend/tests.rs,
+  extend B8662's start test so a state with a database ends with `SHADOW_EVAL_CALLBACK_NAME` registered in the
+  success list and a state without one does not. In spend/startup/tests.rs, ShadowSpendReader passes the counter key,
+  fallback spend and max budget through and returns the pair's answer. In passthrough_runtime/tests/cost_ports.rs,
+  the price map prices a gpt-4o response with 1000 prompt and 1000 completion tokens at 0.0125 (the bundled map's
+  2.5e-06 and 1e-05 per token) and answers None for an unmapped model.
+scope:
+  paths:
+  - crates/betterlite-server/src/app/spend.rs
+  - crates/betterlite-server/src/app/spend/tests.rs
+  - crates/betterlite-server/src/app/spend/shadow_eval.rs
+  - crates/betterlite-server/src/app/spend/shadow_eval/**
+  - crates/betterlite-server/src/spend/startup/shadow.rs
+  - crates/betterlite-server/src/spend/startup/tests.rs
+  - crates/betterlite-server/src/passthrough_runtime/cost.rs
+  - crates/betterlite-server/src/passthrough_runtime/tests/cost_ports.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2751-L2759
+  why: cost_tracking registers ShadowEvalLogger beside the spend callback only when prisma_client is set.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L588-L620
+  why: The job spend counter key, its reader and writer over the cross-pod counter, and the funnel recorder that swallows failures.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L623-L660
+  why: The advisory gate reads user_api_key_cache and proxy_logging_obj, the instances auth uses.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L513-L531
+  why: _call_cost prefers the stamped response_cost and falls back to the public price map, 0 for an unmapped model.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/shadow_eval_funnel.py#L40-L65
+  why: The funnel counters the recorder fills and the spend job flushes.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7697-L7702
+  why: update_spend drains the funnel after the spend logs.
+dod:
+- text: >-
+    app::spend::start passes a production ShadowEvalStartup whenever the state has a database, so the shadow eval
+    logger registers beside the spend callback, and a build error is logged and registers none.
+  proof: [spend-start-tests, shadow-wiring-tests]
+- text: >-
+    The funnel recorder writes into the installed spend runtime's funnel queue and drops a stage at debug while the
+    slot is empty.
+  proof: [shadow-wiring-tests]
+- text: >-
+    An evaluation the wiring builds writes a priced attempt row to the database and advances the job's cross-pod spend
+    counter through B8660's pair.
+  proof: [shadow-wiring-tests]
+- text: >-
+    B068Costs implements PriceMap through its ResponseCostService pricing, and ShadowSpendReader implements
+    JobSpendReader over the shadow spend pair.
+  proof: [price-map-tests, spend-start-tests]
+checks:
+  optional: []
+  commands:
+  - id: shadow-wiring-tests
+    why: the builder is missing, reads a second instance of a shared value, or an evaluation it builds does not reach the database and the spend counter
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::spend::shadow_eval::/)'
+  - id: spend-start-tests
+    why: start still passes no shadow eval pieces, or the job spend reader is missing or changes what it forwards
+    run: >-
+      grep -q 'shadow_eval_startup' crates/betterlite-server/src/app/spend.rs &&
+      grep -q 'impl JobSpendReader for ShadowSpendReader' crates/betterlite-server/src/spend/startup/shadow.rs &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::spend::tests::/) | test(/^spend::startup::/)'
+  - id: price-map-tests
+    why: the shadow legs have no price map, or it prices a response differently from the pass-through cost path
+    run: >-
+      grep -q 'impl PriceMap for B068Costs' crates/betterlite-server/src/passthrough_runtime/cost.rs &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_runtime::tests::cost_ports::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The router and judge adapters: B10406. PipelineEvaluation and JudgeResolution: B10407. The logger, its registration and its job loader: B118, B069 and B4083."
+- "The spend callback start and its SpendStartup literal: B8662. The shadow spend pair: B8660. The runtime slot in Shared: B10388. The funnel queue in the runtime: B10389. Draining it in the spend logs job: B10390 over B1744's stage."
+- "HTTP oracle cases: the pipeline runs detached after the response and the funnel flushes with the spend job, and an oracle scenario step cannot wait for either, so a case reading the shadow eval results after a chat call would race; the in-process test awaits evaluate instead."
+- "The routing_decision write-back and logging the shadow and judge legs to the shadowed key: not planned (see B10406)."
+pitfalls:
+- "`central_ports.install` keeps its first build for every later caller, including a failed one, so pass the shared store (`state.shared.db`), never `cli_writer_store(state)`: it opens a new pool on every call."
+- "RuntimeFunnel must read the slot on every record: B10388 fills it during start, and a reference taken while it was empty would drop every stage for the process's life."
+- "The judge answer in the end-to-end test is `tie` so the outcome does not depend on UniformCoin's random side; a `preference: A` answer makes the test pass or fail by coin."
+- "B068Costs here is a second cost service instance built from B10389's recipe; never copy the recipe or B068Costs's pricing into this module."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

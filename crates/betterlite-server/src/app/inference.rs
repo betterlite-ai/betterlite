@@ -25,6 +25,7 @@ pub mod router_completion;
 pub mod router_routing;
 pub mod sdk_hooks;
 pub mod search_routes;
+pub mod shadow_eval;
 pub mod shared_stream_ports;
 pub mod stream_generator;
 pub mod utility;

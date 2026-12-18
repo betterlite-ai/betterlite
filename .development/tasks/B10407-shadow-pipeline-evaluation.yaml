@@ -1,0 +1,166 @@
+id: B10407
+title: The shadow eval pipeline runs as a production ShadowEvaluation, and judge resolution needs no SDK filler
+description: >-
+  B118's ShadowEvalLogger hands every sampled request to a `ShadowEvaluation` (betterlite-server-inference
+  shadow_eval_logger/traits.rs), whose production impl runs B4085's `run_shadow_eval` (shadow_evaluation/pipeline.rs),
+  the port of LiteLLM's `_run_shadow_eval` (shadow_eval_logger.py L1042-L1100). Only test fakes implement the trait,
+  and `run_shadow_eval` takes a borrowed `PipelineDeps` that nothing outside tests builds. This task writes the impl in
+  betterlite-server-inference, module `shadow_evaluation::runner` (crates/betterlite-server-inference/src/shadow_evaluation/runner.rs,
+  tests in runner/tests.rs; the architect declares `pub mod runner;` in shadow_evaluation.rs). It uses only this
+  crate's traits, so it runs before the router and spend wiring; B10408 fills it with the server's values.
+
+
+  The evaluation. `pub struct PipelineEvaluation<Database, Counter>` owns everything PipelineDeps borrows:
+  `database: Option<Database>` with `Database: ShadowTables`, `counter: Counter` with `Counter: SpendCounter`,
+  `funnel: Arc<dyn FunnelRecorder>`, `job_spend: Arc<dyn JobSpendReader>`, `budgets: AdvisoryBudgets`, `judging:
+  JudgeParts` and `clock: Arc<dyn SamplingClock>`. `AdvisoryBudgets` owns what AdvisoryDeps borrows (`spend: Arc<dyn
+  SpendReader>`, `teams: Arc<dyn CachedTeams>`, `key_alerts: Option<Arc<dyn BudgetAlertSink>>`, `team_alerts:
+  Option<Arc<dyn TeamAlertSink>>`, `throttle_pct: Option<f64>`). `JudgeParts` owns what RouterCalls' ShadowDeps and
+  JudgeDeps borrow (`provider: Arc<dyn ShadowRouterProvider>`, `prices: Arc<dyn PriceMap + Send + Sync>`, `coin:
+  Arc<dyn PositionCoin>`, `sdk: Arc<dyn JudgeSdk>`, `cache: ProviderCache`, `resolution: JudgeResolution`). One
+  ProviderCache lives for the evaluation's life, as LiteLLM's `_provider_qualified` is one process-wide lru_cache
+  (llm_judge.py L61-L77). `ShadowEvaluation::evaluate(call)` builds a ShadowSample from the ShadowEvaluationCall's
+  fields, AdvisoryDeps with `now` read from the clock once, RouterCalls, the context from `resolution.context()` and
+  PipelineDeps, then awaits `run_shadow_eval(&call.job, &sample, &deps)`. It adds no gate, no log line and no error
+  path: run_shadow_eval and run_shadow_arm already record the withheld stage, every attempt row and the job's spend.
+
+
+  One resolution recipe. The judge's provider resolution reads a `ResolutionContext<'_>` (betterlite-models
+  resolution.rs). The shadow eval start route builds one inline in start_job (crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs)
+  from the bundled catalog, two empty name sets, the environment, `JSONProviderRegistry::load()`,
+  `ProviderPolicies::default()` and the configured GlobalCredentials. Move that recipe into `pub struct
+  JudgeResolution` (the catalog as `Arc<ModelCatalog>`, the environment, the registry, the policies, the globals and
+  the two empty sets) in crates/betterlite-server-inference/src/judge_targets/resolution.rs, declared by this task in
+  judge_targets.rs, with `pub fn context(&self) -> ResolutionContext<'_>`. start_job builds a JudgeResolution over the
+  values it reads today and takes its context. Validation and dispatch then resolve a judge name with the same
+  inputs, as LiteLLM's judge_target expects (llm_judge.py L93-L109), and the recipe exists once. Sibling B10412 moves
+  start_job's catalog onto the live cost map store; whichever of the two lands second keeps one recipe, so after
+  both, JudgeResolution holds the catalog source start_job reads and the pipeline follows the swapped map too.
+
+
+  The SDK filler. Start-time validation only asks `judge_target` where a name goes (shadow_eval_validation/models.rs
+  `model_target`), but `judge_target` takes a whole `JudgeDispatcher`, and a dispatcher needs a JudgeSdk. So the start route
+  passes `UnbuiltJudgeSdk`, an SDK whose every call fails (routes/shadow_eval_lifecycle.rs), and the validation and
+  lifecycle tests and both router probes carry NoSdk fakes. Split the dispatcher in judge_targets/dispatcher.rs: `pub
+  struct JudgeResolver<'resolve> { pub router: Option<&'resolve dyn JudgeRouter>, pub cache: &'resolve ProviderCache,
+  pub context: &'resolve ResolutionContext<'resolve> }`, and `JudgeDispatcher { resolver: JudgeResolver, sdk }`.
+  `judge_target` takes `&JudgeResolver`; judge_acompletion reads `&dispatcher.resolver`. StartContext
+  (shadow_eval_validation/start.rs) and StartDeps (betterlite-server shadow_eval_lifecycle/start.rs) drop their `sdk`
+  fields, model_target builds a JudgeResolver, and UnbuiltJudgeSdk and the NoSdk fakes in shadow_eval_validation's
+  tests, shadow_eval_lifecycle's tests and tools/oracle/src/router_probes (shadow_eval_lifecycle/probe.rs,
+  shadow_eval_validation.rs) go. The B4080 helper adapter (tools/oracle/src/helpers/models/b4080.rs) and the existing
+  JudgeDispatcher literals in judge_targets/tests.rs and shadow_calls/judge_call.rs take the nested resolver; their
+  behavior and cases do not change. arm/tests.rs keeps its NoSdk, since JudgeDeps still dispatches.
+
+
+  Tests in runner/tests.rs, names starting with `runner_`. Reuse the pub(crate) fakes in shadow_evaluation/tests.rs
+  (SpendFake, TeamsFake, Alerts, Attempts, SpendLog, FunnelLog, JobSpendFake) and the router, judge and price fakes
+  in shadow_calls' and arm's tests, widening a private one to pub(crate) instead of writing a second. Cases: a job
+  with two arm routers writes one attempt row per arm, the shadow request names each arm (or the job's
+  baseline_model), the costs are the PriceMap's and the verdict is unmasked by the coin; a key over its max_budget
+  records Withheld and reaches no router; a job whose counter reads at max_budget records Withheld; a judge model no
+  router serves but the bundled catalog knows (`gpt-4o`) reaches the SDK fake, and an unknown name
+  (`no-such-judge-model`) writes a judge failure row with no SDK call, so the resolution context reaches the judge;
+  two evaluate calls share one ProviderCache; the clock is read once per call. The B4080 judge target cases and the
+  B345 and B356 router probe cases run unchanged through the changed adapters (oracle_cases).
+scope:
+  paths:
+  - crates/betterlite-server-inference/src/shadow_evaluation/runner.rs
+  - crates/betterlite-server-inference/src/shadow_evaluation/runner/**
+  - crates/betterlite-server-inference/src/shadow_evaluation/tests.rs
+  - crates/betterlite-server-inference/src/shadow_evaluation/arm/tests.rs
+  - crates/betterlite-server-inference/src/shadow_calls/judge_call.rs
+  - crates/betterlite-server-inference/src/shadow_calls/judge_call/tests.rs
+  - crates/betterlite-server-inference/src/shadow_calls/router_call/tests.rs
+  - crates/betterlite-server-inference/src/judge_targets.rs
+  - crates/betterlite-server-inference/src/judge_targets/dispatcher.rs
+  - crates/betterlite-server-inference/src/judge_targets/resolution.rs
+  - crates/betterlite-server-inference/src/judge_targets/resolution/**
+  - crates/betterlite-server-inference/src/judge_targets/tests.rs
+  - crates/betterlite-server-inference/src/shadow_eval_validation/models.rs
+  - crates/betterlite-server-inference/src/shadow_eval_validation/start.rs
+  - crates/betterlite-server-inference/src/shadow_eval_validation/tests/support.rs
+  - crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs
+  - crates/betterlite-server/src/routes/shadow_eval_lifecycle/tests.rs
+  - crates/betterlite-server/src/shadow_eval_lifecycle/start.rs
+  - crates/betterlite-server/src/shadow_eval_lifecycle/tests/support.rs
+  - tools/oracle/src/helpers/models/b4080.rs
+  - tools/oracle/src/router_probes/shadow_eval_lifecycle/probe.rs
+  - tools/oracle/src/router_probes/shadow_eval_validation.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L1042-L1100
+  why: _run_shadow_eval, the detached pipeline this ShadowEvaluation runs through B4085's port.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L828-L849
+  why: The logger's constructor resolves its router, database, spend reader, spend writer and funnel at call time, the collaborators PipelineEvaluation owns.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L623-L660
+  why: _key_or_team_is_over_budget reads the auth owners AdvisoryBudgets carries.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L61-L109
+  why: The process-wide provider cache and judge_target, read by start validation and dispatch alike.
+dod:
+- text: >-
+    PipelineEvaluation implements ShadowEvaluation by running run_shadow_eval over the collaborators it owns, with one
+    clock read and one ProviderCache, and writes the same rows and funnel stages the pipeline tests expect.
+  proof: [runner-tests]
+- text: >-
+    The judge in the pipeline resolves names through JudgeResolution's context: a bundled-catalog name reaches the SDK
+    arm and an unknown name writes a judge failure row.
+  proof: [runner-tests]
+- text: >-
+    JudgeResolution is the one ResolutionContext recipe the start route and the pipeline share, and start validation
+    keeps its behavior.
+  proof: [judge-split, lifecycle-tests]
+- text: >-
+    judge_target takes a JudgeResolver, start validation carries no JudgeSdk, and UnbuiltJudgeSdk and the validation
+    NoSdk fakes are gone.
+  proof: [judge-split, lifecycle-tests]
+- text: >-
+    The B4080 helper adapter and the shadow eval validation and lifecycle probes build their resolvers without an SDK
+    and answer their existing cases unchanged.
+  proof: [judge-split, oracle]
+checks:
+  optional: []
+  commands:
+  - id: runner-tests
+    why: the production ShadowEvaluation is missing, skips a gate, or does not reach the judge through the resolution context
+    run: cargo nextest run --locked -p betterlite-server-inference --no-tests=fail -E 'test(/^shadow_evaluation::runner::/)'
+  - id: judge-split
+    why: the SDK filler or a validation NoSdk is still there, JudgeResolution is missing, or the split broke judge resolution or dispatch
+    run: >-
+      test -z "$(grep -rn 'UnbuiltJudgeSdk' crates tools/oracle/src)" &&
+      test -z "$(grep -rln 'impl JudgeSdk for' crates/betterlite-server-inference/src/shadow_eval_validation crates/betterlite-server/src/shadow_eval_lifecycle tools/oracle/src/router_probes)" &&
+      grep -q 'pub struct JudgeResolution' crates/betterlite-server-inference/src/judge_targets/resolution.rs &&
+      grep -q 'pub struct JudgeResolver' crates/betterlite-server-inference/src/judge_targets/dispatcher.rs &&
+      cargo nextest run --locked -p betterlite-server-inference --no-tests=fail -E 'test(/^judge_targets::/) | test(/^shadow_calls::/) | test(/^shadow_eval_validation::/) | test(/^shadow_evaluation::/)'
+  - id: lifecycle-tests
+    why: the start route no longer builds its context through JudgeResolution or its validation changed
+    run: >-
+      grep -q 'JudgeResolution' crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^shadow_eval_lifecycle::/) | test(/^routes::shadow_eval_lifecycle::/)'
+oracle_cases:
+- tools/oracle/cases/helpers/judge-verdicts/target-router-deployment.yaml
+- tools/oracle/cases/helpers/judge-verdicts/target-sdk-qualified.yaml
+- tools/oracle/cases/helpers/judge-verdicts/target-nothing.yaml
+- tools/oracle/cases/helpers/judge-verdicts/target-team-scoped.yaml
+- tools/oracle/cases/routing/shadow-eval-validation/judge-candidate-collision.yaml
+- tools/oracle/cases/routing/shadow-eval-validation/reverse-baseline-required.yaml
+- tools/oracle/cases/routing/shadow-eval-validation/forward-only-model-scope.yaml
+- tools/oracle/cases/routing/shadow-eval-validation/unknown-key-team-user.yaml
+- tools/oracle/cases/routing/shadow-eval-lifecycle/start-admin-only.yaml
+- tools/oracle/cases/routing/shadow-eval-lifecycle/key-team-user-targets.yaml
+- tools/oracle/cases/routing/shadow-eval-lifecycle/forward-and-reverse-coexist.yaml
+- tools/oracle/cases/routing/shadow-eval-lifecycle/unknown-targets-400.yaml
+deviations: []
+out_of_scope:
+- "run_shadow_eval, run_shadow_arm, the advisory budget gate and the attempt rows: B4085. The shadow and judge calls: B4084. The logger and its trait: B118."
+- "The production router, judge router and judge SDK: B10406. Filling PipelineEvaluation with the server's database, spend pair, central auth ports, prices and funnel: B10408."
+- "Helper oracle cases: the evaluation only composes ports whose pure functions B4080, B4084 and B4085 already cover with helper cases, and the start route keeps its own cases."
+pitfalls:
+- "PipelineDeps borrows; build it inside evaluate from the owned fields, never store a `PipelineDeps<'static, ...>` or leak a reference to make it fit."
+- "`JudgeResolution::context()` must hand back the two empty name sets start_job passes today (`known_model_names` and `custom_providers`); filling them from the config makes validation and dispatch disagree on a judge name."
+- "A JudgeCall keeps the judge model as the caller spelled it (`gpt-4o`); only judge_target's model set holds the qualified `openai/gpt-4o`, so assert the SDK fake receives the plain name."
+- "arm/tests.rs's NoSdk stays, since JudgeDeps still holds an SDK; only the validation and lifecycle fakes lose theirs."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

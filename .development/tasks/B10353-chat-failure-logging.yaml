@@ -24,8 +24,13 @@ description: >-
   async_failure_handler (logging_failure/handlers.rs) on the state in that order, as the wrapper does. Their own
   should_run_logging check keeps each to once per request. The hook step calls route_hooks::post_call_failure_hook
   with a clone of the request data and `logging: Some` of B10344's FailureLogging over the same Arc, and answers the
-  hook's replacement error when it returns one. The route step ports _handle_llm_api_exception: the hook step, then
-  the failure headers from B8803's call_hooks::post_call_response_headers_hook merged into the failure response. The
+  hook's replacement error when it returns one. The route step is _handle_llm_api_exception, which B10178 ports once
+  as api::llm_api_exception::handle_llm_api_exception: it runs post_call_failure_hook, takes the replacement, layers
+  the post_call_response_headers_hook headers and maps the failure to the client's answer. So the route step calls
+  that port with the request data and the failure and answers what it returns, and its failure hook gets the hook
+  step's `logging: Some` value so the proxy-only log stays on the request's state. Write no hook pass, header merge or
+  error mapping beside it, so the exception mapping has one home; if the merged port has no place for the logging
+  value, report that as a blocker instead. B10418 wires the chat route's router failures through the same call. The
   stream step records the partial usage of the chunks seen so far with
   logging_failure::partial_usage::record_assembled_response_for_failure over the proxy's cost service, then runs
   the call step.
@@ -89,6 +94,7 @@ deviations: []
 out_of_scope:
   - "Text completion and embeddings failures: B10350. /v1/responses failures: B10354. /v1/messages failures: B10355."
   - "The FailureLogging over an existing request state and the failure hook's ports: B10344. Installing the hook in the hooks service: B10341."
+  - "handle_llm_api_exception, the one port of _handle_llm_api_exception the route step calls: B10178. Routing the chat route's router failures through it: B10418."
   - "The post_call_failure_hook a mid-stream error runs from the stream generator: B8632."
   - "The HTTP cases that read these logs: B071, B072 and B111."
 pitfalls:

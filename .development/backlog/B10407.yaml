@@ -1,0 +1,13 @@
+id: B10407
+milestone: M8 platform
+title: The shadow eval pipeline runs as a production ShadowEvaluation, and judge resolution needs no SDK filler
+status: todo
+depends_on: [B4085, B4084, B4080, B118, B345, B356]
+file: tasks/B10407-shadow-pipeline-evaluation.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
