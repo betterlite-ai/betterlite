@@ -51,7 +51,7 @@ impl BillingTokenCounter for FixedCounter {
 
 const COUNTER: FixedCounter = FixedCounter;
 
-struct Call<'fixture> {
+struct Case<'fixture> {
     model: &'fixture str,
     call_type: &'fixture str,
     answer: &'fixture str,
@@ -61,7 +61,7 @@ struct Call<'fixture> {
     tools: Option<&'fixture str>,
 }
 
-impl<'fixture> Call<'fixture> {
+impl<'fixture> Case<'fixture> {
     fn new(model: &'fixture str, call_type: &'fixture str, answer: &'fixture str) -> Self {
         Self {
             model,
@@ -84,16 +84,15 @@ fn bundled_service() -> CostService<ProviderFormulas> {
     service_from(&asset).expect("the bundled catalog parses")
 }
 
-fn parse_tools(call: &Call<'_>) -> IndexMap<String, Json> {
-    match call.tools {
-        Some(text) => serde_json::from_str(text).expect("the tools are JSON"),
-        None => IndexMap::new(),
-    }
+fn parse_tools(call: &Case<'_>) -> IndexMap<String, Json> {
+    call.tools.map_or_else(IndexMap::new, |text| {
+        serde_json::from_str(text).expect("the tools are JSON")
+    })
 }
 
 async fn charge(
     service: &CostService<ProviderFormulas>,
-    call: &Call<'_>,
+    call: &Case<'_>,
 ) -> Result<CalculatedCost, PortFailure> {
     let answer: Json = serde_json::from_str(call.answer).expect("the answer is JSON");
     let call_type = CallType::deserialize(StrDeserializer::<ParseError>::new(call.call_type))
@@ -133,7 +132,7 @@ async fn charge(
 #[tokio::test]
 async fn service_cost_gpt_4o_chat_usage_costs_and_breaks_down() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "gpt-4o",
         "completion",
         r#"{"id":"chatcmpl-1","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500},"_hidden_params":{}}"#,
@@ -156,7 +155,7 @@ async fn service_cost_gpt_4o_chat_usage_costs_and_breaks_down() {
 #[tokio::test]
 async fn service_cost_gpt_4o_chat_prices_web_search_tool() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "gpt-4o-search-preview",
         "completion",
         r#"{"id":"chatcmpl-search","created":1700000000,"model":"gpt-4o-search-preview","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"answer","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.invalid","title":"Example","start_index":0,"end_index":6}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120},"_hidden_params":{}}"#,
@@ -172,7 +171,7 @@ async fn service_cost_gpt_4o_chat_prices_web_search_tool() {
 #[tokio::test]
 async fn service_cost_azure_dall_e_3_prices_pixels_per_data_item() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "azure/standard/1024-x-1024/dall-e-3",
         "image_generation",
         r#"{"created":1700000000,"data":[{"url":"https://example.invalid/1.png"},{"url":"https://example.invalid/2.png"}],"size":"1024x1024","quality":"standard","_hidden_params":{}}"#,
@@ -187,7 +186,7 @@ async fn service_cost_azure_dall_e_3_prices_pixels_per_data_item() {
 #[tokio::test]
 async fn service_cost_gpt_image_1_prices_token_usage() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "gpt-image-1",
         "image_generation",
         r#"{"created":1700000000,"data":[{"url":"https://example.invalid/image.png"}],"size":"1024x1024","quality":"high","usage":{"input_tokens":11,"input_tokens_details":{"text_tokens":8,"image_tokens":3},"output_tokens":5,"total_tokens":16},"_hidden_params":{}}"#,
@@ -202,7 +201,7 @@ async fn service_cost_gpt_image_1_prices_token_usage() {
 #[tokio::test]
 async fn service_cost_tts_1_prices_input_characters() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "tts-1",
         "speech",
         r#"{"status":200,"content":[97,98,99],"headers":{"content-type":"audio/mpeg"},"_hidden_params":{}}"#,
@@ -218,7 +217,7 @@ async fn service_cost_tts_1_prices_input_characters() {
 #[tokio::test]
 async fn service_cost_tts_1_ignores_provider_cost_header() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "tts-1",
         "speech",
         r#"{"status":200,"content":[97,98,99],"headers":{"content-type":"audio/mpeg"},"_hidden_params":{"additional_headers":{"llm_provider-x-litellm-response-cost":7.5}}}"#,
@@ -234,7 +233,7 @@ async fn service_cost_tts_1_ignores_provider_cost_header() {
 #[tokio::test]
 async fn service_cost_whisper_1_prices_hidden_duration() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "whisper-1",
         "transcription",
         r#"{"text":"transcribed","duration":12.5,"usage":null,"_hidden_params":{"audio_transcription_duration":60.0}}"#,
@@ -249,7 +248,7 @@ async fn service_cost_whisper_1_prices_hidden_duration() {
 #[tokio::test]
 async fn service_cost_gpt_4o_transcribe_prices_token_usage() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "gpt-4o-transcribe",
         "transcription",
         r#"{"text":"transcribed","usage":{"type":"tokens","input_tokens":120,"output_tokens":10,"total_tokens":130,"input_token_details":{"audio_tokens":100,"text_tokens":20}},"_hidden_params":{}}"#,
@@ -264,7 +263,7 @@ async fn service_cost_gpt_4o_transcribe_prices_token_usage() {
 #[tokio::test]
 async fn service_cost_rerank_english_v3_prices_search_units() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "rerank-english-v3.0",
         "rerank",
         r#"{"id":"rerank-1","results":[],"meta":{"billed_units":{"search_units":1}},"_hidden_params":{}}"#,
@@ -279,7 +278,7 @@ async fn service_cost_rerank_english_v3_prices_search_units() {
 #[tokio::test]
 async fn service_cost_rerank_missing_billed_units_costs_zero() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "rerank-english-v3.0",
         "rerank",
         r#"{"id":"rerank-1","results":[],"meta":{},"_hidden_params":{}}"#,
@@ -294,7 +293,7 @@ async fn service_cost_rerank_missing_billed_units_costs_zero() {
 #[tokio::test]
 async fn service_cost_omni_moderation_costs_zero() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "omni-moderation-latest",
         "moderation",
         r#"{"id":"modr-1","model":"omni-moderation-latest","results":[],"_hidden_params":{}}"#,
@@ -309,7 +308,7 @@ async fn service_cost_omni_moderation_costs_zero() {
 #[tokio::test]
 async fn service_cost_chat_provider_header_wins() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "gpt-4o",
         "completion",
         r#"{"id":"chatcmpl-1","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500},"_hidden_params":{"additional_headers":{"llm_provider-x-litellm-response-cost":0.5}}}"#,
@@ -324,7 +323,7 @@ async fn service_cost_chat_provider_header_wins() {
 #[tokio::test]
 async fn service_cost_cache_hit_costs_zero() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "gpt-4o",
         "completion",
         r#"{"id":"chatcmpl-1","created":1700000000,"model":"gpt-4o","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500},"_hidden_params":{}}"#,
@@ -340,7 +339,7 @@ async fn service_cost_cache_hit_costs_zero() {
 #[tokio::test]
 async fn service_cost_unmapped_model_returns_port_failure() {
     let service = bundled_service();
-    let mut call = Call::new(
+    let mut call = Case::new(
         "no-such-priced-model-b10468",
         "completion",
         r#"{"id":"chatcmpl-1","created":1700000000,"model":"no-such-priced-model-b10468","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15},"_hidden_params":{}}"#,

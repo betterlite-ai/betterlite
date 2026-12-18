@@ -22,7 +22,7 @@ const TOKEN_COUNT: usize = 7;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+pub(crate) struct Input {
     model_cost: BTreeMap<String, BTreeMap<String, Json>>,
     model: String,
     call_type: String,
@@ -101,7 +101,8 @@ fn cost_request<'request>(
 }
 
 async fn price(input: &Input, calculator: &ServiceCost<'_>, kind: CallType) -> HelperResult {
-    let response = answer_view(kind, &input.answer).map_err(|error| failure(error.to_string()))?;
+    let response = answer_view(answer_kind(kind), &input.answer)
+        .map_err(|error| failure(error.to_string()))?;
     let empty_params: IndexMap<String, Json> = IndexMap::new();
     let tools = input
         .standard_built_in_tools_params
