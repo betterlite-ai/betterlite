@@ -99,10 +99,6 @@ HEADERS: Final[TypeAdapter[dict[str, str]]] = TypeAdapter(dict[str, str])
 STATUS: Final[TypeAdapter[int]] = TypeAdapter(int)
 
 
-def without_hidden(answer: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    return {key: value for key, value in answer.items() if key != "_hidden_params"}
-
-
 def hidden_of(answer: dict[str, JsonValue]) -> dict[str, JsonValue]:
     raw = answer.get("_hidden_params")
     if raw is None:
@@ -111,13 +107,17 @@ def hidden_of(answer: dict[str, JsonValue]) -> dict[str, JsonValue]:
 
 
 def chat_answer(answer: dict[str, JsonValue]) -> ChatAnswer:
-    response = CHAT.validate_python(without_hidden(answer))
+    response = CHAT.validate_python(
+        {key: value for key, value in answer.items() if key != "_hidden_params"}
+    )
     response.set_hidden(hidden_of(answer))
     return response
 
 
 def image_answer(answer: dict[str, JsonValue]) -> ImageAnswer:
-    response = IMAGE.validate_python(without_hidden(answer))
+    response = IMAGE.validate_python(
+        {key: value for key, value in answer.items() if key != "_hidden_params"}
+    )
     response.set_hidden(hidden_of(answer))
     return response
 
@@ -146,13 +146,17 @@ def speech_answer(answer: dict[str, JsonValue]) -> SpeechAnswer:
 
 
 def rerank_answer(answer: dict[str, JsonValue]) -> RerankAnswer:
-    response = RERANK.validate_python(without_hidden(answer))
+    response = RERANK.validate_python(
+        {key: value for key, value in answer.items() if key != "_hidden_params"}
+    )
     response.set_hidden(hidden_of(answer))
     return response
 
 
 def moderation_answer(answer: dict[str, JsonValue]) -> ModerationAnswer:
-    response = MODERATION.validate_python(without_hidden(answer))
+    response = MODERATION.validate_python(
+        {key: value for key, value in answer.items() if key != "_hidden_params"}
+    )
     response.set_hidden(hidden_of(answer))
     return response
 
