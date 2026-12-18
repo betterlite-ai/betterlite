@@ -152,6 +152,9 @@ scope:
     - tools/oracle/src/helpers/redis/b4321.rs
     - tools/oracle/cases/helpers/redis-secret-reads/**
     - tools/oracle/cases/secret-managers/redis/**
+    - tools/oracle/src/helpers/redis/b10500.rs
+    - tools/oracle/src/helpers/redis/b10500/**
+    - tools/oracle/helpers/b10500.py
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L68-L90
