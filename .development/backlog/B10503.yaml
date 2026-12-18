@@ -1,0 +1,13 @@
+id: B10503
+milestone: M8 platform
+title: Bedrock chat and the Bedrock guardrail read AWS_REGION_NAME, AWS_REGION, AWS_BEDROCK_RUNTIME_ENDPOINT and AWS_BEARER_TOKEN_BEDROCK per call through LiveSecrets
+status: todo
+depends_on: [B10470, B10474, B10427, B10493, B10495]
+file: tasks/B10503-bedrock-aws-names-read-live.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

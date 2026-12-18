@@ -42,8 +42,8 @@ description: >-
 
   Router crate holders. betterlite-router's prompt_affinity CountingGate and PromptAffinityDependencies
   (prompt_affinity/service.rs L43 and L72) and jev_classifier's JevServiceDeps and JevClassifierService
-  (jev_classifier/service.rs L24-L47, read for the classifier's cost at verdict.rs L137) keep the store and load per
-  call, and betterlite-server's PromptAffinityInputs (routing/prompt_affinity.rs L48) carries it.
+  (jev_classifier/service.rs L24-L47, read for the classifier's cost at verdict.rs L137; B10488 adds the transport to
+  JevServiceDeps first, so the line numbers move) keep the store and load per call, and betterlite-server's PromptAffinityInputs (routing/prompt_affinity.rs L48) carries it.
 
 
   Tests. In betterlite-models reload/tests.rs (names start with `registrations_`): a remote adoption and a local reload

@@ -70,8 +70,8 @@ description: >-
   it never reads, until a task that logs them adds a variant. Add `SuccessResult::Typed(Json)` in
   logging_success/types.rs: a recognized typed result other than those three, as JSON with `_hidden_params` inside,
   priced by the log's call type. is_recognized_call_type answers true for it, B10453's step
-  (logging_success/response_cost.rs) reads its hidden params as it reads Chat's, and B10469's ProxySuccessCost
-  (cost_service/success_cost.rs) records it as RecordResponse::Body with B10452's answer_kind of the log's call type. Update every
+  (logging_success/response_cost.rs) reads its hidden params as it reads Chat's, and B10469's record_success
+  (betterlite-core cost/recording/success.rs, which ProxySuccessCost calls) records it as RecordResponse::Body with B10452's answer_kind of the log's call type. Update every
   exhaustive match: betterlite-logging logging_success/recognized.rs and assembled.rs and logging_streams/assembler.rs,
   betterlite-core stream_log_assembly.rs and stream_log_assembly/anthropic.rs, and the oracle's logging success
   helper (tools/oracle/src/helpers/logging/success/support.rs). B10450 logs the image, audio, moderation and rerank
@@ -168,6 +168,8 @@ scope:
   - crates/betterlite-logging/src/logging_streams/assembler.rs
   - crates/betterlite-core/src/stream_log_assembly.rs
   - crates/betterlite-core/src/stream_log_assembly/anthropic.rs
+  - crates/betterlite-core/src/cost/recording/success.rs
+  - crates/betterlite-core/src/cost/recording/success/**
   - crates/betterlite-server/src/cost_service/success_cost.rs
   - crates/betterlite-server/src/cost_service/success_cost/**
   - tools/oracle/src/helpers/logging/success/support.rs
@@ -264,7 +266,7 @@ out_of_scope:
 - "The request handle on generic attempts, AttemptLogging and AttemptExecutor: B10434. The full-reply exit and its deferral: B10346. The failure call and route steps: B10353."
 - "FallbackCooldowns, FallbackRun's logging field and B8630's FallbackRuns wiring: B10436. The GenericFallbacks adapter itself: B8631."
 - "The routes' moves onto the router and their executors: B10420 for the edit, B10430 for the reads."
-- "The call hooks LiteLLM's base_process_llm_request runs on these routes beyond the failure hook (during_call_hook, post_call_success_hook, post_call_response_headers_hook): the image routes keep B082's PassthroughHooks and the reads run none; no task owns them (see the notes)."
+- "The call hooks LiteLLM's base_process_llm_request runs on these routes beyond the failure hook (during_call_hook, post_call_success_hook, post_call_response_headers_hook) and the read exit's wait for the post-call hook: B10480, after this task."
 - "Image generation, speech, transcription, moderation and rerank, whose calls each build their own logging object: B10450."
 - "The cost calculator, the success log's cost step and its production port: B10452, B10453 and B10469; this task only adds the variant and its arm in each."
 pitfalls:

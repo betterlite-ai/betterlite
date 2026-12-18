@@ -1,0 +1,245 @@
+id: B10500
+title: The response cache and router Redis clients read their REDIS_* names through the secret manager when they are built
+description: >-
+  LiteLLM reads every Redis connection name through get_secret when it builds a Redis client. _get_redis_client_logic
+  (_redis.py L509-L533) resolves each `os.environ/` value of the call's kwargs with get_secret, then reads
+  `_redis_kwargs_from_environment` (L272-L280): get_secret on REDIS_ plus the upper-cased name of every
+  `_get_redis_kwargs` entry (L68-L90, L192-L196), which is every redis.Redis.__init__ parameter except self,
+  connection_pool and retry, plus url, the GCP, Azure and five aws_iam names, minus credential_provider. Behind its `or`
+  chains it then reads REDIS_CLUSTER_NODES, REDIS_SENTINEL_NODES, REDIS_SENTINEL_PASSWORD, REDIS_SERVICE_NAME and
+  REDIS_AZURE_AD_TOKEN (L536-L586), AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_CLIENT_SECRET only when Azure AD is on
+  and no GCP account is set (L596-L602), and AWS_REGION then AWS_DEFAULT_REGION only for ElastiCache IAM without a region
+  (L296-L301). RedisCache.__init__ builds a sync client and a pool (caching/redis_cache.py L607-L646), and the sync
+  cluster path reads REDIS_CLUSTER_NODES again (_redis.py L679-L686). The proxy starts the secret manager before any of
+  this (get_config L6069, before load_config's litellm_settings loop at L6303), so get_secret asks the manager first when
+  it is consulted (secret_managers/main.py L316-L395): a REDIS_PASSWORD or REDIS_HOST held only in Vault, AWS Secrets
+  Manager, CyberArk or a custom manager reaches the client. betterlite's sync resolve
+  (betterlite-redis redis_connection_settings/resolve.rs, os_environ.rs, iam.rs) reads the same names from a plain map,
+  and every server caller hands it the startup environment, so no manager is consulted. This task puts one async read
+  in front of that resolve, at the response cache (startup and every cache re-init) and the router_settings Redis, and
+  leaves the resolve itself sync.
+
+
+  The reader. Add betterlite-redis redis_connection_settings/secret_reads.rs (declare `pub mod secret_reads;` in
+  redis_connection_settings.rs) and give betterlite-redis a betterlite-secret-managers dependency (no cycle: that crate
+  depends only on betterlite-env and betterlite-sigv4; betterlite-config already depends on both) and a dev-dependency
+  on it with the `testing` feature B10470 adds. `pub const ENVIRONMENT_KWARGS: [&str; N]` lists LiteLLM's environment
+  kwargs at the pin: the redis.Redis.__init__ parameters of redis-py 8.1.0, the version the oracle venv installs (read
+  redis/client.py there), without self, connection_pool, retry and credential_provider, plus url,
+  gcp_service_account, gcp_ssl_ca_certs, azure_redis_ad_token, azure_client_id, azure_tenant_id,
+  azure_client_secret, aws_iam_auth, aws_iam_user_name, aws_iam_cache_name, aws_iam_region and aws_iam_serverless.
+  `pub async fn read_through_manager<T, F>(secrets: &LiveSecrets, run: F) -> Result<(BTreeMap<String, String>, T),
+  RedisSettingsError> where F: Fn(&ReadProbe<'_>) -> T`: take a copy of `secrets.environment` (lock, clone, drop the
+  guard), read `REDIS_<NAME>` for every ENVIRONMENT_KWARGS entry through `secrets.secret(name)` (B10470's
+  LiveSecrets, get_secret's reader), then replay: run `run` over a ReadProbe, a struct implementing betterlite-redis'
+  EnvironmentLookup that answers a name already read from the copy and, for a name not read yet, records the first such
+  name (a std Mutex<Option<String>>) and answers None. While a pass recorded a name, read that name through
+  `secrets.secret` and run again; a pass that records none is final, and its result comes back with the copy. So the
+  manager is asked for exactly the eager list, the `os.environ/` names the overrides reference, and the lazy names the
+  sync code reaches with the values already read, in LiteLLM's `or` order, and the precedence logic stays in resolve.rs
+  and iam.rs alone. Each answer goes into the copy: a Text value as its text, a Bool as "true" or "false", and None
+  removes the name, because once the manager is consulted get_secret answers None for a name it lacks and never falls
+  back to os.environ (main.py L316-L345). A SecretLookupError becomes a new `RedisSettingsError::SecretRead { name:
+  String, #[source] source: SecretLookupError }` whose message names the variable and never a value.
+
+
+  One lazy read in resolve.rs. resolve_redis_kwargs evaluates `env.lookup("REDIS_SENTINEL_NODES")` as an argument, so
+  the replay would ask for it even when the overrides name sentinel nodes, which LiteLLM does not (L547-L549). Make
+  resolve_nodes (resolve/lookup.rs) take the lookup and the name and read the variable only when the override is unset
+  or falsy. REDIS_CLUSTER_NODES stays read every time, as LiteLLM reads it either at L536 or in init_redis_cluster.
+
+
+  The response cache. betterlite-server shared_ports/cache.rs: CacheRuntimeEnv gains `secrets: LiveSecrets`; its
+  `environment` map stays for the other cache backends. Put the read-through steps in shared_ports/cache/redis_reads.rs
+  (declare `mod redis_reads;` in cache.rs; reinit.rs is at 290 lines). ResponseCacheReinit::open_cache, for a Redis
+  cache type, runs read_through_manager over the resolve the Redis backend will run (resolve_redis_kwargs over the
+  parsed cache's Redis overrides, ClientKind::Async) inside its block_on and passes the returned copy to Cache::open as
+  the environment; every other cache type keeps `self.env.environment`. usage_client reads the same way over its
+  request's overrides and hands the copy to RedisCacheWiring::build. resolve_usage's REDIS_* fallback calls a new
+  betterlite-server-ops coord_redis_boot/build.rs `pub async fn build_from_live_environment(wiring, secrets:
+  &LiveSecrets) -> Result<Option<RedisCache>, CoordRedisError>`: it replays the presence check first and the resolve
+  only when a target is named, `|probe| env_has_redis_target(probe).then(|| resolve_redis_kwargs(environment_overrides(probe),
+  ClientKind::Async, probe))`, since LiteLLM stops after _environment_has_redis_connection_target when the environment
+  names no target (proxy_server.py L4894-L4923), and then hands the copy to build_from_env. For that, env_has_redis_target,
+  env_family and environment_overrides take `&E where E: EnvironmentLookup + ?Sized` (betterlite-redis' trait, which
+  BTreeMap implements) instead of `&BTreeMap`, so their other callers compile unchanged. CoordRedisError gains
+  `RedisSettings(#[from] RedisSettingsError)`, and shared_ports/cache/failure.rs maps it, and the read errors of
+  open_cache and usage_client, to `CacheReinitError::Init { source: BackendConstructionError::Redis { source:
+  RedisCacheError::Settings(...) } }`, as a malformed option is mapped today.
+
+
+  Startup. crates/betterlite/src/lifespan/startup/shared.rs: the startup Shared gains `live_secrets: LiveSecrets`, built
+  once in `shared()` over `Arc::clone(&resolved.secrets)` and `Arc::clone(&resolved.environment)`, the two Arcs Started
+  and B10470's Shared.live_secrets use, so the manager bootstrap_secrets installed is the one asked.
+  router_boot.rs: CacheBootInputs gains `live_secrets: &'inputs LiveSecrets`, and boot_cache puts a clone into
+  CacheRuntimeEnv; startup/loading.rs passes `&shared.live_secrets`. load_config's empty cache_params default
+  (REDIS_HOST, REDIS_PORT, REDIS_PASSWORD) and the os.environ/ cache_params already go through SecretLookup in
+  router_boot/cache.rs L92-L107 and stay.
+
+
+  The router_settings Redis. betterlite-server routing/routing_budgets/shared.rs `connect` builds the Router's own Redis
+  from router_settings (router.py L1281-L1296, RedisCache(**cache_config)). It reads through read_through_manager over
+  its request's overrides with `state.shared.live_secrets` (B10470) and passes the copy to connect_redis instead of
+  `state.shared.environment`; a read error takes the existing warn-and-None path.
+
+
+  The recording reader below is B10470's RecordingReader with live_with_reader; write no fake of your own. Tests in
+  betterlite-redis redis_connection_settings/secret_reads/tests.rs, names starting `secret_reads_`, running resolve_redis_kwargs
+  as `run`: with hosted_keys unset and nothing held, the reader records every ENVIRONMENT_KWARGS name plus
+  REDIS_CLUSTER_NODES, REDIS_SENTINEL_NODES, REDIS_SENTINEL_PASSWORD, REDIS_SERVICE_NAME and REDIS_AZURE_AD_TOKEN, and
+  no AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_CLIENT_SECRET, AWS_REGION or AWS_DEFAULT_REGION; a REDIS_URL only the
+  reader holds is in the copy and the resolved target is that url; with hosted_keys [REDIS_PASSWORD] the password is
+  the reader's, REDIS_HOST is the map's and the reader records REDIS_PASSWORD alone; a REDIS_HOST the map holds and the
+  consulted reader lacks is absent from the copy; overrides naming sentinel_nodes, sentinel_password and service_name
+  record none of the three lazy names, while startup_nodes still records REDIS_CLUSTER_NODES; REDIS_AZURE_REDIS_AD_TOKEN
+  "true" from the reader records the three AZURE_ names, and an override azure_client_id leaves AZURE_CLIENT_ID unread;
+  aws_iam_auth with TLS and no region records AWS_REGION, and AWS_DEFAULT_REGION only when AWS_REGION has no answer; an
+  override password "os.environ/CACHE_PASSWORD" reads CACHE_PASSWORD through the reader; a boolean answer lands as
+  text the resolve reads as that flag; a value written into the live map after the LiveSecrets was cloned is read; a
+  lookup error answers SecretRead naming the variable. betterlite-server-ops coord_redis_boot/tests/build.rs:
+  `build_from_live_environment_reads_a_late_redis_host` (an environment-only LiveSecrets whose map gets REDIS_HOST and a
+  RefusedPort REDIS_PORT after it was built answers a client) and `build_from_live_environment_without_a_target_returns_none`.
+  betterlite-server shared_ports/tests/cache.rs: `reinit_redis_backend_reads_the_live_environment` (a {"type": "redis"}
+  re-init with host and port only in the LiveSecrets map opens a Redis backend and publishes the usage client) and
+  `reinit_environment_fallback_reads_the_live_environment` (a local cache with REDIS_HOST only in that map builds the
+  usage Redis). crates/betterlite lifespan/router_boot/tests/startup.rs: `boot_cache_reads_redis_names_through_live_secrets`
+  (`cache: true` with cache_params {type: redis}, REDIS_HOST and REDIS_PORT only in the LiveSecrets map, boots a Redis
+  backend). The test builders of CacheRuntimeEnv (shared_ports/tests/support.rs, lifespan/production/tests/support.rs) and
+  CacheBootInputs (router_boot/tests/support.rs) build an environment-only LiveSecrets over their own map.
+
+
+  Oracle. Helper case tools/oracle/cases/helpers/redis-secret-reads/environment-names.yaml calls the b10500 operation
+  `environment_names`: betterlite answers the sorted REDIS_ names of ENVIRONMENT_KWARGS, LiteLLM the sorted keys of
+  `_get_redis_env_kwarg_mapping()` (litellm._redis, the only entry that lists them). HTTP case
+  tools/oracle/cases/secret-managers/redis/vault-held-redis-host.yaml, shaped like limiter/fail-open-passes.yaml:
+  model_list vault-redis-model (openai/gpt-4o-mini, api_base "{{upstream}}", api_key oracle-key); litellm_settings cache
+  true with cache_params {type: redis} and no host; general_settings.key_management_system hashicorp_vault and
+  key_management_settings.hosted_keys [REDIS_HOST]; env HCP_VAULT_ADDR "{{upstream}}", HCP_VAULT_TOKEN
+  oracle-vault-token and REDIS_PORT "6399", no REDIS_HOST; the upstream answers the KV v2 read
+  (/v1/secret/data/REDIS_HOST) with {"data": {"data": {"key": "127.0.0.1"}}} and then the chat completion; POST
+  /v1/chat/completions compares content-type and the body. Before this task betterlite stops at boot with "Either
+  'host' or 'url' must be specified for redis."; after it both sides start against the unreachable 6399 and answer.
+scope:
+  paths:
+    - Cargo.lock
+    - crates/betterlite-redis/Cargo.toml
+    - crates/betterlite-redis/src/redis_connection_settings.rs
+    - crates/betterlite-redis/src/redis_connection_settings/secret_reads.rs
+    - crates/betterlite-redis/src/redis_connection_settings/secret_reads/**
+    - crates/betterlite-redis/src/redis_connection_settings/error.rs
+    - crates/betterlite-redis/src/redis_connection_settings/error/tests.rs
+    - crates/betterlite-redis/src/redis_connection_settings/resolve.rs
+    - crates/betterlite-redis/src/redis_connection_settings/resolve/lookup.rs
+    - crates/betterlite-redis/src/redis_connection_settings/resolve/tests.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/build.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/error.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/tests/build.rs
+    - crates/betterlite-server-ops/src/coord_redis_boot/tests/support.rs
+    - crates/betterlite-server/src/shared_ports/cache.rs
+    - crates/betterlite-server/src/shared_ports/cache/reinit.rs
+    - crates/betterlite-server/src/shared_ports/cache/redis_reads.rs
+    - crates/betterlite-server/src/shared_ports/cache/failure.rs
+    - crates/betterlite-server/src/shared_ports/tests/cache.rs
+    - crates/betterlite-server/src/shared_ports/tests/support.rs
+    - crates/betterlite-server/src/routing/routing_budgets/shared.rs
+    - crates/betterlite/src/lifespan/startup/shared.rs
+    - crates/betterlite/src/lifespan/startup/loading.rs
+    - crates/betterlite/src/lifespan/router_boot.rs
+    - crates/betterlite/src/lifespan/router_boot/tests/support.rs
+    - crates/betterlite/src/lifespan/router_boot/tests/startup.rs
+    - crates/betterlite/src/lifespan/production/tests/support.rs
+    - tools/oracle/src/helpers/redis/b4321.rs
+    - tools/oracle/cases/helpers/redis-secret-reads/**
+    - tools/oracle/cases/secret-managers/redis/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L68-L90
+    why: _get_redis_kwargs, the redis.Redis parameters plus the extra names whose REDIS_ variables LiteLLM reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L192-L196
+    why: The REDIS_ mapping, credential_provider left out.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L272-L280
+    why: _redis_kwargs_from_environment reads every mapping name through get_secret, eagerly.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L509-L606
+    why: os.environ/ overrides through get_secret, then the lazy cluster, sentinel, service, GCP, Azure AD and AWS IAM reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L296-L301
+    why: The ElastiCache IAM region falls back to AWS_REGION, then AWS_DEFAULT_REGION.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L679-L686
+    why: init_redis_cluster reads REDIS_CLUSTER_NODES again on the sync cluster path.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L607-L646
+    why: RedisCache builds a sync client and a pool, each through _get_redis_client_logic.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6060-L6072
+    why: get_config starts the secret manager before load_config builds any cache.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6303-L6372
+    why: The litellm_settings cache loop that builds the Redis response cache at startup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4894-L4923
+    why: The REDIS_* fallback checks for a target before it builds anything.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1281-L1296
+    why: The Router's own Redis from router_settings, a RedisCache over the same client logic.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and no os.environ fallback once the manager is asked.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/hashicorp_secret_manager.py#L398-L460
+    why: The Vault KV read and its day-long cache, which fix how many reads the HTTP case's upstream sees.
+dod:
+  - text: >-
+      betterlite-redis reads LiteLLM's eager REDIS_ names, the os.environ/ names the overrides reference and only the
+      lazy names its own resolve reaches, each through LiveSecrets, and a name the consulted manager lacks leaves the
+      copy; the eager list matches LiteLLM's mapping at the pin.
+    proof: [secret-reads-tests, redis-regression, oracle]
+  - text: >-
+      The Redis response cache, at startup and on every re-init, and its usage client open with REDIS_* values the manager
+      holds or the live map gained after startup.
+    proof: [reinit-tests, startup-tests, oracle]
+  - text: The re-init's REDIS_* fallback checks for a target through the manager before it resolves the client.
+    proof: [coord-tests, reinit-tests]
+  - text: The router_settings Redis reads its REDIS_* names through Shared.live_secrets.
+    proof: [reinit-tests]
+checks:
+  optional: [mutants]
+  commands:
+    - id: secret-reads-tests
+      why: the reader is missing, asks for a lazy name the resolve does not reach, or keeps an environment value the consulted manager lacks
+      run: cargo nextest run --locked -p betterlite-redis --no-tests=fail -E 'test(/^redis_connection_settings::secret_reads::/)'
+    - id: redis-regression
+      why: the lazy sentinel read or the new error variant changed what the resolve or the cache answers
+      run: >-
+        grep -q 'pub async fn read_through_manager' crates/betterlite-redis/src/redis_connection_settings/secret_reads.rs
+        && cargo nextest run --locked -p betterlite-redis --no-tests=fail -E 'test(/^redis_connection_settings::/) | test(/^redis_cache::/)'
+    - id: coord-tests
+      why: the fallback still reads the startup map, or skips the presence check before the resolve
+      run: >-
+        cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^coord_redis_boot::/) | test(/^coordination_redis_settings::/) | test(/^coordination_redis_routes::/)'
+        && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/build_from_live_environment_reads_a_late_redis_host$/)'
+    - id: reinit-tests
+      why: a re-init or the router_settings Redis still resolves over the startup environment
+      run: >-
+        grep -q 'read_through_manager' crates/betterlite-server/src/routing/routing_budgets/shared.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^shared_ports::/) | test(/^routing::routing_budgets::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/reinit_redis_backend_reads_the_live_environment$/) | test(/reinit_environment_fallback_reads_the_live_environment$/)'
+    - id: startup-tests
+      why: boot_cache hands the cache runtime no LiveSecrets, or the startup Shared builds a second lookup
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::/) | test(/^lifespan::production::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/boot_cache_reads_redis_names_through_live_secrets$/)'
+oracle_cases:
+  - tools/oracle/cases/helpers/redis-secret-reads/environment-names.yaml
+  - tools/oracle/cases/secret-managers/redis/vault-held-redis-host.yaml
+  - tools/oracle/cases/limiter/fail-open-passes.yaml
+deviations: []
+out_of_scope:
+  - "LiveSecrets, RecordingReader and Shared.live_secrets: B10470. The async lookup: B10205. The empty cache_params default and os.environ/ cache_params, already read through SecretLookup in router_boot/cache.rs."
+  - "The startup coordination Redis: general_settings.coordination_redis, its database copy, the REDIS_* fallback before the cache and the transaction buffer Redis (lifespan/production/redis.rs, startup/redis.rs, startup_checks/database_steps.rs, coord_redis_boot init.rs and env_refs.rs with CoordSecretLookup and EnvironmentSecrets, the coordination_redis routes' probe and settings validation, proxy_server.py L4866-L4923): unowned; it needs ResolveContext over LiveSecrets and build_usage_redis, init_env_fallback and buffer_redis reading the copy per build."
+  - "The four routing stores that open betterlite-router's RoutingStateStore over the routing_state_store section's REDIS_* snapshot (io_token_limits, deployment_affinity, least_busy, request_scheduler), the login routes' Redis over the login_routes section's lookup, the redis_credentials section and redis_cloud_auth (IAM provider choice at config load), and the /cache/settings view's REDIS_* overlay: unowned."
+  - "The semantic Redis cache reads REDIS_HOST, REDIS_PORT and REDIS_PASSWORD with os.environ (caching/redis_semantic_cache.py L115-L117): B8651, an environment read that stays one."
+  - "The Python binding's cache backends call connect over the process environment, which is LiteLLM's SDK with no manager; unchanged."
+pitfalls:
+  - "Once the manager is consulted for a name, get_secret answers None for a name it lacks and reads os.environ only after a manager exception, so remove that name from the copy rather than keep the environment's value."
+  - "The `run` closure runs once per pass; keep it free of logging and metrics so a replay pass leaves no trace, and let only the final pass's result count."
+  - "ENVIRONMENT_KWARGS follows the installed redis-py 8.1.0 signature in the oracle venv; credential_provider is excluded by exclude_from_environment and redis_connect_func is not, so the helper case fails on either mistake."
+  - "LiteLLM's fallback returns before any client logic when the environment names no host, url, cluster or sentinel nodes, so a resolve replay without the presence check first would ask for REDIS_SENTINEL_PASSWORD, REDIS_SERVICE_NAME and REDIS_AZURE_AD_TOKEN there."
+  - "The HTTP case's Vault read happens at boot: check that both sides read REDIS_HOST from Vault once (LiteLLM's KV cache at hashicorp_secret_manager.py L418-L426 and betterlite's) and that the harness answers the boot-time request first from the upstream list."
+  - "reinit.rs is at 290 lines and routing_budgets/shared.rs is small; put the read-through steps in cache/redis_reads.rs, not in reinit.rs."
+  - "The copy holds secret values as plain text only because the sync resolve reads text; never log it, and SecretRead's message carries the variable name alone."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

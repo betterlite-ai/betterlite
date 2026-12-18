@@ -189,9 +189,9 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - "LiveSecrets and Shared.live_secrets: B10470. The async lookup: B10205. The /anthropic pass-through route: B10393."
-  - "The chat dispatch path for anthropic models (betterlite-provider anthropic_dispatch/gateway/runtime.rs AnthropicBases and settings, anthropic_dispatch/base.rs Environment), whose ANTHROPIC_API_BASE and ANTHROPIC_BASE_URL go through get_secret and LITELLM_ANTHROPIC_DISABLE_URL_SUFFIX through get_secret_bool per call (main.py L2882-L2918), the shadow eval judge check in routes/shadow_eval_lifecycle.rs, and deleting anthropic_credentials' api_key, auth_token, api_base and disable_url_suffix once those readers move: unowned, the next task of this family."
+  - "The chat dispatch path for anthropic models (betterlite-provider anthropic_dispatch/gateway/runtime.rs AnthropicBases and settings, anthropic_dispatch/base.rs Environment), whose ANTHROPIC_API_BASE and ANTHROPIC_BASE_URL go through get_secret and LITELLM_ANTHROPIC_DISABLE_URL_SUFFIX through get_secret_bool per call (main.py L2882-L2918), the shadow eval judge check in routes/shadow_eval_lifecycle.rs, and deleting anthropic_credentials' api_key, auth_token, api_base and disable_url_suffix once those readers move: B10495 owns the chat dispatch path; the shadow eval judge, the token counters, the Python sessions and the section fields stay unowned."
   - "ANTHROPIC_API_KEY in _complete_anthropic and _complete_anthropic_text is os.environ.get (main.py L2845, L2899), an environment read that stays one."
-  - "The Bedrock Claude platform names in claude_platform_inputs' PlatformEnvironment (ANTHROPIC_AWS_WORKSPACE_ID, ANTHROPIC_WORKSPACE_ID, ANTHROPIC_AWS_BASE_URL, ANTHROPIC_AWS_API_BASE, ANTHROPIC_AWS_API_KEY): unowned."
+  - "The Bedrock Claude platform names in claude_platform_inputs' PlatformEnvironment (ANTHROPIC_AWS_WORKSPACE_ID, ANTHROPIC_WORKSPACE_ID, ANTHROPIC_AWS_BASE_URL, ANTHROPIC_AWS_API_BASE, ANTHROPIC_AWS_API_KEY): B10495."
   - "The Python binding's messages and skill sessions, which read anthropic_credentials over their process environment at session build: unowned, like B10470's Python environment_only reads."
   - "The gateway's Vertex and GitHub Copilot arms read other providers' credentials."
 pitfalls:

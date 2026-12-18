@@ -170,8 +170,8 @@ deviations: []
 out_of_scope:
   - "The user router itself (key filter, the os.environ/ and Redis refusals, the config load, the build), UserRouterSource and the core port: B10467. The MessagesCallSteps routes: B10433."
   - "The video and container routes and their UserRouterPorts impls: B10459."
-  - "Vector store update (vector_store_endpoints/endpoints.py L448 reads the body): no router side exists for avector_store_update on either router, so honoring user_config there needs that first; unowned."
-  - "The vector store file create and update routes (vector_store_files_endpoints/endpoints.py L488, L909): VectorFileProcessing has no production impl and nothing mounts the routes; unowned."
+  - "Vector store update (vector_store_endpoints/endpoints.py L448 reads the body): no router side exists for avector_store_update on either router, so honoring user_config there needs that first: B10484 builds both."
+  - "The vector store file create and update routes (vector_store_files_endpoints/endpoints.py L488, L909): VectorFileProcessing has no production impl and nothing mounts the routes: B10485, B10486 and B10487 build the router side, the processing and the mount, and B10433 runs user_config on their call steps."
   - "The Bedrock and vLLM pass-through handlers: user_config never reaches route_request's data there."
   - "Eval routes: the Router has no eval method, so LiteLLM fails after building the router; B9372 answers RouterMethodMissing."
 pitfalls:
