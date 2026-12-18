@@ -244,7 +244,10 @@ impl Fixture {
         fixture
     }
 
-    fn router<'a>(&'a self, lookup: &'a CatalogLookup<'a>) -> RouterState<'a> {
+    fn router<'router>(
+        &'router self,
+        lookup: &'router CatalogLookup<'router>,
+    ) -> RouterState<'router> {
         RouterState {
             settings: &self.settings,
             health_states: &self.states,
