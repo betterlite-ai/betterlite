@@ -129,14 +129,14 @@ async fn scheduled_rotation_schedules_one_rotated_audit() {
     let client = store.session().await.unwrap();
     client.batch_execute(SEED_DUE_KEY_SQL).await.unwrap();
     drop(client);
-    super::scheduler::rotation_once(Arc::clone(&state), Arc::clone(&store), tasks.clone()).await;
+    super::scheduler::rotation_once(state, Arc::clone(&store), tasks.clone()).await;
     tasks.close();
     tasks.wait().await;
-    let client = store.session().await.unwrap();
-    let rows = client.query(AUDIT_ROWS_SQL, &[]).await.unwrap();
+    let reader = store.session().await.unwrap();
+    let rows = reader.query(AUDIT_ROWS_SQL, &[]).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get::<_, String>(0), "rotated");
     assert_eq!(rows[0].get::<_, String>(1), "hash-due");
-    drop(client);
+    drop(reader);
     fixture.close_async().await.unwrap();
 }
