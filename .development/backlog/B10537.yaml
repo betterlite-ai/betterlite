@@ -1,0 +1,13 @@
+id: B10537
+milestone: M8 platform
+title: The router_weights section stops parsing router_settings.allowed_fails_policy, so cooldown_decisions is the one parser of its keys and the loader refuses an unknown one
+status: todo
+depends_on: [B023, B369]
+file: tasks/B10537-router-weights-policy-copy.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
