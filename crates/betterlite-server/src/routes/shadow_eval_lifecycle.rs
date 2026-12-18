@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::iter::repeat_with;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
@@ -13,7 +12,6 @@ use axum::routing::post;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_models::catalog::BundledCatalog;
-use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -28,9 +26,7 @@ use uuid::Uuid;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
 use crate::cost_estimate_route::deployments::DeploymentSet;
-use crate::judge_targets::call::JudgeCall;
-use crate::judge_targets::error::JudgeDispatchError;
-use crate::judge_targets::sdk::JudgeSdk;
+use crate::judge_targets::resolution::JudgeResolution;
 use crate::shadow_eval_lifecycle::access::require_writer;
 use crate::shadow_eval_lifecycle::body::decode_shadow_body;
 use crate::shadow_eval_lifecycle::error::LifecycleError;
@@ -61,18 +57,6 @@ struct LifecycleState {
 #[derive(Serialize)]
 struct DetailBody {
     detail: String,
-}
-
-// start-time validation resolves models without dispatching a judge call, so the judge sdk answers only there
-struct UnbuiltJudgeSdk;
-
-#[async_trait]
-impl JudgeSdk for UnbuiltJudgeSdk {
-    async fn acompletion(&self, _call: JudgeCall) -> Result<JsonValue, JudgeDispatchError> {
-        Err(JudgeDispatchError {
-            message: "start-time validation never dispatches a judge call".to_owned(),
-        })
-    }
 }
 
 #[cfg_attr(test, mutants::skip)]
@@ -218,20 +202,19 @@ async fn start_job(
 ) -> Result<ShadowJobResponse, LifecycleError> {
     let mut bundled = BundledCatalog::default();
     let catalog = bundled.get();
-    let no_names = BTreeSet::new();
     let environment = process_environment();
-    let resolution = ResolutionContext {
-        catalog: catalog.as_ref(),
-        known_model_names: &no_names,
-        custom_providers: &no_names,
-        environment: &environment,
+    let resolution = JudgeResolution {
+        catalog,
+        known_model_names: BTreeSet::new(),
+        custom_providers: BTreeSet::new(),
+        environment,
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
         globals: state.globals.clone(),
     };
+    let context = resolution.context();
     let cache = ProviderCache::default();
-    let sdk = UnbuiltJudgeSdk;
-    let deps = start_deps(state, &sdk, &resolution, &cache);
+    let deps = start_deps(state, &context, &cache);
     let mut ids = repeat_with(Uuid::new_v4);
     let mut call = StartCall {
         caller,
@@ -247,7 +230,6 @@ static INFERRED_PROVIDER: fn(&str) -> Option<String> = |_model| None;
 // the router view start validation reads: the configured deployments, or none when the config could not be indexed
 fn start_deps<'deps>(
     state: &'deps LifecycleState,
-    sdk: &'deps dyn JudgeSdk,
     resolution: &'deps ResolutionContext<'deps>,
     cache: &'deps ProviderCache,
 ) -> StartDeps<'deps> {
@@ -263,7 +245,6 @@ fn start_deps<'deps>(
         });
     StartDeps {
         router,
-        sdk,
         cache,
         resolution,
         credentials: AnthropicCredentials {

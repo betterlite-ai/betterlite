@@ -5,12 +5,28 @@ use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::{CatalogTables, ResolutionRequest, resolve};
 use secrecy::SecretString;
 
 use self::vertex::{resolved_vertex_deployments, vertex_config_from};
 
 // get_llm_provider(model, custom_llm_provider): the provider a deployment's model resolves to, none when unknown.
 pub type ProviderResolver = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
+
+// _get_deployment_provider answers None when get_llm_provider raises its BadRequestError
+#[must_use]
+pub fn catalog_provider_resolver(tables: CatalogTables) -> ProviderResolver {
+    Arc::new(move |model: &str, custom_llm_provider: Option<&str>| {
+        let request = ResolutionRequest {
+            model,
+            custom_llm_provider,
+            api_base: None,
+            api_key: None,
+        };
+        let resolved = resolve(&request, &tables.context()).ok()?;
+        Some(resolved.provider.slug().to_owned())
+    })
+}
 
 // The two Router.get_model_list fields the pass-through resolver reads.
 #[derive(Clone, serde::Deserialize)]

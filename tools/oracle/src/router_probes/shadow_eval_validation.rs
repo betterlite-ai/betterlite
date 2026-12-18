@@ -1,5 +1,4 @@
 use crate::router_probes::{ProbeOutput, error::OperationError, random::InjectedRandom};
-use async_trait::async_trait;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
@@ -12,9 +11,6 @@ use betterlite_models::{catalog::BundledCatalog, decisions::Json};
 use betterlite_models::{model_registration::JsonObject, resolution::ResolutionContext};
 use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
-use betterlite_server_inference::judge_targets::{
-    call::JudgeCall, error::JudgeDispatchError, sdk::JudgeSdk,
-};
 use betterlite_server_inference::shadow_eval_validation::{
     access::{AdminRole, require_admin},
     error::ShadowEvalRequestError,
@@ -113,15 +109,6 @@ pub struct RequestView {
     pub judge_model: String,
     pub duration_days: u32,
     pub max_budget: String,
-}
-struct NoSdk;
-#[async_trait]
-impl JudgeSdk for NoSdk {
-    async fn acompletion(&self, _call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-        Err(JudgeDispatchError {
-            message: "validation dispatches no judge call".to_owned(),
-        })
-    }
 }
 fn invalid<E>(error: E) -> OperationError
 where
@@ -265,7 +252,7 @@ pub(crate) fn run(
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
     };
-    let (sdk, cache) = (NoSdk, ProviderCache::default());
+    let cache = ProviderCache::default();
     let info = Json::Object(JsonObject::new());
     let fixture =
         Snapshot::build(&probe_rows(input, &info), &input.model_group_alias).map_err(invalid)?;
@@ -279,7 +266,6 @@ pub(crate) fn run(
             routing_groups: &fixture.groups,
             inferred_provider: &provider,
         }),
-        sdk: &sdk,
         cache: &cache,
         resolution: &resolution,
         credentials: probe_credentials(&settings),

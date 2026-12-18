@@ -1,6 +1,7 @@
 pub mod batch_records;
 pub mod file_contracts;
 pub mod file_provider_selection;
+pub mod fine_tuning_dispatch;
 pub mod image_contracts;
 pub mod image_edit_http;
 pub mod image_generation_http;
