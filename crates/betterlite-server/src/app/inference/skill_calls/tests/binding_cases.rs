@@ -1,14 +1,34 @@
 use std::sync::Arc;
 
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 
 use super::super::SkillCalls;
 use super::super::binding::{CreateArguments, bind};
+use super::super::error::SkillCallError;
 use super::support::{arguments, logging_state, number, object, state_for, text};
 use crate::state::ServerState;
 
 fn unused_state() -> Arc<ServerState> {
     state_for("http://127.0.0.1:1", "config-key", None)
+}
+
+fn bad_request_with_type(body_type: Option<&str>) -> SkillCallError {
+    let mut details = ResponseDetails::<400>::for_provider("bad".to_owned(), None, "anthropic");
+    details.body_type = body_type.map(str::to_owned);
+    SkillCallError::from_class(ErrorClass::BadRequest(Box::new(details)))
+}
+
+#[test]
+fn skill_call_error_keeps_the_provider_error_type_or_falls_back_for_none() {
+    let named = bad_request_with_type(Some("custom_type"));
+    assert_eq!(named.status, 400);
+    assert_eq!(named.error_type, "custom_type");
+    let none_text = bad_request_with_type(Some("None"));
+    assert_eq!(none_text.error_type, "invalid_request_error");
+    let absent = bad_request_with_type(None);
+    assert_eq!(absent.error_type, "invalid_request_error");
 }
 
 #[tokio::test]
