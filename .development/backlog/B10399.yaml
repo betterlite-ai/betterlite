@@ -1,0 +1,13 @@
+id: B10399
+milestone: M8 platform
+title: The spend traceback policy follows environment reloads through one sender
+status: todo
+depends_on: [B10398, B10388, B10389, B10372, B8613, B10298]
+file: tasks/B10399-traceback-policy-follows-reloads.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -169,6 +169,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Making the traceback policy follow environment reloads through the lifespan's one sender, which the runtime and SpendErrorLog then subscribe to: B10399."
   - "The runtime's queues, pricing, settings, failure and event sinks: B10389. The spend logs port and its job: B10390. The balance passes and SpendFlushParts: B10381."
   - "Registering the spend jobs over this slot and reading flush.daily from the attached parts: B10387."
   - "Starting the spend callback with SpendTrackerParts and a RuntimeCallbackSpendWrite over this runtime: B8662 starts the callback, but its text does not name SpendTrackerParts or the runtime yet (architect note). The booted spend log cases: B8663."
@@ -182,7 +183,6 @@ pitfalls:
   - "Clone the stores with Arc::clone or PostgresStore::clone; never open a second pool for the spend writers."
   - "outputs(), in_memory() and the Shared builder each also gain one line from B10375 and B10377 and sit at clippy's 40-line limit; spend_runtime is one Arc::clone line in each, and if that crosses 40, move existing lines into a helper as B10375 does with its From impl, never an expect."
   - "Name the slot only through B10389's SpendRuntimeSlot and make empty ones with SpendRuntimeSlot::default(); no file of this task names OnceLock, so it needs no disallowed_types expect."
-  - "The traceback channel's sender may drop after the install; the receiver keeps the last policy, which is the value LiteLLM's env read gives at start."
 review_level: security
 budget:
   max_changed_lines: 1500
