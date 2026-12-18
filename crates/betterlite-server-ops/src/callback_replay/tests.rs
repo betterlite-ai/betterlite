@@ -742,7 +742,6 @@ fn replayer() -> (
     Arc<RecordingFailureLogger>,
 ) {
     let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
-    let payload = payload_builder(&redactor);
     let mut callbacks = CallbackRegistry::new(16);
     let logger = Arc::new(RecordingFailureLogger::default());
     let sink: Arc<dyn CallbackLogger> = Arc::<RecordingFailureLogger>::clone(&logger);
@@ -761,7 +760,7 @@ fn replayer() -> (
     let emitter = Arc::new(RecordingEmitter::default());
     let lifecycle = Arc::new(LoggingLifecycle::new(LoggingLifecycleConfig {
         registry: Arc::clone(&registry),
-        payload,
+        payload: payload_builder(&redactor),
         stream_assembler: Arc::new(ChatStreamAssembler),
         success_clock: Arc::new(SystemClock),
         failure_clock: Arc::new(SystemClock),

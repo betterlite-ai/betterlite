@@ -291,7 +291,7 @@ async fn run_async(
 async fn success_cost_cache_hit_writes_zero_and_skips_port() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(9, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     let mut call = request(chat(Some(json(r#"{"response_cost": 0.42}"#))));
     call.cache_hit = Some(true);
@@ -308,7 +308,7 @@ async fn success_cost_cache_hit_writes_zero_and_skips_port() {
 async fn success_cost_hidden_cost_wins_and_runs_hidden_cost() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(9, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     let call = request(chat(Some(json(r#"{"response_cost": 0.42}"#))));
     run_async(&harness, &mut state, &call, Some(port)).await;
@@ -324,7 +324,7 @@ async fn success_cost_hidden_cost_wins_and_runs_hidden_cost() {
 async fn success_cost_hidden_null_writes_null_without_calculator() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(9, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     let call = request(chat(Some(json(r#"{"response_cost": null}"#))));
     run_async(&harness, &mut state, &call, Some(port)).await;
@@ -340,7 +340,7 @@ async fn success_cost_hidden_null_writes_null_without_calculator() {
 async fn success_cost_existing_nonzero_is_kept() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(9, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     state
         .model_call_details
@@ -358,7 +358,7 @@ async fn success_cost_existing_nonzero_is_kept() {
 async fn success_cost_existing_zero_is_priced_again() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(75, 2));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     state
         .model_call_details
@@ -376,7 +376,7 @@ async fn success_cost_existing_zero_is_priced_again() {
 async fn success_cost_existing_null_is_priced_again() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(5, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     state
         .model_call_details
@@ -394,7 +394,7 @@ async fn success_cost_existing_null_is_priced_again() {
 async fn success_cost_chat_result_without_key_calls_port() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(5, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     let call = request(chat(None));
     run_async(&harness, &mut state, &call, Some(port)).await;
@@ -410,7 +410,7 @@ async fn success_cost_chat_result_without_key_calls_port() {
 async fn success_cost_embeddings_result_uses_hidden_params() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(9, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     let result = SuccessResult::Embeddings(json(r#"{"_hidden_params": {"response_cost": 0.3}}"#));
     let call = request(result);
@@ -427,7 +427,7 @@ async fn success_cost_embeddings_result_uses_hidden_params() {
 async fn success_cost_other_result_with_hidden_key_calls_port() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(6, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     let result = SuccessResult::Other(json(
         r#"{"_hidden_params": {"response_cost": 0.42, "headers": {"x-one": "1"}}}"#,
@@ -581,7 +581,7 @@ async fn success_cost_missing_litellm_params_skips_metadata() {
 async fn success_cost_port_runs_after_headers_and_metadata() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(5, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     let call = request(chat(Some(json(
         r#"{"headers": {"x-one": "a"}, "custom": "yes"}"#,
@@ -673,7 +673,7 @@ async fn success_cost_none_port_keeps_existing_cost() {
 async fn success_cost_port_without_answer_writes_null() {
     let harness = Harness::new();
     let recording = RecordingCost::without_answer();
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     state
         .model_call_details
@@ -704,7 +704,7 @@ async fn success_cost_computed_zero_is_written_with_fraction() {
 fn success_cost_sync_path_takes_ready_answer() {
     let harness = Harness::new();
     let recording = RecordingCost::answering(Decimal::new(5, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     let call = request(chat(None));
     let handler = harness.handler(Some(port));
@@ -727,7 +727,7 @@ fn success_cost_sync_path_takes_ready_answer() {
 fn success_cost_sync_path_keeps_stored_cost_while_pending() {
     let harness = Harness::new();
     let recording = RecordingCost::pending();
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     state
         .model_call_details
@@ -747,7 +747,7 @@ fn success_cost_sync_path_keeps_stored_cost_while_pending() {
 fn success_cost_sync_pending_without_stored_cost_seeds_null() {
     let harness = Harness::new();
     let recording = RecordingCost::pending();
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&recording);
     let mut state = state();
     let call = request(chat(None));
     let handler = harness.handler(Some(port));

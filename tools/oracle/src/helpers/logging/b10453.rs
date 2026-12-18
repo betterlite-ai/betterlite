@@ -74,7 +74,7 @@ impl Helper for Op {
             answer: input.calculator_cost,
             calls: AtomicUsize::new(0),
         });
-        let cost_port: Arc<dyn SuccessCost> = Arc::clone(&cost);
+        let cost_port: Arc<dyn SuccessCost> = Arc::<RecordingCost>::clone(&cost);
         let registry = CallbackRegistry::new(8);
         let builder = NoPayload;
         let assembler = NoAssembler;
