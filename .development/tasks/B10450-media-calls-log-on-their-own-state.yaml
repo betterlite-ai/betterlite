@@ -59,7 +59,9 @@ description: >-
   starts one with RouteType::Responses and hands the handle to B8354's call type table, the parameter B10434 adds, so
   B10434's AttemptExecutor stamps and logs a failure; a GenericOutcome::Json answer runs served with
   SuccessResult::Typed. A router error logs nothing more, and a selection failure logs nothing, as B10444's router arms
-  do, since LiteLLM picks before it calls litellm.acompletion (router.py L3672-L3780).
+  do, since LiteLLM picks before it calls litellm.acompletion (router.py L3672-L3780). B10489 adds an adecisions leg
+  for the JEV classifier's deployment client (call_types.call("adecisions", ...)); it logs the same way as
+  aresponses, with the route type whose call type is adecisions.
 
 
   Results. Every media answer above is a typed result LiteLLM's success helper recognizes and prices from its
@@ -78,10 +80,12 @@ description: >-
   user_api_key_hash and a response_cost above zero for the dall-e-3 answer; a first attempt that answers 500 and a
   second that answers 200 with num_retries 1 log one failure and one success on two states with the same call id; a
   generation without a router logs once. api::audio_routes: a routed speech call logs once with the request's call id,
-  the deployment's model_info.id, call_type aspeech, object binary and the byte count; a transcription logs once with
-  the call id and model_info.id; a failed transcription logs one failure. routes::moderations: a routed moderation
-  logs once with the call id and model_info.id, and a 500 logs one failure. api::rerank_routes: a routed rerank logs
-  once with the call id, model_info.id and user_api_key_hash, and a direct one logs once with the call id.
+  the deployment's model_info.id, the caller's user_api_key_hash, call_type aspeech, object binary and the byte count;
+  a transcription logs once with the call id, model_info.id and user_api_key_hash; a failed transcription logs one
+  failure. routes::moderations: a routed moderation logs once with the call id, model_info.id and user_api_key_hash,
+  and a 500 logs one failure. The key hash comes from the metadata B10481's and B10504's preparation adds to the request data.
+  api::rerank_routes: a routed rerank logs once with the call id, model_info.id and user_api_key_hash, and a direct
+  one logs once with the call id.
   app::inference::router_calls::classifier tests: a classifier call logs success once under a uuid call id with
   internal_call_origin autorouter_classifier and the parent's user_api_key_hash in its metadata, two calls log under
   two ids, and a 500 logs one failure and no success. app::inference::attempt_logging tests named `stamp_state_`: the
@@ -168,10 +172,10 @@ checks:
       test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-own-state-cooldowns)"
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::tests::.*own_log_/)'
   - id: audio-own-log
-    why: A speech or transcription call logs nothing, misses the call id or model_info, or speech logs without its binary summary.
+    why: A speech or transcription call logs nothing, misses the call id, model_info or key hash, or speech logs without its binary summary.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::tests::.*own_log_/)'
   - id: moderation-own-log
-    why: A moderation logs nothing, misses the call id or model_info, or logs twice.
+    why: A moderation logs nothing, misses the call id, model_info or key hash, or logs twice.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::moderations::tests::.*own_log_/)'
   - id: rerank-own-log
     why: A routed or direct rerank logs nothing or misses the call id.
@@ -197,7 +201,7 @@ out_of_scope:
 - "OwnCallLogging and its exits: B10451, B10346 and B10353. AttemptLogging and AttemptExecutor: B10434. SuccessResult::Typed: B10449."
 - "The moves onto the router and their executors: B10420, B10429, B10430 and B8636. The classifier's router port: B10455."
 - "Pricing the logged answers: B10452's calculator, B10453's success-log step and B10469's production port price a Typed result by the log's call type."
-- "The audio routes (routes/audio.rs passes hooks None) and the moderations route run no pre_call_hook and add no key metadata to their data, so their logs carry the call id and the deployment but no key identity; no task owns that (see the notes)."
+- "The audio and moderation routes' preparation (add_litellm_data_to_request), pre_call_hook and the other handler hooks: B10481 for audio and B10504 for moderations, both landing before this task; keep its steps around the moved provider functions."
 - "Image edit and the Responses reads log on the request's state: B10449."
 pitfalls:
 - "Build one state per call inside the shared provider function, never in the route: a retry must log on a fresh state, as each LiteLLM attempt gets a fresh object."

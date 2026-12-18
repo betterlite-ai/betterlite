@@ -26,7 +26,7 @@ description: >-
   `MessagesCallParts {` and update each one (by now: routes/anthropic_messages.rs, app/inference/google_generation,
   app/inference/google_agents, routes/chat, routes/completions, routes/embeddings, api/image_routes, api/audio_routes,
   api/responses_routes, api/responses_read_routes, routes/moderations, routes/realtime, api/realtime_secret_routes,
-  utility_routes/token_count.rs and the test supports). plan.rs keeps returning UserConfig before it looks at the
+  utility_routes/token_count.rs, B10486's app/inference/vector_files/pipeline.rs and the test supports). plan.rs keeps returning UserConfig before it looks at the
   routing port, so the branch runs with no proxy router too.
 
 
@@ -42,7 +42,8 @@ description: >-
 
 
   Deviations. Delete the user_config row from docs/deviations/B9800.yaml and the row that starts "A request whose
-  data carries user_config" from docs/deviations/B10199.yaml, and keep their other rows. The builder's three
+  data carries user_config" from docs/deviations/B10199.yaml and from docs/deviations/B10178.yaml (B10178's "user_config is
+  not supported on agenerate_content"), and keep their other rows. The builder's three
   security rows are B10467's.
 
 
@@ -53,7 +54,10 @@ description: >-
   app::inference::router_routing::user_config tests over a ServerState from a config.yaml against a
   betterlite_http_fixture mock upstream: an acompletion call whose user_config lists a deployment on the mock reaches
   the mock with the user's api_key and the request's logging handle sees the attempt; a model the user_config does not
-  list answers the router's no-deployment error even when config.yaml has it, with no upstream request; tests named
+  list answers the router's no-deployment error even when config.yaml has it, with no upstream request; an
+  avector_store_file_create call with model vs-group whose user_config row sits on mock A reaches mock A at
+  /vector_stores/vs_a/files with the user's api_key while config.yaml's vs-group row on mock B gets nothing (B10485's
+  route_call arm and executors on the user router); tests named
   `refuse_`: an os.environ/ value and a non-object user_config answer MessagesCallError::Call with status 400 and no
   upstream request.
 
@@ -81,6 +85,8 @@ scope:
     - crates/betterlite-server/src/app/inference/google_generation/**
     - crates/betterlite-server/src/app/inference/google_agents.rs
     - crates/betterlite-server/src/app/inference/google_agents/**
+    - crates/betterlite-server/src/app/inference/vector_files/pipeline.rs
+    - crates/betterlite-server/src/app/inference/vector_files/pipeline/**
     - crates/betterlite-server/src/routes/anthropic_messages.rs
     - crates/betterlite-server/src/routes/anthropic_messages/**
     - crates/betterlite-server/src/api/anthropic_messages_routes/errors.rs
@@ -114,6 +120,7 @@ scope:
     - crates/betterlite-server/src/utility_routes/tests/**
     - docs/deviations/B9800.yaml
     - docs/deviations/B10199.yaml
+    - docs/deviations/B10178.yaml
     - tools/oracle/cases/routing/user-config-router/**
   lint_tables: false
 references:
@@ -133,7 +140,7 @@ dod:
       on it with the request's logging handle, answering a refusal with its status.
     proof: [user-router-tests, refusal-tests, oracle]
   - text: >-
-      The user_config rows in B9800's and B10199's deviations are gone and their other rows stay.
+      The user_config rows in B9800's, B10199's and B10178's deviations are gone and their other rows stay.
     proof: [no-refusal]
   - text: The routes that build MessagesCallParts, the router routing and the messages tests still pass.
     proof: [regressions]
@@ -157,12 +164,13 @@ checks:
         test -z "$(grep -n 'user_config is not supported on /v1/messages' docs/deviations/B9800.yaml)"
         && test -z "$(grep -n 'A request whose data carries user_config' docs/deviations/B10199.yaml)"
         && grep -q 'litellm_params_template' docs/deviations/B10199.yaml
+        && test -z "$(grep -n 'user_config is not supported on agenerate_content' docs/deviations/B10178.yaml)"
         && test -z "$(grep -rn 'MessagesCallError::UserConfig\|user_config is not supported on /v1/messages' crates/betterlite-server/src)"
     - id: regressions
       why: The new MessagesCallParts field broke a route, the router routing or the messages tests.
       run: >-
         grep -q 'UserConfigRouting' crates/betterlite-server/src/messages_call/user_config.rs
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::/) | test(/^app::inference::router_routing::/) | test(/^app::inference::google_generation::/) | test(/^app::inference::google_agents::/) | test(/^routes::anthropic_messages::/) | test(/^api::anthropic_messages_routes::/) | test(/^proxy_logging::adapters::skills::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::moderations::/) | test(/^routes::realtime::/) | test(/^api::image_routes::/) | test(/^api::audio_routes::/) | test(/^api::responses_routes::/) | test(/^api::responses_read_routes::/) | test(/^api::realtime_secret_routes::/) | test(/^utility_routes::/) | test(/^api::genai_routes::/) | test(/^api::agents::collection_routes::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::/) | test(/^app::inference::router_routing::/) | test(/^app::inference::google_generation::/) | test(/^app::inference::google_agents::/) | test(/^routes::anthropic_messages::/) | test(/^api::anthropic_messages_routes::/) | test(/^proxy_logging::adapters::skills::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::moderations::/) | test(/^routes::realtime::/) | test(/^api::image_routes::/) | test(/^api::audio_routes::/) | test(/^api::responses_routes::/) | test(/^api::responses_read_routes::/) | test(/^api::realtime_secret_routes::/) | test(/^utility_routes::/) | test(/^api::genai_routes::/) | test(/^api::agents::collection_routes::/) | test(/^app::inference::vector_files::/)'
 oracle_cases:
   - tools/oracle/cases/routing/user-config-router/mock-response-chat.yaml
   - tools/oracle/cases/routing/user-config-router/model-outside-user-router.yaml

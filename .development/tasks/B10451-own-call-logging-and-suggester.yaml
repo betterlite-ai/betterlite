@@ -134,7 +134,7 @@ out_of_scope:
 - "The leg adapters and what their tests check: B10406 and B10444. The full-reply exit: B10346. The failure call step: B10353. ChatTarget: B9946."
 - "Mounting the policy routes and the templates-suggest HTTP cases: B8790, after this task, with ChatSuggestModel. SdkSuggestModel's live cost map constructor: B10426."
 - "The image, audio, moderation and rerank calls' own states: B10450."
-- "The classifier's calls: B10455 writes the production ClassifierCompletion and B10450 logs each call on OwnCallLogging. The JEV classifier's router client and its JevResponseObserver have no production impl and no owner."
+- "The classifier's calls: B10455 writes the production ClassifierCompletion and B10450 logs each call on OwnCallLogging. The JEV classifier's router client and its JevResponseObserver: B10489, which logs the direct reply through the pass-through runtime."
 pitfalls:
 - "The legs' request maps must carry no litellm_call_id, or the call id rule would log a leg under its parent's id; B10444's tests require a fresh id per leg."
 - "Never set the state's defer flag here: no post-call hook runs for these calls, so a parked log would never fire."

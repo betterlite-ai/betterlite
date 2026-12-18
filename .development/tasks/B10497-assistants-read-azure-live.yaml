@@ -1,0 +1,277 @@
+id: B10497
+title: Assistant calls read the Azure base, version, keys and AZURE_AD_TOKEN per call through LiveSecrets
+description: >-
+  LiteLLM's eight assistant functions fill the Azure values a call leaves out on every call, through get_secret:
+  `api_base = optional_params.api_base or litellm.api_base or get_secret("AZURE_API_BASE")`, `api_version =
+  optional_params.api_version or litellm.api_version or get_secret("AZURE_API_VERSION")`, `api_key =
+  optional_params.api_key or litellm.api_key or litellm.azure_key or get_secret("AZURE_OPENAI_API_KEY") or
+  get_secret("AZURE_API_KEY")`, and, only when the call passed `extra_body=None`, `azure_ad_token =
+  get_secret("AZURE_AD_TOKEN")` (assistants/main.py: get_assistants L135-L153, create_assistants L319-L337,
+  delete_assistant L468-L486, create_thread L643-L661, get_thread L789-L807, add_message L966-L984, get_messages
+  L1117-L1135, run_thread L1315-L1333). create_thread alone reads the key chain before the version; the other seven read
+  base, version, key. get_secret asks the configured manager first when it is consulted (secret_managers/main.py
+  L316-L395), so a key held only in Vault, AWS Secrets Manager, CyberArk or a custom manager reaches the Azure
+  Assistants API, and a rotated one reaches the next call. betterlite's five assistant services in betterlite-core
+  read them from the resource_sdk_settings snapshot taken at config load (ResourceSdkSettings' sync accessors
+  azure_base, azure_version and azure_api_key, and its azure_ad_token field) or, in assistant_records, from the plain
+  environment, so no manager is consulted. This task moves those reads onto B10470's LiveSecrets through B10479's live
+  chains, at the moment LiteLLM makes them. Paths without a crate are under crates/betterlite-core/src/api/.
+
+
+  What stays. Every OpenAI branch of these functions reads OPENAI_BASE_URL, OPENAI_API_BASE, OPENAI_ORGANIZATION and
+  OPENAI_API_KEY with os.getenv (assistants/main.py L104-L123 and its seven twins), so openai_base, openai_api_key and
+  openai_organization keep reading the snapshot. The Azure client's own api_version fallback for a supplied client
+  (assistant_read_delete/sdk_dispatch.rs L219, `self.environment.lookup("AZURE_API_VERSION")`) is
+  initialize_azure_sdk_client's `os.getenv("AZURE_API_VERSION", ...)` (llms/azure/common_utils.py L662-L663), and the
+  ClientRequest `environment` the services hand betterlite-azure stays for the same reason.
+
+
+  The get_secret chain, in live_chains. B10479's walk helper in resource_sdk_settings/live_chains.rs reads each name
+  with `LiveSecrets::secret_str`, which is get_secret_str. The assistant functions call get_secret, so give the walk a
+  read kind: `ReadAs::SecretStr` for B10479's chains, which keep their behavior, and `ReadAs::Secret`, which awaits
+  `LiveSecrets::secret(name)`: a Text answer counts when it is not empty, an empty one is unset (docs/compatibility.md),
+  and a Bool answer stops the walk with an error naming the variable, because a bool where the Azure client takes text
+  is outside LiteLLM's declared type (docs/compatibility.md). B10479 leaves LiveChainError as the struct `{ name,
+  source }`; turn it into an enum, `Lookup { name: &'static str, #[source] source: SecretLookupError }` and `NotText {
+  name: &'static str }`, both messages naming the variable and never a value, and update the places that build or
+  destructure it. The walk's callers outside live_chains.rs pass ReadAs::SecretStr, among them B10479's anthropic
+  chain in batch_provider_read/resolution.rs. Then add resource_sdk_settings/live_chains/assistant_reads.rs (declare `pub mod assistant_reads;` in
+  live_chains.rs) with `AzureOrder { VersionThenKey, KeyThenVersion }`, `AdTokenRead { Skip, FromEnvironment }`,
+  `AssistantReads { order: AzureOrder, ad_token: AdTokenRead }`, `AssistantCredentials { api_base: Option<String>,
+  api_version: Option<String>, api_key: Option<SecretString>, env_ad_token: Option<SecretString> }` and `impl
+  ResourceSdkSettings { pub async fn azure_assistant_credentials(&self, request: &ResourceSdkRequestOptions, secrets:
+  &LiveSecrets, reads: AssistantReads) -> Result<AssistantCredentials, LiveChainError> }`. Its tiers are the ones
+  B10479's azure_credentials uses: base from the call's api_base, then litellm_settings api_base, then AZURE_API_BASE;
+  version from the call's api_version, then litellm_settings api_version, then AZURE_API_VERSION; key from the call's
+  api_key, then litellm_settings api_key, then azure_key, then AZURE_OPENAI_API_KEY, then AZURE_API_KEY. Each chain runs
+  through the one walk with ReadAs::Secret and reads a name only when every tier before it is unset or empty. The three
+  chains run in `reads.order`; with AdTokenRead::FromEnvironment the walk then reads AZURE_AD_TOKEN, which has no tier
+  before it. It never reads the azure_api_base, azure_api_version, azure_openai_api_key, azure_api_key or
+  azure_ad_token fields.
+
+
+  The services. Each gains a `secrets` LiveSecrets field held the way it holds its settings: owned (a clone) in
+  AssistantRecords and AssistantReadDelete, a borrow in MessageContext, AssistantRunSdk and AssistantThreads. Each Azure
+  arm calls azure_assistant_credentials once in place of the three accessors and its own snapshot or environment token
+  read, and keeps its extra_body rule: an absent extra_body is AdTokenRead::Skip, an explicit null is FromEnvironment,
+  and an object pops its own azure_ad_token with Skip. assistant_records/projection.rs: `call` turns async and answers
+  Result, `azure_ad_token` loses its environment lookup, CallRequest loses its now unused `environment`, and the
+  service maps a LiveChainError through `self.failure` the way it maps a timeout error. assistant_messages/connection.rs:
+  route_of and prepare turn async (message_call awaits them) and SetupError gains `Secret(#[from] LiveChainError)`.
+  assistant_read_delete/resolution.rs: `azure` turns async and AssistantReadDeleteError gains the same variant.
+  assistant_run_sdk/service.rs: prepare and azure_run turn async, facade_token keeps its InvalidExtraBody error for a
+  list, bool, number or string extra_body and answers the AdTokenRead, AssistantRunError gains Secret and
+  map_arun_error puts it in the Timeout arm; run_thread_stream and arun_thread_stream become async fns because they
+  prepare. assistant_threads/target.rs: azure_target and azure_request read through the method, with KeyThenVersion for
+  the create operation and VersionThenKey for retrieve; params.rs's facade_azure_token answers the AdTokenRead and
+  ThreadError gains Secret. Every exhaustive match on those errors in the server, the Python binding and the oracle
+  adapters maps the new variant like its module's other internal failures, never as unset.
+
+
+  The callers. betterlite-server: AssistantDispatcher (api/assistant_dispatch.rs) gains `pub secrets: &'deps
+  LiveSecrets`, and its three builders pass `&state.shared.live_secrets` (B10470): api/assistant_object_routes/objects.rs,
+  api/assistant_thread_routes/state.rs and api/assistant_runs/dispatch.rs. The handlers in assistant_dispatch/handlers/
+  hand it to each service. betterlite-python: the assistant_calls and assistant_runs sessions each build one `LiveSecrets
+  { lookup: Arc::new(SecretLookup::environment_only()), environment: Arc::new(tokio::sync::Mutex::new(environment.clone()))
+  }` at session build over the session's environment map, which is what LiteLLM's SDK reads with no manager, as B10479's
+  sessions do; run_stream runs the now async stream openers inside its `py.detach(|| get_runtime().block_on(...))`. The
+  oracle adapters that build these services (tools/oracle/src/sdk_http/assistant_create.rs, assistant_read_delete.rs,
+  assistant_threads.rs, assistant_dispatch.rs, assistant_messages/execute.rs and assistant_run.rs) build the same
+  environment-only LiveSecrets over the case environment they already hold, and assistant_run.rs awaits
+  run_thread_stream.
+
+
+  The recording reader in the tests below is B10470's RecordingReader with live_with_reader (betterlite-secret-managers
+  feature testing as a dev-dependency of betterlite-core and betterlite-server; add the feature where no earlier task
+  did); write no fake of your own. Tests. resource_sdk_settings/live_chains/assistant_reads/tests.rs, names starting
+  `assistant_reads_`: with hosted_keys unset and every answer None, VersionThenKey records AZURE_API_BASE,
+  AZURE_API_VERSION, AZURE_OPENAI_API_KEY, AZURE_API_KEY in that order and KeyThenVersion records AZURE_API_BASE,
+  AZURE_OPENAI_API_KEY, AZURE_API_KEY, AZURE_API_VERSION; an answered AZURE_OPENAI_API_KEY leaves AZURE_API_KEY unread;
+  a call api_base, a litellm_settings api_key or an azure_key leaves its names unread; FromEnvironment reads
+  AZURE_AD_TOKEN after the key and Skip never does; with hosted_keys [AZURE_API_KEY] a map value "true" for
+  AZURE_OPENAI_API_KEY answers NotText naming it, and an empty one moves on to AZURE_API_KEY; B10479's
+  azure_credentials over the same "true" still reads it as unset. One file per service, names starting `live_`, at
+  assistant_records/tests/live_secrets.rs, assistant_read_delete/tests/live_secrets.rs,
+  assistant_messages/tests/live_secrets.rs, assistant_run_sdk/tests/live_secrets.rs and
+  assistant_threads/tests/live_secrets.rs (declared in each tests.rs): the Azure target carries the reader's key with
+  hosted_keys [AZURE_API_KEY], a changed answer reaches the next call, an explicit null extra_body takes the reader's
+  AZURE_AD_TOKEN, an object's token wins with no AZURE_AD_TOKEN read, and an openai call records no read; the threads
+  file also checks that create reads the keys before AZURE_API_VERSION and retrieve the other way round. The existing
+  Azure tests that put AZURE_* values or azure_ad_token into the settings or environment put them into the LiveSecrets
+  map instead. betterlite-server, names starting `live_`: api/assistant_object_routes/tests/live_secrets.rs, over a
+  ServerState whose Shared (built with routes::tests' shared helper) has live_secrets from live_with_reader with
+  hosted_keys [AZURE_API_KEY], an assistant_settings of custom_llm_provider azure with api_base and api_version and no
+  key, and the file's DispatcherObjects over its Recorder: GET /v1/assistants sends the reader's `api-key`, and a changed
+  answer reaches the next request; api/assistant_thread_routes/tests/live_secrets.rs does the same for POST /v1/threads.
+
+
+  HTTP case tools/oracle/cases/secret-managers/assistants/vault-held-azure-assistants-key.yaml, kind http_scenario in
+  the shape of api/assistant-thread-routes/create-discards-body.yaml with `native_feature_eligibility: true`:
+  general_settings master_key, key_management_system hashicorp_vault and key_management_settings.hosted_keys
+  [AZURE_API_KEY]; assistant_settings custom_llm_provider azure with litellm_params api_base "{{upstream}}" and
+  api_version 2024-05-01-preview and no api_key; router_settings num_retries 0; env HCP_VAULT_ADDR "{{upstream}}" and
+  HCP_VAULT_TOKEN oracle-vault-token, with no AZURE_* name. One step, GET /v1/assistants with the master key: the
+  upstream answers the KV v2 read (/v1/secret/data/AZURE_API_KEY) with {"data": {"data": {"key":
+  "vault-azure-assistants-key"}}} and then an empty assistant list page; compare content-type and the upstream
+  `api-key` header, "vault-azure-assistants-key" on both sides.
+scope:
+  paths:
+    - Cargo.lock
+    - crates/betterlite-core/Cargo.toml
+    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-core/src/api/resource_sdk_settings/live_chains.rs
+    - crates/betterlite-core/src/api/resource_sdk_settings/live_chains/**
+    - crates/betterlite-core/src/api/batch_provider_read/resolution.rs
+    - crates/betterlite-core/src/api/assistant_messages.rs
+    - crates/betterlite-core/src/api/assistant_messages/**
+    - crates/betterlite-core/src/api/assistant_read_delete.rs
+    - crates/betterlite-core/src/api/assistant_read_delete/**
+    - crates/betterlite-core/src/api/assistant_records.rs
+    - crates/betterlite-core/src/api/assistant_records/**
+    - crates/betterlite-core/src/api/assistant_run_sdk.rs
+    - crates/betterlite-core/src/api/assistant_run_sdk/**
+    - crates/betterlite-core/src/api/assistant_threads.rs
+    - crates/betterlite-core/src/api/assistant_threads/**
+    - crates/betterlite-server/src/api/assistant_dispatch.rs
+    - crates/betterlite-server/src/api/assistant_dispatch/**
+    - crates/betterlite-server/src/api/assistant_object_routes/objects.rs
+    - crates/betterlite-server/src/api/assistant_object_routes/failure.rs
+    - crates/betterlite-server/src/api/assistant_object_routes/tests.rs
+    - crates/betterlite-server/src/api/assistant_object_routes/tests/live_secrets.rs
+    - crates/betterlite-server/src/api/assistant_thread_routes/state.rs
+    - crates/betterlite-server/src/api/assistant_thread_routes/error.rs
+    - crates/betterlite-server/src/api/assistant_thread_routes/tests.rs
+    - crates/betterlite-server/src/api/assistant_thread_routes/tests/live_secrets.rs
+    - crates/betterlite-server/src/api/assistant_runs/dispatch.rs
+    - crates/betterlite-server/src/api/assistant_runs/errors.rs
+    - crates/betterlite-server/src/api/assistant_runs/errors/**
+    - crates/betterlite-server/src/api/assistant_runs/tests/support.rs
+    - crates/betterlite-python/src/assistant_calls.rs
+    - crates/betterlite-python/src/assistant_calls/**
+    - crates/betterlite-python/src/assistant_runs.rs
+    - crates/betterlite-python/src/assistant_runs/**
+    - tools/oracle/src/sdk_http/assistant_create.rs
+    - tools/oracle/src/sdk_http/assistant_read_delete.rs
+    - tools/oracle/src/sdk_http/assistant_threads.rs
+    - tools/oracle/src/sdk_http/assistant_threads/**
+    - tools/oracle/src/sdk_http/assistant_dispatch.rs
+    - tools/oracle/src/sdk_http/assistant_dispatch/**
+    - tools/oracle/src/sdk_http/assistant_messages/**
+    - tools/oracle/src/sdk_http/assistant_run.rs
+    - tools/oracle/src/sdk_http/assistant_run/**
+    - tools/oracle/cases/secret-managers/assistants/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/assistants/main.py#L135-L153
+    why: get_assistants' Azure arm, the base, version, key and AZURE_AD_TOKEN reads through get_secret that the other six VersionThenKey functions repeat.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/assistants/main.py#L319-L337
+    why: create_assistants' Azure arm.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/assistants/main.py#L468-L486
+    why: delete_assistant's Azure arm.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/assistants/main.py#L643-L661
+    why: create_thread's Azure arm, the one function that reads the key chain before AZURE_API_VERSION.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/assistants/main.py#L789-L807
+    why: get_thread's Azure arm.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/assistants/main.py#L966-L984
+    why: add_message's Azure arm.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/assistants/main.py#L1117-L1135
+    why: get_messages' Azure arm.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/assistants/main.py#L1315-L1333
+    why: run_thread's Azure arm.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/assistants/main.py#L104-L123
+    why: The OpenAI arms read their names with os.getenv, so they stay on the snapshot.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist, the access_mode gate and the bool conversion of a text answer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L426-L426
+    why: GenericLiteLLMParams allows extra fields, so an explicit extra_body=None survives into optional_params and its get answers None, which takes the AZURE_AD_TOKEN branch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L662-L663
+    why: The Azure client's own AZURE_API_VERSION default is os.getenv, so sdk_dispatch.rs keeps its environment read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13056-L13095
+    why: GET /v1/assistants and /assistants, the route the HTTP case drives.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7175-L7187
+    why: The router's assistants factory merges assistant_settings.litellm_params into the call, which gives the case its api_base and api_version tiers.
+dod:
+  - text: >-
+      The live chains read get_secret names with a read kind that answers a bool as an error naming the variable, and
+      azure_assistant_credentials reads base, version and keys in either order and AZURE_AD_TOKEN only when asked, each
+      name only when every tier before it is unset; B10479's get_secret_str chains behave as before.
+    proof: [assistant-reads-tests, core-regression]
+  - text: >-
+      The five assistant services read the Azure names per call through LiveSecrets, a changed answer reaches the next
+      call, an explicit null extra_body takes AZURE_AD_TOKEN from the reader, and none of them calls the sync Azure
+      accessors any more.
+    proof: [service-live-tests, core-regression]
+  - text: >-
+      The server's assistant object, thread and run routes hand Shared.live_secrets to the services, so a key held only
+      in the manager is sent and a rotated one reaches the next request.
+    proof: [server-live-tests, server-regression, oracle]
+  - text: The Python assistant sessions and the oracle adapters read through an environment-only LiveSecrets over their own environment.
+    proof: [python-regression, oracle]
+checks:
+  optional: []
+  commands:
+    - id: assistant-reads-tests
+      why: the get_secret chain is missing, reads out of order, treats a bool as unset or reads past a set tier
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::resource_sdk_settings::live_chains::assistant_reads::/)'
+    - id: service-live-tests
+      why: an assistant service still reads the Azure names from the snapshot or the environment
+      run: >-
+        test -f crates/betterlite-core/src/api/assistant_records/tests/live_secrets.rs
+        && test -f crates/betterlite-core/src/api/assistant_read_delete/tests/live_secrets.rs
+        && test -f crates/betterlite-core/src/api/assistant_messages/tests/live_secrets.rs
+        && test -f crates/betterlite-core/src/api/assistant_run_sdk/tests/live_secrets.rs
+        && test -f crates/betterlite-core/src/api/assistant_threads/tests/live_secrets.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::assistant_records::tests::live_secrets::/) | test(/^api::assistant_read_delete::tests::live_secrets::/) | test(/^api::assistant_messages::tests::live_secrets::/) | test(/^api::assistant_run_sdk::tests::live_secrets::/) | test(/^api::assistant_threads::tests::live_secrets::/)'
+    - id: core-regression
+      why: a sync Azure accessor call survives in an assistant service, or the move broke the assistant or resource tests
+      run: >-
+        grep -q 'enum AzureOrder' crates/betterlite-core/src/api/resource_sdk_settings/live_chains/assistant_reads.rs
+        && ! grep -rqE --include='*.rs' --exclude='tests.rs' --exclude-dir=tests '[.](azure_base|azure_version|azure_api_key)[(]' crates/betterlite-core/src/api/assistant_messages crates/betterlite-core/src/api/assistant_read_delete crates/betterlite-core/src/api/assistant_records crates/betterlite-core/src/api/assistant_run_sdk crates/betterlite-core/src/api/assistant_threads
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::assistant_/) | test(/^api::resource_sdk_settings::/) | test(/^api::batch_provider_read::/)'
+    - id: server-live-tests
+      why: an assistant route still builds its services over the startup snapshot
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::assistant_object_routes::tests::live_secrets::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::assistant_thread_routes::tests::live_secrets::/)'
+    - id: server-regression
+      why: the run route skips the live reader, or the async reads broke the assistant dispatch, object, thread or run routes
+      run: >-
+        grep -q 'live_secrets' crates/betterlite-server/src/api/assistant_runs/dispatch.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::assistant_dispatch::/) | test(/^api::assistant_object_routes::/) | test(/^api::assistant_thread_routes::/) | test(/^api::assistant_runs::/)'
+    - id: python-regression
+      why: a Python assistant session has no live reader, or the async stream openers broke the binding
+      run: >-
+        grep -rq 'SecretLookup::environment_only' crates/betterlite-python/src/assistant_calls
+        && grep -rq 'SecretLookup::environment_only' crates/betterlite-python/src/assistant_runs
+        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^assistant_calls::/) | test(/^assistant_runs::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/assistants/vault-held-azure-assistants-key.yaml
+  - tools/oracle/cases/sdk-http/assistant-create/assistant-create-azure-token.yaml
+  - tools/oracle/cases/sdk-http/assistant-run/run-stream-azure.yaml
+  - tools/oracle/cases/sdk-http/assistant-run/run-poll-azure.yaml
+  - tools/oracle/cases/sdk-http/assistant-dispatch/config-overlays-request.yaml
+  - tools/oracle/cases/sdk-http/assistant-threads/thread-settings-and-azure-client.yaml
+  - tools/oracle/cases/sdk-http/assistant-read-delete/assistant-read-azure-extra-body.yaml
+  - tools/oracle/cases/sdk-http/assistant-read-delete/assistant-read-credentials.yaml
+  - tools/oracle/cases/sdk-http/assistant-messages/message-settings-and-failures.yaml
+  - tools/oracle/cases/sdk-http/assistant-messages/azure-attachment-drop-and-content.yaml
+deviations: []
+out_of_scope:
+  - "LiveSecrets, RecordingReader, live_with_reader and Shared.live_secrets: B10470. The live_chains module, its walk, azure_credentials and LiveChainError: B10479."
+  - "The fine-tuning services' Azure and Vertex reads: B10498. speech_call's and transcription_call's get_secret reads: B10502. Deleting the resource_sdk_settings fields and sync accessors: unowned, since realtime and the batch-cancel AD token still read them. Realtime and image_generation_call's Azure branches: unowned."
+  - "The OpenAI arms' OPENAI_BASE_URL, OPENAI_API_BASE, OPENAI_ORGANIZATION and OPENAI_API_KEY reads: os.getenv at the pin, so they stay snapshot reads."
+  - "initialize_azure_sdk_client's AZURE_API_VERSION default and AZURE_CLIENT_ID, AZURE_TENANT_ID and the other credential-chain names behind the ClientRequest environment: os.getenv or os.environ at the pin, they stay environment reads; betterlite-azure's SecretResolver port for os.environ/ Entra references: unowned (B10472's list)."
+  - "B10410 rewrites api/assistant_object_routes/objects.rs, api/assistant_runs/dispatch.rs, api/assistant_runs/tests/support.rs and api/assistant_thread_routes/state.rs for the catalog; it moves no read, so merge with whichever lands first."
+  - "A user-set secret_manager_client in the Python binding, which LiteLLM's SDK would consult: unowned, like B10470's environment_only reads."
+pitfalls:
+  - "create_thread reads AZURE_OPENAI_API_KEY and AZURE_API_KEY before AZURE_API_VERSION (assistants/main.py L643-L654), the other seven functions read the version first; a recording reader sees the difference, so keep KeyThenVersion for create only."
+  - "These are get_secret reads, not get_secret_str: do not run them through B10479's ReadAs::SecretStr, which reads \"true\" as unset and would move on to AZURE_API_KEY where LiteLLM sends True."
+  - "extra_body has three states in every service (absent, null, object) and only null reads AZURE_AD_TOKEN; assistant_run_sdk also refuses a list, bool, number or string extra_body before any read, and that error must still win."
+  - "assistant_records/tests.rs is at 998 lines and assistant_read_delete/tests.rs at 999; the new field and the `mod live_secrets;` line push them past 999, so move their Azure tests (assistant_create_azure_* and the azure_* read and delete tests) into tests/azure.rs first."
+  - "run_thread_stream and arun_thread_stream are sync today because LiteLLM's are; once prepare awaits they become async, and the Python run_stream pymethod must block on them inside py.detach, never on the asyncio loop's thread."
+  - "AZURE_OPENAI_API_KEY is outside the case's hosted_keys and is read from the environment before AZURE_API_KEY, so the case passes on a stray harness value; check the child environment of both proxies carries neither name."
+  - "Both sides cache a Vault read body, so the case sees exactly one KV read; order the upstream answers KV first, assistant list second."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

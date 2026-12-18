@@ -47,16 +47,18 @@ description: >-
   B10468's ServiceCost over the service and the counter, and a CostRecorder with the service's CatalogLookup as
   lookup and inference, then records the result: a Chat or Embeddings result as B10452's RecordResponse::Body with
   answer_kind of the log's call type, an Other result as RecordResponse::Json, with cache_hit, litellm_model_name and
-  router_model_id None, as the helper calls _response_cost_calculator(result=...). hidden_cost runs the recorder's
-  new diagnostic entry.
+  router_model_id None, as the helper calls _response_cost_calculator(result=...). That mapping and the record call live
+  once in betterlite-core cost/recording/success.rs (declare it in recording.rs) as `record_success(recorder, state,
+  result) -> Option<Decimal>`, so B10492's port in betterlite-python calls the same code; ProxySuccessCost builds the
+  recorder and calls it. hidden_cost runs the recorder's new diagnostic entry.
 
 
   Wiring. server/logging_start.rs builds `Some(ProxySuccessCost)` from the ServerState when the cost slot and the
   router_calls slot's ChatCalls are both Ok, and None otherwise, in place of the None B10453 passes. Both callers of
   the logging start hand the state: application() (server.rs is at 305 lines, so it only passes `&state`) and
   start_logging_empty. state/logging_wiring.rs's Slot::wiring falls back to that one for a state no install reached,
-  and B10444's test states are such states. The callback replayer and betterlite-python's realtime lifecycle keep
-  None.
+  and B10444's test states are such states. The callback replayer keeps None; B10492 gives
+  betterlite-python's realtime lifecycle its own port over record_success.
 
 
   Tests. response_cost stream tests, names starting `success_cost_stream_`: an assembled stream is priced on the sync
@@ -77,6 +79,8 @@ scope:
   - crates/betterlite-logging/src/logging_success/handler.rs
   - crates/betterlite-core/src/cost/recording.rs
   - crates/betterlite-core/src/cost/recording/hidden.rs
+  - crates/betterlite-core/src/cost/recording/success.rs
+  - crates/betterlite-core/src/cost/recording/success/**
   - crates/betterlite-core/src/cost/recording/tests/**
   - crates/betterlite-vertex/src/gemini_response.rs
   - crates/betterlite-vertex/src/gemini_response/cost_conversion.rs
@@ -155,7 +159,7 @@ deviations: []
 out_of_scope:
 - "The full-reply step, the port and the None every other builder passes: B10453. The recorder's Body input: B10452. ServiceCost: B10468."
 - "The stream branches' baseline cache estimate (L3353, _prepare_baseline_cache_estimate): B342."
-- "A cost port for betterlite-python's realtime lifecycle and for the callback replayer: no task owns the first; the replayer's row carries its stored cost."
+- "A cost port for betterlite-python's realtime lifecycle, and the realtime transcript arms of record_success: B10492, after this task. The callback replayer's row carries its stored cost."
 - "Helper cases for the stream branches: LiteLLM reaches them only through the full success bodies, and B250's logging_success helper drives those with these functions patched out, so the in-process tests cover them. The full-reply rules have B10453's cases and the prices B10468's."
 pitfalls:
 - "Slot::wiring holds its mutex while start_logging_empty builds; build the ProxySuccessCost before it takes the lock, since a router_calls slot build that reaches back into Slot::wiring would wait on itself."

@@ -110,8 +110,8 @@ oracle_cases:
 deviations: []
 out_of_scope:
 - "The health cache, its writer and the /v1/model/info reader: B10437. The production health loop: B10448."
-- "get_fully_blocked_model_names on these routes (a model whose every deployment has model_info.blocked true is hidden too): no task owns it; betterlite's listing knows no blocked deployments."
-- "The rest of LiteLLM's model_list (key and team models, access groups, wildcard routes, include_metadata, the Anthropic format, listing callbacks and team public names): B007 built the config listing, and no task owns the full port."
+- "get_fully_blocked_model_names on these routes (a model whose every deployment has model_info.blocked true is hidden too): B10491, which lists the live router."
+- "The rest of LiteLLM's model_list (key and team models, access groups, wildcard routes, include_metadata, the Anthropic format, listing callbacks and team public names): B007 built the config listing, B8635 adds the key and team models, wildcards and listing callbacks, and B10490 and B10491 finish the port."
 - "/cursor/models and /cursor/v1/models: B940, whose DoD keeps ?healthy_only=true ignored there."
 pitfalls:
 - "LiteLLM fails open: no router, an allowed_fails_policy or an empty health state hides nothing, and hidden_unhealthy_model_names already logs the debug line for an empty set."

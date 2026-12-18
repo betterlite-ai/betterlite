@@ -31,6 +31,7 @@ pub mod shared_stream_ports;
 pub mod stream_generator;
 pub mod user_router;
 pub mod utility;
+pub mod vector_files;
 pub mod video_runtime;
 
 use std::future::{Ready, ready};

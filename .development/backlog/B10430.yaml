@@ -2,7 +2,7 @@ id: B10430
 milestone: M8 platform
 title: The Responses reads by id and moderations route through route_request and the router's call types
 status: todo
-depends_on: [B10421, B9946, B8354, B10178, B10425, B10434]
+depends_on: [B10421, B9946, B8354, B10178, B10425, B10434, B10504, B10485]
 file: tasks/B10430-responses-reads-moderations-run-the-router.yaml
 covers: []
 parent: null

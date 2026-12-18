@@ -157,7 +157,7 @@ deviations: []
 out_of_scope:
 - "The production SuccessCost over CostRecorder, its three port adapters, the server wiring and the two stream branches with their metadata merge (L2806-L2813, L3321-L3351, L2370-L2393): B10469."
 - "The standard logging payload build and the rest of the success helper: B250 on main."
-- "A cost port for betterlite-python's realtime lifecycle: no task owns it; it passes None and its success logs keep a null cost."
+- "A cost port for betterlite-python's realtime lifecycle: B10492, after B10469; this task passes None there."
 - "SuccessResult variants for image, audio, rerank and moderation results: no route logs those calls' success yet (B10434's notes); until one adds a variant they reach the step as Other, the way LiteLLM prices a dict."
 pitfalls:
 - "`\"response_cost\" in hidden_params` tests the key, so a hidden null is written as null and the calculator never runs; never hand a null hidden cost to the port, whose recorder needs a value."
