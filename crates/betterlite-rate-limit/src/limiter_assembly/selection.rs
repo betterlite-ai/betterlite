@@ -9,12 +9,11 @@ pub enum LimiterChoice {
 // LiteLLM's get_rate_limiter_for_call_type: only acreate_batch hands the call to the batch limiter
 #[must_use]
 #[rustfmt::skip]
-pub fn select_call_type_limiter(call_type: HookCallType) -> LimiterChoice {
+pub const fn select_call_type_limiter(call_type: HookCallType) -> LimiterChoice {
     match call_type {
         HookCallType::Unlisted(name) if matches!(name.as_bytes(), b"acreate_batch") => LimiterChoice::Batch,
-        HookCallType::Unlisted(_) => LimiterChoice::Main,
         HookCallType::Known(CallType::AcreateBatch) => LimiterChoice::Batch,
-        HookCallType::Known(
+        HookCallType::Unlisted(_) | HookCallType::Known(
         CallType::Embedding | CallType::Aembedding | CallType::Completion | CallType::Acompletion | CallType::AtextCompletion | CallType::TextCompletion
         | CallType::ImageGeneration | CallType::AimageGeneration | CallType::ImageEdit | CallType::AimageEdit | CallType::Moderation | CallType::Amoderation
         | CallType::Atranscription | CallType::Transcription | CallType::Aspeech | CallType::Speech | CallType::Rerank | CallType::Arerank | CallType::Search
