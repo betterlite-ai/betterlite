@@ -1,0 +1,127 @@
+id: B10462
+title: A Python custom secret manager stores, rotates, renames and deletes virtual keys when store_virtual_keys is on
+description: >-
+  LiteLLM's key event hooks write virtual keys to litellm.secret_manager_client whenever it is a BaseSecretManager
+  and key_management_settings.store_virtual_keys is true (key_management_event_hooks.py L288-L438), and a
+  CustomSecretManager is one (custom_secret_manager.py L48): the generated hook calls the instance's
+  async_write_secret with secret_name, description, secret_value, tags and optional_params, the rotated and renamed
+  hooks call its async_rotate_secret (the user's override, or BaseSecretManager's read, write, read, delete), the
+  rename first reads the current value with async_read_secret, and the deleted hook calls async_delete_secret with
+  secret_name and optional_params only. After B10440, select_secret_manager puts a StoredKeyWriter in ManagerState
+  for Vault, CyberArk and AWS Secrets Manager and None for custom, and after B10461 a custom system installs B10461's
+  PythonSecretManager as the read client. This task gives the Python manager a writer, so B10440's
+  StoredKeyManager and B898's SecretSink reach the user's class. B10440's text and its config boot `writer_` test
+  say custom gets no writer; this task changes that test.
+
+
+  The writer. In betterlite-server-management python_hooks/secret_manager/stored_keys.rs (declare it in B10461's
+  python_hooks/secret_manager.rs) implement B10440's StoredKeyWriter for PythonSecretManager. Each method calls the
+  instance's own Python method through the hooks' WorkTracker within the manager's deadline, with keywords only:
+  read is async_read_secret(secret_name, optional_params); write is async_write_secret(secret_name, secret_value,
+  description, optional_params, tags); delete is async_delete_secret(secret_name, optional_params), with no
+  recovery_window_in_days, so the class's own default applies as it does in LiteLLM; rotate is
+  async_rotate_secret(current_secret_name, new_secret_name, new_secret_value, optional_params), never Rust's
+  BaseSecretManager default, since a user's override must run. The JSON map params go to Python as a dict through
+  pyhost's json_values, and a dict answer comes back as the writer's response. A raised exception, including the
+  base class's NotImplementedError for a write the class does not override, is CustomSecretError::Operation, and a
+  deadline or worker failure is B10461's CustomSecretError::Host; add `AsyncRotate` to CustomSecretOperation
+  (custom_interface.rs), and a `Custom` variant carrying CustomSecretError as its source to B10440's closed error enum
+  in secret_contracts/stored_keys/error.rs. SecretSink keeps turning a failure into LiteLLM's warning.
+
+
+  Selection. select_secret_manager's custom arm wraps the loaded PythonSecretManager in one Arc and hands it to both
+  ManagerState fields, as SecretManagerClient::Custom and as the writer, the way B10440 shares one Arc for Vault.
+
+
+  Deviation. docs/deviations/B10462.yaml gets one row: a custom manager's async read, write, delete and rotate end
+  with the Host failure after the hooks' 30 seconds and the key event logs it as a warning, where LiteLLM awaits the
+  coroutine without a bound; a Python thread cannot be stopped, and an unbounded wait would hold the key event's
+  tracker slot and its shutdown drain forever. Link the store and rotate reference.
+
+
+  Tests. python_hooks/secret_manager/stored_keys/tests.rs, names starting `stored_`, over a user module written
+  beside a config path with the stand-in base class from B10461's tests: write passes the five keywords and answers
+  the method's dict; delete passes secret_name and optional_params and no recovery_window_in_days (the module records
+  its kwargs); rotate calls the class's async_rotate_secret override once, and without an override runs the base's
+  read, write, read and delete through the class's methods; a class without async_write_secret answers Custom with
+  NotImplementedError; a 100 ms deadline on a sleeping method answers Host. config_boot/secret_manager/tests.rs,
+  `python_custom_installs_a_writer`: custom puts a writer in ManagerState whose Arc is the client's. B10440's
+  routes/key_update/events tests, a test named `stored_custom_manager_writes_the_generated_key`: with
+  store_virtual_keys true and a Python custom manager in the lookup's cell, a generated key reaches the class's
+  async_write_secret under "litellm/<alias>". No HTTP case, for the reason B10461 gives: no case can place the .py
+  module beside the config, and the write runs after the response.
+scope:
+  paths:
+    - crates/betterlite-secret-managers/src/custom_interface.rs
+    - crates/betterlite-secret-managers/src/secret_contracts/stored_keys/error.rs
+    - crates/betterlite-server-management/src/python_hooks/secret_manager.rs
+    - crates/betterlite-server-management/src/python_hooks/secret_manager/stored_keys.rs
+    - crates/betterlite-server-management/src/python_hooks/secret_manager/stored_keys/**
+    - crates/betterlite/src/config_boot/secret_manager.rs
+    - crates/betterlite/src/config_boot/secret_manager/**
+    - crates/betterlite-server/src/routes/key_update/events/tests.rs
+    - crates/betterlite-server/src/routes/key_update/events/tests/**
+    - docs/deviations/B10462.yaml
+    - crates/betterlite-secret-managers/src/secret_contracts/stored_keys.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L288-L356
+    why: The store and rotate calls and their keywords, gated on store_virtual_keys and BaseSecretManager.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L358-L438
+    why: The rename's read before its rotate, and the delete that passes no recovery window.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_secret_manager.py#L149-L211
+    why: The custom class's write and delete, which raise NotImplementedError unless overridden.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/base_secret_manager.py#L114-L189
+    why: The rotate a class inherits when it does not override it.
+dod:
+  - text: PythonSecretManager implements StoredKeyWriter by calling the class's own async methods with LiteLLM's keywords, including its own rotate.
+    proof: [writer-tests]
+  - text: key_management_system custom installs the Python manager as both the read client and the writer, so a stored virtual key reaches the class.
+    proof: [selection-tests, event-tests, regressions]
+  - text: docs/deviations/B10462.yaml records the 30-second bound on the custom manager's async calls.
+    proof: [deviation-row]
+checks:
+  optional: [mutants]
+  commands:
+    - id: writer-tests
+      why: the writer skips the class's own rotate, passes a recovery window LiteLLM never sends, or loses a failure
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^python_hooks::secret_manager::stored_keys::/)'
+    - id: selection-tests
+      why: custom still installs no writer, or a second instance beside the read client
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^config_boot::secret_manager::tests::python_custom_installs_a_writer$/)'
+    - id: event-tests
+      why: a generated key never reaches the Python class
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_update::events::tests::(.*::)?stored_custom_manager_writes_the_generated_key$/)'
+    - id: deviation-row
+      why: the bound on the custom manager's calls is not recorded
+      run: test -f docs/deviations/B10462.yaml && grep -q '30 seconds' docs/deviations/B10462.yaml
+    - id: regressions
+      why: the new error variants or the custom writer broke config boot, the Python hooks, the secret contracts or the key events
+      run: >-
+        test -f crates/betterlite-server-management/src/python_hooks/secret_manager/stored_keys.rs
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^config_boot::secret_manager::/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^python_hooks::secret_manager::/) | test(/^key_event_sinks::/)'
+        && cargo nextest run --locked -p betterlite-secret-managers --no-tests=fail -E 'test(/^secret_contracts::/) | test(/^custom_interface::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_update::events::/)'
+oracle_cases: []
+deviations:
+  - what: >-
+      A custom secret manager's async read, write, delete and rotate fail after 30 seconds, and the key event logs
+      the failure as its warning. LiteLLM awaits the coroutine without a bound.
+    why: >-
+      A Python thread cannot be stopped, so an unbounded call would hold its tracker slot and the shutdown drain
+      forever.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L288-L356
+out_of_scope:
+  - "StoredKeyWriter, StoredKeyManager, the dispatch's per-event cell read and the Vault, CyberArk and AWS writers: B10440. SecretSink and the hooks' bodies: B898 and B784."
+  - "Loading the class and the read path: B10461."
+  - "validate_environment, async_health_check and __repr__: no caller at the pin."
+pitfalls:
+  - "LiteLLM's deleted hook omits recovery_window_in_days, so a class whose override defaults to another window keeps it; sending 7 changes that class's behavior."
+  - "SecretSink adds prefix_for_stored_virtual_keys itself; the writer passes the name through unchanged."
+  - "The Python base class's async_rotate_secret calls the instance's own read, write and delete, so calling rotate once is enough; never run Rust's BaseSecretManager rotate around Python reads."
+  - "secret_value is a SecretString; expose it only to build the Python argument, and never put it in an error or a log line."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

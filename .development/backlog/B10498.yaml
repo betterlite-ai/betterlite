@@ -1,0 +1,13 @@
+id: B10498
+milestone: M8 platform
+title: Fine-tuning create, list, retrieve and cancel read their Azure and Vertex fallbacks through LiveSecrets on every call
+status: todo
+depends_on: [B10479, B10470, B10520]
+file: tasks/B10498-fine-tuning-reads-secrets-live.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

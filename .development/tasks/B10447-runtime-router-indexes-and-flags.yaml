@@ -1,0 +1,165 @@
+id: B10447
+title: router_settings updates swap the running router's routing groups and aliases and reach its tag and weighted failover settings
+description: >-
+  B10438 makes nine runtime router_settings keys live through ProxyRouter.applied and leaves the keys that rebuild a
+  router structure. LiteLLM's update_settings (router.py L12227-L12291) handles them so: routing_groups rebuilds the
+  group index through _init_routing_groups (L1475-L1548), model_group_alias, enable_weighted_failover,
+  enable_tag_filtering and tag_routing_prefix are plain setattr calls read on the next call (alias lookups at L1495,
+  L1563, L1609 and L11180; weighted failover at L7373 and L8526; the tag filter in
+  router_strategy/tag_based_routing.py), and optional_pre_call_checks runs set_optional_pre_call_checks
+  (L2416-L2438), which builds or drops the checks' callbacks; that key stays out of this task (see out_of_scope). betterlite's
+  LiveSettingsTarget (crates/betterlite/src/deployment_sync/router_port/settings.rs) validates routing_groups by
+  building a RoutingGroupIndex and then drops it (apply_routing_groups, L183-L206), and the
+  others are only stored in RouterRuntimeSettings. This task makes routing_groups, model_group_alias,
+  enable_weighted_failover, enable_tag_filtering and tag_routing_prefix live. Selector
+  rebuilds for the groups' own strategies are B10446's. Paths without a crate are under
+  crates/betterlite-router-ports/src/.
+
+
+  Indexes. ProxyRouter (proxy_router/router.rs) holds `aliases: AliasMap` and `routing_groups: RoutingGroupIndex` as
+  plain fields that catalog_queries borrows into every CatalogLookup (L151-L165). In proxy_router/indexes.rs
+  (declare it in proxy_router.rs) write `RouterIndexes { aliases: AliasMap, routing_groups: RoutingGroupIndex }`;
+  ProxyRouter keeps `indexes: RwLock<Arc<RouterIndexes>>` in place of the two fields, `indexes_snapshot()` answers the
+  Arc as catalog_snapshot does, and `catalog_queries(snapshot, indexes)` borrows both, so one reader sees one
+  consistent pair. model_group_aliases reads the snapshot. Update every caller of catalog_queries and of the two
+  fields: the server files that call it today (api/file_content_route/catalog.rs, app/callbacks/alerting/outage/
+  router.rs, passthrough_runtime/streams.rs, proxy_logging/adapters/limiter/legacy/catalog.rs,
+  proxy_logging/v3_limiter/hook_ports/router_ports.rs, proxy_router/source.rs, router_views/view.rs,
+  routes/model_info_v1, routes/model_info_v2, routes/model_management/ports.rs, state/central_auth_checks), the
+  adapters B8630 and B8631 added in completion_ports and call_ports, and the tests; grep for both before you start.
+  The v3 limiter copies the alias table into its own lock when its hook ports are built (router_ports.rs L118); read
+  the router's indexes per call there instead, so a swapped alias map reaches it.
+
+
+  Applying. LiveSettingsTarget::init_routing_groups swaps the RoutingGroupIndex it already builds into the router's
+  indexes, keeping the current aliases; a routing_groups update that fails to build keeps the old index, as LiteLLM's
+  _apply_router_settings logs and skips it. AppliedSettings (B10438, betterlite-router
+  router_runtime_settings/applied.rs) gains model_group_alias, enable_weighted_failover, enable_tag_filtering and
+  tag_routing_prefix, parsed in from_values through the parsers their config sections run
+  (sections/deployment_catalog.rs for model_group_alias, sections/weighted_failover.rs and sections/tag_routing.rs); add a
+  one-value function to a section
+  where it parses only its whole Raw view. LiveSettingsTarget::publish (B10438) swaps a new RouterIndexes when
+  model_group_alias is set, with the AliasMap the router builds at startup from the same value
+  (proxy_router/router.rs `alias::from_config`).
+
+
+  Readers. The tag filter reads applied enable_tag_filtering and tag_routing_prefix over the TagPolicy
+  (crates/betterlite-server/src/routing/tag_routing.rs resolve) its owner built at startup; weighted failover has two readers of
+  weighted_failover::Settings.enabled, the fallback successor (betterlite-router fallback_categories/decide.rs L98-L102,
+  through SuccessorRequest.weighted_failover) and the messages fallback check
+  (catalog_queries/queries.rs L120, through RouterFallbacks in catalog_queries/messages.rs L25-L29). Main builds neither
+  in production; every builder B8630's and B8631's adapters add (grep for both) sets `enabled` from the applied value
+  when it is set. Each reader takes the router's applied Arc once per call
+  through RouterSource::current(), as B10438's readers do.
+
+
+  Tests. proxy_router tests named `indexes_`: a snapshot taken before a swap keeps the old aliases and groups, one taken
+  after sees the new ones, and model_group_aliases follows the swap. deployment_sync router_port tests named
+  `indexes_`: a database row with routing_groups and model_group_alias swaps both into the live router, and an invalid
+  routing_groups row keeps the old index. betterlite-router router_runtime_settings tests named `applied_flags_` parse
+  each of the four keys. completion_ports tests named `applied_flags_`: the tag filter follows an applied
+  enable_tag_filtering and tag_routing_prefix, and the fallback successor plans a weighted failover once the applied
+  flag turns it on. A server test, routing::router_core tests named `indexes_`, routes a request for an alias
+  added at runtime to its target group.
+scope:
+  paths:
+    - crates/betterlite-router-ports/src/proxy_router.rs
+    - crates/betterlite-router-ports/src/proxy_router/**
+    - crates/betterlite-router-ports/src/completion_ports.rs
+    - crates/betterlite-router-ports/src/completion_ports/**
+    - crates/betterlite-router-ports/src/call_ports.rs
+    - crates/betterlite-router-ports/src/call_ports/**
+    - crates/betterlite-router/src/router_runtime_settings/applied.rs
+    - crates/betterlite-router/src/router_runtime_settings/tests.rs
+    - crates/betterlite-router/src/router_runtime_settings/tests/**
+    - crates/betterlite-config/src/sections/deployment_catalog.rs
+    - crates/betterlite-config/src/sections/deployment_catalog/**
+    - crates/betterlite-config/src/sections/weighted_failover.rs
+    - crates/betterlite-config/src/sections/weighted_failover/**
+    - crates/betterlite-config/src/sections/tag_routing.rs
+    - crates/betterlite-config/src/sections/tag_routing/**
+    - crates/betterlite/src/deployment_sync/router_port/settings.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests/**
+    - crates/betterlite-server/src/api/file_content_route/catalog.rs
+    - crates/betterlite-server/src/app/callbacks/alerting/outage/router.rs
+    - crates/betterlite-server/src/passthrough_runtime/streams.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/catalog.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/router_ports.rs
+    - crates/betterlite-server/src/proxy_router/source.rs
+    - crates/betterlite-server/src/router_views/view.rs
+    - crates/betterlite-server/src/router_views/tests.rs
+    - crates/betterlite-server/src/passthrough_route_helpers/tests/served_models.rs
+    - crates/betterlite-server/src/passthrough_route_helpers/tests/router_model.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/tests.rs
+    - crates/betterlite-server/src/proxy_router/tests.rs
+    - crates/betterlite-server/src/routes/model_info_v1/**
+    - crates/betterlite-server/src/routes/model_info_v2/**
+    - crates/betterlite-server/src/routes/model_management/ports.rs
+    - crates/betterlite-server/src/state/central_auth_checks/**
+    - crates/betterlite-server/src/routing/tag_routing.rs
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/routing/router_core/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12227-L12291
+    why: update_settings, which rebuilds the groups, calls set_optional_pre_call_checks and setattr's the rest.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1475-L1548
+    why: _init_routing_groups validates and indexes the groups against the aliases.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7365-L7380
+    why: The fallback path reads enable_weighted_failover on every call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7748-L7760
+    why: An invalid routing_groups update is logged and skipped while the other keys apply.
+dod:
+  - text: >-
+      ProxyRouter's aliases and routing groups live in one swappable RouterIndexes snapshot that every catalog reader
+      borrows, and the database sync swaps a new one in for routing_groups and model_group_alias.
+    proof: [indexes-tests, sync-tests]
+  - text: >-
+      The tag filter and both weighted failover readers read the applied values on every call.
+    proof: [flags-parse-tests, reader-tests]
+  - text: A request for an alias added at runtime routes to its target group.
+    proof: [server-tests]
+  - text: Every catalog reader, the deployment sync and the server routing tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: indexes-tests
+      why: the aliases and groups are still fixed fields, or a reader can mix two index generations
+      run: test -s crates/betterlite-router-ports/src/proxy_router/indexes.rs && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/) & test(/indexes_/)'
+    - id: sync-tests
+      why: the database sync still drops the routing group index it builds, or ignores model_group_alias
+      run: grep -q 'indexes' crates/betterlite/src/deployment_sync/router_port/settings.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::router_port::/) & test(/indexes_/)'
+    - id: flags-parse-tests
+      why: one of the four keys is not parsed into the applied settings
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_runtime_settings::/) & test(/applied_flags_/)'
+    - id: reader-tests
+      why: the tag filter or weighted failover keeps its startup value after an update
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) & test(/applied_flags_/)'
+    - id: server-tests
+      why: a route still resolves aliases from the startup map
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::/) & test(/indexes_/)'
+    - id: regressions
+      why: the indexes snapshot broke a catalog reader, the sync or a route
+      run: >-
+        test -s crates/betterlite-router-ports/src/proxy_router/indexes.rs
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/) | test(/^completion_ports::/) | test(/^call_ports::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::/)'
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::deployment_catalog::/) | test(/^sections::weighted_failover::/) | test(/^sections::tag_routing::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::/) | test(/^routes::model_info_v1::/) | test(/^routes::model_info_v2::/) | test(/^routes::model_management::/) | test(/^proxy_logging::/) | test(/^router_views::/) | test(/^state::central_auth_checks::/) | test(/^api::file_content_route::/) | test(/^passthrough_runtime::/) | test(/^app::callbacks::/) | test(/^proxy_router::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "routing_strategy, routing_strategy_args and the routing groups' own selectors, services and loggers: B10446."
+  - "The nine value keys and the publish step: B10438."
+  - "optional_pre_call_checks: B10464."
+  - "Key- and team-level router_settings, read per request (_get_hierarchical_router_settings): the request path's owner."
+pitfalls:
+  - "LiteLLM validates routing_groups against the alias names (_init_routing_groups L1495); build the new index against the aliases in the same RouterIndexes, so an alias update and a groups update in one row validate together."
+  - "The v3 limiter's alias copy is the one place that keeps the old map after a swap; read it per call."
+  - "Hold the indexes' read guard only to clone the Arc; a CatalogLookup borrows from the Arc the caller keeps."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

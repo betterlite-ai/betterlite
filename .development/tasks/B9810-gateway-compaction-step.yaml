@@ -7,11 +7,12 @@ description: >-
   aresponses). The proxy wraps every routed call in `with_proxy_compaction_executor`, so the summary is sent as a child
   request through the proxy's own app and passes its auth, hooks and spend logging. In betterlite B336 builds
   `compact_to_fit` with the executor as a per-call argument, B8291 builds the loopback executor and B100's
-  `native_compaction::executor_for(parts)` builds one for a client request. Nothing calls them on the gateway. The gateway
-  routes don't go through B6020's RouterCompletion: /v1/chat/completions selects through B016's route pipeline, retries
-  through B017's attempts and sends through B014's ChatExecutor, /v1/messages and /v1/responses run through B081's and
-  B080's routes, and B021 puts all three on automatic routing. So through the booted proxy a complexity router with
-  `context_compaction` never compacts. This task adds the compaction step to that path and hands it the loopback executor.
+  `native_compaction::executor_for(parts)` builds one for a client request. Nothing calls them on the gateway. Until
+  B10418 moves /v1/chat/completions onto B6020's RouterCompletion, no gateway route goes through it: chat selects
+  through B016's route pipeline, retries through B017's attempts and sends through B014's ChatExecutor, /v1/messages
+  and /v1/responses run through B081's and B080's routes, and B021 puts all three on automatic routing. So through
+  the booted proxy a complexity router with `context_compaction` never compacts. This task adds the compaction step
+  to that path and hands it the loopback executor.
 
 
   Code goes in the module `app::inference::gateway_compaction` (crates/betterlite-server/src/app/inference/gateway_compaction.rs
@@ -145,7 +146,7 @@ deviations: []
 out_of_scope:
   - "The executor itself, its child call and header filter: B8291. Building it from the request: B100."
   - "compact_to_fit, the privacy flag and the summary call: B336. CompactionState and initialize_compaction_state: B10153. Arming the state in the pre-routing hook (router.py L13837-L13860): B021."
-  - "B6020's RouterCompletion and B6021's RouterGeneric: B8630's compaction adapter passes no executor, since no gateway chat, messages or responses call reaches their attempts."
+  - "B6020's RouterCompletion and B6021's RouterGeneric: B8630's compaction adapter passes no executor. No gateway call reaches their attempts until B10418 moves the chat route onto RouterCompletion; from then the chat attempt is RouterCompletion's, and messages and responses still dispatch in their own routes."
   - "The Cursor route (response_api_endpoints/endpoints.py L633) takes the same call in routes/cursor_responses_compat.rs, which this task's scope includes. The lens billing call is B8682's and the prompt test route is B117's; each calls GatewayCompaction at its own dispatch."
   - "Background Responses polling (response_polling/background_streaming.py L148, B936): no owner yet, since B936 cannot depend on this task (B9810 depends on B080, and B080 depends on B936)."
 pitfalls:

@@ -1,126 +1,169 @@
 id: B9946
-title: The chat, completions and embeddings routes pick deployments from the proxy router
+title: The router's completion target runs the deployment the router picked through the gateway's chat call, on the request's logging state
 description: >-
-  LiteLLM's chat, text completion and embedding routes route through llm_router: route_request checks the model
-  against the router's model names and calls llm_router.acompletion, atext_completion or aembedding
-  (route_llm_request.py L638-L650). The router is live: B8381's database sync adds and removes deployments while the
-  proxy runs, and B9948's read-through adds a model on a miss. On main the three routes pick from ChatExecutor's
-  deployment list instead (crates/betterlite-server/src/routing/simple_shuffle.rs L8-L44, pick_deployment), built
-  once from config.yaml by server/chat_setup.rs's chat_executor. A model stored in the database never reaches them, and
-  B9947's retry after the read-through picks from the same list and misses again. This task makes the three routes
-  read the model group's deployments from the live router in Shared (B8610's `router_views`, B8611's RouterView).
+  LiteLLM's proxy hands a chat request to llm_router.acompletion (route_llm_request.py L469-L725), and each router
+  attempt calls litellm.acompletion with the picked deployment's litellm_params merged into the kwargs
+  (Router._acompletion, router.py L3672-L3835, after _update_kwargs_with_deployment at L3992-L4075). The proxy's
+  logging object rides in those kwargs as litellm_logging_obj, so the client wrapper of each attempt updates that one
+  object with the attempt's litellm_params (main.py L5741-L5747, update_environment_variables) and, when the attempt
+  raises, runs its failure_handler and async_failure_handler before the router retries (utils.py L2208-L2224). B8630
+  assembles betterlite's RouterCompletion in crates/betterlite-server/src/app/inference/router_completion.rs with an
+  async and a sync CallTarget built over B5656's AsyncCompletionTarget and CompletionTarget, but that target does not
+  know the gateway's deployments and does nothing with the request's logging state. B10463 gives every attempt the
+  request's LoggingHandle, keys the SDK dispatch by model_info.id and keeps the upstream headers; this task builds
+  the server's target on them, so the routes that move onto the router (B10418 chat, B10419 completions and
+  embeddings) call the deployment the router picked, including one the database sync added after startup, and the
+  request's logging state sees every attempt. Paths without a crate are under crates/betterlite-server/src/.
 
 
-  The pick. Add `pick_router_deployment` to routing::simple_shuffle beside pick_deployment. It takes the executor,
-  the current `Option<RouterView>` (B8611's RouterViews::current, asked once per pick) and the model. With no router
-  it answers the not-found the routes already raise (LiteLLM raises ProxyModelNotFoundError when llm_router is None and
-  no user_model is set, L717-L725). With a router, the candidates are the rows of B844's get_model_list(model, None)
-  (RouterView's deployments_for: the exact group, its aliases, its routing groups, then wildcard rows renamed to the
-  requested model), and no rows is the same not-found. Each row maps to a ChatDeployment by its model_info.id: the
-  executor's deployment with that model_id when there is one, so a config entry keeps the ChatDeployment and the
-  outbound client it got at startup, else a ChatDeployment resolved from the row. The weighing and the pick stay
-  pick_deployment's (Candidate from weight, rpm and tpm, then betterlite_router::simple_shuffle::pick), LiteLLM's
-  default simple-shuffle; chat_executor already refuses any other routing_strategy at startup. Move that weighing into
-  one function both picks call.
+  Resolving a row. server/chat_setup.rs's chat_deployments (L130-L166) turns each config.model_list entry into a
+  ChatDeployment: ChatDeployment::resolve_with over openai_defaults and resolution_context, the entry's drop policy
+  and request params from config.sections.drop_params and deployment_request_params by index, prefix_provider, the
+  Anthropic and aiohttp defaults and the Bedrock id. Move those per-entry steps into one function in a new file
+  server/chat_setup/entry.rs (declare it in chat_setup.rs, which is at 287 lines), called by the startup loop and by
+  the target below. A config entry keeps its index-based section values. A row the router holds that is not in
+  config.model_list (B8381's database sync, B9948's read-through) has no index, so the function takes the row's own
+  litellm_params and reads the drop policy, the request params and the custom_llm_provider through the same
+  per-entry parse functions those config sections run over a model_list entry; find each one and call it, never a
+  second parser. Keep the defaults and the resolution inputs (the environment and the bundled catalog) where the
+  target can reach them, as a field of ChatExecutor (betterlite-openai chat/execution.rs).
 
 
-  Resolving a row. chat_setup.rs's chat_deployments turns a config entry into a ChatDeployment with
-  ChatDeployment::resolve_with over openai_defaults and resolution_context, prefix_provider and the aiohttp defaults
-  (L161-L182). Move those per-entry steps into one function the startup loop and pick_router_deployment both call, and
-  keep the defaults and the resolution inputs (the environment and the bundled catalog) where the pick can reach them,
-  for example as a field of ChatExecutor. Decode the row into betterlite-config's ModelDeployment (model_name,
-  litellm_params, model_info) before resolving it. A row that does not resolve is left out of the candidates with a
-  warning naming its id, as the router leaves out an invalid deployment.
+  The target. In app/inference/router_completion/chat_target.rs (declare it in router_completion.rs) write
+  `ChatTarget`, the CallTarget B8630's assembly hands RouterCompletionParts as async_target and sync_target in place
+  of the one it built; delete that one, so the assembly has one target. Per call it finds the deployment: the
+  request's model_info.id names the executor's startup ChatDeployment (it keeps the outbound client and the ssl
+  settings it got at startup), else it builds a row from the request map (model_name the metadata's model_group or
+  the request model, litellm_params the request's merged params) and resolves it with the function above. A request
+  with no model_info is litellm.acompletion called directly (the route's no-router branch), and resolves from the
+  request's own model and credentials the same way, which B10320 uses for the CLI model. It then runs B5656's
+  AsyncCompletionTarget (CompletionTarget for the sync leg) over a Dispatch holding that one ChatDeployment, with
+  `calls` the process's one ChatCalls (routes/chat/streaming.rs), so the provider call is the same code the chat
+  route runs today; B10463's dispatch key finds the deployment by its id. A row that does not resolve answers the
+  error resolve_with gives, as an invalid deployment raises inside litellm.acompletion.
 
 
-  Each route. B9947's attempt in routes/chat.rs, routes/completions.rs and routes/embeddings.rs calls
-  pick_router_deployment instead of pick_deployment, with `state.shared.router_views.current()` read inside the attempt.
-  Everything else on the routes stays: the dispatch, the answers and B9947's not-found.
+  The attempt's state. With a handle, ChatTarget, before the dispatch, runs betterlite-logging's
+  logging_state::updates::update_environment_variables on the handle's state with the attempt's litellm_params
+  (model_info, metadata or litellm_metadata with the model_group, deployment, api_base and model_group_alias the
+  router wrote, api_base), built with the function_setup builder B10463 made pub, under one lock held for that sync
+  step. So B10404's failure listener and success writers find the picked deployment. When the dispatch fails, it
+  runs B10353's FailureExit call step (app/inference/failure_logging.rs) on the handle's state with the error and the
+  attempt's start and end times, then returns the error to the router. The call step's should_run_logging check
+  keeps the failure log to the first failed attempt, as LiteLLM's has_logged_async_failure flag does
+  (litellm_logging.py L2247-L2280), and the route's own failure exit then finds it logged.
 
 
-  Tests. routing::simple_shuffle::tests named `router_`: no router and a model no row serves both answer the not-found;
-  a config row maps to the executor's own ChatDeployment; a row added to the live router after the executor was built
-  resolves and gets picked; an alias and a wildcard row are picked under the requested name; the seeded pick over
-  router rows repeats the sequence pick_deployment gives over the same deployments. Each route's tests.rs gets tests
-  named `router_` that start the server, add a deployment for a new model group to the live router's catalog (the
-  ProxyRouter's own catalog upsert from B8611, not B8381's sync) pointing at the mock upstream, and send one request for that model: it reaches the mock
-  upstream and answers 200. No HTTP oracle case: a model added after boot needs a step that adds it over HTTP, and POST
-  /model/new is B838's (todo, with twenty open dependencies). The oracle scenario setup writes no model row after the
-  proxy boots, and it substitutes {{upstream}} only in config, not in a request body.
+  The failed attempt's headers. LiteLLM's exception_type puts the provider's raw response headers on every mapped
+  exception as litellm_response_headers (exception_mapping_utils.py L2722-L2737), and the failure log reads them for
+  the provider request id (litellm_logging.py L296-L316) and B10404's cooldown for its retry-after. B10457 carries them
+  on the CallError as `response_headers`. When ChatTarget hands a failed attempt to the call step, the ExceptionFacts
+  that step logs takes those headers as litellm_response_headers, and the error goes back to the router with the
+  field intact. Test in chat_target's tests, named `provider_headers_`: an upstream 500 carrying x-request-id and
+  retry-after logs an exception whose litellm_response_headers hold both, and the RouterError the router sees keeps
+  them.
+
+
+  One ChatCalls and one RouterCalls. application() builds ChatCalls after ServerState (server.rs L206), and B8631's
+  router_calls(state) builds a new RouterCalls on each call, so two routes would hold two routers with their own
+  counters and scheduler. Add router_calls/slot.rs (declare it in router_calls.rs) with `Slot`, two lazily filled
+  cells: `chat(&self, state: &ServerState) -> Result<Arc<ChatCalls>, ...>` builds ChatCalls once with ChatCalls::new,
+  and router_calls(state) answers a clone of the RouterCalls in the second cell, built once with that ChatCalls in
+  the target; derive Clone on RouterCalls, whose fields are Arcs, so every clone shares one RouterCompletion,
+  RouterGeneric and RouterSingleCalls and no caller changes. ServerState gets one field, `router_calls:
+  crate::app::inference::router_calls::slot::Slot`, defaulted in ServerState::new, and application() takes its
+  ChatCalls from the slot instead of building one, so the route, the v3 limiter's tokenizer (ChatCalls.counter) and
+  the target share it.
+
+
+  Response metadata. B10435's AttemptMetadata runs in RouterCompletion's attempt through RouterCompletionParts'
+  metadata port right after ChatTarget's dispatch answers, and B10463 hands that port the attempt's handle. Build the
+  assembly's AttemptMetadata with a TokenizerCounter over the counter of the slot's one ChatCalls instead of the
+  runtime_counter one B10435 builds, so the route, the v3 limiter, the target and the step share one tokenizer.
+
+
+  Tests. server::chat_setup tests named `row_`: a config entry resolves to the same ChatDeployment through the moved
+  function as before; a database row with litellm_params drop_params and an api_base resolves with them.
+  app::inference::router_completion::chat_target tests build a ServerState from a two-deployment config.yaml against
+  a betterlite_http_fixture mock upstream: acompletion through the assembled router reaches the mock; a row added to
+  the live router's catalog after startup (ProxyRouter's own upsert) is called; a request carrying a config row's
+  model_info.id uses the startup ChatDeployment (its client is the same Arc); a handle's state holds the picked
+  deployment's model_info and model_group after the call; a first attempt answering 500 runs the failure handlers on
+  the handle's state once with the first deployment's model_info and the second attempt answers 200; the metadata
+  step's counter is the slot's ChatCalls counter. A slot test (router_calls tests named `slot_`) checks two
+  router_calls(state) calls give the same RouterCompletion. No HTTP oracle case: no route calls RouterCompletion
+  until B10418, whose cases prove this over HTTP.
 scope:
   paths:
-  - crates/betterlite-server/src/routing/simple_shuffle.rs
-  - crates/betterlite-server/src/routing/simple_shuffle/tests.rs
   - crates/betterlite-server/src/server/chat_setup.rs
+  - crates/betterlite-server/src/server/chat_setup/entry.rs
   - crates/betterlite-server/src/server/chat_setup/tests.rs
   - crates/betterlite-openai/src/chat/execution.rs
-  - crates/betterlite-server/src/routes/chat.rs
-  - crates/betterlite-server/src/routes/chat/tests.rs
-  - crates/betterlite-server/src/routes/completions.rs
-  - crates/betterlite-server/src/routes/completions/tests.rs
-  - crates/betterlite-server/src/routes/embeddings.rs
-  - crates/betterlite-server/src/routes/embeddings/tests.rs
+  - crates/betterlite-server/src/app/inference/router_completion.rs
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/slot.rs
+  - crates/betterlite-server/src/app/inference/router_calls/slot/**
+  - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+  - crates/betterlite-server/src/app/inference/attempt_metadata.rs
+  - crates/betterlite-server/src/app/inference/attempt_metadata/**
+  - crates/betterlite-server/src/state.rs
+  - crates/betterlite-server/src/server.rs
   lint_tables: false
 references:
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L545-L725
-  why: The router branches of _route_request_single_attempt and the not-found raise when no branch applies.
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L449-L466
-  why: The retry reads proxy_server.llm_router again after the read-through (L462).
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13282-L13432
-  why: Router.async_get_available_deployment, the selection over the live model list.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3672-L3835
+  why: Router._acompletion, the attempt that calls litellm.acompletion with the deployment's params and the request's logging object.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3992-L4075
+  why: _update_kwargs_with_deployment, the model_info and metadata keys the attempt's logging update carries.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5741-L5747
+  why: completion updates the passed logging object with the attempt's litellm_params.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2208-L2224
+  why: The client wrapper runs failure_handler and async_failure_handler for a failed attempt before the router retries.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2247-L2280
+  why: should_run_logging and has_run_logging keep one failure log per logging object across attempts.
 dod:
 - text: >-
-    A deployment added to the live router after startup serves POST /v1/chat/completions, /v1/completions and
-    /v1/embeddings for its model group.
-  proof: [route-router-tests]
+    Startup and the router's target resolve a deployment through one per-entry function, a config row keeps its
+    startup ChatDeployment and client by model_info.id, and a row the router gained after startup is called.
+  proof: [row-tests, target-tests]
 - text: >-
-    With no router, or a model no router row serves, the routes answer B9947's not-found; alias and wildcard rows are
-    picked under the requested name.
-  proof: [router-pick-tests, route-router-tests]
-- text: >-
-    A config deployment keeps the ChatDeployment and client it got at startup, a new row is resolved with the same
-    steps as a config entry, and the seeded pick repeats pick_deployment's sequence.
-  proof: [router-pick-tests]
-- text: The other simple-shuffle, chat setup, route and server tests still pass.
+    The target writes each attempt's litellm_params into the request's logging state before the call, and a failed
+    attempt runs the failure handlers on it once.
+  proof: [target-tests]
+- text: The process has one ChatCalls and one RouterCalls, and the metadata step counts with ChatCalls' counter.
+  proof: [target-tests]
+- text: The chat setup, router completion, router calls and chat route tests still pass.
   proof: [regressions]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
-  - id: router-pick-tests
-    why: The pick ignores the live router, resolves a config entry twice, drops alias or wildcard rows or weighs them
-      differently than pick_deployment.
+  - id: row-tests
+    why: A row the router holds resolves differently from a config entry, or reads its section values twice.
+    run: test -s crates/betterlite-server/src/server/chat_setup/entry.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::tests::row_/)'
+  - id: target-tests
+    why: The router's target ignores the gateway deployments, the logging state or the one router instance.
     run: >-
-      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::simple_shuffle::tests::router_/)'
-  - id: route-router-tests
-    why: A route still picks from the executor's config list, so a deployment added after startup is an unknown model.
-    run: >-
-      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::router_/)'
-      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::router_/)'
-      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::router_/)'
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::chat_target::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::slot_/)'
   - id: regressions
-    why: The shared weighing, the moved resolve step or the router pick broke a simple-shuffle, chat setup, route or
-      server test.
+    why: The moved resolution, the slot or the new target broke an existing server test.
     run: >-
-      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::simple_shuffle::tests::router_/)'
-      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::simple_shuffle::/) | test(/^server::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/)'
+      test -s crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^app::inference::router_completion::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::attempt_metadata::/) | test(/^routes::chat::/)'
 oracle_cases: []
-deviations:
-- what: >-
-    A deployment the router gains after startup is called through the default outbound client, so its
-    litellm_params.ssl_verify has no effect; config deployments keep their own clients.
-  why: >-
-    chat_setup.rs builds the per-deployment clients once from config.model_list before the async runtime starts,
-    since it reads certificate files.
+deviations: []
 out_of_scope:
-- "The not-found error and the retry call on these routes: B9947. The production read-through: B9948. Putting router_views in Shared: B8610."
-- "The rest of the router call (cooldowns, pre-call checks, retries, fallbacks) through RouterCompletion: B8630 builds it, and no task moves these routes onto it."
-- "The rest of _route_request_single_attempt on these routes (team model names, team public models, pass_through_all_models, deployment_names, blocked models, the acompletion batch branch): no task owns it."
-- "/v1/messages: B8804 swaps the router into B9800's MessagesRouting."
+- "RouterCompletion's handle parameter, the dispatch key, the upstream headers in _hidden_params and the pub function_setup builder: B10463."
+- "The chat route's move onto RouterCompletion: B10418. Completions and embeddings onto RouterSingleCalls: B10419."
+- "The assembly's other adapters and settings: B8630. RouterCalls and completion_parts: B8631. The metadata port and its step: B10435."
+- "The failure exit itself and its route step: B10353. The cooldown writers that read the stamped state: B10404."
+- "The CLI user_model row built in place: B10320, which calls the resolve function this task moves."
 pitfalls:
-- 'Read RouterViews::current inside B9947''s attempt, not once before it: LiteLLM reads proxy_server.llm_router again for the retry (route_llm_request.py L462), and the read-through can install the first router.'
-- 'Match a row to the executor by model_info.id only. Both sides derive a missing id with LiteLLM''s generate_model_id (betterlite-openai chat/deployment.rs L227 and betterlite-router deployment_identity/stable_id.rs L9), so a config entry must find its startup ChatDeployment instead of a second resolution with no client.'
-- 'Take the rows as an owned list and drop the router before any await: ProxyRouter keeps its catalog behind a std::sync::RwLock that B8381''s sync writes.'
-- 'Wildcard rows come back renamed to the requested model; keep each row''s own litellm_params model, or the call goes to the wildcard text.'
+- 'Match a router row to the executor by model_info.id only; both sides derive a missing id with LiteLLM''s generate_model_id (betterlite-openai chat/deployment.rs and betterlite-router deployment_identity/stable_id.rs).'
+- 'chat_setup.rs is at 287 lines; the moved code goes in the new child file, not in it.'
+- 'Take the lock on the handle''s state only for the synchronous update and never across the dispatch await.'
+- 'Only the first failed attempt logs (has_logged_async_failure); a failed fallback deployment is cooled by the fallback walk''s _trigger_cooldown_for_failed_deployment (router_utils/fallback_event_handlers.py L45-L110), B10436, not by this target.'
+- 'ChatCalls::new needs a built ServerState (its runtimes), so the slot fills it lazily from &ServerState, never inside ServerState::new.'
 review_level: standard
 budget:
   max_changed_lines: 1500

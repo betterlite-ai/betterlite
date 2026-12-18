@@ -13,7 +13,7 @@ description: >-
   family and B1388 RAG-vector/B1389 Discovery Engine search to B1064 execution and B1058 records.
   Export B1385 RAG ingestion, B1386 Agent Engine config, B1368 Vertex native generateContent and
   B1369 Interactions as typed provider capabilities. Supply B206 response-header projection to
-  Interactions. B3465 owns the RAG routes and B097 mounts them, and B3506, B3507 and B3508 (mounted by B8774) own the public Google paths; Agent Engine chat is installed by
+  Interactions. B3465 owns the RAG routes and B097 mounts them, and B3506, B3507 and B3508 (mounted by B8774 and, for B3507, B10527) own the public Google paths; Agent Engine chat is installed by
   B031. No generic RAG, native Google or agent route is invented in this task.
   Integration uses the existing native files/batches APIs with the enterprise hook absent.
   Exercise POST /{provider}/v1/files, /v1/files and /files; GET and DELETE

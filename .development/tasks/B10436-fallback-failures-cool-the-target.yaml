@@ -1,0 +1,197 @@
+id: B10436
+title: A failed fallback target is cooled through the production cooldown service, keyed by the deployment that failed
+description: >-
+  LiteLLM's run_async_fallback catches each failed fallback target, logs the failure fallback event, and then, when
+  the request's logging object has already logged an async failure, calls _trigger_cooldown_for_failed_deployment with
+  that target's exception and the logging object's model_call_details (fallback_event_handlers.py L703-L718). The
+  reason is in its docstring: after the first failed attempt has_logged_async_failure blocks every later failure
+  callback, so deployment_callback_on_failure never sees a fallback deployment fail, and this call is the only thing
+  that cools it. The trigger trusts only the failed_deployment_id the router stamped on the exception, skips an
+  advisor tag, a 404 on a generic call (`original_generic_function` in the kwargs) and a 408 the caller's own timeout
+  caused, resolves the cooldown time as deployment, then retry-after header, then router default, counts one minute
+  failure and calls _set_cooldown_deployments (L46-L154). B308 ported all of that as
+  CooldownPolicyService::trigger_for_failed_deployment over CooldownSource::Fallback
+  (crates/betterlite-router/src/cooldown_policy/service.rs, prepared.rs prepare_fallback), but nothing calls it: B310's
+  run_async_fallback (crates/betterlite-router/src/fallback_attempts/engine/attempts.rs, try_target) logs the failure
+  event and returns, and B9946 and B10404 both leave this caller to the fallback walk. This task makes the walk call
+  it in production. Paths without a crate are under crates/betterlite-router/src/.
+
+
+  The failed deployment reaches the walk. routing_retries keeps the failed attempt as ProviderFailure (error, the
+  effective deployment id, the deployment's num_retries, the parsed retry-after; routing_retries/attempt.rs) but
+  RetryError::Provider and FallbackError::Provider keep only its ErrorClass, so the id LiteLLM reads from
+  exception.failed_deployment_id is gone by the time the walk sees the error. Make both variants carry
+  `Box<ProviderFailure>`: `exhausted` stamps the retry counters on `failure.error`, the early returns in
+  routing_retries/run.rs (L121, L132, L141) return the latest failure whole, the mock fallback error in
+  fallback_attempts/engine.rs (L138) becomes a ProviderFailure with no deployment, and FallbackError::class() and both
+  Display impls read `failure.error`. The latest failure is the right one: LiteLLM's retry loop raises the latest
+  exception and each attempt stamps its own (router.py L3880-L3896). Update every match: routing_retries tests,
+  search_tool_routing tests (L866, L888, L917), the oracle probe tools/oracle/src/router_probes/routing_retries.rs
+  (L160) and B8630's adapters in crates/betterlite-router-ports/src/completion_ports, which map FallbackError back to
+  the sdk's RouterError and now set its failed_deployment_id from the failure.
+
+
+  The seam. In fallback_attempts/cooldown.rs (declare `pub mod cooldown;` in fallback_attempts.rs) write
+  `#[async_trait] pub trait FallbackCooldown: Send + Sync` with one method, `failed_target(&self, request: &JsonMap,
+  error: &FallbackError)`, that returns nothing: the trigger is best effort and never changes the walk's answer.
+  FallbackRun gains `pub cooldown: Option<&'run dyn FallbackCooldown>`. In try_target's Err arm, after
+  log_fallback_event, await `failed_target(&next, &error)` when the run has one. Every builder of FallbackRun outside
+  this task's adapter passes None: B8631's GenericFallbacks and BlockingFallbacks adapters in
+  crates/betterlite-router-ports/src/call_ports (which also map FallbackError back and set the failed deployment id),
+  the search_tool_routing tests and the oracle probe tools/oracle/src/router_probes/fallback_attempts.rs (L113).
+
+
+  The adapter. In crates/betterlite-router-ports/src/completion_ports/fallback_cooldown.rs (declare it in
+  completion_ports.rs) write `FallbackCooldowns`, built per walk by B8630's FallbackRuns adapter from what it already
+  holds plus three constructor values: the routing Runtime's `Arc<CooldownPolicyService<RoutingStateStore>>`, a clock,
+  and the request's logging handle. Its failed_target does what the trigger does before it reaches the service: it
+  answers at once without a handle (LiteLLM's `logging_obj is None`), and otherwise takes the handle's state under its
+  lock just long enough to read whether model_call_details holds `has_logged_async_failure: true` (betterlite-logging
+  logging_state/events.rs, `should_run_logging(state, LoggingEvent::AsyncFailure)` is false) and the caller-timeout
+  facts, then drops the lock. Read the caller-timeout facts with B10404's read in
+  cooldown_policy/failed_call.rs, with the clock's now as the end time, as the trigger passes `ended=datetime.now()`;
+  if that read takes the state's end_time itself, give it the end time as an argument and let B10404's caller pass
+  end_time, never a second copy. Only FallbackError::Provider has a deployment; any other variant answers at once, as
+  a missing failed_deployment_id does. Build FallbackFailure from the failure: deployment_id from
+  ProviderFailure.deployment_id, FailureFacts with FailureClass::from(&failure.error), the status the retry code's
+  Observed reads (ErrorStatus::Code of it, else ErrorStatus::Text("") as getattr(exception, "status_code", "")), the
+  wrapped APIConnectionError read B10404 uses for the same message test, advisor_orchestration false and
+  background_response_cost_poll false; exception the class message; original_generic_function true when the request
+  holds a non-null `original_generic_function`; header_retry_after from ProviderFailure.retry_after when it is at
+  least 0. Take one catalog snapshot from the RouterSource (none while it holds no router) and await
+  trigger_for_failed_deployment over its lookup, never holding a lock across that await.
+
+
+  Handing it the handle. betterlite-sdk's FallbackRun (router_completion/types.rs) gains `logging:
+  Option<LoggingHandle>` (call_wrapper/state.rs, a clone of the Arcs), filled by RouterCompletion::fallback_run, which takes the handle as a second argument. Every caller passes the
+  handle it holds after B10463, or None where it holds none: router_completion/acompletion.rs (L46, L148), completion.rs
+  (L34), stream_fallback.rs (L103), router_single_calls/attempts.rs (L236) and blocking.rs (L132), and router_generic.rs
+  (L154). B8630's FallbackRuns adapter builds a FallbackCooldowns from it and puts it in the
+  FallbackRun it hands B310's engine, in run and run_sync. B8630's assembly (crates/betterlite-server/src/app/
+  inference/router_completion.rs) passes `Arc::clone(&runtime.cooldowns)` from `state.token_limits` and the system
+  clock to that adapter.
+
+
+  Tests. fallback_attempts/tests/cooldown.rs (declared in fallback_attempts/tests.rs): a recording FallbackCooldown
+  sees one call per failed target with that target's hop request and the error carrying its deployment id, no call
+  for a target that answers or one skipped before any provider call, and a walk without the seam behaves as before.
+  completion_ports/fallback_cooldown/tests.rs, over a real service and a two-group catalog: a provider failure with a
+  deployment id cools it when the state logged an async failure, and does nothing without a handle, when the flag is
+  not set, for a stream state (has_run_logging never sets the flag for a stream), for a 404 on a generic call, for a
+  caller-timeout 408 and for a routing error. app::inference::router_completion tests named `fallback_cooldown_`, over
+  a ServerState with a routing Runtime and groups primary and backup against a betterlite_http_fixture mock upstream,
+  router_settings fallbacks [{primary: [backup]}] and num_retries 0, with the request's logging handle: primary
+  answers 500 and backup 401, and afterwards the Runtime's service holds backup in cooldown and its minute failure
+  count is 1. sdk router_completion tests named `fallback_logging_` check the fallbacks port gets the handle
+  acompletion was given.
+
+
+  HTTP case. tools/oracle/cases/routing/fallback-cooldowns/fallback-failure-cools-the-target.yaml, an http_scenario
+  shaped like B10418's router-cooldowns/auth-failure-cools-the-deployment.yaml: groups primary and backup with one
+  deployment each (model_info.id set), router_settings num_retries 0, cooldown_time 30.0 and fallbacks
+  [{primary: [backup]}]; the upstream answers 500, then 401, then 200. A chat call to primary gets backup's 401, and a
+  second chat call to backup gets the no-deployment answer with no upstream call (compare status, error.type,
+  error.code, error.param and retry-after; ignore /error/message under rule errors-match-litellm). Run it with
+  `--self-check` first so LiteLLM's own answer fixes the shape.
+scope:
+  paths:
+    - crates/betterlite-router/src/fallback_attempts.rs
+    - crates/betterlite-router/src/fallback_attempts/**
+    - crates/betterlite-router/src/routing_retries/run.rs
+    - crates/betterlite-router/src/routing_retries/error.rs
+    - crates/betterlite-router/src/routing_retries/tests/**
+    - crates/betterlite-router/src/search_tool_routing/tests.rs
+    - crates/betterlite-router/src/cooldown_policy/failed_call.rs
+    - crates/betterlite-router/src/cooldown_policy/tests/failed_call.rs
+    - crates/betterlite-router-ports/src/completion_ports.rs
+    - crates/betterlite-router-ports/src/completion_ports/**
+    - crates/betterlite-sdk/src/router_completion.rs
+    - crates/betterlite-sdk/src/router_completion/types.rs
+    - crates/betterlite-sdk/src/router_completion/tests.rs
+    - crates/betterlite-sdk/src/router_completion/tests/**
+    - crates/betterlite-sdk/src/router_completion/acompletion.rs
+    - crates/betterlite-sdk/src/router_completion/completion.rs
+    - crates/betterlite-sdk/src/router_completion/stream_fallback.rs
+    - crates/betterlite-sdk/src/router_single_calls/attempts.rs
+    - crates/betterlite-sdk/src/router_single_calls/blocking.rs
+    - crates/betterlite-sdk/src/router_generic.rs
+    - crates/betterlite-router-ports/src/call_ports.rs
+    - crates/betterlite-router-ports/src/call_ports/**
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/**
+    - tools/oracle/src/router_probes/routing_retries.rs
+    - tools/oracle/src/router_probes/fallback_attempts.rs
+    - tools/oracle/cases/routing/fallback-cooldowns/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L700-L719
+    why: run_async_fallback's except arm, which logs the failure event and then triggers the cooldown when the logging object logged an async failure.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L46-L154
+    why: _trigger_cooldown_for_failed_deployment, the guards and the precedence the service already ports.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3880-L3907
+    why: Each failed attempt stamps its own deployment id, which is why the walk needs the latest failure's id.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L654-L671
+    why: is_caller_timeout_408 and the `ended` override the trigger passes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2247-L2280
+    why: should_run_logging and has_run_logging, which never sets the flag for a stream.
+dod:
+  - text: >-
+      RetryError::Provider and FallbackError::Provider carry the failed attempt's ProviderFailure, so the walk and the
+      router's caller see the latest failed deployment's id, and every existing retry, fallback and search routing
+      test still passes.
+    proof: [carried-failure]
+  - text: >-
+      run_async_fallback awaits the FallbackCooldown seam once per failed target, after the failure event, and never
+      for a target that answers or is skipped.
+    proof: [walk-seam-tests]
+  - text: >-
+      FallbackCooldowns cools the failed target through the production service only when the request's logging state
+      logged an async failure, and keeps every guard of the trigger.
+    proof: [adapter-tests]
+  - text: >-
+      The server's router completion hands the routing Runtime's cooldown service and the request's logging handle to
+      the fallback walk, and a failed fallback target is cooled end to end.
+    proof: [assembly-tests, handle-tests, oracle]
+checks:
+  optional: [mutants]
+  commands:
+    - id: carried-failure
+      why: the provider error variants still drop the failed deployment, or the change broke a retry, fallback or search test
+      run: >-
+        grep -qE 'Provider\(Box<ProviderFailure>\)' crates/betterlite-router/src/routing_retries/error.rs
+        && grep -qE 'Provider\(Box<ProviderFailure>\)' crates/betterlite-router/src/fallback_attempts/error.rs
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_retries::/) | test(/^fallback_attempts::/) | test(/^search_tool_routing::/)'
+    - id: walk-seam-tests
+      why: the walk does not reach the seam for a failed target, reaches it for a success or a skipped target, or before the failure event
+      run: grep -q 'trait FallbackCooldown' crates/betterlite-router/src/fallback_attempts/cooldown.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^fallback_attempts::tests::cooldown::/)'
+    - id: adapter-tests
+      why: the adapter cools without a logged async failure, misses a guard, or never reaches the service
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::fallback_cooldown::/)'
+    - id: assembly-tests
+      why: the server's walk gets no cooldown service or no handle, so a failed fallback target is never cooled
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::fallback_cooldown_/)'
+    - id: handle-tests
+      why: the sdk's fallback run does not carry the request's logging handle to the fallbacks port
+      run: >-
+        grep -q 'logging: Option<LoggingHandle>' crates/betterlite-sdk/src/router_completion/types.rs
+        && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::tests::fallback_logging_/)'
+        && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_single_calls::/) | test(/^router_generic::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/fallback-cooldowns/fallback-failure-cools-the-target.yaml
+deviations: []
+out_of_scope:
+  - "CooldownPolicyService, CooldownSource::Fallback and prepare_fallback: B308, as built. The production service in the routing Runtime: B10403."
+  - "The failure callback's cooldown for the first failed attempt: B10404. The per-attempt logging that sets has_logged_async_failure: B9946."
+  - "The FallbackRuns adapter and the assembly themselves: B8630. The chat route on the router and its cooldown cases: B10418."
+  - "A retry-after outside RateLimitError's own headers: betterlite's ErrorClass carries no provider response headers, so ProviderFailure.retry_after stays None for other classes (no task owns the headers yet), and the cooldown falls back to the deployment or router time."
+  - "B8631's GenericFallbacks and BlockingFallbacks walks: no logging handle reaches them, so they pass None and cool nothing. In LiteLLM the proxy's generic calls carry the logging object and do trigger (the generic 404 guard exists for them), so handing those walks the handle stays unowned. search_tool_routing::run has no production caller yet."
+pitfalls:
+  - "The trigger reads has_logged_async_failure from the request's one logging state; a request whose first attempt has not failed yet (a fallback reached through a context-window or content-policy rule) has the flag unset and cools nothing."
+  - "has_run_logging returns early for a stream, so a streaming request never sets the flag and never triggers this cooldown; do not read the stream flag a second way."
+  - "Read failed_deployment_id only from the ProviderFailure the retry code stamped; never from request metadata, which a caller with metadata rights controls (fallback_event_handlers.py L100-L105)."
+  - "Take the logging state lock for the two reads only; failed_target awaits the service afterwards."
+  - "routing_retries/run.rs and fallback_attempts/engine.rs are long files; keep the changed lines in place and put the new code in the new cooldown.rs files."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

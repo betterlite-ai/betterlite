@@ -1,0 +1,185 @@
+id: B10483
+title: Rerank, search and decisions requests carrying user_config run on a router built from that config
+description: >-
+  LiteLLM's rerank route reads the body into the data and hands it to route_request with route type arerank
+  (rerank_endpoints/endpoints.py L27-L136). The search route (search_endpoints/endpoints.py L17-L238) and the decisions
+  and systemone routes (decisions_endpoints/endpoints.py L107-L258) read the body too and hand it to
+  base_process_llm_request, which calls route_request. Its user_config branch (route_llm_request.py L513-L514) comes
+  after the api_key or api_base branch and runs with or without a proxy router: `_route_user_config_request` (L38-L50)
+  builds a Router from the config's Router.__init__ keys and calls `getattr(user_router, route_type)(**data)`. The
+  Router answers all four route types. arerank (router.py L4912-L4931) picks one of the user's deployments with
+  retries and fallbacks. asearch goes through SearchAPIRouter over the Router's own search_tools (search_api_router.py
+  L117-L249), which Router.__init__ stores exactly as given (router.py L937). adecisions and asystemone go through
+  _dispatch_generic_call_type (L2088-L2096). betterlite has no user_config branch on these routes: B085's rerank
+  handler (api/rerank_routes/handler.rs, `execute`) sends the hooked data to the router side or the SDK with
+  user_config left in the kwargs, and B8634's search and decisions dispatch (app/inference/search_routes) does the
+  same. B10467 builds the per-request router; this task runs the branch on it for these four route types. Paths
+  without a crate are under crates/betterlite-server/src/.
+
+
+  Search tools on the user router. B10467's builder writes every kept key except model_list under router_settings,
+  where the config crate does not read search_tools, and RouterParts::from_config leaves search_tools empty
+  (betterlite-router-ports proxy_router/parts.rs L37), so a user router has no search tools. In
+  app/inference/user_router.rs take `search_tools` out of the kept config before the document is written, the way
+  B10467 takes cache_responses out, and set RouterParts.search_tools from it before ProxyRouter::build. The conversion
+  is a new `search_tools_from_value` in betterlite-router's search_tool_routing/entry.rs that keeps each listed tool as
+  Router.__init__ keeps it: search_tool_id, search_tool_name, litellm_params with search_provider, api_key, api_base
+  and every other key in `extra`, and search_tool_info, none of them required. A search_tools value that is not a list,
+  or an item that is not an object, is UserConfigRefusal::Invalid naming search_tools (docs/compatibility.md). The
+  startup parser (crates/betterlite/src/db_object_sync/search_tools/parse.rs) validates entries and resolves secrets
+  for config.yaml, which LiteLLM's Router does not do for a user router, so it stays as it is.
+
+
+  Rerank. RerankRouteState gets `user_router: Arc<dyn UserRouterPorts<dyn RerankRouter>>` (betterlite-core
+  api::user_router_ports, B10467), and routes/rerank.rs passes it. B10481 lands first and gives the route its
+  production preparation and HandlerHooks; keep them as they are. In handler.rs `execute`, after the pre-call hook and
+  before rerank_args: when the hooked data has `user_config` and has neither `api_key` nor `api_base`, remove
+  user_config, call for_config with it, and run the returned port's arerank with the args built from the rest. This
+  runs whether state.router is Some or None. A refusal becomes a RerankFailure (failure.rs) with the refusal's status
+  (400 for Invalid, 500 for Build), its message and param, and the error type openai_error_type_for gives that status,
+  so the failure hook and the answer run as for any other failure. In app/inference/user_router/rerank.rs (declare it in
+  user_router.rs), UserRouterSource implements `UserRouterPorts<dyn RerankRouter>` with UserRouterSource::build and
+  B8636's RerankRouter impl (app::inference::route_ports) over the user RouterCalls' single calls; if that impl reads
+  its RouterCalls from the state, change its constructor to take the RouterCalls it runs on. The port holds the user
+  router's handles and drops with the answer.
+
+
+  Search and decisions. In app::inference::search_routes, B8634's SearchPipeline::dispatch and DecisionDispatch::dispatch
+  get the same branch before their router and no-router choice: when the data has user_config and neither api_key nor
+  api_base, take a copy of the data without user_config, build the user router with UserRouterSource::build, and make
+  the call B8634 makes for that route type (asearch, adecisions or asystemone) through the user RouterCalls'
+  call_types instead of the startup ones. Build one UserRouterSource where B8634 builds the two dispatch values and
+  share it. The search route's tool match and its key and team checks still read the proxy's tools before dispatch,
+  as LiteLLM's endpoint runs them before route_request. A refusal answers the route's own error, ProxyHookError for
+  search and DecisionsRouteError for decisions, with the refusal's status and message.
+
+
+  Tests. api::rerank_routes::tests::user_config (tests/user_config.rs, declared in tests.rs) over a fake
+  UserRouterPorts that records the config it gets and hands back a recording RerankRouter: the config reaches
+  for_config and the port gets the args without user_config; the state's router and sdk get nothing; with router None
+  the branch still runs; api_key or api_base in the body skips the branch; an Invalid refusal answers 400 with its
+  message and runs the failure hook. app::inference::user_router::rerank::tests over a ServerState from a config.yaml
+  against betterlite_http_fixture mock upstreams: a rerank through the source's port for a cohere row the user_config
+  lists on mock A reaches mock A with the row's api_key while config.yaml's row of the same model_name on mock B gets
+  nothing. app::inference::search_routes::tests::user_config (search_routes/tests/user_config.rs, declared in
+  search_routes/tests.rs): a search whose user_config lists tool `web` on mock A reaches mock A with the user's key
+  while config.yaml's `web` on mock B gets nothing; a decisions call whose user_config row sits on mock A reaches mock
+  A; a user_config without search_tools answers the search failure for a tool missing from the router's list with no
+  upstream request; search_tools that is not a list answers 400. betterlite-router search_tool_routing::tests named
+  `from_value_`: every litellm_params key is kept, a tool without search_provider is kept, and a non-list value is
+  refused.
+
+
+  HTTP cases in tools/oracle/cases/routing/user-config-ops/, kind http_scenario, each with general_settings master_key
+  sk-test and allow_client_side_credentials true. A request body cannot name the mock upstream, so each user entry
+  leaves api_base out and the provider's env default points at the mock. rerank-user-router.yaml: config row
+  rerank-group `{model: cohere/rerank-english-v3.0, api_base: "{{upstream}}/config", api_key: sk-config}`,
+  environment_variables COHERE_API_BASE "{{upstream}}/env"; POST /v1/rerank with model rerank-group, query, two
+  documents and a user_config whose model_list has rerank-group as `{model: cohere/rerank-english-v3.0, api_key:
+  sk-user}`; the mock answers a Cohere rerank body; compare status, the body and the upstream path, method,
+  authorization and body. search-user-router.yaml: config search_tools `[{search_tool_name: web, litellm_params:
+  {search_provider: serper, api_key: sk-config, api_base: "{{upstream}}/config"}}]`, environment_variables
+  SERPER_API_BASE "{{upstream}}/env"; POST /v1/search/web with a query and a user_config whose search_tools has `web`
+  as `{search_provider: serper, api_key: sk-user}`; the mock answers a Serper body; compare status, the body and the
+  upstream path, method, x-api-key and body. systemone-user-router.yaml: config row decider `{model:
+  hosted_vllm/decider, api_base: "{{upstream}}/config"}`, environment_variables HOSTED_VLLM_API_BASE
+  "{{upstream}}/env"; POST /systemone with model decider, the SystemOne state and questions B8634's
+  self-hosted-compatible/media/decisions case sends, and a user_config whose decider row is `{model:
+  hosted_vllm/decider}`; compare status, the body and the upstream path and body.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/rerank_routes.rs
+    - crates/betterlite-server/src/api/rerank_routes/handler.rs
+    - crates/betterlite-server/src/api/rerank_routes/failure.rs
+    - crates/betterlite-server/src/api/rerank_routes/tests.rs
+    - crates/betterlite-server/src/api/rerank_routes/tests/**
+    - crates/betterlite-server/src/routes/rerank.rs
+    - crates/betterlite-server/src/app/inference/user_router.rs
+    - crates/betterlite-server/src/app/inference/user_router/rerank.rs
+    - crates/betterlite-server/src/app/inference/user_router/rerank/**
+    - crates/betterlite-server/src/app/inference/route_ports.rs
+    - crates/betterlite-server/src/app/inference/route_ports/**
+    - crates/betterlite-server/src/app/inference/search_routes.rs
+    - crates/betterlite-server/src/app/inference/search_routes/**
+    - crates/betterlite-router/src/search_tool_routing/entry.rs
+    - crates/betterlite-router/src/search_tool_routing/tests.rs
+    - tools/oracle/cases/routing/user-config-ops/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
+    why: _route_user_config_request builds the Router, calls the route type's method on it and discards it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L516
+    why: The user_config branch's place after api_key or api_base, with or without a proxy router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rerank_endpoints/endpoints.py#L27-L136
+    why: The rerank route copies the body into the data it hands route_request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L17-L238
+    why: The search route matches the tool on the proxy router, then hands the body to base_process_llm_request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/decisions_endpoints/endpoints.py#L107-L258
+    why: The decisions and systemone routes hand the body to base_process_llm_request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4912-L4931
+    why: Router.arerank runs the user's deployments with retries and fallbacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2083-L2096
+    why: asearch, adecisions and asystemone on the user router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L937
+    why: Router.__init__ keeps search_tools as given, with no parse and no secret lookup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L117-L249
+    why: The user router searches only its own tools and fails a tool without search_provider at call time.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rerank_api/main.py#L203-L232
+    why: Cohere rerank reads COHERE_API_BASE when the row has no api_base, which the rerank case relies on.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/serper/search/transformation.py#L71-L90
+    why: Serper reads SERPER_API_BASE when the tool has no api_base, which the search case relies on.
+dod:
+  - text: >-
+      A rerank whose data carries user_config and no api_key or api_base runs on the port UserRouterPorts builds from
+      that config, with or without a proxy router, and a refusal answers its status through the failure hook.
+    proof: [rerank-branch, rerank-port, oracle]
+  - text: >-
+      Search, decisions and systemone calls carrying user_config run on the user router's call types, and the user
+      router searches the search_tools its config lists.
+    proof: [search-branch, tools-from-value, oracle]
+  - text: The rerank, route port, search and user router tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: rerank-branch
+      why: The rerank handler ignores user_config, keeps it in the args, or calls the proxy's router or the SDK.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::tests::user_config::/)'
+    - id: rerank-port
+      why: The source has no rerank port, or the port runs on the proxy router.
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/user-config-ops)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::user_router::rerank::tests::/)'
+    - id: search-branch
+      why: Search or decisions ignore user_config, or the user router has no search tools.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::search_routes::tests::user_config::/)'
+    - id: tools-from-value
+      why: The search tool conversion drops keys, requires fields LiteLLM's Router does not, or takes a non-list.
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^search_tool_routing::tests::from_value_/)'
+    - id: regressions
+      why: The new state field, the builder change or the dispatch branch broke a neighbor's tests.
+      run: >-
+        grep -q 'search_tools_from_value' crates/betterlite-server/src/app/inference/user_router.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::/) | test(/^app::inference::route_ports::/) | test(/^app::inference::search_routes::/) | test(/^app::inference::user_router::/)'
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^search_tool_routing::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/user-config-ops/rerank-user-router.yaml
+  - tools/oracle/cases/routing/user-config-ops/search-user-router.yaml
+  - tools/oracle/cases/routing/user-config-ops/systemone-user-router.yaml
+deviations: []
+out_of_scope:
+  - "The user router itself (key filter, the os.environ/ and Redis refusals, the config load, the build), UserRouterSource and the core port: B10467. The MessagesCallSteps routes: B10433. Pass-through and vector store search and create: B10458. Video and containers: B10459. Vector store update: B10484."
+  - "Batches, files, fine-tuning and the A2A send: their handlers run common_processing_pre_call_logic and then call the router or the SDK themselves, never route_request (batches_endpoints/endpoints.py L263-L490, openai_files_endpoints/files_endpoints.py L1060-L1180, fine_tuning_endpoints/endpoints.py L125-L175, agent_endpoints/a2a_endpoints.py L782-L880), so user_config never reaches the branch there."
+  - "The other route_request branches of the search and decisions dispatch (override merge, model not found): B8634 as it is written."
+  - "Skills and interactions: list, get and delete skill read a JSON body and create skill reads a form (anthropic_endpoints/skills_endpoints.py L89-L178, L187-L504), and create interaction reads the body (google_endpoints/endpoints.py L220-L305), all into base_process_llm_request, so user_config reaches route_request there; but B994, B995 and B3507 port none of route_request and the router has no skills or interactions executors, so the branch has nothing to run on. Unowned; it needs those routes on the call steps first. OCR (ocr_endpoints/endpoints.py L262-L340, B092) is in the same state."
+pitfalls:
+  - "Remove user_config after the pre-call hook, not before: LiteLLM pops it inside route_request, so the hooks still see it."
+  - "Read api_key and api_base on the data the hook returned; with either one route_request takes its first branch and leaves user_config in the data."
+  - "B10467's step 3 refuses os.environ/ values anywhere in the kept config, search_tools included, before search_tools_from_value runs; never look secrets up in the conversion."
+  - "A tool without search_provider stays in the list; the routing answers 'search_provider not found in litellm_params' at call time, as SearchAPIRouter does."
+  - "The user RouterGeneric answers adecisions and asystemone only with the executors the proxy's list has; B10467's split function gives both routers the same list."
+  - "Build the user router per request and keep it out of B8634's dispatch values and the rerank route state; only the source is shared."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

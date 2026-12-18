@@ -1,0 +1,13 @@
+id: B10460
+milestone: M8 platform
+title: Each router chat attempt reads the provider default key, base and organization through the secret lookup
+status: todo
+depends_on: [B9946, B10418, B10205, B8610]
+file: tasks/B10460-router-attempts-read-default-keys.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

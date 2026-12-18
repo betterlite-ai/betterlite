@@ -1,0 +1,147 @@
+id: B10446
+title: A routing_strategy or routing_strategy_args update re-inits the running router's selectors and services, for the strategies startup accepts
+description: >-
+  LiteLLM's update_settings (router.py L12227-L12291) runs routing_strategy_init when routing_strategy changes
+  (L1446-L1474): it unregisters the default and override selectors, builds the new strategy's selector over the router
+  cache (_build_strategy_selector, L1338-L1380), or applies lar1, and then rebuilds the routing groups with their own
+  selectors (_init_routing_groups, L1475-L1548). A routing_strategy_args change alone rebuilds the default selector
+  with the new args and keeps the previous one when they do not validate (_apply_updated_routing_strategy_args,
+  L1409-L1444). The selectors' state lives in the router cache, so a selector built later reads what an earlier one of
+  the same kind wrote. betterlite has the pieces: B395's StrategyDispatch (crates/betterlite-router/src/
+  strategy_dispatch/service.rs) ports init, apply_updated_args and build_group_selector, and B10424 builds one service
+  per stateful strategy in StrategyState (crates/betterlite-server/src/routing/router_core/strategy_state.rs). But
+  LiveSettingsTarget (crates/betterlite/src/deployment_sync/router_port/settings.rs) only validates the strategy and
+  its args, so a running router keeps the strategy it booted with. This task makes a switch reach the selection and
+  the services. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  One accept rule. Startup refuses every routing_strategy but simple-shuffle (server/chat_setup.rs
+  reject_other_strategies, L240-L247, ChatSetupError::RoutingStrategy). Move that rule once into
+  crates/betterlite-router/src/strategy_dispatch/accepted.rs (declare it in strategy_dispatch.rs) as `pub fn
+  accepted(strategy: RoutingStrategy) -> Result<(), StrategyDispatchError>`, refusing with a new
+  `StrategyDispatchError::NotAccepted { strategy }`;
+  chat_setup calls it through routing/strategy_dispatch.rs strategy_from_config and keeps its ChatSetupError, and
+  LiveSettingsTarget's init_routing_strategy and apply_lar1 call it too, so a runtime switch accepts exactly the
+  strategies startup accepts and a refused one fails its pair with RouterSettingsError::Target, keeping the previous
+  strategy. B10431 later widens this one function, and the loggers follow a runtime switch there.
+
+
+  Recording the switch. AppliedSettings (B10438, betterlite-router router_runtime_settings/applied.rs) gains
+  `strategy: Option<AppliedStrategy>`, the RoutingStrategy and its SelectorArgs, built in from_values from
+  RouterRuntimeSettings.values (routing_strategy and routing_strategy_args), never from state the per-call
+  LiveSettingsTarget keeps, so a router the sync rebuilds gets the same value on the next publish.
+
+
+  Applying it. Every StrategyDispatch the selection keeps (B8630's selection adapter in
+  crates/betterlite-router-ports/src/completion_ports and B8631's in call_ports; grep for StrategyDispatch and apply
+  each the same way) remembers the AppliedStrategy and the routing groups Arc (B10447's RouterIndexes) its dispatch
+  reflects, and before a selection compares them by value and by Arc::ptr_eq with the current router's. On a
+  difference it applies them once, in completion_ports/strategy_switch.rs (one function both adapters call): `init`
+  for a new strategy (lar1 through its own apply), else `apply_updated_args`, where KeptPrevious keeps the old selector
+  and logs LiteLLM's "Invalid routing_strategy_args ... keeping the previous ones" line; then build_group_selector for
+  each group of the current RoutingGroupIndex. Two concurrent calls apply one change once, and no lock is held across
+  an await. The adapter then hands the dispatch's new SelectorState to a `SelectorChanges` seam it takes in its
+  constructor.
+
+
+  Services. The server implements SelectorChanges in routing/router_core/strategy_state/switch.rs (declare it in
+  strategy_state.rs): StrategyState builds the service of a stateful strategy the first time a selector of that kind
+  appears, once per kind, over the same router cache stores as B10424's startup ones, so a switch to
+  latency-based-routing reads the samples an earlier latency selector wrote. StrategyState keeps each kind behind its
+  own lock-free cell, and RouterServices reads StrategyState on every call (latency, usage, usage_v2, cost and
+  least_busy), so a service built after startup reaches the strategy arms. A service stays built after its strategy
+  retires.
+
+
+  Tests. completion_ports tests named `strategy_switch_`: an applied latency-based-routing re-inits the adapter's
+  dispatch once across two calls, an args-only change rebuilds the default selector and keeps the previous one for
+  args that do not validate, a new routing groups Arc rebuilds the group selectors, and a rebuilt router with the same
+  applied values triggers nothing. deployment_sync router_port tests named `strategy_switch_`: a database row naming a
+  strategy startup refuses fails its pair with the accept error and leaves the router's applied strategy as it was,
+  and one naming simple-shuffle lands in the applied value. strategy_dispatch tests named `accepted_` cover the rule.
+  routing::router_core tests named `strategy_switch_`: over a ServerState whose router's applied value names
+  latency-based-routing (set through AppliedSettings::from_values), StrategyState builds the latency service once
+  and a selection over two deployments whose latency samples were seeded picks the faster one.
+scope:
+  paths:
+    - crates/betterlite-router/src/strategy_dispatch.rs
+    - crates/betterlite-router/src/strategy_dispatch/accepted.rs
+    - crates/betterlite-router/src/strategy_dispatch/error.rs
+    - crates/betterlite-router/src/strategy_dispatch/tests.rs
+    - crates/betterlite-router/src/strategy_dispatch/tests/**
+    - crates/betterlite-router/src/router_runtime_settings/applied.rs
+    - crates/betterlite-router/src/router_runtime_settings/tests.rs
+    - crates/betterlite-router/src/router_runtime_settings/tests/**
+    - crates/betterlite-router-ports/src/completion_ports.rs
+    - crates/betterlite-router-ports/src/completion_ports/**
+    - crates/betterlite-router-ports/src/call_ports.rs
+    - crates/betterlite-router-ports/src/call_ports/**
+    - crates/betterlite/src/deployment_sync/router_port/settings.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests/**
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/routing/router_core/**
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12227-L12291
+    why: update_settings runs the strategy init only when the strategy changed, and the args update otherwise.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1338-L1474
+    why: Building and retiring selectors, the args rebuild and routing_strategy_init.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1475-L1548
+    why: The routing groups and their selectors are rebuilt after a strategy change.
+dod:
+  - text: >-
+      Startup and the runtime switch accept routing strategies through one function, and a refused strategy fails its
+      update pair and keeps the router's strategy.
+    proof: [accept-tests, sync-tests]
+  - text: >-
+      A strategy, args or routing groups change reaches every selection StrategyDispatch once, through init, the args
+      rebuild or the group selectors, and invalid args keep the old selector.
+    proof: [adapter-tests]
+  - text: >-
+      The server builds a missing strategy service once per kind, RouterServices reads it per call, and a switched
+      router selects with the new strategy.
+    proof: [server-tests]
+  - text: The router settings, strategy dispatch, chat setup, sync, adapter and server routing tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: accept-tests
+      why: startup and the runtime path do not share one accept rule
+      run: test -z "$(grep -n 'fn reject_other_strategies' crates/betterlite-server/src/server/chat_setup.rs)" && test -s crates/betterlite-router/src/strategy_dispatch/accepted.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^strategy_dispatch::/) & test(/accepted_/)'
+    - id: sync-tests
+      why: the sync still only validates the strategy, or a refused one changes the router
+      run: grep -q 'accepted' crates/betterlite/src/deployment_sync/router_port/settings.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::router_port::/) & test(/strategy_switch_/)'
+    - id: adapter-tests
+      why: the selection keeps its boot strategy, re-inits on every call or after a rebuild, or drops the old selector for invalid args
+      run: test -s crates/betterlite-router-ports/src/completion_ports/strategy_switch.rs && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) & test(/strategy_switch_/)'
+    - id: server-tests
+      why: a switched strategy has no service, or the strategy arms never see one built after startup
+      run: test -s crates/betterlite-server/src/routing/router_core/strategy_state/switch.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::/) & test(/strategy_switch_/)'
+    - id: regressions
+      why: the moved accept rule, the recorded strategy or the selector changes broke an existing test
+      run: >-
+        test -s crates/betterlite-router/src/strategy_dispatch/accepted.rs
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_runtime_settings::/) | test(/^strategy_dispatch::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::/)'
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) | test(/^call_ports::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^routing::router_core::/) | test(/^app::inference::router_completion::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Widening the accept rule to every strategy, the selector loggers and the least-busy counts, which must follow a runtime switch: B10431, which depends on this task."
+  - "StrategyDispatch itself: B395. The startup services: B10424. The applied value and publish: B10438. The swappable routing group index: B10447."
+  - "An HTTP case through /config/update: the booted oracle proxy reaches the database sync only through the lifespan's sync wiring, as for B10438."
+pitfalls:
+  - "LiteLLM compares the normalized strategy with the one before the update and inits only on a change, so a row that repeats the current strategy with new args takes the args path, never init."
+  - "A rebuilt ProxyRouter starts with an empty applied value until the sync publishes again; compare by value, never by a counter, so the rebuild alone changes nothing."
+  - "A service is per strategy kind, keyed by model group inside the cache, so a group selector and the default selector of one kind share one service."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

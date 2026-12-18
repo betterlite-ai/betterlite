@@ -1,0 +1,13 @@
+id: B10426
+milestone: M8 platform
+title: The token counter and the completion model sets read the live cost map
+status: todo
+depends_on: [B10410, B10411, B10412, B10413, B10406]
+file: tasks/B10426-live-token-counter-and-completion-sets.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,13 @@
+id: B10427
+milestone: M8 platform
+title: The last private cost-map copies and catalog holders read the one live store
+status: todo
+depends_on: [B10410, B10411, B10412, B8613, B8891]
+file: tasks/B10427-live-catalog-private-copies.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

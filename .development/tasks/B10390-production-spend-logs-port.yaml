@@ -187,7 +187,7 @@ deviations: []
 out_of_scope:
   - "The runtime's usage queues, pricing, statement limits and SpendRuntimeSlot: B10389. SpendFlushParts and attach_flush: B10381."
   - "Installing the runtime, attaching its parts and passing this port to ProductionShutdown: B10388. Passing it to JobBodyInputs.spend_flush.logs: B10387."
-  - "Filling the turns, baseline and funnel queues at request time: not planned yet (B10389 notes)."
+  - "Filling the turns and baseline queues at request time: not planned yet (B10389 notes). Recording into the funnel queue this job drains: B10408."
   - "update_spend_logs' external post: no caller at the pin, since db_writer_client is never assigned."
 pitfalls:
   - "Never hand runtime.shutdown_signal to the job; the drain runs after it is cancelled and every batch would be requeued."

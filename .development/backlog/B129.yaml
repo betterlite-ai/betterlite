@@ -2,7 +2,7 @@ id: B129
 milestone: M8 platform
 title: Secret managers
 status: todo
-depends_on: [B8500, B8610]
+depends_on: [B8500, B8610, B10441]
 file: tasks/B129-secret-resolution-http.yaml
 covers:
   - "litellm/secret_managers/main.py"

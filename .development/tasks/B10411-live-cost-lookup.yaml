@@ -1,0 +1,194 @@
+id: B10411
+title: CostService, its price lookup and Vertex pricing read the live cost map and drop their caches on a swap
+description: >-
+  Spend pricing runs through the server's CostService (SpendPricingSource, spend/runtime/pricing.rs L30), and its
+  CatalogLookup (betterlite-core cost/completion/lookup.rs) holds a ModelCostMap and a catalog built once from the
+  bundled asset (state/cost_service.rs L58-L75). B10410 makes Shared.model_cost the store the reload swaps, but this
+  slot still reads the copy it was built with, so a reloaded price never reaches a charge. LiteLLM swaps
+  litellm.model_cost and clears the model info LRU caches in the same step (adopt_model_cost_map,
+  get_model_cost_map.py L562-L563, and _invalidate_model_cost_lowercase_map, utils.py L5576-L5588), so the next
+  cost call reads the new price.
+
+
+  Per-snapshot values. Add `CatalogDerived<T>` in a new crates/betterlite-models/src/source/derived.rs (`pub mod
+  derived;` in source.rs): a Mutex over the last snapshot and the value built from it, with `pub fn get<F>(&self,
+  snapshot: &Arc<CatalogSnapshot>, build: F) -> Arc<T>` where `F: FnOnce(&CatalogSnapshot, Option<&T>) -> T`. It
+  returns the kept value while `Arc::ptr_eq` holds and builds a new one after a swap, handing the builder the previous
+  value, so a reader that derives an index or a cache from the map pays for it once per reload, not per call, and a
+  reader that keeps LiteLLM's append-only provider sets (B10412) can union the new map into the old sets. The lookup
+  caches below ignore the previous value, which is LiteLLM's cache_clear. B10412 and B10413 use it for their derived
+  readers.
+
+
+  The lookup. CatalogLookup keeps `pub model_cost: Arc<CatalogStore>` in place of `map` and `catalog`, and its caches
+  (`cache`, `full_cache` and `keys`) move into one value kept in a `CatalogDerived`, rebuilt empty at the configured
+  sizes when the snapshot changes. That is LiteLLM's cache_clear on adopt. `CatalogLookup::live(model_cost, settings)`
+  builds it over a shared store; `new(model_cost_bytes, catalog, settings)` and `with_model_info` keep their arguments
+  and wrap them in a private store, so the SDK, the oracle helpers and the proxy router keep what they read today.
+  Every method that reads the map loads the snapshot once per call. `resolution` takes the loaded snapshot,
+  `resolution<'call>(&'call self, snapshot: &'call CatalogSnapshot) -> ResolutionContext<'call>`, since a context
+  borrows the catalog from the snapshot and the name sets and environment from the lookup's settings; its callers load
+  once and pass it: betterlite-core cost/completion resolver.rs and
+  tool_source.rs; betterlite-server api/vector_store_routes/sdk.rs, cost_estimate_route/deployments.rs,
+  cost_service.rs, cost_service/response.rs, passthrough_runtime/media.rs,
+  proxy_logging/adapters/limiter/legacy/ports.rs, proxy_logging/session_hooks/router_ports.rs,
+  proxy_logging/v3_limiter/hook_ports/estimation_ports.rs and router_ports.rs, proxy_router/source.rs,
+  routes/tag_writes.rs and savings.rs; betterlite-router-ports proxy_router/build.rs, model_info.rs and router.rs;
+  betterlite deployment_sync/router_port/catalog.rs and lifespan/production/router.rs; betterlite-python
+  cost/engine.rs, cost_extra/engine.rs and rag_calls/cost.rs. lookup.rs is at 291 of its 300 lines, so the cache
+  value and its rebuild go in a new lookup/caches.rs (`mod caches;` in lookup.rs).
+
+
+  The server slot and the spend pricing. B10389 turns state/cost_service.rs into `build_cost_service(config,
+  CostInputs { environment, bundled_catalog, http }, database)`, called by Slot::new with Shared's fields and by
+  B10388's spend step (crates/betterlite/src/lifespan/startup/spend.rs) with the chat executor's. CostInputs takes
+  `model_cost: &Arc<CatalogStore>` in place of `bundled_catalog`, build_cost_service builds the lookup with
+  `CatalogLookup::live(Arc::clone(model_cost), settings)` and stops reading the bundled asset, so SlotError::Bundled
+  goes, and both callers pass the one store. The slot's CostService and the spend runtime's then price from the swapped
+  map.
+
+
+  Vertex pricing. betterlite-provider pricing/google.rs parses the whole bundled catalog on every Vertex call
+  (`vertex_route` L58-L60 and `bundled_delegate` L163-L166, "the pricing seam hands the policy no lookup"). Give the
+  seam the catalog: `TokenPriceRequest` and `CharacterPriceRequest` (betterlite-core cost/call_price/policy.rs) gain
+  `catalog: &'request ModelCatalog`, `ProviderPricePolicy::vertex_route` gains a `catalog: &ModelCatalog` argument, and
+  call_price's providers fill both from the snapshot the call loaded. google.rs reads that catalog and parses nothing.
+  The SDK's engine passes the catalog its lookup holds.
+
+
+  The v3 limiter's estimation port. proxy_logging/v3_limiter/hook_ports/estimation_ports.rs builds its own
+  OwnedResolution over a fresh bundled parse (L41-L53) and a CompletionCatalog from it (L60-L66). It takes the store
+  where the server builds it, loads per call, and keeps its CatalogCapabilities in a CatalogDerived over the snapshot.
+
+
+  Tests. In betterlite-models source/derived/tests.rs (names start with `derived_`): get builds once while the snapshot
+  stays, builds again after `store` swaps it, and two readers of one store share the rebuilt value. In betterlite-core
+  cost/completion/tests/lookup.rs (names start with `live_lookup_`): a live lookup answers a model's price from a
+  swapped map, a model only in the old map is unmapped after the swap, and a cached model info entry is gone after the
+  swap. In betterlite-server cost_service/tests.rs, `cost_follows_a_swapped_cost_map`: a CostService over a shared
+  store prices one call at the old input_cost_per_token, then at the new one after `store`. In betterlite-provider
+  pricing/google/tests.rs, `vertex_pricing_reads_the_request_catalog`: a Vertex model only in the request's catalog
+  gets a route and a price, and one missing from it answers UnavailableAdapter. In
+  proxy_logging/v3_limiter/tests.rs, `estimation_follows_a_swapped_cost_map`: a text model only in the swapped map is
+  treated as a text completion model.
+scope:
+  paths:
+    - crates/betterlite-models/src/source.rs
+    - crates/betterlite-models/src/source/derived.rs
+    - crates/betterlite-models/src/source/derived/**
+    - crates/betterlite-core/src/cost/completion/lookup.rs
+    - crates/betterlite-core/src/cost/completion/lookup/**
+    - crates/betterlite-core/src/cost/completion/resolver.rs
+    - crates/betterlite-core/src/cost/completion/tool_source.rs
+    - crates/betterlite-core/src/cost/completion/tests.rs
+    - crates/betterlite-core/src/cost/completion/tests/**
+    - crates/betterlite-core/src/cost/call_price.rs
+    - crates/betterlite-core/src/cost/call_price/**
+    - crates/betterlite-provider/src/pricing.rs
+    - crates/betterlite-provider/src/pricing/google.rs
+    - crates/betterlite-provider/src/pricing/google/tests.rs
+    - crates/betterlite-provider/src/pricing/tests.rs
+    - crates/betterlite-server/src/state/cost_service.rs
+    - crates/betterlite-server/src/cost_service.rs
+    - crates/betterlite-server/src/cost_service/**
+    - crates/betterlite-server/src/cost_estimate_route/deployments.rs
+    - crates/betterlite-server/src/cost_estimate_route/deployments/**
+    - crates/betterlite-server/src/cost_estimate_route/testing.rs
+    - crates/betterlite-server/src/api/vector_store_routes/sdk.rs
+    - crates/betterlite-server/src/passthrough_runtime/media.rs
+    - crates/betterlite-server/src/passthrough_runtime/tests/cost_ports.rs
+    - crates/betterlite-server/src/vertex_passthrough_routes.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/ports.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/router_ports.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/estimation_ports.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/router_ports.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/tests.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/tests/**
+    - crates/betterlite-server/src/proxy_router/source.rs
+    - crates/betterlite-server/src/routes/tag_writes.rs
+    - crates/betterlite-server/src/savings.rs
+    - crates/betterlite-router-ports/src/proxy_router/build.rs
+    - crates/betterlite-router-ports/src/proxy_router/model_info.rs
+    - crates/betterlite-router-ports/src/proxy_router/router.rs
+    - crates/betterlite/src/deployment_sync/router_port/catalog.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests.rs
+    - crates/betterlite/src/lifespan/production/router.rs
+    - crates/betterlite/src/lifespan/startup/spend.rs
+    - crates/betterlite/src/lifespan/startup/spend/**
+    - crates/betterlite-python/src/cost/engine.rs
+    - crates/betterlite-python/src/cost/engine/tests.rs
+    - crates/betterlite-python/src/cost_extra/engine.rs
+    - crates/betterlite-python/src/rag_calls/cost.rs
+    - crates/betterlite-server-passthrough/src/media_relay_logging/tests/listen_services.rs
+    - tools/oracle/src/helpers/core_ops/call_price.rs
+    - tools/oracle/src/helpers/core_ops/b9966.rs
+    - tools/oracle/src/helpers/core_ops/media_relay_logging/services.rs
+    - tools/oracle/src/helpers/core_ops/response_charge/frame.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L556-L567
+    why: The swap assigns litellm.model_cost and invalidates the derived caches in one step.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5563-L5599
+    why: The invalidation clears _cached_get_model_info and _cached_get_model_info_helper and the lowercase key map.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8614-L8623
+    why: The periodic check adopts the refetched map that later cost calls read.
+dod:
+  - text: CatalogDerived keeps one value per snapshot and rebuilds it after a swap.
+    proof: [derived-values]
+  - text: A live CatalogLookup answers from the snapshot it loads per call and starts with empty model info caches after a swap, and every resolution caller passes the loaded snapshot.
+    proof: [live-lookup, cost-regression]
+  - text: The server's CostService and B10388's spend pricing build their lookup over the one store and read no bundled asset, so a swapped price reaches the next charge.
+    proof: [cost-follows-swap, no-asset-read]
+  - text: Vertex pricing and the v3 limiter's estimation port read the catalog the call loaded instead of parsing the bundled one.
+    proof: [vertex-pricing, estimation-follows-swap, no-asset-read]
+checks:
+  mutants_tests: 'test(/^source::derived::/) | test(/^cost::/) | test(/^pricing::/) | test(/^cost_service::/) | test(/^cost_estimate_route::/) | test(/^savings::/) | test(/^spend::/) | test(/^proxy_logging::/) | test(/^proxy_router::/) | test(/^passthrough_runtime::/) | test(/^routes::tag_writes/) | test(/^api::vector_store_routes::/) | test(/^vertex_passthrough_routes::/) | test(/^deployment_sync::/) | test(/^lifespan::production::/) | test(/^lifespan::startup::/) | test(/^cost_extra::/) | test(/^rag_calls::/)'
+  optional:
+    - mutants
+  commands:
+    - id: derived-values
+      why: the per-snapshot value is rebuilt on every call or kept across a swap
+      run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^source::derived::tests::derived_/)'
+    - id: live-lookup
+      why: the lookup keeps its build-time map or keeps model info cached across a swap
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^cost::completion::tests::lookup::live_lookup_/)'
+    - id: cost-follows-swap
+      why: the server's CostService still prices from the copy it was built with
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::tests::cost_follows_a_swapped_cost_map$/)'
+    - id: vertex-pricing
+      why: Vertex pricing still parses the bundled catalog or ignores the request's
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^pricing::google::tests::vertex_pricing_reads_the_request_catalog$/)'
+    - id: estimation-follows-swap
+      why: the estimation port keeps its own bundled parse
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::v3_limiter::tests::estimation_follows_a_swapped_cost_map$/)'
+    - id: no-asset-read
+      why: the cost slot, Vertex pricing or the estimation port still read the bundled asset
+      run: >-
+        test -z "$(git grep -n 'BundledCatalog' -- crates/betterlite-server/src/state/cost_service.rs crates/betterlite-provider/src/pricing/google.rs crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/estimation_ports.rs)"
+        && grep -q 'pub model_cost: Arc<CatalogStore>' crates/betterlite-core/src/cost/completion/lookup.rs
+    - id: cost-regression
+      why: the lookup or pricing change broke the cost, savings, estimate, limiter, router or SDK tests that read them
+      run: >-
+        grep -q 'pub model_cost: Arc<CatalogStore>' crates/betterlite-core/src/cost/completion/lookup.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^cost::/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^pricing::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::/) | test(/^cost_estimate_route::/) | test(/^savings::/) | test(/^spend::/) | test(/^proxy_logging::/) | test(/^proxy_router::/) | test(/^passthrough_runtime::/) | test(/^routes::tag_writes/) | test(/^api::vector_store_routes::/) | test(/^vertex_passthrough_routes::/)'
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::/) | test(/^lifespan::production::/) | test(/^lifespan::startup::/)'
+        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^cost::/) | test(/^cost_extra::/) | test(/^rag_calls::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The store, its seeding and the per-call readers: B10410."
+  - "The proxy router's own registry and lookup: B10428 reseeds it and moves its lookup onto the store; until then it keeps CatalogLookup::new over the bundled bytes."
+  - "Holders of the catalog in route, auth and budget state and the provider model sets: B10412. Runtimes, the tokenizer and the remaining private bundled copies: B10413."
+pitfalls:
+  - "prefetch_model_info awaits between reading and writing the caches; take the Arc of the cache value before the await and never hold the CatalogDerived lock across it."
+  - "with_cache sets the configured cache size; the rebuild after a swap must keep that size, not ModelInfoCache::new(0)."
+  - "raw_cost_map_entry reads self.map.entries; after the change it reads the loaded snapshot's cost_map, which B10410 fills from the same bytes as the catalog."
+  - "The proxy router calls CatalogLookup::new; keep its private store there instead of passing Shared.model_cost, or the router's resolution and its own registry disagree."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

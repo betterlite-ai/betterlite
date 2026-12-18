@@ -1,0 +1,13 @@
+id: B10520
+milestone: M8 platform
+title: The fine-tuning wire dispatch moves to betterlite-provider, and a vertex_ai create reaches Vertex
+status: todo
+depends_on: [B7874, B1384]
+file: tasks/B10520-fine-tuning-dispatch-in-provider.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

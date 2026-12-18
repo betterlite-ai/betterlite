@@ -10,14 +10,21 @@ description: >-
   B8399 already installs configured hooks in callback-list order and B8742 calls it
   before the listener opens; do not register another callback list or HTTP route.
 
-  The architect must install the shared name and dispatch entries before this task:
-  callback_settings accepts detect_prompt_injection in callbacks only, keeping it out
-  of the 73 logging names and unsupported in success_callback/failure_callback. The callback logger
-  resolver answers Ok(None) for that hook name, and app::callbacks::hooks::configured
-  calls this module's build(state) lazily at the first occurrence, retains the returned
-  Arc for the remaining occurrences and supplies it at each existing list position.
+  B10414 installs the shared name and dispatch entries: callback_settings accepts
+  detect_prompt_injection in callbacks only, keeping it out of the 73 logging names and
+  unsupported in success_callback/failure_callback, the callback logger resolver answers
+  Ok(None) for that hook name, and hooks::configured builds a name once per path, retains
+  the Arc and supplies it at each list position of that path. Its
+  HookName::DetectPromptInjection arm of hook_for answers UnavailableAdapter. In
+  crates/betterlite-server/src/app/callbacks/hooks.rs swap that arm for a call to this
+  module's build(state) and change nothing else in hooks.rs. The arm ignores its HookArgs,
+  since this hook reads litellm_settings.prompt_injection_params (callback_utils.py
+  L325-L338), and a BuildError stops startup through the RegistryError the arm returns,
+  naming detect_prompt_injection. The hook_ case in B10414's hooks/tests.rs that wants
+  UnavailableAdapter for this name then fails: change it so heuristics-only params build
+  the callback and a name listed twice gets the one Arc, so the HeuristicsPool stays one.
   The skeleton declares this module and puts a failing build stub there. No shared name table,
-  hooks.rs, app/callbacks.rs or parent module is in this task's scope.
+  app/callbacks.rs or parent module is in this task's scope.
 
   build(state: &ServerState) returns an Arc of a concrete InjectionCallback, coercible
   to Arc<dyn ProxyCallback>, or this module's typed BuildError. Read B3703's merged
@@ -101,6 +108,8 @@ scope:
   paths:
     - crates/betterlite-server/src/app/callbacks/prompt_injection.rs
     - crates/betterlite-server/src/app/callbacks/prompt_injection/**
+    - crates/betterlite-server/src/app/callbacks/hooks.rs
+    - crates/betterlite-server/src/app/callbacks/hooks/tests.rs
     - tools/oracle/cases/guardrails/prompt-injection-http/**
   lint_tables: false
 references:
@@ -129,8 +138,10 @@ checks:
   optional: []
   commands:
     - id: binding-tests
-      why: the real callback builder, capability flags or router judge is absent or changes the detector outcomes
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::prompt_injection::/)'
+      why: the real callback builder, capability flags or router judge is absent or changes the detector outcomes, or the dispatch arm still answers UnavailableAdapter
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::prompt_injection::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::hooks::tests::/)'
 oracle_cases:
   - tools/oracle/cases/guardrails/prompt-injection-http/absent-params-block.yaml
   - tools/oracle/cases/guardrails/prompt-injection-http/empty-params-pass.yaml
@@ -141,7 +152,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - "prompt_injection_detection.py, its template and config parsing: B3703. Early startup attachment: B8373. Proxy hook dispatch and response conversion: B8390, B8392, B8393 and B8399. Router completion: B6020 and B8630."
-  - "The shared callback name acceptance, resolver classification and hooks::configured dispatch entry are architect prerequisites; B8741 and B8742 own those shared files."
+  - "The shared callback name acceptance, the resolver's Ok(None) and the HookName dispatch that reaches this task's arm: B10414. The legacy-route HTTP case detect-prompt-injection-legacy-block: B10415."
   - "callback_utils.py classification/loading belongs to B8043 (_classify_loaded_callback) and B165 (_raise_callback_load_error, _loaded_callback_or_raise); add_guardrail_to_applied_guardrails_header is B3680, process_callback is B8596, get_model_group_from_litellm_kwargs is B3891. The architect must add callback_utils.py to the first four owners' covers, which currently omit it."
   - "B2304 owns strip_callback_config, encrypt_callback_vars, decrypt_callback_vars, _transform_callback_vars, is_sensitive_callback_key, _encrypt_if_plaintext and _decrypt_or_passthrough, reusing B1600's cipher. B8994 owns _serialize_scan_metadata_header, get_logging_caching_headers, add_guardrail_scan_id and add_guardrail_response_to_standard_logging_object. B189 retains inventory ownership of the other initialize_callbacks_on_proxy arms, get_model_group_from_request_data, get_remaining_tokens_and_requests_from_request_data, sanitize_openai_provider_metadata, add_policy_to_applied_policies_header, add_policy_sources_to_metadata and normalize_callback_names; this does not assert that its completed registry task built those helpers. The architect must resolve those separate callback-utility gaps outside B105."
   - "hide_secrets and llamaguard_moderations import enterprise callbacks at L201-L230; neither is an open-source detector to build. Legacy litellm_settings.guardrails startup is B3683, not another callback registration path here."

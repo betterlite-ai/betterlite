@@ -1,0 +1,156 @@
+id: B10448
+title: One background health loop runs in production, probes every deployment through ahealth_check's real call path and feeds the router's health state
+description: >-
+  LiteLLM runs one background health loop. proxy_startup_event starts `_run_background_health_check` once when
+  general_settings.background_health_checks is true (proxy_server.py L1523-L1524). Each cycle calls
+  perform_health_check (proxy/health_check.py L847), which calls litellm.ahealth_check for every eligible deployment
+  with the mode's minimal request (_run_model_health_check, health_check.py L514-L537; the mode handlers in
+  litellm_core_utils/health_check_helpers.py L212-L232: chat through acompletion, completion through atext_completion
+  with prompt "test", embedding through aembedding with input ["test"], and the other modes), then saves the results
+  and writes the router's health state (_write_health_state_to_router_cache, proxy_server.py L4676). These are real
+  provider calls with the deployment's own litellm_params.
+
+
+  betterlite has two half loops and no working one. On main the lifespan's ProductionStartup spawns B4444's
+  background_loop in its background_health_checks step (crates/betterlite/src/lifespan/production/health.rs
+  L88-L139) with a DatabaseHealthProbe over a HealthCycleState whose provider is `UnwiredProvider`, so every probe
+  fails with "provider health checks are not wired yet", and health_state None. ProductionStartup is not built by the
+  binary yet (main.rs serves through server::run), so nothing runs today. B8540's app::health::start plans a second
+  spawn from ServerState, and its health entry (B4449's HealthCheckEntry over NativeHealthBackend) probes chat
+  through B5656's call target but passes `UnavailableProbe` for embedding and text completion. B10437 builds
+  RouterHealthWriter and wires it nowhere. This task makes the server's start the one loop, probing through B8540's
+  entry with real embedding and text completion calls, and the only caller of B10437's writer. Paths without a crate
+  are under crates/betterlite-server/src/.
+
+
+  The one loop. In app/health.rs `start` (B8540's), when config.sections.health_check_settings.background_health_checks
+  is true, spawn background_loop once on the server's TaskTracker with: the HealthSlot's HealthCycleState, whose
+  provider is the ProviderHealth B8540 builds over its HealthCheckEntry (HealthCheckEntry::check_health, B4449's
+  ahealth_check port), so GET /health and the loop probe through one entry;
+  the HealthSlot's HealthResultsCache; a DatabaseHealthProbe as the SharedHealthProbe; HealthCheckRows over
+  `state.shared.db` (B8610's `Option<Arc<PostgresStore>>`) as the store, None without a database; a DeploymentSource over `state.shared.router`; `health_state: routing::cooldown_state::health_writer::
+  health_writer(&state)`; and a sleeper that wakes when the server's ShutdownState starts shutting down, so the loop
+  stops with the server. Move DatabaseHealthProbe
+  (crates/betterlite/src/startup_checks/stores/health_probe.rs) to health_shared/database_probe.rs (declare it in
+  health_shared.rs), taking `Option<Arc<PostgresStore>>` in place of the lifespan's DatabaseHandle, whose store pool
+  is the only part it reads, and move RouterDeployments and CancellableSleeper from the lifespan's health.rs beside
+  it. The probe calls within_deadline, which six other binary-crate stores also call
+  (startup_checks/stores/deadline.rs, pub(super)), so move deadline.rs once to
+  crates/betterlite-db/src/postgres_store/deadline.rs (declare it in postgres_store.rs), make within_deadline and
+  StoreDeadlineError pub there, and point the six stores and the moved probe at it; nothing is copied.
+
+
+  The lifespan stops. Delete the lifespan's loop: production/health.rs with UnwiredProvider, `mod health;` in
+  production.rs, ProductionStartup's background_health_checks (production/startup.rs L197-L203), the
+  StartupSteps::background_health_checks step (lifespan/ports.rs L224-L228) and its runner call
+  (lifespan/startup/runner.rs L118), and the doubles that implement it (lifespan/tests/fakes.rs,
+  proxy_cli/tests/doubles.rs). Move the four background_health_checks tests in
+  production/tests/startup_runtime_cases.rs (L72-L152) to the server as background_loop tests. Keep health_cancel
+  only if something else still cancels through it.
+
+
+  Real probes. Replace UnavailableProbe with EmbeddingProbeCall and TextCompletionProbeCall implementations in
+  app/health/probes.rs (declare it in app/health.rs). Each resolves the probe's litellm_params into one ChatDeployment
+  with B9946's per-row function (server/chat_setup/entry.rs, the one its ChatTarget uses for a row config.model_list
+  does not index) over `state.executor`'s defaults, then runs betterlite-core's Dispatch over that deployment with
+  the operation the route without a router runs: the embedding Operation routes/embeddings.rs dispatches
+  (embedding_routes, L40) and the text completion one routes/completions.rs dispatches (completions, L145). The
+  inputs are LiteLLM's: the params _filter_model_params leaves, input or ["test"], prompt or "test". Never a second
+  provider path. Remove
+  B8540's deviation row for those two modes from docs/deviations/B8540.yaml.
+
+
+  Tests. app::health tests named `background_loop_`, over a ServerState with a router of three deployments against a
+  betterlite_http_fixture mock upstream: with background_health_checks true one cycle probes each deployment once
+  through the upstream (a chat one answering 200, a chat one answering 401, an embedding one and a
+  text completion one answering 200), fills
+  the HealthSlot cache GET /health reads, and with enable_health_check_routing on marks only the 401 deployment
+  unhealthy in the routing Runtime's health cache; with it false nothing is spawned and the upstream sees no call; a
+  started shutdown ends the loop. health_shared tests named `database_probe_` keep the moved probe's cases, and postgres_store::deadline tests keep
+  stores/tests/deadlines.rs.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/health.rs
+    - crates/betterlite-server/src/app/health/**
+    - crates/betterlite-server/src/health_shared.rs
+    - crates/betterlite-server/src/health_shared/database_probe.rs
+    - crates/betterlite-server/src/health_shared/database_probe/**
+    - crates/betterlite-server/src/health_shared/tests/**
+    - crates/betterlite/src/lifespan/production.rs
+    - crates/betterlite/src/lifespan/production/health.rs
+    - crates/betterlite/src/lifespan/production/startup.rs
+    - crates/betterlite/src/lifespan/production/tests.rs
+    - crates/betterlite/src/lifespan/production/tests/**
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/startup/runner.rs
+    - crates/betterlite/src/lifespan/tests/fakes.rs
+    - crates/betterlite/src/proxy_cli/tests/doubles.rs
+    - crates/betterlite/src/startup_checks/stores.rs
+    - crates/betterlite/src/startup_checks/stores/health_probe.rs
+    - crates/betterlite/src/startup_checks/stores/deadline.rs
+    - crates/betterlite/src/startup_checks/stores/global_spend.rs
+    - crates/betterlite/src/startup_checks/stores/proxy_budget.rs
+    - crates/betterlite/src/startup_checks/stores/team_budget_rows.rs
+    - crates/betterlite/src/startup_checks/stores/team_budgets.rs
+    - crates/betterlite/src/startup_checks/stores/team_memberships.rs
+    - crates/betterlite/src/startup_checks/stores/team_read.rs
+    - crates/betterlite-db/src/postgres_store.rs
+    - crates/betterlite-db/src/postgres_store/deadline.rs
+    - crates/betterlite-db/src/postgres_store/deadline/**
+    - crates/betterlite/src/startup_checks/stores/tests/**
+    - docs/deviations/B8540.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1523-L1524
+    why: The proxy starts the one background health loop at startup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4503-L4678
+    why: _run_background_health_check, each cycle's probe, save and router health write.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/health_check.py#L514-L537
+    why: Each deployment is probed through litellm.ahealth_check with its own params and the mode's inputs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/health_check_helpers.py#L212-L232
+    why: The chat, completion and embedding probes are real acompletion, atext_completion and aembedding calls.
+dod:
+  - text: >-
+      Exactly one background health loop exists, started by the server's app::health::start, and no production code
+      builds UnwiredProvider or UnavailableProbe.
+    proof: [one-loop, loop-tests]
+  - text: >-
+      The loop probes chat, text completion and embedding deployments through real calls to the upstream, fills the
+      cache GET /health reads, and writes the router's health state through B10437's writer.
+    proof: [loop-tests]
+  - text: The moved database probe, the lifespan and the health routes' tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: one-loop
+      why: the lifespan still spawns a loop, a production path still probes with a stub, or the server starts none
+      run: >-
+        test -z "$(grep -rnE 'UnwiredProvider|fn background_health_checks' crates/betterlite/src)"
+        && test -z "$(grep -rn 'UnavailableProbe' crates)"
+        && grep -rq 'impl ProviderHealth for' crates/betterlite-server/src
+        && test -s crates/betterlite-server/src/health_shared/database_probe.rs
+    - id: loop-tests
+      why: the server's loop is missing, probes through a stub, skips the router health write or outlives shutdown
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::health::/) & test(/background_loop_/)'
+    - id: regressions
+      why: the move broke the database probe, the lifespan startup or the health routes
+      run: >-
+        test -s crates/betterlite-server/src/health_shared/database_probe.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^health_shared::/) | test(/^app::health::/) | test(/^health_status_routes::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^startup_checks::/) | test(/^proxy_cli::/)'
+        && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^postgres_store::deadline::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The health routes, HealthSlot, the HealthCheckEntry and the ProviderHealth over it: B8540. The loop's cycle, save and shared lock: B4444, B4443 and B7640, as built."
+  - "RouterHealthWriter and the cache it writes: B10437."
+  - "An HTTP case: the first background cycle races a request at startup (proxy_server.py L1523-L1524), as B130 notes, so the loop is proven by the server tests."
+pitfalls:
+  - "LiteLLM's loop probes with the deployment's own params and no router, so the embedding and completion probes must not go through RouterSingleCalls, its retries or its cooldowns."
+  - "background_loop reads health_state once per cycle; pass the writer when the loop is built, never after."
+  - "A probe the provider answers 429 or 408 still lands in the results; only the router write's ignore_transient_errors skips it."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -12,7 +12,9 @@ use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
-use super::{Runner, Startup, boot, database, limiter, non_llm, prometheus_directory, sync};
+use super::{
+    Runner, Startup, boot, database, limiter, model_sync, non_llm, prometheus_directory, sync,
+};
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
@@ -43,6 +45,13 @@ impl Booting<'_, '_> {
         let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
         let agents = &non_llm.agents;
         database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
+        let built = model_sync::build(
+            &self.runner.inputs.config,
+            &self.runner.inputs.environment,
+            &resolved.chat.client,
+            &loaded.values,
+            self.opened.as_ref().map(|open| &open.handle),
+        )?;
         let config_sync = sync::step(self, &shared, &loaded, read, &non_llm).await?;
         let (redis, ending) = self.serving(&shared, &loaded, agents).await?;
         limiter::install(self.runner, first, &shared)?;
@@ -58,6 +67,7 @@ impl Booting<'_, '_> {
             reloads: Arc::new(reloads),
             agents: non_llm.agents,
             config_sync,
+            model_sync: built,
         };
         Ok(Startup {
             started: started(first, shared, booted),

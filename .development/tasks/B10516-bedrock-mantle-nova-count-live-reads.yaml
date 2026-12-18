@@ -1,0 +1,284 @@
+id: B10516
+title: Bedrock Mantle, Amazon Nova and the Bedrock token counter read their get_secret names per call through LiveSecrets
+description: >-
+  B10503 moves the Bedrock runtime chat and the Bedrock guardrail onto B10470's LiveSecrets and leaves three Bedrock
+  paths a route reaches on their load-time copies. Direct Mantle (`bedrock_mantle/...`): get_llm_provider calls
+  BedrockMantleChatConfig._get_openai_compatible_provider_info (get_llm_provider_logic.py L633-L643), which reads the
+  region through get_secret_str("BEDROCK_MANTLE_REGION"), then AWS_REGION_NAME, then AWS_REGION, each only while the
+  ones before it are unset and only when neither litellm_params aws_region_name nor a region prefix on the model names
+  one, then BEDROCK_MANTLE_API_BASE when the call has no api_base, then the bearer through resolve_mantle_bearer_token:
+  BEDROCK_MANTLE_API_KEY, then AWS_BEARER_TOKEN_BEDROCK, when the call has no api_key
+  (bedrock_mantle/chat/transformation.py L58-L84, common_utils.py L37-L64). The Bedrock `bedrock/mantle/...` route
+  builds its URL with build_mantle_messages_url, which reads get_secret_str("BEDROCK_MANTLE_API_BASE") only when
+  neither api_base nor the aws_bedrock_runtime_endpoint parameter is set and never calls get_runtime_endpoint
+  (bedrock/chat/mantle/transformation.py L39-L53, bedrock/common_utils.py L1009-L1061). Amazon Nova reads
+  get_secret_str("AMAZON_NOVA_API_KEY") when neither the call's api_key nor litellm.amazon_nova_api_key is set, then
+  get_secret_str("AMAZON_NOVA_API_BASE") when neither the call's api_base nor litellm.api_base is set (main.py
+  L3159-L3162). And /utils/token_counter with call_endpoint=true counts a bedrock deployment through
+  BedrockCountTokensHandler (proxy_server.py L13936-L14010), which reads AWS_REGION_NAME and AWS_REGION through
+  _get_aws_region_name when litellm_params has no aws_region_name, AWS_BEDROCK_RUNTIME_ENDPOINT through
+  get_runtime_endpoint, and AWS_BEARER_TOKEN_BEDROCK through _sign_request when litellm_params has no api_key
+  (count_tokens/handler.py L26-L88, base_aws_llm.py L732-L785, L1471-L1500, L1657-L1701). get_secret asks the
+  configured manager first when it is consulted (secret_managers/main.py L316-L395) and the live os.environ otherwise.
+  betterlite reads the Mantle and Nova names once, at config load, into the bedrock_mantle_inputs and bedrock_nova_chat
+  sections that BedrockRuntime.globals carries, and the server builds the token counter with
+  `BedrockModelInfo::default()` (betterlite-server utility_routes/provider_counter.rs L137-L142), so the counter reads
+  none of the four names, not even from the environment. This task reads all of them per call through LiveSecrets.
+  Paths without a crate are under crates/betterlite-provider/src/.
+
+
+  The reader. Extend B10503's betterlite-bedrock aws_endpoints/live_reads.rs: pub consts BEDROCK_MANTLE_REGION,
+  BEDROCK_MANTLE_API_BASE and BEDROCK_MANTLE_API_KEY beside B10503's four; AwsEnvironment gains `pub mantle_region:
+  Option<String>`, `pub mantle_api_base: Option<String>` and `pub mantle_api_key: Option<SecretString>`; AwsRead gains
+  three variants read by read_environment in slice order like the others, every name through `LiveSecrets::secret_str`
+  (get_secret_str, so an empty text and a Bool answer read as unset and the chain moves on): `MantleRegion` reads
+  BEDROCK_MANTLE_REGION into mantle_region, and only when that is None AWS_REGION_NAME into region_name, and only
+  when that is None AWS_REGION into region; `MantleApiBase` reads BEDROCK_MANTLE_API_BASE into mantle_api_base;
+  `MantleBearer` reads BEDROCK_MANTLE_API_KEY into mantle_api_key and, only when that is None,
+  AWS_BEARER_TOKEN_BEDROCK into bearer_token. Each read is a plain sequence that keeps its answer in its own field,
+  as B10493's hosted chains do, so the error names the variable that failed (B10503's AwsReadError) and every reader
+  of MantleGlobals keeps choosing in its own order. In mantle_inputs/records.rs add `impl From<&AwsEnvironment> for
+  MantleGlobals` mapping mantle_api_key, mantle_api_base, mantle_region, bearer_token to aws_bearer_token,
+  region_name to aws_region_name and region to aws_region. Make nova_chat/direct.rs's API_BASE_VARIABLE and
+  API_KEY_VARIABLE pub so the stage names AMAZON_NOVA_API_BASE and AMAZON_NOVA_API_KEY from one place.
+
+
+  The stage. B10503's bedrock_dispatch/credentials.rs answers nothing for Mantle and Nova; give both an arm, still
+  doing nothing when `deployment.bedrock()` answers an error, and pick the reads before the await as B10503 does.
+  Mantle: MantleRegion when the deployment's AwsSettings.region_name is None or empty and
+  betterlite_bedrock::mantle_inputs::region::split_region_prefix finds no region on the model, MantleApiBase when the
+  deployment's api_base is empty, MantleBearer when its api_key is unset or empty (B10493's Passed reading), in that
+  order, which is the provider-info order (region, base, bearer); the answer goes into `deployment.aws_environment`.
+  Runtime: when `model_routes::named_route(&deployment.model)` is `Some(BedrockRoute::Mantle)`, the list is
+  RegionNames under B10503's condition, MantleApiBase when the deployment's api_base is empty, then BearerToken under
+  B10503's condition, and RuntimeEndpoint is left out, since the mantle route's URL never calls get_runtime_endpoint;
+  every other runtime model keeps B10503's list. Nova: through B10493's provider::credentials types, the key is the
+  passed api_key, then runtime.globals.nova.amazon_nova_api_key, then `secret_str(API_KEY_VARIABLE)`, then
+  runtime.globals.api_key; the base is the passed api_base, then runtime.globals.api_base, then
+  `secret_str(API_BASE_VARIABLE)`, then nova_chat::direct::DEFAULT_API_BASE, key first as main.py reads it, each
+  variable awaited only when every source before it is unset or empty, and `Resolved::apply` writes both into the
+  deployment, so bedrock_dispatch.rs's `nova()` finds them set and reads no section value. A read failure is
+  `AwsReadError { name, source }` and answers `provider_error(500, error)` as B10503's runtime arm does.
+
+
+  Prepare and execute. The bedrock_dispatch `Call` gains `pub aws_environment: Option<AwsEnvironment>`, filled in
+  request.rs `parameters` from `deployment.aws_environment`. urls.rs `mantle_endpoint` takes `MantleGlobals::from`
+  the call's value when it is Some and keeps `mantle_globals` over the sections when it is None; urls.rs
+  `special_url` and wire.rs `sign` do the same with `inputs.deployment.aws_environment`. So the direct Mantle URL,
+  key and SigV4 fallback region, and the mantle route's base, come from the stage's answer, and a caller that never
+  runs the stage (the Python binding, the setup wizard, bedrock_agent_dispatch) keeps today's section values.
+
+
+  The token counter. In betterlite-bedrock count_call, `CountTokensEnvironment` goes: `BedrockCountTokensHandler`
+  holds `session_region: Option<String>` (boto3's profile region, not a get_secret read) and `secrets: LiveSecrets`,
+  and `BedrockModelInfo` holds the same two and drops its Default derive. In handler.rs `count`, after
+  validate_count_tokens_request, await `read_environment(&self.secrets, reads)` with RegionNames when litellm_params
+  has no aws_region_name, and after the body is built a second call with RuntimeEndpoint and then BearerToken when
+  litellm_params has no api_key, so the names are read in the handler's order and only when its chain reaches them;
+  llm_region_name, the endpoint and the signer take the answered values and the handler's session_region.
+  CountCallError gains `Secret(#[from] AwsReadError)`, so a read failure takes the existing processing_record path,
+  the 500 "CountTokens processing error" record LiteLLM's `except Exception` builds (handler.py L135-L141), and the
+  counter answers it as an error TokenCountResponse with status 500. The server's "bedrock" arm in provider_counter.rs
+  builds `BedrockModelInfo { session_region: state.config.sections.bedrock_aws_endpoints.session_region.clone(),
+  secrets: state.shared.live_secrets.clone() }`. The count_call test support's `environment(entries)` answers an
+  environment-only LiveSecrets over the entries (B10470's struct over SecretLookup::environment_only()) so the
+  existing cases keep their inputs; the provider test bedrock_other_dispatch/tests/count.rs and the oracle helper
+  bedrock_other_other_endpoints/rows/count.rs build theirs the same way from their maps, the helper's session region
+  staying AWS_DEFAULT_REGION.
+
+
+  The recording reader below is B10470's RecordingReader with live_with_reader (betterlite-secret-managers feature
+  testing as a dev-dependency; B10503 adds it to betterlite-bedrock and betterlite-provider, and this task adds it to
+  betterlite-server where no earlier task has); write no fake of your own. Tests in
+  betterlite-bedrock aws_endpoints/live_reads/tests/mantle.rs (declared in live_reads/tests.rs), names starting
+  `mantle_`: with only AWS_REGION answered, [MantleRegion] records BEDROCK_MANTLE_REGION, AWS_REGION_NAME and
+  AWS_REGION in that order and fills region alone; an answered BEDROCK_MANTLE_REGION records only that name; an
+  empty BEDROCK_MANTLE_REGION in the map with hosted_keys listing another name falls through to AWS_REGION_NAME;
+  [MantleBearer] with BEDROCK_MANTLE_API_KEY answered records no AWS_BEARER_TOKEN_BEDROCK, and with it unanswered
+  fills bearer_token; BEDROCK_MANTLE_API_KEY held as "true" reads as unset; MantleGlobals::from maps all six fields;
+  a lookup error answers AwsReadError naming the variable that failed. B10503's live_environment test that
+  bedrock_mantle and amazon_nova deployments record no read stops holding once this task reads their names: in
+  bedrock_dispatch/tests/live_environment.rs change it to check that they record no AWS_BEDROCK_RUNTIME_ENDPOINT
+  read. Tests in bedrock_dispatch/tests/live_mantle.rs
+  (declared in bedrock_dispatch/tests.rs), names starting `live_mantle_` and `live_nova_`, over B10503's
+  tests/execution.rs configured_deployment and install with an AnthropicRuntime whose secrets come from
+  live_with_reader, calling Provider::prepare_call and, where a test says so, execute against
+  betterlite_http_fixture's mock upstream: a bedrock_mantle/openai.gpt-oss-20b deployment with api_base on the mock
+  and no api_key sends `Authorization: Bearer` with the reader's BEDROCK_MANTLE_API_KEY, and a changed answer reaches
+  the next call; with only AWS_BEARER_TOKEN_BEDROCK answered that one is sent after BEDROCK_MANTLE_API_KEY was
+  recorded; a deployment api_key records no bearer name; with no api_base the reader's BEDROCK_MANTLE_API_BASE on the
+  mock receives the request while the startup section's base is ignored; without aws_region_name and api_base the
+  reader's BEDROCK_MANTLE_REGION eu-west-1 gives the prepared base https://bedrock-mantle.eu-west-1.api.aws/v1, and
+  a us-east-1/ model prefix records no region name; the reads come in region, base, bearer order; a
+  bedrock/mantle/anthropic.claude-mythos-preview deployment with no api_base sends to the reader's
+  BEDROCK_MANTLE_API_BASE plus /anthropic/v1/messages and never records AWS_BEDROCK_RUNTIME_ENDPOINT; an
+  amazon_nova/nova-micro-v1 deployment with neither key nor base records AMAZON_NOVA_API_KEY before
+  AMAZON_NOVA_API_BASE and sends the reader's key to the reader's base on the mock; litellm_settings
+  amazon_nova_api_key records no AMAZON_NOVA_API_KEY and a deployment api_base records no AMAZON_NOVA_API_BASE; a
+  value written into the live map after the runtime was built reaches the next Mantle call; a reader error answers
+  500 naming the variable and no value; plain prepare without the stage keeps the section values. Tests in
+  betterlite-bedrock count_call/tests/live_cases.rs (declared in count_call/tests.rs), names starting `live_count_`:
+  no aws_region_name and no api_key records AWS_REGION_NAME, AWS_REGION, AWS_BEDROCK_RUNTIME_ENDPOINT and
+  AWS_BEARER_TOKEN_BEDROCK in that order and sends the reader's bearer; an aws_region_name parameter records no region
+  name; an api_key records no bearer name; the reader's AWS_BEDROCK_RUNTIME_ENDPOINT is the count URL's base when no
+  api_base is set; a changed answer reaches the next count; empty messages read nothing; a reader error answers the
+  error record with status 500 naming the variable. betterlite-server utility_routes/provider_counter/tests.rs
+  (declare `mod tests;` in provider_counter.rs), `bedrock_counter_reads_the_shared_live_secrets`: with
+  Shared.live_secrets from live_with_reader, POST /utils/token_counter?call_endpoint=true for a bedrock deployment with
+  api_base on a mock upstream and no api_key sends the reader's AWS_BEARER_TOKEN_BEDROCK.
+
+
+  HTTP cases, `native_feature_eligibility: true` (LiteLLM's Vault manager needs premium_user,
+  hashicorp_secret_manager.py L96-L125), general_settings.key_management_system hashicorp_vault and env
+  HCP_VAULT_ADDR "{{upstream}}" and HCP_VAULT_TOKEN oracle-vault-token. tools/oracle/cases/secret-managers/
+  bedrock-mantle-nova/vault-held-mantle-and-nova-keys.yaml: model_list mantle-vault-model (bedrock_mantle/
+  openai.gpt-oss-20b, api_base "{{upstream}}/v1", no api_key) and nova-vault-model (amazon_nova/nova-micro-v1, api_base
+  "{{upstream}}", no api_key); router_settings num_retries 0; key_management_settings.hosted_keys
+  [BEDROCK_MANTLE_API_KEY, AMAZON_NOVA_API_KEY], neither in env; step one's upstream answers the KV v2 read
+  /v1/secret/data/BEDROCK_MANTLE_API_KEY with {"data": {"data": {"key": "vault-mantle-key"}}} and then the chat
+  completion, step two's /v1/secret/data/AMAZON_NOVA_API_KEY with "vault-nova-key" and then the chat completion; each
+  POST /v1/chat/completions compares content-type and the upstream authorization header.
+  tools/oracle/cases/secret-managers/bedrock-count-tokens/vault-held-count-bearer.yaml: model_list count-vault-model
+  (bedrock/anthropic.claude-3-5-sonnet-20240620-v1:0, api_base "{{upstream}}", no api_key); hosted_keys
+  [AWS_BEARER_TOKEN_BEDROCK]; env AWS_REGION_NAME us-east-1 and no AWS_BEARER_TOKEN_BEDROCK; the upstream answers the
+  KV read with "vault-count-token" and then {"inputTokens": 12}; POST /utils/token_counter?call_endpoint=true with
+  that model and one user message compares the body and the upstream authorization header.
+scope:
+  paths:
+    - crates/betterlite-bedrock/src/aws_endpoints/live_reads.rs
+    - crates/betterlite-bedrock/src/aws_endpoints/live_reads/**
+    - crates/betterlite-bedrock/src/mantle_inputs/records.rs
+    - crates/betterlite-bedrock/src/nova_chat/direct.rs
+    - crates/betterlite-bedrock/src/count_call/handler.rs
+    - crates/betterlite-bedrock/src/count_call/factory.rs
+    - crates/betterlite-bedrock/src/count_call/error.rs
+    - crates/betterlite-bedrock/src/count_call/tests.rs
+    - crates/betterlite-bedrock/src/count_call/tests/**
+    - crates/betterlite-provider/src/bedrock_dispatch.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/credentials.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/gateway.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/gateway/**
+    - crates/betterlite-provider/src/bedrock_dispatch/request.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/urls.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/wire.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests/live_environment.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests/live_mantle.rs
+    - crates/betterlite-provider/src/bedrock_other_dispatch/tests/count.rs
+    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server/src/utility_routes/provider_counter.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter/tests.rs
+    - tools/oracle/src/helpers/provider/bedrock_other_other_endpoints/rows/count.rs
+    - tools/oracle/src/helpers/bedrock/other_count_call/ops.rs
+    - tools/oracle/cases/secret-managers/bedrock-mantle-nova/**
+    - tools/oracle/cases/secret-managers/bedrock-count-tokens/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock_mantle/chat/transformation.py#L58-L84
+    why: Direct Mantle's provider info, the region chain, then BEDROCK_MANTLE_API_BASE, then the bearer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock_mantle/common_utils.py#L37-L64
+    why: The bearer chain and the region chain, every name through get_secret_str.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock_mantle/common_utils.py#L78-L104
+    why: Mantle signing reads the bearer chain again and falls back to the region chain without a bearer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L633-L643
+    why: get_llm_provider runs the Mantle provider info on every call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2173-L2195
+    why: _complete_bedrock_mantle's own reads, which find the base and key provider info already set.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/mantle/transformation.py#L39-L53
+    why: The bedrock/mantle route's URL, its region then build_mantle_messages_url, with no get_runtime_endpoint call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/common_utils.py#L1009-L1061
+    why: BEDROCK_MANTLE_API_BASE is read only when api_base and the runtime endpoint parameter are unset.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3145-L3162
+    why: Amazon Nova reads its key, then its base, each behind the explicit and litellm-level values.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13936-L14010
+    why: /utils/token_counter with call_endpoint=true counts through the provider's counter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/count_tokens/handler.py#L26-L141
+    why: The count handler's region, endpoint and signing order, and the 500 record for any other exception.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/count_tokens/transformation.py#L205-L235
+    why: The count endpoint goes through get_runtime_endpoint.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L732-L785
+    why: The region reads both AWS_REGION_NAME and AWS_REGION when litellm_params names no region.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L1471-L1500
+    why: get_runtime_endpoint reads AWS_BEDROCK_RUNTIME_ENDPOINT before it looks at api_base.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L1657-L1701
+    why: _sign_request reads the bearer when api_key is None, and the region again only without one.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and the access_mode gate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/hashicorp_secret_manager.py#L96-L125
+    why: The Vault manager's premium_user gate, which the HTTP cases' native_feature_eligibility satisfies.
+dod:
+  - text: >-
+      betterlite-bedrock's live reader reads the Mantle region, base and bearer chains through get_secret_str, each name
+      only while the ones before it are unset, and MantleGlobals is built from its answer.
+    proof: [reader-tests]
+  - text: >-
+      A bedrock_mantle chat, a bedrock/mantle/ chat and an amazon_nova chat read their names in the credential stage per
+      call, only where LiteLLM's chains reach them, and prepare and execute use the answer instead of the sections.
+    proof: [chat-tests, provider-regression, oracle]
+  - text: >-
+      The Bedrock token counter reads its four names per count through LiveSecrets in the handler's order, a read
+      failure answers the 500 processing record, and the server builds it over Shared.live_secrets and the section's
+      session region.
+    proof: [count-tests, counter-route, count-regression, oracle]
+  - text: Callers that never run the stage keep the section values, and the new Call field and handler fields break no other Bedrock path.
+    proof: [chat-tests, provider-regression, count-regression]
+checks:
+  optional: [mutants]
+  commands:
+    - id: reader-tests
+      why: the Mantle chains are missing, read a name past the first set one, keep an empty or Bool answer, or lose a field in MantleGlobals
+      run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^aws_endpoints::live_reads::tests::mantle::/)'
+    - id: chat-tests
+      why: Mantle or Nova still read the load-time sections, read a name their chain does not reach, or the mantle route still reads the runtime endpoint
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::tests::live_mantle::/)'
+    - id: provider-regression
+      why: the Call field or the stage arms changed what another Bedrock route prepares
+      run: >-
+        grep -q 'MantleBearer' crates/betterlite-bedrock/src/aws_endpoints/live_reads.rs
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::/) | test(/^bedrock_dispatch_contract::/) | test(/^bedrock_agent_dispatch::/) | test(/^bedrock_other_dispatch::/)'
+        && cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^aws_endpoints::/) | test(/^mantle_inputs::/) | test(/^nova_chat::/)'
+    - id: count-tests
+      why: the count handler still reads a fixed environment, reads a name its chain does not reach, or answers a read failure outside the processing record
+      run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^count_call::tests::live_cases::/)'
+    - id: count-regression
+      why: dropping CountTokensEnvironment changed what the existing count cases answer
+      run: >-
+        ! grep -q 'CountTokensEnvironment' crates/betterlite-bedrock/src/count_call/handler.rs
+        && cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^count_call::/)'
+    - id: counter-route
+      why: the server builds the Bedrock counter without Shared.live_secrets or the section's session region, or the token counter routes broke
+      run: >-
+        grep -q 'live_secrets' crates/betterlite-server/src/utility_routes/provider_counter.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::provider_counter::tests::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/bedrock-mantle-nova/vault-held-mantle-and-nova-keys.yaml
+  - tools/oracle/cases/secret-managers/bedrock-count-tokens/vault-held-count-bearer.yaml
+  - tools/oracle/cases/chat/bedrock_provider-dispatch-http.yaml
+  - tools/oracle/cases/helpers/providers/bedrock-other-other-endpoints/bedrock-count-dispatch.yaml
+deviations: []
+out_of_scope:
+  - "LiveSecrets, live_with_reader and RecordingReader: B10470. The credential stage, Passed, Resolved and Provider::prepare_call: B10493. AnthropicRuntime.secrets: B10495. AwsEnvironment, read_environment, the runtime arm of the stage and call_values: B10503."
+  - "AwsSettings.region_name mixes litellm_params aws_region_name with get_credentials' os.getenv AWS_REGION_NAME (sections/bedrock_settings.rs L97-L98), so a Mantle deployment whose process environment sets AWS_REGION_NAME keeps that region and asks for no region name: B10503's out_of_scope, unowned."
+  - "The Mantle and bedrock messages configs on /v1/messages (bedrock_mantle/messages/transformation.py L27-L29): the gateway answers them as Unbuilt (docs/deviations/B10246.yaml), so no route reaches a read."
+  - "Mantle responses and passthrough (bedrock_mantle/responses/transformation.py L87, passthrough/transformation.py L32), Bedrock embeddings, image generation and edit, rerank, files, batches, vector stores, realtime, responses, AgentCore search and Sagemaker: no server route or router path reaches them (bedrock_other_dispatch, bedrock_image_dispatch, bedrock_interactive_dispatch and bedrock_services_dispatch have only oracle callers, rerank's family_choice answers NotWired for bedrock, the vector store search arm answers None for bedrock and file_content answers its generic config as Unbuilt, and Provider has no sagemaker arm); the Python binding reads them over its own environment until B10519."
+  - "init_bedrock_client (bedrock/common_utils.py L569-L618): no caller at the pin."
+  - "The cost path's resolve_mantle_region (litellm_logging.py L531-L533, bedrock_mantle/common_utils.py L48-L64), which B10469's cost port feeds from the startup sections: unowned."
+  - "The /bedrock agent-runtime region and the /comprehendmedical region (llm_passthrough_endpoints.py L1272, L1355-L1361, get_secret_str), which betterlite-server bedrock_comprehend_routes reads from its EnvironmentLookup and B8607 mounts: unowned."
+  - "The Anthropic and OpenAI token counters read ANTHROPIC_API_KEY and OPENAI_API_KEY with os.getenv (anthropic/count_tokens/token_counter.py L57-L60, openai/responses/count_tokens/token_counter.py L52-L54), never the manager; they stay environment reads."
+  - "The shadow eval judge's credential check (auto_router_endpoints.py L995-L1006: get_secret_str through AnthropicModelInfo and secret_manager_would_be_consulted), which routes/shadow_eval_lifecycle.rs answers from anthropic_credentials and a fixed no-manager SecretManagerReadState: unowned."
+pitfalls:
+  - "Mantle reads every name with get_secret_str and Python's `or`, so an empty or Bool answer moves the chain on; B10503's RegionNames keeps an empty region because _get_aws_region_name checks isinstance, so the two reads differ on purpose."
+  - "The mantle route never calls get_runtime_endpoint, so leaving RuntimeEndpoint out for named_route Mantle is what LiteLLM does; every other runtime model keeps B10503's list."
+  - "LiteLLM reads the Mantle bearer chain up to three times per call (provider info, main.py L2193 when litellm.api_key is unset, signing) and the count region twice without a bearer; one read per name per call serves all of them, which only a manager-side audit could tell apart."
+  - "litellm.api_base never reaches a direct Mantle call, because provider info always answers a base before main.py's `api_base or litellm.api_base`; do not add it to the Mantle base chain."
+  - "Nova reads the key before the base (main.py L3159-L3162); betterlite-bedrock's nova_chat::direct::resolve_endpoint mirrors the config method's base-first order and has no production caller, so do not route the stage through it."
+  - "BedrockModelInfo loses Default, and count_call/tests/factory_cases.rs, the server and the oracle helper tools/oracle/src/helpers/bedrock/other_count_call/ops.rs (a struct literal) build it; give them an environment-only LiveSecrets rather than an Option."
+  - "B10469 makes mantle_globals pub over `&bedrock_mantle_inputs::Settings` and edits the same urls.rs and wire.rs call sites, and B10410 edits provider_counter.rs; build on what main holds when the task starts."
+  - "bedrock_dispatch.rs and gateway.rs sit near the 300-line limit after B10503; keep the Mantle and Nova arms in credentials.rs."
+  - "Check on both sides when the first Vault read of each hosted name happens (LiteLLM's Router may run get_llm_provider while it builds deployments) and put the KV reply in the upstream list the harness hands that request; both Vault caches keep it to one read a day."
+  - "AwsEnvironment derives Debug and now carries mantle_api_key; keep it a SecretString and never log the answered values."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

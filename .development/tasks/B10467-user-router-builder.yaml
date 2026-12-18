@@ -1,0 +1,180 @@
+id: B10467
+title: A request's user_config builds its own router, and the route families reach it through one port
+description: >-
+  LiteLLM's route_request sends a data map that carries `user_config` to `_route_user_config_request`
+  (route_llm_request.py L38-L50, L513-L514) for every route type: it pops `user_config`, keeps only the keys that are
+  Router.__init__ arguments (Router.get_valid_args, router.py L1239-L1248, over the signature at L772-L838) and drops
+  the rest, builds `litellm.Router(**filtered)` with its own in-memory caches (L941-L981), calls the route type's
+  method on it and discards it. Three tasks run that branch for their routes: B10433 for the MessagesCallSteps
+  routes, B10458 for pass-through and vector store search and create, B10459 for video and containers. This task
+  builds the per-request router once, with no route, so all three call the same builder. Paths without a crate are
+  under crates/betterlite-server/src/.
+
+
+  The core port. Module api::user_router_ports in betterlite-core (crates/betterlite-core/src/api/user_router_ports.rs,
+  declared by the architect). `UserConfigRefusal` is an enum: `Invalid { message: String, param: Option<String> }` for
+  the 400 answers below and `Build(String)` for the 500, with `status()` giving 400 or 500 and Display giving the
+  message. `UserRouterPorts<Port: ?Sized + Send + Sync>` is an async trait with one method, `for_config(&self,
+  user_config: JsonValue) -> Result<Arc<Port>, UserConfigRefusal>`: a route family's own router port over a fresh
+  router built from that config. Core can name neither the server nor the sdk, so each family's core entry takes this
+  trait object for its port type, and B10458 and B10459 implement it on UserRouterSource below.
+
+
+  The builder. Module app::inference::user_router (user_router.rs, declared by the architect in app/inference.rs,
+  with keys.rs and tests.rs under user_router/; B10458's passthrough.rs and B10459's video.rs and containers.rs sit
+  beside them and are declared by the skeleton). `UserRouterSource::new(state: Arc<ServerState>)` and
+  `UserRouterSource::build(&self, user_config: JsonValue) -> Result<UserRouter, UserConfigRefusal>`, where
+  `UserRouter` holds the new `Arc<RouterHandle>` and the user's `Arc<RouterCalls>`. build: (1) user_config must be a
+  JSON object, else Invalid naming user_config (docs/compatibility.md). (2) Keep only Router.__init__'s argument names
+  at the pin, one const list in keys.rs in LiteLLM's order, and drop every other key without a word, as
+  get_valid_args does. (3) Refuse with Invalid any value anywhere in the kept config that is an `os.environ/`
+  reference, through health_access_and_connections/credential_scope.rs reject_os_environ_references (call it, never a
+  second scan), and any of the keys redis_url, redis_host, redis_port, redis_password, redis_db and cache_kwargs,
+  naming the key; both are deviations below. (4) Take cache_responses out of the kept config (a bool, false when
+  absent). Write the other kept keys as one document, `model_list` at the top and every other key under
+  `router_settings`, and load it with betterlite-config's ConfigLoader over the environment map the server loaded
+  config.yaml with, so the user's settings go through the section parsers config.yaml's router_settings does. A load
+  error is Invalid with the loader's message; that includes a Router argument the config crate does not parse under
+  router_settings (on 12-18 guardrail_list, caching_groups, debug_level, alerting_config, router_general_settings and
+  the three Python-object checks fallback_access_check, fallback_budget_check and auto_router_capability_limit),
+  which config.yaml refuses at startup the same way. (5) RouterParts::from_config over that Config with cache_enabled
+  true only when cache_responses is true and the proxy already has a response cache, then ProxyRouter::build and a
+  new RouterHandle holding it; a build error is Build with its message, as Router(...) raising inside route_request
+  answers a 500. cache_responses never installs a response cache (third deviation). (6) The deployments and
+  RouterCalls, all from the user's Config: server/chat_setup.rs chat_executor over the user's Config and the server's
+  environment map, run with spawn_blocking since it reads certificate files, then ChatCalls::new over that executor
+  (routes/chat/streaming.rs), the startup functions the proxy's ChatCalls comes from. chat_executor's ChatSetupError
+  (it refuses a routing_strategy other than simple-shuffle until B10431 deletes reject_other_strategies) is Build.
+  io_token_limits::Runtime::new over the user's Config (routing/io_token_limits.rs) gives local stores and no shared
+  store, since step 3 refuses every Redis key, and the cooldown service B10403 adds to it is in memory; never call its
+  `start`, so no background task outlives the request. B8630's router_completion and B8631's router_calls, as B9946
+  leaves them, read state.shared.router, the loaded config, the routing Runtime and B9946's ChatCalls from
+  ServerState; split each at that seam into one function that takes the four, called by B9946's slot for the proxy
+  router and by build for the user router, so nothing is copied and every stateful service the assembly builds from
+  config (scheduler, call counters, deployment client cache, strategy state, the RouterGeneric executor list) is new
+  for the user router. B9946's ChatTarget in the user router gets the user's ChatCalls and never the proxy's from
+  B9946's slot, so its rows keep every litellm_params key the startup path reads by model_list index (mock_response,
+  drop_params, request params, the provider defaults), and a row whose model_info.id equals a config.yaml
+  deployment's id finds only the user's own row. Process-wide values stay shared: the bundled catalog, the tool-call
+  cache and the logging pipeline. Nothing is stored in ServerState or the slot; the router and its services drop with
+  the last handle the caller holds.
+
+
+  Deviations. docs/deviations/B10467.yaml gets the three rows listed below: an `os.environ/` reference answers a 400,
+  where Router.set_model_list resolves it with get_secret (router.py L9560-L9567) and can send that secret to a
+  client-chosen api_base (LiteLLM itself refuses such references only on the test-connection route,
+  _health_endpoints.py L2122-L2127, which reject_os_environ_references ports); the Redis keys answer a 400, where
+  Router.__init__ opens a RedisCache to the client's host (L947-L970); and cache_responses never installs a response
+  cache, where Router.__init__ sets the process-wide litellm.cache when none exists (L972-L976).
+
+
+  Tests in app::inference::user_router::tests over a ServerState from a config.yaml against a
+  betterlite_http_fixture mock upstream, calling the built router's RouterCalls the way B9946's and B8631's tests call the proxy's (the completion calls
+  for a chat request, RouterGeneric's dispatch for a generic call type): an acompletion for a row the user_config lists on the mock reaches the mock with the row's api_key; a
+  row with mock_response answers with no upstream request; a model only config.yaml lists answers the router's
+  no-deployment error with no upstream request; a key outside Router.__init__ is dropped; a cooldown the user router
+  sets is not seen by the proxy router's cooldown service; the user RouterGeneric knows every call type the proxy's
+  does. Tests named `refuse_`: an os.environ/ value, redis_host and a non-object user_config each give Invalid; a row
+  whose model_info.id equals a config.yaml deployment's id is called with the row's own api_key; cache_responses true
+  with no proxy response cache leaves the proxy without one. No route reaches the builder yet, so the HTTP cases
+  belong to B10433, B10458 and B10459.
+scope:
+  paths:
+    - crates/betterlite-core/src/api/user_router_ports.rs
+    - crates/betterlite-core/src/api/user_router_ports/**
+    - crates/betterlite-server/src/app/inference/user_router.rs
+    - crates/betterlite-server/src/app/inference/user_router/keys.rs
+    - crates/betterlite-server/src/app/inference/user_router/tests.rs
+    - crates/betterlite-server/src/app/inference/user_router/tests/**
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/**
+    - crates/betterlite-server/src/app/inference/router_calls.rs
+    - crates/betterlite-server/src/app/inference/router_calls/**
+    - docs/deviations/B10467.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
+    why: _route_user_config_request, the filter, the per-request Router, the call and the discard.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772-L838
+    why: Router.__init__'s arguments, the names get_valid_args keeps.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1239-L1248
+    why: get_valid_args.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L941-L981
+    why: The new Router's own caches, Redis only from its own arguments, and the process-wide cache cache_responses installs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9560-L9567
+    why: set_model_list resolves os.environ/ values in a row's litellm_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L306-L420
+    why: user_config is a banned body field unless an admin opts in, so the builder runs only then.
+dod:
+  - text: >-
+      UserRouterSource::build keeps only Router.__init__ keys, loads them through the config parsers and builds a router
+      with its own RouterCalls, chat deployments and router state, while the proxy's slot still hands every route the
+      one shared RouterCalls.
+    proof: [builder-tests, regressions]
+  - text: >-
+      os.environ/ references, the Redis keys and a non-object user_config are refused with Invalid, cache_responses
+      never installs a response cache, a row never reaches a config.yaml deployment's credentials, and the three
+      deviations are logged.
+    proof: [refusal-tests, deviations]
+  - text: betterlite-core declares UserRouterPorts and UserConfigRefusal for the route families.
+    proof: [port-declared]
+checks:
+  optional: []
+  commands:
+    - id: builder-tests
+      why: The builder keeps the wrong keys, shares the proxy router's state or credentials, or lacks an executor.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::user_router::tests::/)'
+    - id: refusal-tests
+      why: An env reference, a Redis key or a crafted model_info.id gets through, or cache_responses installs a cache.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::user_router::tests::refuse_/)'
+    - id: deviations
+      why: The three deviation rows are missing.
+      run: >-
+        test -s docs/deviations/B10467.yaml
+        && grep -q 'os.environ' docs/deviations/B10467.yaml
+        && grep -q 'redis_host' docs/deviations/B10467.yaml
+        && grep -q 'cache_responses' docs/deviations/B10467.yaml
+    - id: port-declared
+      why: The core port the route families take is missing.
+      run: >-
+        grep -q 'trait UserRouterPorts' crates/betterlite-core/src/api/user_router_ports.rs
+        && grep -q 'enum UserConfigRefusal' crates/betterlite-core/src/api/user_router_ports.rs
+    - id: regressions
+      why: The split assembly broke the proxy router's completion or calls.
+      run: >-
+        grep -q 'UserRouterSource' crates/betterlite-server/src/app/inference/user_router.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/) | test(/^app::inference::router_calls::/)'
+oracle_cases: []
+deviations:
+  - what: >-
+      A user_config value that is an os.environ/ reference answers a 400 "Environment variable references are not
+      permitted in request parameters."; LiteLLM's Router.set_model_list resolves it with get_secret.
+    why: >-
+      A client could name a proxy secret as a row's api_key and point the row's api_base at its own host.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9560-L9567
+  - what: >-
+      redis_url, redis_host, redis_port, redis_password, redis_db and cache_kwargs in user_config answer a 400 that
+      names the key; LiteLLM's per-request Router opens a connection to that Redis.
+    why: >-
+      A client-chosen Redis host is a connection from the proxy's network to any address the client names.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L947-L970
+  - what: >-
+      cache_responses in user_config only sets the per-request router's caching flag, and only when the proxy has a
+      response cache; LiteLLM's Router installs a process-wide litellm.cache when none exists.
+    why: >-
+      One client request would otherwise turn response caching on for every later request to the proxy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L972-L976
+out_of_scope:
+  - "Running the branch on a route: B10433 for the MessagesCallSteps routes, B10458 for pass-through and vector store search and create, B10459 for video and containers. Their UserRouterPorts impls live in user_router/passthrough.rs, video.rs and containers.rs. B10483 for rerank, search and decisions (its rerank impl is user_router/rerank.rs, and it gives the user router the search_tools its config lists), B10484 for vector store update."
+  - "The ban on user_config in the body and its opt-ins: betterlite-auth request_ban_catalog.rs, on main."
+pitfalls:
+  - "get_valid_args drops unknown keys silently; only keys it keeps and the loader then refuses give Invalid."
+  - "model_list is itself a Router argument; a user_config without it builds a router with no deployments, and every call answers the router's no-deployment error."
+  - "B9946's ChatTarget looks a request's model_info.id up in its ChatCalls' deployments first; give the user router's target the ChatCalls built from the user's Config, or a crafted id calls a config.yaml deployment with the proxy's key."
+  - "Keep the user router out of B9946's slot and ServerState; the slot must still hand every proxy route the one shared RouterCalls."
+  - "ConfigLoader::load runs on its own thread with a 64 MiB stack; call it once per build, not once per key."
+  - "The RouterGeneric executor list grows as B7430, B6460, B8636 and B10196 land; build it in the split function so the user router always gets the same list as the proxy's."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,13 @@
+id: B10462
+milestone: M8 platform
+title: A Python custom secret manager stores, rotates, renames and deletes virtual keys when store_virtual_keys is on
+status: todo
+depends_on: [B10440, B10461]
+file: tasks/B10462-custom-manager-stores-virtual-keys.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

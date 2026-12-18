@@ -1,0 +1,13 @@
+id: B10502
+milestone: M8 platform
+title: Speech and transcription read their OpenAI and Azure fallbacks per call through LiveSecrets
+status: todo
+depends_on: [B10429, B10497, B10479, B10470]
+file: tasks/B10502-speech-and-transcription-read-secrets-live.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

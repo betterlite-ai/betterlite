@@ -1,0 +1,13 @@
+id: B10515
+milestone: M8 platform
+title: The routing stores' Redis, the /cache/settings environment overlay and the Redis cloud credential choice read their REDIS_* names through LiveSecrets
+status: todo
+depends_on: [B10500, B10470, B8650]
+file: tasks/B10515-router-store-and-cache-view-redis-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

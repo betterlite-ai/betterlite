@@ -1,0 +1,13 @@
+id: B10454
+milestone: M8 platform
+title: Context compaction turns a Responses history into chat messages and tools through the one tool-call cache
+status: todo
+depends_on: [B10395]
+file: tasks/B10454-compaction-responses-prefix.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
