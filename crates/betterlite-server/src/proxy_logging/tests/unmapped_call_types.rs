@@ -701,8 +701,8 @@ async fn unlisted_call_type_reaches_pre_call_and_moderation_callbacks() {
     let (pre_call, execution) = guardrail_parts(Arc::new(NoUnified));
     install_hooks(&harness.logging, pre_call, execution);
     let recording = Arc::new(RecordingCallback::default());
-    let callback: Arc<dyn ProxyCallback> = Arc::clone(&recording);
-    add_callback(&harness.logging, callback);
+    let shared = Arc::clone(&recording);
+    add_callback(&harness.logging, shared);
     let key = auth(r#"{"api_key":"key-1"}"#);
     let call_type = HookCallType::Unlisted("aget_responses");
     let original = data(r#"{"model":"gpt-test"}"#);
@@ -730,7 +730,7 @@ async fn unlisted_call_type_reaches_pre_call_and_moderation_callbacks() {
 async fn unlisted_pre_call_skips_the_unified_guardrail_but_a_known_call_type_runs_it() {
     let harness = testing::proxy_logging().expect("the test logging builds");
     let probe = Arc::new(ProbeCallback::default());
-    let callback: Arc<dyn ProxyCallback> = Arc::clone(&probe);
+    let callback = Arc::clone(&probe);
     let adapter: Arc<dyn UnifiedHooks> = Arc::new(UnifiedAdapter {
         hooks: unified_hooks(),
         callback,
@@ -738,7 +738,7 @@ async fn unlisted_pre_call_skips_the_unified_guardrail_but_a_known_call_type_run
     });
     let (pre_call, execution) = guardrail_parts(adapter);
     install_hooks(&harness.logging, pre_call, execution);
-    let probe_callback: Arc<dyn ProxyCallback> = Arc::clone(&probe);
+    let probe_callback = Arc::clone(&probe);
     add_callback(&harness.logging, probe_callback);
     let key = auth(r#"{"api_key":"key-1"}"#);
 
@@ -788,7 +788,7 @@ async fn unlisted_pre_call_skips_the_unified_guardrail_but_a_known_call_type_run
 async fn unlisted_during_call_skips_the_unified_guardrail_but_a_known_call_type_runs_it() {
     let harness = testing::proxy_logging().expect("the test logging builds");
     let probe = Arc::new(ProbeCallback::default());
-    let callback: Arc<dyn ProxyCallback> = Arc::clone(&probe);
+    let callback = Arc::clone(&probe);
     let adapter: Arc<dyn UnifiedHooks> = Arc::new(UnifiedAdapter {
         hooks: unified_hooks(),
         callback,
@@ -796,7 +796,7 @@ async fn unlisted_during_call_skips_the_unified_guardrail_but_a_known_call_type_
     });
     let (pre_call, execution) = guardrail_parts(adapter);
     install_hooks(&harness.logging, pre_call, execution);
-    let probe_callback: Arc<dyn ProxyCallback> = Arc::clone(&probe);
+    let probe_callback = Arc::clone(&probe);
     add_callback(&harness.logging, probe_callback);
     let key = auth(r#"{"api_key":"key-1"}"#);
 

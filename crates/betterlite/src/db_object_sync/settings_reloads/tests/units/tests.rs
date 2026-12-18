@@ -345,33 +345,53 @@ async fn semantic_filter_callback_skips_unlisted_call_types_before_filtering() {
     let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
         .expect("the empty auth fixture builds");
     let request_text = r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}],"messages":[{"role":"user","content":"weather"}]}"#;
-    let mut unlisted: RequestObject = serde_json::from_str(request_text).unwrap();
-    let before = unlisted.clone();
+    let mut request: RequestObject = serde_json::from_str(request_text).unwrap();
+    let before = request.clone();
     assert_eq!(
         listed[0]
             .pre_call(
                 &principal,
-                &mut unlisted,
+                &mut request,
                 HookCallType::Unlisted("alist_skills"),
             )
             .await
             .expect("an unlisted call type skips the filter"),
         PreCallReturn::Unchanged
     );
-    assert_eq!(unlisted, before);
-    let mut listed_request: RequestObject = serde_json::from_str(request_text).unwrap();
+    assert_eq!(request, before);
+}
+
+#[tokio::test]
+async fn semantic_filter_callback_filters_listed_call_types() {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let config = SemanticFilterConfig {
+        enabled: true,
+        embedding_model: None,
+        top_k: None,
+        similarity_threshold: None,
+    };
+    assert!(slot.rebuild(&config, Some(&router)).await);
+    let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+        .expect("the empty auth fixture builds");
+    let request_text = r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}],"messages":[{"role":"user","content":"weather"}]}"#;
+    let mut request: RequestObject = serde_json::from_str(request_text).unwrap();
+    let before = request.clone();
     assert_eq!(
         listed[0]
             .pre_call(
                 &principal,
-                &mut listed_request,
+                &mut request,
                 HookCallType::Known(CallType::Completion),
             )
             .await
             .expect("a listed call type runs the filter"),
         PreCallReturn::Unchanged
     );
-    assert_ne!(listed_request, before);
+    assert_ne!(request, before);
 }
 
 #[tokio::test]
@@ -502,7 +522,7 @@ async fn websearch_callbacks_install_a_request_hook() {
 }
 
 #[tokio::test]
-async fn websearch_callback_rewrites_unlisted_call_types_and_skips_anthropic_messages() {
+async fn websearch_callback_skips_anthropic_messages() {
     let proxy = test_proxy_logging().expect("the proxy logging builds");
     let logging = proxy.logging;
     let websearch = WebsearchCallbacks::new(logging.as_ref());
@@ -530,6 +550,26 @@ async fn websearch_callback_rewrites_unlisted_call_types_and_skips_anthropic_mes
         .expect("anthropic messages skip the rewrite");
     assert_eq!(outcome, PreCallReturn::Unchanged);
     assert_eq!(request, before);
+}
+
+#[tokio::test]
+async fn websearch_callback_rewrites_unlisted_call_types() {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let logging = proxy.logging;
+    let websearch = WebsearchCallbacks::new(logging.as_ref());
+    let params = WebsearchParams {
+        enabled_providers: vec!["bedrock".to_owned()],
+        search_tool_name: None,
+        max_agentic_loops: None,
+    };
+    websearch.apply(Some(&params));
+    let listed = callbacks::callbacks(logging.as_ref()).await;
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+        .expect("the empty auth fixture builds");
+    let mut request: RequestObject = serde_json::from_str(
+        r#"{"model":"bedrock/anthropic.claude-v2","tools":[{"type":"web_search_20250305","name":"web_search"}],"stream":true}"#,
+    )
+    .unwrap();
     let outcome = listed[0]
         .pre_call(
             &principal,
