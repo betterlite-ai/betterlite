@@ -1,37 +1,19 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::BTreeMap;
 
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_logging::latency_alerts::api_base::ApiBaseResolver;
 use betterlite_models::api_base_lookup::{
     ApiBaseContext, ApiBaseError, ApiBaseHooks, ApiBaseParams, LoginFreeProvider, get_api_base,
 };
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
-use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::CatalogTables;
 use betterlite_vertex::model_urls::base_url::get_vertex_base_url;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
 // litellm.get_api_base for the hanging alert's api_base line, over the model catalog betterlite ships
 pub(crate) struct RuntimeApiBase {
-    catalog: Arc<ModelCatalog>,
-    registry: JSONProviderRegistry,
-}
-
-impl RuntimeApiBase {
-    #[must_use]
-    pub(crate) fn bundled() -> Self {
-        let mut bundled = BundledCatalog::default();
-        let catalog = bundled.get();
-        Self {
-            catalog,
-            registry: JSONProviderRegistry::load(),
-        }
-    }
+    pub(super) tables: CatalogTables,
 }
 
 impl ApiBaseResolver for RuntimeApiBase {
@@ -41,18 +23,7 @@ impl ApiBaseResolver for RuntimeApiBase {
         params: &IndexMap<String, Json>,
     ) -> Result<Option<String>, ApiBaseError> {
         let model_alias_map = BTreeMap::new();
-        let known_model_names = BTreeSet::new();
-        let custom_providers = BTreeSet::new();
-        let environment = BTreeMap::new();
-        let resolution = ResolutionContext {
-            catalog: self.catalog.as_ref(),
-            known_model_names: &known_model_names,
-            custom_providers: &custom_providers,
-            environment: &environment,
-            registry: self.registry.clone(),
-            policies: ProviderPolicies::default(),
-            globals: GlobalCredentials::default(),
-        };
+        let resolution = self.tables.context();
         let hooks = VertexHooks;
         let context = ApiBaseContext {
             model_alias_map: &model_alias_map,

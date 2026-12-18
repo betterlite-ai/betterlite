@@ -2,12 +2,15 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use rust_decimal::Decimal;
 
+use super::breakdown::{CalculatedCost, Times};
 use super::diagnostics::{self, DiagnosticInput};
 use super::identity::{self, BillingIdentity, PreparationError};
 use super::view::{self, JsonResponseError};
-use super::{CostRecorder, CostRequest};
+use super::{CostRecorder, CostRequest, PortFailure};
 use crate::cost::context::ProviderInference;
+use crate::cost::context::storage::store_cost_breakdown;
 use crate::cost::prepare::ResponseView;
+use crate::cost::usage::ResponseKind;
 
 // The per-call values every entry point passes, before anything is resolved.
 pub(super) struct ViewRequest<'names> {
@@ -15,6 +18,7 @@ pub(super) struct ViewRequest<'names> {
     pub(super) litellm_model_name: Option<&'names str>,
     pub(super) router_model_id: Option<&'names str>,
     pub(super) background: bool,
+    pub(super) body: Option<&'names Json>,
 }
 
 // One call's dependencies and inputs, so each step below names only what it adds.
@@ -95,17 +99,28 @@ where
                 return None;
             }
         };
-        let calculated = {
-            let calculation = cost_request(&billing, self.log, self.view);
-            self.recorder.calculator.calculate(&calculation).await
-        };
-        let router_model_id = billing.router_model_id.clone();
+        let times = Times::read(self.log);
+        let calculation = cost_request(&billing, self.log, self.view, self.request.body, &times);
+        let calculated = self.recorder.calculator.calculate(&calculation).await;
+        self.finish(billing, calculated)
+    }
+
+    fn finish(
+        &mut self,
+        billing: BillingIdentity,
+        calculated: Result<CalculatedCost, PortFailure>,
+    ) -> Option<Decimal> {
         let calculation_failed = calculated.is_err();
         let total = match calculated {
-            Ok(amount) => Some(identity::total_with_additional(
-                amount,
-                identity::additional_cost(self.log),
-            )),
+            Ok(charge) => {
+                if let Some(input) = charge.breakdown {
+                    store_cost_breakdown(Some(self.log), &input);
+                }
+                Some(identity::total_with_additional(
+                    charge.amount,
+                    identity::additional_cost(self.log),
+                ))
+            }
             Err(error) => {
                 let info = identity::failure_information(
                     &error.to_string(),
@@ -118,7 +133,7 @@ where
                 None
             }
         };
-        self.diagnose(total, calculation_failed, router_model_id);
+        self.diagnose(total, calculation_failed, billing.router_model_id);
         total
     }
 
@@ -244,7 +259,17 @@ fn cost_request<'request>(
     billing: &'request BillingIdentity,
     log: &'request LoggingState,
     view: &'request ResponseView<'request>,
+    body: Option<&'request Json>,
+    times: &'request Times,
 ) -> CostRequest<'request> {
+    let logging = times.logging(log);
+    let response = if body.is_some()
+        && matches!(view, ResponseView::Typed(answer) if answer.kind == ResponseKind::Speech)
+    {
+        &ResponseView::Other
+    } else {
+        view
+    };
     CostRequest {
         model: &billing.model,
         cache_hit: billing.cache_hit,
@@ -259,6 +284,8 @@ fn cost_request<'request>(
         data_residency: billing.data_residency.as_deref(),
         vertex_location: billing.vertex_location.as_deref(),
         region_name: billing.region_name.as_deref(),
-        response: view,
+        response,
+        body,
+        logging,
     }
 }

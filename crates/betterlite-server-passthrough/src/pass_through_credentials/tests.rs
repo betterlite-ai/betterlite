@@ -88,6 +88,7 @@ mod credential_accessor;
 mod credential_identity;
 mod credential_resolution;
 mod deployment_matching;
+mod provider_resolver;
 mod vertex_credentials;
 mod vertex_credentials_by_project_location;
 mod vertex_default_config;
