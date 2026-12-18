@@ -9,6 +9,7 @@ use betterlite_db::entity_spend_commit::EntityTableError;
 use betterlite_db::entity_spend_commit::balances::PostgresEntityTables;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::redis_spend::publication::SpendUpdateQueues;
+use betterlite_db::spend_commit::daily::postgres::PostgresDailyChunks;
 use betterlite_db::spend_commit::policy::SpendRetryPolicy;
 use betterlite_db::spend_commit::transaction::SpendDeadline;
 use betterlite_db::spend_flush::discovery::PostgresToolDiscovery;
@@ -92,44 +93,7 @@ fn pass_writers(flush: &SpendFlushParts, retries: u32) -> PassWriters<'_> {
     }
 }
 
-// _commit_spend_updates_to_db_without_redis_buffer over the runtime's entity, five daily, window and discovery queues.
-pub async fn commit_memory_spend(
-    runtime: &SpendRuntime,
-    flush: &SpendFlushParts,
-    retries: u32,
-) -> Result<(), SpendFlushError> {
-    let writers = pass_writers(flush, retries);
-    let window = PostgresWindowSpend {
-        store: &writers.window_store,
-        logs: &writers.window_logs,
-        clock: &*flush.daily.clock,
-    };
-    // both shutdown paths cancel runtime.shutdown_signal before the last flush, and a cancelled token hands every daily commit back unwritten
-    let shutdown = CancellationToken::new();
-    let pass = MemorySpendFlush {
-        entity_queue: &runtime.entity,
-        entity_writer: &writers.entity,
-        entity_cache: &writers.cache,
-        policy: writers.policy,
-        daily: DailySpendQueues {
-            user: &runtime.daily.user,
-            team: &runtime.daily.team,
-            org: &runtime.daily.org,
-            end_user: &runtime.daily.end_user,
-            agent: &runtime.daily.agent,
-        },
-        daily_commits: &runtime.tasks,
-        daily_parts: &flush.daily,
-        window_queue: &runtime.window,
-        window: &window,
-        discovery_queue: &runtime.discovery,
-        discovery: &writers.discovery,
-        shutdown: &shutdown,
-    };
-    pass.commit_spend_updates(retries)
-        .await
-        .map_err(|error| SpendFlushError::Memory(Box::new(error)))
-}
+type PassWindow<'run> = PostgresWindowSpend<'run, SqlWindowSpendLogs>;
 
 // The six queues every pod publishes to the Redis buffer; the daily tag queue has its own job.
 fn published_queues(runtime: &SpendRuntime) -> SpendUpdateQueues<'_> {
@@ -144,10 +108,11 @@ fn published_queues(runtime: &SpendRuntime) -> SpendUpdateQueues<'_> {
     }
 }
 
-// _commit_spend_updates_to_db_with_redis: every pod publishes, and only the db_spend_update_job lease holder commits.
-pub async fn commit_redis_spend(
+// db_update_spend_transaction_handler: one pass per call, over writers built from the attached parts.
+pub async fn commit_spend(
     runtime: &SpendRuntime,
     flush: &SpendFlushParts,
+    buffer: SpendBuffer,
     retries: u32,
 ) -> Result<(), SpendFlushError> {
     let writers = pass_writers(flush, retries);
@@ -156,20 +121,66 @@ pub async fn commit_redis_spend(
         logs: &writers.window_logs,
         clock: &*flush.daily.clock,
     };
-    let pass = RedisSpendFlush {
-        queues: published_queues(runtime),
-        publisher: &runtime.publisher,
-        buffer: &runtime.redis_buffer,
-        lease: &*runtime.leases,
+    // both shutdown paths cancel runtime.shutdown_signal before the last flush, and a cancelled token hands every daily commit back unwritten
+    let shutdown = CancellationToken::new();
+    match buffer {
+        // _commit_spend_updates_to_db_with_redis: every pod publishes, and only the db_spend_update_job lease holder commits.
+        SpendBuffer::Redis => RedisSpendFlush {
+            queues: published_queues(runtime),
+            publisher: &runtime.publisher,
+            buffer: &runtime.redis_buffer,
+            lease: &*runtime.leases,
+            entity_writer: &writers.entity,
+            entity_cache: &writers.cache,
+            policy: writers.policy,
+            daily_parts: &flush.daily,
+            window: &window,
+        }
+        .commit_spend_updates(retries)
+        .await
+        .map_err(|error| SpendFlushError::Redis(Box::new(error))),
+        SpendBuffer::Memory => memory_pass(runtime, flush, &writers, &window, &shutdown)
+            .commit_spend_updates(retries)
+            .await
+            .map_err(|error| SpendFlushError::Memory(Box::new(error))),
+    }
+}
+
+// _commit_spend_updates_to_db_without_redis_buffer over the runtime's entity, five daily, window and discovery queues.
+fn memory_pass<'run>(
+    runtime: &'run SpendRuntime,
+    flush: &'run SpendFlushParts,
+    writers: &'run PassWriters<'run>,
+    window: &'run PassWindow<'run>,
+    shutdown: &'run CancellationToken,
+) -> MemorySpendFlush<
+    'run,
+    PostgresEntityTables<'run>,
+    ResetCaches,
+    PostgresDailyChunks,
+    PassWindow<'run>,
+    PostgresToolDiscovery<'run>,
+> {
+    MemorySpendFlush {
+        entity_queue: &runtime.entity,
         entity_writer: &writers.entity,
         entity_cache: &writers.cache,
         policy: writers.policy,
+        daily: DailySpendQueues {
+            user: &runtime.daily.user,
+            team: &runtime.daily.team,
+            org: &runtime.daily.org,
+            end_user: &runtime.daily.end_user,
+            agent: &runtime.daily.agent,
+        },
+        daily_commits: &runtime.tasks,
         daily_parts: &flush.daily,
-        window: &window,
-    };
-    pass.commit_spend_updates(retries)
-        .await
-        .map_err(|error| SpendFlushError::Redis(Box::new(error)))
+        window_queue: &runtime.window,
+        window,
+        discovery_queue: &runtime.discovery,
+        discovery: &writers.discovery,
+        shutdown,
+    }
 }
 
 // The scheduler and the shutdown flush take this before the runtime exists, so it reads Started.spend_runtime's slot on every call.
@@ -193,11 +204,9 @@ impl SpendFlushPassPort for RuntimeSpendPass {
             let Some(flush) = attached else {
                 return Ok(());
             };
-            let committed = match self.buffer {
-                SpendBuffer::Redis => commit_redis_spend(runtime, &flush, retries).await,
-                SpendBuffer::Memory => commit_memory_spend(runtime, &flush, retries).await,
-            };
-            committed.map_err(JobBodyError::SpendFlush)
+            commit_spend(runtime, &flush, self.buffer, retries)
+                .await
+                .map_err(JobBodyError::SpendFlush)
         })
     }
 }

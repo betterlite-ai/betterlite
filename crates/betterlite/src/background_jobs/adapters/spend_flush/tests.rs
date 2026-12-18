@@ -25,9 +25,7 @@ use uuid::Uuid;
 use self::support::{
     Database, RecordingFailures, SEED_SQL, daily_user_row, flush_parts, redis_cache, spend_runtime,
 };
-use super::{
-    RuntimeSpendPass, SpendBuffer, SpendFlushError, commit_memory_spend, commit_redis_spend,
-};
+use super::{RuntimeSpendPass, SpendBuffer, SpendFlushError, commit_spend};
 use crate::background_jobs::adapters::reset_caches::tests::cache_user_api_key;
 use crate::background_jobs::bodies::ports::SpendFlushPassPort as _;
 
@@ -119,7 +117,9 @@ async fn memory_pass_commits_entity_and_daily_spend() {
     queue_spend(&runtime, EntityType::Key, "k1").await;
     queue_spend(&runtime, EntityType::User, "u1").await;
     queue_daily_window_and_tool(&runtime).await;
-    commit_memory_spend(&runtime, &flush, 3).await.unwrap();
+    commit_spend(&runtime, &flush, SpendBuffer::Memory, 3)
+        .await
+        .unwrap();
     assert_eq!(database.text(KEY_SPEND).await.as_deref(), Some("1.5"));
     assert_eq!(database.text(USER_SPEND).await.as_deref(), Some("1.5"));
     assert_eq!(database.text(DAILY_USER_SPEND).await.as_deref(), Some("1"));
@@ -148,7 +148,9 @@ async fn memory_pass_commits_after_the_runtime_signal_is_cancelled() {
         .add_update(daily_user_row())
         .await
         .unwrap();
-    commit_memory_spend(&runtime, &flush, 3).await.unwrap();
+    commit_spend(&runtime, &flush, SpendBuffer::Memory, 3)
+        .await
+        .unwrap();
     assert_eq!(database.text(DAILY_USER_SPEND).await.as_deref(), Some("1"));
     let left = runtime
         .daily
@@ -170,7 +172,9 @@ async fn memory_pass_reports_a_failed_commit() {
     let failures = Arc::new(RecordingFailures::default());
     let flush = flush_parts(&database.store, Arc::<RecordingFailures>::clone(&failures));
     queue_spend(&runtime, EntityType::Key, "k1").await;
-    let error = commit_memory_spend(&runtime, &flush, 0).await.unwrap_err();
+    let error = commit_spend(&runtime, &flush, SpendBuffer::Memory, 0)
+        .await
+        .unwrap_err();
     assert!(matches!(error, SpendFlushError::Memory(_)));
     let events = failures.events();
     assert_eq!(events.len(), 1);
@@ -186,7 +190,9 @@ async fn memory_pass_evicts_the_committed_membership() {
     cache_user_api_key(&flush.user_api_keys, "team_membership:u1:t1").await;
     cache_user_api_key(&flush.user_api_keys, "team_membership:u2:t1").await;
     queue_spend(&runtime, EntityType::TeamMember, "team_id::t1::user_id::u1").await;
-    commit_memory_spend(&runtime, &flush, 3).await.unwrap();
+    commit_spend(&runtime, &flush, SpendBuffer::Memory, 3)
+        .await
+        .unwrap();
     assert_eq!(database.text(MEMBER_SPEND).await.as_deref(), Some("1.5"));
     let evicted = flush
         .user_api_keys
@@ -214,7 +220,9 @@ async fn redis_pass_commits_as_the_lease_holder() {
         .add_update(daily_user_row())
         .await
         .unwrap();
-    commit_redis_spend(&runtime, &flush, 3).await.unwrap();
+    commit_spend(&runtime, &flush, SpendBuffer::Redis, 3)
+        .await
+        .unwrap();
     assert_eq!(database.text(KEY_SPEND).await.as_deref(), Some("1.5"));
     assert_eq!(database.text(DAILY_USER_SPEND).await.as_deref(), Some("1"));
     let left = runtime.redis_buffer.drain_pipeline().await.unwrap();
@@ -244,7 +252,9 @@ async fn redis_pass_without_the_lease_leaves_postgres() {
     let runtime = spend_runtime(Some(cache));
     let flush = flush_parts(&database.store, Arc::new(NoSpendLogFailureSink));
     queue_spend(&runtime, EntityType::Key, "k1").await;
-    commit_redis_spend(&runtime, &flush, 3).await.unwrap();
+    commit_spend(&runtime, &flush, SpendBuffer::Redis, 3)
+        .await
+        .unwrap();
     assert_eq!(database.text(KEY_SPEND).await.as_deref(), Some("1"));
     let published = runtime.redis_buffer.drain_pipeline().await.unwrap();
     let entity = published.entity.unwrap();
