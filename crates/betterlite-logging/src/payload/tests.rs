@@ -259,6 +259,7 @@ fn lifecycle(builder: PayloadBuilder, emitter: Arc<Recorder>) -> LoggingLifecycl
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
         emitter,
+        cost: None,
     })
 }
 

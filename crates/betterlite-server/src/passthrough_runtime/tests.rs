@@ -394,6 +394,7 @@ fn fixtures() -> Fixtures {
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
         privacy: PrivacySettings::default(),
+        cost: None,
     });
     let worker =
         LoggingWorker::start(WorkerSettings::default()).expect("the logging worker starts");

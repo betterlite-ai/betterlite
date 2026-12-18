@@ -775,6 +775,7 @@ fn replayer() -> (
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
         emitter: Arc::<RecordingEmitter>::clone(&emitter),
+        cost: None,
     }));
     (
         CallbackReplayer::new(lifecycle, registry, redactor),
