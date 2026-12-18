@@ -11,7 +11,7 @@ use rust_decimal::Decimal;
 
 use super::first::First;
 use super::handoff::{Booted, Ending, started, stop_parts};
-use super::loading::{self, ConfigRead, Loaded};
+use super::loading::{self, Loaded};
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
 use super::{
@@ -20,7 +20,7 @@ use super::{
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
-use crate::lifespan::error::LifespanError;
+use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::ModelInfoRefreshRequest;
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
@@ -65,9 +65,8 @@ impl Booting<'_, '_> {
         .await?;
         let agents = &non_llm.agents;
         database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
-        let (built, config_sync) = self
-            .sync(&shared, &resolved, &loaded, read, &non_llm)
-            .await?;
+        let built = self.build_model_sync(&resolved, &loaded)?;
+        let config_sync = sync::step(self, &shared, &loaded, read, &non_llm).await?;
         let (redis, ending) = self.serving(&shared, &loaded, agents).await?;
         self.finish(
             first,
@@ -118,23 +117,18 @@ impl Booting<'_, '_> {
         })
     }
 
-    async fn sync(
+    fn build_model_sync(
         &self,
-        shared: &Shared,
         resolved: &shared::Resolved,
         loaded: &Loaded,
-        read: ConfigRead,
-        non_llm: &non_llm::LoadedNonLlm,
-    ) -> Result<(ModelSync, ConfigSync), LifespanError> {
-        let model_sync = model_sync::build(
+    ) -> Result<ModelSync, StepError> {
+        model_sync::build(
             &self.runner.inputs.config,
             &self.runner.inputs.environment,
             &resolved.chat.client,
             &loaded.values,
             self.opened.as_ref().map(|open| &open.handle),
-        )?;
-        let config_sync = sync::step(self, shared, loaded, read, non_llm).await?;
-        Ok((model_sync, config_sync))
+        )
     }
 
     async fn serving(
