@@ -241,7 +241,7 @@ async fn booted_server(#[case] path: &str, #[case] routes: &str, #[case] status:
 #[tokio::test]
 async fn stage_is_registered() {
     use crate::server::inputs::{ServerInputs, StartupOutputs};
-    use crate::server::{chat_setup::chat_executor, run_with_listener};
+    use crate::server::{chat_setup::chat_executor, tests::run_with_listener};
     use rand::SeedableRng as _;
     use rand::rngs::StdRng;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

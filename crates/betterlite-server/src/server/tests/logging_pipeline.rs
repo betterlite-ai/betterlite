@@ -22,7 +22,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use crate::server::ServerError;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::{ServerInputs, StartupOutputs};
-use crate::server::run_with_listener;
+use crate::server::tests::run_with_listener;
 
 // SIGTERM is process wide and each server installs its own handler, so one server runs per test
 static SERIAL: AsyncMutex<()> = AsyncMutex::const_new(());

@@ -173,12 +173,8 @@ pub(crate) async fn shared_from_startup(
         startup,
         tasks: tasks.clone(),
     };
-    Ok(Arc::new(build_shared(values)?))
-}
-
-fn build_shared(values: SharedValues) -> Result<Shared, SharedStateError> {
     let derived = derive(&values)?;
-    Ok(assemble(values, derived))
+    Ok(Arc::new(assemble(values, derived)))
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -187,7 +183,7 @@ pub(crate) fn shared(
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
 ) -> Result<Shared, SharedStateError> {
-    build_shared(SharedValues {
+    let values = SharedValues {
         catalog: bundled_catalog,
         client,
         environment,
@@ -195,7 +191,9 @@ pub(crate) fn shared(
         startup: StartupOutputs::in_memory()
             .map_err(|source| SharedStateError::InMemory(Box::new(source)))?,
         tasks: TaskTracker::new(),
-    })
+    };
+    let derived = derive(&values)?;
+    Ok(assemble(values, derived))
 }
 
 // the process environment and the config's drain timeout, over in-memory lifespan values
@@ -222,5 +220,6 @@ pub(crate) fn shared_from_process(
         startup,
         tasks: TaskTracker::new(),
     };
-    Ok(Arc::new(build_shared(values)?))
+    let derived = derive(&values)?;
+    Ok(Arc::new(assemble(values, derived)))
 }

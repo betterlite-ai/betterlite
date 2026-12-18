@@ -131,7 +131,8 @@ async fn handoff_outputs_reach_the_server() {
     let handed = seen.lock().unwrap().clone();
     assert_eq!(handed.len(), 5_usize);
     assert_eq!(handed[0], "serves on 127.0.0.1:4000");
-    for entry in &handed[1..] {
-        assert!(pointers.contains(entry), "{entry} is not in {pointers:?}");
-    }
+    assert!(
+        handed[1..].iter().all(|entry| pointers.contains(entry)),
+        "{handed:?} is not all in {pointers:?}"
+    );
 }

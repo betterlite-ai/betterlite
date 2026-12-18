@@ -112,14 +112,6 @@ pub async fn run(inputs: ServerInputs) -> Result<(), ServerError> {
     Box::pin(launch(prepared, listener, None)).await
 }
 
-pub async fn run_with_listener(
-    inputs: ServerInputs,
-    listener: TcpListener,
-) -> Result<(), ServerError> {
-    let prepared = prepare(inputs).await?;
-    Box::pin(launch(prepared, listener, None)).await
-}
-
 // the callbacks' start lines run on the built state before the listener accepts
 async fn launch(
     prepared: Prepared,
@@ -309,4 +301,4 @@ pub mod shared_state;
 mod steps;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
-mod tests;
+pub(crate) mod tests;

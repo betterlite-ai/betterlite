@@ -155,17 +155,13 @@ impl ShutdownSteps for ProductionShutdown {
     }
     fn flush_spend_counters<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(ports) = &self.spend {
-                flush_spend(runtime, &ports.redis_pass, &ports.memory_pass).await?;
-            }
+            flush_spend(runtime, self.spend.as_ref()).await?;
             Ok(())
         })
     }
     fn drain_spend_logs<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run> {
         Box::pin(async move {
-            if let Some(ports) = &self.spend {
-                drain_logs(runtime, &ports.spend_logs).await?;
-            }
+            drain_logs(runtime, self.spend.as_ref()).await?;
             Ok(())
         })
     }

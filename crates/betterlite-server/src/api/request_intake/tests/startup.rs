@@ -17,7 +17,8 @@ use tower::ServiceExt as _;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::{ServerInputs, StartupOutputs};
 use crate::server::shared_state::shared_from_process;
-use crate::server::{ServerError, application, run_with_listener};
+use crate::server::tests::run_with_listener;
+use crate::server::{ServerError, application};
 
 #[tokio::test]
 async fn intake_service_requires_valid_logging() {

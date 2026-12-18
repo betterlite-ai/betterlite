@@ -43,7 +43,7 @@ use super::connections::{
 use super::filter::ComponentRoutes;
 use super::inputs::{ServerInputs, StartupOutputs};
 use super::shared_state::shared_from_process;
-use super::{OUTBOUND_DRAIN_TIMEOUT, ServerError, application, run_with_listener, serve};
+use super::{OUTBOUND_DRAIN_TIMEOUT, ServerError, application, launch, prepare, serve};
 use crate::state::logging_wiring;
 use crate::state::shared::Shared;
 
@@ -183,6 +183,15 @@ fn inputs(config: Config, chat: ChatExecutor, port: u16) -> ServerInputs {
         port,
         startup: StartupOutputs::in_memory().unwrap(),
     }
+}
+
+// a test binds the listener first, so it knows the port before the server starts
+pub(crate) async fn run_with_listener(
+    inputs: ServerInputs,
+    listener: TcpListener,
+) -> Result<(), ServerError> {
+    let prepared = prepare(inputs).await?;
+    Box::pin(launch(prepared, listener, None)).await
 }
 
 // a taken port stops a component before it serves, so its binary exits with the startup failure status

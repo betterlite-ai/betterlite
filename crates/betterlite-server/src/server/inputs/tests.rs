@@ -24,9 +24,10 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::{ServerInputs, StartupOutputs};
+use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared_from_startup;
-use crate::server::{application, run_with_listener};
+use crate::server::tests::run_with_listener;
 use crate::state::shared::Shared;
 use crate::state::{ServerState, logging_wiring};
 
