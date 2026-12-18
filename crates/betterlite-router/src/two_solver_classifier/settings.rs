@@ -35,10 +35,15 @@ pub struct SolverSettings {
     pub context: ContextSettings,
     pub vision: VisionSettings,
     pub gate: ClassifierGate,
+    pub turn_off_message_logging: bool,
 }
 
 impl SolverSettings {
-    pub fn resolve(input: &SettingsInputs<'_>, config: &Config) -> Result<Self, SettingsError> {
+    pub fn resolve(
+        input: &SettingsInputs<'_>,
+        config: &Config,
+        turn_off_message_logging: bool,
+    ) -> Result<Self, SettingsError> {
         let llm = input
             .classifier
             .classifier_llm_config
@@ -67,6 +72,7 @@ impl SolverSettings {
                 model_declares_vision_support: input.model_declares_vision_support,
             },
             gate: ClassifierGate::CallsLlm,
+            turn_off_message_logging,
         })
     }
 }

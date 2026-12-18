@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -56,11 +57,10 @@ pub(super) fn run(payload: &Payload) -> Result<Classification, OperationError> {
             .map_err(invalid)?;
         outcomes.push(Outcome::from(result));
     }
-    let calls = script
-        .calls
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let calls = {
+        let mut recorded = script.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        take(&mut *recorded)
+    };
     Ok(Classification { calls, outcomes })
 }
 
@@ -117,7 +117,7 @@ fn resolve_settings(payload: &Payload) -> Result<SolverSettings, OperationError>
         context: ContextSettings::default(),
         model_declares_vision_support: false,
     };
-    SolverSettings::resolve(&inputs, &config).map_err(invalid)
+    SolverSettings::resolve(&inputs, &config, false).map_err(invalid)
 }
 
 fn solver_tiers(payload: &Payload, config: &Config) -> Result<TierSet, OperationError> {

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::future::pending;
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -16,9 +17,11 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
 use tokio::time::{Instant, advance, timeout};
+use tracing::subscriber::{DefaultGuard, set_default};
 
+use crate::classifier_context::native::{NativePayload, ReasoningOverride};
 use crate::classifier_context::settings::ContextSettings;
-use crate::classifier_verdict::diagnostics::RejectedReply;
+use crate::classifier_message_text::markers::DEFAULT_REMINDER_MARKERS;
 use crate::complexity_scoring::config::TierBoundaries;
 use crate::complexity_scoring::decision::RoutingDecisionCause;
 use crate::fuse_presets::ProfileText;
@@ -35,8 +38,8 @@ use super::decision::{Decision, classify};
 use super::error::TwoSolverError;
 use super::outcome::SolverOutcome;
 use super::prompt::system_prompt;
-use super::reply::parse_solver_reply;
-use super::service::{TwoSolverService, rejection};
+use super::reply::{MAX_SOLVER_REPLY_BYTES, parse_solver_reply};
+use super::service::TwoSolverService;
 use super::settings::{SettingsError, SolverSettings};
 use super::validation::RouterInputs;
 use super::verdict::Verdict;
@@ -226,9 +229,21 @@ fn classifier_config() -> section::Config {
 }
 
 fn solver_settings(config: &Config) -> SolverSettings {
+    solver_settings_with_global_logging(config, false)
+}
+
+fn solver_settings_with_global_logging(
+    config: &Config,
+    turn_off_message_logging: bool,
+) -> SolverSettings {
     let tiers = tier_set(&["fast", "other"], &["strong", "last"], None);
     let classifier = classifier_config();
-    SolverSettings::resolve(&solver_inputs(&classifier, &tiers), config).unwrap()
+    SolverSettings::resolve(
+        &solver_inputs(&classifier, &tiers),
+        config,
+        turn_off_message_logging,
+    )
+    .unwrap()
 }
 
 fn solver_inputs<'input>(
@@ -374,6 +389,10 @@ fn assert_proxy(call: &SolverCall) {
     let body = fields(proxy.get("body").unwrap());
     assert_eq!(body.get("response_format"), Some(&call.response_format));
     assert_eq!(
+        body.get("reasoning_effort"),
+        Some(&Json::Text("high".to_owned()))
+    );
+    assert_eq!(
         body.get("max_tokens"),
         Some(&Json::Number(Number::from(1024_u32)))
     );
@@ -398,6 +417,7 @@ async fn solver_call_native() {
     assert!(result.forecast.is_some());
     let call = recorder.calls.lock().unwrap().pop().unwrap();
     assert_eq!(call.max_output_tokens, 77);
+    assert_eq!(call.reasoning_effort.as_deref(), Some("high"));
     let native = call.native.unwrap();
     assert_eq!(native.input.last(), Some(&encrypted));
     assert!(
@@ -406,12 +426,27 @@ async fn solver_call_native() {
             .contains("The delegated task")
     );
     let body = fields(fields(&call.proxy_server_request).get("body").unwrap());
+    assert_native_reasoning(&native, body);
     assert_eq!(
         body.get("max_output_tokens"),
         Some(&Json::Number(Number::from(77_u32)))
     );
     assert!(!body.contains_key("max_tokens"));
     assert_eq!(body.get("input"), Some(&Json::List(native.input)));
+}
+
+fn assert_native_reasoning(native: &NativePayload, body: &IndexMap<String, Json>) {
+    assert_eq!(
+        native.reasoning,
+        Some(ReasoningOverride {
+            effort: "high".to_owned()
+        })
+    );
+    let reasoning = fields(body.get("reasoning").unwrap());
+    assert_eq!(
+        reasoning.get("effort"),
+        Some(&Json::Text("high".to_owned()))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -440,6 +475,127 @@ async fn solver_call_object_and_images() {
     assert!(system.contains("Response JSON schema:"));
     let user = serde_json::to_string(call.messages.last().unwrap()).unwrap();
     assert!(user.find("task_and_follow_ups").unwrap() < user.find("image_url").unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn solver_call_request_context() {
+    let (service, recorder) = solver(
+        solver_settings(&configured()),
+        vec![Ok(answer(verdict_json("0.6", "0.65")))],
+    );
+    let messages = [chat(
+        Role::User,
+        "<system-reminder>skills catalog</system-reminder>\nship the patch",
+    )];
+    let kwargs = serde_json::from_str(r#"{"metadata":{"user_agent":"claude-cli/1.0.0"}}"#).unwrap();
+    let request = ClassifierRequest {
+        system_prompt: Some("harness instructions"),
+        request_kwargs: Some(&kwargs),
+        messages: &messages,
+        markers: DEFAULT_REMINDER_MARKERS,
+        ..ask()
+    };
+    let result = service.classify(&request).await.unwrap();
+    assert_eq!(result.tier.name(), "SIMPLE");
+    let call = recorder.calls.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        call.messages.last(),
+        Some(&chat(
+            Role::User,
+            r#"{"caller_constraints": null, "task_and_follow_ups": ["ship the patch"]}"#
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn solver_call_vision_gates() {
+    let config = configured();
+    let messages = image_messages();
+    let disabled_vision = section::VisionConfig {
+        enabled: false,
+        max_images: 2,
+    };
+    let hidden = recorded_call(
+        settings_with_vision(&config, disabled_vision, true),
+        &messages,
+    )
+    .await;
+    assert_no_image_parts(&hidden);
+    let enabled_vision = section::VisionConfig {
+        enabled: true,
+        max_images: 2,
+    };
+    let unsupported = recorded_call(
+        settings_with_vision(&config, enabled_vision, false),
+        &messages,
+    )
+    .await;
+    assert_no_image_parts(&unsupported);
+    let capped = recorded_call(
+        settings_with_vision(&config, enabled_vision, true),
+        &messages,
+    )
+    .await;
+    assert_image_parts(&capped);
+}
+
+fn settings_with_vision(
+    config: &Config,
+    vision: section::VisionConfig,
+    model_declares_vision_support: bool,
+) -> SolverSettings {
+    let mut classifier = classifier_config();
+    classifier.classifier_llm_config.as_mut().unwrap().vision = vision;
+    let tiers = tier_set(&["fast", "other"], &["strong", "last"], None);
+    let mut inputs = solver_inputs(&classifier, &tiers);
+    inputs.model_declares_vision_support = model_declares_vision_support;
+    SolverSettings::resolve(&inputs, config, false).unwrap()
+}
+
+fn image_messages() -> [ChatMessage; 1] {
+    [parts_message(
+        Role::User,
+        vec![
+            part(r#"{"type":"text","text":"inspect"}"#),
+            part(r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,ONE"}}"#),
+            part(r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,TWO"}}"#),
+            part(r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,THREE"}}"#),
+        ],
+    )]
+}
+
+async fn recorded_call(settings: SolverSettings, messages: &[ChatMessage]) -> SolverCall {
+    let (service, recorder) = solver(settings, vec![Ok(answer(verdict_json("0.1", "0.9")))]);
+    let request = ClassifierRequest { messages, ..ask() };
+    service.classify(&request).await.unwrap();
+    recorder.calls.lock().unwrap().pop().unwrap()
+}
+
+fn assert_no_image_parts(call: &SolverCall) {
+    let user = call.messages.last().unwrap();
+    let Some(MessageContent::Text(task)) = &user.content else {
+        panic!("expected a text-only user message");
+    };
+    assert_eq!(
+        task.as_str(),
+        r#"{"caller_constraints": "short", "task_and_follow_ups": ["inspect"]}"#
+    );
+}
+
+fn assert_image_parts(call: &SolverCall) {
+    let user = call.messages.last().unwrap();
+    let Some(MessageContent::Parts(parts)) = &user.content else {
+        panic!("expected a parts user message");
+    };
+    let expected_text = part(
+        r#"{"type":"text","text":"{\"caller_constraints\": \"short\", \"task_and_follow_ups\": [\"inspect\"]}"}"#,
+    );
+    let expected = vec![
+        part(r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,ONE"}}"#),
+        part(r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,TWO"}}"#),
+    ];
+    assert_eq!(parts[0], expected_text);
+    assert_eq!(&parts[1..], expected.as_slice());
 }
 
 #[tokio::test(start_paused = true)]
@@ -515,24 +671,101 @@ async fn solver_call_timeouts() {
     assert_eq!(zero.classify(&ask()).await.unwrap().signals.len(), 2);
     assert!(unused.calls.lock().unwrap().is_empty());
     let (service, recorder) = solver(solver_settings(&configured()), vec![]);
+    let started = Instant::now();
     assert_eq!(service.classify(&ask()).await.unwrap(), fallback);
+    assert_eq!(started.elapsed(), Duration::from_millis(500));
     advance(Duration::from_secs(10)).await;
+    let retried = Instant::now();
     assert_eq!(service.classify(&ask()).await.unwrap(), fallback);
+    assert_eq!(retried.elapsed(), Duration::from_millis(500));
     assert_eq!(service.classify(&ask()).await.unwrap().signals.len(), 2);
     assert_eq!(recorder.calls.lock().unwrap().len(), 2);
 }
 
-#[test]
-fn solver_call_private_rejection() {
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    fn text(&self) -> String {
+        let bytes = self.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+}
+
+fn capture_logs() -> (Captured, DefaultGuard) {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    (captured, set_default(subscriber))
+}
+
+#[tokio::test(start_paused = true)]
+async fn solver_call_private_rejection() {
+    let content = verdict_json("2.0", "0.5").replace("the crux", "PRIVATE_MARKER");
+    let public_settings = solver_settings(&configured());
+    assert_rejection_warning(public_settings, &ask(), content.clone(), true).await;
+    let global_private = solver_settings_with_global_logging(&configured(), true);
+    assert_rejection_warning(global_private, &ask(), content.clone(), false).await;
     let kwargs = serde_json::from_str(r#"{"turn_off_message_logging":true}"#).unwrap();
-    let error = parse_solver_reply(br#"{"secret":true}"#).unwrap_err();
-    let hidden = rejection(&error, "secret", Some(&kwargs));
-    assert_eq!(hidden.reply, RejectedReply::Withheld);
-    assert!(!hidden.to_string().contains("secret"));
-    assert_eq!(
-        rejection(&error, "secret", None).reply,
-        RejectedReply::Raw("secret".to_owned())
-    );
+    let request = ClassifierRequest {
+        request_kwargs: Some(&kwargs),
+        ..ask()
+    };
+    let request_private = solver_settings(&configured());
+    assert_rejection_warning(request_private, &request, content, false).await;
+}
+
+async fn assert_rejection_warning(
+    settings: SolverSettings,
+    request: &ClassifierRequest<'_>,
+    content: String,
+    raw_visible: bool,
+) {
+    let (logs, guard) = capture_logs();
+    let (service, _recorder) = solver(settings, vec![Ok(answer(content))]);
+    let outcome = service.classify(request).await.unwrap();
+    drop(guard);
+    assert_eq!(outcome.tier.name(), "REASONING");
+    assert_eq!(outcome.cause, RoutingDecisionCause::LlmV2Fallback);
+    assert_eq!(outcome.classifier_cost, Some(Decimal::ONE));
+    let logged = logs.text();
+    assert!(logged.contains("ComplexityRouter: classifier verdict rejected"));
+    assert_eq!(logged.contains("PRIVATE_MARKER"), raw_visible);
+}
+
+#[tokio::test(start_paused = true)]
+async fn solver_call_oversized_reply() {
+    let oversized = format!("OVERSIZED_SECRET{}", "x".repeat(MAX_SOLVER_REPLY_BYTES));
+    let bytes = oversized.len();
+    let (logs, guard) = capture_logs();
+    let (service, _recorder) = solver(solver_settings(&configured()), vec![Ok(answer(oversized))]);
+    let outcome = service.classify(&ask()).await.unwrap();
+    drop(guard);
+    assert_eq!(outcome.tier.name(), "REASONING");
+    assert_eq!(outcome.signals, ["llm-v2:fallback-capable"]);
+    assert_eq!(outcome.cause, RoutingDecisionCause::LlmV2Fallback);
+    assert_eq!(outcome.classifier_cost, Some(Decimal::ONE));
+    let logged = logs.text();
+    assert!(logged.contains(&format!(
+        "the classifier reply is {bytes} bytes, over the {MAX_SOLVER_REPLY_BYTES}-byte parsing limit"
+    )));
+    assert!(logged.contains("raw reply withheld"));
+    assert!(!logged.contains("OVERSIZED_SECRET"));
 }
 
 #[test]
@@ -540,20 +773,27 @@ fn solver_call_requires_settings() {
     let mut classifier = classifier_config();
     classifier.classifier_llm_config = None;
     let tiers = base_tiers();
-    let result = SolverSettings::resolve(&solver_inputs(&classifier, &tiers), &configured());
+    let result = SolverSettings::resolve(&solver_inputs(&classifier, &tiers), &configured(), false);
     assert!(matches!(
         result,
         Err(SettingsError::MissingClassifierConfig)
     ));
     let empty = tier_set(&[], &["strong"], None);
-    let missing =
-        SolverSettings::resolve(&solver_inputs(&classifier_config(), &empty), &configured());
+    let missing = SolverSettings::resolve(
+        &solver_inputs(&classifier_config(), &empty),
+        &configured(),
+        false,
+    );
     assert!(
         matches!(missing, Err(SettingsError::Solver(TwoSolverError::TierModelGroup { tier })) if tier == "SIMPLE")
     );
     let mut invalid = configured();
     invalid.capable_tier = "unknown".to_owned();
-    let unknown = SolverSettings::resolve(&solver_inputs(&classifier_config(), &tiers), &invalid);
+    let unknown = SolverSettings::resolve(
+        &solver_inputs(&classifier_config(), &tiers),
+        &invalid,
+        false,
+    );
     assert!(matches!(
         unknown,
         Err(SettingsError::Solver(TwoSolverError::UnknownTier {
@@ -571,8 +811,12 @@ async fn solver_call_breaker_disabled() {
         .as_mut()
         .unwrap()
         .circuit_breaker_enabled = false;
-    let settings =
-        SolverSettings::resolve(&solver_inputs(&classifier, &base_tiers()), &configured()).unwrap();
+    let settings = SolverSettings::resolve(
+        &solver_inputs(&classifier, &base_tiers()),
+        &configured(),
+        false,
+    )
+    .unwrap();
     assert_eq!(settings.circuit_cooldown_seconds, None);
     let (service, recorder) = solver(
         settings,
@@ -658,4 +902,43 @@ async fn solver_call_calibration() {
     assert!(forecast.efficient > forecast.capable);
     assert!(forecast.efficient_p_solve < forecast.capable_p_solve);
     assert_eq!(format!("{:.1}", forecast.max_quality_gap), "0.1");
+}
+
+#[tokio::test(start_paused = true)]
+async fn solver_call_configured_tiers() {
+    let mut config = drafting();
+    config.efficient_tier = "MEDIUM".to_owned();
+    config.capable_tier = "COMPLEX".to_owned();
+    let checked = config.validate().unwrap();
+    let tiers = TierSet {
+        definitions: None,
+        pools: BTreeMap::from([
+            ("MEDIUM".to_owned(), pool(&["medium-model"])),
+            ("COMPLEX".to_owned(), pool(&["complex-model"])),
+        ]),
+        labels: BTreeMap::new(),
+        non_reasoning: false,
+        fallback: None,
+    };
+    let classifier = classifier_config();
+    let settings =
+        SolverSettings::resolve(&solver_inputs(&classifier, &tiers), &checked, false).unwrap();
+    let (service, _recorder) = solver(
+        settings,
+        vec![
+            Ok(answer(verdict_json("0.8", "0.85"))),
+            Ok(answer(verdict_json("0.1", "0.9"))),
+            Ok(answer("{}".to_owned())),
+        ],
+    );
+    let efficient = service.classify(&ask()).await.unwrap();
+    assert_eq!(efficient.tier.name(), "MEDIUM");
+    assert_eq!(efficient.cause, RoutingDecisionCause::LlmV2Classifier);
+    let capable = service.classify(&ask()).await.unwrap();
+    assert_eq!(capable.tier.name(), "COMPLEX");
+    assert_eq!(capable.cause, RoutingDecisionCause::LlmV2Classifier);
+    let malformed = service.classify(&ask()).await.unwrap();
+    assert_eq!(malformed.tier.name(), "COMPLEX");
+    assert_eq!(malformed.cause, RoutingDecisionCause::LlmV2Fallback);
+    assert_eq!(malformed.classifier_cost, Some(Decimal::ONE));
 }
