@@ -2,7 +2,11 @@ use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 
+use crate::cooldown_decisions::failure::{ErrorStatus, FailureClass, FailureFacts, Seconds};
+use crate::cooldown_policy::direct::SetCooldown;
+use crate::cooldown_policy::service::CooldownCall;
 use crate::deployment_identity::spec::DeploymentSpec;
+use crate::model_catalog_lookup::lookup::CatalogLookup;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OptionalPreCallCheck {
@@ -82,11 +86,6 @@ pub trait DeploymentPreCallCheck: Send + Sync {
     async fn async_check(&self, deployment: &DeploymentSpec) -> Result<(), PreCallError>;
 }
 
-// The deployment's cooldown after a rate-limited pre-call check; the cooldown service itself is B307.
-pub trait CooldownRecorder: Send + Sync {
-    fn record_rate_limit(&self, deployment_id: &str, status: u16);
-}
-
 // The deployment under pre-call checks and the checks its router registered, in registration order.
 pub struct PreCallChecks<'check> {
     pub deployment: &'check DeploymentSpec,
@@ -101,14 +100,37 @@ impl PreCallChecks<'_> {
             .try_for_each(|check| check.check(self.deployment))
     }
 
-    // async_routing_strategy_checks: a rate limit records the cooldown before the same error goes up.
-    pub async fn run_async(&self, cooldown: &dyn CooldownRecorder) -> Result<(), PreCallError> {
+    // async_routing_strategy_checks: a rate limit sets the cooldown before the same error goes up.
+    pub async fn run_async(
+        &self,
+        cooldown: &dyn SetCooldown,
+        lookup: &CatalogLookup<'_>,
+        cooldown_time: Seconds,
+    ) -> Result<(), PreCallError> {
         for check in self.checks {
             let Err(failure) = check.async_check(self.deployment).await else {
                 continue;
             };
             if let Some((deployment_id, status)) = rate_limit(&failure) {
-                cooldown.record_rate_limit(deployment_id, status);
+                let facts = FailureFacts {
+                    class: FailureClass::RateLimit,
+                    status: ErrorStatus::Code(i64::from(status)),
+                    advisor_orchestration: false,
+                    background_response_cost_poll: false,
+                    wrapped_exception: None,
+                    caller_timeout: None,
+                };
+                let message = failure.to_string();
+                let call = CooldownCall {
+                    deployment_id,
+                    failure: &facts,
+                    exception: &message,
+                    time_to_cooldown: Some(cooldown_time),
+                    requested_model_group: None,
+                };
+                if let Err(error) = cooldown.set_cooldown_deployments(lookup, &call).await {
+                    tracing::debug!("the pre-call rate limit cooldown could not be set: {error}");
+                }
             }
             return Err(failure);
         }
