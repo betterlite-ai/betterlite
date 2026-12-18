@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use betterlite_core::api::responses_usage::{
     ResponsesUsageError, UsageInput, is_response_api_usage, normalize_and_project,
 };
-use betterlite_core::cost::call_price::policy::error::PolicyError;
+use betterlite_core::cost::call_price::policy::{RerankPriceRequest, error::PolicyError};
 use betterlite_core::cost::realtime::{Event, error::RealtimeCostError, responses_ws};
 use betterlite_logging::cost_breakdown::{CostBreakdownInput, CostBreakdownTarget};
 use betterlite_logging::fields::usage::Usage as LoggingUsage;
@@ -13,15 +13,19 @@ use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::cost_breakdown::CostBreakdown;
 use betterlite_models::cost_usage::modality_projection::CachedTokenCounters;
 use betterlite_models::decisions::Json;
-use betterlite_models::price_lookup::PriceRecord;
+use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
+use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::usage_sum::{PromptTokensDetails, Usage, UsageSumError, usage_sum};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
-use crate::cost_extra::convert::UsageSource;
-use crate::cost_extra::convert::{CollectUsageRequest, CombineUsageRequest, PartitionUsageRequest};
+use crate::cost::convert::{Amount, Pair};
+use crate::cost::settings::Settings;
+use crate::cost_extra::convert::{
+    CollectUsageRequest, CombineUsageRequest, PartitionUsageRequest, RerankRequest, UsageSource,
+};
 use crate::cost_extra::error::RerankFailure;
 
 mod tests;
@@ -163,6 +167,38 @@ pub(crate) fn numeric(
         PolicyError::Overflow => RerankFailure::Overflow,
         PolicyError::UnavailableAdapter(provider) => RerankFailure::UnknownProvider { provider },
     })
+}
+
+pub(crate) fn rerank_cost(
+    settings: &Settings,
+    request: &RerankRequest,
+) -> Result<Pair, RerankFailure> {
+    let lookup = &settings.lookup;
+    let resolution = lookup.resolution();
+    let resolved = resolve(
+        &ResolutionRequest {
+            model: &request.model,
+            custom_llm_provider: request.custom_llm_provider.as_deref(),
+            api_base: None,
+            api_key: None,
+        },
+        &resolution,
+    )?;
+    let provider = resolved.provider.slug();
+    let record = lookup.effective_model_info(&request.model, Some(provider));
+    let units = request.billed_units.as_ref();
+    betterlite_provider::pricing::rerank::rerank_price(&RerankPriceRequest {
+        provider,
+        model: &request.model,
+        billed_units: units,
+        model_info: record.as_ref(),
+    })
+    .map_err(|error| match error {
+        PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
+        PolicyError::Overflow => RerankFailure::Overflow,
+        PolicyError::UnavailableAdapter(provider) => RerankFailure::UnknownProvider { provider },
+    })
+    .map(|cost| (Amount(cost.prompt_cost), Amount(cost.completion_cost)))
 }
 
 // The prompt details batch pricing reads besides the counters, spelled as batch_cost_calculator passes them.

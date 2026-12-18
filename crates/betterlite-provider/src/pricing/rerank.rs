@@ -12,11 +12,14 @@ const QUERY_RATE: &str = "input_cost_per_query";
 const TOKEN_RATE: &str = "input_cost_per_token";
 
 // LiteLLM's rerank overrides bill Jina and Voyage by tokens; other providers use query units.
-pub fn rerank_cost(
+pub fn rerank_cost<Rate>(
     provider: &str,
     billed_units: Option<&RerankBilledUnits>,
-    mut rate: impl FnMut(&str) -> Result<Option<Decimal>, PolicyError>,
-) -> Result<GenericCostResult, PolicyError> {
+    mut rate: Rate,
+) -> Result<GenericCostResult, PolicyError>
+where
+    Rate: FnMut(&str) -> Result<Option<Decimal>, PolicyError>,
+{
     let Some(units) = billed_units else {
         return Ok(GenericCostResult {
             prompt_cost: Decimal::ZERO,
@@ -60,5 +63,4 @@ pub fn numeric(record: Option<&PriceRecord>, key: &str) -> Result<Option<Decimal
     }
 }
 
-#[cfg(test)]
 mod tests;

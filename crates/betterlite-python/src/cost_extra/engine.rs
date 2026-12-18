@@ -2,7 +2,6 @@ use std::str::FromStr as _;
 use std::time::SystemTime;
 
 use betterlite_core::cost::batch::{BatchCostRequest, batch_cost_per_token, error::BatchCostError};
-use betterlite_core::cost::call_price::policy::{RerankPriceRequest, error::PolicyError};
 use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::realtime::error::RealtimeCostError;
 use betterlite_core::cost::realtime::pricing::{RealtimeCostRequest, stream_cost};
@@ -125,34 +124,7 @@ impl Engine {
     }
 
     pub(crate) fn rerank_cost(&self, request: &RerankRequest) -> Result<Pair, RerankFailure> {
-        let lookup = &self.settings.lookup;
-        let resolution = lookup.resolution();
-        let resolved = resolve(
-            &ResolutionRequest {
-                model: &request.model,
-                custom_llm_provider: request.custom_llm_provider.as_deref(),
-                api_base: None,
-                api_key: None,
-            },
-            &resolution,
-        )?;
-        let provider = resolved.provider.slug();
-        let record = lookup.effective_model_info(&request.model, Some(provider));
-        let units = request.billed_units.as_ref();
-        betterlite_provider::pricing::rerank::rerank_price(&RerankPriceRequest {
-            provider,
-            model: &request.model,
-            billed_units: units,
-            model_info: record.as_ref(),
-        })
-        .map_err(|error| match error {
-            PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
-            PolicyError::Overflow => RerankFailure::Overflow,
-            PolicyError::UnavailableAdapter(provider) => {
-                RerankFailure::UnknownProvider { provider }
-            }
-        })
-        .map(|cost| (Amount(cost.prompt_cost), Amount(cost.completion_cost)))
+        support::rerank_cost(&self.settings, request)
     }
 
     pub(crate) fn transcription_cost(
