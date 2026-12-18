@@ -131,6 +131,19 @@ pub async fn commit_memory_spend(
         .map_err(|error| SpendFlushError::Memory(Box::new(error)))
 }
 
+// The six queues every pod publishes to the Redis buffer; the daily tag queue has its own job.
+fn published_queues(runtime: &SpendRuntime) -> SpendUpdateQueues<'_> {
+    SpendUpdateQueues {
+        entity: &runtime.entity,
+        daily_user: &runtime.daily.user,
+        daily_team: &runtime.daily.team,
+        daily_org: &runtime.daily.org,
+        daily_end_user: &runtime.daily.end_user,
+        daily_agent: &runtime.daily.agent,
+        window: Some(runtime.window.as_ref()),
+    }
+}
+
 // _commit_spend_updates_to_db_with_redis: every pod publishes, and only the db_spend_update_job lease holder commits.
 pub async fn commit_redis_spend(
     runtime: &SpendRuntime,
@@ -144,15 +157,7 @@ pub async fn commit_redis_spend(
         clock: &*flush.daily.clock,
     };
     let pass = RedisSpendFlush {
-        queues: SpendUpdateQueues {
-            entity: &runtime.entity,
-            daily_user: &runtime.daily.user,
-            daily_team: &runtime.daily.team,
-            daily_org: &runtime.daily.org,
-            daily_end_user: &runtime.daily.end_user,
-            daily_agent: &runtime.daily.agent,
-            window: Some(runtime.window.as_ref()),
-        },
+        queues: published_queues(runtime),
         publisher: &runtime.publisher,
         buffer: &runtime.redis_buffer,
         lease: &*runtime.leases,

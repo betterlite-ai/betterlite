@@ -28,12 +28,8 @@ impl ResetCache for ResetCaches {
         &'cache self,
         keys: &'cache [String],
     ) -> CacheDeleteFuture<'cache, ResetCacheError> {
-        Box::pin(async move {
-            self.spend_counters
-                .async_delete_cache_keys(keys)
-                .await
-                .map_err(ResetCacheError::SpendCounters)
-        })
+        let deleted = self.spend_counters.async_delete_cache_keys(keys);
+        Box::pin(async move { deleted.await.map_err(ResetCacheError::SpendCounters) })
     }
 
     // AuthCache splits the keys between its key-object and ordinary partitions itself.
@@ -41,11 +37,7 @@ impl ResetCache for ResetCaches {
         &'cache self,
         keys: &'cache [String],
     ) -> CacheDeleteFuture<'cache, ResetCacheError> {
-        Box::pin(async move {
-            self.user_api_keys
-                .async_delete_keys(keys)
-                .await
-                .map_err(ResetCacheError::UserApiKeys)
-        })
+        let deleted = self.user_api_keys.async_delete_keys(keys);
+        Box::pin(async move { deleted.await.map_err(ResetCacheError::UserApiKeys) })
     }
 }
