@@ -8,12 +8,12 @@ use crate::cache_accounting::points::{
 use crate::cache_placement::marks::count_request_marks;
 use crate::cache_placement::system::SystemPrompt;
 use crate::message_content::Message;
+use betterlite_context::claude_code_client::is_claude_code_user_agent;
 
 use super::{CacheFacts, CachePolicy};
 
 // LiteLLM honors automatic caching only for Claude models on a transport that carries explicit marks.
 const ANTHROPIC_CACHE_PROVIDERS: [&str; 4] = ["anthropic", "bedrock", "vertex_ai", "azure_ai"];
-const CLAUDE_CODE_USER_AGENTS: [&str; 2] = ["claude-cli/", "claude-code/"];
 const BILLING_HEADER: &str = "x-anthropic-billing-header:";
 const SUBAGENT_FIELD: &str = "cc_is_subagent";
 const SUBAGENT_VALUE: &str = "true";
@@ -116,10 +116,7 @@ fn one_shot_subagent_request(request: &DefaultRequest<'_>, user_agent: Option<&s
     let Some(agent) = user_agent else {
         return false;
     };
-    if !CLAUDE_CODE_USER_AGENTS
-        .iter()
-        .any(|prefix| agent.starts_with(prefix))
-    {
+    if !is_claude_code_user_agent(agent) {
         return false;
     }
     if request.tools.is_some_and(|tools| !tools.is_empty()) {
