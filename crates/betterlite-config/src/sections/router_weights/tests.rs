@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 
 use crate::loader::{ConfigError, ConfigLoader};
+use crate::sections::cooldown_decisions::AllowedFailsPolicy;
 
 #[rstest]
 #[case::absent("{}", None)]
@@ -44,15 +45,46 @@ fn invalid_config_weights_drop_with_warning(#[case] weights: &str) {
 }
 
 #[test]
-fn weights_do_not_hide_unknown_router_policy_fields() {
-    let lookup = BTreeMap::new();
-    let invalid = ConfigLoader { lookup: lookup.clone() }.load(
+fn an_unknown_policy_key_beside_weights_is_unsupported() {
+    let lookup: BTreeMap<String, String> = BTreeMap::new();
+    let invalid = ConfigLoader {
+        lookup: lookup.clone(),
+    }
+    .load(
         "router_settings:\n  weights: {g: {a: 1}}\n  allowed_fails_policy:\n    RetryPolicyAllowedFails: 1",
     );
-    assert!(matches!(invalid.unwrap_err(), ConfigError::Yaml { .. }));
-
-    let valid = ConfigLoader { lookup }.load(
-        "router_settings:\n  weights: {g: {a: 1}}\n  allowed_fails_policy:\n    RateLimitErrorAllowedFails: 1",
+    let ConfigError::Unsupported { paths } = invalid.unwrap_err() else {
+        panic!("an unknown policy key names its path");
+    };
+    let [path] = paths.as_slice() else {
+        panic!("one unsupported path is reported, got {paths:?}");
+    };
+    // serde_ignored marks the Option<RawPolicy> wrapper in a path with a question mark
+    assert!(
+        path.starts_with("router_settings.allowed_fails_policy.")
+            && path.ends_with(".RetryPolicyAllowedFails"),
+        "{path}"
     );
-    valid.unwrap();
+
+    let config = ConfigLoader { lookup }
+        .load(
+            "router_settings:\n  weights: {g: {a: 1}}\n  allowed_fails_policy:\n    RateLimitErrorAllowedFails: 1",
+        )
+        .unwrap();
+    let weights = config.sections.router_weights.as_ref().unwrap();
+    assert_eq!(weights["g"]["a"], 1.0_f64);
+    assert_eq!(
+        config.sections.cooldown_decisions.allowed_fails_policy,
+        Some(AllowedFailsPolicy {
+            content_policy_violation: None,
+            bad_request: None,
+            authentication: None,
+            timeout: None,
+            rate_limit: Some(1),
+            internal_server: None,
+            service_unavailable: None,
+            bad_gateway: None,
+            not_found: None,
+        })
+    );
 }
